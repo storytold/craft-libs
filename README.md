@@ -299,7 +299,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (writer): true-colour, grayscale and colour-mapped pictures, raw or run-length encoded, any
   origin, to RGBA8, and a run-length writer whose packets end with their scan line. Bounded on
   hostile input.
-- [`craft-idml`](crates/idml/README.md): IDML (InDesign Markup Language) packages: the ZIP container read with bounded part sizes and lenient part names, `designmap.xml` with its includes in place, the `<Properties>` form on craft-xml elements, value codecs and the package writer; and InDesign Tagged Text, read and written.
+- [`craft-idml`](crates/idml/README.md): IDML (InDesign Markup Language) packages: the ZIP container read with bounded part sizes and lenient part names, `designmap.xml` with its includes in place, the `<Properties>` form on craft-xml elements, value codecs and the package writer; and ICML stories, object snippets and InDesign Tagged Text, read and written.
 - [`craft-ical`](crates/ical/README.md): iCalendar (RFC 5545) building blocks, from MailCraft: content
   lines, DATE/DATE-TIME values, durations, TEXT escaping, the common subset of recurrence rules,
   and `VTIMEZONE` definitions read and written. No time-zone database; what events and to-dos

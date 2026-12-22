@@ -144,23 +144,18 @@ pub fn designmap_xml_with_pi(root: &El, pi: &str) -> Vec<u8> {
     s.into_bytes()
 }
 
-/// The children of `root`, the root of a file that has no package, without its references to
-/// package parts, and one line for each reference left out. `file` names the kind of file in
-/// those lines ("an ICML file").
-pub(crate) fn without_parts(root: &El, file: &str) -> (Vec<El>, Vec<String>) {
-    let mut warnings = Vec::new();
-    let top = root
-        .elements()
-        .filter(|c| {
-            let part = c.name.starts_with("idPkg:");
-            if part {
-                warnings.push(format!("{}: {file} has no package parts; it was not read", c.attr("src").unwrap_or(&c.name)));
-            }
-            !part
-        })
-        .cloned()
-        .collect();
-    (top, warnings)
+/// Is `el` a reference to a package part (`idPkg:Story`, …)?
+pub(crate) fn is_part_ref(el: &El) -> bool {
+    el.name.starts_with("idPkg:")
+}
+
+/// One line for each reference to a package part among the children of `root`, the root of a
+/// file that has no package. `file` names the kind of file in those lines ("an ICML file").
+pub(crate) fn part_ref_warnings(root: &El, file: &str) -> Vec<String> {
+    root.elements()
+        .filter(|c| is_part_ref(c))
+        .map(|c| format!("{}: {file} has no package parts; it was not read", c.attr("src").unwrap_or(&c.name)))
+        .collect()
 }
 
 /// [`part_xml`] with the two `<?aid …?>` instructions that mark a snippet or an ICML file.

@@ -7,9 +7,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-idml: object snippets
 
 - `craft_idml::snippet` reads and writes object snippets (`.idms`): page items and the resources they use, as one XML
-  document. `is_snippet` recognises one, `read_snippet` gives its `Document` element, and `snippet_xml` writes one. A
-  file larger than 256 MiB or nested deeper than 64 elements is refused. The caller maps the elements to its own page
-  items.
+  document. `is_snippet` recognises one, `read_snippet` gives its `Document` element, and `snippet_xml` writes one.
+  Both refuse a file larger than 256 MiB, nested deeper than 64 elements, or with more than 4,000,000 nodes or
+  12,000,000 attributes. The caller maps the elements to its own page items.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 

@@ -11,7 +11,7 @@
 use craft_xml::El;
 
 use crate::model::{Story, stories};
-use crate::part::{parse_part, snippet_type_xml, without_parts};
+use crate::part::{is_part_ref, parse_part, part_ref_warnings, snippet_type_xml};
 use crate::{Error, Result};
 
 /// Most bytes an ICML file may hold: the limit one part of an IDML package has.
@@ -55,7 +55,8 @@ pub fn read_icml(bytes: &[u8]) -> Result<Icml> {
     if root.local() != "Document" {
         return Err(Error::NotIdml(format!("the ICML root is <{}>, not <Document>", root.name)));
     }
-    let (top, warnings) = without_parts(&root, "an ICML file");
+    let warnings = part_ref_warnings(&root, "an ICML file");
+    let top: Vec<El> = root.elements().filter(|c| !is_part_ref(c)).cloned().collect();
     if !top.iter().any(|e| e.local() == "Story") {
         return Err(Error::NotIdml("the ICML file holds no story".into()));
     }
