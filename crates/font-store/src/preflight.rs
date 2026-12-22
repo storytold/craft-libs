@@ -1015,18 +1015,18 @@ mod tests {
         Ok(())
     }
 
-    /// Mac code 0x8E is `é` and 0x80 is `Ä`, which comes first in code point order.
+    /// Mac code 0x8E is `é`. Code 0xE7 is `Á`, which comes before `é` in code point order.
     #[test]
     fn inspection_lists_the_characters_of_a_mac_roman_only_font() -> Result<(), String> {
         let font = standalone(Some(LOCATIONS))?;
         let mut roman = vec![0; 262];
         roman[2..4].copy_from_slice(&262_u16.to_be_bytes());
-        for (code, glyph) in [(b'A', 1), (0x80, 2), (0x8E, 1)] {
+        for (code, glyph) in [(b'A', 1), (0x8E, 1), (0xE7, 2)] {
             roman[6 + usize::from(code)] = glyph;
         }
         let bytes = with_table(&font, CMAP, &cmap_with_encodings(&[([1, 0], &roman)]))?;
         let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
-        assert_eq!(report.mappings.iter().map(|m| (m.character, m.glyph)).collect::<Vec<_>>(), [('A', 1), ('Ä', 2), ('é', 1)]);
+        assert_eq!(report.mappings.iter().map(|m| (m.character, m.glyph)).collect::<Vec<_>>(), [('A', 1), ('Á', 2), ('é', 1)]);
         assert!(!report.coverage_partial);
         let coverage = crate::font_character_coverage(&bytes, 0, bytes.len()).map_err(|error| error.to_string())?;
         assert_eq!((coverage.mappings, coverage.coverage_partial), (report.mappings, false));

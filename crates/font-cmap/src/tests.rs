@@ -49,10 +49,10 @@ fn listed(map: &CharacterMap<'_>) -> Vec<(char, u32)> {
     map.mappings().filter_map(|(ch, glyph)| Some((char::from_u32(ch)?, glyph.to_u32()))).collect()
 }
 
-/// Mac code 0x8E is `é` and 0x80 is `Ä`, which comes before it in Unicode and in the listing.
+/// Mac code 0x8E is `é`. Code 0xE7 is `Á`, which comes before `é` in Unicode and in the listing.
 #[test]
 fn a_mac_roman_table_maps_unicode_characters() -> Result<(), ReadError> {
-    let codes = format0(&[(b'H', 1), (b'O', 2), (0x80, 4), (0x8E, 3)]);
+    let codes = format0(&[(b'H', 1), (b'O', 2), (0x8E, 3), (0xE7, 4)]);
     let bytes = cmap_font(&[([1, 0], &codes)]);
     let map = CharacterMap::new(&FontRef::new(&bytes)?);
     assert!(map.has_map() && !map.is_symbol());
@@ -60,10 +60,10 @@ fn a_mac_roman_table_maps_unicode_characters() -> Result<(), ReadError> {
     assert_eq!(map.map('é'), Some(GlyphId::new(3)));
     assert_eq!(map.map('R'), None, "a code mapped to .notdef is not covered");
     assert_eq!(map.map('\u{8E}'), None, "a Mac code is not a character");
-    assert_eq!(map.map('\u{100C4}'), None, "only the low half of the code point is that of Ä");
+    assert_eq!(map.map('\u{100C1}'), None, "only the low half of the code point is that of Á");
     assert_eq!(map.map('日'), None, "a character outside Mac Roman");
     assert_eq!(map.map(u32::MAX), None, "not a character");
-    assert_eq!(listed(&map), [('H', 1), ('O', 2), ('Ä', 4), ('é', 3)]);
+    assert_eq!(listed(&map), [('H', 1), ('O', 2), ('Á', 4), ('é', 3)]);
     Ok(())
 }
 
