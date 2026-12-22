@@ -175,23 +175,35 @@ fn the_draw_tool_drags_a_clips_handles_as_the_selection_tool_does() {
 /// A host can keep the gain and fades editable without letting that same press start a mute stroke.
 #[trial]
 fn a_mute_tool_can_leave_an_audio_handle_press_to_the_handle() {
+    drag_fade_without_sweeping(TimelineTool::Mute);
+}
+
+#[trial]
+fn delete_and_razor_can_leave_the_handle_press_to_the_fade() {
+    for tool in [TimelineTool::Delete, TimelineTool::Razor] {
+        drag_fade_without_sweeping(tool);
+    }
+}
+
+fn drag_fade_without_sweeping(tool: TimelineTool) {
     let audio = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
-    let (plain, _) = lane(vec![audio.clone()], None, false, TimelineTool::Mute);
+    let (plain, _) = lane(vec![audio.clone()], None, false, tool);
     assert!(keyed(&plain, "timeline.clip.1.fadeIn").is_none());
 
     let events = Rc::new(RefCell::new(Vec::new()));
     let captured = events.clone();
     let mut fixture = Fixture::new(move |ui| {
         let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
-        let shown = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
-            ClipLane::new(std::slice::from_ref(&audio)).panel_key(Some("timeline")).tool(TimelineTool::Mute).sweep_handles(true).show(ui)
-        });
+        let shown = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+            .strip()
+            .show(ui, |ui, _| ClipLane::new(std::slice::from_ref(&audio)).panel_key(Some("timeline")).tool(tool).sweep_handles(true).show(ui));
         if let Some(out) = shown.inner {
+            assert!(out.edit.is_none(), "a fade drag cannot cut the clip");
             captured.borrow_mut().push(out.events);
         }
     });
     fixture.room(ROOM).settle();
-    let fade = keyed(&fixture, "timeline.clip.1.fadeIn").expect("editable fade while muting");
+    let fade = keyed(&fixture, "timeline.clip.1.fadeIn").expect("editable fade while sweeping");
     fixture.drag_at(fade.center(), vec2(40.0, 0.0));
     let seen = events.borrow();
     assert!(
@@ -202,7 +214,7 @@ fn a_mute_tool_can_leave_an_audio_handle_press_to_the_handle() {
         &event.handle,
         Some((ClipId(1), EditEvent::Commit { after: ClipHandleEdit::FadeLength { edge: ClipEdge::In, .. }, .. }))
     )));
-    assert!(seen.iter().all(|event| event.mute.is_empty()));
+    assert!(seen.iter().all(|event| event.mute.is_empty() && event.erase.is_empty()));
 }
 
 /// With a gain reach the gain handle moves from the gain at the grab by the drag's travel over the reach, so a drag

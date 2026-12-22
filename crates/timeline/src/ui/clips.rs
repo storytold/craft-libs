@@ -1154,7 +1154,7 @@ pub struct ClipLane<'a> {
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
-    /// Keep gain and fade handles editable with the Mute and Delete tools. By default a sweep
+    /// Keep gain and fade handles editable with the Mute, Delete and Razor tools. By default a sweep
     /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
     #[prop]
     sweep_handles: bool,
@@ -1461,7 +1461,7 @@ impl<'a> ClipLane<'a> {
 
     /// The clips' gain and fade handles take drags: the lane edits, is not locked, and its tool drags handles.
     fn handles_live(&self) -> bool {
-        let sweeping = self.sweep_handles && matches!(self.tool, TimelineTool::Mute | TimelineTool::Delete);
+        let sweeping = self.sweep_handles && matches!(self.tool, TimelineTool::Mute | TimelineTool::Delete | TimelineTool::Razor);
         self.editing && !self.locked && (self.tool.works_handles() || sweeping)
     }
 
