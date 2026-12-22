@@ -23,7 +23,9 @@ use craft_ui::style::{DataChannel, SurfaceKind, TypeRole};
 use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
-use super::{AdjustContext, AdjustWords, Levels, LevelsClip, LevelsEditor, ToneChannelCommands, ToneChannels, TonePicker, TonePickerRow};
+use super::{
+    AdjustContext, AdjustWords, Levels, LevelsClip, LevelsEditor, LevelsRangeAlert, ToneChannelCommands, ToneChannels, TonePicker, TonePickerRow,
+};
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramScale};
 
 impl Levels {
@@ -110,6 +112,9 @@ pub struct LevelsPanelOutput {
     pub picker: Option<Option<TonePicker>>,
     /// Which input end an Alt drag moves now ([`LevelsEditorOutput::clipping`](super::LevelsEditorOutput)).
     pub clipping: Option<LevelsClip>,
+    /// A value typed in one of the shown channel's fields that the field held to its range, in the pass it committed
+    /// ([`LevelsEditorOutput::out_of_range`](super::LevelsEditorOutput)); [`Self::channel`] is its channel.
+    pub out_of_range: Option<LevelsRangeAlert>,
 }
 
 impl Outcome for LevelsPanelOutput {
@@ -248,7 +253,7 @@ impl<'a> LevelsPanel<'a> {
         } = self;
         let words = Env::of(ui).words::<AdjustWords>();
         let (os, key_words) = (Env::of(ui).view().os(), Env::of(ui).words::<DisplayWords>());
-        let (mut edit, mut picker, mut clipping) = (EditEvents::new(), None, None);
+        let (mut edit, mut picker, mut clipping, mut out_of_range) = (EditEvents::new(), None, None, None);
         let mut shown = 0;
         let stack = Stack::new().label(label).enabled(enabled);
         // Alt+2…Alt+6 pick the Channel select's entry in a dialog; Properties has no such keys.
@@ -358,6 +363,7 @@ impl<'a> LevelsPanel<'a> {
             let mut events = EditEvents::new();
             if let Some(shown_edit) = shown_edit {
                 clipping = shown_edit.clipping;
+                out_of_range = shown_edit.out_of_range;
                 events = shown_edit.edit.events.map(mapped);
             }
             if let (true, Some(counts)) = (auto, measurable) {
@@ -368,13 +374,14 @@ impl<'a> LevelsPanel<'a> {
             }
             edit = events;
 
-            // An edit belongs to the channel it was drawn for; a switch shows from the next pass.
-            shown = if picked == channel || !edit.is_empty() { channel } else { picked };
+            // An edit or a range report belongs to the channel it was drawn for; a switch shows from the next pass. A
+            // value held to the number the field already had reports without an edit.
+            shown = if picked == channel || !edit.is_empty() || out_of_range.is_some() { channel } else { picked };
             write_shown(&mut channel_bind, cx, stored, shown);
             if channel_bind.is_none() {
                 *cx.keep::<usize>() = shown;
             }
         });
-        LevelsPanelOutput { response: group.output, edit, channel: shown, picker, clipping }
+        LevelsPanelOutput { response: group.output, edit, channel: shown, picker, clipping, out_of_range }
     }
 }
