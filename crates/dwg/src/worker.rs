@@ -366,12 +366,25 @@ fn handle(mut b: &[u8]) -> Reply {
     }
 }
 
+/// Read one request of at most `max` bytes from `input`. A longer one is refused rather than cut
+/// short: a request carries no length, so a prefix would reach [`handle`] as if it were whole.
+fn read_request(input: impl Read, max: u64) -> Result<Vec<u8>, String> {
+    let mut request = Vec::new();
+    input
+        .take(max.saturating_add(1))
+        .read_to_end(&mut request)
+        .map_err(|e| format!("the DWG worker could not read its request: {e}"))?;
+    if u64::try_from(request.len()).is_ok_and(|n| n > max) {
+        return Err(format!("the DWG worker got a request longer than the {} it accepts", super::mb(max)));
+    }
+    Ok(request)
+}
+
 /// Serve the one request on `input`. The exit code is 0 unless the reply couldn't be sent.
 fn serve(input: impl Read, mut output: impl Write) -> i32 {
-    let mut request = Vec::new();
-    let reply = match input.take(MAX_REQUEST).read_to_end(&mut request) {
-        Ok(_) => handle(&request),
-        Err(e) => Err(format!("the DWG worker could not read its request: {e}")),
+    let reply = match read_request(input, MAX_REQUEST) {
+        Ok(request) => handle(&request),
+        Err(e) => Err(e),
     };
     i32::from(write_reply(&mut output, reply).is_err())
 }
@@ -468,6 +481,14 @@ mod tests {
         assert!(fits_request(539, Limits::MAX_DXF_BYTES));
         assert!(!fits_request(539, Limits::MAX_DXF_BYTES + 1024));
         assert!(!fits_request(u64::MAX, 1), "no overflow");
+    }
+
+    /// A request the worker receives longer than it reads is refused, not handed over cut short:
+    /// the prefix would be taken for the whole request.
+    #[test]
+    fn a_request_received_longer_than_the_worker_reads_is_refused() {
+        assert_eq!(read_request(&b"abc"[..], 3).unwrap(), b"abc");
+        assert!(read_request(&b"abcd"[..], 3).unwrap_err().contains("longer than"));
     }
 
     /// A conversion is refused rather than run here, and a worker that cannot start is an error:
