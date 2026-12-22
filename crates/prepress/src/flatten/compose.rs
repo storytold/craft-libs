@@ -27,7 +27,7 @@ use kurbo::{BezPath, Rect, Shape as _};
 
 use super::geom::{self, ClipPath, GeomError, Shape};
 use super::notes::PageNotes;
-use super::policy::{Cut, ItemTrace, Leaf, ListTrace, RegionTrace, Trace, overlaps, shown};
+use super::policy::{Cut, ItemTrace, Leaf, ListTrace, Masked, RegionTrace, Trace, overlaps, shown};
 use super::{BlendMode, DisplayList, FillItem, FillRule, GroupItem, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 
@@ -232,7 +232,7 @@ fn flatten_group(
     let mut nodes = Vec::new();
     for &i in members {
         b.top = i;
-        if let Some(n) = b.node(&list.items[i], false)? {
+        if let Some(n) = b.node(&list.items[i], Masked::default())? {
             nodes.push(n);
         }
     }
@@ -667,10 +667,10 @@ impl<'a> Builder<'a> {
         Some(Node::Leaf(self.shapes.len() - 1))
     }
 
-    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, masked: bool) -> Result<Option<Node>, FlattenError> {
+    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, masked: Masked) -> Result<Option<Node>, FlattenError> {
         let source = match paint {
             Paint::Solid(color) => match Source::new(color, overprint, self.inks)? {
-                Some(s) => (!masked).then_some(s),
+                Some(s) => (!masked.any).then_some(s),
                 None => return Ok(None),
             },
             Paint::Gradient { .. } => None,
@@ -688,7 +688,7 @@ impl<'a> Builder<'a> {
         outer
     }
 
-    fn node(&mut self, item: &Item, masked: bool) -> Result<Option<Node>, FlattenError> {
+    fn node(&mut self, item: &Item, masked: Masked) -> Result<Option<Node>, FlattenError> {
         match item {
             Item::Fill(f) => self.painted(&f.path, f.rule, &f.paint, f.overprint, masked),
             Item::Text(t) => {
@@ -708,7 +708,7 @@ impl<'a> Builder<'a> {
                     self.clip_stack.push(self.clips.len());
                     self.clips.push(ClipPath { path: clip.clone(), rule: g.clip_rule });
                 }
-                let masked = masked || g.mask.is_some();
+                let masked = masked.within(g, self.notes);
                 let (plain_path, knockout_path) = (self.plain_path, self.knockout_path);
                 self.plain_path &= g.opacity >= 1.0 && g.blend == BlendMode::Normal;
                 self.knockout_path |= g.knockout;

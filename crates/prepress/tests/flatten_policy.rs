@@ -23,7 +23,8 @@ use craft_prepress::flatten::kurbo::{Affine, Point, Rect, Shape};
 use craft_prepress::flatten::write::{WriteError, draw};
 use craft_prepress::flatten::{
     BlendMode, FillItem, FillRule, FlattenDocumentError, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenSettings,
-    GradientGeometry, GroupItem, ImageItem, ImageSpace, Item, OverLimit, PageRegions, Paint, RegionKind, SpotOverlaps, analyze_pages, flatten_pages,
+    GradientGeometry, GroupItem, ImageItem, ImageSpace, Item, Mask, MaskKind, OverLimit, PageRegions, Paint, RegionKind, SpotOverlaps, analyze_pages,
+    flatten_pages,
 };
 use craft_prepress::pdfx1a::flatten_x1a_pages;
 use craft_prepress::{Alternate, CmsConversion, Ink, InkColor, InkId, InkSet, Options, Overprint, Process, Spot, plates, to_pdf_color};
@@ -196,12 +197,17 @@ fn group(opacity: f32, multiply: bool, children: Vec<Item>) -> Item {
 /// A page per list of paints.
 fn pdf(size: f32, inks: &InkSet, pages: &[Vec<Painted>]) -> Vec<u8> {
     let cms = CmsConversion::fogra39();
+    document(size, pages, |s, paints| paints.iter().for_each(|p| p.draw(s, inks, &cms)))
+}
+
+/// A page per element of `pages`, drawn by `draw`.
+fn document<P>(size: f32, pages: &[P], draw: impl Fn(&mut Surface<'_>, &P)) -> Vec<u8> {
     let settings = SerializeSettings { no_device_cs: false, group_color_space: GroupColorSpace::Cmyk, ..SerializeSettings::default() };
     let mut writer = Writer::new(settings, Metadata::default());
-    for paints in pages {
+    for content in pages {
         let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(size, size).unwrap());
         let mut s = page.surface();
-        paints.iter().for_each(|p| p.draw(&mut s, inks, &cms));
+        draw(&mut s, content);
         s.finish();
         page.finish();
     }
@@ -423,6 +429,69 @@ fn pages_come_in_list_order_with_their_own_settings() {
         let opts = FlattenPagesOptions { pages: Some(bad), ..opts.clone() };
         assert!(matches!(flatten_pages(&source, &opts, &mut |_, _| {}), Err(FlattenDocumentError::PageRange { .. })));
         assert!(matches!(analyze_pages(&source, &opts, &mut |_, _| {}), Err(FlattenDocumentError::PageRange { .. })));
+    }
+}
+
+#[test]
+fn art_a_soft_mask_fades_gets_the_gradient_resolution() {
+    let inks = inks(0);
+    let black = |t: f32| InkColor::Tints(vec![(InkId::process(Process::Black), t)]);
+    let square = Rect::new(20.0, 20.0, 80.0, 80.0);
+    let fill = |r: Rect, paint| Item::Fill(FillItem { path: r.to_path(0.1), rule: FillRule::NonZero, paint, overprint: Overprint::default() });
+    let flat = || fill(square, Paint::Solid(black(1.0)));
+    let fade = |r: Rect| {
+        let geometry =
+            GradientGeometry::Axial { start: Point::new(r.x0, r.y0), end: Point::new(r.x1, r.y0), extend: [true, true], transform: Affine::IDENTITY };
+        fill(r, Paint::Gradient { stops: vec![(0.0, black(0.0)), (1.0, black(1.0))], geometry })
+    };
+    let picture = |r: Rect, smask: Option<[u8; 4]>| {
+        Item::Image(ImageItem {
+            space: ImageSpace::Gray,
+            size: (2, 2),
+            samples: vec![90; 4].into(),
+            transform: Affine::new([r.width(), 0.0, 0.0, r.height(), r.x0, r.y0]),
+            smask: smask.map(|a| a.to_vec().into()),
+            overprint: Overprint::default(),
+            jpeg: None,
+        })
+    };
+    let masked = |kind, mask: Vec<Item>, transfer: Option<Vec<u8>>, child: Item| {
+        let Item::Group(content) = group(1.0, false, mask) else { unreachable!() };
+        let mask = Mask { kind, group: GroupItem { isolated: true, ..content }, backdrop: None, transfer: transfer.map(Into::into) };
+        let Item::Group(outer) = group(1.0, false, vec![child]) else { unreachable!() };
+        Item::Group(GroupItem { mask: Some(Box::new(mask)), ..outer })
+    };
+    let half = Rect::new(20.0, 20.0, 50.0, 80.0);
+    use MaskKind::{Alpha, Luminosity};
+    // The page, and the resolutions of its pictures in ascending order.
+    let cases: Vec<(&str, Vec<Item>, Vec<f32>)> = vec![
+        ("an image that fades", vec![picture(square, Some([0, 90, 180, 255]))], vec![36.0]),
+        ("an image at one opacity", vec![picture(square, Some([128; 4]))], vec![72.0]),
+        ("an image cut out", vec![picture(square, Some([0, 255, 255, 0]))], vec![72.0]),
+        ("an image in a group at one opacity", vec![group(0.5, false, vec![picture(square, None)])], vec![72.0]),
+        ("a mask with a gradient", vec![masked(Luminosity, vec![fade(square)], None, flat())], vec![36.0]),
+        ("a mask with a gradient, all one value", vec![masked(Luminosity, vec![fade(square)], Some(vec![99; 256]), flat())], vec![72.0]),
+        ("a mask with a flat shape", vec![masked(Luminosity, vec![fill(half, Paint::Solid(black(0.2)))], None, flat())], vec![72.0]),
+        ("the shape of a gradient", vec![masked(Alpha, vec![fade(half)], None, flat())], vec![72.0]),
+        ("the shape of an image that fades", vec![masked(Alpha, vec![picture(square, Some([0, 90, 180, 255]))], None, flat())], vec![36.0]),
+        ("a mask in a mask", vec![masked(Alpha, vec![masked(Luminosity, vec![fade(square)], None, flat())], None, flat())], vec![36.0]),
+        (
+            "a shadow beside an image",
+            vec![picture(half, Some([0, 90, 180, 255])), group(0.5, false, vec![picture(Rect::new(50.0, 20.0, 80.0, 80.0), None)])],
+            vec![36.0, 72.0],
+        ),
+        ("a shadow under an opaque shape", vec![picture(square, Some([0, 90, 180, 255])), flat()], vec![]),
+    ];
+    let cms = CmsConversion::fogra39();
+    let pages: Vec<Vec<Item>> = cases.iter().map(|(_, items, _)| items.clone()).collect();
+    let source = document(100.0, &pages, |s, items| draw(s, &inks, items, &cms, PdfVersion::Pdf17).unwrap());
+    let (_, report) = flattened(&source, FlattenSettings { gradient_dpi: Some(36.0), ..settings() });
+    let (_, plain) = flattened(&source, settings());
+    for (i, (name, _, want)) in cases.iter().enumerate() {
+        let mut found: Vec<f32> = pictures(&report.regions[i].1).into_iter().map(|p| p.1).collect();
+        found.sort_by(f32::total_cmp);
+        assert_eq!(found, *want, "{name}");
+        assert!(pictures(&plain.regions[i].1).iter().all(|p| p.1 == 72.0), "{name}: without a gradient resolution");
     }
 }
 

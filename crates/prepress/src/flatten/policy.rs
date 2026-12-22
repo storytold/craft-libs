@@ -15,7 +15,8 @@ use super::process::{self, Spots};
 use super::raster::picture_ppi;
 use super::write::max_colorants;
 use super::{
-    ComplexReason, ComplexRegion, DisplayList, FlattenError, FlattenOptions, FlattenSweepLimits, Flattened, ImageItem, ImageSpace, Item, Paint,
+    ComplexReason, ComplexRegion, DisplayList, FlattenError, FlattenOptions, FlattenSweepLimits, Flattened, GroupItem, ImageItem, ImageSpace, Item,
+    Mask, MaskKind, Paint,
 };
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 
@@ -33,14 +34,18 @@ use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlattenSettings {
-    /// How transparent art is cut, and the resolution of pictures no gradient reaches.
+    /// How transparent art is cut, and the resolution of pictures [`Self::gradient_dpi`] isn't for.
     pub cut: FlattenOptions,
-    /// The resolution of pictures a gradient, mesh or function-based shading reaches, and the
-    /// one the page's function-based and mesh shadings are sampled at. `None`, or a value that
-    /// isn't a positive number, uses [`FlattenOptions::raster_dpi`] and
+    /// The resolution of pictures that show a gradient, a mesh or function-based shading, or art
+    /// a soft mask fades, such as a shadow, a glow or a feathered edge; and the one the page's
+    /// function-based and mesh shadings are sampled at. A soft mask with one value everywhere is
+    /// an opacity, and one that only cuts out a shape is a clip: neither counts. An image whose
+    /// own soft mask has values between on and off does.
+    ///
+    /// `None`, or a value that isn't a positive number, uses [`FlattenOptions::raster_dpi`] and
     /// [`ReadOptions::raster_dpi`](super::pdf::ReadOptions::raster_dpi). When it differs from
-    /// [`FlattenOptions::raster_dpi`], touching regions with and without a gradient become
-    /// separate pictures instead of one.
+    /// [`FlattenOptions::raster_dpi`], touching regions of the two resolutions become separate
+    /// pictures instead of one.
     pub gradient_dpi: Option<f32>,
     /// A stroke no region cuts is written as a stroke with its path, width, caps, joins, miter
     /// limit and dashes, instead of as its outline. A stroke of width 0 is written 0.1 points
@@ -173,7 +178,8 @@ pub struct Reach {
     pub gradient: bool,
     /// A raster image, or a tiling pattern read as one.
     pub image: bool,
-    /// A soft mask, or an image with one.
+    /// A soft mask, or an image with one. Also a mask that is an opacity or a clip, which doesn't
+    /// count for [`FlattenSettings::gradient_dpi`].
     pub soft_mask: bool,
 }
 
@@ -193,15 +199,50 @@ pub struct SpotConversion {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Leaf {
     pub reach: Reach,
+    /// A soft mask fades it ([`Masked::fades`], [`PageNotes::is_fading`]).
+    pub fades: bool,
     /// The inks it puts on the page somewhere.
     pub inks: BTreeSet<InkId>,
     /// Nothing under it shows.
     pub hides: bool,
 }
 
+/// The soft masks around an item.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Masked {
+    /// There is one.
+    pub any: bool,
+    /// One of them changes gradually ([`mask_fades`]).
+    pub fades: bool,
+}
+
+impl Masked {
+    /// For the children of `group`, itself inside `self`.
+    pub fn within(self, group: &GroupItem, notes: &PageNotes) -> Self {
+        let mask = group.mask.as_deref();
+        Self { any: self.any || mask.is_some(), fades: self.fades || mask.is_some_and(|m| mask_fades(m, notes)) }
+    }
+}
+
+/// Whether the values of `mask` change gradually somewhere: not for one value everywhere, which
+/// is an opacity, nor for steps between flat values, which are a clip.
+fn mask_fades(mask: &Mask, notes: &PageNotes) -> bool {
+    // An image's colors count as a gradual change without looking at them.
+    fn changes(item: &Item, luminosity: bool, notes: &PageNotes) -> bool {
+        match item {
+            Item::Fill(f) => luminosity && matches!(f.paint, Paint::Gradient { .. }),
+            Item::Text(t) => luminosity && matches!(t.paint, Paint::Gradient { .. }),
+            Item::Image(im) => luminosity || im.smask.as_ref().is_some_and(|a| notes.is_fading(a)),
+            Item::Group(g) => g.mask.as_deref().is_some_and(|m| mask_fades(m, notes)) || g.children.iter().any(|c| changes(c, luminosity, notes)),
+        }
+    }
+    let flat = mask.transfer.as_ref().is_some_and(|t| t.iter().all(|v| Some(v) == t.first()));
+    !flat && mask.group.children.iter().any(|c| changes(c, mask.kind == MaskKind::Luminosity, notes))
+}
+
 impl Leaf {
-    /// Of `paint`, inside a soft mask when `masked`.
-    pub fn paint(paint: &Paint, overprint: Overprint, masked: bool, set: &InkSet) -> Self {
+    /// Of `paint`, inside the soft masks `masked`.
+    pub fn paint(paint: &Paint, overprint: Overprint, masked: Masked, set: &InkSet) -> Self {
         let mut inks = BTreeSet::new();
         let mut gradient = false;
         match paint {
@@ -211,10 +252,10 @@ impl Leaf {
                 stops.iter().for_each(|(_, color)| color_inks(color, set, &mut inks));
             }
         }
-        Self { reach: Reach { gradient, image: false, soft_mask: masked }, inks, hides: !masked && !overprint.fill }
+        Self { reach: Reach { gradient, image: false, soft_mask: masked.any }, fades: masked.fades, inks, hides: !masked.any && !overprint.fill }
     }
 
-    pub fn image(im: &ImageItem, masked: bool, set: &InkSet, notes: &PageNotes) -> Self {
+    pub fn image(im: &ImageItem, masked: Masked, set: &InkSet, notes: &PageNotes) -> Self {
         let shading = notes.is_shading(&im.samples);
         let inks = match &im.space {
             ImageSpace::Gray => BTreeSet::from([InkId::process(Process::Black)]),
@@ -222,15 +263,22 @@ impl Leaf {
             ImageSpace::Inks(ids) => ids.iter().copied().filter(|id| set.get(*id).is_some()).collect(),
         };
         // A shading's alpha is the shape it paints; a placed image's is a soft mask.
-        let reach = Reach { gradient: shading, image: !shading, soft_mask: masked || (im.smask.is_some() && !shading) };
-        Self { reach, inks, hides: !masked && im.smask.is_none() && !im.overprint.fill }
+        let reach = Reach { gradient: shading, image: !shading, soft_mask: masked.any || (im.smask.is_some() && !shading) };
+        let fades = masked.fades || im.smask.as_ref().is_some_and(|a| notes.is_fading(a));
+        Self { reach, fades, inks, hides: !masked.any && im.smask.is_none() && !im.overprint.fill }
     }
 
     pub fn join(&mut self, other: &Self) {
         self.reach.gradient |= other.reach.gradient;
         self.reach.image |= other.reach.image;
         self.reach.soft_mask |= other.reach.soft_mask;
+        self.fades |= other.fades;
         self.inks.extend(&other.inks);
+    }
+
+    /// Whether [`FlattenSettings::gradient_dpi`] is for it.
+    fn is_smooth(&self) -> bool {
+        self.reach.gradient || self.fades
     }
 
     fn has_spot(&self) -> bool {
@@ -261,8 +309,9 @@ pub(super) fn overlaps<'l>(leaves: impl IntoIterator<Item = &'l Leaf>) -> bool {
 pub(super) struct Cut<'a> {
     pub limits: FlattenSweepLimits,
     pub notes: &'a PageNotes,
-    /// Regions with and without a gradient don't merge.
-    pub gradients_apart: bool,
+    /// Regions with a resolution of their own ([`FlattenSettings::gradient_dpi`]) and others
+    /// don't merge.
+    pub smooth_apart: bool,
     /// Overlaps with a spot ink and other regions don't merge.
     pub spots_apart: bool,
     pub trace: Trace,
@@ -270,12 +319,12 @@ pub(super) struct Cut<'a> {
 
 impl<'a> Cut<'a> {
     pub fn new(limits: FlattenSweepLimits, notes: &'a PageNotes) -> Self {
-        Self { limits, notes, gradients_apart: false, spots_apart: false, trace: Trace::default() }
+        Self { limits, notes, smooth_apart: false, spots_apart: false, trace: Trace::default() }
     }
 
     /// Regions of one class merge where they touch. Classes are painted in ascending order.
     pub fn class(&self, region: &RegionTrace) -> (bool, bool) {
-        (self.gradients_apart && !region.leaf.reach.gradient, self.spots_apart && region.overlap && region.leaf.has_spot())
+        (self.smooth_apart && !region.leaf.is_smooth(), self.spots_apart && region.overlap && region.leaf.has_spot())
     }
 }
 
@@ -345,10 +394,10 @@ pub(super) fn prepare(
     let line_dpi = settings.cut.raster_dpi;
     let gradient_dpi = settings.gradient().unwrap_or(line_dpi);
     let mut cut =
-        Cut { gradients_apart: gradient_dpi != line_dpi, spots_apart: settings.spot_overlaps == SpotOverlaps::ToProcess, ..Cut::new(*limits, notes) };
+        Cut { smooth_apart: gradient_dpi != line_dpi, spots_apart: settings.spot_overlaps == SpotOverlaps::ToProcess, ..Cut::new(*limits, notes) };
     let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
     let mut trace = cut.trace;
-    let asked = |t: &RegionTrace| if t.leaf.reach.gradient { gradient_dpi } else { line_dpi };
+    let asked = |t: &RegionTrace| if t.leaf.is_smooth() { gradient_dpi } else { line_dpi };
     let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };
     if settings.outline_text && flat.report.flattened > 0 {
         flat.items.iter_mut().for_each(outline_text);
@@ -423,7 +472,7 @@ fn outline_text(item: &mut Item) {
 /// The painted shapes of the display list's items: the item, where the shape can show, and what
 /// it holds.
 fn leaves(list: &DisplayList, notes: &PageNotes) -> Vec<(usize, Rect, Leaf)> {
-    fn walk(item: &Item, masked: bool, clip: Rect, set: &InkSet, notes: &PageNotes, add: &mut dyn FnMut(Rect, Leaf)) {
+    fn walk(item: &Item, masked: Masked, clip: Rect, set: &InkSet, notes: &PageNotes, add: &mut dyn FnMut(Rect, Leaf)) {
         match item {
             Item::Fill(f) => add(f.path.bounding_box().intersect(clip), Leaf::paint(&f.paint, f.overprint, masked, set)),
             Item::Text(t) => add(t.outlines.bounding_box().intersect(clip), Leaf::paint(&t.paint, t.overprint, masked, set)),
@@ -433,13 +482,14 @@ fn leaves(list: &DisplayList, notes: &PageNotes) -> Vec<(usize, Rect, Leaf)> {
             }
             Item::Group(g) => {
                 let clip = g.clip.as_ref().map_or(clip, |c| clip.intersect(c.bounding_box()));
-                g.children.iter().for_each(|c| walk(c, masked || g.mask.is_some(), clip, set, notes, add));
+                let masked = masked.within(g, notes);
+                g.children.iter().for_each(|c| walk(c, masked, clip, set, notes, add));
             }
         }
     }
     let mut out = Vec::new();
     for (i, item) in list.items.iter().enumerate() {
-        walk(item, false, list.page, &list.inks, notes, &mut |bounds, leaf| out.push((i, bounds, leaf)));
+        walk(item, Masked::default(), list.page, &list.inks, notes, &mut |bounds, leaf| out.push((i, bounds, leaf)));
     }
     out
 }
