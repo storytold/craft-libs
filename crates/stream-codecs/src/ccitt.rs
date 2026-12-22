@@ -1,9 +1,11 @@
-//! CCITT fax for `CCITTFaxDecode` (ISO 32000-2 §7.4.6): Group 4 (ITU-T T.6) encoding, with `/K -1`,
-//! and decoding of Group 3 (T.4) and Group 4. The coding is the `fax` crate's and the decoding the
-//! `hayro-ccitt` crate's; this module checks what they are given and bounds what they give.
+//! CCITT fax for `CCITTFaxDecode` (ISO 32000-2 §7.4.6): encoding as Group 4 (ITU-T T.6), with
+//! `/K -1`, and as one-dimensional Group 3 (T.4), with `/K 0`; and decoding of Group 3 and Group 4.
+//! The Group 4 coding and T.4's code tables are the `fax` crate's and the decoding the `hayro-ccitt`
+//! crate's; this module finds the runs of a Group 3 row, checks what those crates are given and
+//! bounds what they give.
 
 use fax::encoder::Encoder;
-use fax::{Color, VecWriter};
+use fax::{BitWriter, Bits, Color, VecWriter, maps};
 
 use crate::CodecError;
 
@@ -50,7 +52,97 @@ pub fn encode_g4(data: &[u8], columns: u32, rows: u32) -> Result<Vec<u8>, CodecE
     }
 }
 
-/// The widest row [`decode_ccitt_within`] decodes: its row buffer stays within 128 KiB.
+/// `rows` rows of `columns` 1-bit samples, packed as [`encode_g4`] takes them, encoded as CCITT
+/// Group 3, one-dimensional (ITU-T T.4 §4.1, Modified Huffman).
+///
+/// The stream decodes with `/K 0` and `/Columns` in `/DecodeParms` and the defaults of ISO 32000-2
+/// Table 11 for the rest:
+///
+/// - `/EndOfLine false`: there are no end-of-line codes between the rows.
+/// - `/EncodedByteAlign false`: a row starts at the bit after the one before it.
+/// - `/EndOfBlock true`: the rows end with a return to control (RTC, six end-of-line codes), the
+///   end-of-block pattern a reader expects by default. `/Rows` is then optional; with it, a reader
+///   may stop at that many rows instead, and finds the same rows.
+/// - `/BlackIs1 false`: a 0 bit is coded black and a 1 bit white, so an image keeps its colour
+///   space and decode array.
+///
+/// Bytes after the last row are ignored, as are the bits that pad a row to a whole byte.
+///
+/// The output can be several times the size of the input for noisy or dithered images (about 4.5
+/// times for samples that alternate), so a writer may want to compare it with another codec's.
+///
+/// Errors: no rows or columns, or rows wider than [`MAX_CCITT_COLUMNS`]
+/// ([`CodecError::Unsupported`]); fewer bytes than the rows need ([`CodecError::Corrupt`]). T.4's
+/// run codes set no limit on a row's width: this one is what [`decode_ccitt_within`] reads back.
+pub fn encode_g3(data: &[u8], columns: u32, rows: u32) -> Result<Vec<u8>, CodecError> {
+    if !(1..=MAX_CCITT_COLUMNS).contains(&columns) {
+        return Err(CodecError::Unsupported(format!("CCITT Group 3 encoding of rows {columns} samples wide")));
+    }
+    if rows == 0 {
+        return Err(CodecError::Unsupported("CCITT Group 3 encoding of an image without rows".into()));
+    }
+    // u32 to usize: wasm32 and up have at least 32-bit usize.
+    let width = columns as usize;
+    let stride = width.div_ceil(8);
+    let samples = usize::try_from(rows).ok().and_then(|r| r.checked_mul(stride)).and_then(|n| data.get(..n)).ok_or_else(|| CodecError::Corrupt {
+        filter: "CCITTFaxDecode",
+        detail: format!("{} bytes for {rows} rows of {columns} samples", data.len()),
+    })?;
+    let mut out = VecWriter::new();
+    for row in samples.chunks_exact(stride) {
+        // A row's first run is white, of no samples when the row starts black.
+        let (mut color, mut run) = (Color::White, 0u32);
+        for x in 0..width {
+            let white = row.get(x / 8).is_some_and(|b| b & (0x80 >> (x % 8)) != 0);
+            let pel = if white { Color::White } else { Color::Black };
+            if pel != color {
+                write_run(&mut out, color, run)?;
+                (color, run) = (pel, 0);
+            }
+            run += 1;
+        }
+        write_run(&mut out, color, run)?;
+    }
+    (0..6).for_each(|_| write_code(&mut out, maps::EOL));
+    Ok(out.finish())
+}
+
+/// The longest run a make-up code stands for (T.4 Table 3b).
+const LONGEST_MAKE_UP: u32 = 2560;
+
+/// A run of `run` samples of `color` in T.4's codes: the longest make-up code as often as it fits,
+/// the make-up code for the 64s left if there are any, and the terminating code for the rest, 0
+/// included.
+fn write_run(out: &mut VecWriter, color: Color, run: u32) -> Result<(), CodecError> {
+    let table: fn(u16) -> Option<Bits> = match color {
+        Color::White => maps::white::encode,
+        Color::Black => maps::black::encode,
+    };
+    let mut write = |length: u32| -> Result<(), CodecError> {
+        let code = u16::try_from(length).ok().and_then(table);
+        let code = code.ok_or_else(|| CodecError::Unsupported(format!("CCITT Group 3 encoding of a run of {length}")))?;
+        write_code(out, code);
+        Ok(())
+    };
+    for _ in 0..run / LONGEST_MAKE_UP {
+        write(LONGEST_MAKE_UP)?;
+    }
+    let left = run % LONGEST_MAKE_UP;
+    if left >= 64 {
+        write(left - left % 64)?;
+    }
+    write(left % 64)
+}
+
+/// `code` after what `out` holds. `VecWriter` writes to memory: its error type has no values.
+fn write_code(out: &mut VecWriter, code: Bits) {
+    if let Err(never) = out.write(code) {
+        match never {}
+    }
+}
+
+/// The widest row [`decode_ccitt_within`] decodes, its row buffer staying within 128 KiB, and
+/// [`encode_g3`] encodes.
 pub const MAX_CCITT_COLUMNS: u32 = 1 << 20;
 
 /// A `CCITTFaxDecode` stream's `/DecodeParms` (ISO 32000-2 Table 11). [`Default`] gives the
@@ -395,6 +487,81 @@ mod tests {
         assert_eq!(decode(&g4, MAX_G4_COLUMNS, 2), unpack(&widest, MAX_G4_COLUMNS, 2));
     }
 
+    fn g3(columns: u32) -> CcittParams {
+        CcittParams { k: 0, columns: i64::from(columns), ..CcittParams::default() }
+    }
+
+    /// `picture`, rows of runs, white first, comes back from its Group 3 coding: with bytes after it
+    /// and room for more rows than it has, so only the end-of-block code ends them, and by `/Rows`
+    /// with `/EndOfBlock false`.
+    fn assert_group_3_round_trips(picture: &[Vec<u32>], columns: u32, case: &str) {
+        let (data, rows) = (pack(picture, columns), picture.len() as u32);
+        let coded = encode_g3(&data, columns, rows).unwrap();
+        // Bytes that start with a 1: zeros after the padding could read as a seventh end-of-line code.
+        let more = [coded.as_slice(), &[0xFF; 4]].concat();
+        let raw = decode_ccitt_raw(&more, &g3(columns), rows + 8).unwrap();
+        assert_eq!((raw.rows_decoded, raw.bytes_consumed, raw.error), (rows, coded.len(), None), "{case}, {columns} × {rows}");
+        assert!(raw.data == data, "{case}, {columns} × {rows}, by the end-of-block code");
+        let by_rows = CcittParams { rows: i64::from(rows), end_of_block: false, ..g3(columns) };
+        let mut work = u64::MAX;
+        let decoded = decode_ccitt_within(&coded, &by_rows, rows + 8, &mut work).unwrap();
+        assert!(decoded == data, "{case}, {columns} × {rows}, by /Rows");
+    }
+
+    /// Every terminating and make-up code in both colours, each in a row of its own.
+    #[test]
+    fn every_group_3_run_code_round_trips() {
+        let columns = 2700u32;
+        let runs = (0u32..64).chain((64..=2560).step_by(64));
+        let picture: Vec<_> = runs.flat_map(|n| [vec![n, columns - n], vec![0, n.max(1), columns - n.max(1)]]).collect();
+        assert_group_3_round_trips(&picture, columns, "one code a row");
+    }
+
+    /// Widths on each side of a byte, of a make-up code and of the longest one, and random ones:
+    /// rows of one colour, of single samples starting with either colour, and of random runs from
+    /// one sample to several of the longest make-up code.
+    #[test]
+    fn group_3_rows_of_any_width_round_trip() {
+        let mut random = craft_testkit::rng::XorShift64::new(0x0074_2E34).unwrap();
+        let edges = [1, 2, 7, 8, 9, 63, 64, 65, 127, 128, 129, 1727, 1728, 1729, 2559, 2560, 2561, 2623, 2624, 2625, 5120, 5121, 7743];
+        let widths: Vec<u32> = edges.into_iter().chain((0..24).map(|_| 1 + random.below(4000) as u32)).collect();
+        for columns in widths {
+            let mut picture = vec![vec![columns], vec![0, columns], vec![1; columns as usize]];
+            picture.push(std::iter::once(0).chain(vec![1; columns as usize]).collect());
+            for longest in [3, 70, 700, 6000] {
+                let (mut runs, mut left) = (Vec::new(), columns);
+                if random.below(2) == 0 {
+                    runs.push(0);
+                }
+                while left > 0 {
+                    let run = left.min(1 + random.below(longest) as u32);
+                    runs.push(run);
+                    left -= run;
+                }
+                picture.push(runs);
+            }
+            assert_group_3_round_trips(&picture, columns, "mixed rows");
+        }
+        assert_group_3_round_trips(&[vec![0, MAX_CCITT_COLUMNS]], MAX_CCITT_COLUMNS, "the widest row");
+    }
+
+    #[test]
+    fn group_3_ignores_padding_bits_and_trailing_bytes() {
+        let data = [0b1010_1111, 0b0101_0000, 0b1110_1010, 0xAB, 0xCD];
+        let coded = encode_g3(&data, 3, 3).unwrap();
+        assert_eq!(decode_ccitt(&coded, &g3(3), 9).unwrap(), [0b1010_0000, 0b0100_0000, 0b1110_0000]);
+    }
+
+    #[test]
+    fn what_group_3_cannot_encode_is_an_error() {
+        assert!(matches!(encode_g3(&[0; 8], 0, 1), Err(CodecError::Unsupported(_))));
+        assert!(matches!(encode_g3(&[0; 8], 8, 0), Err(CodecError::Unsupported(_))));
+        let too_wide = vec![0; (MAX_CCITT_COLUMNS as usize + 1).div_ceil(8)];
+        assert!(matches!(encode_g3(&too_wide, MAX_CCITT_COLUMNS + 1, 1), Err(CodecError::Unsupported(_))));
+        assert!(matches!(encode_g3(&[0; 3], 16, 2), Err(CodecError::Corrupt { .. })), "two rows of 16 need 4 bytes");
+        assert!(matches!(encode_g3(&[], 1, u32::MAX), Err(CodecError::Corrupt { .. })));
+    }
+
     /// Rows of `columns` samples built from `runs`: alternating white and black runs one longer
     /// than those values (so never empty, even when shrinking makes them all 0), repeated until the
     /// rows are full; or, with `noise`, the bytes of `runs` as they are.
@@ -679,6 +846,7 @@ mod tests {
             encoded_byte_align in proptest::bool::ANY,
         ) {
             let _ = encode_g4(&data, columns, rows);
+            let _ = encode_g3(&data, columns, rows);
             let p = CcittParams { k, columns: i64::from(columns), end_of_line, encoded_byte_align, ..CcittParams::default() };
             if let Ok(out) = decode_ccitt(&data, &p, rows) {
                 proptest::prop_assert!(out.len() <= (columns as usize).div_ceil(8) * rows as usize);

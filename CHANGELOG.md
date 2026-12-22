@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-stream-codecs, craft-pdf: CCITT Group 3 encoding
+
+- `encode_g3` encodes rows of 1-bit samples as one-dimensional CCITT Group 3 for `CCITTFaxDecode` with `/K 0` and
+  `/Columns`, the other parameters at their defaults. `craft_pdf::filters` re-exports it beside `encode_g4`.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
