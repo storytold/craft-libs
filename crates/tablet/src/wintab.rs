@@ -150,6 +150,9 @@ trait Context {
     /// The packet position on the screen, by the area the driver gave the context.
     #[cfg(feature = "egui")]
     fn to_screen(&self, at: (i32, i32)) -> (f64, f64);
+    /// Reads the context's settings again, after the driver changed them.
+    #[cfg(feature = "egui")]
+    fn refresh(&self);
 }
 
 impl<P: wintab::Packet> Context for wintab::Context<P>
@@ -173,6 +176,11 @@ where
     #[cfg(feature = "egui")]
     fn to_screen(&self, at: (i32, i32)) -> (f64, f64) {
         wintab::Context::to_screen(self, at.0, at.1)
+    }
+
+    #[cfg(feature = "egui")]
+    fn refresh(&self) {
+        wintab::Context::refresh(self);
     }
 }
 
@@ -403,6 +411,12 @@ pub(crate) fn take_path() -> (Vec<Move>, Vec<Place>, Option<(i32, i32)>) {
     PATH.with_borrow_mut(PenPath::take)
 }
 
+/// Forgets the window's moves and the pen's places, for a context that maps the pen another way.
+#[cfg(feature = "egui")]
+fn clear_path() {
+    let _ = PATH.try_with(|path| path.try_borrow_mut().map(|mut path| *path = PenPath::new()));
+}
+
 /// Puts back the pen's places a frame did not use, for the next one.
 #[cfg(feature = "egui")]
 pub(crate) fn keep_places(places: Vec<Place>) {
@@ -436,6 +450,14 @@ impl State {
         }
         if notices.info_changed {
             reports.extend(self.close().map(|sample| sample.map(crate::Reading::from)));
+        }
+        // The driver can map the pen to the screen another way now: the places from the old mapping are dropped.
+        #[cfg(feature = "egui")]
+        if notices.updated
+            && let Some(open) = &self.open
+        {
+            open.context.refresh();
+            clear_path();
         }
         if self.open.is_none() && due(self.open_failed, now) {
             self.reopen(now);
@@ -482,7 +504,7 @@ impl State {
                 CONTEXT.set(Some(open.context.id()));
                 // The new context can map the pen to the screen another way: the old one's places are not its stroke's.
                 #[cfg(feature = "egui")]
-                let _ = PATH.try_with(|path| path.try_borrow_mut().map(|mut path| *path = PenPath::new()));
+                clear_path();
                 self.open = Some(open);
                 self.open_failed = None;
                 self.on_top = None;

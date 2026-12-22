@@ -635,7 +635,10 @@ fn add_places(
                     let here = moves[nr].origin;
                     moves = &moves[nr + 1..];
                     origin = Some(here);
-                    if let Some(nr) = nearest(&places, screen(pos, here)) {
+                    // With no button held, a move is a hover: it can only pass the hover before a stroke's first touch,
+                    // which the stroke's press is to find.
+                    let reach = if down { places.len() } else { places.iter().position(|p| p.contact).unwrap_or(places.len()) };
+                    if let Some(nr) = nearest(&places[..reach], screen(pos, here)) {
                         let used: Vec<_> = places.drain(..=nr).collect();
                         if down && let Some((place, before)) = used.split_last() {
                             out.extend(before.iter().filter(|p| p.contact).map(|p| client(p.at, here)));
@@ -1537,6 +1540,17 @@ mod reading_tests {
         let (down, rest) = places_for(&[], places, Some(ORIGIN), &mut events, false);
         assert!(!down && rest.is_empty());
         assert_eq!(client(&events), [None, Some((360, 330)), Some((400, 350)), None]);
+    }
+
+    /// A hover move to where a quick stroke then starts and ends, in one frame: the hover does not use up the stroke.
+    #[test]
+    fn a_hover_before_a_quick_stroke_leaves_it_whole() {
+        let places =
+            vec![place(25.0, 25.0, false), place(30.0, 30.0, true), place(36.0, 33.0, true), place(40.0, 35.0, true), place(30.0, 30.0, false)];
+        let mut events = vec![moved(30.0, 30.0), button(30.0, 30.0, true), button(30.0, 30.0, false)];
+        let (down, rest) = places_for(&[window_move(30, 30)], places, None, &mut events, false);
+        assert!(!down && rest.is_empty());
+        assert_eq!(client(&events), [Some((300, 300)), None, Some((360, 330)), Some((400, 350)), None]);
     }
 
     /// A barrel button pressed and let go during a stroke does not end it.
