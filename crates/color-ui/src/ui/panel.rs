@@ -489,8 +489,8 @@ fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x:
 ///   rounded to whole numbers, as Photoshop's fields, and the CMYK and Grayscale ones with up to two decimals in a
 ///   scope with [`InkDecimals::Hundredths`](super::InkDecimals::Hundredths). In RGB, CMYK and Web Color, a slider dragged with Shift or
 ///   Command held moves the other channels with it, in proportion, from the values when the modifier went down.
-/// - Warnings: in the slider modes, the out-of-gamut and web-colour chips under the wells, the cubes the gamut chip
-///   only; a click takes the nearest colour.
+/// - Warnings: in the slider modes, the out-of-gamut and web-colour chips under the wells, the cubes and the wheel the
+///   gamut chip only; a click takes the nearest colour.
 /// - Ramp: in the slider modes, a `ColorRamp` of the chosen kind; a press picks for the edited well, Alt picks for the
 ///   other; Shift-click cycles the kind. A drag keeps the Current Colors ends it began with. A secondary click opens
 ///   the ramp rows as a context menu.
@@ -1157,9 +1157,9 @@ impl Body<'_> {
         top.show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 self.wells(ui);
-                // The cubes show the out-of-gamut chip only: the web-colour chip is for Web Color. A host's
+                // The cubes and the wheel show the out-of-gamut chip only: the web-colour chip is for Web Color. A host's
                 // `edited(None)` has no colour to warn about.
-                if self.enabled() && (mode.is_sliders() || mode.is_cube()) {
+                if self.enabled() && (mode.is_sliders() || mode.is_cube() || mode == ColorPanelMode::ColorWheel) {
                     self.warnings(ui, mode == ColorPanelMode::WebColorSliders);
                 }
             });
