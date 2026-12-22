@@ -2783,3 +2783,21 @@ fn css_pre_line_drops_only_the_final_line_break_of_a_block() {
     let f = parse("<p style='white-space:pre-line'>\nA\n\n</p>");
     assert_eq!(texts(&f), ["NormalNone:\nA\n"]);
 }
+
+#[test]
+fn half_marked_ruby_keeps_its_preserved_spaces() {
+    // Before a break, at the end of the paragraph and at its start. Without text it changes
+    // nothing, and line breaks at the edges of its collapsed text are source formatting.
+    let cases = [
+        (
+            "<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><ruby>x </ruby></span>\nB<span style='white-space:pre-wrap'><ruby><rt>y </rt></ruby></span></p>",
+            "NormalNone:Ax \nBy ",
+        ),
+        ("<p style='white-space:pre-wrap'><ruby>  x  </ruby></p>", "NormalNone:  x  "),
+        ("<p style='white-space:pre-line'>A <span style='white-space:pre-wrap'><ruby></ruby></span>\nB</p>", "NormalNone:A\nB"),
+        ("<p style='white-space:pre-line'><ruby>\nx\n</ruby></p>", "NormalNone:x"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}

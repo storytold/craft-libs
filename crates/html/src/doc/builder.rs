@@ -934,7 +934,12 @@ impl<'r> Builder<'r> {
         let (base, ruby) = (text(base), text(ruby));
         let f = self.fmt();
         if base.is_empty() || ruby.is_empty() {
-            self.start_para().push_text(if base.is_empty() { &ruby } else { &base }, &f);
+            let plain = if base.is_empty() { &ruby } else { &base };
+            // Only preserved text still has spaces at its edges.
+            if white_space == WhiteSpace::Preserve && !plain.is_empty() {
+                self.note_edge(white_space);
+            }
+            self.start_para().push_text(plain, &f);
             return;
         }
         self.start_para().inlines.push(Inline::Ruby { base, ruby, fmt: f });
