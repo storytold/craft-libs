@@ -1,0 +1,476 @@
+//! Bounded parsing and property routing for RDF metadata templates.
+//! Extracted from PhotoCraft #24023; field selection and UI policy remain with the caller.
+//! This property model is not a lexical round trip for ordinary metadata edits.
+use craft_xml::{El, Node};
+use std::collections::BTreeMap;
+
+/// Maximum input or expanded property budget for one template packet.
+pub const MAX_TEMPLATE_BYTES: usize = 4 * 1024 * 1024;
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const MAX_PROPERTIES: usize = 8192;
+type Namespaces = BTreeMap<String, String>;
+type PropertyKey = (String, String, String);
+
+struct Property {
+    key: PropertyKey,
+    element: El,
+}
+
+/// A packet cannot be represented by the bounded template model.
+#[derive(Debug)]
+pub struct TemplateError(String);
+
+impl std::fmt::Display for TemplateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TemplateError {}
+
+type Result<T> = std::result::Result<T, TemplateError>;
+
+fn error(message: impl Into<String>) -> TemplateError {
+    TemplateError(message.into())
+}
+
+fn scope(element: &El, inherited: &Namespaces) -> Namespaces {
+    let mut scope = inherited.clone();
+    scope.extend(element.ns_decls().map(|(prefix, uri)| (prefix.to_owned(), uri.to_owned())));
+    scope
+}
+
+fn expanded(name: &str, namespaces: &Namespaces, attribute: bool) -> Result<(String, String)> {
+    let (prefix, local) = name.split_once(':').unwrap_or(("", name));
+    let uri = if prefix == "xml" {
+        craft_xml::XML_NS.to_owned()
+    } else if prefix.is_empty() && attribute {
+        String::new()
+    } else {
+        namespaces.get(prefix).cloned().filter(|uri| !uri.is_empty()).ok_or_else(|| error("a property has no namespace"))?
+    };
+    Ok((uri, local.to_owned()))
+}
+
+fn bind_namespaces(element: &mut El, namespaces: &Namespaces) {
+    for (prefix, uri) in namespaces {
+        let name = if prefix.is_empty() { "xmlns".to_owned() } else { format!("xmlns:{prefix}") };
+        if !element.has_attr(&name) {
+            element.set_attr(&name, uri);
+        }
+    }
+}
+
+fn properties(
+    element: &El,
+    inherited: &Namespaces,
+    parent_is_rdf: bool,
+    output: &mut Vec<Property>,
+    bytes: &mut usize,
+    depth: usize,
+    subjects: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    if depth > 64 {
+        return Err(error("the packet is nested too deeply"));
+    }
+    let namespaces = scope(element, inherited);
+    let name = expanded(&element.name, &namespaces, false)?;
+    if parent_is_rdf && name != (RDF.to_owned(), "Description".to_owned()) {
+        return Err(error("this packet uses an unsupported RDF subject"));
+    }
+    if parent_is_rdf && name == (RDF.to_owned(), "Description".to_owned()) {
+        let subject = element
+            .attrs
+            .iter()
+            .find_map(|(name, value)| (expanded(name, &namespaces, true).ok() == Some((RDF.to_owned(), "about".to_owned()))).then(|| value.clone()))
+            .unwrap_or_default();
+        subjects.insert(subject.clone());
+        for (name, value) in &element.attrs {
+            if name == "xmlns" || name.starts_with("xmlns:") {
+                continue;
+            }
+            let (uri, local) = expanded(name, &namespaces, true)?;
+            if uri == craft_xml::XML_NS {
+                return Err(error("this RDF description uses an unsupported XML context"));
+            }
+            if uri == RDF {
+                if local != "about" {
+                    return Err(error("this RDF description uses an unsupported subject form"));
+                }
+                continue;
+            }
+            let mut property = El::new(name).with_text(value);
+            bind_namespaces(&mut property, &namespaces);
+            push_property(output, bytes, Property { key: (subject.clone(), uri, local), element: property })?;
+        }
+        for child in element.elements() {
+            let own = scope(child, &namespaces);
+            let (uri, local) = expanded(&child.name, &own, false)?;
+            let mut property = child.clone();
+            bind_namespaces(&mut property, &own);
+            push_property(output, bytes, Property { key: (subject.clone(), uri, local), element: property })?;
+        }
+        if output.len() > MAX_PROPERTIES {
+            return Err(error("the packet has too many properties"));
+        }
+    } else {
+        // Rebuilding descriptions drops their ancestors. Do not silently discard inherited
+        // language/base/space semantics, which can change relative RDF values.
+        if element.attrs.iter().any(|(name, _)| expanded(name, &namespaces, true).is_ok_and(|(uri, _)| uri == craft_xml::XML_NS)) {
+            return Err(error("this packet uses an unsupported inherited XML context"));
+        }
+        let is_rdf = name == (RDF.to_owned(), "RDF".to_owned());
+        for child in element.elements() {
+            properties(child, &namespaces, is_rdf, output, bytes, depth + 1, subjects)?;
+        }
+    }
+    Ok(())
+}
+
+fn push_property(output: &mut Vec<Property>, bytes: &mut usize, property: Property) -> Result<()> {
+    let total = charge_property(*bytes, &property.key.0, &property.element)?;
+    if output.len() >= MAX_PROPERTIES {
+        return Err(error("the packet has too many properties"));
+    }
+    *bytes = total;
+    output.push(property);
+    Ok(())
+}
+
+fn charge_property(bytes: usize, subject: &str, element: &El) -> Result<usize> {
+    // Namespace inheritance can duplicate input strings; charge that expanded representation,
+    // not just the original file bytes, before retaining another property.
+    let cost = element.to_xml().len().checked_add(subject.len()).and_then(|n| n.checked_add(256)).ok_or_else(|| error("the packet is too large"))?;
+    bytes.checked_add(cost).filter(|total| *total <= MAX_TEMPLATE_BYTES).ok_or_else(|| error("the expanded packet exceeds 4 MiB"))
+}
+
+fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> Result<(Vec<Property>, String)> {
+    if packet.trim().is_empty() || packet.len() > MAX_TEMPLATE_BYTES {
+        return Err(error("the XMP packet is empty or exceeds 4 MiB"));
+    }
+    let limits = craft_xml::Limits {
+        max_input: MAX_TEMPLATE_BYTES,
+        max_depth: 64,
+        max_nodes: 32768,
+        max_elements: 16384,
+        max_attrs: 256,
+        max_attrs_total: 32768,
+    };
+    let options = craft_xml::Options { doctype: craft_xml::Doctype::Reject, ..craft_xml::Options::default() }.strict().with_limits(limits);
+    let raw = options.parse(packet.as_bytes()).map_err(|why| error(why.to_string()))?;
+    let mut uris = std::collections::BTreeSet::new();
+    for element in std::iter::once(&raw).chain(raw.descendants()) {
+        uris.extend(element.ns_decls().filter(|(_, uri)| !uri.is_empty()).map(|(_, uri)| uri.to_owned()));
+    }
+    if uris.len() > 64 || uris.iter().map(String::len).sum::<usize>() > 8192 {
+        return Err(error("the packet declares too many namespaces"));
+    }
+    let mut original = Vec::new();
+    let mut subjects = std::collections::BTreeSet::new();
+    properties(&raw, &Namespaces::new(), false, &mut original, &mut 0, 0, &mut subjects)?;
+    let bindings: Vec<_> = uris
+        .into_iter()
+        .enumerate()
+        .map(|(index, uri)| {
+            let prefix = match uri.as_str() {
+                RDF => "rdf".to_owned(),
+                craft_xml::XML_NS => "xml".to_owned(),
+                "adobe:ns:meta/" => "x".to_owned(),
+                "http://purl.org/dc/elements/1.1/" => "dc".to_owned(),
+                "http://ns.adobe.com/photoshop/1.0/" => "photoshop".to_owned(),
+                "http://ns.adobe.com/xap/1.0/rights/" => "xmpRights".to_owned(),
+                "http://ns.adobe.com/xap/1.0/" => "xmp".to_owned(),
+                _ => format!("templateNs{index}"),
+            };
+            (prefix, uri)
+        })
+        .collect();
+    let names: Vec<_> = bindings.iter().map(|(prefix, uri)| (prefix.as_str(), uri.as_str())).collect();
+    let canonical = craft_xml::Canonical::new(&names);
+    let options =
+        craft_xml::Options { doctype: craft_xml::Doctype::Reject, ..craft_xml::Options::canonical(&canonical) }.strict().with_limits(limits);
+    let mut root = options.parse(packet.as_bytes()).map_err(|why| error(why.to_string()))?;
+    for (prefix, uri) in &bindings {
+        root.set_attr(&format!("xmlns:{prefix}"), uri);
+    }
+    // Only an RDF packet is a template; arbitrary well-formed XML must not clear metadata.
+    fn has_rdf(node: &El, parent: &Namespaces, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        let own = scope(node, parent);
+        expanded(&node.name, &own, false).ok() == Some((RDF.to_owned(), "RDF".to_owned()))
+            || node.elements().any(|child| has_rdf(child, &own, depth + 1))
+    }
+    if !has_rdf(&root, &Namespaces::new(), 0) {
+        return Err(error("the file is not an XMP RDF packet"));
+    }
+    let mut result = Vec::new();
+    properties(&root, &Namespaces::new(), false, &mut result, &mut 0, 0, &mut std::collections::BTreeSet::new())?;
+    if result.len() != original.len() {
+        return Err(error("the packet's property context could not be retained"));
+    }
+    for (property, original) in result.iter_mut().zip(original) {
+        if property.key != original.key {
+            return Err(error("the packet's property context could not be retained"));
+        }
+        if !editable(&property.key.1, &property.key.2) {
+            // Extension values can contain QNames whose schemas we do not know. Keep their
+            // original El and namespace scope, including nested shadowing, instead of guessing
+            // which strings need rewriting when the editable fields use canonical prefixes.
+            property.element = original.element;
+        }
+    }
+    // An empty or opaque sibling description must not hide the document's Basic fields.
+    // Prefer the default subject when it has Basic properties, then the first one with any.
+    let subject = if subjects.len() == 1 {
+        subjects.pop_first().unwrap_or_default()
+    } else if result.iter().any(|property| basic(property, "", editable)) {
+        String::new()
+    } else {
+        result.iter().find(|property| editable(&property.key.1, &property.key.2)).map(|property| property.key.0.clone()).unwrap_or_default()
+    };
+    Ok((result, subject))
+}
+
+/// Validate a complete packet before it can replace document metadata.
+pub fn validate_template(packet: &str, editable: impl Fn(&str, &str) -> bool) -> Result<()> {
+    parse_with_subject(packet, &editable).map(|_| ())
+}
+
+fn list_kind(property: &El) -> Option<(usize, Namespaces)> {
+    let namespaces = scope(property, &Namespaces::new());
+    property.children.iter().enumerate().find_map(|(index, node)| {
+        let Node::El(element) = node else { return None };
+        let own = scope(element, &namespaces);
+        let (uri, local) = expanded(&element.name, &own, false).ok()?;
+        (uri == RDF && matches!(local.as_str(), "Seq" | "Bag")).then_some((index, own))
+    })
+}
+
+fn append_list(existing: &mut El, incoming: &El) -> bool {
+    let Some((old_index, _)) = list_kind(existing) else { return false };
+    let Some((new_index, bindings)) = list_kind(incoming) else { return false };
+    let Some(Node::El(new_list)) = incoming.children.get(new_index) else { return false };
+    let Some(Node::El(old_list)) = existing.children.get_mut(old_index) else { return false };
+    for child in &new_list.children {
+        let mut child = child.clone();
+        if let Node::El(element) = &mut child {
+            bind_namespaces(element, &bindings);
+        }
+        old_list.children.push(child);
+    }
+    true
+}
+
+/// Routing for a complete template applied to an existing packet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TemplateMode {
+    /// Ignore the base packet.
+    ReplaceAll,
+    /// Replace only matching properties.
+    ReplaceMatching,
+    /// Append RDF Seq and Bag entries; replace other matching properties.
+    Append,
+}
+
+/// Apply a template using the caller's editable expanded-name predicate.
+/// The base is not read in Replace All mode. Other modes require a valid RDF packet.
+/// For a document without metadata, pass an empty RDF packet (with its RDF namespace
+/// declared); the app adapter creates such a packet before merging.
+pub fn merge_template(base: &str, template: &str, mode: TemplateMode, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
+    let (incoming, _) = parse_with_subject(template, &editable)?;
+    let (mut merged, subject) = if mode == TemplateMode::ReplaceAll { Default::default() } else { parse_with_subject(base, &editable)? };
+    // A single-subject template describes the receiving document. Preserve explicit
+    // relationships in multi-subject templates and keep Replace All independent of the base.
+    let retarget = mode != TemplateMode::ReplaceAll && incoming.first().is_some_and(|first| incoming.iter().all(|p| p.key.0 == first.key.0));
+    let mut expanded = 0usize;
+    for mut property in incoming {
+        if retarget {
+            expanded = expanded
+                .checked_add(subject.len())
+                .filter(|size| *size <= MAX_TEMPLATE_BYTES)
+                .ok_or_else(|| error("the expanded packet exceeds 4 MiB"))?;
+            property.key.0.clone_from(&subject);
+        }
+        if mode == TemplateMode::Append
+            && let Some(existing) = merged.iter_mut().find(|old| old.key == property.key)
+            && append_list(&mut existing.element, &property.element)
+        {
+            continue;
+        }
+        merged.retain(|old| old.key != property.key);
+        merged.push(property);
+    }
+    if mode != TemplateMode::ReplaceAll && !subject.is_empty() {
+        // Replacing a property must not promote a later sibling to the document subject.
+        merged.sort_by_key(|property| property.key.0 != subject);
+    }
+    let packet = packet(merged)?;
+    validate_template(&packet, editable)?;
+    Ok(packet)
+}
+
+fn packet(properties: impl IntoIterator<Item = Property>) -> Result<String> {
+    // Match the XML writer's envelope while bounding the accumulated output before
+    // the next property is appended. Only one description is serialized at a time.
+    const OPEN: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">";
+    const CLOSE: &str = "</rdf:RDF></x:xmpmeta>";
+    let mut properties = properties.into_iter().peekable();
+    if properties.peek().is_none() {
+        let rdf = El::new("rdf:RDF").with_attr("xmlns:rdf", RDF);
+        return Ok(El::new("x:xmpmeta").with_attr("xmlns:x", "adobe:ns:meta/").with_child(rdf).to_xml());
+    }
+    let mut output = OPEN.to_owned();
+    let mut expanded = 0usize;
+    for (index, Property { key: (subject, _, _), element }) in properties.enumerate() {
+        if index >= MAX_PROPERTIES {
+            return Err(error("the packet has too many properties"));
+        }
+        expanded = charge_property(expanded, &subject, &element)?;
+        // Separate descriptions keep each property's inherited namespace bindings independent.
+        let description = El::new("rdf:Description").with_attr("rdf:about", subject).with_child(element).to_xml();
+        if output.len().checked_add(description.len()).and_then(|len| len.checked_add(CLOSE.len())).is_none_or(|len| len > MAX_TEMPLATE_BYTES) {
+            return Err(error("the resulting XMP packet exceeds 4 MiB"));
+        }
+        output.push_str(&description);
+    }
+    output.push_str(CLOSE);
+    Ok(output)
+}
+
+fn basic(property: &Property, subject: &str, editable: &impl Fn(&str, &str) -> bool) -> bool {
+    property.key.0 == subject && editable(&property.key.1, &property.key.2)
+}
+
+/// A parsed template packet and its selected document subject.
+pub struct TemplatePacket {
+    properties: Vec<Property>,
+    subject: String,
+}
+
+impl TemplatePacket {
+    /// Parse a packet, preferring subjects with fields selected by the expanded-name predicate.
+    pub fn parse(source: &str, editable: impl Fn(&str, &str) -> bool) -> Result<Self> {
+        let (properties, subject) = parse_with_subject(source, &editable)?;
+        Ok(Self { properties, subject })
+    }
+
+    /// Subject selected by parsing, as an RDF about value.
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    /// Serialize only the preferred subject's selected fields for the app's metadata writer.
+    /// If requested, use the default RDF subject for that isolated packet.
+    pub fn selected_xml(&self, use_default_subject: bool, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
+        packet(self.properties.iter().filter(|property| basic(property, &self.subject, &editable)).map(|property| {
+            let mut key = property.key.clone();
+            if use_default_subject {
+                key.0.clear();
+            }
+            Property { key, element: property.element.clone() }
+        }))
+    }
+
+    /// Replace the preferred subject's selected fields, preserving opaque properties and siblings.
+    /// The replacement must be a complete packet containing only selected fields.
+    pub fn replace_selected(self, replacement: &str, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
+        let Self { mut properties, subject } = self;
+        let (replacements, _) = parse_with_subject(replacement, &editable)?;
+        if replacements.iter().any(|p| !editable(&p.key.1, &p.key.2)) {
+            return Err(error("replacement contains a property outside the selected fields"));
+        }
+        properties.retain(|property| !basic(property, &subject, &editable));
+        let mut expanded = 0usize;
+        for mut property in replacements {
+            expanded = expanded
+                .checked_add(subject.len())
+                .filter(|size| *size <= MAX_TEMPLATE_BYTES)
+                .ok_or_else(|| error("the expanded packet exceeds 4 MiB"))?;
+            property.key.0.clone_from(&subject);
+            properties.push(property);
+        }
+        if !subject.is_empty() {
+            properties.sort_by_key(|property| property.key.0 != subject);
+        }
+        let output = packet(properties)?;
+        validate_template(&output, editable)?;
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Original synthetic packets; URNs and labels are invented for these tests.
+    fn editable(uri: &str, local: &str) -> bool {
+        uri == "urn:example:basic" && local == "title"
+    }
+
+    fn rdf(body: &str) -> String {
+        format!(r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:b="urn:example:basic">{body}</rdf:RDF>"#)
+    }
+
+    #[test]
+    fn edit_leaves_opaque_prefixes_and_other_subjects_intact() -> Result<()> {
+        let before = rdf(
+            r#"<rdf:Description rdf:about="side" xmlns:tag="urn:example:other"><tag:title>tag:name</tag:title></rdf:Description><rdf:Description rdf:about="document"><b:title>Old title</b:title></rdf:Description>"#,
+        );
+        let parsed = TemplatePacket::parse(&before, editable)?;
+        assert_eq!(parsed.subject(), "document");
+        let selected = parsed.selected_xml(true, editable)?;
+        assert!(selected.contains("Old title") && !selected.contains("tag:name"));
+        let replacement = rdf(r#"<rdf:Description><b:title>New title</b:title></rdf:Description>"#);
+        let output = parsed.replace_selected(&replacement, editable)?;
+        assert!(output.contains("rdf:about=\"side\"") && output.contains("xmlns:tag=\"urn:example:other\"") && output.contains("tag:name"));
+        let parsed = TemplatePacket::parse(&output, editable)?;
+        assert_eq!(parsed.subject(), "document");
+        let selected = parsed.selected_xml(false, editable)?;
+        assert!(selected.contains("New title") && !selected.contains("Old title"));
+        Ok(())
+    }
+
+    #[test]
+    fn append_keeps_list_order_and_maps_single_subject_to_base() -> Result<()> {
+        for list in ["Seq", "Bag"] {
+            let base = rdf(&format!(
+                r#"<rdf:Description rdf:about="document"><b:title>Title</b:title><b:list><rdf:{list}><rdf:li>First</rdf:li></rdf:{list}></b:list></rdf:Description>"#
+            ));
+            let incoming = rdf(&format!(
+                r#"<rdf:Description rdf:about="template"><b:list><rdf:{list}><rdf:li>Second</rdf:li></rdf:{list}></b:list></rdf:Description>"#
+            ));
+            let appended = merge_template(&base, &incoming, TemplateMode::Append, editable)?;
+            assert!(matches!((appended.find("First"), appended.find("Second")), (Some(a), Some(b)) if a < b));
+            assert!(!appended.contains("rdf:about=\"template\""));
+            let matching = merge_template(&base, &incoming, TemplateMode::ReplaceMatching, editable)?;
+            assert!(!matching.contains("First") && matching.contains("Second") && matching.contains("Title"));
+            let all = merge_template("not RDF", &incoming, TemplateMode::ReplaceAll, editable)?;
+            assert!(all.contains("rdf:about=\"template\"") && !all.contains("Title"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn individually_valid_packets_can_exceed_the_combined_budget() {
+        let payload = "x".repeat(MAX_TEMPLATE_BYTES / 2);
+        let base = rdf(&format!("<rdf:Description><b:old>{payload}</b:old></rdf:Description>"));
+        let incoming = rdf(&format!("<rdf:Description><b:title>{payload}</b:title></rdf:Description>"));
+        assert!(validate_template(&base, editable).is_ok());
+        assert!(validate_template(&incoming, editable).is_ok());
+        assert!(merge_template(&base, &incoming, TemplateMode::ReplaceMatching, editable).is_err());
+        let parsed = TemplatePacket::parse(&base, editable).expect("valid base");
+        assert!(parsed.replace_selected(&incoming, editable).is_err());
+    }
+
+    #[test]
+    fn an_empty_rdf_packet_can_receive_a_template() -> Result<()> {
+        let empty = rdf("");
+        let template = rdf("<rdf:Description><b:title>New title</b:title></rdf:Description>");
+        let output = merge_template(&empty, &template, TemplateMode::Append, editable)?;
+        assert!(output.contains("New title"));
+        Ok(())
+    }
+}
