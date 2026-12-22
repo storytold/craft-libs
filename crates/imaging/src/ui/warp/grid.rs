@@ -169,8 +169,9 @@ impl Default for Press {
 #[derive(Clone, Default)]
 struct Slot {
     picked: Option<usize>,
-    /// The pointer made the last pick: Enter is then the canvas tool's (it applies the warp), not the anchor's.
-    picked_by_pointer: bool,
+    /// The point the pointer pressed last, until the keys leave it, and whether it has become the active part (that
+    /// follows a pass after the press). Its Enter is the canvas tool's, which applies the warp.
+    pressed: Option<(usize, bool)>,
     selected_anchors: Vec<usize>,
     knots: (Vec<f64>, Vec<f64>),
     /// The anchor or handle being dragged.
@@ -320,10 +321,10 @@ impl<'a> WarpGrid<'a> {
     /// One press phase of a point part (`point`) or of the surface (`None`).
     fn run_press(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, point: Option<usize>, press: PressState) {
         let view = &space.view;
-        if matches!(press.phase, PressPhase::Down { .. }) {
-            let slot = cx.memory::<Slot>();
-            slot.picked_by_pointer = true;
-            slot.picked = point.or(slot.picked);
+        if matches!(press.phase, PressPhase::Down { .. })
+            && let Some(index) = point
+        {
+            cx.memory::<Slot>().pressed = Some((index, false));
         }
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
@@ -409,7 +410,9 @@ impl<'a> WarpGrid<'a> {
                             }
                         }
                         if let Some(&index) = selected.first() {
-                            cx.memory::<Slot>().picked = Some(index);
+                            let slot = cx.memory::<Slot>();
+                            slot.picked = Some(index);
+                            slot.pressed = Some((index, false));
                             cx.focus_part(POINT.at(index as u64));
                         }
                     }
@@ -494,10 +497,13 @@ impl<'a> WarpGrid<'a> {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
         let Some(index) = focused else { return };
         let slot = cx.memory::<Slot>();
-        if slot.picked.replace(index) != Some(index) {
-            slot.picked_by_pointer = false;
-        }
-        let by_pointer = slot.picked_by_pointer;
+        slot.picked = Some(index);
+        let by_pointer = slot.pressed.is_some_and(|(pressed, _)| pressed == index);
+        slot.pressed = match slot.pressed {
+            Some((pressed, _)) if pressed == index => Some((pressed, true)),
+            Some((_, true)) => None,
+            other => other,
+        };
         // A running drag keeps an Enter pressed during it, and does nothing with it.
         let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began);
         if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !dragging
