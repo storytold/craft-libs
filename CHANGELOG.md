@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-prepress: a page of a whole number of pixels gets every row and column
+
+- `plates` and `plates_in_bands` made a plate one row or column short when a page side of a whole number of pixels came
+  out just under it in `f32`: 216 pt at 150 dpi gave 449 rows, US Letter at 300 dpi 3,299. Such a side now has every
+  pixel, so `Plates::width`, `Plates::height` and `Band::page_height` can be one more than before. A side that is not a
+  whole number of pixels is still rounded down.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
