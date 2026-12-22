@@ -271,7 +271,14 @@ pub(super) fn replace_tabs(base: &[craft_wordmodel::props::TabStop], tabs: &mut 
     // the farthest of those on, inherited stops stay, though the file may clear some of them.
     let end = if tabs.len() < MAX_TABS { f32::INFINITY } else { tabs.iter().skip(MAX_OWN_TABS).fold(f32::NEG_INFINITY, |end, t| end.max(t.pos)) };
     let missing: Vec<_> = base.iter().filter(|stop| stop.pos < end && !tabs.iter().any(|t| same(t, stop))).take(MAX_OWN_TABS).collect();
-    tabs.retain(|t| !base.iter().any(|stop| repeats(t, stop)));
+    // The merge takes stops nearer than `TAB_POS_EPS` for one. So a repeated stop stays the list's
+    // own where another one, of the style or the list, is that near to it or to the one it repeats:
+    // left to the style, it would bring that one back or go with it. `near` counts these two, too.
+    let mut list = tabs.clone();
+    list.sort_by(|a, b| a.pos.total_cmp(&b.pos)); // `base` is sorted already.
+    let below = |pos: f32| base.partition_point(|stop| stop.pos < pos) + list.partition_point(|stop| stop.pos < pos);
+    let near = |t: &TabStop| below(t.pos + TAB_POS_EPS + 0.05) - below(t.pos - TAB_POS_EPS - 0.05);
+    tabs.retain(|t| !base.iter().any(|stop| repeats(t, stop)) || near(t) > 2);
     tabs.truncate(MAX_OWN_TABS);
     tabs.extend(missing.iter().map(|stop| TabStop { pos: stop.pos, align: TabAlign::Clear, leader: Default::default() }));
 }

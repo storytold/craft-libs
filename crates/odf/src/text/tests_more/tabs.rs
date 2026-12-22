@@ -433,6 +433,25 @@ fn a_listed_stop_stays_wherever_it_is_in_a_long_list() {
 }
 
 #[test]
+fn a_list_shows_as_it_is_where_stops_are_close_together() {
+    // The model takes stops less than half a point apart for one. Each list repeats a stop of its
+    // style, two of them a rounding step off, and has another stop about that near: the style's
+    // other one, which the list replaces or clears, or one that the list adds.
+    for (style, list) in [(vec![45.0, 45.51], vec![45.48]), (vec![45.0, 45.49], vec![45.51]), (vec![45.0], vec![45.0, 45.3])] {
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Two">{}</style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">a</text:p></office:text></office:body></office:document-content>"#,
+            list_of(&list)
+        );
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Two" style:family="paragraph">{}</style:style></office:styles></office:document-styles>"#,
+            list_of(&style)
+        );
+        let d = import(&package(&content, Some(&styles))).unwrap();
+        assert_eq!(resolved(&d)[0].iter().map(|t| t.pos).collect::<Vec<_>>(), list, "in a style with {style:?}");
+    }
+}
+
+#[test]
 fn hostile_tab_stops_are_bounded() {
     let many: String = (0..5000).map(|i| format!(r#"<style:tab-stop style:position="{i}pt"/>"#)).collect();
     let xml = format!(
