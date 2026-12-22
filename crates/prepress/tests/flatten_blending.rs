@@ -4,8 +4,10 @@
 //! The model composites each cell by itself with the formula of 11.3.6. It starts from nothing, not
 //! from paper (11.4.7), gives spot inks the source's value in Difference and Exclusion (11.7.4.2)
 //! and an ink that an overprinting paint doesn't name the backdrop's (11.7.4.3). A failure prints
-//! the seed and what covers the cell. No overprinting paint has a blend mode of its own: its other
-//! inks blend with themselves then, which a plate render leaves out.
+//! the seed and what covers the cell. Two cases that a plate render approximates are left out of the
+//! pages: an overprinting paint with a blend mode of its own, whose other inks blend with themselves
+//! then, and an overprinting picture below full opacity, which is written as a group that isn't
+//! isolated.
 #![cfg(feature = "flatten")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -58,7 +60,7 @@ impl Element {
     fn random(rng: &mut XorShift64, inks: &InkSet, kinds: &[Kind], depth: usize) -> Self {
         let blends = [BlendMode::Multiply, BlendMode::Screen, BlendMode::Darken, BlendMode::Lighten, BlendMode::Difference, BlendMode::Exclusion];
         let mut blend = if rng.below(2) == 0 { blends[rng.below(blends.len())] } else { BlendMode::Normal };
-        let opacity = [1.0, 1.0, 0.8, 0.6, 0.4][rng.below(5)];
+        let mut opacity = [1.0, 1.0, 0.8, 0.6, 0.4][rng.below(5)];
         if depth == 0 && rng.below(4) == 0 {
             let what = What::Group((0..3).map(|_| Self::random(rng, inks, kinds, depth + 1)).collect());
             return Self { what, opacity, blend };
@@ -76,6 +78,9 @@ impl Element {
             blend = BlendMode::Normal;
         }
         let kind = kinds[rng.below(kinds.len())];
+        if overprint && matches!(kind, Kind::Picture) {
+            opacity = 1.0;
+        }
         Self { what: What::Paint { kind, cells: [x0, y0, x0 + w, y0 + h], tints, overprint }, opacity, blend }
     }
 
@@ -230,4 +235,20 @@ fn flat_art_blends_as_the_page_group() {
 #[test]
 fn pictures_and_gradients_blend_as_the_page_group() {
     check(0xB1E4_D002, &[Kind::Flat, Kind::Gradient, Kind::Picture]);
+}
+
+#[test]
+fn an_overprinting_picture_at_an_opacity_leaves_the_ink_under_it() {
+    let inks = inks(0);
+    let id = |i: usize| inks.iter().nth(i).unwrap().0;
+    let element = |kind, tint: (usize, f32), overprint, opacity| Element {
+        what: What::Paint { kind, cells: [4, 4, 12, 12], tints: vec![(id(tint.0), tint.1)], overprint },
+        opacity,
+        blend: BlendMode::Normal,
+    };
+    let source = pdf(&[element(Kind::Flat, (2, 0.8), false, 0.6).item(), element(Kind::Picture, (0, 1.0), true, 0.6).item()], &inks);
+    let films = plates_with(&source, 0, 36.0, &Options::default(), Blending::PageGroup).unwrap();
+    let got = read(&films, &inks, (8, 8));
+    let want = [0.6, 0.0, 0.48, 0.0].map(|v| v * 255.0);
+    assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() <= TOLERANCE), "{got:?}, expected {want:?}");
 }

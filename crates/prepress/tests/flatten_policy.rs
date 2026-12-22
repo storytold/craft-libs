@@ -337,7 +337,7 @@ fn random_scenes_with_spot_overlaps_in_process_color() {
 
 #[test]
 fn random_scenes_with_more_inks_than_pdf_1_4_takes() {
-    check(0x5EED_0006, FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() }, PdfVersion::Pdf14, 6, 6);
+    check(0x5EED_0006, FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() }, PdfVersion::Pdf14, 6, 14);
 }
 
 #[test]
@@ -480,7 +480,11 @@ fn art_a_soft_mask_fades_gets_the_gradient_resolution() {
             vec![picture(half, Some([0, 90, 180, 255])), group(0.5, false, vec![picture(Rect::new(50.0, 20.0, 80.0, 80.0), None)])],
             vec![36.0, 72.0],
         ),
-        ("a shadow under an opaque shape", vec![picture(square, Some([0, 90, 180, 255])), flat()], vec![]),
+        (
+            "a shadow that an opaque shape hides",
+            vec![picture(square, Some([0, 90, 180, 255])), flat(), group(0.5, false, vec![picture(square, None)])],
+            vec![72.0],
+        ),
     ];
     let cms = CmsConversion::fogra39();
     let pages: Vec<Vec<Item>> = cases.iter().map(|(_, items, _)| items.clone()).collect();
