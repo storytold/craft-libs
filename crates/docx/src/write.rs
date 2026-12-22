@@ -139,9 +139,8 @@ struct StoryWalk<'a, F> {
     seen_notes: HashSet<(bool, u32)>,
     seen_boxes: HashSet<u32>,
     boxes: craft_wordmodel::BoxBudget,
-    has_footnotes: bool,
-    has_endnotes: bool,
-    note_queue: Vec<u32>,
+    footnotes: Vec<u32>,
+    endnotes: Vec<u32>,
     f: F,
 }
 
@@ -187,11 +186,10 @@ impl<'a, F: FnMut(&craft_wordmodel::Paragraph)> StoryWalk<'a, F> {
                     let foot = *kind == craft_wordmodel::para::NoteKind::Footnote;
                     if self.seen_notes.insert((foot, *id)) {
                         if foot {
-                            self.has_footnotes = true;
+                            self.footnotes.push(*id);
                         } else {
-                            self.has_endnotes = true;
+                            self.endnotes.push(*id);
                         }
-                        self.note_queue.push(*id);
                     }
                 }
                 InlineObject::Shape { story: Some(id), .. } => self.walk_shape_story(*id, depth, record),
@@ -235,8 +233,10 @@ impl<'a, F: FnMut(&craft_wordmodel::Paragraph)> StoryWalk<'a, F> {
         }
     }
 
-    fn drain_notes(&mut self) {
-        while let Some(id) = self.note_queue.pop() {
+    fn drain_notes(&mut self, foot: bool) {
+        let mut k = 0;
+        while let Some(id) = (if foot { &self.footnotes } else { &self.endnotes }).get(k).copied() {
+            k += 1;
             if let Some(part) = self.doc.parts.get(&id) {
                 self.walk_blocks(&part.blocks, 0, true);
             }
@@ -244,9 +244,9 @@ impl<'a, F: FnMut(&craft_wordmodel::Paragraph)> StoryWalk<'a, F> {
     }
 }
 
-/// Visits every paragraph in the main-document stories that `write_parts` actually emits
+/// Visits every paragraph in the stories that `write_parts` actually emits in emission order
 /// (excluding retained glossary packages and unreferenced or budget-skipped headers, footers,
-/// notes, or text boxes). Regenerated glossary entries are followed for note references.
+/// notes, or text boxes). Regenerated glossary entries are walked and recorded.
 fn each_written_story_para(
     doc: &Document,
     txbx_links: &HashMap<u32, (u32, u32)>,
@@ -260,9 +260,8 @@ fn each_written_story_para(
         seen_notes: HashSet::new(),
         seen_boxes: HashSet::new(),
         boxes: craft_wordmodel::BoxBudget::default(),
-        has_footnotes: false,
-        has_endnotes: false,
-        note_queue: Vec::new(),
+        footnotes: Vec::new(),
+        endnotes: Vec::new(),
         f,
     };
 
@@ -282,43 +281,25 @@ fn each_written_story_para(
     }
     if regenerate_glossary {
         for e in &doc.glossary {
-            walk.walk_blocks(&e.blocks, 0, false);
-        }
-    }
-    for c in doc.comments.values() {
-        if let Some(part) = doc.parts.get(&c.part) {
-            walk.walk_blocks(&part.blocks, 0, true);
+            walk.walk_blocks(&e.blocks, 0, true);
         }
     }
 
-    let mut added_fn_seps = false;
-    let mut added_en_seps = false;
-    loop {
-        walk.drain_notes();
-        let mut pushed_seps = false;
-        if (walk.has_footnotes || !doc.footnote_separators.is_empty()) && !added_fn_seps {
-            added_fn_seps = true;
-            for b in
-                [&doc.footnote_separators.separator, &doc.footnote_separators.continuation_separator, &doc.footnote_separators.continuation_notice]
-                    .into_iter()
-                    .flatten()
-            {
-                walk.walk_blocks(b, 0, true);
-                pushed_seps = true;
-            }
+    for foot in [true, false] {
+        let seps = if foot { &doc.footnote_separators } else { &doc.endnote_separators };
+        let has_notes = if foot { !walk.footnotes.is_empty() } else { !walk.endnotes.is_empty() };
+        if !has_notes && seps.is_empty() {
+            continue;
         }
-        if (walk.has_endnotes || !doc.endnote_separators.is_empty()) && !added_en_seps {
-            added_en_seps = true;
-            for b in [&doc.endnote_separators.separator, &doc.endnote_separators.continuation_separator, &doc.endnote_separators.continuation_notice]
-                .into_iter()
-                .flatten()
-            {
-                walk.walk_blocks(b, 0, true);
-                pushed_seps = true;
-            }
+        for b in [&seps.separator, &seps.continuation_separator, &seps.continuation_notice].into_iter().flatten() {
+            walk.walk_blocks(b, 0, true);
         }
-        if !pushed_seps {
-            break;
+        walk.drain_notes(foot);
+    }
+
+    for c in doc.comments.values() {
+        if let Some(part) = doc.parts.get(&c.part) {
+            walk.walk_blocks(&part.blocks, 0, true);
         }
     }
 }
