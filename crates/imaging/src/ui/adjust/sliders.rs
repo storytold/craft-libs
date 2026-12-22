@@ -58,6 +58,8 @@ pub struct AdjustField {
     pub unreadable: Option<f64>,
     /// A range hint for a row that displays a signed, unitless number.
     signed_unitless_range_tip: Option<WordTemplate>,
+    /// The row writes a positive value with its `+` and keeps its unit ([`signed`](Self::signed)).
+    signed: bool,
 }
 
 impl AdjustField {
@@ -73,6 +75,7 @@ impl AdjustField {
             track: AdjustTrack::Plain,
             unreadable: None,
             signed_unitless_range_tip: None,
+            signed: false,
         }
     }
 
@@ -94,6 +97,16 @@ impl AdjustField {
     #[must_use]
     pub fn track(mut self, track: AdjustTrack) -> Self {
         self.track = track;
+        self
+    }
+
+    /// The row writes a positive value with its `+` ("+24%") and zero unsigned ("0%"), keeping its unit, as an offset
+    /// from a neutral value reads. A leading `+` in typed text is then the number's sign, so the text the row shows
+    /// commits the value it shows; in a row without it a typed `+` adds the number to the value the edit started from.
+    /// Off by default.
+    #[must_use]
+    pub fn signed(mut self) -> Self {
+        self.signed = true;
         self
     }
 
@@ -136,6 +149,9 @@ impl AdjustField {
         }
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
+        }
+        if self.signed {
+            slider = slider.explicit_plus();
         }
         if let Some(unreadable) = self.unreadable {
             // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`.
