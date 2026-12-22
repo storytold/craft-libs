@@ -72,6 +72,8 @@ pub struct LayerStyleOutput {
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
     pub fill_default: Option<(EffectId, String, StyleValue)>,
+    /// Copy the shown Pattern Overlay pattern to the host library; no style or draft edit.
+    pub new_pattern: Option<String>,
     /// A typed Bevel & Emboss value or Opacity was clamped, with the editing stop the alert should return to.
     pub range_alert: Option<(RangeAlert, egui::Id)>,
     /// The Opacity field was emptied and keeps its previous value, with the editing stop the alert should return to.
@@ -152,6 +154,7 @@ pub struct LayerStyleDialog<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: Option<&'a [Entry<String>]>,
     patterns: Option<&'a PresetSource<'a, String>>,
+    pattern_preset_creation: Option<&'a (dyn Fn(&str) -> bool + Send + Sync)>,
     pattern_picker: Option<&'a PatternPickerFn<'a>>,
     group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
@@ -180,6 +183,7 @@ impl<'a> LayerStyleDialog<'a> {
             blend_modes: &[],
             blending_options_modes: None,
             patterns: None,
+            pattern_preset_creation: None,
             pattern_picker: None,
             group_titles: None,
             user_contours: &[],
@@ -278,6 +282,13 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// Offers a Pattern Overlay copy button. The host decides which shown keys it can resolve, including aliases.
+    /// Without this opt-in there is no button; [`LayerStyleOutput::new_pattern`] requests a library copy, not a style edit.
+    pub fn pattern_preset_creation(mut self, copyable: &'a (dyn Fn(&str) -> bool + Send + Sync)) -> Self {
+        self.pattern_preset_creation = Some(copyable);
+        self
+    }
+
     /// The host's settings for the picker of every Pattern field ([`PatternPickerFn`]): a gear menu, the field's
     /// thumbnail size, groups closed until the user opens one. Without them the picker keeps its defaults.
     pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn<'a>) -> Self {
@@ -326,6 +337,7 @@ impl<'a> LayerStyleDialog<'a> {
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_preset_creation,
             pattern_picker,
             group_titles,
             user_contours,
@@ -385,6 +397,7 @@ impl<'a> LayerStyleDialog<'a> {
                     blend_modes,
                     blending_options_modes: blending_options_modes.unwrap_or(blend_modes),
                     patterns,
+                    pattern_preset_creation,
                     pattern_picker,
                     group_titles,
                     user_contours,
@@ -441,6 +454,7 @@ impl<'a> LayerStyleDialog<'a> {
             edit_gradient: extras.edit_gradient,
             gradient_action: extras.gradient_action,
             fill_default: extras.fill_default,
+            new_pattern: extras.new_pattern,
             range_alert: extras.range_alert,
             invalid_entry: extras.invalid_entry,
             name: renamed,
@@ -512,6 +526,7 @@ struct PageEnv<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
+    pattern_preset_creation: Option<&'a (dyn Fn(&str) -> bool + Send + Sync)>,
     pattern_picker: Option<&'a PatternPickerFn<'a>>,
     group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
@@ -539,6 +554,7 @@ struct Extras {
     edit_gradient: Option<GradientRequest>,
     gradient_action: Option<GradientAction>,
     fill_default: Option<(EffectId, String, StyleValue)>,
+    new_pattern: Option<String>,
     range_alert: Option<(RangeAlert, egui::Id)>,
     invalid_entry: Option<(RangeAlert, egui::Id)>,
 }
@@ -651,6 +667,7 @@ impl Work {
                     style: &draft.style,
                     blend_modes: env.blend_modes,
                     patterns: env.patterns,
+                    pattern_preset_creation: env.pattern_preset_creation,
                     pattern_picker: env.pattern_picker,
                     group_title: env.group_titles.and_then(|titles| titles.get(&instance.kind)),
                     user_contours: env.user_contours,
@@ -671,6 +688,7 @@ impl Work {
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
+                self.extras.new_pattern = out.new_pattern;
                 if instance.kind == EffectKind::BevelEmboss {
                     self.extras.range_alert = out.range_alert;
                 }
