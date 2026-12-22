@@ -94,8 +94,8 @@ impl Offer {
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    pub(super) fn track_x11_offers(&mut self) {
-        self.state.track_x11_offers();
+    pub(super) fn track_offers(&mut self) {
+        self.state.track_offers();
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

@@ -428,10 +428,11 @@ const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 impl SystemClipboard {
     /// Starts tracking offers on platforms that deliver clipboard changes to a worker.
     /// Call when installing paste support, so capturing an offer later performs no I/O.
-    /// Calling again replaces an X11 observer whose worker stopped.
+    /// Without a [`wayland_display`](Self::wayland_display) this asks a Wayland compositor for data control and waits
+    /// for its answer. Calling again replaces an observer whose worker stopped.
     pub fn track_offers(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
-        self.offer.track_x11_offers();
+        self.offer.track_offers();
     }
 
     /// Captures the current offer without opening the clipboard or requesting a payload.

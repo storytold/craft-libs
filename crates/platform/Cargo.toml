@@ -132,5 +132,10 @@ craft-testkit = { workspace = true }
 # Reads back the TIFF a macOS copy puts on the pasteboard, in the tests of every platform.
 craft-tiff = { workspace = true }
 
+# The clipboard offer tests run an in-process compositor.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32.7", features = ["server", "staging"] }
+
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

@@ -15,6 +15,10 @@ use wayland_protocols_wlr::data_control::v1::client::{
 
 use super::{MAX_OFFER_MIMES, State};
 
+/// The manager interface of each protocol.
+pub(super) const PROTOCOLS: [fn() -> &'static wayland_backend::protocol::Interface; 2] =
+    [ext_manager::ExtDataControlManagerV1::interface, wlr_manager::ZwlrDataControlManagerV1::interface];
+
 enum Manager {
     Ext(ext_manager::ExtDataControlManagerV1),
     Wlr(wlr_manager::ZwlrDataControlManagerV1),
@@ -75,6 +79,11 @@ impl DataControl {
             // Version 1 is sufficient for reading the regular clipboard.
             self.manager = Some(Manager::Wlr(registry.bind(*name, 1, qh, ())));
         }
+    }
+
+    /// Whether one of the two protocols is bound.
+    pub(super) fn is_bound(&self) -> bool {
+        self.manager.is_some()
     }
 
     pub(super) fn add_seat(&mut self, name: u32, seat: &WlSeat, qh: &QueueHandle<State>) {

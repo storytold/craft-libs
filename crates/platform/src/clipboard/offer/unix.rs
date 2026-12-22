@@ -198,6 +198,9 @@ pub(super) struct State {
     wayland: Option<Arc<WaylandClipboard>>,
     #[cfg(target_os = "linux")]
     on_wayland: bool,
+    /// Observes offers over its own connection when no display is attached and reads use data control.
+    #[cfg(target_os = "linux")]
+    offer_client: Option<Arc<WaylandClipboard>>,
     receipt_tracker: Option<Arc<x11_receipt::ReceiptTracker>>,
     data_control: Option<bool>,
     deferred: bool,
@@ -217,6 +220,8 @@ impl State {
             wayland: None,
             #[cfg(target_os = "linux")]
             on_wayland: false,
+            #[cfg(target_os = "linux")]
+            offer_client: None,
             receipt_tracker: None,
             data_control: None,
             deferred: false,
@@ -279,6 +284,7 @@ impl State {
         let Ok(handle) = display.display_handle() else { return };
         let RawDisplayHandle::Wayland(raw) = handle.as_raw() else { return };
         self.on_wayland = true;
+        self.offer_client = None;
         self.receipt_tracker = None;
         let ptr = raw.display.as_ptr() as usize;
         let mut slot = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
@@ -303,9 +309,39 @@ impl State {
     #[cfg(not(target_os = "linux"))]
     pub(super) fn attach_wayland_display<D>(&mut self, _display: std::sync::Arc<D>) {}
 
-    pub(in crate::clipboard) fn track_x11_offers(&mut self) {
+    /// Observes the clipboard that ordinary reads use: the attached display's, else data control's, else X11's. Where
+    /// reads use data control and its offers can't be observed, nothing is captured, since the X11 selection can hold
+    /// another copy.
+    pub(in crate::clipboard) fn track_offers(&mut self) {
         #[cfg(target_os = "linux")]
-        if self.on_wayland {
+        {
+            if self.on_wayland {
+                return;
+            }
+            if let Some(attached) = self.wayland_clipboard() {
+                self.attach_wayland_client(attached);
+                return;
+            }
+            if self.offer_client.as_ref().is_some_and(|client| client.is_running()) {
+                return;
+            }
+            // The start is bounded, so a compositor that stops answering can't hold the caller.
+            self.offer_client = match WaylandClipboard::start_data_control("craft-wayland-clipboard-offers") {
+                Ok(client) => client.map(Arc::new),
+                Err(error) => {
+                    log::warn!("wayland clipboard offers: {error}");
+                    self.receipt_tracker = None;
+                    return;
+                }
+            };
+            if self.offer_client.is_some() {
+                self.receipt_tracker = None;
+                return;
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if data_control_types(self).is_some() {
+            self.receipt_tracker = None;
             return;
         }
         if self.receipt_tracker.as_ref().is_none_or(|tracker| !tracker.is_running()) && std::env::var_os("DISPLAY").is_some() {
@@ -344,7 +380,7 @@ impl State {
 
     #[cfg(target_os = "linux")]
     pub(in crate::clipboard) fn capture_wayland_offer(&self) -> Option<WaylandOffer> {
-        let client = self.wayland.as_ref()?;
+        let client = self.wayland.as_ref().or(self.offer_client.as_ref())?;
         let receipt = client.snapshot_offer()?;
         Some(WaylandOffer { client: Arc::clone(client), receipt })
     }
@@ -352,6 +388,7 @@ impl State {
     #[cfg(target_os = "linux")]
     pub(super) fn attach_wayland_client(&mut self, wl: Arc<WaylandClipboard>) {
         self.on_wayland = true;
+        self.offer_client = None;
         self.receipt_tracker = None;
         self.wayland = Some(wl);
     }
@@ -1981,6 +2018,11 @@ mod x11 {
         result
     }
 }
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+#[path = "unix_wayland_tests.rs"]
+mod wayland_tests;
 
 #[cfg(test)]
 #[path = "unix_x11_tests.rs"]

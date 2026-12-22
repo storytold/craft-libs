@@ -167,9 +167,7 @@ impl WaylandClipboard {
     where
         D: HasDisplayHandle + Send + Sync + 'static,
     {
-        if thread_name.contains('\0') {
-            return Err("the Wayland clipboard thread name contains a NUL byte".to_owned());
-        }
+        check_thread_name(thread_name)?;
         let Ok(display_handle) = display.display_handle() else {
             return Ok(None);
         };
@@ -181,7 +179,39 @@ impl WaylandClipboard {
         // keeps `Arc<D>` alive inside the worker thread until every Wayland proxy and `Connection`
         // created from this foreign display have been dropped, and `Drop` joins the worker thread.
         let backend = unsafe { Backend::from_foreign_display(raw.display.as_ptr().cast()) };
-        let connection = Connection::from_backend(backend);
+        Self::start_over(thread_name, display_ptr, display, Connection::from_backend(backend), false)
+    }
+
+    /// Starts a client that observes the clipboard through data control over its own connection to `WAYLAND_DISPLAY`,
+    /// for an app that gives no display handle. Data control needs no focused window.
+    ///
+    /// Returns `Ok(None)` when `WAYLAND_DISPLAY` names no compositor that accepts a connection or the compositor has no
+    /// data-control protocol, or `Err` when `thread_name` contains a NUL byte, the compositor stops answering, or the
+    /// worker thread cannot spawn.
+    pub fn start_data_control(thread_name: &str) -> Result<Option<Self>, String> {
+        check_thread_name(thread_name)?;
+        let connection = data_control::connect_display(Instant::now() + STARTUP_WAIT).map_err(|error| error.to_string())?;
+        connection.map_or(Ok(None), |connection| Self::start_data_control_over(thread_name, connection))
+    }
+
+    fn start_data_control_over(thread_name: &str, connection: Connection) -> Result<Option<Self>, String> {
+        let display_ptr = connection.backend().display_ptr() as usize;
+        Self::start_over(thread_name, display_ptr, Arc::new(()), connection, true)
+    }
+
+    /// Starts the worker over `connection`, a guest on `display` or its own. With `data_control_only` a compositor
+    /// without data control gives `Ok(None)`, and one without `wl_data_device_manager` is accepted.
+    fn start_over<D>(
+        thread_name: &str,
+        display_ptr: usize,
+        // Declared before `connection`, so it is dropped after it when the start fails.
+        display: Arc<D>,
+        connection: Connection,
+        data_control_only: bool,
+    ) -> Result<Option<Self>, String>
+    where
+        D: Send + Sync + 'static,
+    {
         let mut queue = connection.new_event_queue::<State>();
         let qh = queue.handle();
         let wl_display = connection.display();
@@ -190,7 +220,11 @@ impl WaylandClipboard {
         let initial_stop = AtomicBool::new(false);
         sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None)
             .map_err(|e| format!("Wayland clipboard roundtrip failed: {e}"))?;
-        if !state.has_global(WlDataDeviceManager::interface().name) {
+        if data_control_only {
+            if !data_control_receipts::PROTOCOLS.iter().any(|protocol| state.has_global(protocol().name)) {
+                return Ok(None);
+            }
+        } else if !state.has_global(WlDataDeviceManager::interface().name) {
             drop(registry);
             drop(queue);
             drop(connection);
@@ -348,6 +382,10 @@ impl std::fmt::Debug for WaylandClipboard {
     }
 }
 
+fn check_thread_name(name: &str) -> Result<(), String> {
+    if name.contains('\0') { Err("the Wayland clipboard thread name contains a NUL byte".to_owned()) } else { Ok(()) }
+}
+
 fn recv_bounded<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, String> {
     match rx.recv_timeout(timeout) {
         Ok(value) => Ok(value),
@@ -444,7 +482,8 @@ struct CurrentOffer {
 struct SeatEntry {
     seat: WlSeat,
     version: u32,
-    device: WlDataDevice,
+    /// `None` on a compositor that offers data control alone.
+    device: Option<WlDataDevice>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
@@ -482,8 +521,10 @@ impl SeatEntry {
         {
             touch.release();
         }
-        if self.device.version() >= DATA_DEVICE_RELEASE_SINCE {
-            self.device.release();
+        if let Some(device) = self.device.take()
+            && device.version() >= DATA_DEVICE_RELEASE_SINCE
+        {
+            device.release();
         }
         if self.version >= SEAT_RELEASE_SINCE {
             self.seat.release();
@@ -573,6 +614,11 @@ impl State {
         self.globals.iter().any(|(_, iface, _)| iface == interface)
     }
 
+    /// Whether a clipboard protocol is bound, so that seats can be observed.
+    fn is_bound(&self) -> bool {
+        self.manager.is_some() || self.data_control.is_bound()
+    }
+
     fn bind_initial_globals(&mut self, registry: &WlRegistry) {
         let globals = std::mem::take(&mut self.globals);
         self.data_control.bind(registry, &globals, &self.qh);
@@ -587,13 +633,12 @@ impl State {
     }
 
     fn add_seat(&mut self, registry: &WlRegistry, name: u32, version: u32) {
-        let Some(manager) = &self.manager else { return };
-        if self.seats.contains_key(&name) {
+        if !self.is_bound() || self.seats.contains_key(&name) {
             return;
         }
         let version = version.min(MAX_SEAT_VERSION);
         let seat = registry.bind::<WlSeat, _, _>(name, version, &self.qh, name);
-        let device = manager.get_data_device(&seat, &self.qh, name);
+        let device = self.manager.as_ref().map(|manager| manager.get_data_device(&seat, &self.qh, name));
         self.data_control.add_seat(name, &seat, &self.qh);
         self.seats.insert(
             name,
@@ -883,7 +928,7 @@ fn write_offer(
     let Some(seat_id) = state.write_seat_key() else {
         return Err(WriteError::Unavailable);
     };
-    let Some((device, serial)) = state.seats.get(&seat_id).and_then(|s| s.latest_serial.map(|ser| (s.device.clone(), ser))) else {
+    let Some((device, serial)) = state.seats.get(&seat_id).and_then(|s| s.device.clone().zip(s.latest_serial)) else {
         return Err(WriteError::Unavailable);
     };
     if offer.is_empty() {
@@ -1267,7 +1312,7 @@ impl Dispatch<WlRegistry, ()> for State {
     fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_registry::Event::Global { name, interface, version } => {
-                if state.manager.is_some() && interface == WlSeat::interface().name {
+                if state.is_bound() && interface == WlSeat::interface().name {
                     state.add_seat(registry, name, version);
                 } else {
                     state.globals.push((name, interface, version));
@@ -2302,6 +2347,28 @@ mod tests {
         assert_eq!(original_read, Ok(OfferRead::Current(Some(original))));
         assert_eq!(stale_read, Ok(OfferRead::Changed));
         assert_eq!(replacement_read, Some(Ok(OfferRead::Current(Some(replacement)))));
+    }
+
+    #[test]
+    fn a_client_on_its_own_connection_captures_data_control_offers_without_a_window() {
+        for (data_control, data_device) in [(true, true), (true, false), (false, true)] {
+            let (server_end, client_end) = UnixStream::pair().unwrap();
+            let items = vec![("image/svg+xml".to_owned(), b"<svg/>".to_vec())];
+            let shared = server::Shared { data_control_offer: data_control.then_some(items), ..Default::default() };
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_thread = server::start(server_end, data_device, shared, Arc::clone(&stop));
+            let started = WaylandClipboard::start_data_control_over("test-own-connection", Connection::from_socket(client_end).unwrap());
+            let read = started.as_ref().ok().and_then(Option::as_ref).map(|clip| {
+                let receipt = clip.snapshot_offer().expect("an offer needs no focused window");
+                clip.read_offer(&receipt, "image/svg+xml", 1024, Instant::now() + READ_TIMEOUT)
+            });
+            let started = started.map(|clip| clip.is_some());
+            stop.store(true, Ordering::SeqCst);
+            server_thread.join().unwrap();
+
+            assert_eq!(started, Ok(data_control));
+            assert_eq!(read, data_control.then(|| Ok(OfferRead::Current(Some(b"<svg/>".to_vec())))));
+        }
     }
 
     // The old offer's destruction proves the client processed the later selection, not just a sync.
