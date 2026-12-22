@@ -119,6 +119,8 @@ fn stack_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_actio
         let header = if leading_action { header.first_action_at_start() } else { header };
         let words = Env::of(ui).words::<TimelineWords>();
         let mut view = view.borrow_mut();
+        let mut grid = craft_timeline::SnapTargets::new();
+        grid.grid(std::sync::Arc::new(super::track_groups::Seconds));
         let held = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(END_SECONDS))
             .header_extent(header.extent())
             .alt_wheel(alt_wheel)
@@ -140,7 +142,8 @@ fn stack_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_actio
                     // Keyed as the panel keys its rows, so the row's parts carry `<track key>.<part>` keys.
                     let clips = if *key == clips[0].track { &clips[..] } else { &[] };
                     let lane = ClipLane::new(clips).track(*key).tool(TimelineTool::Selection);
-                    let lane = if preview.is_some() { lane.live_moves(true) } else { lane.line_tool(ValueTool::Draw).lines(&line, None) };
+                    let lane =
+                        if preview.is_some() { lane.live_moves(true).snap(Some(&grid)) } else { lane.line_tool(ValueTool::Draw).lines(&line, None) };
                     TrackRow::new(&tracks[at], icx.cells().to_vec(), lane, false, false).automation_key(format!("track.{}", tracks[at].name))
                 })
             });
@@ -535,7 +538,9 @@ fn a_live_move_uses_the_horizontal_motion_at_drag_start_and_release() {
     let preview = Rc::new(Cell::new(BASS));
     let mut rig = stack_rows(AltWheel::Zoom, "Bass", HEADER_LEAST, false, Some(preview.clone()));
     let from = rig.fixture.by_label(CLIP_NAME).expect("the clip").center();
-    let to = Pos2::new(from.x + POINTS_PER_SECOND as f32, rig.row(DRUMS).center().y);
+    // Just past halfway to the next second, but less than half a frame past it.
+    // Rounding to a frame first would send the pointer back to the previous cell.
+    let to = Pos2::new(from.x + POINTS_PER_SECOND as f32 * 0.51, rig.row(DRUMS).center().y);
     rig.fixture.frame(vec![moved(from)]).frame(vec![press(from)]).frame(vec![moved(to)]);
     let first = rig
         .seen

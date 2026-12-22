@@ -1160,7 +1160,8 @@ pub struct ClipLane<'a> {
     sweep_handles: bool,
     /// Keep the body press in its original lane when the host previews a move on another track.
     /// A track row also reports the move while only the pointer's height changes, so its host can
-    /// resolve a new destination without waiting for a horizontal edit or a release.
+    /// resolve a new destination without waiting for a horizontal edit or a release. When a grid
+    /// is active, its cell is chosen directly from the pointer before any frame rounding.
     #[prop]
     pub(super) live_moves: bool,
     /// Choose clips whose ordinary Draw or Selection edge drags change speed instead of trimming.
@@ -1452,6 +1453,7 @@ impl<'a> ClipLane<'a> {
             stretch_edges: self.stretch_edges,
             tool: self.tool,
             snap: self.snap,
+            live_moves: self.live_moves,
             tolerance: look.snap_reach,
             name_band: look.name_band,
             least_picture: look.zones.edge,
@@ -2851,6 +2853,7 @@ struct Lane<'a> {
     stretch_edges: Option<&'a dyn Fn(ClipId) -> bool>,
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
+    live_moves: bool,
     tolerance: f32,
     /// The height of the band a clip's name takes at its top.
     name_band: f32,
@@ -3278,7 +3281,9 @@ impl Lane<'_> {
                     let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
-                    let raw = self.rate_snap(moved);
+                    // Rounding the movement to a frame before applying a coarser grid can
+                    // put a pointer that crossed the midpoint back in the previous cell.
+                    let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
                     // The moved clips' own edges are no targets: they move with the drag.
                     let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
                     let (offset, hit) = if start != first + raw {
