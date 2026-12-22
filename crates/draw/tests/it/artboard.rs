@@ -158,7 +158,7 @@ fn overlay() -> Overlay {
         move |ui, body| {
             let items = items_seen.borrow();
             let output = if labels_seen.get() {
-                ArtboardOverlay::new("Artboards", &items, &[0]).labels_only(craft_behavior::CursorIcon::Grab).show_at(ui, body.rect)
+                ArtboardOverlay::new("Artboards", &items, &[0]).labels_only(craft_behavior::CursorIcon::Grab.into()).show_at(ui, body.rect)
             } else {
                 ArtboardOverlay::new("Artboards", &items, &[]).show_at(ui, body.rect)
             };
