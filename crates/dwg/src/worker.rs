@@ -372,10 +372,7 @@ fn handle(mut b: &[u8]) -> Reply {
 /// short: a request carries no length, so a prefix would reach [`handle`] as if it were whole.
 fn read_request(input: impl Read, max: u64) -> Result<Vec<u8>, String> {
     let mut request = Vec::new();
-    input
-        .take(max.saturating_add(1))
-        .read_to_end(&mut request)
-        .map_err(|e| format!("the DWG worker could not read its request: {e}"))?;
+    input.take(max.saturating_add(1)).read_to_end(&mut request).map_err(|e| format!("the DWG worker could not read its request: {e}"))?;
     if u64::try_from(request.len()).is_ok_and(|n| n > max) {
         return Err(format!("the DWG worker got a request longer than the {} it accepts", super::mb(max)));
     }
@@ -463,13 +460,7 @@ mod tests {
     fn the_limits_reach_the_worker_whole() {
         let dxf = b"0\nEOF\n";
         let limits = Limits { max_dxf_bytes: dxf.len() - 1, ..Limits::for_memory(64 << 30) };
-        for memory in [
-            FreeMemory::Fixed,
-            FreeMemory::NotRead,
-            FreeMemory::Read(64 << 30),
-            FreeMemory::Set(64 << 30),
-            FreeMemory::Budget(64 << 30),
-        ] {
+        for memory in [FreeMemory::Fixed, FreeMemory::NotRead, FreeMemory::Read(64 << 30), FreeMemory::Set(64 << 30), FreeMemory::Budget(64 << 30)] {
             let mut request = self::request(ENCODE, Limits { memory, ..limits }, "AC1032");
             push_str(&mut request, "");
             request.extend(dxf);

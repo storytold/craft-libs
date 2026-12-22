@@ -200,9 +200,7 @@ fn set_memory() -> Option<u64> {
 /// what the process holds (only the free memory where that isn't known) as the save budget, else
 /// that it isn't read.
 fn saving_memory(set: Option<u64>, free: Option<u64>, held: Option<u64>) -> FreeMemory {
-    set.map(FreeMemory::Set)
-        .or_else(|| free.map(|f| FreeMemory::Budget(f.saturating_add(held.unwrap_or(0)))))
-        .unwrap_or(FreeMemory::NotRead)
+    set.map(FreeMemory::Set).or_else(|| free.map(|f| FreeMemory::Budget(f.saturating_add(held.unwrap_or(0))))).unwrap_or(FreeMemory::NotRead)
 }
 
 /// [`MEMORY_ENV`]'s value in bytes: a positive number of gigabytes, else nothing (also for one so
@@ -4038,11 +4036,7 @@ mod tests {
         let read = |p: &Path| files.get(p.to_str()?).map(|s| (*s).to_string());
         assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup/other.slice"), read), Room::Unlimited, "no limit anywhere");
         let over: HashMap<&str, &str> = [("/sys/fs/cgroup/memory.max", "100"), ("/sys/fs/cgroup/memory.current", "200")].into();
-        assert_eq!(
-            cgroup_room(Path::new("/sys/fs/cgroup"), |p| over.get(p.to_str()?).map(|s| (*s).to_string())),
-            Room::Left(0),
-            "over its limit"
-        );
+        assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup"), |p| over.get(p.to_str()?).map(|s| (*s).to_string())), Room::Left(0), "over its limit");
     }
 
     /// Both directions take the limit they are given. An exceeded limit that came from the free
