@@ -142,9 +142,9 @@ pub(crate) struct Flow {
     cell: Option<(u32, bool)>,
     /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
     grid_row: Option<(u32, u32)>,
-    /// The bits of the centre and height of the row line a memoized view's children take their slots on
-    /// (`Flow::on_line`), so a moved line runs the view.
-    line: Option<(u32, u32)>,
+    /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
+    /// (`Flow::on_line`) is settled. A moved or newly settled line runs the view.
+    line: Option<(u32, u32, bool)>,
     /// The bits of the height of the wrapping row's line the view's direct children take (`Scoped::view_line`), so a
     /// line of another height runs the view.
     wrap_line: Option<u32>,
@@ -209,10 +209,10 @@ impl Flow {
         Flow { share: share.map(f32::to_bits), ..self }
     }
 
-    /// These facts for a view whose children take their slots on the row line `line` (`centre`, `height`).
-    pub(crate) fn on_line(self, line: Option<(Option<f32>, Option<f32>)>) -> Flow {
+    /// These facts for a view whose children take their slots on the row line `line`.
+    pub(crate) fn on_line(self, line: Option<RowLine>) -> Flow {
         let bits = |value: Option<f32>| value.map_or(u32::MAX, f32::to_bits);
-        Flow { line: line.map(|(centre, height)| (bits(centre), bits(height))), ..self }
+        Flow { line: line.map(|line| (bits(line.centre), bits(line.height), line.settled)), ..self }
     }
 }
 
@@ -624,6 +624,13 @@ impl Scoped {
         self.scroll_owner.is_some_and(|owner| owner.view)
     }
 
+    /// Whether a scroll owner encloses the scope and the scope's room is unbounded along y, or the innermost scroll
+    /// owner shows the scope through a view of its own. An uncapped collection here leaves its rows' scroll
+    /// to that owner.
+    pub fn in_vertical_scroll(&self) -> bool {
+        (self.scroll_owner.is_some() && self.unbounded.1) || self.in_view_body()
+    }
+
     /// The height, icon side, padding, gap and field widths of a control of `size`, with the line ratio of this scope.
     pub(crate) fn control(&self, size: craft_theme::ControlSize) -> craft_behavior::ControlMetrics {
         crate::style::control_metrics(&self.tokens, size, self.line_ratio)
@@ -898,17 +905,21 @@ impl Scoped {
         })
     }
 
-    /// A key for caches that follow the whole scope, including inherited geometry.
+    /// A key for caches that follow the whole scope, including the values keyed when read. What is kept under it stands
+    /// for a run that could read any of them, so the memoized view around reads them all. A scope with an input the key
+    /// cannot follow keeps nothing: what runs there notes its own reads.
     pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
-        let (scope, follows) = self.memo_scope_key(ctx);
-        crate::runtime::replay::note_app_values(ctx, &AppValues::read_types());
-        if !self.values.has_read_keys() {
-            return (scope, follows);
+        let (mut scope, mut follows) = self.memo_scope_key(ctx);
+        if self.values.has_read_keys() {
+            let mut key = crate::contract::MemoKey::of_view(ctx);
+            key.write(&scope.to_le_bytes());
+            self.values.read_key(&mut key, None);
+            (scope, follows) = (key.finish(), follows && key.follows());
         }
-        let mut key = crate::contract::MemoKey::of_view(ctx);
-        key.write(&scope.to_le_bytes());
-        self.values.read_key(&mut key, None);
-        (key.finish(), follows && key.follows())
+        if follows {
+            crate::runtime::replay::note_app_values(ctx, &[AppValues::whole_scope()]);
+        }
+        (scope, follows)
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where

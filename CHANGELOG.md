@@ -10,6 +10,146 @@ All crates share the workspace version. See [the versioning policy](docs/version
   open (wordcraft#11409). 32-bit targets keep 512 MiB, as do Word XML files and alternative format chunks. One part is
   still at most 256 MiB.
 
+### craft-pathops: a point inside a thin curved wall
+
+- `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
+  a wall of 1. It returned `None`, so Live Paint gave the wall no sources and `FaceMerger` fell back to uniting the
+  faces.
+- `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
+  the shape.
+
+### craft-pathops: gap bridges between closed contours that touch elsewhere
+
+- `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed
+  contours that touch somewhere else, when the space between them widens past the gap on both sides of the approach
+  before they touch. Two contours that touched anywhere got no bridge at all, so after a Shape Builder merge left an
+  outline touching its neighbors at one point, the pockets it closed off ran together into one region.
+- A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
+  bridge, nor does a channel that an open path already runs across.
+
+### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
+
+- On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
+  family up by name, and fontconfig sorted every installed font for each lookup, so a first scan took minutes with tens
+  of thousands of fonts.
+- New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
+  of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
+
+### craft-layers: a panel without the effects badge and disclosure
+
+- `LayersPanel::effects_parts(false)` leaves out the `fx` badge and the effects disclosure of a layer with effects, and
+  the Shift+Right and Shift+Left effects keys report nothing for it. An app that lists no effects rows under its layers
+  turns the parts off and keeps `LayerInfo::has_effects`, which the Effects filter and the row's description read. The
+  default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
+- The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
+  tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-ui-canvas: edge autoscroll moves at a deep zoom
+
+- `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
+  points instead of document units. A view zoomed in past about 2,000x scrolls during a slow edge drag, where it stood
+  still.
+- Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
+  screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
+
+### craft-ui-contract: a live room in a memoized view
+
+- `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,
+  such as a status bar's frame-time readout. The view calls `LiveRoom::reserve(ui, content)` where the content would
+  stand, and the code around the view calls `LiveRoom::show(ui, content)` after it. The view then replays while only the
+  content changes, and the content runs on its own in every pass.
+- The content shows at the room's place in the env the view had there. Its AccessKit nodes go under the node of the
+  `Ui` that reserved the room, and its focus stops go where the room stands among the view's stops.
+- The room takes the size the content took in its last run. Before the content ran, `reserve` measures it, so the first
+  frame that shows the room runs no extra pass. When a run of the content takes another size, the frame
+  gets a discard pass and the view runs in it at the new size.
+
+### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
+
+- New `NEWEST_FORMAT_VERSION` (3). The readers (`File::read`, `read_from`, `read_typed`, `read_typed_from`) now
+  accept `FORMAT_VERSION` (2) up to `NEWEST_FORMAT_VERSION`; anything else is still refused with `Error::Version`,
+  whose `supported` is now the newest version and whose message names the range. `File::to_json_pretty` still
+  writes version 2, and the new `File::to_json_pretty_at(version)` writes any version in the range.
+- `Document::required_format_version` names the lowest version that holds a document, and `Document::save_json`
+  writes it. A document that uses only what version 2 has saves exactly as before, byte for byte. One that holds a
+  turned image, a strategy override, Fill or Raster settings, or an image as a member of an operation saves as
+  version 3, so a build that reads only version 2 refuses the file by its header instead of ignoring those fields
+  and saving the shorter document over it. Saving a document whose newer content was removed goes back to version 2.
+- The features of the newer versions are a table (`FEATURES` in `craft-stencilcraft-document`) with a `*_SINCE`
+  constant per feature (`TURNED_IMAGE_SINCE`, `STRATEGY_SINCE`, `IMAGE_MEMBER_SINCE`); `Document::newer_format_features`
+  lists the ones a document uses. `Document::save_json_at(version)` writes a chosen version and refuses one below what
+  the content needs, naming it; it never drops content to fit. A field added to the document types without a row does
+  not compile.
+- Observable: `DocError::FormatVersion`'s `expected` is now the newest version (3) and its message reads "this build
+  reads versions 2 to 3". Builds that still pin an older craft-libs refuse a version 3 file with their own message.
+
+### craft-objects: the Craft-to-Craft clipboard payload, version 1.0
+
+- A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with
+  ordered fills and strokes, images with their bytes embedded, RGB, CMYK, gray, Lab and spot colours with profiles,
+  solid and gradient paints, swatches and fonts by value, and a fallback of simpler nodes or a rendered PNG per node.
+- Tables: a `table` node with column widths, rows (height, `at_least` or `exact` height rule, header flag), a reading
+  direction, and cells row by row with row and column spans, covered positions and a frameless story each, drawn with
+  shared cell formats (fills, a stroke per edge, insets, vertical alignment). `Payload::explode_tables` and
+  `Table::explode` turn tables into filled rectangles, border paths and area text frames for apps without tables; a
+  table in a clip shape becomes a filled rectangle of its bounds, its clip region. A cell's line fits when its baseline
+  is inside the cell less its insets, with its descenders allowed into the bottom inset, and the exploded text frames
+  have a bottom inset of 0 so that apps whose area frames keep the whole descent inside show the same lines.
+- Tables in the text flow: a paragraph whose text is U+FFFC names a table with `table`, and the story's layout places
+  it there, with the paragraph's alignment, indents and space before and after. The table node is in `nodes` but not in
+  `roots` (`Payload::inline_tables` in Rust) and has no transform. `encode` and `decode` refuse an inline table that is
+  missing, not a table, named twice, placed elsewhere too, has a transform, sits in a cell's story, or whose
+  paragraph's text is not U+FFFC. An inline table's unknown values count as its story's, and one that would be replaced
+  by its fallback or left out goes with its paragraph. `Payload::lift_inline_tables` takes inline tables out of their
+  stories for apps that keep tables only as objects, with the paragraph each came after, for the app to place.
+- Editable text: stories of UTF-8 text with runs and paragraphs that carry every character and paragraph attribute
+  resolved, text nodes as point, area (with columns, gutter, insets, vertical alignment and first baseline) and on-path
+  frames, stories threaded through several frames, and character and paragraph styles by value; a paragraph style may
+  give character attributes, so the destination can link it and tell a run's overrides.
+- Every name in the JSON is snake_case, and a field at its default (most character and paragraph attributes, stroke
+  miter, font weight and width, insets, open subpaths) is left out and reads back as the default stated on it.
+- `bundle::encode` writes a deterministic ZIP bundle through craft-document-bundle with each distinct asset once;
+  `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets, text bytes, text runs and
+  paragraphs, table cells, decoded bytes, and the bundle's size limits; `#[non_exhaustive]`, built from
+  `Limits::DEFAULT`) and refuses
+  unresolved references, duplicate node ids, colours with the wrong component count, stories whose runs, paragraphs or
+  frames do not match their text and nodes, and tables whose cells do not fill their grid once each or whose cells'
+  stories have frames or are shared. `decode`
+  reads `objects.json` straight into typed structs, never as a JSON tree of the whole document, and counts the memory
+  every list and map takes (its capacity as it grows) against `Limits::decoded_bytes` (1 GiB) as it reads them, so a
+  payload over it is refused before that list is built and its peak memory stays within about twice the JSON's size
+  and twice that limit; a buffer read to find an object's `type` counts until it is converted. craft-document-bundle's
+  `read_raw_with_limits` returns the document entry's bytes for this.
+- `bundle::encode(payload, limits)` refuses a payload that `decode` would refuse within the same `Limits`, so an app
+  never writes a bundle its readers refuse and paste their fallback flavour instead: `Error::Limit` for a count (taken
+  from the payload before it is serialised, through the counting `decode` uses) or for `Limits::decoded_bytes` (the
+  serialised `objects.json` read back through `decode`'s counting reader), and `Error::Bundle` for the bundle limits.
+  A copying app passes `Limits::DEFAULT` and leaves the flavour out when encoding fails. craft-document-bundle's
+  `write_within` writes a bundle and refuses one that `read_with_limits` would refuse within the given `ReadLimits`:
+  metadata or a document over the JSON limit, a compressed asset over its limit or too many members, before anything
+  is compressed, and members that expand past the archive's size plus the expansion limit, once it is written.
+- A later minor version decodes: unknown fields are skipped, and `decode` applies the fallback rule, so apps never see an
+  unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
+  fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an
+  image of the rendered PNG); without one, unknown values take their documented defaults and unknown kinds are left out.
+  A story's frames go together: when one is replaced by its fallback or left out, those with a usable fallback become
+  their fallbacks and the rest are left out, so the text never starts over in a later frame.
+  An unknown requirement in the header refuses the payload. `decode` returns `Decoded { payload, report }`, and the
+  `Report` lists each replaced or defaulted feature, with at most 64 unknown names; apps add what their conversion
+  drops.
+- The enums that later minor versions grow are `#[non_exhaustive]`; structs are built with their constructors or
+  `..Default::default()`.
+- `encode` and `decode` refuse a rendered fallback whose transform times its node's transform is not finite.
+  craft-document-bundle's reading refuses a bundle with more than one member for the same asset id.
+- `encode` refuses a node with requirements and no fallback, a fallback node with requirements, a fallback or text, and
+  a gradient whose stops mix colour spaces. `KNOWN_REQUIREMENTS` lists the requirement names the crate understands
+  (none in 1.0).
+- Paths use the crate's own subpath, anchor and fill-rule types, with the shape of craft-geom's `PathData` and `From`
+  conversions to and from craft-geom's types. Group `clip` is a mode (`none`, `outline`), arrowheads have a `scale`,
+  gradients an optional `transform`, and on-path text a `flip`. The meanings fixed for every 1.x version are documented
+  on the types they concern.
+- `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:
@@ -103,6 +243,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   made with `craft-font-subset` (HarfBuzz, compiled from C++), which craft-font-manager builds only with its new
   `subset` feature (facade: `font-manager-subset`); `ui` does not turn it on. On the web and in builds without
   `subset`, faces of files up to 48 MiB are drawn whole and larger ones are not drawn (storytold/craft-libs#9484).
+  A sample whose face can't be drawn, in the panel's cards and style rows and in the picker's rows and preview, shows
+  "Unavailable" in its band and carries it as its accessible description; the picker's preview also announces "Preview
+  of {family} unavailable" once while its list is open. A sample's band is at least a caption line high.
+  On the picker's selected row the sample and its "Unavailable" note are drawn in the selected row's text color
+  (`text.on_selected`, or `text.on_accent` under `ChosenOption::Accent`) instead of `text.normal`. With
+  `samples_on_white` on, they stay black on the white paper, which a host face row's sample now also gets.
+  A picker row with a sample is at least the caption line high (`typography.caption.line_height`), so the
+  "Unavailable" note is not clipped in sizes whose caption line is taller than the row. Rows that already hold the
+  caption line keep their height.
 - A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
   the catalog has read it again.
 - New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the
@@ -182,6 +331,106 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+
+### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
+
+- `SystemClipboard`'s `read_later`, `try_read_later` and `try_read_later_with_text` leave text and HTML to their
+  closure on macOS, Linux and the BSDs, as they do the other types. Before, the call itself read them, and an X11
+  owner that did not answer held it for 2 seconds. On X11 the call now only asks the owner for its formats, which
+  takes at most 250 ms, plus the connection.
+- The closure reads what the clipboard holds when it runs. It gives `Ok(None)` when the text is gone by then, or when
+  an X11 owner that gave no list of its formats turns out to hold none. A clipboard nobody owns still gives no closure.
+- On X11, and on Wayland with a data-control protocol, a deferred text or HTML read keeps the 2-second limit of a read
+  now, and one that passes it is `ClipboardError::TimedOut`, as is every deferred text or HTML read after it until the
+  owner answers or the read ends. Two reads that are both inside the limit do not fail each other. Through
+  `wl_data_device` a deferred read has the 30 seconds of the other deferred types, and reads as nothing when the
+  source stops sending.
+
+### craft-platform: app-owned clipboard types and a copy with the app's snapshot
+
+- `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
+  Windows registered format name; `CRAFT_OBJECTS` is the suite's shared format for copied objects. `register` adds
+  one to a process-wide registry and `flavor` makes a flavour in it; reads and writes then go by MIME type through the
+  usual calls. `register` answers whether the format is registered: one with an empty, over-long or control-character
+  name, a name the crate or a platform uses for its own types, or a name another registered format has, in any letter
+  case, is refused and logged.
+- A registered format is an app type. `SystemClipboard` writes it as given, on macOS, Windows, Wayland and X11, beside
+  the copy's other flavours or alone, under the format's macOS and Windows names and its MIME type on Wayland and X11,
+  and reads it back by MIME type through `read`, `read_later`, `try_read_later`, `has` and `formats`. A flavour of a
+  MIME type that is neither registered nor one the crate names is left out of a system clipboard write. A deferred
+  read leaves an app type to the closure, as it does SVG and PDF. `formats` lists a registered format's native name as
+  its MIME type too. On Windows a read may give a few zero bytes past the bytes written.
+- `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a write or copy leaves a larger one out and writes the
+  rest, as it leaves out a part that renders `None`; a write or copy whose flavours are all left out writes nothing
+  and is `TooLarge` when one of them was over the limit, else `NoFormat`. A read of a larger one fails with
+  `TooLarge`. A read of several types runs under the largest of their limits, and the flavour it gives is checked
+  against its own.
+- `ClipboardLimits` and `ClipboardError` are `#[non_exhaustive]` (breaking): outside craft-platform, start from
+  `ClipboardLimits::DEFAULT` and set the fields to change, and give a `match` on `ClipboardError` a wildcard arm.
+  `ClipboardError::TimedOut` is a read that waited past its deadline: an arboard read on Linux and the BSDs runs on a
+  worker thread with a time limit, so an X11 owner that never answers no longer stalls the caller.
+- `Clipboard::copy` writes a `ClipCopy`: the app's own snapshot of what was copied (`ClipCopy::local`, any
+  `Arc<dyn Any + Send + Sync>`) and its flavours, best first. A `CopyPart` is a `Flavor` now or a `Render` function
+  for a MIME type (`CopyPart::later`); `copy` renders each one when it writes the copy, in order, and leaves out one
+  that renders `None`. A copy whose parts all render `None` is `ClipboardError::NoFormat` and leaves the clipboard and
+  the earlier snapshot as they were; a copy with no parts empties the clipboard, as an empty `write` does. A fenced copy
+  renders and writes nothing; `Clipboard::is_synthetic` tells a caller that renders flavours itself to skip them. `write` and `write_image` are copies without a snapshot, so they drop an earlier one. A render
+  function must not use the same `Clipboard`.
+- `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy. On X11 the check
+  reads the first flavour written, and its text and HTML, and compares them with the copy; a read that times out
+  answers "not ours" for that paste and keeps the snapshot. On the OS clipboard, whose backend answers
+  `ClipboardBackend::process_wide` with its `ProcessWide` numbered writes, every `Clipboard` of the process shares the
+  snapshot of the latest copy, so paste in another window of the app takes it back; on any other backend it is the
+  `Clipboard`'s own. A backend wrapper forwards `process_wide` to share the snapshot.
+- `SystemClipboard` writes one owner token per process, and its record of the last write (the macOS change count,
+  whether the Windows owner marker was added, the Wayland and X11 marks) is the process's, so `owns` on any
+  `SystemClipboard` of the process answers for the last copy any of them wrote. Its writes are numbered in the order
+  they reach the clipboard (`ProcessWide::written_serial`), and `ProcessWide::holds_write` tells whether the
+  clipboard still holds a given write, so a later write of any window, or one made on the backend directly, retires
+  the shared snapshot, and `Clipboard::holds_ours` answers for the `Clipboard`'s own last write.
+
+### craft-ui-contract: a clipboard copy with the app's snapshot
+
+- `ClipboardHandle::copy(local, items)` copies `items` with the app's snapshot, and `ClipboardHandle::own_copy::<T>()`
+  gives it back while the clipboard holds that copy (`craft_platform::clipboard::Clipboard::own_copy`). `offer` is a
+  copy without a snapshot. A measuring run records the effect as `clipboard::copy`.
+- `ClipItem::Later` (`ClipItem::later(mime, render)`) is an item whose bytes `render` makes when `copy` runs, before
+  it takes the installed clipboard, so `render` may use the clipboard handle. A copy whose items all render `None` is
+  `ClipboardError::NoFormat`, as in `Clipboard::copy`.
+
+### craft-platform: a system clipboard copy carries every flavour
+
+- `SystemClipboard::write` puts every flavour it has a format for on the clipboard as one offer, in the caller's
+  order, so a copy of text and a bitmap keeps both. macOS gets one pasteboard item with text, HTML, RTF, MathML, SVG,
+  PDF, the PNG and a TIFF of the pixels; Windows one opening of the clipboard with `CF_UNICODETEXT`, CF_HTML, RTF,
+  MathML, SVG, `PNG`, `CF_DIBV5`, the opaque `CF_DIB`, `CF_HDROP` and the owner marker; Wayland and X11 one offer of
+  every part, the text under every plain-text name on Wayland and its UTF-8 names on X11. Copied files go in the same
+  offer as the rest: as file URL items beside the macOS item, as `CF_HDROP` on Windows, and on Wayland with GNOME
+  Files' list and the owner marker.
+- The index a write reports is the first of the caller's flavours written, and a PNG with no decoder to read it is
+  offered as its bytes. A flavour with no bytes is not offered (empty text is).
+- On Wayland and X11 a copy with HTML, RTF or MathML and no text offers that markup under the plain-text names too;
+  RTF and MathML go under them only when the copy has no bitmap and no HTML. Text, HTML and MathML that aren't UTF-8
+  are offered with replacement characters, as on macOS and Windows.
+- Windows writes and reads PDF (`Portable Document Format` and `application/pdf`) and enhanced metafiles
+  (`CF_ENHMETAFILE`, as `image/emf`); every format is prepared before the clipboard is emptied, so a write with nothing
+  that can be set leaves the clipboard as it was. `ClipboardSession` keeps the clipboard open across several reads on
+  one thread. macOS reads a PDF from Apple's own PDF type too, and declares UTF-8 in the HTML it writes.
+- Copied file paths go on the clipboard as given, made absolute, so a copied symbolic link pastes as the link; X11
+  serves them resolved. A Windows network path goes in a URI list as `file://server/share/f` and reads back as the
+  same path. GNOME Files' list ends its lines with a line feed alone.
+
+### craft-wayland: a clipboard read ends at the caller's deadline (breaking)
+
+- `WaylandClipboard::read(mime, limit, end)` gives up at `end`: a transfer not finished by then is
+  `ReadError::Failed`. A caller that reads several types gives each the same `end`, so an owner that stalls costs the
+  whole read once rather than 5 seconds per type.
+- `clipboard::read_pipe(pipe, limit, end, stall)` reads an offer's pipe until its writer closes it, at most `limit`
+  bytes, and gives `Ok(None)` when the writer sends nothing for `stall` or hasn't closed the pipe by `end`.
+  `clipboard::READ_STALL_TIMEOUT` (2 s) is the stall time the crate's own reads use. craft-platform reads
+  `data-control` offers through it.
+- Breaking: `read` takes the third argument. A caller that wants the earlier limit passes
+  `Instant::now() + Duration::from_secs(5)`.
 
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
@@ -287,6 +536,14 @@ even when the embedding binary disables defaults.
   unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
   by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
   (storytold/photocraft#19786).
+
+### craft-behavior: the page-switch keys belong to collections of pages
+
+- Cmd+Shift+] and Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, switch pages only while a
+  collection of pages (`KeyRole::pages`, such as a tab strip) has the focus. Before, any focused control took them and
+  nothing happened; now they reach the app's shortcuts (storytold/vectorcraft#12844).
+- The keys a control does use are unchanged: Ctrl+Page Up and Ctrl+Page Down still scroll a document canvas sideways,
+  and a collection reordered by the stacking keys still moves its items on Cmd+Shift+] and Cmd+Shift+[.
 
 ### craft-behavior, craft-ui-widgets, craft-ui-patterns, craft-layers: number fields that refuse a typed letter
 
@@ -675,6 +932,13 @@ even when the embedding binary disables defaults.
   (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
   and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
   `VideoStreamInfo` types of their own.
+
+### craft-material-source: the ambientCG material catalog (new crate)
+
+- A read-only client for ambientCG's CC0 materials: `Client::search`, `lookup`, `preview` and `download`,
+  with bounded pages, previews, archives and redirects. The app supplies a `Transport`, or uses the `Https`
+  one behind the `net` feature. A request that fails after its cancel flag is set returns
+  `Error::Cancelled` (storytold/vectorcraft#2561).
 
 ### craft-publish: YouTube uploads and Google sign-in (new crate)
 

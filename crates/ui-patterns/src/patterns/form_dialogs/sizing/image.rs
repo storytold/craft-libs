@@ -38,6 +38,8 @@ pub struct ImageSizeResult {
     /// The width or height the user typed, while the size it made stands ([`LinkedSize::typed`]): an app that records
     /// the step keeps that side (or a percentage) rather than both sides of this image's new size.
     pub typed: Option<TypedSide>,
+    /// The accepted edit and its original constraint, even if the link changed before OK.
+    pub accepted_typed: Option<TypedSide>,
     /// Whether Constrain Proportions linked the sides at OK (always, with Resample off).
     pub linked: bool,
 }
@@ -127,6 +129,7 @@ impl ImageSizeValues {
             scale_styles: self.scale_styles,
             resolution_changed: self.size.resolution_changed(),
             typed: self.size.typed(),
+            accepted_typed: self.size.accepted_typed(),
             linked: self.size.is_linked(),
         }
     }

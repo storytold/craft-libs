@@ -1,7 +1,7 @@
 //! Filter Gallery: the stack's session rules, the workspace's undo, and the columns and preview job shown in a
 //! full-window dialog.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,9 +13,10 @@ use craft_imaging::ui::filter_gallery::{
     FilterGallerySource, FilterGalleryWorkspace, FilterIndex, FilterTree, FilterTreeLayout, GalleryFilter, GalleryThumb, SessionField,
 };
 use craft_imaging::ui::wide_angle::PreviewDone;
+use craft_theme::Srgba;
 use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::contract::{Bind, Job};
-use craft_ui::dialog::{FullWindowWorkspace as _, WorkspaceCx};
+use craft_ui::dialog::{DrawnColors, FullWindowWorkspace as _, WorkspaceCx};
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
 use craft_ui::primitives::Revision;
 use craft_ui::primitives::textures::{FakeThumbSource, ThumbSource, ThumbnailOptions, Thumbnails};
@@ -227,6 +228,61 @@ fn a_browse_press_in_the_settings_is_reported_once() {
     assert_eq!(requests.borrow().iter().map(|request| request.key.as_str()).collect::<Vec<_>>(), ["texturePath"]);
     fixture.idle(3);
     assert_eq!(requests.borrow().len(), 1, "no later pass reports the press again");
+}
+
+fn paints(shapes: &[egui::Shape], color: Color32) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill == color,
+        egui::Shape::Vec(inner) => paints(inner, color),
+        _ => false,
+    })
+}
+
+// A host's drawn color shows in place of a color row's own while the host gives one, and drawing it reports no change.
+#[trial]
+fn a_drawn_color_shows_in_the_settings_without_changing_the_layer() {
+    let layer = FilterGallerySession::new("neon", &Catalog).effects[0].clone();
+    let stored = Srgba::rgb(1.0, 0.0, 0.5);
+    let printed = Srgba::rgb(0.0, 0.7, 0.3);
+    let drawn: DrawnColors = Arc::new(move |color| if color == stored { printed } else { color });
+    let mapped = Rc::new(Cell::new(true));
+    let show_mapping = Rc::clone(&mapped);
+    let mut fixture = Fixture::new(move |ui| {
+        let index = FilterIndex::of(&Catalog);
+        let parameters = EffectParameters::new(0, &layer, &index);
+        let parameters = if show_mapping.get() { parameters.drawn_colors(&drawn) } else { parameters };
+        assert!(parameters.show(ui).change.is_none(), "drawing a color changes no field");
+    });
+    fixture.host(host());
+    fixture.room(Vec2::new(400.0, 500.0)).settle();
+    assert!(paints(&fixture.frame_shapes(), printed.into()));
+    assert!(!paints(&fixture.frame_shapes(), stored.into()));
+
+    mapped.set(false);
+    fixture.idle(2);
+    assert!(paints(&fixture.frame_shapes(), stored.into()));
+    assert!(!paints(&fixture.frame_shapes(), printed.into()));
+}
+
+// The gallery workspace draws the mapped color in its settings until the host clears the mapping.
+#[trial]
+fn the_gallery_workspace_passes_drawn_colors_to_its_settings() {
+    let mut rig = rig(FilterGallerySession::new("neon", &Catalog), true);
+    let stored = Srgba::rgb(1.0, 0.0, 0.5);
+    let printed = Srgba::rgb(0.0, 0.7, 0.3);
+    let drawn: DrawnColors = Arc::new(move |color| if color == stored { printed } else { color });
+
+    rig.workspace.borrow_mut().drawn_colors(Some(drawn));
+    rig.fixture.idle(2);
+    let shapes = rig.fixture.frame_shapes();
+    assert!(paints(&shapes, printed.into()));
+    assert!(!paints(&shapes, stored.into()));
+
+    rig.workspace.borrow_mut().drawn_colors(None);
+    rig.fixture.idle(2);
+    let shapes = rig.fixture.frame_shapes();
+    assert!(paints(&shapes, stored.into()));
+    assert!(!paints(&shapes, printed.into()));
 }
 
 // Undo restores snapshots with their ids, and the session's counter does not go back with them, so an id is never issued

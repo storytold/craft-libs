@@ -65,9 +65,7 @@ let outline = craft_doc::outline(&bytes, &limits)?;
   whole manifest's structural JSON items, including skipped fields, as the shared format's
   `check_manifest` counts them (opening array/object brackets and commas outside strings),
   capped at that format's own ceiling. The caller owns its type's
-  allocations and behavior. No pixel feature is required. A cancellation variant can follow
-  after the cooperative document-read APIs in [#571](https://github.com/storytold/craft-libs/pull/571)
-  merge.
+  allocations and behavior. No pixel feature is required.
 - `Error` is `Unrecognized`, `Malformed`, `TooNew`, `Unsupported`, `LimitExceeded` or `Cancelled`. A file
   whose version is newer than the crate reads gives `TooNew` from `outline`, and from
   `pcraft_document` for a `.pcraft` bundle. `renditions` and `rendition` still return its
@@ -77,7 +75,8 @@ let outline = craft_doc::outline(&bytes, &limits)?;
 
 ### Cooperative cancellation
 
-`info_with_cancel`, `renditions_with_cancel`, `rendition_with_cancel` and `outline_with_cancel` take the same bytes and
+`info_with_cancel`, `renditions_with_cancel`, `rendition_with_cancel`, `outline_with_cancel` and
+`pcraft_document_with_cancel` take the same bytes and
 limits plus `&dyn Fn() -> bool`. The callback runs on the calling thread. Once it returns true,
 that call stops with `Error::Cancelled`, even if a later callback result would be false.
 
@@ -104,7 +103,7 @@ PhotoCraft layer pixel decoding are separate operations.
 | | `.vectorcraft` | `.pcraft` | `.ecproj` |
 |---|---|---|---|
 | Container | JSON, plain or gzip; since version 4, large members after the JSON (`\n\0VCBLOBS\0`) | ZIP of STORE or DEFLATE entries | JSON |
-| Version read | `version` up to 5 (`"format": "vectorcraft"` or `"drawcraft"`) | `format_version` 1 | `schema` up to 2 |
+| Version read | `version` up to 6 (`"format": "vectorcraft"` or `"drawcraft"`) | `format_version` 1 | `schema` up to 2 |
 | Writer | `generator` | `generator` | `savedBy` |
 | Renditions | `preview` (Thumbnail) and `pdf` (Pdf), when the file was saved with them | the `thumbnail` and flattened composite the manifest names | none |
 | Pages | artboards, in points | none | compositions by item id, in pixels, with frame rate and duration |

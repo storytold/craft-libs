@@ -30,24 +30,23 @@ pub(crate) fn contours(f: &[f32], w: usize, h: usize) -> Vec<Vec<Point>> {
         return Vec::new();
     }
     let mut next: HashMap<usize, usize> = HashMap::new();
-    for y in 0..h - 1 {
-        for x in 0..w - 1 {
-            let v = |xx: usize, yy: usize| f.get(yy * w + xx).copied().unwrap_or(-1.0);
-            let (tl, tr, br, bl) = (v(x, y), v(x + 1, y), v(x + 1, y + 1), v(x, y + 1));
+    for (y, (top, bottom)) in f.chunks_exact(w).take(h - 1).zip(f.chunks_exact(w).skip(1)).enumerate() {
+        for (x, (upper, lower)) in top.windows(2).zip(bottom.windows(2)).enumerate() {
+            let (tl, tr, br, bl) = (upper[0], upper[1], lower[1], lower[0]);
             let case = usize::from(tl > 0.0) | usize::from(tr > 0.0) << 1 | usize::from(br > 0.0) << 2 | usize::from(bl > 0.0) << 3;
             if case == 0 || case == 15 {
                 continue;
             }
             let c = y * w + x;
             let (t, r, b, l) = (c * 2, (c + 1) * 2 + 1, (c + w) * 2, c * 2 + 1);
-            let centre = (tl + tr + br + bl) * 0.25 > 0.0;
+            let centre = || (tl + tr + br + bl) * 0.25 > 0.0;
             let segs: &[(usize, usize)] = match case {
                 1 => &[(l, t)],
                 2 => &[(t, r)],
                 3 => &[(l, r)],
                 4 => &[(r, b)],
                 5 => {
-                    if centre {
+                    if centre() {
                         &[(r, t), (l, b)]
                     } else {
                         &[(l, t), (r, b)]
@@ -58,7 +57,7 @@ pub(crate) fn contours(f: &[f32], w: usize, h: usize) -> Vec<Vec<Point>> {
                 8 => &[(b, l)],
                 9 => &[(b, t)],
                 10 => {
-                    if centre {
+                    if centre() {
                         &[(t, l), (b, r)]
                     } else {
                         &[(t, r), (b, l)]
@@ -104,13 +103,7 @@ pub(crate) fn contours(f: &[f32], w: usize, h: usize) -> Vec<Vec<Point>> {
 /// Twice the signed area of a closed polygon (shoelace, x right, y down). With the positive side
 /// on the left, the **outer** boundary of a region is negative and its **holes** are positive.
 pub(crate) fn area2(p: &[Point]) -> f64 {
-    let n = p.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (p.get(i).copied().unwrap_or_default(), p.get((i + 1) % n).copied().unwrap_or_default());
-            a.x * b.y - b.x * a.y
-        })
-        .sum()
+    p.iter().zip(p.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum()
 }
 
 #[cfg(test)]
