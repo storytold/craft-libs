@@ -991,7 +991,7 @@ mod tests {
     #[test]
     fn borrowed_crop_filters_only_its_own_pixels() {
         let padded: Vec<f32> = (0..465).map(|i| ((i * 11 % 47) as f32 - 19.0) / 11.0).collect();
-        let crop = PlaneRef { width: 23, height: 19, data: &padded[13..450] };
+        let crop = PlaneRef::new(23, 19, &padded[13..450]).unwrap();
         let owned = Plane { width: 23, height: 19, data: crop.data.to_vec() };
         assert_eq!(tone_base_view(crop, 7.5, 3, true), tone_base(&owned, 7.5, 3, true));
         assert_eq!(guided_view(crop, 2.1, 0.01), guided(&owned, 2.1, 0.01));

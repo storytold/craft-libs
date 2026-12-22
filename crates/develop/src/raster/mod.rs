@@ -57,18 +57,13 @@ pub type Rgb32f = Image<[f32; 3]>;
 pub type Rgba8 = Image<[u8; 4]>;
 pub type Plane = Image<f32>;
 
-/// Read-only, packed, row-major pixels.
-///
-/// # Preconditions
-///
-/// As with [`Image`], `data` must hold exactly `width * height` pixels (no row stride padding,
-/// and `width.checked_mul(height) == Some(data.len())`). Prefer [`ImageRef::new`] when
-/// constructing a view from external dimensions and slices so shape mismatches are caught up front.
+/// Read-only, packed, row-major pixels: exactly `width * height` of them, with no row stride
+/// padding. [`ImageRef::new`] checks that shape; [`Image::as_view`] borrows a whole image.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageRef<'a, T> {
-    pub width: usize,
-    pub height: usize,
-    pub data: &'a [T],
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) data: &'a [T],
 }
 
 pub type PlaneRef<'a> = ImageRef<'a, f32>;
@@ -83,6 +78,18 @@ impl<'a, T> ImageRef<'a, T> {
     /// Construct a packed row-major view if `data.len() == width * height` without overflow.
     pub fn new(width: usize, height: usize, data: &'a [T]) -> Option<Self> {
         (width.checked_mul(height) == Some(data.len())).then_some(Self { width, height, data })
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn data(&self) -> &'a [T] {
+        self.data
     }
 
     pub(crate) fn row(&self, y: usize) -> &[T] {
