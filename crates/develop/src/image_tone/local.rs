@@ -125,7 +125,7 @@ fn quantile_lerp(v: &[f32], q: f32) -> f32 {
 }
 
 /// 1st and 99th percentiles of `u` averaged over blocks so that at most 256 remain across
-/// (whole blocks only).
+/// (whole blocks only). The tables were fitted to a range taken this way, so it is part of the model.
 fn range(u: &Plane) -> (f32, f32) {
     // No larger than the short side, so a thin plane (768 × 2) still has a row of blocks.
     let f = u.w.max(u.h).div_ceil(256).min(u.w.min(u.h)).max(1);
@@ -375,11 +375,10 @@ impl ToneMove {
     /// luminance is `u`.
     pub fn at(&self, x: f32, y: f32, u: f32) -> f32 {
         let look = |v: &[f32]| bilinear(v, self.w, self.h, 1, 0, x, y);
-        let d = match &self.guided {
-            // The pixel may lie far outside its cell's tones: keep the guard.
-            Some((a, b)) => (look(a) * u + look(b)).clamp(-MAX_MOVE, MAX_MOVE),
-            None => look(&self.cells),
-        };
+        // The cells are exact and already keep white.
+        let Some((a, b)) = &self.guided else { return look(&self.cells) };
+        // The pixel may lie far outside its cell's tones: keep the guard.
+        let d = (look(a) * u + look(b)).clamp(-MAX_MOVE, MAX_MOVE);
         if self.keeps_white { white_kept(d, u) } else { d }
     }
 }

@@ -35,6 +35,10 @@ pub const COPY_SIDE: usize = 384;
 /// The floor added to a luminance before its log2.
 const FLOOR: f32 = 1.0 / 65536.0;
 
+/// The furthest from 0 an encoded channel is read. Display-referred pixels lie in 0 to 1; without a
+/// bound a huge value overflows in linear light and ends as NaN.
+const MAX_ENCODED: f32 = 16.0;
+
 /// Colour exponents of Highlights and Shadows, for raising and for lowering: a move of `d` stops
 /// raises the colour ratios to the luminance to the power `2^(-c * d)`.
 const HIGHLIGHTS_COLOUR: (f32, f32) = (0.8, 0.787);
@@ -114,7 +118,7 @@ impl ImageCopy {
                     for q in &px[y * w + cx * f..y * w + ((cx + 1) * f).min(w)] {
                         if q[3] > 0.0 && q.iter().all(|v| v.is_finite()) {
                             for k in 0..3 {
-                                sum[k] += f64::from(srgb_to_linear(q[k].max(0.0)) * q[3]);
+                                sum[k] += f64::from(linear(q[k].max(0.0)) * q[3]);
                             }
                             sum[3] += f64::from(q[3]);
                         }
@@ -268,7 +272,7 @@ impl ImageTone {
             for (dx, q) in row.iter_mut().enumerate() {
                 if q[3] > 0.0 {
                     let x = (origin[0] as f32 + dx as f32 + 0.5) * self.scale[0] - 0.5;
-                    let o = self.pixel([q[0], q[1], q[2]].map(srgb_to_linear), x, y);
+                    let o = self.pixel([q[0], q[1], q[2]].map(linear), x, y);
                     for k in 0..3 {
                         q[k] = linear_to_srgb(o[k]).clamp(0.0, 1.0);
                     }
@@ -291,6 +295,11 @@ impl ImageTone {
         }
         c
     }
+}
+
+/// An encoded channel in linear light.
+fn linear(v: f32) -> f32 {
+    srgb_to_linear(v.clamp(-MAX_ENCODED, MAX_ENCODED))
 }
 
 fn luminance(c: [f32; 3]) -> f32 {

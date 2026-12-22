@@ -219,3 +219,13 @@ fn hostile_input_does_not_panic() {
         }
     }
 }
+
+#[test]
+fn finite_pixels_far_out_of_range_come_out_in_range() {
+    let far = [f32::MAX, 1e30, 1e4, 1.0, 0.5, 0.0, -1e30];
+    let px: Image = (0..70).map(|i| [far[i % 7], far[(i / 7) % 7], 0.4, 1.0]).collect();
+    for c in every_control() {
+        let out = toned(&px, 10, c);
+        assert!(out.iter().flatten().all(|v| (0.0..=1.0).contains(v)), "{c:?}: {out:?}");
+    }
+}
