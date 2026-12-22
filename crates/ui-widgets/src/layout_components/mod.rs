@@ -146,6 +146,13 @@ macro_rules! layout_component {
                 self
             }
 
+            /// Shows the children through `transform` on a layer of their own: a picture of an interface shown
+            /// zoomed. They lay out in the container's rect and are scaled about its top start.
+            pub fn transform(mut self, transform: craft_behavior::CanvasTransform) -> Self {
+                self.props = self.props.transform(transform);
+                self
+            }
+
             /// Indents the children `levels` steps of `space.pad.regular` from the start edge: a row of a tree drawn
             /// as plain rows.
             pub fn indent(mut self, levels: u8) -> Self {
@@ -207,14 +214,14 @@ layout_component!(
     /// a collection that fills it.
     Stack,
     StackStyleKey,
-    [command_scope, surface, fallback_collection],
+    [command_scope, surface, framed_surface, fallback_collection],
     <'a> { header: Option<RegionFn<'a>>, footer: Option<RegionFn<'a>> }
 );
 layout_component!(
     /// Children side by side.
     Row,
     RowStyleKey,
-    [fit_rank, fallback_collection]
+    [fit_rank, command_scope, surface, framed_surface, fallback_collection]
 );
 layout_component!(
     /// Children row-major over a column list: a child in flow takes the next cell.
@@ -353,6 +360,23 @@ impl Row {
     /// Whether children continue on a new line.
     pub fn wrap(mut self, on: bool) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).wrap(on);
+        self
+    }
+
+    /// Makes the children one roving group: one Tab entry whose members the arrows move between. With
+    /// `Roving::grid_row` the row is one row of a grid of controls, and Up and Down go to the rows beside it.
+    #[must_use]
+    pub fn roving(mut self, roving: craft_behavior::Roving) -> Self {
+        self.props = self.props.roving(roving);
+        self
+    }
+
+    /// Centre the line vertically when the row is given a height, including when it fills the
+    /// height of a taller sibling. The line keeps its inline padding. Wrapping rows and rows
+    /// that scroll vertically keep their usual placement.
+    #[must_use]
+    pub fn center_line(mut self) -> Self {
+        self.props.center_line = true;
         self
     }
 

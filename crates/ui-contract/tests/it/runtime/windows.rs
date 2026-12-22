@@ -3,30 +3,33 @@
 //! container (in a window of its own, or in a full-screen or Wayland-maximized main window), the size of a
 //! content-sized window, the app id of child windows, a palette's level under a modal and its visibility while the main
 //! window is minimized, injected keys across a focus loss, non-finite injected points, a repeated injected press, the
-//! window that has the keys, a wheel with no known pointer, what a layer in a popup window keeps while it is open, that
-//! it closes after its timeout, the placement of a minimized window, the placement in zoom-1 points through changes of
-//! zoom and starts and without a position, the root frame decided again, a held close, `act`, a hosted window's
-//! Control-click and window-input policy, the shown windows under a desktop point, and a menu of the main window shown
-//! above a palette, with its input.
+//! window that has the keys, a wheel with no known pointer, the wheel over a container's body in a window of its own,
+//! what a layer in a popup window keeps while it is open, that the wheel scrolls it, that it closes after its timeout,
+//! the placement of a minimized window, the placement in zoom-1 points through changes of zoom and starts and without a
+//! position, the root frame decided again, a held close, `act`, a hosted window's Control-click and window-input
+//! policy, the shown windows under a desktop point, and a menu of the main window shown above a palette, with its
+//! input.
 
 use craft_behavior::placement::Placement;
-use craft_behavior::{Cursor, CursorIcon, PointerButton, Sense};
+use craft_behavior::{Cursor, CursorIcon, PartKey, PointerButton, ScrollPos, Sense};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
 use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::Dismiss;
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
+    THUMB,
 };
 use craft_ui::runtime::InstallSpec;
-use craft_ui::runtime::env::{RootEnv, Scale};
+use craft_ui::runtime::env::{Direction, RootEnv, Scale, with_env};
 use craft_ui::runtime::focus::FocusPolicy;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSpec};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::pointer::{moved, press, release, wheel};
+use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
 use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
 use craft_window::policy::{Decision, Desktop, DesktopKind, Frame, MacInset, Runtime, TitleBarPref};
@@ -1531,6 +1534,501 @@ fn a_layer_in_a_popup_window_keeps_its_scroll_until_it_closes() {
     assert!((top.get() - start).abs() < 0.5, "opened again, it starts at the top: {} after {scrolled}, {start} unscrolled", top.get());
 }
 
+/// The wheel over a layer in a popup window scrolls it. The layer's container reads its share of the wheel in the
+/// palette's pass, and the share is routed in the popup window's pass, where the layer's body registers for it.
+#[trial]
+fn a_layer_in_a_popup_window_scrolls_by_the_wheel_over_it() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let (open, top) = (Cell::new(false), Cell::new(0.0));
+    let tall = RefCell::new(Seen::default());
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if open.get() {
+                    let props = menu_layer().scroll(Scroll::vertical());
+                    Modal { common: Common::new(), props }.id_salt("popup").show(ui, |ui, _| {
+                        if !craft_ui::testing::is_measuring(ui.ctx()) {
+                            top.set(ui.next_widget_position().y);
+                        }
+                        Probe::new(&tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+                    });
+                }
+            });
+        })
+    };
+    let settled = || {
+        let mut out = frame();
+        for _ in 1..PAST_THE_WAIT {
+            out = frame();
+        }
+        out
+    };
+    let palette = builder_titled(&frame(), "tool").0;
+    open.set(true);
+    let popup = popup_window(&settled(), palette).expect("the layer opened in the palette shows in a popup window");
+    let start = top.get();
+    windows.send(popup, vec![moved(Pos2::new(20.0, 20.0))]);
+    settled();
+    assert!((top.get() - start).abs() < 0.5, "the pointer alone leaves the layer at the top: {}, {start} unscrolled", top.get());
+    windows.send(popup, vec![wheel(-30.0)]);
+    settled();
+    assert!(top.get() < start - 1.0, "the wheel scrolls the layer: its content starts at {}, {start} unscrolled", top.get());
+}
+
+/// The wheel over a container in a window of its own scrolls the container's body. The container reads its share of
+/// the wheel in the main window's pass, and the share is routed in its own window's pass, where its body registers for
+/// it. A swipe back on the next frame finds the room that the first swipe left the body, and a discard that repeats the
+/// window's pass after the split keeps the share for the main window's next pass.
+#[trial]
+fn a_container_in_a_window_of_its_own_scrolls_its_body_by_the_wheel() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let (top, discard, repeated) = (Cell::new(0.0), Cell::new(false), Cell::new(false));
+    let tall = RefCell::new(Seen::default());
+    let frame = |child: Vec<Event>| {
+        windows.frame(vec![], child, |ui| {
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool())).scroll(Scroll::vertical());
+            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                if !craft_ui::testing::is_measuring(ui.ctx()) {
+                    top.set(ui.next_widget_position().y);
+                    if ui.ctx().current_pass_index() > 0 {
+                        repeated.set(true);
+                    }
+                    if discard.take() {
+                        craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial repeats the pass that routed the wheel");
+                    }
+                }
+                Probe::new(&tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+            });
+        })
+    };
+    let settle = || {
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+    };
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![]);
+    }
+    let (start, at) = (top.get(), Pos2::new(20.0, 20.0));
+    for _ in 0..4 {
+        frame(vec![moved(at)]);
+    }
+    assert!((top.get() - start).abs() < 0.5, "the pointer alone leaves the body at the top: {}, {start} unscrolled", top.get());
+    // The fingers lift in the frame of the swipe's last motion, and the swipe back on the next frame is a new gesture,
+    // which the window's split routes before the body registers again.
+    let lift = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::ZERO,
+        phase: egui::TouchPhase::End,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    frame(vec![trackpad(-30.0), lift]);
+    frame(vec![trackpad(30.0)]);
+    let scrolled = top.get();
+    assert!(scrolled < start - 1.0, "the swipe scrolls the body: its content starts at {scrolled}, {start} unscrolled");
+    settle();
+    assert!((top.get() - start).abs() < 0.5, "the swipe back scrolls the body to the top: {} after {scrolled}, {start} unscrolled", top.get());
+    // The swipe back ends at the gap.
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![]);
+    }
+    repeated.set(false);
+    discard.set(true);
+    frame(vec![wheel(-30.0)]);
+    assert!(repeated.get(), "a discard repeated the window's pass that routed the wheel");
+    settle();
+    assert!(top.get() < start - 1.0, "the wheel scrolls the body through the repeated pass: its content starts at {}, {start} unscrolled", top.get());
+}
+
+/// A container in a window of its own routes the wheel by the room its offset leaves once its read applied a swipe.
+/// When the app moves the bound offset from near the end to the top before that read, the window's next split still
+/// routes a second swipe in the same direction to the body.
+#[trial]
+fn a_window_body_routes_a_second_swipe_after_its_bound_offset_moves() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let offset = Cell::new(ScrollPos::default());
+    let tall = RefCell::new(Seen::default());
+    let frame = |child: Vec<Event>| {
+        let mut pos = offset.get();
+        windows.frame(vec![], child, |ui| {
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool())).scroll(Scroll::vertical());
+            ScrollPalette { common: Common::new(), props, scroll: Bind::bound(&mut pos) }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                Probe::new(&tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+            });
+        });
+        offset.set(pos);
+    };
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![]);
+    }
+    // Let the body's clamp find the end, then leave less room than the first swipe asks for.
+    offset.set(ScrollPos { x: 0.0, y: 10_000.0 });
+    frame(vec![]);
+    let end = offset.get().y;
+    assert!(end > 30.0, "the body has enough content for a swipe from the top");
+    offset.set(ScrollPos { x: 0.0, y: end - 10.0 });
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    let lift = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::ZERO,
+        phase: egui::TouchPhase::End,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    frame(vec![trackpad(-30.0), lift.clone()]);
+    offset.set(ScrollPos::default());
+    frame(vec![trackpad(-30.0), lift]);
+    let first = offset.get().y;
+    assert!(first > 0.0, "the first swipe scrolls from the new bound offset");
+    frame(vec![]);
+    assert!(offset.get().y > first, "the second swipe scrolls farther than the first: {} after {first}", offset.get().y);
+}
+
+/// When the app moves a window body's bound offset from the end to the top, a fresh swipe in that frame finds the
+/// room at the top, with no wheel share pending.
+#[trial]
+fn a_window_body_routes_a_fresh_swipe_after_leaving_the_end() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let offset = Cell::new(ScrollPos { x: 0.0, y: 10_000.0 });
+    let tall = RefCell::new(Seen::default());
+    let frame = |child: Vec<Event>| {
+        let mut pos = offset.get();
+        windows.frame(vec![], child, |ui| {
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool())).scroll(Scroll::vertical());
+            ScrollPalette { common: Common::new(), props, scroll: Bind::bound(&mut pos) }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                Probe::new(&tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+            });
+        });
+        offset.set(pos);
+    };
+    for _ in 0..PAST_THE_WAIT {
+        offset.set(ScrollPos { x: 0.0, y: 10_000.0 });
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    assert!(offset.get().y > 0.0, "the body rests at its scrollable end");
+    let top = ScrollPos::default();
+    offset.set(top);
+    frame(vec![trackpad(-30.0)]);
+    frame(vec![]);
+    assert!(offset.get().y > top.y, "the fresh swipe scrolls down from the new bound offset");
+}
+
+/// Under a right-to-left interface, a horizontal wheel over a window body whose axis keeps its left-to-right order
+/// scrolls it into the content at its right.
+#[trial]
+fn a_window_body_with_a_kept_axis_scrolls_sideways_under_a_right_to_left_interface() {
+    scroll_window_opened_from_a_kept_axis(true, -30.0);
+}
+
+#[trial]
+fn a_window_body_opened_from_a_kept_axis_scrolls_in_the_interface_direction() {
+    scroll_window_opened_from_a_kept_axis(false, 30.0);
+}
+
+fn scroll_window_opened_from_a_kept_axis(kept: bool, forward: f32) {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let offset = Cell::new(ScrollPos::default());
+    let wide = RefCell::new(Seen::default());
+    let first_thumb = Cell::new(None);
+    let frame = |child: Vec<Event>| {
+        let mut pos = offset.get();
+        windows.frame(vec![], child, |ui| {
+            with_env(
+                ui,
+                |o| o.direction = Some(Direction::Rtl),
+                |ui| {
+                    let opener = Slab::new(ContainerProps::new().sizing(Sizing::Fill)).ltr_axis().id_salt("opener");
+                    opener.show(ui, |ui, _| {
+                        let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::tool());
+                        let props = ContainerProps::new().mount(mount).scroll(Scroll::horizontal());
+                        let palette = ScrollPalette { common: Common::new(), props, scroll: Bind::bound(&mut pos) };
+                        let palette = if kept { palette.ltr_axis() } else { palette };
+                        palette.label("tool").id_salt("tool").show(ui, |ui, body| {
+                            if first_thumb.get().is_none() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                                let bar = PartKey::new("body_scroll_x");
+                                let node = body.resolved.id.accesskit_id();
+                                let track = part_rect_of_node(ui.ctx(), node, bar).expect("the first frame registers the track");
+                                let thumb = part_rect_of_node(ui.ctx(), node, bar.at(THUMB)).expect("the first frame registers the thumb");
+                                first_thumb.set(Some((track, thumb)));
+                            }
+                            Probe::new(&wide).id_salt("wide").size(Vec2::new(2000.0, 100.0)).show(ui);
+                        });
+                    });
+                },
+            );
+        });
+        offset.set(pos);
+    };
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+        if first_thumb.get().is_some() {
+            break;
+        }
+    }
+    let (track, thumb) = first_thumb.get().expect("the window shows");
+    assert!((thumb.center().x - track.center().x) * forward > 0.0, "the first thumb rests at the start of the track: {thumb:?} in {track:?}");
+    let start = wide.borrow().rect;
+    frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(forward, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    }]);
+    frame(vec![]);
+    assert!(offset.get().x > 0.0, "the wheel scrolls into the window body's content");
+    let after = wide.borrow().rect;
+    assert!((after.left() - start.left()) * forward > 0.0, "the wheel moves the content from {start:?} to {after:?}");
+}
+
+/// A swipe that scrolls the main window's body to its end leaves the room of a body with the same explicit id in a tool
+/// window as that body's own offset leaves it: a swipe there still scrolls it.
+#[trial]
+fn same_id_window_bodies_keep_their_own_wheel_room() {
+    let mut frames = Frames::new();
+    let (mut main, mut tool) = (ScrollPos::default(), ScrollPos::default());
+    let (main_tall, tool_tall) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let id = egui::Id::unique("shared scroll body");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 60.0));
+    let show = |ui: &mut egui::Ui, pos: &mut ScrollPos, tall: &RefCell<Seen>| {
+        let props = ContainerProps::new().scroll(Scroll::vertical());
+        ScrollPalette { common: Common::new(), props, scroll: Bind::bound(pos) }.id(id).show_at(ui, rect, |ui, _| {
+            Probe::new(tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+        });
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..4 {
+        frames.frame(vec![moved(at)], |ui| show(ui, &mut main, &main_tall));
+        frames.frame_in_viewport(child(), vec![moved(at)], |ui| show(ui, &mut tool, &tool_tall));
+    }
+    main.y = 10_000.0;
+    frames.frame(vec![], |ui| show(ui, &mut main, &main_tall));
+    let end = main.y;
+    assert!(end > 30.0, "the main body has enough content to scroll");
+    main.y = end - 10.0;
+    frames.frame(vec![], |ui| show(ui, &mut main, &main_tall));
+    let (main_before, tool_before) = (main.y, tool.y);
+    frames.frame(vec![trackpad(-30.0)], |ui| show(ui, &mut main, &main_tall));
+    frames.frame_in_viewport(child(), vec![trackpad(-30.0)], |ui| show(ui, &mut tool, &tool_tall));
+    assert!(main.y > main_before, "the main window's swipe scrolls its body to the end");
+    assert!(tool.y > tool_before, "the tool window's swipe scrolls its body by its own room");
+}
+
+/// A scrolling body first shown in a tool window, with the explicit id of a body in the main window, leaves the wheel
+/// share that the main window routed to its own body for that body's read later in the main window's pass.
+#[trial]
+fn a_new_window_body_leaves_the_main_window_its_wheel_share() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let (mut main, mut tool) = (ScrollPos::default(), ScrollPos::default());
+    let tool_start = tool.y;
+    let (main_tall, tool_tall) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let id = egui::Id::unique("shared scroll body");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 60.0));
+    let show = |ui: &mut egui::Ui, pos: &mut ScrollPos, tall: &RefCell<Seen>| {
+        let props = ContainerProps::new().scroll(Scroll::vertical());
+        ScrollPalette { common: Common::new(), props, scroll: Bind::bound(pos) }.id(id).show_at(ui, rect, |ui, _| {
+            Probe::new(tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+        });
+    };
+    let mut frame = |events, show_tool: bool| {
+        windows.frame(events, vec![], |ui| {
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                if show_tool {
+                    show(ui, &mut tool, &tool_tall);
+                }
+            });
+            show(ui, &mut main, &main_tall);
+        });
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))], false);
+    }
+    frame(vec![trackpad(-30.0)], true);
+    assert_eq!(tool.y, tool_start, "the new tool body leaves the main window's share alone");
+    assert!(main.y > 0.0, "the main body scrolls by its share");
+}
+
+/// When discards repeat the window's pass that routed the wheel, the share waits for the main window's next pass, and
+/// the window asks the main window for that pass.
+#[trial]
+fn a_window_body_wakes_its_opener_when_discards_keep_a_wheel_share() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN.saturating_add(2));
+    let (discards, last_pass) = (Cell::new(0), Cell::new(0));
+    let tall = RefCell::new(Seen::default());
+    let frame = |child: Vec<Event>| {
+        windows.frame(vec![], child, |ui| {
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool())).scroll(Scroll::vertical());
+            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                if !craft_ui::testing::is_measuring(ui.ctx()) {
+                    last_pass.set(ui.ctx().current_pass_index());
+                    let left = discards.get();
+                    if left > 0 {
+                        discards.set(left - 1);
+                        craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial repeats the pass that routed the wheel");
+                    }
+                }
+                Probe::new(&tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+            });
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![]);
+    }
+    assert!(!frame(vec![]).root_repaint.is_zero(), "the main window has settled");
+    discards.set(2);
+    let out = frame(vec![trackpad(-30.0)]);
+    assert!(last_pass.get() >= 2, "the window's pass repeated twice after the wheel was routed");
+    assert!(out.root_repaint.is_zero(), "the retained wheel share asks the main window for a pass");
+}
+
+/// Resetting a window body after a discard kept its wheel share drops that share before the main window reads it.
+/// The body returns to its starting position on the next frame.
+#[trial]
+fn resetting_a_window_body_drops_its_retained_wheel_share() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let id = egui::Id::unique("reset window body");
+    let (top, discard, repeated) = (Cell::new(0.0), Cell::new(false), Cell::new(false));
+    let tall = RefCell::new(Seen::default());
+    let frame = |child: Vec<Event>| {
+        windows.frame(vec![], child, |ui| {
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool())).scroll(Scroll::vertical());
+            Palette { common: Common::new(), props }.label("tool").id(id).show(ui, |ui, _| {
+                if !craft_ui::testing::is_measuring(ui.ctx()) {
+                    top.set(ui.next_widget_position().y);
+                    if ui.ctx().current_pass_index() > 0 {
+                        repeated.set(true);
+                    }
+                    if discard.take() {
+                        craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial repeats the pass that routed the wheel");
+                    }
+                }
+                Probe::new(&tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+            });
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    let start = top.get();
+    frame(vec![trackpad(-30.0)]);
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![]);
+    }
+    let scrolled = top.get();
+    assert!(scrolled < start - 1.0, "the body scrolls before the reset");
+    assert!(!frame(vec![]).root_repaint.is_zero(), "the main window has settled");
+    repeated.set(false);
+    discard.set(true);
+    let out = frame(vec![trackpad(-30.0)]);
+    assert!(repeated.get(), "a discard repeated the window's pass that routed the wheel");
+    assert!(out.root_repaint.is_zero(), "the retained share asks the main window for a pass");
+    assert!((top.get() - scrolled).abs() < 0.5, "the share waits for the main window's next read");
+    craft_ui::contract::reset_scroll(&windows.ctx, id);
+    frame(vec![]);
+    assert!((top.get() - start).abs() < 0.5, "the reset returns the body to its start: {}, {start} unscrolled", top.get());
+}
+
+/// A share for a body that reads in the window's own pass is not kept for the main window: when a discard repeats the
+/// pass that routed it before the body read it, the window does not ask the main window for a pass.
+#[trial]
+fn a_share_for_a_body_read_in_its_window_leaves_the_opener_asleep() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let (discard, routed) = (Cell::new(false), Cell::new(false));
+    let (room, tall) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let mut offset = ScrollPos::default();
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 60.0));
+    let mut frame = |child: Vec<Event>| {
+        let out = windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                // The window takes its size from the content in its flow, and `show_at` adds none.
+                Probe::new(&room).id_salt("room").size(rect.size()).show(ui);
+                if !craft_ui::testing::is_measuring(ui.ctx()) && discard.take() {
+                    // The body is left out of this pass, so its share stays untaken when the pass repeats.
+                    routed.set(true);
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial repeats the pass that routed the wheel");
+                    return;
+                }
+                let props = ContainerProps::new().scroll(Scroll::vertical());
+                ScrollPalette { common: Common::new(), props, scroll: Bind::bound(&mut offset) }.id_salt("inner").show_at(ui, rect, |ui, _| {
+                    Probe::new(&tall).id_salt("tall").size(Vec2::new(100.0, 2000.0)).show(ui);
+                });
+            });
+        });
+        (out, offset.y)
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    frame(vec![trackpad(-30.0)]);
+    let scrolled = frame(vec![]).1;
+    assert!(scrolled > 0.0, "the wheel over the window reaches the body inside it");
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![]);
+    }
+    assert!(!frame(vec![]).0.root_repaint.is_zero(), "the main window has settled");
+    discard.set(true);
+    let (out, _) = frame(vec![trackpad(-30.0)]);
+    assert!(routed.get(), "a discard repeated the window's pass that routed the wheel");
+    assert!(!out.root_repaint.is_zero(), "the window's own share does not ask the main window for a pass");
+}
+
+/// A scrolling container whose position the trial controls.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct ScrollPalette<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    scroll: Bind<'a, ScrollPos>,
+}
+
+impl Component for ScrollPalette<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ScrollPaletteStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        Some(Bind::reborrow(&mut self.scroll))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for ScrollPalette<'_> {}
+
 /// A layer mounted from the trial's `props`, with the caller's open state when it has one, adding how it closed to
 /// `closed`.
 #[derive(craft_ui::contract::Component)]
@@ -2016,6 +2514,83 @@ fn a_palette_drops_its_level_while_the_app_is_inactive() {
     assert_eq!(frame(false, false), inactive, "the frame after focus left every window");
     frame(true, false);
     assert_eq!(frame(true, false), on_top, "the frame after the main window took focus again");
+}
+
+/// With the main window reporting focus throughout, the palette drops when the system reports the app inactive and
+/// rises when the system reports it active again. The root schedules a delayed repaint to poll the system while the
+/// palette is on top and the system reports the app active, or while the system reports the app inactive and the main
+/// window still reports focus. The root schedules no repaint when the platform reports no activity status, when the
+/// app is inactive and all windows are unfocused, or when the palette is hidden or closed.
+#[trial]
+fn a_palette_drops_its_level_when_the_system_reports_the_app_inactive() {
+    use craft_ui::runtime::egui::repaint::NEXT_FRAME;
+
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+    let (minimized, focused) = (Cell::new(false), Cell::new(true));
+    let focus = || ViewportInfo { focused: Some(focused.get()), minimized: Some(minimized.get()), ..ViewportInfo::default() };
+    let frame = || {
+        windows.root_info(focus());
+        let out = windows.frame(vec![], vec![], |ui| {
+            windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        });
+        (builder_titled(&out, "tool").1.window_level, out.root_repaint)
+    };
+    let settled = |frame: &dyn Fn() -> (Option<egui::WindowLevel>, std::time::Duration)| {
+        for _ in 0..8 {
+            frame();
+        }
+        frame()
+    };
+    let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+    let inactive = Some(egui::WindowLevel::AlwaysOnBottom);
+    let none = std::time::Duration::MAX;
+
+    let (level, untold) = settled(&frame);
+    assert_eq!(level, on_top, "the main window has focus and the system tells nothing");
+    assert_eq!(untold, none, "a platform that does not tell whether the app is active is not asked again");
+
+    system.set_app_active(Some(true));
+    let (level, polling) = settled(&frame);
+    assert_eq!(level, on_top, "the system reports the app active");
+    assert!(polling > NEXT_FRAME && polling < none, "the root asks for a later pass to ask the system again");
+
+    system.set_app_active(Some(false));
+    let (level, after) = settled(&frame);
+    assert_eq!(level, inactive, "the system reports the app inactive while the main window still reports focus");
+    assert!(after > NEXT_FRAME && after < none, "the root asks for a later pass when focus and system activity disagree");
+
+    system.set_app_active(Some(true));
+    assert_eq!(settled(&frame).0, on_top, "the system reports the app active again without a focus change");
+
+    // The main window minimized hides the palette on Windows: a hidden palette covers no other app.
+    minimized.set(true);
+    assert_eq!(settled(&frame).1, none, "an active app whose palette is hidden asks for no pass");
+    minimized.set(false);
+    let (_, polling) = settled(&frame);
+    assert!(polling > NEXT_FRAME && polling < none, "the root asks for a later pass when the palette is shown again");
+
+    // With the palette closed and an ordinary window open, no window stands above the others, and nothing is kept
+    // current.
+    let ordinary = || {
+        windows.root_info(focus());
+        let out = windows.frame(vec![], vec![], |ui| {
+            windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+            Palette::new("dialog", Some(WindowSpec::dialog())).show(ui, |_, _| {});
+        });
+        (builder_titled(&out, "dialog").1.window_level, out.root_repaint)
+    };
+    let (level, idle) = settled(&ordinary);
+    assert_ne!(level, on_top, "the ordinary window does not stand on top");
+    assert_eq!(idle, none, "an active app whose only other window is an ordinary one asks for no pass");
+
+    system.set_app_active(Some(false));
+    focused.set(false);
+    let (level, idle) = settled(&frame);
+    assert_eq!(level, inactive, "every window reports no focus");
+    assert_eq!(idle, none, "an inactive app whose windows agree waits for the next input");
 }
 
 /// A palette stands as an ordinary window while an app-modal layer in the main window blocks it, so the modal is never
@@ -3414,6 +3989,41 @@ fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     assert!(b_pressed.get(), "the key behind the click still ran");
     assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
+}
+
+/// A chord lets go of its modifiers with its key, as a quick real chord does: chords sent one after another take no
+/// more frames than plain keys, so a client pacing a frame pair per key (journeys' repeated Ctrl+Z) sees each one run
+/// before the next and none left queued.
+#[trial]
+fn an_injected_chord_takes_as_many_frames_as_a_plain_key() {
+    let windows = Windows::new();
+    let host = WindowHost::of(&windows.ctx);
+    let (presses, modifier_left) = (Cell::new(0), Cell::new(false));
+    let frames = |count| {
+        for _ in 0..count {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().input(|input| {
+                    presses.set(
+                        presses.get()
+                            + input.events.iter().filter(|event| matches!(event, Event::Key { key: egui::Key::Z, pressed: true, .. })).count(),
+                    );
+                    modifier_left.set(input.modifiers.command);
+                });
+            });
+        }
+    };
+    frames(1);
+    host.inject_key(ViewportId::ROOT, Key::Z, Mods::NONE, false);
+    frames(2);
+    assert_eq!(presses.get(), 1);
+    assert!(host.injected_idle(), "a plain key takes a frame pair");
+    for round in 1..=3 {
+        host.inject_key(ViewportId::ROOT, Key::Z, Mods::CMD, false);
+        frames(2);
+        assert_eq!(presses.get(), 1 + round, "each chord runs in its own frame pair");
+        assert!(host.injected_idle(), "nothing of the chord is left queued");
+    }
+    assert!(!modifier_left.get(), "the chord's modifier is let go");
 }
 
 /// Injected input with a NaN or infinite point queues nothing, as a window never reports one, and a release at such a
@@ -5355,7 +5965,7 @@ fn files_over_a_root_menu_above_a_palette_paint_its_drop_mark() {
     let bed = MenuUnderPalette::open();
     bed.windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
     let window = bed.window();
-    let color = craft_ui::style::rgba_color(craft_ui::runtime::env::Env::of_root(&bed.windows.ctx).tokens.color.accent.solid);
+    let color = craft_ui::style::rgba_color(craft_ui::runtime::env::Env::of_root(&bed.windows.ctx).tokens.color.accent.indicator);
     let marks = |out: &Out, viewport: ViewportId| {
         out.shapes
             .iter()

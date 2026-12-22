@@ -22,7 +22,7 @@ const OVER_PICTURE: Variant = Variant::Custom(OVER_PICTURE_LOOK);
 
 fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
     let fill = tokens.color.surface.scrim;
-    let ink = tokens.color.text.on_strong;
+    let ink = tokens.color.text.on_picture;
     craft_theme::VariantLook::new(craft_theme::States::new(fill, fill, fill, fill), craft_theme::States::new(ink, ink, ink, ink))
         .radius(craft_theme::RadiusStep::Full)
 }
@@ -41,7 +41,7 @@ pub(crate) struct MarkerStyle {
 impl MarkerStyle {
     /// The marker look from the tokens.
     pub(crate) fn of(cx: &StyleCx<'_>) -> MarkerStyle {
-        MarkerStyle { side: cx.tokens.size.handle.sm, color: cx.color(cx.tokens.color.accent.solid), edge: cx.color(cx.tokens.color.line.mark) }
+        MarkerStyle { side: cx.tokens.size.handle.sm, color: cx.color(cx.tokens.color.accent.indicator), edge: cx.color(cx.tokens.color.line.mark) }
     }
 }
 
@@ -70,6 +70,7 @@ pub(crate) fn paint_marker_on(draw: &Draw<'_>, glyph: egui::Rect, rtl: bool, sty
     Variant::look(Emphasis::Ghost, Tone::Bad),
     OVER_PICTURE,
     Variant::SECONDARY,
+    super::FILLED,
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {
@@ -195,7 +196,7 @@ pub struct IconButton<'a> {
 }
 
 impl<'a> IconButton<'a> {
-    /// Round scrim fill at full radius with an on-strong glyph in every state.
+    /// Round scrim fill at full radius with an `text.on_picture` glyph in every state.
     pub const OVER_PICTURE: Variant = OVER_PICTURE;
 
     /// An icon button showing `icon`; `label` it with the accessible name.

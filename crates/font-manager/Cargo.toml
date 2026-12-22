@@ -1,6 +1,6 @@
 [package]
 name = "craft-font-manager"
-description = "Craft Font Manager as a library: search and filters over the font indexes (Google Fonts, Noto, user-added sources), installed fonts by family, the font store interface, and the egui panel the launcher and the standalone app show."
+description = "Craft Font Manager as a library: search and filters over the font indexes (Google Fonts, Noto, Craft Fonts, user-added sources), installed fonts by family, the font store interface, and the egui panel the launcher and the standalone app show."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,7 +21,7 @@ reads = [
 test = false
 
 [features]
-suite = ["screen-testing", "subset", "craft-ui/suite"]
+suite = ["screen-testing", "subset", "craft-ui/suite", "dep:tempfile"]
 default = []
 # `FontsPanel`: the whole interface as one egui panel (it builds for the web too), with the picker, the Glyphs panel, the axis sliders and the
 # Missing Fonts dialog.
@@ -33,8 +33,11 @@ subset = ["ui", "dep:craft-font-subset"]
 screen-testing = ["ui", "craft-ui/testing", "dep:epaint_default_fonts", "egui/default_fonts"]
 
 [dependencies]
+# Isolated font replacement fixtures in the suite.
+tempfile = { version = "3", optional = true, default-features = false }
 craft-font-catalog = { workspace = true }
 craft-font-info = { workspace = true }
+chrono = { workspace = true }
 craft-i18n = { workspace = true }
 # The pinned built-in indexes compiled in, for browsing offline.
 craft-font-store = { workspace = true, features = ["bundled-index"] }

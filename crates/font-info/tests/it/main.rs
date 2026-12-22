@@ -142,6 +142,19 @@ fn not_a_font_is_an_error() {
     assert!(craft_font_info::read(b"not a font", 0).unwrap_err().to_string().starts_with("not a readable font"));
 }
 
+#[test]
+fn layout_tag_read_matches_full_inspection_without_requiring_previews() {
+    let bytes = font();
+    let full = craft_font_info::read(&bytes, 0).unwrap();
+    let layout = craft_font_info::read_layout_tags(&bytes, 0).unwrap();
+    assert_eq!(layout.tags, full.features.iter().map(|feature| feature.tag).collect::<Vec<_>>());
+    assert_eq!(layout.partial, full.features_partial);
+    let absent = craft_font_info::read_layout_tags(&one_glyph_font(), 0).unwrap();
+    assert!(absent.tags.is_empty() && !absent.partial);
+    assert!(craft_font_info::read_layout_tags(b"not a font", 0).is_err());
+    assert!(craft_font_info::read_layout_tags(&bytes, 5).is_err());
+}
+
 /// Fonts are input: every truncation and a sweep of corrupted bytes reads or fails, never panics.
 #[test]
 fn damaged_fonts_never_panic() {
@@ -402,10 +415,14 @@ fn reports_feature_records_skipped_in_either_table() {
         let mut b = FontBuilder::new();
         b.add_table(&Gsub::new(scripts.clone(), list(sub), SubstitutionLookupList::new(vec![]))).unwrap();
         b.add_table(&Gpos::new(scripts, list(pos), PositionLookupList::new(vec![]))).unwrap();
-        let d = craft_font_info::read(&b.build(), 0).unwrap();
+        let bytes = b.build();
+        let d = craft_font_info::read(&bytes, 0).unwrap();
         assert_eq!(d.features_partial, sub > 512 || pos > 512);
         assert!(d.has_feature("0511") && !d.has_feature("0512"));
         assert!(d.features.iter().all(|f| !f.partial));
+        let layout = craft_font_info::read_layout_tags(&bytes, 0).unwrap();
+        assert_eq!(layout.tags, d.features.iter().map(|feature| feature.tag).collect::<Vec<_>>());
+        assert_eq!(layout.partial, d.features_partial);
     }
 }
 
@@ -515,18 +532,26 @@ fn a_feature_list_pointing_past_its_end_is_left_out() {
     let features = usize::from(u16::from_be_bytes([gsub[6], gsub[7]]));
     let mut overcounted = gsub.clone();
     overcounted[features..features + 2].copy_from_slice(&u16::MAX.to_be_bytes()); // featureCount
-    let d = craft_font_info::read(&with_table(&f, b"GSUB", &overcounted), 0).unwrap();
+    let bytes = with_table(&f, b"GSUB", &overcounted);
+    let d = craft_font_info::read(&bytes, 0).unwrap();
     let tags: Vec<_> = d.features.iter().map(|f| f.tag).collect();
     assert_eq!(tags, [*b"kern"], "only GPOS's feature is left");
     assert!(d.features_partial, "an unlisted feature may still be present");
     assert_eq!(d.axes.len(), 2, "the axes still read");
+    let layout = craft_font_info::read_layout_tags(&bytes, 0).unwrap();
+    assert_eq!(layout.tags, tags);
+    assert!(layout.partial);
 
     // The first record's offset, after the count and its tag.
     gsub[features + 6..features + 8].copy_from_slice(&u16::MAX.to_be_bytes());
-    let d = craft_font_info::read(&with_table(&f, b"GSUB", &gsub), 0).unwrap();
+    let bytes = with_table(&f, b"GSUB", &gsub);
+    let d = craft_font_info::read(&bytes, 0).unwrap();
     let changed: Vec<_> = d.features.iter().map(|f| (f.tag, f.changed)).collect();
     assert_eq!(changed, [(*b"cv11", 1), (*b"kern", 0), (*b"ss01", 0)], "ss01's first record is skipped, its tag kept");
     assert!(d.feature("ss01").unwrap().partial && !d.feature("cv11").unwrap().partial);
+    let layout = craft_font_info::read_layout_tags(&bytes, 0).unwrap();
+    assert_eq!(layout.tags, d.features.iter().map(|feature| feature.tag).collect::<Vec<_>>());
+    assert!(!layout.partial, "a broken lookup does not omit a feature-list tag");
 }
 
 /// A `name` table of Windows English records, each distinct string stored once: records with the

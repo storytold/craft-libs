@@ -48,6 +48,63 @@ fn holds(quad: &[Pos2; 4], p: Pos2, margin: f32) -> bool {
     sides.iter().all(|side| *side > margin) || sides.iter().all(|side| *side < -margin)
 }
 
+/// The direct complement of the clipped rectangles, one vertical strip at a time.
+fn reference_quads(view: &CanvasView, pages: &[PageFrame], uncovered: &[Rect]) -> Vec<[Pos2; 4]> {
+    let canvas = view.visible();
+    let boards: Vec<_> = pages
+        .iter()
+        .map(|page| page.rect)
+        .chain(uncovered.iter().copied())
+        .map(|rect| {
+            let rect = rect.abs();
+            Rect::new(rect.x0.max(canvas.x0), rect.y0.max(canvas.y0), rect.x1.min(canvas.x1), rect.y1.min(canvas.y1))
+        })
+        .filter(|rect| rect.x1 > rect.x0 && rect.y1 > rect.y0)
+        .collect();
+    let mut xs = vec![canvas.x0, canvas.x1];
+    for board in &boards {
+        xs.extend([board.x0, board.x1]);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut quads = Vec::new();
+    for pair in xs.windows(2) {
+        let (left, right) = (pair[0], pair[1]);
+        let mut spans: Vec<_> = boards.iter().filter(|board| board.x0 <= left && board.x1 >= right).map(|board| (board.y0, board.y1)).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut y = canvas.y0;
+        for (top, bottom) in spans {
+            if top > y {
+                quads.push(view.quad(Rect::new(left, y, right, top)));
+            }
+            y = y.max(bottom);
+        }
+        if y < canvas.y1 {
+            quads.push(view.quad(Rect::new(left, y, right, canvas.y1)));
+        }
+    }
+    quads
+}
+
+#[trial]
+fn pasteboard_complement_preserves_order_for_many_distinct_page_edges() {
+    let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(2200.0, 300.0));
+    let pages: Vec<_> = (0..1000)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            let y = f64::from(i % 11) * 9.0;
+            PageFrame::new(Rect::new(x, y, x + 1.5, y + 8.0))
+        })
+        .collect();
+    let uncovered = [Rect::new(300.0, 20.0, 400.0, 70.0), Rect::new(1100.0, 70.0, 1000.0, -20.0), Rect::new(-500.0, 20.0, -300.0, 50.0)];
+    for rotation in [0.0, 30.0, -45.0] {
+        let view = CanvasView::new(screen, Point::new(1000.0, 80.0), 1.0).rotation(rotation);
+        for boards in [&pages[..0], &pages[..1], &pages[..20], &pages[..62], &pages[..63], &pages[..64], &pages[..65], &pages[..]] {
+            assert_eq!(Pasteboard::quads(&view, boards, &uncovered), reference_quads(&view, boards, &uncovered));
+        }
+    }
+}
+
 #[trial]
 fn uncovered_rects_stay_open_in_a_turned_view() {
     let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
