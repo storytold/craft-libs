@@ -1,5 +1,5 @@
 //! Stories of the Levels panel in one card: the composite with the point pickers, after Auto, a picker armed, a
-//! grayscale document, and an isolated mask channel.
+//! grayscale document, a Properties panel with the pickers beside the histogram, and an isolated mask channel.
 
 use super::LevelsPanel;
 use crate::ui::adjust::{AdjustContext, Levels, ToneChannel, ToneChannels, TonePicker, ToneSpace};
@@ -72,6 +72,13 @@ fn levels_panel_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn levels_panel_gray(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let start = Rig { levels: vec![Levels::identity(0.0..=255.0)], armed: None };
     panel(ui, data, ToneChannels::of(ToneSpace::Rgb, true), AdjustContext::dialog(true).gray(true), &[counts(0.0)], start)
+}
+
+#[story(LevelsPanel<'static>, covers = [], drive = Drive::Never, group = "Channels", title = "Properties panel: pickers beside the histogram")]
+fn levels_panel_properties(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let histograms = [counts(0.0), counts(0.0), counts(12.0), counts(-12.0)];
+    let start = Rig { levels: vec![Levels::identity(0.0..=255.0); 4], armed: None };
+    panel(ui, data, ToneChannels::of(ToneSpace::Rgb, false), AdjustContext::properties(true), &histograms, start)
 }
 
 #[story(LevelsPanel<'static>, covers = [], drive = Drive::Never, group = "Channels", title = "One isolated mask channel")]

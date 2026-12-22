@@ -7,14 +7,15 @@ pub(crate) mod stories;
 
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, Mixed};
+use craft_behavior::{ColumnWidth, EditEvent, EditEvents, Mixed};
 use craft_keymap::{Chord, Mods, Trigger};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
     Bind, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::display::{ChordWrite, DisplayWords, Kbd, Shade, Text};
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout::CellAlign;
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::Env;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -66,6 +67,35 @@ impl Levels {
     }
 }
 
+/// The columns of the pickers beside the editor: the picker column as wide as its buttons, the editor the rest.
+const PICKERS_BESIDE: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
+
+/// What the panel's pickers take from the document: built again for each run of the body that shows them.
+#[derive(Clone, Copy)]
+struct PickerSetup {
+    unavailable: bool,
+    canvas: Option<Id>,
+    /// Whether each of [`TonePicker::ALL`] takes input.
+    usable: [bool; 3],
+}
+
+impl PickerSetup {
+    /// The pickers over the host's `armed` one.
+    fn row<'r>(self, armed: &'r mut Bind<'_, Option<TonePicker>>) -> TonePickerRow<'r> {
+        let mut row = TonePickerRow::new(armed.reborrowed());
+        if self.unavailable {
+            row = row.unavailable();
+        }
+        if let Some(canvas) = self.canvas {
+            row = row.canvas(canvas);
+        }
+        for (each, usable) in TonePicker::ALL.into_iter().zip(self.usable) {
+            row = row.enabled_picker(each, usable);
+        }
+        row
+    }
+}
+
 /// What [`LevelsPanel::show`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -99,12 +129,15 @@ impl Outcome for LevelsPanelOutput {
 /// (the same call with [`AdjustContext::properties`]).
 ///
 /// Top to bottom (PhotoCraft's order):
-/// 1. With [`pickers`](Self::pickers), the [`TonePickerRow`]: Set Black, Neutral Gray, White Point.
+/// 1. With [`pickers`](Self::pickers) in a dialog, the [`TonePickerRow`]: Set Black, Neutral Gray, White Point.
 /// 2. The Channel select ([`ToneChannels`]; an isolated channel is the only entry, named as given)
 ///    and Auto, then Options… with [`auto_options`](Self::auto_options). Picking a channel shows that channel's levels
 ///    and histogram; the choice is the panel's own state, reported as [`LevelsPanelOutput::channel`].
 /// 3. The [`LevelsEditor`] for the shown channel, over its histogram drawn in the channel's colour;
-///    a [`stale`](Self::stale) histogram shows the stale mark.
+///    a [`stale`](Self::stale) histogram shows the stale mark. In a Properties panel
+///    ([`AdjustContext::properties`]) the pickers stand here instead, as a column of the three buttons at the
+///    editor's left with no caption, and the editor takes the rest of the width; in a panel too narrow for the two
+///    the column goes above the editor instead. The note of a mode without pickers shows under the two.
 ///
 /// - **Auto** sets the shown channel to [`Levels::auto`] of its histogram as one `Set`; without a
 ///   histogram, or with one that holds no sample ([`Levels::has_samples`]), it is disabled and does nothing,
@@ -120,9 +153,10 @@ impl Outcome for LevelsPanelOutput {
 ///   [`framed`](Self::framed) the editor stands in a group box under the Channel select. Options… then stands after
 ///   Auto in the column ([`auto_options_button`](Self::auto_options_button)), its press the host's own, and the panel
 ///   shows none whatever [`auto_options`](Self::auto_options) says.
-/// - **Keyboard**: Tab visits the pickers, the Channel select, Auto, Options… when shown, then the editor. In a dialog
-///   with a button column the panel has the Channel select and the editor; Auto, Options… and the pickers are stops of
-///   the column.
+/// - **Keyboard**: Tab visits the pickers, the Channel select, Auto, Options… when shown, then the editor; in a
+///   Properties panel the Channel select, Auto, Options… when shown, the pickers, then the editor. In a dialog with a
+///   button column the panel has the Channel select and the editor; Auto, Options… and the pickers are stops of the
+///   column.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct LevelsPanel<'a> {
@@ -136,7 +170,8 @@ pub struct LevelsPanel<'a> {
     /// The histograms are being recounted.
     #[prop]
     stale: bool,
-    /// The armed point picker; the picker row shows, first, when it is given.
+    /// The armed point picker; when it is given, the pickers show: in a dialog as the row above the Channel select, in a
+    /// Properties panel as a column at the editor's left.
     #[prop]
     pickers: Option<Bind<'a, Option<TonePicker>>>,
     /// The document canvas the armed picker samples.
@@ -269,20 +304,14 @@ impl<'a> LevelsPanel<'a> {
                     }
                     letter = auto_cx.resolve_command(ToneAutoCommands::Options).and_then(|resolved| resolved.chord).and_then(access_letter);
                 }
-                if let Some(armed) = pickers.as_mut() {
-                    let mut row = TonePickerRow::new(armed.reborrowed());
-                    if pickers_unavailable {
-                        row = row.unavailable();
-                    }
-                    if let Some(canvas) = canvas {
-                        row = row.canvas(canvas);
-                    }
-                    for each in TonePicker::ALL {
-                        // A grey document has no Neutral Gray point.
-                        let usable = picker_enabled[each as usize] && !(each == TonePicker::Gray && (channels.is_gray() || context.is_gray()));
-                        row = row.enabled_picker(each, usable);
-                    }
-                    picker = row.show(ui).change;
+                // A grey document has no Neutral Gray point.
+                let usable = TonePicker::ALL
+                    .map(|each| picker_enabled[each as usize] && !(each == TonePicker::Gray && (channels.is_gray() || context.is_gray())));
+                let setup = PickerSetup { unavailable: pickers_unavailable, canvas, usable };
+                // A dialog has the pickers in a row above the Channel select; Properties has them beside the editor.
+                let beside = !context.is_dialog();
+                if let Some(armed) = pickers.as_mut().filter(|_| !beside) {
+                    picker = setup.row(armed).show(ui).change;
                 }
 
                 let all: Vec<Levels> = match levels.reborrow().read(cx) {
@@ -358,12 +387,24 @@ impl<'a> LevelsPanel<'a> {
                         None => editor,
                     }
                 };
-                let shown_edit = if framed {
-                    Stack::new().surface(SurfaceKind::Frame).pad(Pad::Regular).show(ui, |ui, _| editor().show(ui)).inner
-                } else {
-                    Some(editor().show(ui))
+                let shown_edit = match pickers.as_mut().filter(|_| beside) {
+                    None if framed => Stack::new().surface(SurfaceKind::Frame).pad(Pad::Regular).show(ui, |ui, _| editor().show(ui)).inner,
+                    None => Some(editor().show(ui)),
+                    Some(armed) => {
+                        // The pickers stand in a column at the editor's top left, and the editor takes the rest of the
+                        // width: its thumbs and fields lie under its own plot. In a room too narrow for the two the
+                        // column goes above the editor, which keeps the room's width.
+                        let shown = Grid::new(PICKERS_BESIDE).cells(CellAlign::Top).show(ui, |ui, _| {
+                            picker = setup.row(armed).column().show(ui).change;
+                            editor().show(ui)
+                        });
+                        // The column has no room for the note: it goes under the controls.
+                        if pickers_unavailable {
+                            Text::new(words.unavailable_mode.clone()).shade(Shade::Faint).role(TypeRole::Caption).show(ui);
+                        }
+                        shown.inner
+                    }
                 };
-                clipping = shown_edit.as_ref().and_then(|shown| shown.clipping);
                 let mapped = |one: Levels| {
                     let mut next = all.clone();
                     if let Some(slot) = next.get_mut(channel) {
@@ -371,7 +412,12 @@ impl<'a> LevelsPanel<'a> {
                     }
                     next
                 };
-                let mut events = shown_edit.map_or_else(EditEvents::new, |shown| shown.edit.events.map(mapped));
+                // A body that did not run showed no editor: there is no edit to map, and the channel is kept as ever.
+                let mut events = EditEvents::new();
+                if let Some(shown_edit) = shown_edit {
+                    clipping = shown_edit.clipping;
+                    events = shown_edit.edit.events.map(mapped);
+                }
                 if let (true, Some(counts)) = (auto, measurable) {
                     events = Self::auto_set(all.clone(), mapped(value.auto(counts))).into();
                 }

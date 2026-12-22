@@ -5,9 +5,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_behavior::Mixed;
 use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{
-    CurvesPanel, Levels, LevelsEditor, LevelsFields, LevelsOutputs, LevelsPanel, LevelsWords, ToneAutoCommands, ToneChannels, ToneCurves, ToneSpace,
+    AdjustContext, AdjustWords, CurvesPanel, Levels, LevelsEditor, LevelsFields, LevelsOutputs, LevelsPanel, LevelsWords, ToneAutoCommands,
+    ToneChannels, ToneCurves, TonePicker, ToneSpace,
 };
 use craft_imaging::ui::curve::Curve;
 use craft_keymap::Overrides;
@@ -484,4 +486,186 @@ fn a_disabled_panel_ignores_a_footer_smooth_press() {
     fixture.room(Vec2::new(600.0, 700.0));
     fixture.settle();
     assert!(curves.borrow().curves[0] == Curve::Map(bumpy), "a disabled panel leaves the drawn curve as it was");
+}
+
+/// A Levels panel with the point pickers, as a dialog or as a Properties panel shows it, in a room `width` wide.
+/// `armed` is the host's armed picker; `unavailable` is a colour mode without pickers.
+fn levels_with_pickers(properties: bool, unavailable: bool, width: f32, armed: &Rc<Cell<Option<TonePicker>>>) -> Fixture {
+    let state = Rc::new(RefCell::new(vec![Levels::identity(0.0..=255.0); 4]));
+    let armed = Rc::clone(armed);
+    let mut counts = [0u32; 256];
+    counts[40] = 500;
+    counts[200] = 500;
+    let mut fixture = Fixture::new(move |ui| {
+        let context = if properties { AdjustContext::properties(true) } else { AdjustContext::dialog(true) };
+        let mut held = armed.get();
+        let (mut levels, histograms) = (state.borrow_mut(), [counts; 4]);
+        let mut panel =
+            LevelsPanel::new("Levels", Bind::bound(&mut *levels), rgb()).histograms(&histograms).pickers(Bind::bound(&mut held)).context(context);
+        if unavailable {
+            panel = panel.pickers_unavailable();
+        }
+        let _ = panel.show(ui);
+        armed.set(held);
+    });
+    fixture.host(decimal_point()).room(Vec2::new(width, 600.0));
+    fixture.settle();
+    fixture
+}
+
+/// The three picker buttons of a Levels panel, black, grey, white.
+fn picker_buttons(fixture: &Fixture) -> [egui::Rect; 3] {
+    let words = AdjustWords::default();
+    [&words.set_black_point, &words.set_gray_point, &words.set_white_point]
+        .map(|name| fixture.by_label(name.as_str()).unwrap_or_else(|| panic!("the {} button", name.as_str())).rect)
+}
+
+/// In a Properties panel the pickers stand one under another (black, grey, white) at the left of the histogram, under
+/// the Channel select, with no caption; the histogram takes the rest of the width and the input thumbs stay on its
+/// ends. A dialog keeps them in a captioned row above the Channel select, over a histogram the panel's whole width.
+#[trial]
+fn properties_levels_stack_the_pickers_left_of_the_histogram() {
+    let (adjust, words) = (AdjustWords::default(), LevelsWords::default());
+    let caption = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text == adjust.eyedroppers.as_str());
+    let plot = |fixture: &Fixture| fixture.by_label(words.histogram.as_str()).expect("the plot").rect;
+    let select = |fixture: &Fixture| fixture.by_label(adjust.channel.as_str()).expect("the Channel select").rect;
+    const ROOM: f32 = 320.0;
+    let armed = Rc::new(Cell::new(None));
+
+    let dialog = levels_with_pickers(false, false, ROOM, &armed);
+    let [black, gray, white] = picker_buttons(&dialog);
+    assert!(black.right() <= gray.left() && gray.right() <= white.left(), "a dialog's pickers form a row: {black:?} {gray:?} {white:?}");
+    assert!(white.bottom() <= select(&dialog).top(), "a dialog's pickers lie above the Channel select");
+    assert!(caption(&dialog), "a dialog's row has its caption");
+    let whole = plot(&dialog);
+
+    let panel = levels_with_pickers(true, false, ROOM, &armed);
+    let [black, gray, white] = picker_buttons(&panel);
+    let beside = plot(&panel);
+    assert!(black.bottom() <= gray.top() && gray.bottom() <= white.top(), "black, grey, white from the top: {black:?} {gray:?} {white:?}");
+    assert!(black.left() == gray.left() && gray.left() == white.left(), "the three share a column: {black:?} {gray:?} {white:?}");
+    assert!(black.top() >= select(&panel).bottom(), "the pickers no longer lie above the Channel select");
+    for button in [black, gray, white] {
+        assert!(button.right() <= beside.left(), "{button:?} lies left of the histogram {beside:?}");
+        assert!(button.bottom() <= beside.bottom(), "{button:?} ends no lower than the histogram {beside:?}");
+    }
+    assert!(white.bottom() > beside.top(), "the column reaches down beside the histogram: {white:?} {beside:?}");
+    assert!(!caption(&panel), "the column has no caption");
+
+    // The histogram takes the room the column leaves: a gap narrower than a button to the column, and to the room's end
+    // what a dialog's histogram keeps to its start.
+    assert!(beside.left() - black.right() < black.width(), "the histogram {beside:?} starts next to the column {black:?}");
+    assert!((ROOM - beside.right() - whole.left()).abs() < 1.0, "the histogram {beside:?} ends at the room's end, inset as a dialog's {whole:?}");
+    let thumb = |label: &str| panel.by_label(&thumb_name(words.input.as_str(), label)).unwrap_or_else(|| panic!("the {label} thumb")).rect;
+    let (low, high) = (thumb(words.in_black.as_str()), thumb(words.in_white.as_str()));
+    assert!((low.center().x - beside.left()).abs() <= low.width(), "the black thumb {low:?} sits on the histogram's start {beside:?}");
+    assert!((high.center().x - beside.right()).abs() <= high.width(), "the white thumb {high:?} sits on the histogram's end {beside:?}");
+}
+
+/// The column's buttons work as the row's: a click arms a picker and shows it pressed, a second click disarms it, and
+/// Tab reaches the Channel select, Auto, then black, grey, white in that order before the editor's first thumb.
+#[trial]
+fn the_picker_column_arms_by_click_and_tabs_before_the_thumbs() {
+    let (adjust, words) = (AdjustWords::default(), LevelsWords::default());
+    let armed = Rc::new(Cell::new(None));
+    let mut panel = levels_with_pickers(true, false, 320.0, &armed);
+    let gray = |panel: &Fixture| panel.by_label(adjust.set_gray_point.as_str()).expect("the grey picker");
+    let pressed = |panel: &Fixture| panel.tree().toggled_of(gray(panel).node);
+
+    assert_eq!(pressed(&panel), Some(Mixed::Same(false)), "disarmed, the button reports not pressed");
+    let button = gray(&panel);
+    panel.click(&button).settle();
+    assert_eq!(armed.get(), Some(TonePicker::Gray), "a click arms the picker");
+    assert_eq!(pressed(&panel), Some(Mixed::Same(true)), "armed, the button reports pressed");
+    let button = gray(&panel);
+    panel.click(&button).settle();
+    assert_eq!(armed.get(), None, "a click on the armed picker disarms it");
+    assert_eq!(pressed(&panel), Some(Mixed::Same(false)), "disarmed again, the button reports not pressed");
+    let group = panel.by_label(adjust.eyedroppers.as_str()).expect("the column keeps the group's name");
+    let tree = panel.tree();
+    for name in [&adjust.set_black_point, &adjust.set_gray_point, &adjust.set_white_point] {
+        let button = panel.by_label(name.as_str()).unwrap_or_else(|| panic!("the {} button", name.as_str()));
+        let inside = std::iter::successors(tree.parent_of_key(button.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node);
+        assert!(inside, "the named group holds the {} button in the access tree", name.as_str());
+        assert!(group.rect.contains_rect(button.rect), "the named group {:?} holds the {} button", group.rect, name.as_str());
+    }
+
+    let mut visited = Vec::new();
+    for _ in 0..12 {
+        panel.key(Key::Tab, Modifiers::NONE).settle();
+        visited.push(panel.tree().name_of(panel.tree().focused_key()).unwrap_or_default().to_owned());
+    }
+    let at = |name: &str| visited.iter().position(|seen| seen == name).unwrap_or_else(|| panic!("Tab reaches {name}: {visited:?}"));
+    let stops = [
+        at(adjust.channel.as_str()),
+        at(adjust.auto.as_str()),
+        at(adjust.set_black_point.as_str()),
+        at(adjust.set_gray_point.as_str()),
+        at(adjust.set_white_point.as_str()),
+        at(&thumb_name(words.input.as_str(), words.in_black.as_str())),
+    ];
+    assert!(stops.is_sorted_by(|a, b| a < b), "Tab goes the Channel select, Auto, black, grey, white, then the first thumb: {visited:?}");
+}
+
+/// In a colour mode without pickers the Properties panel keeps the note, whole, under the pickers and the editor,
+/// and the three pickers of the column are disabled.
+#[trial]
+fn the_unavailable_note_shows_under_the_properties_controls() {
+    let (adjust, words) = (AdjustWords::default(), LevelsWords::default());
+    let armed = Rc::new(Cell::new(None));
+    let panel = levels_with_pickers(true, true, 320.0, &armed);
+    let notes: Vec<_> = panel.texts().iter().filter(|text| text.text == adjust.unavailable_mode.as_str()).collect();
+    assert_eq!(notes.len(), 1, "the note shows once, in one piece");
+    let plot = panel.by_label(words.histogram.as_str()).expect("the plot").rect;
+    let [_, _, white] = picker_buttons(&panel);
+    // The editor's lowest control: each thumb of the input and output rows, and the number field each one shares
+    // its name with.
+    let thumbs = [
+        (&words.input, &words.in_black),
+        (&words.input, &words.gamma),
+        (&words.input, &words.in_white),
+        (&words.output, &words.out_black),
+        (&words.output, &words.out_white),
+    ];
+    let lowest = thumbs
+        .iter()
+        .flat_map(|(row, part)| {
+            let thumb = panel.by_label(&thumb_name(row.as_str(), part.as_str())).unwrap_or_else(|| panic!("the {} thumb", part.as_str()));
+            let field = panel.by_label(part.as_str()).unwrap_or_else(|| panic!("the {} field", part.as_str()));
+            [thumb.rect.bottom(), field.rect.bottom()]
+        })
+        .fold(plot.bottom().max(white.bottom()), f32::max);
+    assert!(notes[0].rect.top() >= lowest, "the note {:?} lies under the controls, the lowest ending at {lowest}", notes[0].rect);
+    assert!(!notes[0].elided && notes[0].rect.left() < plot.left(), "the note runs across the panel, not inside the column");
+    for name in [&adjust.set_black_point, &adjust.set_gray_point, &adjust.set_white_point] {
+        let button = panel.by_label(name.as_str()).expect("the picker button");
+        assert!(panel.tree().is_disabled_key(button.node), "the {} picker is disabled in a mode without pickers", name.as_str());
+    }
+}
+
+/// A Properties panel narrower than the picker column and the editor's own width cuts neither: the histogram ends
+/// inside the panel and fills its width, and the pickers stay in it, above the histogram.
+#[trial]
+fn a_narrow_properties_panel_keeps_the_levels_editor_inside_it() {
+    let words = LevelsWords::default();
+    let armed = Rc::new(Cell::new(None));
+    let wide = levels_with_pickers(true, false, 320.0, &armed);
+    let plot = |fixture: &Fixture| fixture.by_label(words.histogram.as_str()).expect("the plot").rect;
+    // Narrower than the histogram alone takes beside the column in a wide panel.
+    let room = plot(&wide).width() * 0.6;
+    let narrow = levels_with_pickers(true, false, room, &armed);
+    // A dialog in the same room shows the histogram over the panel's whole width, inset by the panel's padding.
+    let whole = plot(&levels_with_pickers(false, false, room, &armed));
+    let plot = plot(&narrow);
+    assert!(plot.left() >= 0.0 && plot.right() <= room, "the histogram {plot:?} stays inside a room {room} wide");
+    assert!(
+        (plot.left() - whole.left()).abs() < 1.0 && (plot.right() - whole.right()).abs() < 1.0,
+        "the histogram {plot:?} fills the narrow panel's width, as a dialog's {whole:?} does"
+    );
+    for button in picker_buttons(&narrow) {
+        assert!(button.left() >= 0.0 && button.right() <= room, "the picker {button:?} stays inside a room {room} wide");
+        assert!(button.bottom() <= plot.top(), "the picker {button:?} lies above the histogram {plot:?}");
+    }
+    let thumb = narrow.by_label(&thumb_name(words.input.as_str(), words.in_white.as_str())).expect("the white thumb").rect;
+    assert!(thumb.left() >= 0.0 && thumb.right() <= room, "the white thumb {thumb:?} stays inside a room {room} wide");
 }
