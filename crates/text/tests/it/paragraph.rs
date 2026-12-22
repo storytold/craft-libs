@@ -134,9 +134,12 @@ fn paragraph_fields_stay_inside_the_controls_in_a_measured_container() {
     let group = fixture.by_label("Paragraph").expect("the controls' group is shown").rect;
     assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
     for label in ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"] {
-        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
-        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        assert!(group.expand(EDGE).contains_rect(field.rect), "{label} {:?} is inside the controls {group:?}", field.rect);
+        let chevron = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), field.node.into(), craft_behavior::PartKey::new("presets"));
+        assert!(chevron.is_none(), "{label} has no empty preset dropdown");
     }
+    assert!(fixture.by_label("Presets").is_none(), "the empty preset buttons are also absent from accessibility");
 }
 
 /// The host's rows between the alignment rows and the indents count in the controls' measured height: a container

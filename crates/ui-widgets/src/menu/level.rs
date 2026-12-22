@@ -417,6 +417,11 @@ impl MenuLevel {
         })
     }
 
+    /// Clears the level's active row. Returns whether it had one.
+    pub(super) fn clear_active(&self) -> bool {
+        self.with(|state| state.active.take().is_some())
+    }
+
     /// Makes the enabled row `under` names, among the rows as the user last saw them, the active row: the row the
     /// pointer moved onto. Returns whether that changed it.
     pub(super) fn follow_pointer(&self, under: impl Fn(Id) -> bool) -> bool {
@@ -517,7 +522,7 @@ pub(crate) fn level_env<C: Component>(
     let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
     let marked = valued.then(|| cx.env.get::<ValueMark>());
-    level.begin(submenu, marked, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    level.begin(submenu, marked, keyboard, (!cx.env.os().is_mac()).then(|| cx.env.folder()), pointer, pad);
     // The env here is the one around the container: a submenu reads the level of the menu it opens from.
     let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
     level.set_owner_key(owner_key);
