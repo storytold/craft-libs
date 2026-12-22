@@ -2292,6 +2292,26 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     assert!(!rig.has_installed("Hack"));
 }
 
+/// A host that keeps injected installs out does not copy earlier installs to the OS folder when the panel opens.
+#[trial]
+fn a_host_that_refuses_injected_installs_starts_no_copy_on_opening() {
+    let root = root("confined-start");
+    let store_dir = root.join("store");
+    let dir = store_dir.join("Ubuntu");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Ubuntu-Regular.ttf"), super::picker::named_face("Ubuntu", "Regular", "Ubuntu-Regular", 400, [0; 10])).unwrap();
+    let store = Arc::new(FakeStore::new(store_dir, HashMap::new()));
+    let mut panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia"))));
+    panel.allow_injected_installs(false);
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.fx.settle();
+    assert!(rig.store.calls().is_empty(), "{:?}", rig.store.calls());
+
+    rig.panel.borrow_mut().allow_injected_installs(true);
+    rig.fx.settle();
+    assert_eq!(rig.store.calls(), [Call::MakeAvailable("Ubuntu".into())]);
+}
+
 #[trial]
 fn system_font_copy_status_follows_the_store_family_without_its_index() {
     let deferred = Arc::new(Deferred::default());

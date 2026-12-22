@@ -744,6 +744,7 @@ impl FontsPanel {
     /// automation is confined to folders of its own turns it off, as the font store is outside them. Whatever it says,
     /// injected input never allows downloads, adds or removes a source, or changes which apps the fonts are for.
     /// Installs triggered by injected input keep new families in Craft apps only and preserve existing choices.
+    /// While it is off, families still to be copied to the OS user font folder are not copied when the panel opens.
     /// Subset previews are fetched and cached according to the user's settings. Reading license and NOTICE texts
     /// creates no saved copy.
     pub fn allow_injected_installs(&mut self, allow: bool) {
@@ -1221,9 +1222,10 @@ impl FontsPanel {
     }
 
     /// Once per start, copies the store families whose choice is the OS user font folder and that aren't all there
-    /// yet (installed before installs copied, say), as a job.
+    /// yet (installed before installs copied, say), as a job. A host that keeps injected installs out does not start it,
+    /// as an automation client may have opened the panel.
     fn share_installed_at_start(&mut self, host: Option<&Arc<Host>>) {
-        if std::mem::replace(&mut self.shared_at_start, true) {
+        if self.jobs.refuses(true, false) || std::mem::replace(&mut self.shared_at_start, true) {
             return;
         }
         if self.installer.available_to_all_supported() {
