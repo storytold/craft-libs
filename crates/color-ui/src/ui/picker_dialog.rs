@@ -65,6 +65,8 @@ craft_ui::words! {
         add_to_swatches: "colorPickerDialog.addToSwatches" = "Add to Swatches";
         out_of_gamut: "colorPickerDialog.outOfGamut" = "Out of gamut for printing: click for the nearest printable color";
         not_web_color: "colorPickerDialog.notWebColor" = "Not a web color: click for the nearest web color";
+        out_of_gamut_icon: "colorPickerDialog.outOfGamutIcon" = "Out of gamut: this color cannot be printed";
+        not_web_color_icon: "colorPickerDialog.notWebColorIcon" = "This color is not web safe";
         color_swatches: "colorPickerDialog.colorSwatches" = "Color Swatches";
         color_models: "colorPickerDialog.colorModels" = "Color Models";
         library: "colorPickerDialog.library" = "Swatch library";

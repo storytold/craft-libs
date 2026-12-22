@@ -22,12 +22,13 @@ pub struct ColorWarning {
     pub(crate) tip: Label,
     nearest: Srgba,
     icon: IconId,
+    icon_tip: Option<Label>,
 }
 
 impl ColorWarning {
     /// A warning that says `tip` ("Out of gamut for printing") and offers `nearest`.
     pub fn new(tip: impl Into<Label>, nearest: Srgba) -> Self {
-        ColorWarning { tip: tip.into(), nearest, icon: IconId::new("warning") }
+        ColorWarning { tip: tip.into(), nearest, icon: IconId::new("warning"), icon_tip: None }
     }
 
     /// A warning that the colour is not a web-safe colour (the cube Photoshop's Color Picker shows), offering
@@ -45,6 +46,13 @@ impl ColorWarning {
     #[must_use]
     pub fn icon(mut self, icon: IconId) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// What the icon itself says on hover. A click on the icon does nothing, so this only explains the warning.
+    #[must_use]
+    pub fn icon_tip(mut self, tip: impl Into<Label>) -> Self {
+        self.icon_tip = Some(tip.into());
         self
     }
 }
@@ -174,7 +182,11 @@ impl Component for ColorWarningChip<'_> {
                 (flow.to_physical(icon), flow.to_physical(chip))
             }
         };
-        let _ = ui.child("icon", icon, Icon::new(IconSpec::svg(warning.icon.clone())));
+        let mut mark = Icon::new(IconSpec::svg(warning.icon.clone()));
+        if let Some(tip) = &warning.icon_tip {
+            mark = mark.label(tip.clone());
+        }
+        let _ = ui.child("icon", icon, mark);
         let swatch = Swatch::new(warning.tip.clone(), warning.nearest).tooltip(warning.tip.clone());
         self.clicked = ui.child("chip", chip, swatch).clicked;
     }
