@@ -251,7 +251,7 @@ pub(crate) struct State {
     pub(super) entered: bool,
     /// A component asked for the focus in the running pass (`request`), as an editor that appears under a press does.
     pub(super) asked: bool,
-    /// The scopes whose initial focus gives way in the running pass (`request_on_open`).
+    /// The scopes whose initial focus gives way in the running pass to a focus on one of their stops (`request_on_open`).
     pub(super) settled: IdSet,
     /// The last key or pointer press was a key, an app command's included.
     pub(super) keyed: bool,
@@ -1144,8 +1144,10 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
 }
 
 /// [`request`] from the body of a scope that may open in this pass (a dialog that opens on the row a refusal is about):
-/// every scope open around the call that opens in this pass keeps the focus on `target` instead of moving it to its
-/// initial stop. In a scope that opened before, and outside a pass, it is `request`.
+/// a scope open around the call that opens in this pass leaves the focus there instead of moving it to its initial stop.
+/// It does so only when the focus is on a stop registered in the scope by its end; after a request for a target that
+/// registers none, or one outside the scope, the initial focus applies. In a scope that opened before, and outside a pass,
+/// it is `request`.
 pub fn request_on_open(ctx: &Context, target: FocusTarget) -> bool {
     let requested = request(ctx, target);
     if requested && crate::runtime::frame::in_pass(ctx) {

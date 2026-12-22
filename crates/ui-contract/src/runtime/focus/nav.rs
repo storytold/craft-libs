@@ -225,6 +225,13 @@ impl State {
         self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.key() == key).cloned()
     }
 
+    /// Whether focus is on one of the stops the running pass registered from the `first` on.
+    fn focus_registered_from(&self, first: usize) -> bool {
+        let Some(root) = self.focus_now else { return false };
+        let key = self.focused.get(&root).copied().unwrap_or((root, None));
+        self.stops.iter().skip(first).any(|rec| rec.stop.key() == key)
+    }
+
     /// The stop focus is on: the recorded member or part of the focused root, else the root's own stop.
     pub(super) fn stop_of_focus(&self) -> Option<StopRec> {
         let root = self.focus_now?;
@@ -964,8 +971,8 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
             !previous.is_some_and(|last| last + 1 >= frame)
         }
     };
-    // The body asked for the focus itself (`request_on_open`): it opens there.
-    if !new || state.settled.contains(&scope) {
+    // The body asked for the focus itself (`request_on_open`) and one of the scope's stops has it: the scope opens there.
+    if !new || state.settled.contains(&scope) && state.focus_registered_from(first) {
         return Vec::new();
     }
     let stops = &state.stops[first.min(state.stops.len())..];

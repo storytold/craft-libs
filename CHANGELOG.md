@@ -27,7 +27,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-contract: a focus request that wins over a dialog's initial focus
 
 - `runtime::focus::request_on_open` moves the focus as `request` does. In the pass a scope opens in, the scope then keeps it
-  there instead of moving it to its initial stop.
+  there instead of moving it to its initial stop, when one of the scope's stops has it.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

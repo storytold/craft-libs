@@ -1185,6 +1185,32 @@ fn a_row_asked_for_before_the_dialog_opens_wins_over_the_initial_focus() {
     }
 }
 
+/// The row asked for before the dialog opens has the focus when every frame, the opening one included, runs two passes,
+/// and a later frame does not take the focus back from the user.
+#[trial]
+fn a_row_asked_for_keeps_the_focus_when_the_opening_frame_runs_twice() {
+    let sections =
+        vec![PrintSection::new("General", vec![Param::number("copies", "Copies", 1.0, 1.0, 0), Param::number("scale", "Scale", 100.0, 1.0, 0)])];
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections);
+    dialog.focus_field("scale");
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        host.borrow_mut().run(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the frame runs twice");
+        }
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(6);
+    assert_eq!(fixture.passes(), 2, "premise: the frames run twice");
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+    assert_eq!(focused(&fixture).as_deref(), Some("Scale"));
+    let copies = fixture.by_label("Copies").expect("the first row");
+    fixture.click(&copies).idle(4);
+    assert_eq!(focused(&fixture).as_deref(), Some("Copies"));
+}
+
 /// The dialog opens on its first field, or on the printer list when the host asks for it.
 #[trial]
 fn the_dialog_opens_on_the_printer_list_when_asked() {

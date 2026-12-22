@@ -12,6 +12,7 @@ pub(crate) mod elapsed;
 pub(crate) mod env;
 pub(crate) mod fingers;
 pub(crate) mod focus;
+pub(crate) mod focus_on_open;
 pub(crate) mod fork;
 pub(crate) mod frame;
 pub(crate) mod key_fired;
