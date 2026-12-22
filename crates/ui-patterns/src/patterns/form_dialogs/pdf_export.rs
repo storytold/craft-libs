@@ -310,6 +310,8 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 ///   range field and disables OK.
 /// - **Keys.** Tab walks the rows, Enter is OK, Escape cancels, and holding Alt turns Cancel into Reset, which
 ///   puts back the chosen preset's settings (with no passwords) and keeps it open, on the same section and artboards.
+/// - **Preset names.** New and Rename refuse a name another preset has, then one `check_name` refuses: the reason shows
+///   under the field and the prompt stays open. Escape in the prompt closes the prompt, not the dialog.
 /// - **Preset editor.** With [`PdfExportMode::PresetEditor`] a name field (checked by `check_name`) stands in place of
 ///   the preset row, Description in place of Artboards, and the Summary compares with the default preset; the name and
 ///   description go through `preset_draft`.
@@ -370,7 +372,8 @@ pub struct PdfExportDialog<'a> {
     /// Binds the preset editor's name and description.
     #[prop]
     preset_draft: Option<Bind<'a, PresetDraft>>,
-    /// Whether a typed preset name may be used, in the preset editor.
+    /// Whether a typed preset name may be used: in the preset editor, and in the name prompt of New and Rename, which
+    /// refuses the names of the listed presets by itself.
     #[prop(boxed = "Fn(&str) -> Option<PresetError> + 'a")]
     check_name: Option<Box<NameRefuses<'a>>>,
     /// Binds the shown section.
@@ -618,10 +621,14 @@ impl<'a> PdfExportDialog<'a> {
                         let shown = Field::new(words.preset.clone()).show(ui, |ui, _| picker.reborrowed().show(ui));
                         shown.inner.and_then(|shown| shown.picked).map(NamedPresetEvent::Apply).into_iter().collect()
                     } else {
+                        let names: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
                         NamedPresetRow::new(words.preset.clone(), picker)
                             .suggest_name(words.new_preset_name.as_str().to_owned())
-                            .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
-                                names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
+                            .check_name(NameCheck::new((names, check_name.as_deref().map(NameCheck::of_host)), |(names, app), typed| {
+                                if names.iter().any(|name| name.eq_ignore_ascii_case(typed)) {
+                                    return Some(PresetError::NameTaken);
+                                }
+                                app.as_ref().and_then(|app| app.refuses(typed))
                             }))
                             .built_in(|key| built_in.contains(key))
                             .show(ui)

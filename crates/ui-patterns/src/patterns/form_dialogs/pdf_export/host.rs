@@ -3,6 +3,7 @@
 use super::PdfSection;
 use super::summary::setting_paths;
 use crate::runtime::env::Label;
+use crate::runtime::focus;
 use craft_pdf::settings::PdfSettings;
 use egui::Ui;
 
@@ -120,6 +121,14 @@ pub trait PdfExportHost {
     /// own checks and keeps OK off.
     fn check(&self, settings: &PdfSettings) -> Option<Label> {
         let _ = settings;
+        None
+    }
+
+    /// The path of the dialog's row to focus: the setting the app wants corrected after it refused OK. The app names it for
+    /// one pass, with its section shown: every pass that names it moves the focus there. A password's field gets the focus
+    /// while it takes input, any other row's first control does. The artboards, the bleed sides, the flattener preset and
+    /// the app's own rows don't get it.
+    fn focus_row(&self) -> Option<&str> {
         None
     }
 
@@ -243,8 +252,21 @@ pub(super) fn row(
     work: &mut PdfSettings,
     draw: impl FnOnce(&mut Ui, &mut PdfSettings, RowState),
 ) {
+    let focused = host.focus_row() == Some(path);
     if let Some(state) = drawn(host, ui, path, enabled, work) {
-        draw(ui, work, state);
+        focusing(ui, focused, |ui| draw(ui, work, state));
+    }
+}
+
+/// Draws `draw` and, while `on`, focuses its first stop unless the focus is in it.
+pub(super) fn focusing(ui: &mut Ui, on: bool, draw: impl FnOnce(&mut Ui)) {
+    if !on {
+        return draw(ui);
+    }
+    let ctx = ui.ctx().clone();
+    let ((), stops) = focus::stops_in(&ctx, || draw(ui));
+    if let Some(first) = stops.first.filter(|_| !stops.focused) {
+        focus::request(&ctx, first);
     }
 }
 

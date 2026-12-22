@@ -1,6 +1,6 @@
 //! The seven sections of Save PDF and the rows they share.
 
-use super::host::{PdfExportHost, PdfHostSetting, RowState, drawn, draws_any, own_state, row};
+use super::host::{PdfExportHost, PdfHostSetting, RowState, drawn, draws_any, focusing, own_state, row};
 use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
@@ -394,6 +394,9 @@ impl Sections<'_> {
         let mut open = plain && !work.security.open_password.is_empty();
         let mut restrict = plain && !work.security.permissions_password.is_empty();
         let (open_there, permissions_there) = (draws_any(host, &["security.openPassword"]), draws_any(host, &PERMISSIONS));
+        // The field of the password the app wants corrected, not its check box.
+        let corrects = |path: &str| host.focus_row() == Some(path);
+        let (to_open, to_permissions) = (corrects("security.openPassword"), corrects("security.permissionsPassword"));
         if !plain && (open_there || permissions_there) {
             note(ui, &words.note_standard_password);
         }
@@ -401,14 +404,16 @@ impl Sections<'_> {
             row(host, ui, "security.openPassword", plain, work, |ui, s, on| {
                 let password = &mut s.security.open_password;
                 open = password_switch(ui, "require", &words.require_open_password, &mut switches.open, password, on.clone()) && plain;
-                password_row(ui, "open-password", &words.open_password, password, on.only_if(open));
+                focusing(ui, to_open, |ui| password_row(ui, "open-password", &words.open_password, password, on.only_if(open)));
             });
         });
         group_of(ui, permissions_there, "permissions", &words.permissions, |ui| {
             row(host, ui, "security.permissionsPassword", plain, work, |ui, s, on| {
                 let password = &mut s.security.permissions_password;
                 restrict = password_switch(ui, "restrict", &words.restrict_permissions, &mut switches.permissions, password, on.clone()) && plain;
-                password_row(ui, "permissions-password", &words.permissions_password, password, on.only_if(restrict));
+                focusing(ui, to_permissions, |ui| {
+                    password_row(ui, "permissions-password", &words.permissions_password, password, on.only_if(restrict))
+                });
             });
             row(host, ui, "security.printing", restrict, work, |ui, s, on| {
                 pick(ui, "printing", "printing", &words.printing_allowed, words, &mut s.security.printing, on);

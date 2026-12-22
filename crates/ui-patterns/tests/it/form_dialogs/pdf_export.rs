@@ -8,12 +8,12 @@ use craft_ui::dialog::{DialogHost, DialogId};
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
     HostedPdfExport, PdfArtboards, PdfExportDialog, PdfExportHost, PdfExportMode, PdfExportResult, PdfExportWords, PdfHostDifference, PdfHostSetting,
-    PdfSection, summary_text,
+    PdfPresetEvent, PdfSection, summary_text,
 };
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Modifiers, Rect, Ui, Vec2};
+use craft_ui::testing::{Fixture, access, trial};
+use egui::{Context, Key, Modifiers, Rect, Ui, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -403,8 +403,12 @@ struct Shown<H> {
     artboards: PdfArtboards,
     mode: PdfExportMode,
     host: H,
+    /// The preset name the app refuses.
+    refused: Option<&'static str>,
     held: Option<PdfExportResult>,
     summary: Option<String>,
+    presets: Vec<PdfPresetEvent>,
+    closed: bool,
 }
 
 impl<H: PdfExportHost + 'static> Shown<H> {
@@ -419,8 +423,11 @@ impl<H: PdfExportHost + 'static> Shown<H> {
             artboards: PdfArtboards::All,
             mode: PdfExportMode::Save,
             host,
+            refused: None,
             held: None,
             summary: None,
+            presets: Vec::new(),
+            closed: false,
         }
     }
 
@@ -430,7 +437,7 @@ impl<H: PdfExportHost + 'static> Shown<H> {
         let drawn = Rc::clone(&shown);
         let mut fixture = Fixture::new(move |ui| {
             let mut shown = drawn.borrow_mut();
-            let Shown { settings, section, preset, built_in, saved, artboards, mode, host, held, summary } = &mut *shown;
+            let Shown { settings, section, preset, built_in, saved, artboards, mode, host, refused, held, summary, presets, closed } = &mut *shown;
             let mut dialog = PdfExportDialog::new("VectorCraft", Bind::bound(settings))
                 .section(Bind::bound(section))
                 .saved_presets(saved.as_slice())
@@ -445,7 +452,12 @@ impl<H: PdfExportHost + 'static> Shown<H> {
             if let Some(built_in) = built_in.as_ref() {
                 dialog = dialog.builtin_presets(built_in.as_slice());
             }
+            if let Some(refused) = *refused {
+                dialog = dialog.check_name(move |name: &str| (name == refused).then_some(PresetError::InvalidName));
+            }
             let out = dialog.show(ui);
+            presets.extend(out.presets);
+            *closed |= out.closed.is_some();
             if out.held.is_some() {
                 *held = out.held;
             }
@@ -881,4 +893,77 @@ fn a_setting_an_app_leaves_out_is_named_nowhere() {
     shown.borrow_mut().settings.output.registry = "http://www.color.org".to_owned();
     let summary = saved_summary(&shown, &mut fixture);
     assert!(summary.contains("Registry name") && !summary.contains("trapped") && !summary.contains("subset threshold"), "{summary:?}");
+}
+
+/// The name of the control that has the focus.
+fn focused_name(fixture: &Fixture) -> Option<String> {
+    fixture.tree().name_of(access::focused_key(fixture.tree())).map(str::to_owned)
+}
+
+/// Whether the name prompt is open: its OK is the only one, as the dialog's says Save PDF.
+fn prompts(fixture: &Fixture) -> bool {
+    fixture.by_label("OK").is_some()
+}
+
+#[trial]
+fn escape_in_the_name_prompt_closes_the_prompt_and_keeps_the_dialog() {
+    let (shown, mut fixture) = Shown::new(app()).open();
+    click(&mut fixture, "Embed page thumbnails");
+    let edited = shown.borrow().settings.clone();
+    assert_ne!(edited, mine().settings, "a setting is changed");
+    click(&mut fixture, "New…");
+    fixture.type_text("Draft").idle(2);
+    assert!(prompts(&fixture), "New… opened the prompt");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!prompts(&fixture), "Escape closed the prompt");
+    assert!(!shown.borrow().closed, "and not the dialog");
+    assert_eq!(shown.borrow().settings, edited, "which keeps the settings");
+    assert_eq!(shown.borrow().presets, Vec::new(), "no preset is made");
+    assert_eq!(focused_name(&fixture).as_deref(), Some("New…"), "the opener has the focus back");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(shown.borrow().closed, "the next Escape closes the dialog");
+}
+
+/// The prompt asks the app's check after its own for taken names, and Enter on a refused name neither saves nor closes.
+#[trial]
+fn the_name_prompt_stays_open_on_a_name_the_app_refuses() {
+    let (shown, mut fixture) = Shown { refused: Some("Reserved"), ..Shown::new(app()) }.open();
+    click(&mut fixture, "New…");
+    for (name, reason) in [("Reserved", "This name can't be used."), ("mine", "A preset with this name already exists.")] {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(name).idle(2);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(prompts(&fixture), "{name}: the prompt stays open");
+        assert!(painted(&fixture, reason), "{name}: with the reason");
+        assert_eq!(shown.borrow().presets, Vec::new(), "{name}: nothing is saved");
+    }
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("Fine").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!prompts(&fixture), "a free name closes the prompt");
+    assert!(matches!(shown.borrow().presets.as_slice(), [PdfPresetEvent::Saved(preset)] if preset.name == "Fine"));
+}
+
+/// An app that names the row to correct.
+struct Corrects(Option<&'static str>);
+
+impl PdfExportHost for Corrects {
+    fn focus_row(&self) -> Option<&str> {
+        self.0
+    }
+}
+
+#[trial]
+fn the_row_an_app_wants_corrected_gets_the_focus() {
+    let (shown, mut fixture) = Shown { section: PdfSection::Security, ..Shown::new(Corrects(None)) }.open();
+    let correct = |fixture: &mut Fixture, path: &'static str| {
+        shown.borrow_mut().host.0 = Some(path);
+        fixture.idle(1);
+        shown.borrow_mut().host.0 = None;
+        fixture.idle(3);
+        focused_name(fixture)
+    };
+    let (switch, field) = ("Require a password to open the document", "Open password");
+    assert_eq!(correct(&mut fixture, "security.openPassword").as_deref(), Some(switch), "the field takes no input yet");
+    click(&mut fixture, switch);
+    assert_eq!(correct(&mut fixture, "security.openPassword").as_deref(), Some(field), "the empty field, not its check box");
+    assert_eq!(correct(&mut fixture, "standard").as_deref(), Some("Standard"), "any other row by its first control");
 }

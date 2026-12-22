@@ -197,7 +197,8 @@ impl HostedPdfExport {
         self
     }
 
-    /// Whether a typed preset name may be used, in the preset editor.
+    /// Whether a typed preset name may be used: in the preset editor, and in the name prompt of New and Rename, which
+    /// refuses the names of the listed presets by itself.
     #[must_use]
     pub fn check_name(mut self, check: impl Fn(&str) -> Option<PresetError> + Send + 'static) -> Self {
         self.check_name = Some(Box::new(check));
