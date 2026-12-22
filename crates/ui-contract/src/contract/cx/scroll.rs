@@ -87,27 +87,23 @@ pub(crate) fn scroll_moves(decls: &[ScrollDecl], results: &PartResults, held: Op
         let axis_pos = |pos: Pos2| if decl.axis == Axis::X { pos.x } else { pos.y };
         let page_toward = |at: f32| craft_behavior::scroll::page(&decl.span, sign * (at - axis_pos(decl.thumb.center())) > 0.0);
         let length = track_length(decl.track, decl.axis);
-        let thumb = results.get(&(decl.key, Some(THUMB))).map(|result| result.press.phase);
-        let track = results.get(&(decl.key, None)).map(|result| result.press.phase);
-        let end_move = decl.ends.and_then(|_| {
-            [(THUMB_START, ThumbEnd::Start), (THUMB_END, ThumbEnd::End)].into_iter().find_map(|(index, end)| {
-                match results.get(&(decl.key, Some(index))).map(|result| result.press.phase) {
-                    Some(PressPhase::Drag { start, delta, .. }) if start.button == craft_behavior::PointerButton::Primary => {
-                        Some(craft_behavior::scroll::resize_end(&decl.span, length, end, along(delta)))
-                    }
-                    Some(PressPhase::Cancel { .. }) => held.filter(|held| held.key == decl.key).map(|held| held.range.clone()),
-                    _ => None,
-                }
+        let moved = |index, end| {
+            // DragStart is the first motion past slop. No later Drag reports the
+            // distance the pointer already covered, even for a single-move drag.
+            let delta = match results.get(&(decl.key, Some(index)))?.press.phase {
+                PressPhase::DragStart { start, pos, .. } if start.button == craft_behavior::PointerButton::Primary => pos - start.origin,
+                PressPhase::Drag { start, delta, .. } if start.button == craft_behavior::PointerButton::Primary => delta,
+                PressPhase::Cancel { .. } => return held.filter(|held| held.key == decl.key).map(|held| held.range.clone()),
+                _ => return None,
+            };
+            Some(match end {
+                Some(end) => craft_behavior::scroll::resize_end(&decl.span, length, end, along(delta)),
+                None => craft_behavior::scroll::drag(&decl.span, length, decl.min_thumb, along(delta)),
             })
-        });
-        let pressed = end_move.or_else(|| match (thumb, track) {
-            (Some(PressPhase::Drag { start, delta, .. }), _) if start.button == craft_behavior::PointerButton::Primary => {
-                Some(craft_behavior::scroll::drag(&decl.span, length, decl.min_thumb, along(delta)))
-            }
-            (Some(PressPhase::Cancel { .. }), _) => held.filter(|held| held.key == decl.key).map(|held| held.range.clone()),
-            (_, Some(PressPhase::Down { start, .. })) if start.button == craft_behavior::PointerButton::Primary => {
-                Some(page_toward(axis_pos(start.origin)))
-            }
+        };
+        let end_move = decl.ends.and_then(|_| moved(THUMB_START, Some(ThumbEnd::Start)).or_else(|| moved(THUMB_END, Some(ThumbEnd::End))));
+        let pressed = end_move.or_else(|| moved(THUMB, None)).or_else(|| match results.get(&(decl.key, None))?.press.phase {
+            PressPhase::Down { start, .. } if start.button == craft_behavior::PointerButton::Primary => Some(page_toward(axis_pos(start.origin))),
             _ => None,
         });
         let middle = decl.track.center();
