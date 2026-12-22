@@ -231,6 +231,15 @@ pub enum TrackPress {
     OnPress,
     /// A single click leaves the value alone. A drag still follows the pointer, and a double click still resets.
     DragOnly,
+    /// Like `DragOnly`, but use at least the desktop click radius on both track and thumb.
+    /// Once a drag starts, including after a long hold, the whole movement counts.
+    DesktopDragOnly,
+}
+
+impl TrackPress {
+    fn sets_on_click(self) -> bool {
+        matches!(self, Self::OnPress | Self::OnRelease)
+    }
 }
 
 /// The face of a fader's [cap](SliderThumb::Cap). Set once at an app's root or on a scope of faders.
@@ -579,12 +588,16 @@ impl Component for Slider<'_> {
         if self.track_face.is_some() {
             cx.part(track::GROOVE, self.face_rect(cx.style, along));
         }
-        let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
+        let mut drag = Sense::DRAG | Sense::TAKE_FOCUS;
+        if self.track_press == TrackPress::DesktopDragOnly {
+            drag |= Sense::DESKTOP_DRAG;
+        }
+        let sense = Sense::CLICK | drag;
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
         let thumb = cx
             .part(Self::THUMB, thumb)
-            .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+            .sense(drag)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .value_part()
             .pointer_only("the arrow keys step the value");
@@ -706,7 +719,7 @@ impl Component for Slider<'_> {
                         }
                         cx.commit();
                     } else if click
-                        && self.track_press != TrackPress::DragOnly
+                        && self.track_press.sets_on_click()
                         && start.clicks < 2
                         && let Some(jump @ Press::Jump(_)) = press_at(&*cx, start.origin)
                         && let Some(next) = travel.value(jump, 0.0, &press, false)

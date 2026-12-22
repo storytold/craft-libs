@@ -368,6 +368,45 @@ fn drag_only_faders_ignore_single_track_clicks_and_still_follow_drags() {
     }
 }
 
+/// A light click can drift on the rail or on the cap. Waiting before a fine drag still moves the cap.
+#[trial]
+fn desktop_fader_clicks_tolerate_drift_and_held_drags_keep_their_travel() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+    use craft_ui::value_drag::TrackPress;
+    use std::{cell::RefCell, rc::Rc};
+
+    let pull = |policy, key: &str, distance, held| {
+        let value = Rc::new(RefCell::new(0.0));
+        let bound = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut level = bound.borrow_mut();
+            Fader::new("Volume", Bind::bound(&mut *level), -96.0..=15.0).track_press(policy).automation_key("volume").show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 400.0)).settle();
+        let node = *fixture.tree().find_key(key).first().expect("the keyed part");
+        let target = fixture.target(node).expect("the part's bounds");
+        let end = target.center() + Vec2::new(0.0, distance);
+        fixture.press(&target);
+        if held {
+            fixture.advance(1.0).idle(1);
+        }
+        fixture.frame(vec![pointer::moved(end)]).release_at(end).settle();
+        *value.borrow()
+    };
+    for key in ["volume.thumb", "volume.track"] {
+        let desktop = TrackPress::DesktopDragOnly;
+        let ordinary = TrackPress::DragOnly;
+        assert_eq!(pull(desktop, key, 6.0, false), 0.0, "{key}: a brief drift must not set the level");
+        let dragged = pull(ordinary, key, 8.0, false);
+        assert!(dragged < 0.0, "{key}: an intentional drag lowers the level");
+        assert_eq!(pull(desktop, key, 8.0, false), dragged, "{key}: count travel from the press");
+    }
+    let fine = pull(TrackPress::DragOnly, "volume.thumb", 5.0, false);
+    assert!(fine < 0.0);
+    assert_eq!(pull(TrackPress::DesktopDragOnly, "volume.thumb", 5.0, true), fine);
+}
+
 /// A script drags a fader from the middle of its keyed cap (`<key>.thumb`, L-222): the node is the part a press grabs,
 /// not the slider with its scale labels beside the track, and it reads the fader's value.
 #[trial]
