@@ -46,7 +46,7 @@ impl Clut {
         if !(1..=MAX_CHANNELS).contains(&grid.len()) || !(1..=MAX_CHANNELS).contains(&outputs) {
             return Err(invalid_arg(format!("CLUT with {} inputs and {outputs} outputs (1 to {MAX_CHANNELS} each)", grid.len())));
         }
-        // One point would leave the dimension without effect, and a file can't hold it.
+        // One point would leave the dimension without effect. Files with one are refused too.
         if let Some(points) = grid.iter().find(|points| **points < 2) {
             return Err(invalid_arg(format!("CLUT grid with {points} points in a dimension, where 2 is the least")));
         }
@@ -235,9 +235,9 @@ impl Clut {
     }
 
     fn multilinear(&self, input: &[f32], out: &mut [f32]) {
-        // Only dimensions that sit between two grid points spread over corners. An input on a
-        // node takes its lower corner with weight 1, so a table of many such inputs costs no
-        // more than the dimensions that actually interpolate.
+        // Only dimensions that sit above a grid point spread over corners. An input on one takes
+        // it with weight 1, so a table of many such dimensions costs no more than the others. On
+        // the last grid point it is the upper corner, and still costs both.
         let mut base = 0usize;
         let mut r = [0.0f32; MAX_CHANNELS];
         let mut s = [0usize; MAX_CHANNELS];
@@ -281,19 +281,21 @@ mod tests {
 
     #[test]
     fn dimensions_on_a_node_do_not_change_the_result() {
-        // Axes 1 and 3 are always on a node; axes 0, 2, 4 vary. Interpolating over those only
-        // gives the same answer as the function sampled.
-        let f = |p: &[f32], o: &mut [f32]| o[0] = 0.25 * p[0] + 0.5 * p[2] + 0.125 * p[4];
-        let c = Clut::sample(vec![3, 2, 4, 2, 5], 1, f).unwrap();
+        // Axes 1 and 3 are always on a node, the first, a middle or the last one; axes 0, 2, 4
+        // vary. The answer is the function sampled, which is linear in each.
+        let f = |p: &[f32], o: &mut [f32]| o[0] = 0.25 * p[0] + 0.0625 * p[1] + 0.5 * p[2] + 0.03125 * p[3] + 0.125 * p[4];
+        let c = Clut::sample(vec![3, 3, 4, 2, 5], 1, f).unwrap();
         let mut got = [0.0];
-        for p in [[0.2f32, 0.0, 0.7, 0.0, 0.4], [1.0, 0.0, 0.0, 0.0, 1.0], [0.5, 0.0, 0.5, 0.0, 0.5]] {
+        for p in [[0.2f32, 0.0, 0.7, 1.0, 0.4], [1.0, 0.5, 0.0, 0.0, 1.0], [0.5, 1.0, 0.5, 1.0, 0.5]] {
             c.eval_multilinear(&p, &mut got).unwrap();
-            let want = 0.25 * p[0] + 0.5 * p[2] + 0.125 * p[4];
+            let mut want = [0.0];
+            f(&p, &mut want);
+            let [want] = want;
             assert!((got[0] - want).abs() < 1e-5, "got {} want {want}", got[0]);
         }
     }
 
-    /// #10801: a file can't hold one, so a profile made with it could not be read back.
+    /// #10801: files with one are refused, so a profile made with it could not be read back.
     #[test]
     fn a_dimension_of_fewer_than_two_points_is_refused() {
         for (grid, made) in [(vec![2, 2], true), (vec![2, 1], false), (vec![1, 2], false), (vec![0, 2], false)] {

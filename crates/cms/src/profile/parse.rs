@@ -123,7 +123,7 @@ pub(super) fn parse_profile(bytes: &[u8]) -> Result<Profile, CmsError> {
         (Some(a), Some(b), Some(c)) => Some([a, b, c]),
         _ => None,
     };
-    let gray_trc = curve_tag(b"kTRC")?;
+    let gray_trc = curve_tag(b"kTRC")?.map(|k| [k]);
     let lut = |s: &[u8; 4], a2b: bool| -> Result<Option<Lut>, CmsError> {
         match tag_data(s)? {
             Some(d) => parse_lut(d, a2b).map(Some),
@@ -132,6 +132,11 @@ pub(super) fn parse_profile(bytes: &[u8]) -> Result<Profile, CmsError> {
     };
     let a2b = [lut(b"A2B0", true)?, lut(b"A2B1", true)?, lut(b"A2B2", true)?];
     let b2a = [lut(b"B2A0", false)?, lut(b"B2A1", false)?, lut(b"B2A2", false)?];
+    // Every intent falls back to the first table before the tone curves: with it in both
+    // directions, the curves are never used.
+    let tables = a2b[0].is_some() && b2a[0].is_some();
+    let trc = usable_curves(trc, color_space == ColorSpace::Rgb && !tables)?;
+    let gray_trc = usable_curves(gray_trc, color_space == ColorSpace::Gray && !tables)?.map(|[k]| k);
     // ICC.1 stores `gamt` as lut8, lut16 or lutBToA only, mapping the PCS to one channel. The
     // header is checked before the table is decoded.
     let gamut = match tag_data(b"gamt") {
@@ -234,7 +239,7 @@ fn parse_curve(d: &[u8]) -> Result<(Curve, usize), CmsError> {
             let len = 12 + n * 2;
             match n {
                 0 => Ok((Curve::Identity, len)),
-                1 => Ok((gamma_curve(r.u16(12)? as f64 / 256.0)?, len)),
+                1 => Ok((Curve::Gamma(r.u16(12)? as f64 / 256.0), len)),
                 _ => {
                     let s = r.slice(12, n * 2)?;
                     charge_curve_samples(n)?;
@@ -254,18 +259,50 @@ fn parse_curve(d: &[u8]) -> Result<(Curve, usize), CmsError> {
                 *v = r.s15f16(12 + i * 4)?;
             }
             let len = 12 + n * 4;
-            // Every type raises to the power `p[0]`: one that isn't positive has no value for black.
-            let c = gamma_curve(p[0])?;
-            let c = if kind == 0 { c } else { Curve::Parametric { kind, p } };
+            let c = if kind == 0 { Curve::Gamma(p[0]) } else { Curve::Parametric { kind, p } };
             Ok((c, len))
         }
         other => Err(CmsError::Unsupported(format!("curve type {:?}", String::from_utf8_lossy(other)))),
     }
 }
 
-/// A gamma read from a file, held to the rule of [`Curve::gamma`]: it must be positive.
-fn gamma_curve(g: f64) -> Result<Curve, CmsError> {
-    if g > 0.0 { Ok(Curve::Gamma(g)) } else { Err(CmsError::Invalid(format!("curve with gamma {g}"))) }
+/// Holds a curve read from a file to the rule of [`Curve::gamma`], that its gamma is positive.
+/// Every parametric type has one: at 0 or less, black can have no value.
+fn check_gamma(curve: &Curve) -> Result<(), CmsError> {
+    match curve {
+        Curve::Gamma(g) | Curve::Parametric { p: [g, ..], .. } if *g <= 0.0 => Err(CmsError::Invalid(format!("curve with gamma {g}"))),
+        _ => Ok(()),
+    }
+}
+
+/// The tone curves of a profile. Ones [`check_gamma`] refuses are left out when they aren't
+/// `used`, so that they don't stop a profile that converts through its tables.
+fn usable_curves<const N: usize>(curves: Option<[Curve; N]>, used: bool) -> Result<Option<[Curve; N]>, CmsError> {
+    match curves.iter().flatten().try_for_each(check_gamma) {
+        Err(refused) if used => Err(refused),
+        Err(_) => Ok(None),
+        Ok(()) => Ok(curves),
+    }
+}
+
+/// Where `n` curves from `off` on end, by their headers alone: they aren't decoded, so neither a
+/// damaged one nor the decode budgets shorten the answer. One of no known type counts as a byte.
+fn curves_end(d: &[u8], off: usize, n: usize) -> usize {
+    let (mut o, mut end) = (off, off);
+    for _ in 0..n {
+        let r = Reader { b: d.get(o..).unwrap_or_default() };
+        let len = match r.slice(0, 4) {
+            Ok(b"curv") => r.u32(8).ok().map(|n| (n as usize).saturating_mul(2).saturating_add(12)),
+            Ok(b"para") => r.u16(8).ok().map(|kind| 12 + Curve::param_count(kind) * 4),
+            _ => None,
+        };
+        end = o.saturating_add(len.unwrap_or(1));
+        match len {
+            Some(_) => o = end.checked_next_multiple_of(4).unwrap_or(usize::MAX),
+            None => break,
+        }
+    }
+    end
 }
 
 /// `n` curves from `off` on, and where the last ends.
@@ -275,6 +312,7 @@ fn parse_curves_at(d: &[u8], off: usize, n: usize) -> Result<(Vec<Curve>, usize)
     for _ in 0..n {
         let sub = d.get(o..).ok_or(CmsError::Truncated)?;
         let (c, len) = parse_curve(sub)?;
+        check_gamma(&c)?;
         out.push(c);
         end = o + len;
         o += (len + 3) & !3;
@@ -351,13 +389,14 @@ fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
                 return Err(CmsError::Invalid("bad lutAB dimensions".into()));
             }
             let (ob, om, omc, oc, oa) = (r.u32(12)? as usize, r.u32(16)? as usize, r.u32(20)? as usize, r.u32(24)? as usize, r.u32(28)? as usize);
-            // The matrix sits on the connection space side, which has three channels.
-            let connection = if ty == b"mAB " { o } else { i };
-            if om != 0 && connection != 3 {
-                return Err(CmsError::Invalid(format!("lutAB matrix on {connection} channels")));
+            // The matrix and its M curves sit on the side of the B curves, and it takes three channels.
+            let side = if ty == b"mAB " { o } else { i };
+            if om != 0 && side != 3 {
+                return Err(CmsError::Invalid(format!("lutAB matrix on {side} channels")));
             }
-            // Where the curves and the matrix lie, and the CLUT's samples with their header.
+            // Where the header with these offsets and the curves lie, and the CLUT with its header.
             let mut parts: Vec<Range<usize>> = Vec::with_capacity(4);
+            parts.push(0..32);
             let mut table = None;
             let mut curves = |off: usize, n: usize| {
                 let (curves, end) = parse_curves_at(d, off, n)?;
@@ -409,18 +448,18 @@ fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
                     return Err(CmsError::Invalid("lutBtoA without CLUT changes channel count".into()));
                 }
             }
-            // The header with these offsets, then the matrix, or M curves without one, which are not read.
-            parts.push(0..32);
-            if om != 0 {
-                parts.push(om..om + 48);
-            } else if omc != 0 && table.is_some() {
-                // Damaged ones still start somewhere.
-                let end = parse_curves_at(d, omc, connection).map_or(omc.saturating_add(1), |(_, end)| end);
-                parts.push(omc..end);
+            // Without a matrix the M curves aren't used, but their bytes are still theirs.
+            if om == 0 && omc != 0 {
+                parts.push(omc..curves_end(d, omc, side));
             }
-            // Bytes that are also a curve or the matrix are not the table's samples.
-            if table.is_some_and(|table| parts.iter().any(|part| part.start < table.end && table.start < part.end)) {
-                return Err(CmsError::Invalid("lutAB CLUT overlaps its curves or matrix".into()));
+            let matrix = (om != 0).then(|| om..om + 48);
+            // Curves may share bytes. Bytes of the table or the matrix that are also another part's
+            // aren't its own values.
+            let overlap = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+            if [&table, &matrix].into_iter().flatten().any(|own| parts.iter().any(|part| overlap(own, part)))
+                || table.zip(matrix).is_some_and(|(table, matrix)| overlap(&table, &matrix))
+            {
+                return Err(CmsError::Invalid("a lutAB CLUT or matrix overlaps another part".into()));
             }
             Ok(Lut { kind: LutKind::Ab, inputs: i, outputs: o, stages })
         }
@@ -683,6 +722,16 @@ mod tests {
         assert!(parse_lut(&d, true).is_ok(), "the four curves end where the table starts");
         d[164 + 11] = 2;
         assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+        // The first one runs into it, so where the next starts is one of the table's samples.
+        d[164 + 11] = 0;
+        d[128 + 11] = 40;
+        assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+        // One that the budget has no samples left for is as long.
+        d[128 + 11] = 0;
+        d[164 + 11] = 2;
+        CURVE_SAMPLES_LEFT.with(|left| left.set(0));
+        assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+        reset_budgets();
         // An offset past the end of any file is no overlap, and doesn't overflow.
         d[20..24].copy_from_slice(&[0xff; 4]);
         assert!(parse_lut(&d, true).is_ok());
@@ -718,9 +767,27 @@ mod tests {
         }
     }
 
-    /// #10801: a gamma of 0 or less has no value for black, which came out infinite.
+    /// #10801: a matrix whose bytes are also its curves' took their type names for coefficients.
+    #[test]
+    fn a_lut_ab_matrix_that_overlaps_another_part_is_refused() {
+        reset_budgets();
+        let lut = |matrix: u32| {
+            let mut d = b"mAB \0\0\0\0\x03\x03\0\0".to_vec();
+            d.extend([32, matrix, 32, 0, 0].map(be).concat());
+            d.extend(b"curv\0\0\0\0\0\0\0\0".repeat(3));
+            d.resize(d.len() + 48, 0);
+            parse_lut(&d, true)
+        };
+        assert!(lut(68).is_ok(), "the B and M curves are the same, and the matrix follows them");
+        for matrix in [16, 32, 64] {
+            assert!(matches!(lut(matrix), Err(CmsError::Invalid(why)) if why.contains("overlaps")), "matrix at {matrix}");
+        }
+    }
+
+    /// #10801: a gamma of 0 or less can leave black without a value.
     #[test]
     fn a_gamma_that_is_not_positive_is_refused() {
+        reset_budgets();
         let para = |kind: u8, gamma: i32| {
             let mut d = b"para\0\0\0\0\0".to_vec();
             d.extend([kind, 0, 0]);
@@ -729,17 +796,50 @@ mod tests {
             d
         };
         let curv = |gamma: u8| [b"curv\0\0\0\0\0\0\0\x01".as_slice(), &[gamma, 0]].concat();
-        assert!(parse_curve(&curv(2)).is_ok());
-        assert!(matches!(parse_curve(&curv(0)), Err(CmsError::Invalid(_))));
+        assert!(parse_curves_at(&curv(2), 0, 1).is_ok());
+        assert!(matches!(parse_curves_at(&curv(0), 0, 1), Err(CmsError::Invalid(_))));
         for kind in 0..=4 {
-            assert!(parse_curve(&para(kind, 2)).is_ok(), "type {kind}");
+            assert!(parse_curves_at(&para(kind, 2), 0, 1).is_ok(), "type {kind}");
             for gamma in [0, -1] {
-                assert!(matches!(parse_curve(&para(kind, gamma)), Err(CmsError::Invalid(_))), "type {kind}, gamma {gamma}");
+                assert!(matches!(parse_curves_at(&para(kind, gamma), 0, 1), Err(CmsError::Invalid(_))), "type {kind}, gamma {gamma}");
             }
             // Nor can one be made in code, or one that a file would round to 0.
             for gamma in [0.0, -1.0, 1e-6] {
                 assert!(Curve::parametric(kind.into(), [gamma, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0]).is_err(), "type {kind}, gamma {gamma}");
             }
         }
+    }
+
+    /// #10801: such a tone curve stops the profile only when a conversion would use it.
+    #[test]
+    fn a_tone_curve_without_a_positive_gamma_stops_only_a_profile_that_uses_it() {
+        let flat = || Curve::Gamma(0.0);
+        let read = |p: Profile| Profile::parse(&p.with_encoded_bytes().to_bytes());
+        let with_tables = |a2b: bool, b2a: bool, at: usize| {
+            let mut p = crate::Builtin::Srgb.profile().clone();
+            let table = || {
+                let table = Clut::sample(vec![2; 3], 3, |i, o| o.copy_from_slice(i)).unwrap();
+                let curves = || Stage::Curves(vec![Curve::Identity; 3]);
+                Some(Lut { kind: LutKind::Lut16, inputs: 3, outputs: 3, stages: vec![curves(), Stage::Clut(table), curves()] })
+            };
+            p.a2b[at] = table().filter(|_| a2b);
+            p.b2a[at] = table().filter(|_| b2a);
+            p.trc = Some([flat(), flat(), flat()]);
+            read(p)
+        };
+        // The perceptual intent doesn't use a table for another one.
+        for (a2b, b2a, at) in [(false, false, 0), (true, false, 0), (false, true, 0), (true, true, 1)] {
+            assert!(matches!(with_tables(a2b, b2a, at), Err(CmsError::Invalid(_))), "tables {at}: {a2b}, {b2a}");
+        }
+        let p = with_tables(true, true, 0).unwrap();
+        assert!(p.trc.is_none() && p.a2b[0].is_some() && p.b2a[0].is_some());
+        // An RGB profile never uses a gray curve; a gray one does.
+        let mut p = crate::Builtin::Srgb.profile().clone();
+        p.gray_trc = Some(flat());
+        let p = read(p).unwrap();
+        assert!(p.gray_trc.is_none() && p.trc.is_some());
+        let mut p = crate::Builtin::GrayGamma22.profile().clone();
+        p.gray_trc = Some(flat());
+        assert!(matches!(read(p), Err(CmsError::Invalid(_))));
     }
 }
