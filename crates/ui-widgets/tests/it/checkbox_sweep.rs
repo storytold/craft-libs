@@ -8,7 +8,7 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, MemoProps, MemoView, Props as _, Role, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, in_audit_run, pointer, trial};
 use egui::{Area, Id, LayerId, Order, Pos2, Rect, emath::TSTransform};
 
 /// How a sibling leaves a sweep in the pass a drag crosses it.
@@ -141,7 +141,8 @@ struct MemoCheckbox<'a> {
 }
 
 fn memo_checkbox(props: &mut MemoCheckbox<'_>, ui: &mut egui::Ui) {
-    if props.label == "Middle" {
+    // An audit run is the replay audit's, not the pass's: the trials count none.
+    if props.label == "Middle" && !in_audit_run(ui.ctx()) {
         MIDDLE_RUNS.with(|runs| runs.set(runs.get() + 1));
     }
     Checkbox::new(props.value.reborrowed()).label(props.label).show(ui);
@@ -248,7 +249,9 @@ struct NestedMemoCheckbox<'a> {
 }
 
 fn nested_memo_checkbox(props: &mut NestedMemoCheckbox<'_>, ui: &mut egui::Ui) {
-    OUTER_RUNS.with(|runs| runs.set(runs.get() + 1));
+    if !in_audit_run(ui.ctx()) {
+        OUTER_RUNS.with(|runs| runs.set(runs.get() + 1));
+    }
     let _ = props.version;
     MemoView::new("inner", MemoCheckbox { value: props.value.reborrowed(), label: "Middle" }, memo_checkbox).show(ui);
 }
