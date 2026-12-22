@@ -216,11 +216,19 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        if let Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } = &self.props.mount {
+            self.props.focus = crate::runtime::focus::FocusPolicy {
+                initial: overlay.focus.initial,
+                escape_keeps_typing: overlay.focus.escape_keeps_typing,
+                escape_leaves_fields: overlay.focus.escape_leaves_fields,
+                holds_edits: overlay.focus.holds_edits,
+                ..crate::runtime::focus::FocusPolicy::DIALOG
+            };
+        }
         self.props.mount = Mount::Inline;
         self.props.surface = None;
         self.props.pad = Pad::None;
         self.props.header = Some(HeaderRegion::new());
-        self.props.focus = crate::runtime::focus::FocusPolicy::DIALOG;
         // An inline container closes on Escape only with an open state; the layer kept one of its own.
         if self.open.is_none() {
             self.open = Some(Bind::kept());

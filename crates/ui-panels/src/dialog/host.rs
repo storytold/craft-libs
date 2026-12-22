@@ -809,6 +809,7 @@ impl DialogHost {
             }
             ctx.move_to_top(backdrop.layer_id);
             ctx.memory_mut(|m| m.set_modal_layer(backdrop.layer_id));
+            crate::runtime::overlay::record_windowed_backdrop(ctx, backdrop.layer_id);
         }
         for (id, serial, _) in windows {
             let Some(at) = self.position_by_id(id) else { continue };
@@ -838,6 +839,10 @@ impl DialogHost {
             let mut taken: Option<Taken> = None;
             let close = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                 let mut close = ui.input(|i| i.viewport().close_requested());
+                if close && !self.finishes_accepted(at) {
+                    taken = Some((None, None, size));
+                    return true;
+                }
                 let DialogHost { stack, open, key_values, .. } = &mut *self;
                 let dialog = &mut open[at];
                 let opener = dialog.opener;

@@ -1863,8 +1863,11 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
     })?;
     // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
     // the dialog's draft, not the app's edit.
-    let on_top = crate::runtime::overlay::escape_reaches(ctx, id)
-        && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal() || policy.holds_edits);
+    let on_top = match crate::runtime::overlay::entry(ctx, id) {
+        Some(entry) => crate::runtime::overlay::escape_reaches(ctx, id) && (!modal || entry.rank.is_modal() || policy.holds_edits),
+        // A bare dialog is the window's content. Its own popup still gets the first Escape.
+        None => crate::runtime::overlay::top(ctx).is_none() && (!modal || policy.holds_edits || policy.escape_keeps_typing),
+    };
     on_top.then_some(policy)
 }
 

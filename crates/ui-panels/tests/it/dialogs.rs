@@ -431,6 +431,10 @@ impl StackDialog for Windowed {
         dialog_id(self.key)
     }
 
+    fn held_state(&self) -> Option<craft_ui::dialog::HeldOk> {
+        (self.key == "accepted" && self.finish.is_some()).then_some(craft_ui::dialog::HeldOk::Accepted)
+    }
+
     fn windowed(&self) -> bool {
         true
     }
@@ -507,6 +511,41 @@ fn a_windowed_dialog_blocks_the_document_window_behind_it() {
     host.close_by_id(id);
     frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
     assert!(ctx.memory(|m| m.top_modal_layer().is_none()), "the block lifts when the panel closes");
+}
+
+/// The document command router sees the same modal as the pointer guard.
+#[trial]
+fn a_windowed_modal_blocks_craft_commands_until_closed() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Windowed { key: "panel", shows: 0, finish: None });
+    let frame = |host: &mut DialogHost| {
+        windows.frame(Vec::new(), Vec::new(), |ui| host.run_windowed(ui.ctx()));
+    };
+    frame(&mut host);
+    frame(&mut host);
+    assert!(any_open(&windows.ctx, OpenFilter::Modal));
+    host.close_by_id(id);
+    frame(&mut host);
+    assert!(!any_open(&windows.ctx, OpenFilter::Modal));
+}
+
+/// A window close wins over an answer first produced by that pass, but cannot undo an accepted OK.
+#[trial]
+fn a_windowed_native_close_preserves_only_an_already_accepted_answer() {
+    for accepted in [false, true] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let mut host = DialogHost::new();
+        let id = host.open(Windowed { key: if accepted { "accepted" } else { "panel" }, shows: 0, finish: None });
+        let frame = |host: &mut DialogHost| {
+            windows.frame(Vec::new(), Vec::new(), |ui| host.run_windowed(ui.ctx()));
+        };
+        frame(&mut host);
+        host.get_mut::<Windowed>().unwrap().finish = Some(DialogResult::Ok(9));
+        windows.close(ViewportId::from_hash_of(("craft_windowed_dialog", ViewportId::ROOT, id)));
+        frame(&mut host);
+        assert_eq!(host.take::<Windowed>(), Some(if accepted { DialogResult::Ok(9) } else { DialogResult::Cancel }));
+    }
 }
 
 /// A pass where the dialog drew nothing (as a measuring pass draws it) leaves its window's size alone: the window
@@ -3988,4 +4027,31 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "Enter answers the question");
     assert_ne!(fixture.tree().focused_key(), ask_button.node, "the focus does not go back to the closed dialog's control");
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
+}
+
+#[trial]
+fn a_bare_dialog_keeps_the_chosen_opening_focus_and_escape_rule() {
+    let open = Rc::new(Cell::new(true));
+    let shown = open.clone();
+    let mut name = String::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        Dialog::new("Tool options")
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new("OK", DialogRole::Accept)])
+            .initial_focus(craft_ui::runtime::focus::Initial::Default)
+            .escape_leaves_fields(true)
+            .bare()
+            .show(ui, |ui, _| {
+                TextField::new("Name", Bind::bound(&mut name)).show(ui);
+            });
+        shown.set(now);
+    });
+    fixture.settle();
+    assert_eq!(fixture.tree().focused_key(), fixture.by_label("OK").unwrap().node);
+    let field = fixture.by_label("Name").unwrap();
+    fixture.click(&field).key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(open.get());
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(!open.get());
 }
