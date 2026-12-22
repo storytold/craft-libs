@@ -929,8 +929,8 @@ pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2>
 }
 
 /// The desktop point `desktop` of a drag that started in another window, in `viewport`'s window: `None` outside it,
-/// and where a palette window of the app stands over it ([`windows::covered_at`]), other than the window the drag
-/// moves. Every window maps the same desktop pointer and their targets have no order between windows, so a window a
+/// and where a window at the top level, such as a palette, stands over it ([`windows::covered_at`]), other than the
+/// window the drag moves. Every window maps the same desktop pointer and their targets have no order between windows, so a window a
 /// palette covers would take the drop the person aimed at the palette (a main window that floats a release no spot
 /// takes, under a palette's tab row). Files the OS drags keep the plain mapping: their targets find the pointer through
 /// the system pointer ([`os_files_pointer`]), which no palette filters, and the drop must reach the window whose
@@ -1168,10 +1168,19 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
     let source = source_viewport(ctx);
     let origin = source.and_then(|source| WindowHost::of(ctx).to_desktop(source, Pos2::ZERO));
     let local = board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() && session.viewport == viewport));
+    // The source reads a release a target in another window took where the button went up, also where that window has no
+    // pointer (outside it or covered there): a whole-window target needs none.
+    let foreign = board(ctx, |board| {
+        let session = board.session.as_ref().filter(|session| session.viewport != viewport)?;
+        session.foreign_release.and_then(|(desktop, _)| desktop)
+    });
+    let foreign = foreign.zip(origin).map(|(desktop, origin)| Pos2::ZERO + (desktop - origin));
     // A drop taken in another window lies in that window's space; the source reads it in its own.
-    let pointer = session_pointer(ctx).map(|pos| match source {
-        Some(source) if source != viewport => WindowHost::of(ctx).offset_between(viewport, source).map_or(pos, |by| pos + by),
-        _ => pos,
+    let pointer = foreign.or_else(|| {
+        session_pointer(ctx).map(|pos| match source {
+            Some(source) if source != viewport => WindowHost::of(ctx).offset_between(viewport, source).map_or(pos, |by| pos + by),
+            _ => pos,
+        })
     });
     board(ctx, |board| {
         let Some(session) = board.session.as_mut() else { return false };
