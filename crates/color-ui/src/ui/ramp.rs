@@ -81,7 +81,7 @@ pub enum RampKind {
     /// The [`Spectrum`](RampKind::Spectrum) in the host's CMYK gamut: each colour goes through
     /// [`gamut`](ColorRamp::gamut) (a CMYK round trip). Without a `gamut` it is the spectrum.
     CmykSpectrum,
-    /// White at the left to black at the right.
+    /// Black at the left to white at the right.
     Grayscale,
     /// From one colour at the left to another at the right, in encoded sRGB ([`ends`](ColorRamp::ends)).
     Between,
@@ -340,7 +340,7 @@ impl<'a> ColorRamp<'a> {
 
     /// The colour at (`x`, `y`) as fractions of the bar, `y` down. A non-finite or outside fraction is clamped into
     /// the bar. Spectrum: hue `x` (below 360), white at the top through the full colour at the middle to black at the
-    /// bottom, through `gamut` when given; grayscale: white to black; between: `ends` from the left to the right.
+    /// bottom, through `gamut` when given; grayscale: black to white; between: `ends` from the left to the right.
     /// `web_safe` rounds each channel.
     pub fn color_at(kind: RampKind, web_safe: bool, gamut: Option<&dyn Fn(Srgba) -> Srgba>, ends: [Srgba; 2], x: f32, y: f32) -> Srgba {
         let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
@@ -351,7 +351,7 @@ impl<'a> ColorRamp<'a> {
                 let color = Srgba::from_hsb(Hsb { h: x.min(0.9999) * 360.0, s, b });
                 gamut.map_or(color, |g| g(color))
             }
-            RampKind::Grayscale => Srgba::new(1.0 - x, 1.0 - x, 1.0 - x, 1.0),
+            RampKind::Grayscale => Srgba::new(x, x, x, 1.0),
             RampKind::Between => {
                 let [a, b] = ends;
                 let mix = |from: f32, to: f32| from + (to - from) * x;
@@ -673,3 +673,7 @@ fn ramp_mesh(bar: Rect, colors: &[Color32], flat: bool) -> Mesh {
     }
     mesh
 }
+
+#[cfg(test)]
+#[path = "color_panel_grayscale_ramp_tests.rs"]
+pub(crate) mod color_panel_grayscale_ramp_tests;
