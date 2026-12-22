@@ -16,7 +16,7 @@ use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewStat
 use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
+    Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Politeness, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
     ShowCollection as _, ShowContainer as _,
 };
 
@@ -1103,6 +1103,9 @@ fn show_presets(
         taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
     });
     let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
+    if !shown.events.is_empty() {
+        *rename_clash = false;
+    }
     for event in shown.events {
         match event {
             NamedPresetEvent::Apply(name) => {
@@ -1127,6 +1130,7 @@ fn show_presets(
                 }
             }
             PresetEvent::Delete(key) if !presets.built_in.contains(&key) => {
+                *rename_clash = false;
                 events.push(NamedPresetEvent::Delete(key));
             }
             _ => {}
@@ -1134,7 +1138,7 @@ fn show_presets(
     }
     if *rename_clash {
         let words = Env::of(ui).words::<PresetWords>();
-        Notice::new(Tone::Info, words.name_taken.clone()).layout(NoticeLayout::Inline).show(ui);
+        Notice::new(Tone::Info, words.name_taken.clone()).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
     }
 }
 
