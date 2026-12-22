@@ -101,6 +101,34 @@ fn the_runs_of_a_hyperlink_fields_result_keep_their_own_ids_not_the_closing_runs
     assert_eq!(runs(&craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap()), want);
 }
 
+/// One run may hold more than a piece of the result: the whole field, or the result's last text
+/// with the marker that ends the field, which puts the result into the paragraph.
+#[test]
+fn a_hyperlink_fields_result_keeps_the_ids_of_a_run_it_shares_with_the_fields_markers() {
+    const LINK: &str = r#"<w:instrText xml:space="preserve"> HYPERLINK "https://example.com/" </w:instrText>"#;
+    let fld = |kind: &str| format!(r#"<w:fldChar w:fldCharType="{kind}"/>"#);
+    let (begin, separate, end) = (fld("begin"), fld("separate"), fld("end"));
+    let check = |body: String, want: &[(Option<String>, Option<String>, String)]| {
+        let once = craft_docx::write(&craft_docx::read(&docx(&body)).unwrap()).unwrap();
+        assert_eq!(runs(&once), want, "{body}");
+        assert_eq!(runs(&craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap()), want, "saved again: {body}");
+    };
+    // The whole field in one run, between text of the same run.
+    check(
+        format!(
+            r#"<w:p><w:r w:rsidR="00111111" w:rsidRPr="00AAAAAA"><w:t>AV</w:t>{begin}{LINK}{separate}<w:t>AT</w:t>{end}<w:t>AR</w:t></w:r></w:p>"#
+        ),
+        &[run("00111111", "00AAAAAA", "AV"), run("00111111", "00AAAAAA", "AT"), run("00111111", "00AAAAAA", "AR")],
+    );
+    // The result's first text with the separator, its last with the end marker.
+    check(
+        format!(
+            r#"<w:p><w:r>{begin}{LINK}</w:r><w:r w:rsidR="00111111">{separate}<w:t>AV</w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:t>AT</w:t>{end}</w:r><w:r w:rsidR="00444444"><w:t>AR</w:t></w:r></w:p>"#
+        ),
+        &[run("00111111", "", "AV"), run("00222222", "00AAAAAA", "AT"), run("00444444", "", "AR")],
+    );
+}
+
 #[test]
 fn a_positional_tab_keeps_the_ids_of_its_run() {
     let body = r#"<w:p><w:r w:rsidR="00111111"><w:t>AV</w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r><w:r><w:t>AR</w:t></w:r></w:p>"#;

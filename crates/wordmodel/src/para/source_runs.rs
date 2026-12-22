@@ -61,6 +61,16 @@ impl SourceRuns {
         self.revisions_for(text, &self.editing_revisions)
     }
 
+    /// Rough bytes a clone of the hints allocates: the offsets and each id, whatever its length
+    /// (a native document's ids are checked when used, not when stored).
+    pub(crate) fn heap_len(&self) -> usize {
+        let ids = |revisions: &[(usize, String)]| revisions.iter().fold(std::mem::size_of_val(revisions), |n, (_, id)| n.saturating_add(id.len()));
+        std::mem::size_of::<Self>()
+            .saturating_add(std::mem::size_of_val(self.offsets.as_slice()))
+            .saturating_add(ids(&self.formatting_revisions))
+            .saturating_add(ids(&self.editing_revisions))
+    }
+
     fn revisions_for<'a>(&self, text: &str, revisions: &'a [(usize, String)]) -> &'a [(usize, String)] {
         if self.valid_for(text)
             && revisions.iter().all(|(i, id)| *i < text.len() && (*i == 0 || self.offsets.binary_search(i).is_ok()) && valid_id(id))

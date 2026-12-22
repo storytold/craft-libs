@@ -6,6 +6,51 @@ use super::{
     RunCtx, StoryCtx, TextColor, buffering, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
 };
 
+/// What the run being read gave, one child at a time: a run may hold a whole field, or a field's
+/// result with the marker that ends it, and each piece's ids go where that piece goes.
+struct OwnPieces {
+    /// Where the text this run put straight into the paragraph starts.
+    start: usize,
+    /// The field whose buffered result this run's last piece went into, and that result's
+    /// length then: the next piece joins it, as one source run.
+    buffered: Option<(usize, usize)>,
+    formatting: Option<String>,
+    editing: Option<String>,
+}
+
+impl OwnPieces {
+    /// A child of the run was read; `before` is the buffering field and the paragraph's length
+    /// before it.
+    fn note(&mut self, sc: &mut StoryCtx, pb: &mut PB, (was, len): (Option<(usize, usize)>, usize)) {
+        let now = buffering(sc);
+        // A piece of a field's result is buffered with the result: its ids follow the text to
+        // wherever the result ends up. A marker that begins or ends a field changes which field
+        // buffers; what an ended field hands to the one around it is not this run's.
+        match (was, now) {
+            (Some((field, from)), Some((same, to))) if field == same => {
+                if to > from
+                    && let Some(f) = sc.fields.get_mut(field)
+                {
+                    match f.sources.last_mut().filter(|_| self.buffered == Some((field, from))) {
+                        Some(last) => last.items.end = to,
+                        None => f.sources.push(BufferedRun { items: from..to, formatting: self.formatting.clone(), editing: self.editing.clone() }),
+                    }
+                    self.buffered = Some((field, to));
+                }
+            }
+            _ => self.buffered = None,
+        }
+        // A marker that ends a field puts the buffered result into the text: that part came
+        // from the result's own runs. This run gave what is before it and what is after it.
+        if pb.flushed_to > len {
+            if len > self.start {
+                pb.note_run(self.start, len, self.formatting.clone(), self.editing.clone());
+            }
+            self.start = pb.flushed_to;
+        }
+    }
+}
+
 impl Reader<'_> {
     pub(super) fn read_inline_children(&mut self, sc: &mut StoryCtx, pb: &mut PB, e: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
         if depth > crate::xml::MAX_DEPTH {
@@ -168,36 +213,31 @@ impl Reader<'_> {
 
     fn read_run(&mut self, sc: &mut StoryCtx, pb: &mut PB, r: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
         let run_start = pb.text.len();
-        let buffered = buffering(sc);
         let props = match r.child("w:rPr") {
             Some(p) => self.run_props(p, ctx),
             None => self.run_props_none(ctx),
         };
+        let mut own = OwnPieces {
+            start: run_start,
+            buffered: None,
+            formatting: r.attr("w:rsidRPr").map(str::to_string),
+            editing: r.attr("w:rsidR").map(str::to_string),
+        };
         let mut note: Option<(NoteKind, u32, Option<String>)> = None;
         for k in r.els() {
+            let before = (buffering(sc), pb.text.len());
             self.read_run_child(sc, pb, k, (&props, rels), &mut note, depth + 1);
+            own.note(sc, pb, before);
         }
         if let Some((kind, id, custom)) = note.take() {
+            let before = (buffering(sc), pb.text.len());
             self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: custom.unwrap_or_default() }, &props);
+            own.note(sc, pb, before);
         }
         // A bookmark/control before the first run has its own model offset.
         // Keep the run start too, otherwise its revision hint is discarded.
         pb.run_boundaries.push(run_start);
-        let (formatting, editing) = (r.attr("w:rsidRPr").map(str::to_string), r.attr("w:rsidR").map(str::to_string));
-        // A run in a field's result is buffered with the result: its ids follow the text to
-        // wherever the result ends up.
-        if let (Some((field, from)), Some((same, to))) = (buffered, buffering(sc))
-            && field == same
-            && to > from
-            && let Some(f) = sc.fields.get_mut(field)
-        {
-            f.sources.push(BufferedRun { items: from..to, formatting, editing });
-            pb.run_boundaries.push(pb.text.len());
-            return;
-        }
-        // The run that ends a field puts the buffered result into the text: that part came
-        // from the result's own runs, not from this one.
-        pb.note_run(run_start.max(pb.flushed_to), pb.text.len(), formatting, editing);
+        pb.note_run(own.start, pb.text.len(), own.formatting, own.editing);
     }
 
     fn read_run_child(
