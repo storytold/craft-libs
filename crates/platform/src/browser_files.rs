@@ -154,8 +154,15 @@ impl PageAnswer {
     /// for an Open, more than the service's file limit), a file over [`PagePick::max_file_bytes`], or more bytes than
     /// the service holds for picks not yet taken, fail the pick: the app gets none of them.
     pub fn files(mut self, files: Vec<(String, Vec<u8>)>) {
-        let picked = self.judge(files);
-        self.give(picked);
+        self.open = false;
+        {
+            // Judged and recorded under one lock, so answers given at the same time from other threads count each
+            // other's bytes.
+            let mut state = lock(&self.state);
+            let picked = self.judge(files, state.held_bytes());
+            state.finish(self.id, picked);
+        }
+        self.wake.wake();
     }
 
     /// The page opened the document itself (it sends the app an `open` of its own), or the user closed its chooser:
@@ -191,7 +198,8 @@ impl PageAnswer {
         self.max_read.unwrap_or(self.limits.pending_bytes).min(self.limits.pending_bytes)
     }
 
-    fn judge(&self, files: Vec<(String, Vec<u8>)>) -> Picked {
+    /// What `files` answer the pick with, while the service holds `held` bytes for picks not yet taken.
+    fn judge(&self, files: Vec<(String, Vec<u8>)>, held: usize) -> Picked {
         if files.is_empty() {
             return Picked::Cancelled;
         }
@@ -204,7 +212,7 @@ impl PageAnswer {
             return Picked::Failed(format!("{name} is larger than the {max} bytes a picked file may have"));
         }
         let total = files.iter().map(|(_, bytes)| bytes.len()).fold(0, usize::saturating_add);
-        if total.saturating_add(lock(&self.state).held_bytes()) > self.limits.pending_bytes {
+        if total.saturating_add(held) > self.limits.pending_bytes {
             return Picked::Failed("the picked files are more than the app holds at once; take fewer".into());
         }
         Picked::Contents(files)

@@ -237,7 +237,6 @@ pub enum PickReply {
     Refused(String),
 }
 
-/// What waits for a host's `picked`: the pick's `id` and what to do with the answer.
 /// How many given-up picks a host remembers ([`ExportState::given_up`]): a host sends its `open` right after its
 /// `picked`, so a few are plenty.
 const GIVEN_UP_KEPT: usize = 8;
@@ -667,7 +666,8 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
     })
 }
 
-/// The answer a `picked` gives: `cancelled`, `open`, or `files`, in that order of precedence.
+/// The answer a `picked` gives: `cancelled`, `open`, or `files`, in that order of precedence. A picked file carries
+/// its `bytes`; unlike an `open`, it can't be a `Blob`.
 fn pick_reply(data: &JsValue) -> PickReply {
     if get(data, "cancelled").as_bool() == Some(true) {
         return PickReply::Cancelled;
@@ -680,7 +680,7 @@ fn pick_reply(data: &JsValue) -> PickReply {
     };
     let mut files = Vec::new();
     for entry in list.iter() {
-        let Some(file) = file_data(&entry) else {
+        let Some(file) = bytes_data(&entry) else {
             return PickReply::Refused("a picked file has no bytes".into());
         };
         files.push((cleaned_name(string(&entry, "name").as_deref()), file));
@@ -765,6 +765,11 @@ fn file_data(data: &JsValue) -> Option<FileData> {
     if let Some(blob) = file.dyn_ref::<web_sys::Blob>() {
         return Some(FileData::Blob(blob.clone()));
     }
+    bytes_data(data)
+}
+
+/// The `bytes` of [`file_data`] alone.
+fn bytes_data(data: &JsValue) -> Option<FileData> {
     let bytes = get(data, "bytes");
     if let Some(array) = bytes.dyn_ref::<js_sys::Uint8Array>() {
         Some(FileData::Bytes(array.clone()))
@@ -1549,6 +1554,28 @@ mod tests {
         // b.png fits neither the bytes held nor the read limit: the browser's picker refuses the whole pick.
         let id = files.pick_with_read_limit(PickRequest::open_many("image"), 2);
         assert!(matches!(files.take_answer(id), Some(Picked::Failed(_))), "a file over the asked limit is not left empty");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_picked_blob_fails_the_pick_even_when_it_would_not_fit() {
+        use craft_host::{Files as _, PickRequest, Picked};
+        forget_connection();
+        let canvas = page_canvas();
+        let host = Host::connect("pick-blob-test", &canvas).unwrap();
+        host.listen(|_| {});
+        pick_host(&canvas, "pick-blob-test", |_| {
+            let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&js_sys::Uint8Array::from(&b"bbbbb"[..]))).unwrap();
+            let entry = obj(&[("name", "b.png".into()), ("file", blob.into())]);
+            Some(obj(&[("files", js_sys::Array::of1(&entry).into())]))
+        });
+        announce(&canvas, "pick-blob-test", &[("pick", true.into())]);
+        let files = craft_platform::browser_files::BrowserFiles::new(|| {})
+            .limits(craft_platform::browser_files::PickLimits { files: 2, pending_bytes: 4 })
+            .page_picks(crate::files::page_pick);
+
+        let id = files.pick(PickRequest::open_many("image"));
+        assert!(matches!(files.take_answer(id), Some(Picked::Failed(_))), "a Blob is refused, not left empty as a file that does not fit");
         forget_connection();
     }
 
