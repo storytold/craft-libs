@@ -223,8 +223,14 @@ fn a_float_the_host_refuses_leaves_the_flyout_open() {
     let (mut fixture, workspace, events) = open_flyout_with(&[PANEL], |workspace| {
         if workspace.layout().floating.is_empty() { Validity::Ok } else { Validity::Refuse(Message::new("Panels stay docked")) }
     });
+    let stays_open = |fixture: &Fixture, from: &str| {
+        assert!(workspace.borrow().layout().opens_in_flyout(&PANEL), "{from}: the panel stays in its collapsed column");
+        assert!(fixture.by_label("Inside").is_some(), "{from}: its flyout still shows it");
+        assert!(events.borrow().is_empty(), "{from}: no event says the flyout closed: {:?}", events.borrow());
+    };
     drag_tab_out(&mut fixture, Pos2::new(400.0, 300.0));
-    assert!(workspace.borrow().layout().opens_in_flyout(&PANEL), "the panel stays in its collapsed column");
-    assert!(fixture.by_label("Inside").is_some(), "its flyout still shows it");
-    assert!(events.borrow().is_empty(), "no event says the flyout closed: {:?}", events.borrow());
+    stays_open(&fixture, "tab drag");
+    let float = fixture.by_label("Float").expect("the flyout's header shows the Float button").rect;
+    fixture.click_at(float.center()).settle();
+    stays_open(&fixture, "Float button");
 }

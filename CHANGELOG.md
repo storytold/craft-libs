@@ -14,8 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockArea` closes the open flyout (`DockEvent::FlyoutChanged` with no panel) in the pass that finds its panel out of a
   collapsed column: the panel floated or closed, or the column expanded. The flyout used to open again by itself when
   that column collapsed. The Float button's close now comes in that pass too, once the workspace holds the float.
-- `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. Apply these actions in order only after the workspace accepts `DockDropped::action`.
-- A drop that moves a native floating window records its new desktop position from any dock drop target.
+- `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
+  `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 

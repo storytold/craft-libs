@@ -454,19 +454,20 @@ struct Fit<P> {
 struct Proposed<P> {
     action: Action<P>,
     then: Vec<Action<P>>,
-    /// A drop that moves a floating window also records its native placement.
-    dropped: bool,
+    /// Whether the root took this drop, so its rect is in the main window's points: a move of a floating window also
+    /// records its native placement.
+    on_root: bool,
 }
 
 impl<P> From<Action<P>> for Proposed<P> {
     fn from(action: Action<P>) -> Self {
-        Self { action, then: Vec::new(), dropped: false }
+        Self { action, then: Vec::new(), on_root: false }
     }
 }
 
 impl<P> From<DockDropped<P>> for Proposed<P> {
     fn from(drop: DockDropped<P>) -> Self {
-        Self { action: drop.action, then: drop.then, dropped: true }
+        Self { action: drop.action, then: drop.then, on_root: false }
     }
 }
 
@@ -1203,7 +1204,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         let dropped = RefCell::new(None);
         let root = DockRoot::new(|cx| {
             let taken = drops.take(cx);
-            *dropped.borrow_mut() = taken.clone().map(Proposed::from);
+            *dropped.borrow_mut() = taken.clone().map(|drop| Proposed { on_root: true, ..drop.into() });
             taken
         })
         .id(id)
@@ -1251,8 +1252,6 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 workspace.reborrow().write(body, edit);
             }
             result.actions.extend(dropped.take());
-            // Drops come last: a place that a native window reported in this pass is the one it leaves.
-            result.actions.sort_by_key(|proposed| proposed.dropped);
             if !result.actions.is_empty() {
                 let workspace = workspace.reborrow();
                 let before = if workspace.is_given() {
@@ -1352,13 +1351,13 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let mut next = Workspace::clone(&before);
     next.raise_window_floor(body.memory::<AreaMemory<P>>().window_floor);
     let mut actions = Vec::new();
-    for Proposed { action, then, dropped } in proposed {
+    for Proposed { action, then, on_root } in proposed {
         if next.apply(action.clone(), locked, permissions).is_err() {
             continue;
         }
         // A drop that moves a native window records the marked position and keeps the window's reported size.
         let placed = match &action {
-            Action::MoveFloating { panel, rect, .. } if dropped => {
+            Action::MoveFloating { panel, rect, .. } if on_root => {
                 next.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| native::dropped(ctx, window, *rect))
             }
             _ => None,
@@ -1760,7 +1759,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             .chain(report.actions.into_iter().map(|proposed| Proposed {
                 action: origin.stored(proposed.action),
                 then: proposed.then.into_iter().map(|action| origin.stored(action)).collect(),
-                dropped: proposed.dropped,
+                on_root: proposed.on_root,
             }))
             .collect(),
         fitted,
@@ -2121,7 +2120,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn float_open(&mut self, panel: &P, action: Action<P>) {
         let scene = self.scene;
         let then = float_follow_ups(scene.layout, &action, panel, &|panel| scene.permissions(panel));
-        self.report.actions.push(Proposed { action, then, dropped: false });
+        self.report.actions.push(Proposed { action, then, on_root: false });
     }
 
     /// Moves `panel` into the group of the move target at `at`, as Move Panel To.
