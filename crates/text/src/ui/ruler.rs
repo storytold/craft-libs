@@ -637,7 +637,7 @@ impl Component for TextRuler<'_> {
             tick: cx.color(colors.text.muted),
             marker_fill: cx.color(colors.surface.raised),
             marker_off: cx.color(colors.text.faint),
-            marker: Stateful::new(cx.color(colors.text.normal)).when(Flags::SELECTED, cx.color(colors.accent.strong)),
+            marker: Stateful::new(cx.color(colors.text.normal)).when(Flags::SELECTED, cx.color(colors.accent.indicator)),
             label: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.muted))),
             selector: {
                 let (rest, column) = (cx.color(colors.surface.sunken), colors.surface.sunken);

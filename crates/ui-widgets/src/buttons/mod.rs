@@ -16,7 +16,7 @@ use crate::runtime::env::EnvValue;
 
 pub use button::{Button, ButtonChord, ButtonOutput, ButtonStyle};
 pub use command_search::{CommandSearch, CommandSearchStyle};
-pub use face::Arrangement;
+pub use face::{Arrangement, IconFace, icon_face};
 pub use icon_button::{IconButton, IconButtonShape, IconButtonStyle, PopupMark, PressFocus};
 pub use link::{Link, LinkStyle};
 pub use split_button::{SplitButton, SplitButtonStyle, SplitMenu, SplitMenuEnablement, SplitOutput};
@@ -234,6 +234,23 @@ pub enum ButtonFrame {
     Dropdown,
 }
 
+/// When a push button shows the default ring (`line.default_edge`), the mark of the button Enter presses now. A dialog
+/// footer sets it on its buttons from the focus; every other button keeps `WhileFocused`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DefaultRing {
+    /// While the button has the focus, which takes Enter. Only a push face in the standard place (`ButtonFrame::Face`,
+    /// `ControlPlace::Standard`) shows it: a dropdown's box, a ribbon's or a page's buttons and a side menu's rows are
+    /// no dialog push buttons.
+    #[default]
+    WhileFocused,
+    /// Always: the dialog's default button while the focused part leaves Enter untaken, in the disabled ink while
+    /// disabled.
+    Always,
+    /// Never: Enter presses no button of the dialog, the focused one included (a question that holds Enter).
+    Never,
+}
+
 /// The least size of a dialog's footer buttons, in points, over the size set's (`size.dialog.button` across and
 /// `size.dialog.button_height` high): a dialog that keeps its old interface's buttons (FilmCraft's Preferences, 82 by
 /// 30). Zero in either axis (the default) keeps the size set's.
@@ -270,7 +287,7 @@ impl std::hash::Hash for DialogButtonSize {
 /// rest.
 pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme::Emphasis::Filled, craft_theme::variant::Tone::Neutral);
 
-/// A message box's accepting button (`DialogButtonLook::Pill`): the solid accent with fully round ends.
+/// A message box's accepting button (`DialogButtonLook::Pill`): the primary look with fully round ends.
 pub const PILL_ACCEPT: craft_theme::Variant =
     craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-accept", pill_accept_look));
 
@@ -279,7 +296,7 @@ pub const PILL_OUTLINE: craft_theme::Variant =
     craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-outline", pill_outline_look));
 
 fn pill_accept_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
-    craft_theme::VariantLook::of(craft_theme::Emphasis::Solid, craft_theme::variant::Tone::Accent, tokens).radius(craft_theme::RadiusStep::Full)
+    craft_theme::VariantLook::of(craft_theme::Emphasis::Primary, craft_theme::variant::Tone::Accent, tokens).radius(craft_theme::RadiusStep::Full)
 }
 
 fn pill_outline_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
@@ -305,20 +322,20 @@ pub(crate) fn placed<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleC
 }
 
 /// The style context a control draws in over a picture (`ControlPlace::OverPicture`): the secondary and ghost
-/// variants become the flat over-picture look, whose label and glyph take the on-strong ink of the picture's scrim
+/// variants become the flat over-picture look, whose label and glyph take the `text.on_picture` ink of the picture's scrim
 /// where the ghost's would take the panel's.
 pub(crate) fn over_picture<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleCx<'a> {
     let neutral = cx.variant == craft_theme::Variant::SECONDARY || cx.variant == craft_theme::Variant::GHOST;
     if neutral && cx.env::<ControlPlace>() == ControlPlace::OverPicture { cx.with_variant(OVER_PICTURE_FLAT) } else { *cx }
 }
 
-/// The flat look of a control over a picture: the ghost's fills and shape, with the label and glyph in `text.on_strong`.
+/// The flat look of a control over a picture: the ghost's fills and shape, with the label and glyph in `text.on_picture`.
 const OVER_PICTURE_FLAT: craft_theme::Variant =
     craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<ControlPlace>("craft_ui.over-picture-flat", over_picture_flat));
 
 fn over_picture_flat(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
     let mut look = craft_theme::VariantLook::of(craft_theme::variant::Emphasis::Ghost, craft_theme::variant::Tone::Neutral, tokens);
-    let ink = tokens.color.text.on_strong;
+    let ink = tokens.color.text.on_picture;
     let text = craft_theme::States::new(ink, ink, ink, look.text.disabled);
     (look.text, look.muted) = (text, text);
     look

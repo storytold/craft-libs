@@ -12,7 +12,7 @@ use crate::runtime::focus::{self};
 use crate::runtime::keys::Intents;
 use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
 use crate::style::{Ink, StateSet};
-use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, PartKey, PartRef, PressCancel, PressState, Sense};
+use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
 use craft_keymap::Chord;
 use egui::{Context, Id, Rect, Response};
 use std::any::Any;
@@ -119,6 +119,8 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
+    /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
+    pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
     /// `Ui`, and a host that shows nothing (a layer in its parent's sizing pass) stop before it, and an inert run (a
     /// size the guard refuses) declares no parts: their core is blank and every part reads idle.
@@ -163,7 +165,10 @@ pub struct CxCore<'a> {
     /// The declared cursors of the parts hovered this pass, recorded at step 8 and written at step 16.
     pub(crate) part_cursors: Vec<Cursor>,
     pub(crate) claims: Vec<Chord>,
+    /// The enclosing strip row that fits vertically, in the layer that owns the viewport.
+    pub(crate) strip_row: Option<crate::runtime::lazy::StripRow>,
     pub(crate) reveal: Option<Rect>,
+    pub(crate) forwarded_reveal: Option<Rect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,
     /// The stops of the container's header parts at the end edge, which the body step registers after the header's
@@ -212,6 +217,8 @@ pub struct CxCore<'a> {
     /// The component has an AccessKit node this pass (step 8), or as a collection member a sub-node under its
     /// collection's: its access data, its members' and its faces' have a reader.
     pub(crate) node: bool,
+    /// The component has an entry in its enclosing accessibility scope this pass, which its report closes.
+    pub(crate) in_scope: bool,
     /// Where the faded component's shapes start and the ground its veil takes (`steps::fade`).
     pub(crate) fade: Option<crate::contract::steps::Fade>,
     /// The focus ring shape each part declared (`focus_shape`), in which step 13 draws the active part's ring.
@@ -253,6 +260,13 @@ pub struct CxCore<'a> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Draws this pass with the `on` look of its style: a component whose style gives its `on` and `off` looks apart
+    /// for a state the flags do not reach (a greyed row under the pointer) calls it from `update`. It changes the look
+    /// of this pass only, not the component's flags or what assistive technology reads.
+    pub fn show_on_look(&mut self) {
+        self.core.on_look = true;
+    }
+
     /// The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its
     /// default. Reads `None` when the reset was the whole binding's, which step 9 applied.
     pub fn reset_part(&self) -> Option<PartRef> {
@@ -286,6 +300,27 @@ impl<C: Component> Cx<'_, C> {
     /// pass. A component that does not call it in a pass keeps its own Tab stop in that pass.
     pub fn join_roving(&mut self) {
         self.core.roving_member = true;
+    }
+
+    /// Makes this component's stop the owner of one row group, as a collection row owns the children it shows: the
+    /// stops of the children `paint` shows through `PaintUi` join it, so Tab passes over them, Escape in one that
+    /// does not claim Escape returns focus to this stop (the key route's `leave_row`), and
+    /// [`enter_row_children`](Self::enter_row_children) moves focus in. Called from `update` in every pass the
+    /// children show; a pass without the call has no such group.
+    pub fn host_row_children(&mut self) {
+        let group = self.row_children_group();
+        focus::register_row_groups(&self.core.ctx, self.core.id, self.core.flow.is_rtl(), vec![group]);
+        self.core.paint.borrow_mut().row_group = Some(group);
+    }
+
+    /// Moves focus to the first stop of the row children, as the last pass registered them; `false` when they had none.
+    pub fn enter_row_children(&mut self) -> bool {
+        let group = self.row_children_group();
+        focus::row_has_stops(&self.core.ctx, group) && focus::enter_row(&self.core.ctx, group)
+    }
+
+    fn row_children_group(&self) -> Id {
+        crate::runtime::memory::sub(self.core.id, "row_children")
     }
 
     /// Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that
@@ -380,7 +415,7 @@ impl<C: Component> Cx<'_, C> {
         if !(by_key || self.core.intents.take_access_context(part)) {
             return None;
         }
-        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part));
+        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part), crate::runtime::keys::ContextSource::KeyOrAccess);
         Some((rect.left_bottom(), false))
     }
 
@@ -478,8 +513,15 @@ pub struct Cx<'a, C: Component> {
     /// The edit events of this pass, in order; `applied` of them have reached the binding.
     pub(crate) events: Vec<EditEvent<ValueOf<C>>>,
     pub(crate) applied: usize,
-    /// What the binding's check says about the shown value.
+    /// The binding's check of the shown value or the refusal of a one-shot change.
     pub(crate) validity: Validity<ValueOf<C>>,
+    /// The value under the last refused `Set` of this pass: the one the last `Set`, `Commit` or `Cancel` left, else the one
+    /// shown. None once a later `Set`, or a `Commit` that changed the value, landed.
+    pub(crate) refused_set: Option<Mixed<ValueOf<C>>>,
+    /// The value the last applied `Set`, `Commit` or `Cancel` of this pass left, whatever was proposed since.
+    pub(crate) settled: Option<Mixed<ValueOf<C>>>,
+    /// The shown value and mixed flag before the first edit queued since the last apply step.
+    pub(crate) shown_before_edits: Option<(Option<Arc<ValueOf<C>>>, bool)>,
 }
 
 impl<'a, C: Component> Deref for Cx<'a, C> {

@@ -112,7 +112,7 @@ fn rare_groups(pixels: &[[u8; 4]], own: &[bool], hk: &HistKey, center_labs: &[[f
     }
     let used: Vec<(usize, [f64; 3], f64)> =
         bins.iter().enumerate().filter(|(_, bin)| bin.n > 0).map(|(i, bin)| (i, bin.mean(), bin.n as f64)).collect();
-    let used_labs = labs(&used.iter().map(|entry| entry.1).collect::<Vec<_>>());
+    let used_labs: Vec<_> = used.iter().map(|entry| oklab(entry.1)).collect();
     // Each palette colour's main colour: its heaviest bin.
     let mut peak: Vec<Option<(f64, [f64; 3])>> = vec![None; center_labs.len()];
     for ((_, _, count), lab) in used.iter().zip(&used_labs) {
@@ -171,7 +171,10 @@ fn region_metrics(raster: &RasterGroups<'_>, group_count: usize) -> RegionMetric
     let mut seen = vec![false; width * height];
     let mut stack = vec![];
     for start in 0..width * height {
-        let Some(group) = group_at(pixels, own, hk, group_of, start).filter(|_| !seen[start]) else { continue };
+        if seen[start] {
+            continue;
+        }
+        let Some(group) = group_at(pixels, own, hk, group_of, start) else { continue };
         seen[start] = true;
         stack.push(start);
         let mut size = 0;
@@ -233,7 +236,7 @@ fn choose_rare_groups(groups: &[Vec<usize>], used: &[(usize, [f64; 3], f64)], ce
             }
         }
         // A color lying between two others needs a solid inside, not just a thin blended rim.
-        if is_mix(mean, centers) && metrics.inner.get(group).is_none_or(|&count| count < RARE_ISLAND) {
+        if metrics.inner.get(group).is_none_or(|&count| count < RARE_ISLAND) && is_mix(mean, centers) {
             continue;
         }
         chosen.push((region, weight, mean, group));
@@ -484,11 +487,15 @@ fn is_mix(c: [f64; 3], centers: &[[f64; 3]]) -> bool {
 /// colours, see [`rare_colours`]) stay where they are: they take their own bins from the colours
 /// they were averaged into, and those move back to their own.
 pub(super) fn refine_around(used: &[Used], mut centers: Vec<[f64; 3]>, fixed: usize) -> Vec<[f64; 3]> {
-    let bins = labs(&used.iter().map(|u| u.1).collect::<Vec<_>>());
+    let bins: Vec<_> = used.iter().map(|u| oklab(u.1)).collect();
+    let mut center_labs = Vec::with_capacity(centers.len());
+    let mut sum = vec![[0.0; 3]; centers.len()];
+    let mut cnt = vec![0.0; centers.len()];
     for _ in 0..4 {
-        let center_labs = labs(&centers);
-        let mut sum = vec![[0.0; 3]; centers.len()];
-        let mut cnt = vec![0.0; centers.len()];
+        center_labs.clear();
+        center_labs.extend(centers.iter().map(|c| oklab(*c)));
+        sum.fill([0.0; 3]);
+        cnt.fill(0.0);
         for ((_, c, n), lab) in used.iter().zip(&bins) {
             let j = nearest_lab(&center_labs, *lab);
             if let (Some(s), Some(k)) = (sum.get_mut(j), cnt.get_mut(j)) {

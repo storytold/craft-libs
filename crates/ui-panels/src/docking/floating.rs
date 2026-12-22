@@ -28,7 +28,7 @@ use crate::runtime::windows::{ResizeEdge, WindowSpec};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind, UiTokens};
 use craft_behavior::dock::DockEdge;
-use craft_behavior::{GesturePhase, IconId, Metrics, Sense};
+use craft_behavior::{GesturePhase, IconId, Metrics, Proposal, Sense};
 use craft_ui_widgets::popover::WholeWindow;
 use egui::{Event, Id, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::RefCell;
@@ -314,6 +314,12 @@ pub struct FloatingGroup<'a> {
     /// column arrow and no rule under it: a quick-action strip's look.
     #[prop]
     grip: bool,
+    /// The title row is a compact band with no rule under it, as a tool strip's window shows
+    /// (`PanelSpec::compact_window`): the actions and the column's double arrow, and before them the grip mark while the
+    /// band has room for it ([`compact_band_holds_grip`](Self::compact_band_holds_grip)). The band moves the window and
+    /// opens the menu as the title row does. A [`grip`](Self::grip) title row takes precedence.
+    #[prop]
+    compact: bool,
     /// The surfaces the body paints keep to the window's rounded lower corners (`frame_surfaces`), and the window's
     /// edge is drawn again over the body, which covers it along the sides: the window reads as one rounded piece.
     #[prop]
@@ -326,6 +332,8 @@ pub struct FloatingGroup<'a> {
     /// The double arrow was declared this pass, and whether it was clicked.
     chevron_declared: bool,
     chevron: bool,
+    /// The compact band shows the grip mark this pass ([`compact_band_holds_grip`](Self::compact_band_holds_grip)).
+    band_grip: bool,
     /// The title row's height, the height above the body (`DockSizes::window_chrome`) and the layout direction, read
     /// when the group shows.
     header: f32,
@@ -398,6 +406,7 @@ impl<'a> FloatingGroup<'a> {
             menu: None,
             actions: ACTIONS.to_vec(),
             grip: false,
+            compact: false,
             rounded_body: false,
             open: Bind::given(true),
             taken: None,
@@ -405,6 +414,7 @@ impl<'a> FloatingGroup<'a> {
             toggled: false,
             chevron_declared: false,
             chevron: false,
+            band_grip: false,
             header: 0.0,
             chrome: 0.0,
             rtl: false,
@@ -472,6 +482,18 @@ impl<'a> FloatingGroup<'a> {
         self
     }
 
+    /// Whether the compact title band ([`compact`](Self::compact)) of a window `width` wide, in the scope of `ui`, has
+    /// room for the grip mark before `actions` action squares and, with `arrow`, the column's double arrow: the band's
+    /// line keeps the double arrow's square and a tight gap at its end, then the actions' squares, a control gap and
+    /// the mark.
+    pub fn compact_band_holds_grip(ui: &Ui, width: f32, actions: usize, arrow: bool) -> bool {
+        let env = Env::of(ui);
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let (row, control) = (title_row(cx.tokens), cx.control());
+        let end = if arrow { row + cx.tokens.space.gap.tight } else { 0.0 };
+        end + actions as f32 * control.height.min(row) + control.gap + control.icon <= width + 0.5
+    }
+
     /// Shows the group; `body` fills the area under the title row unless the group is minimized.
     pub fn show_group<R>(mut self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<FloatingGroupOutput, R> {
         let env = Env::of(ui);
@@ -479,12 +501,16 @@ impl<'a> FloatingGroup<'a> {
         // grip; an OS window's grips lie over its title row. The rule under the title row takes a band of its own.
         let sizes = DockSizes::style(&StyleCx::of_env(ui.ctx(), &env));
         let sizes = self.scale.map_or(sizes, |scale| sizes.at_scale(scale));
-        // A grip title row has no rule under it, so the chrome keeps no band for one.
-        (self.header, self.chrome, self.rtl) =
-            (sizes.title_row, sizes.window_chrome_ruled(self.native.is_none(), !self.grip), env.direction.is_rtl());
-        if self.grip {
+        // A grip title row and a compact one have no rule under them, so the chrome keeps no band for one.
+        let ruled = !(self.grip || self.compact);
+        (self.header, self.chrome, self.rtl) = (sizes.title_row, sizes.window_chrome_ruled(self.native.is_none(), ruled), env.direction.is_rtl());
+        if !ruled {
             self.props = self.props.header(HeaderRegion::new().band(DragBand::Move).rule(false));
         }
+        // A compact band shows the grip mark at the widths that leave it room: a window its column's content fits
+        // decides at the width the dock measured that content at.
+        let actions = if self.column.is_some_and(|column| column.collapsed.is_some()) { 0 } else { self.actions.len() };
+        self.band_grip = self.compact && Self::compact_band_holds_grip(ui, self.shown_width(), actions, self.chevron_edge().is_some());
         let mount = self.mount();
         self.props = self.props.mount(mount);
         let minimized = self.minimized;
@@ -574,6 +600,15 @@ impl<'a> FloatingGroup<'a> {
         // A collapsed column's width is its own; an expanded one shows at the rect's width within the panels' limits.
         let rect = if column.collapsed.is_some() { self.rect } else { self.within_limits() };
         column.shown(rect, self.chrome, self.rtl)
+    }
+
+    /// The width the window shows at: its column's content's for a window that content fits (`WindowColumn::fitted`),
+    /// else the collapsed or minimized column's, else the rect's within the panels' limits.
+    fn shown_width(&self) -> f32 {
+        match self.column.and_then(|column| column.fitted) {
+            Some(size) => size.x,
+            None => self.held_rect().unwrap_or_else(|| self.within_limits()).width(),
+        }
     }
 
     /// The window's size limits: the body's with the chrome on top.
@@ -720,7 +755,13 @@ impl Container for FloatingGroup<'_> {
             return;
         }
         let actions = if collapsed { &[][..] } else { &self.actions[..] };
-        let shown = TitleRow::new("").strength(HeaderStrength::Bar).actions(actions.iter().copied()).show(ui);
+        // A compact band with room for the grip mark keeps that room before its actions and shows the mark there.
+        let mut grip = self.band_grip.then(|| Icon::new(IconSpec::svg(IconId::new("grip"))).label(cx.words::<DockWords>().move_window.clone()));
+        let side = grip.as_mut().map_or(0.0, |grip| grip.measure_in(ui, Proposal::Ideal).x);
+        let shown = TitleRow::new("").strength(HeaderStrength::Bar).actions(actions.iter().copied()).end_room(side).show(ui);
+        if let (Some(grip), Some(room)) = (grip, shown.room) {
+            let _ = grip.show_at(ui, Rect::from_center_size(room.center(), Vec2::splat(side.min(room.width()).min(room.height()))));
+        }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
             self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone());

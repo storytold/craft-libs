@@ -45,6 +45,9 @@ pub enum AppCommand {
     /// Shows or hides the layer list.
     #[command(label = "Layers", kind = "toggle")]
     ShowLayers,
+    /// Shows or hides the Properties panel.
+    #[command(label = "Properties", kind = "toggle")]
+    ShowProperties,
 }
 
 impl AppCommand {
@@ -55,6 +58,7 @@ impl AppCommand {
             Panel::Canvas => AppCommand::ShowCanvas,
             Panel::Navigator => AppCommand::ShowNavigator,
             Panel::Layers => AppCommand::ShowLayers,
+            Panel::Properties => AppCommand::ShowProperties,
         }
     }
 
@@ -65,6 +69,7 @@ impl AppCommand {
             AppCommand::ShowCanvas => Some(Panel::Canvas),
             AppCommand::ShowNavigator => Some(Panel::Navigator),
             AppCommand::ShowLayers => Some(Panel::Layers),
+            AppCommand::ShowProperties => Some(Panel::Properties),
             _ => None,
         }
     }

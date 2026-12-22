@@ -229,7 +229,8 @@ the app's settings sections) and `recovery::backup_path`. Native only: `DiskFile
 the rest of `recovery` and `testing`.
 
 In a browser `OpenOptions::default()` stores files in localStorage through
-`LocalStorageFiles::new(4 << 20)`: each file is one item keyed by its path, so
+`LocalStorageFiles::new(4 << 20)`, which keeps settings files as `Items`, the browser storage layer the suite
+themes (`craft-theme-store`) use too; tests use `testing::MemoryItems`. Each file is one item keyed by its path, so
 `Location::Dir(dir)` names the key prefix, and `Location::Auto` keeps settings in memory, as a
 browser has no folders. A stored item over the cap reads as absent (the store uses defaults and
 the next save replaces it); a write over the cap fails and leaves the old item. A damaged item is
