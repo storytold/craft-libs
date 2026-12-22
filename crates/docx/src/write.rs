@@ -305,10 +305,27 @@ impl Writer<'_> {
 
     fn assign_media(&mut self) {
         let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (key, bytes) in &self.doc.media {
+        let svg_pictures = &self.doc.svg_pictures;
+        let vectors: std::collections::HashSet<&String> = svg_pictures.values().collect();
+        // The file of each media's bytes, kept only for a document with vector pictures: a
+        // fallback's key is its own, but pictures sharing one raster share one part.
+        let mut files: std::collections::HashMap<&[u8], String> = std::collections::HashMap::new();
+        let (fallbacks, own): (Vec<_>, Vec<_>) = self.doc.media.iter().partition(|(key, _)| svg_pictures.contains_key(*key));
+        for (key, bytes) in own.into_iter().chain(fallbacks) {
+            if svg_pictures.contains_key(key)
+                && let Some(file) = files.get(bytes.as_slice())
+            {
+                self.media_files.insert(key.clone(), file.clone());
+                continue;
+            }
             let clean: String = key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).take(80).collect();
             let has_known_ext = clean.rsplit_once('.').is_some_and(|(s, _)| !s.is_empty()) && content_type_for(&clean) != "application/octet-stream";
-            let mut base = if has_known_ext && !clean.starts_with('.') {
+            let mut base = if vectors.contains(key) && crate::xml::is_svg(bytes) && content_type_for(&clean) != "image/svg+xml" {
+                // A picture's vector is an SVG part whatever its key says (`sniff` knows only
+                // one that starts at its root or declaration).
+                let stem = if has_known_ext { clean.rsplit_once('.').map_or("", |(s, _)| s) } else { clean.as_str() }.trim_matches('.');
+                format!("{}.svg", if stem.is_empty() { "image" } else { stem })
+            } else if has_known_ext && !clean.starts_with('.') {
                 clean
             } else {
                 let stem = clean.trim_matches('.');
@@ -322,6 +339,9 @@ impl Writer<'_> {
                 base = format!("{stem}_{i}.{ext}");
             }
             used.insert(base.to_ascii_lowercase());
+            if !svg_pictures.is_empty() {
+                files.entry(bytes.as_slice()).or_insert_with(|| base.clone());
+            }
             self.media_files.insert(key.clone(), base);
         }
     }

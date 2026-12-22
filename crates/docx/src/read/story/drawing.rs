@@ -339,14 +339,15 @@ impl Reader<'_> {
         let svg = blip.find("asvg:svgBlip").and_then(|b| b.attr("r:embed")).and_then(|id| {
             let rel = rels.by_id(id)?;
             // A missing optional vector does not make its available raster
-            // fallback a missing picture. Never fetch an external vector.
-            if rel.external || self.pkg.get_shared(&rel.target).is_none() {
+            // fallback a missing picture. Never fetch an external vector, and take
+            // no other part of the package for one.
+            if rel.external || !self.pkg.get_shared(&rel.target).is_some_and(|bytes| crate::xml::is_svg(bytes)) {
                 return None;
             }
             self.media_for(rels, id)
         });
-        if let Some(svg) = svg {
-            media = self.doc.add_svg_picture(&media, &svg)?;
+        if let Some(key) = svg.and_then(|svg| self.doc.add_svg_picture(&media, &svg)) {
+            media = key;
         }
         let rect = pic.find("a:srcRect");
         let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crop_fraction).unwrap_or(0.0));

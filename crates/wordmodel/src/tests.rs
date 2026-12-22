@@ -957,3 +957,27 @@ fn a_new_picture_with_a_fallbacks_pixels_does_not_take_its_vector() {
     assert!(!d.svg_pictures.contains_key(&plain));
     assert_eq!(d.add_svg_picture(&raster, "absent.svg"), None);
 }
+
+/// Pairing each new vector with a fallback does not make the next `add_media` rebuild its index.
+#[test]
+fn many_svg_pictures_add_in_linear_time() {
+    let add = |d: &mut Document, n: u32| {
+        let raster = d.add_media(vec![1, 2, 3], "png");
+        for i in 0..n {
+            let vector = d.add_media(format!("<svg id='v{i}'/>").into_bytes(), "svg");
+            d.add_svg_picture(&raster, &vector).expect("both are in the document");
+        }
+    };
+    let n = 8_000u32;
+    let mut small = Document::new();
+    let s1 = crate::work::count(|| add(&mut small, n / 8));
+    let mut d = Document::new();
+    let s8 = crate::work::count(|| add(&mut d, n));
+    assert_linear("adding svg pictures", s1, s8);
+    assert_eq!(d.svg_pictures.len(), n as usize);
+    // Media inserted directly is still found afterwards.
+    d.media.insert("direct.png".into(), Arc::new(vec![9, 9]));
+    let vector = d.add_media(b"<svg id='last'/>".to_vec(), "svg");
+    d.add_svg_picture("direct.png", &vector).expect("both are in the document");
+    assert_eq!(d.add_media(vec![9, 9], "png"), "direct.png");
+}

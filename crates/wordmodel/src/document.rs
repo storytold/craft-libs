@@ -77,8 +77,14 @@ impl Document {
             n += 1;
             key = format!("{n}-{base}");
         }
+        // The index leaves these keys out, so one that was current stays current (a stale one
+        // stays stale): the next `add_media` does not rebuild it.
+        let current = self.media_index.len == self.media.len();
         self.media.insert(key.clone(), bytes);
         self.svg_pictures.insert(key.clone(), svg.to_string());
+        if current {
+            self.media_index.len = self.media.len();
+        }
         Some(key)
     }
 

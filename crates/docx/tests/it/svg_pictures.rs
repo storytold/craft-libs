@@ -75,6 +75,12 @@ fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
 /// For each picture of a saved package, in order: the bytes its `asvg:svgBlip` relates to.
 fn saved_vectors(bytes: &[u8]) -> Vec<Option<Vec<u8>>> {
     let parts = unzip(bytes);
+    saved_vector_parts(bytes).into_iter().map(|name| Some(parts[&name?].clone())).collect()
+}
+
+/// For each picture of a saved package, in order: the part its `asvg:svgBlip` relates to.
+fn saved_vector_parts(bytes: &[u8]) -> Vec<Option<String>> {
+    let parts = unzip(bytes);
     let text = |name: &str| String::from_utf8(parts[name].clone()).unwrap();
     let rels = text("word/_rels/document.xml.rels");
     let target = |id: &str| {
@@ -86,7 +92,7 @@ fn saved_vectors(bytes: &[u8]) -> Vec<Option<Vec<u8>>> {
         .skip(1)
         .map(|pic| {
             let id = pic.split("<asvg:svgBlip r:embed=\"").nth(1)?.split('"').next()?;
-            Some(parts[&format!("word/{}", target(id))].clone())
+            Some(format!("word/{}", target(id)))
         })
         .collect()
 }
@@ -117,6 +123,49 @@ fn pictures_sharing_a_fallback_keep_their_own_vector_or_none() {
     );
     let saved = craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap();
     assert_eq!(saved_vectors(&saved), [Some(svg("red")), Some(svg("blue")), None]);
+    // The fallback they share is still one part, however often the file is saved.
+    let rasters = |file: &[u8]| unzip(file).values().filter(|bytes| **bytes == png()).count();
+    assert_eq!(rasters(&saved), 1);
+    let twice = craft_docx::write(&craft_docx::read(&saved).unwrap()).unwrap();
+    assert_eq!(saved_vectors(&twice), [Some(svg("red")), Some(svg("blue")), None]);
+    assert_eq!(rasters(&twice), 1);
+}
+
+/// A vector is saved as an SVG part whatever its part was called: one with no extension, or
+/// another format's, that starts with a byte-order mark, a comment or a document type.
+#[test]
+fn a_vector_under_another_name_is_saved_as_an_svg_part() {
+    let late = |before: &str| [before.as_bytes(), &svg("red")].concat();
+    let body = [picture(1, Some("rId2")), picture(2, Some("rId3")), picture(3, Some("rId4"))].concat();
+    let vectors = [
+        ("word/media/vector", late("\u{feff}<!-- a > drawing -->\n")),
+        ("word/media/drawing.png", late("<?xml version=\"1.0\"?><!DOCTYPE svg [<!ENTITY e \"<x>\">]>")),
+        ("word/media/plain.svg", svg("blue")),
+    ];
+    let file = package(&body, &[("rId2", "media/vector", false), ("rId3", "media/drawing.png", false), ("rId4", "media/plain.svg", false)], &vectors);
+    let saved = craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap();
+    assert_eq!(saved_vectors(&saved), vectors.clone().map(|(_, bytes)| Some(bytes)));
+    for part in saved_vector_parts(&saved) {
+        let part = part.expect("a vector");
+        assert!(part.ends_with(".svg"), "{part}");
+    }
+    let types = String::from_utf8(unzip(&saved)["[Content_Types].xml"].clone()).unwrap();
+    assert!(types.contains("image/svg+xml"), "{types}");
+}
+
+/// A part that is not an SVG is not taken for a picture's vector: the raster picture stays.
+#[test]
+fn a_part_that_is_not_an_svg_is_not_a_pictures_vector() {
+    let body = [picture(1, Some("rId2")), picture(2, Some("rId3"))].concat();
+    let file = package(
+        &body,
+        &[("rId2", "media/notes.svg", false), ("rId3", "document.xml", false)],
+        &[("word/media/notes.svg", b"<!-- svg --><notes><svg/></notes>".to_vec())],
+    );
+    let d = craft_docx::read(&file).unwrap();
+    assert_eq!(pictures(&d), 2);
+    assert!(d.svg_pictures.is_empty(), "{:?}", d.svg_pictures);
+    assert_eq!(saved_vectors(&craft_docx::write(&d).unwrap()), [None, None]);
 }
 
 /// The vector is optional: one outside the file (never fetched) or absent from the package leaves

@@ -17,6 +17,37 @@ pub const MAX_ELEMENTS_TOTAL: usize = MAX_ELEMENTS * 2;
 /// Maximum number of attributes on one element (#3702).
 pub const MAX_ATTRS: usize = 1024;
 
+/// Whether `bytes` are an SVG document: after any byte-order mark, XML declaration, comments and
+/// document type, the first element is named `svg`.
+pub(crate) fn is_svg(bytes: &[u8]) -> bool {
+    fn after<'a>(bytes: &'a [u8], end: &[u8]) -> Option<&'a [u8]> {
+        let at = bytes.windows(end.len()).position(|w| w == end)?;
+        bytes.get(at + end.len()..)
+    }
+    let mut rest = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    loop {
+        rest = rest.trim_ascii_start();
+        let skipped = if rest.starts_with(b"<!--") {
+            after(rest, b"-->")
+        } else if rest.starts_with(b"<?") {
+            after(rest, b"?>")
+        } else if rest.starts_with(b"<!") {
+            // A document type, whose internal subset (`[…]`) may hold `>`.
+            let close = rest.iter().position(|b| *b == b'>').unwrap_or(rest.len());
+            match rest.iter().position(|b| *b == b'[') {
+                Some(open) if open < close => after(rest, b"]").and_then(|r| after(r, b">")),
+                _ => after(rest, b">"),
+            }
+        } else {
+            let Some(name) = rest.strip_prefix(b"<") else { return false };
+            let name = name.split(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')).next().unwrap_or_default();
+            return name.rsplit(|b| *b == b':').next() == Some(b"svg");
+        };
+        let Some(next) = skipped else { return false };
+        rest = next;
+    }
+}
+
 /// Known namespaces and the canonical prefix we use for them (read and write).
 pub const NAMESPACES: &[(&str, &str)] = &[
     ("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"),
