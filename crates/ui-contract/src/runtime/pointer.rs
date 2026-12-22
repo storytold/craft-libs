@@ -674,10 +674,23 @@ pub(crate) fn enter_run(ctx: &Context, id: Id) {
     let parent = PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
         let parent = shapes.running.last().copied();
         shapes.running.push(id);
+        if let Some(parent) = parent {
+            shapes.this_parents.insert(id, parent);
+        }
         parent
     });
+    // A live run already has the stack and parent map together. Only replay needs to
+    // open the map separately, and the enclosing record inherits the replayed journal.
     if let Some(parent) = parent {
-        note_parent(ctx, (id, parent));
+        crate::runtime::replay::journal_distinct(
+            ctx,
+            || (id, parent),
+            |ctx, &(child, parent)| {
+                PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+                    shapes.this_parents.insert(child, parent);
+                });
+            },
+        );
     }
 }
 
@@ -685,15 +698,6 @@ pub(crate) fn enter_run(ctx: &Context, id: Id) {
 pub(crate) fn leave_run(ctx: &Context) {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
         shapes.running.pop();
-    });
-}
-
-/// Records that the component `child` ran inside `parent` in the running pass. A settled region's replay records its
-/// components' links again, as its run made them.
-fn note_parent(ctx: &Context, (child, parent): (Id, Id)) {
-    crate::runtime::replay::journal_distinct(ctx, || (child, parent), |ctx, link: &(Id, Id)| note_parent(ctx, *link));
-    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
-        shapes.this_parents.insert(child, parent);
     });
 }
 
