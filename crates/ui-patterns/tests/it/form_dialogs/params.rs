@@ -2969,7 +2969,9 @@ fn an_alert_without_unit_names_bare_bounds_and_keeps_the_unit_beside_the_field()
             if opt_in {
                 assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
             } else {
-                assert!(message.contains('%'), "an ordinary alert keeps the unit: {message}");
+                // A unit label is written after a space, a unit kind without one.
+                let packed: String = message.split_whitespace().collect();
+                assert!(packed.contains("between1%and100%"), "an ordinary alert keeps the unit on both ends: {message}");
             }
         }
         assert!(shown_texts[0].as_deref().is_some_and(|text| text.contains('%')), "the field shows its unit: {shown_texts:?}");
