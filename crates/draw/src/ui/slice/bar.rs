@@ -44,9 +44,10 @@ impl Outcome for SliceBarOutput {
 ///
 /// - Slice: the Style, Width, swap and Height cells ([`ConstraintFields`]) over [`SliceToolSettings::style`], a rule,
 ///   Slices From Guides. Fixed Size shows in the units of [`size_units`](Self::size_units).
-/// - Select: Promote, Divide…, Delete, a rule, the Hide Auto Slices check box, a rule, Slice Options….
-/// - The buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled`] as command
-///   state, and takes them when they run.
+/// - Select: the Bring to front, Bring forward, Send backward and Send to back icons (their labels are the tooltips), a
+///   rule, Promote, Divide…, Delete, a rule, the Hide Auto Slices check box, a rule, Slice Options….
+/// - The buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled`] (the stacking
+///   ones with [`SliceCommand::enabled_in_stack`]) as command state, and takes them when they run.
 /// - [`locked`](Self::locked): a muted notice after the members in both modes, with no rule before it.
 /// - Keyboard: each member is a Tab stop in the bar's order.
 #[must_use = "show the members with `show`"]
@@ -84,6 +85,9 @@ impl<'a> SliceBar<'a> {
         let text = |commands: &[SliceCommand]| {
             BarItems::new(commands.iter().map(|&command| BarItem::new(command).display(ItemDisplay::Text)).collect()).label(words.commands.clone())
         };
+        let icons = |commands: &[SliceCommand]| {
+            BarItems::new(commands.iter().map(|&command| BarItem::new(command).display(ItemDisplay::Icon)).collect()).label(words.stacking.clone())
+        };
         let settings_changed;
         let mut unit_picked = None;
         let response = match mode {
@@ -102,6 +106,8 @@ impl<'a> SliceBar<'a> {
                 text(&[SliceCommand::FromGuides]).show(ui).response
             }
             SliceMode::Select => {
+                icons(&[SliceCommand::BringToFront, SliceCommand::BringForward, SliceCommand::SendBackward, SliceCommand::SendToBack]).show(ui);
+                Divider::vertical().show(ui);
                 text(&[SliceCommand::Promote, SliceCommand::Divide, SliceCommand::Delete]).show(ui);
                 Divider::vertical().show(ui);
                 let hide = Checkbox::new(Bind::bound(&mut settings.hide_auto)).label(words.hide_auto.clone()).show(ui);

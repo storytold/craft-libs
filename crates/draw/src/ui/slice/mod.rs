@@ -130,7 +130,8 @@ impl Default for SliceRules {
 }
 
 /// A command the Slice tools, [`SliceBar`] and the keyboard ask the app for. The app owns the slices and the dialogs,
-/// gates the commands with [`SliceCommand::enabled`] as command state, and runs them when they fire.
+/// gates the commands with [`SliceCommand::enabled`] (the [`stacking`](SliceCommand::stacking) ones also with
+/// [`SliceCommand::enabled_in_stack`]) as command state, and runs them when they fire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::CommandSet)]
 #[command(prefix = "sliceCommand")]
 #[non_exhaustive]
@@ -150,11 +151,25 @@ pub enum SliceCommand {
     /// Make slices from the guides.
     #[command(label = "Slices From Guides")]
     FromGuides,
+    /// Put the selected user slices on top of the stacking order (the slice on top wins where slices overlap).
+    #[command(label = "Bring to front", icon = "align_edge_top")]
+    BringToFront,
+    /// Put the selected user slices one step up the stacking order.
+    #[command(label = "Bring forward", icon = "arrow_up")]
+    BringForward,
+    /// Put the selected user slices one step down the stacking order.
+    #[command(label = "Send backward", icon = "arrow_down")]
+    SendBackward,
+    /// Put the selected user slices at the bottom of the stacking order.
+    #[command(label = "Send to back", icon = "align_edge_bottom")]
+    SendToBack,
 }
 
 impl SliceCommand {
     /// Whether the command is available: with `selected` the origin of the selected slice, `locked` for View › Lock
-    /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one).
+    /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one). For the
+    /// [`stacking`](Self::stacking) commands this is only the coarse check that a user slice is selected: the app also
+    /// gates them with [`enabled_in_stack`](Self::enabled_in_stack), which knows where the selection sits.
     pub fn enabled(self, selected: Option<SliceOrigin>, locked: bool, has_document: bool) -> bool {
         if locked {
             return false;
@@ -164,8 +179,45 @@ impl SliceCommand {
             SliceCommand::Divide | SliceCommand::Options => selected.is_some(),
             SliceCommand::Delete => selected.is_some_and(SliceOrigin::stored),
             SliceCommand::FromGuides => has_document,
+            // Only where the selection sits in the stack tells more: `enabled_in_stack`.
+            SliceCommand::BringToFront | SliceCommand::BringForward | SliceCommand::SendBackward | SliceCommand::SendToBack => {
+                matches!(selected, Some(SliceOrigin::User))
+            }
         }
     }
+
+    /// Whether the command is one of the four that change the stacking order of the user slices.
+    pub fn stacking(self) -> bool {
+        matches!(self, SliceCommand::BringToFront | SliceCommand::BringForward | SliceCommand::SendBackward | SliceCommand::SendToBack)
+    }
+
+    /// Whether a [`stacking`](Self::stacking) command is available, with `stack` the user slices from the bottom of
+    /// the stacking order to the top, each `true` when it is selected, and `locked` for View › Lock Slices. Bring to
+    /// front and Bring forward need a selected slice with an unselected one above it, Send backward and Send to back
+    /// one with an unselected one below it; with no user slice selected (an auto or layer slice, or nothing) all four
+    /// are off. `false` for every other command, which [`enabled`](Self::enabled) gates.
+    pub fn enabled_in_stack(self, stack: &[bool], locked: bool) -> bool {
+        if locked {
+            return false;
+        }
+        match self {
+            SliceCommand::BringToFront | SliceCommand::BringForward => selected_then_unselected(stack.iter().copied()),
+            SliceCommand::SendBackward | SliceCommand::SendToBack => selected_then_unselected(stack.iter().rev().copied()),
+            _ => false,
+        }
+    }
+}
+
+/// Whether a selected slice has an unselected one somewhere after it in `order` (each `true` when selected).
+fn selected_then_unselected(order: impl Iterator<Item = bool>) -> bool {
+    let mut selected_seen = false;
+    for selected in order {
+        if selected_seen && !selected {
+            return true;
+        }
+        selected_seen |= selected;
+    }
+    false
 }
 
 /// Why a press did nothing.
