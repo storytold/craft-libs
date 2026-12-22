@@ -2028,7 +2028,7 @@ impl HostedParamDialog {
     ///
     /// A dialog the host closes without a `Context` (one that `open` replaces, or a child closed with it) has its
     /// Cancel result stored at once, but the observer runs only at the host's next run. An app that reads that
-    /// result in the same frame as the replacement does so before the observer has seen the last values.
+    /// result before then does so before the observer has seen the last values.
     #[must_use]
     pub fn on_close_values(mut self, observer: impl FnOnce(&Context, &DialogFields, bool) + Send + 'static) -> Self {
         self.close_values = Some(Box::new(observer));
