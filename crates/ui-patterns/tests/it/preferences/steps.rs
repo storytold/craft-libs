@@ -2,7 +2,7 @@
 
 use craft_ui::contract::Bind;
 use craft_ui::patterns::preferences::{
-    PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
+    PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesPage, PreferencesState, PreferencesWindow, RowKind, RowSpec,
 };
 use craft_ui::testing::{Fixture, trial};
 use egui::Ui;
@@ -87,4 +87,24 @@ fn the_steps_follow_the_pages_the_search_lists() {
     fixture.click(&next).settle();
     assert_eq!(page.borrow().as_deref(), Some("Units"), "Next passes over the page the search hides");
     assert!(disabled(&fixture, "Next"), "Units is the last listed page");
+}
+
+/// A narrow room falls back to compact rows. With no outer scroller, the list must still reveal
+/// the page reached by keyboard, even when only the first row fits initially.
+#[trial]
+fn a_short_preferences_list_scrolls_to_the_last_page_by_keyboard() {
+    use craft_ui::contract::Role;
+    use egui::{Key, Modifiers};
+
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut Model);
+    });
+    let room = egui::vec2(380.0, 74.0);
+    fixture.room(room).settle();
+    let first = fixture.by_role(Role::LIST_ITEM).into_iter().next().expect("first page");
+    fixture.click(&first).key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    let last = fixture.by_role(Role::LIST_ITEM).into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Units")).expect("last page");
+    assert_eq!(fixture.tree().selected_of(last.node), Some(true));
+    assert!(last.rect.bottom() <= room.y && last.rect.top() >= first.rect.top(), "last page outside the list: {:?}", last.rect);
 }

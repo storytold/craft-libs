@@ -2,8 +2,10 @@
 //! [`PreferencesLayout::Cards`] the page is one scrolling column of cards: every page is shown at once, short choices
 //! are segmented and the search counts its matches.
 
+use craft_behavior::IconId;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
+use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::patterns::preferences::{
@@ -264,9 +266,13 @@ impl PreferencesModel for Model {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let sides = vec![Entry::new("left", "Left"), Entry::new("right", "Right")];
         vec![
-            PageSpec::new("general", "General", vec![RowSpec::new("side", "Tools side", RowKind::choice(&self.side, sides))]),
+            PageSpec::new("general", "General", vec![RowSpec::new("side", "Tools side", RowKind::choice(&self.side, sides))])
+                .icon(IconId::new("settings")),
             PageSpec::new("canvas", "Canvas", vec![RowSpec::new("snap", "Snap", RowKind::Bool(true))]),
         ]
+    }
+    fn page_icon(&self, page: &str) -> Option<IconId> {
+        (page == "canvas").then(|| IconId::new("grid"))
     }
     fn set(&mut self, _: &str, value: PrefValue) {
         if let PrefValue::Choice(side) = value {
@@ -290,6 +296,136 @@ impl PreferencesDraft for Model {
         Ok(())
     }
     fn cancel(&mut self) {}
+}
+
+fn spacious_preferences() -> Fixture {
+    let mut state = PreferencesState::default();
+    let mut model = Model { side: "left".into() };
+    Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut model);
+    })
+}
+
+#[trial]
+fn the_page_icon_survives_a_switch_to_spacious_navigation_with_an_extra_icon() {
+    let mut fixture = spacious_preferences();
+    let mut row_starts = |width| {
+        fixture.room(Vec2::new(width, 640.0)).settle();
+        let list = fixture.by_label("Pages").expect("the page list").rect;
+        let start = |label: &str| {
+            fixture.texts().iter().find(|text| text.text == label && list.contains(text.rect.center())).expect("the page name").rect.left()
+        };
+        (start("General"), start("Canvas"))
+    };
+    let (general, canvas) = row_starts(380.0);
+    assert!(general > canvas, "only General has an icon in compact navigation");
+    let (general, canvas) = row_starts(960.0);
+    assert!((general - canvas).abs() < 1.0, "both rows have an icon in spacious navigation");
+}
+
+#[trial]
+fn a_spacious_page_uses_the_title_search_instead_of_drawing_a_second_field() {
+    let mut state = PreferencesState::default();
+    let mut model = Model { side: "left".into() };
+    let mut fixture = Fixture::new(move |ui| {
+        let dialog = Dialog::new("Settings").collection_body().title_room(275.0).overlay(|overlay| overlay.size(Vec2::new(960.0, 640.0)));
+        let _ = dialog.show(ui, |ui, cx| {
+            let page = PreferencesPage::new(Bind::bound(&mut state)).spacious(true);
+            let page = match Dialog::title_slot(cx, ui) {
+                Some(slot) => page.search_in(slot),
+                None => page,
+            };
+            page.show(ui, &mut model);
+        });
+    });
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let search = fixture.by_label("Search settings").expect("the field");
+    let close = fixture.by_label("Close").expect("the title row's close button");
+    assert!(search.rect.y_range().contains(close.rect.center().y), "the field stays in the title row");
+    let tree = fixture.tree();
+    assert_eq!(tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Search settings")).count(), 1);
+    fixture.click(&search).type_text("snap").settle();
+    assert!(fixture.by_label("Snap").is_some() && fixture.by_label("General").is_none(), "the title field filters the page list");
+}
+
+#[trial]
+fn spacious_search_keeps_focus_as_the_field_moves_in_and_out_of_the_column() {
+    let mut fixture = spacious_preferences();
+    let wide = Vec2::new(960.0, 640.0);
+    fixture.room(wide).settle();
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).type_text("sna").settle();
+    fixture.room(Vec2::new(380.0, 640.0)).settle().type_text("px").settle();
+    assert!(fixture.by_label("Pages").is_none(), "continued typing in the narrow layout filters out every page");
+    fixture.room(wide).settle().key(Key::Backspace, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Snap").is_some(), "correcting the query in the wide layout brings Snap back");
+}
+
+#[trial]
+fn spacious_navigation_rows_fit_the_page_names_in_large_type() {
+    let line = 40.0;
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    let sizes = std::sync::Arc::make_mut(&mut root.sizes);
+    for (key, value) in [("typography.body.size", 32.0), ("typography.body.line_height", line), ("size.row.item", 24.0), ("size.bar.options", 28.0)] {
+        sizes.all.insert(key.into(), craft_theme::SizeValue::Number(value));
+    }
+    let mut fixture = spacious_preferences();
+    fixture.root(root).room(Vec2::new(960.0, 640.0)).settle();
+    let pages = fixture.by_role(Role::LIST_ITEM);
+    assert!(!pages.is_empty() && pages.iter().all(|page| page.rect.height() >= line), "each row must fit a full line of body text");
+}
+
+#[trial]
+fn spacious_navigation_respects_the_theme_tree_height() {
+    let tree = 48.0;
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    let sizes = std::sync::Arc::make_mut(&mut root.sizes);
+    for (key, value) in [("size.row.tree", tree), ("size.row.item", 24.0), ("size.bar.options", 28.0)] {
+        sizes.all.insert(key.into(), craft_theme::SizeValue::Number(value));
+    }
+    let mut fixture = spacious_preferences();
+    fixture.root(root).room(Vec2::new(960.0, 640.0)).settle();
+    let pages = fixture.by_role(Role::LIST_ITEM);
+    assert!(!pages.is_empty() && pages.iter().all(|page| page.rect.height() >= tree), "the tree height is a minimum even for short labels");
+}
+
+#[trial]
+fn spacious_search_updates_the_page_and_list_in_the_typing_frame() {
+    let mut state = PreferencesState::default();
+    let mut model = Model { side: "left".into() };
+    let result = Rc::new(RefCell::new((None, Vec::new(), String::new())));
+    let observed = result.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output = PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut model);
+        *observed.borrow_mut() = (output.page, output.pages, state.search.clone());
+    });
+    fixture.room(Vec2::new(960.0, 640.0)).settle();
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).settle();
+    assert_eq!(result.borrow().0.as_deref(), Some("general"));
+    fixture.type_text("snap");
+    let result = result.borrow();
+    assert_eq!(result.2, "snap", "typing commits the search in this frame");
+    assert_eq!(result.0.as_deref(), Some("canvas"));
+    assert_eq!(result.1, ["canvas"]);
+    assert!(fixture.by_label("Snap").is_some() && fixture.by_label("General").is_none());
+}
+
+/// Filtering to no matches must not move the navigation's search out of its scope: typing and
+/// correcting the query without a second click should still bring the matching page back.
+#[trial]
+fn spacious_search_keeps_focus_when_the_last_page_disappears() {
+    let mut fixture = spacious_preferences();
+    fixture.room(egui::vec2(960.0, 640.0)).settle();
+    let search = fixture.by_label("Search settings").expect("the search field");
+    let list = fixture.by_label("Pages").expect("the page list");
+    let choice = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the General page");
+    assert!(search.rect.bottom() <= list.rect.top() && search.rect.right() < choice.rect.left());
+    fixture.click(&search).type_text("snapx").settle();
+    assert!(fixture.by_label("Pages").is_none());
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    let snap = fixture.by_role(Role::CHECK_BOX).into_iter().next().expect("Snap on the Canvas page");
+    assert!(snap.rect.left() > search.rect.right());
 }
 
 /// A window of cards ([`PreferencesLayout::Cards`]) over two pages.

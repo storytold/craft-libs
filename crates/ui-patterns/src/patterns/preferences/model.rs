@@ -515,6 +515,10 @@ impl Outcome for PreferencesOutput {
 pub trait PreferencesModel {
     /// The pages, built from the draft.
     fn pages(&self) -> Vec<PageSpec<'_>>;
+    /// Overrides [`PageSpec::icon`] in spacious navigation. Returning `None` keeps the page's own icon.
+    fn page_icon(&self, _page: &str) -> Option<IconId> {
+        None
+    }
     /// A row changed in the draft. A cancelled gesture reports the value from before it.
     fn set(&mut self, key: &str, value: PrefValue);
     /// The colour picker's answer to a [`PreferencesOutput::pick_color`] request: the colour row `key` changes in the
