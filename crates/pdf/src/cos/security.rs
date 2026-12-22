@@ -222,7 +222,18 @@ fn stream_kind<'n>(named: Option<&'n [u8]>, ty: Option<&[u8]>, embedded: bool) -
 /// Calls `found` with the `/EF` of every file specification in `object`, which can hold them at any depth. The walk
 /// doesn't recurse, and follows no reference.
 pub(crate) fn each_ef(object: &Object, found: &mut dyn FnMut(&Object)) {
-    let mut pending = vec![object];
+    each_ef_pending(vec![object], found);
+}
+
+/// [`each_ef`] starting from a dictionary directly, such as a trailer.
+pub(crate) fn each_ef_dict(dict: &Dict, found: &mut dyn FnMut(&Object)) {
+    if let Some(ef) = dict.get(b"EF") {
+        found(ef);
+    }
+    each_ef_pending(dict.iter().map(|(_, v)| v).collect(), found);
+}
+
+fn each_ef_pending(mut pending: Vec<&Object>, found: &mut dyn FnMut(&Object)) {
     while let Some(o) = pending.pop() {
         let d = match o {
             Object::Array(a) => {

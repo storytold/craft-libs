@@ -402,13 +402,16 @@ impl Document {
         // The `/EF` dictionaries given by reference, read after every object has been, in a pass
         // grouped as that one is.
         let mut by_ref = Vec::new();
+        let mut on_ef = |ef: &Object| match ef {
+            Object::Dict(ef) => add(ef),
+            Object::Ref(r) if scanned.insert(*r) => by_ref.push(*r),
+            _ => {}
+        };
+        // Custom entries kept directly in a classic trailer are not indirect objects.
+        crate::cos::security::each_ef_dict(&self.trailer, &mut on_ef);
         for &num in &numbers {
             let object = reader.get(ObjRef::new(num, reader.document.generation(num)));
-            crate::cos::security::each_ef(&object, &mut |ef| match ef {
-                Object::Dict(ef) => add(ef),
-                Object::Ref(r) if scanned.insert(*r) => by_ref.push(*r),
-                _ => {}
-            });
+            crate::cos::security::each_ef(&object, &mut on_ef);
         }
         by_ref.sort_by_cached_key(|r| (container(r.num), r.num, r.generation));
         for r in by_ref {

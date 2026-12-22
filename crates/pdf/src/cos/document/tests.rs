@@ -991,6 +991,115 @@ fn the_embedded_file_search_decodes_interleaved_object_streams_once_a_pass() {
     assert!(decodes <= 2 * 2, "{decodes} decodes of 2 object streams in 2 passes");
 }
 
+/// The full-save traversal groups unkept indirect `/EF` dictionaries by the object stream holding
+/// them, so alternating numbers across two oversized streams do not decode those streams repeatedly.
+#[test]
+fn full_save_order_groups_indirect_ef_dicts_by_object_stream() {
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let id0 = [7u8; 16];
+    let params = crate::crypt::NewEncryption {
+        algorithm: crate::crypt::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -4,
+        encrypt_metadata: true,
+        seed: [3; 32],
+    };
+    let handler = crate::crypt::create(&params, &id0).unwrap();
+    let d = handler.dict();
+    let encrypt = format!(
+        "<< /Filter /Standard /V 5 /R 6 /O <{}> /U <{}> /OE <{}> /UE <{}> /Perms <{}> /P {} /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /StmF /Identity /StrF /Identity /EFF /StdCF >>",
+        hex(&d.o),
+        hex(&d.u),
+        hex(&d.oe),
+        hex(&d.ue),
+        hex(&d.perms),
+        d.p
+    );
+    // More than ObjectReader::OBJECTS indirect /EF dicts alternating between streams 4 (even) and
+    // 5 (odd), plus two padded objects so the two streams exceed ObjectReader::STREAM_BYTES together.
+    let ef_count = (ObjectReader::OBJECTS + 16) as u32;
+    let first = 6u32;
+    let last_ef = first + ef_count; // exclusive
+    let target = last_ef; // even/odd stream target referenced by /EF
+    let pad_even = target + 1 + ((target + 1) % 2);
+    let pad_odd = pad_even + 1;
+    let xref = pad_odd + 1;
+    let pad = "x".repeat(ObjectReader::STREAM_BYTES / 2 + 1024);
+    let member = |num: u32| {
+        if num < last_ef {
+            format!("<< /F {target} 0 R >>")
+        } else if num == pad_even || num == pad_odd {
+            format!("<< /Pad ({pad}) >>")
+        } else {
+            format!("<< /K {num} >>")
+        }
+    };
+    let mut entries = vec![(0u8, 0u32, 65535u16); xref as usize + 1];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let obj = |out: &mut Vec<u8>, entries: &mut Vec<(u8, u32, u16)>, n: u32, body: &[u8]| {
+        entries[n as usize] = (1, out.len() as u32, 0);
+        out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    };
+    // Queue even /EF dicts before odd ones so the BFS itself decodes each object stream once.
+    let specs: String = (first..last_ef)
+        .filter(|n| n % 2 == 0)
+        .chain((first..last_ef).filter(|n| n % 2 == 1))
+        .map(|n| format!("<< /Type /Filespec /EF {n} 0 R >>"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /AF [{specs}] >>");
+    obj(&mut out, &mut entries, 1, catalog.as_bytes());
+    obj(&mut out, &mut entries, 2, b"<< /Type /Pages /Kids [] /Count 0 >>");
+    obj(&mut out, &mut entries, 3, encrypt.as_bytes());
+    obj(&mut out, &mut entries, target, b"<< /Length 0 >>\nstream\n\nendstream");
+    for (stream, parity) in [(4u32, 0u32), (5, 1)] {
+        let (mut header, mut body) = (String::new(), String::new());
+        let mut count = 0usize;
+        for num in (first..xref).filter(|&n| n != target && n % 2 == parity) {
+            header.push_str(&format!("{num} {} ", body.len()));
+            body.push_str(&member(num));
+            body.push(' ');
+            entries[num as usize] = (2, stream, count as u16);
+            count += 1;
+        }
+        let mut stm = format!("<< /Type /ObjStm /N {count} /First {} /Length {} >>\nstream\n", header.len(), header.len() + body.len()).into_bytes();
+        stm.extend_from_slice(header.as_bytes());
+        stm.extend_from_slice(body.as_bytes());
+        stm.extend_from_slice(b"\nendstream");
+        obj(&mut out, &mut entries, stream, &stm);
+    }
+    let at = out.len();
+    entries[xref as usize] = (1, at as u32, 0);
+    let data: Vec<u8> = entries.iter().flat_map(|&(t, f, g)| [t].into_iter().chain(f.to_be_bytes()).chain(g.to_be_bytes())).collect();
+    let mut xs = format!(
+        "{xref} 0 obj\n<< /Type /XRef /Size {} /W [1 4 2] /Root 1 0 R /Encrypt 3 0 R /ID [<{}> <{}>] /Length {} >>\nstream\n",
+        xref + 1,
+        hex(&id0),
+        hex(&id0),
+        data.len()
+    )
+    .into_bytes();
+    xs.extend_from_slice(&data);
+    xs.extend_from_slice(b"\nendstream\nendobj\n");
+    out.extend_from_slice(&xs);
+    out.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+
+    let doc = Document::open(Arc::new(out)).unwrap();
+    for retain in [false, true] {
+        let mut reader = doc.object_reader();
+        let trailer_in = reader.document.trailer().clone();
+        OBJSTM_DECODES.with(|decodes| decodes.set(0));
+        crate::cos::writer::full_save_order(&mut reader, &trailer_in, retain).unwrap();
+        let decodes = OBJSTM_DECODES.with(std::cell::Cell::get);
+        assert!(reader.document.is_written_as_embedded_file(target), "retain: {retain}");
+        let limit = if retain { 2 } else { 4 };
+        assert!(decodes <= limit, "retain={retain}: {decodes} decodes of 2 object streams (limit {limit})");
+    }
+}
+
 /// Clones share the cache, and an edit is one clone's alone: a member of an object stream that
 /// one clone freed or replaced still reads, in the others, from the file's stream.
 #[test]

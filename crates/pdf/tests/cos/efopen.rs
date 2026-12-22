@@ -232,6 +232,16 @@ fn saves_refuse_what_would_need_the_key() {
     doc.update_dict(ObjRef { num: 5, generation: 0 }, |spec| spec.set(b"EF".to_vec(), Object::Dict(ef))).unwrap();
     assert!(matches!(write_full(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
     assert!(matches!(write_linearized(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
+    // Same when the file specification sits directly in a custom trailer entry.
+    let mut doc = open();
+    let added = doc.add(Object::Stream(craft_pdf::cos::Stream { dict: Dict::new(), raw: b"new words".to_vec().into() }));
+    let mut ef = Dict::new();
+    ef.set(b"F".to_vec(), Object::Ref(added));
+    let mut spec = Dict::new();
+    spec.set(b"EF".to_vec(), Object::Dict(ef));
+    doc.trailer_mut().set(b"Custom".to_vec(), Object::Dict(spec));
+    assert!(matches!(write_full(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
+    assert!(matches!(write_linearized(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
 }
 
 /// The password given after opening unlocks the embedded files; a wrong one doesn't.
@@ -337,12 +347,9 @@ fn a_full_save_tells_embedded_files_from_the_edited_document() {
     };
     let open = || Document::open_with_password(Arc::new(fixture_typed(Algorithm::Aes128, false)), Some(PASSWORD)).unwrap();
     let saves = |doc: &Document| {
+        let classic = SaveOptions { object_streams: false, ..SaveOptions::default() };
         let packed = SaveOptions { object_streams: true, ..SaveOptions::default() };
-        [
-            write_full(doc, &SaveOptions::default()).unwrap(),
-            write_full(doc, &packed).unwrap(),
-            write_linearized(doc, &SaveOptions::default()).unwrap(),
-        ]
+        [write_full(doc, &classic).unwrap(), write_full(doc, &packed).unwrap(), write_linearized(doc, &SaveOptions::default()).unwrap()]
     };
 
     let mut doc = open();
@@ -375,6 +382,38 @@ fn a_full_save_tells_embedded_files_from_the_edited_document() {
             assert!(locked.reads_as_stored_at(num, &stored) && &stored.raw[..] != b"new words", "by reference: {by_ref}");
             let reopened = Document::open_with_password(Arc::new(saved), Some(PASSWORD)).unwrap();
             assert_eq!(listed_attachment(&reopened).1.decoded().unwrap(), b"new words", "by reference: {by_ref}");
+        }
+    }
+
+    // A file specification moved into a direct custom trailer entry, with /EF direct and by reference.
+    for by_ref in [false, true] {
+        let mut doc = open();
+        doc.set(EMBEDDED, plain(b"x"));
+        let mut ef = Dict::new();
+        ef.set(b"F".to_vec(), Object::Ref(EMBEDDED));
+        let ef = if by_ref { Object::Ref(doc.add(Object::Dict(ef))) } else { Object::Dict(ef) };
+        let mut spec = Dict::new();
+        spec.set(b"Type".to_vec(), Object::name("Filespec"));
+        spec.set(b"F".to_vec(), Object::String(craft_pdf::cos::PdfString::literal(b"note.txt".to_vec())));
+        spec.set(b"EF".to_vec(), ef);
+        doc.trailer_mut().set(b"Custom".to_vec(), Object::Dict(spec));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            c.remove(b"Names");
+        })
+        .unwrap();
+        let trailer_attachment = |doc: &Document| {
+            let spec = doc.trailer().get(b"Custom").and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap();
+            let ef = doc.resolve(spec.get(b"EF").unwrap()).as_dict().cloned().unwrap();
+            let Some(Object::Ref(r)) = ef.get(b"F") else { panic!("trailer /Custom /EF /F isn't a reference") };
+            (r.num, stream(doc, *r))
+        };
+        for saved in saves(&doc) {
+            let locked = Document::open(Arc::new(saved.clone())).unwrap();
+            let (num, stored) = trailer_attachment(&locked);
+            assert!(locked.reads_as_stored_at(num, &stored) && &stored.raw[..] != b"x", "trailer custom, by reference: {by_ref}");
+            let reopened = Document::open_with_password(Arc::new(saved), Some(PASSWORD)).unwrap();
+            assert_eq!(trailer_attachment(&reopened).1.decoded().unwrap(), b"x", "trailer custom, by reference: {by_ref}");
         }
     }
 }

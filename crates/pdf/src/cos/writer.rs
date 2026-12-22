@@ -383,7 +383,16 @@ pub(super) fn full_save_order(reader: &mut ObjectReader, trailer_in: &Dict, reta
     // What the `/EF` of each file specification written refers to, and the `/EF`s given by reference.
     let embedded_files_differ = reader.document.output_handler().is_some_and(crate::crypt::SecurityHandler::embedded_files_differ);
     let (mut embedded, mut by_ref) = (HashSet::new(), HashSet::new());
-    let mut add = |ef: &Dict| embedded.extend(ef.iter().filter_map(|(_, v)| if let Object::Ref(r) = v { Some(*r) } else { None }));
+    let add = |ef: &Dict, embedded: &mut HashSet<ObjRef>| {
+        embedded.extend(ef.iter().filter_map(|(_, v)| if let Object::Ref(r) = v { Some(*r) } else { None }));
+    };
+    let record_ef = |ef: &Object, embedded: &mut HashSet<ObjRef>, by_ref: &mut HashSet<ObjRef>| match ef {
+        Object::Dict(ef) => add(ef, embedded),
+        Object::Ref(r) => {
+            by_ref.insert(*r);
+        }
+        _ => {}
+    };
     let visit_refs = |o: &Object, queue: &mut VecDeque<ObjRef>| collect_refs(o, &mut |r| queue.push_back(r));
     for key in [&b"Root"[..], b"Info", b"Encrypt"] {
         if let Some(r) = trailer_in.reference(key) {
@@ -393,12 +402,21 @@ pub(super) fn full_save_order(reader: &mut ObjectReader, trailer_in: &Dict, reta
     // A direct /Encrypt can refer to objects, /CF or /StmF, say.
     if let Some(encrypt @ Object::Dict(_)) = trailer_in.get(b"Encrypt") {
         visit_refs(encrypt, &mut queue);
+        if embedded_files_differ {
+            crate::cos::security::each_ef(encrypt, &mut |ef| record_ef(ef, &mut embedded, &mut by_ref));
+        }
     }
     // Unknown trailer entries are document data. Objects they alone reference must be written
     // too, or a full rewrite would keep the key and drop its value.
     for (key, value) in trailer_in.iter() {
         if !trailer_key_rewritten(key) {
             collect_refs(value, &mut |r| queue.push_back(r));
+            if embedded_files_differ {
+                if key == b"EF" {
+                    record_ef(value, &mut embedded, &mut by_ref);
+                }
+                crate::cos::security::each_ef(value, &mut |ef| record_ef(ef, &mut embedded, &mut by_ref));
+            }
         }
     }
     while let Some(r) = queue.pop_front() {
@@ -421,23 +439,37 @@ pub(super) fn full_save_order(reader: &mut ObjectReader, trailer_in: &Dict, reta
         map.insert(canonical, num);
         order.push((canonical, matches!(*o, Object::Stream(_))));
         if embedded_files_differ {
-            crate::cos::security::each_ef(&o, &mut |ef| match ef {
-                Object::Dict(ef) => add(ef),
-                Object::Ref(r) => {
-                    by_ref.insert(*r);
-                }
-                _ => {}
-            });
+            crate::cos::security::each_ef(&o, &mut |ef| record_ef(ef, &mut embedded, &mut by_ref));
         }
         visit_refs(&o, &mut queue);
         kept.push((retain && kept_budget.admit(&o, reader.document.bytes())).then_some(o));
     }
     if embedded_files_differ {
-        let mut by_ref: Vec<ObjRef> = by_ref.into_iter().collect();
-        by_ref.sort_unstable_by_key(|r| (r.num, r.generation));
+        // Use kept objects directly; only unkept ones need `reader.get`, grouped by the object
+        // stream that holds them so interleaved containers are not decoded repeatedly.
+        let mut unkept: Vec<ObjRef> = Vec::new();
         for r in by_ref {
+            let Some(&out_num) = map.get(&r) else {
+                continue;
+            };
+            if let Some(o) = out_num.checked_sub(1).and_then(|i| kept.get(i as usize)).and_then(Option::as_deref) {
+                if let Object::Dict(ef) = o {
+                    add(ef, &mut embedded);
+                }
+            } else {
+                unkept.push(r);
+            }
+        }
+        {
+            let container = |num: u32| match reader.document.xref_entry(num) {
+                Some(XrefEntry::InStream { stream, .. }) => Some(stream),
+                _ => None,
+            };
+            unkept.sort_by_cached_key(|r| (container(r.num), r.num, r.generation));
+        }
+        for r in unkept {
             if let Object::Dict(ef) = &*reader.get(r) {
-                add(ef);
+                add(ef, &mut embedded);
             }
         }
         // A reference that isn't in the map is null (ISO 32000-2 §7.3.10). The last number stands for the streams the
