@@ -1,13 +1,16 @@
 //! `Pasteboard`: the Menu key or Shift+F10 on the focused canvas asks for the pasteboard menu at the view's centre, as
 //! a secondary click on the pasteboard does where it lands; the pasteboard is the canvas minus the pages and the
-//! uncovered rects in any view; and a press on it keeps a typed zoom unapplied, as a press on the image does not.
+//! uncovered rects in any view; a press on it keeps a typed zoom unapplied, as a press on the image does not; and a
+//! page name's rename field opens over the name, clear of the page.
 
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, EditEvent, PixelSize};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
+use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
 use craft_ui::primitives::Checker;
+use craft_ui::runtime::access::Role;
+use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Key, Mesh, Modifiers, Pos2, Shape, TextureId, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -43,6 +46,63 @@ fn holds(quad: &[Pos2; 4], p: Pos2, margin: f32) -> bool {
         })
         .collect();
     sides.iter().all(|side| *side > margin) || sides.iter().all(|side| *side < -margin)
+}
+
+/// The direct complement of the clipped rectangles, one vertical strip at a time.
+fn reference_quads(view: &CanvasView, pages: &[PageFrame], uncovered: &[Rect]) -> Vec<[Pos2; 4]> {
+    let canvas = view.visible();
+    let boards: Vec<_> = pages
+        .iter()
+        .map(|page| page.rect)
+        .chain(uncovered.iter().copied())
+        .map(|rect| {
+            let rect = rect.abs();
+            Rect::new(rect.x0.max(canvas.x0), rect.y0.max(canvas.y0), rect.x1.min(canvas.x1), rect.y1.min(canvas.y1))
+        })
+        .filter(|rect| rect.x1 > rect.x0 && rect.y1 > rect.y0)
+        .collect();
+    let mut xs = vec![canvas.x0, canvas.x1];
+    for board in &boards {
+        xs.extend([board.x0, board.x1]);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut quads = Vec::new();
+    for pair in xs.windows(2) {
+        let (left, right) = (pair[0], pair[1]);
+        let mut spans: Vec<_> = boards.iter().filter(|board| board.x0 <= left && board.x1 >= right).map(|board| (board.y0, board.y1)).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut y = canvas.y0;
+        for (top, bottom) in spans {
+            if top > y {
+                quads.push(view.quad(Rect::new(left, y, right, top)));
+            }
+            y = y.max(bottom);
+        }
+        if y < canvas.y1 {
+            quads.push(view.quad(Rect::new(left, y, right, canvas.y1)));
+        }
+    }
+    quads
+}
+
+#[trial]
+fn pasteboard_complement_preserves_order_for_many_distinct_page_edges() {
+    let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(2200.0, 300.0));
+    let pages: Vec<_> = (0..1000)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            let y = f64::from(i % 11) * 9.0;
+            PageFrame::new(Rect::new(x, y, x + 1.5, y + 8.0))
+        })
+        .collect();
+    let uncovered = [Rect::new(300.0, 20.0, 400.0, 70.0), Rect::new(1100.0, 70.0, 1000.0, -20.0), Rect::new(-500.0, 20.0, -300.0, 50.0)];
+    for rotation in [0.0, 30.0, -45.0] {
+        let view = CanvasView::new(screen, Point::new(1000.0, 80.0), 1.0).rotation(rotation);
+        for boards in [&pages[..0], &pages[..1], &pages[..20], &pages[..62], &pages[..63], &pages[..64], &pages[..65], &pages[..]] {
+            assert_eq!(Pasteboard::quads(&view, boards, &uncovered), reference_quads(&view, boards, &uncovered));
+        }
+    }
 }
 
 #[trial]
@@ -251,6 +311,30 @@ fn a_double_press_on_a_renaming_name_begins_a_rename_that_commits_once_or_cancel
     assert!(locked.is_empty(), "a frame that does not rename begins nothing: {locked:?}");
 }
 
+#[trial]
+fn the_rename_field_opens_over_the_name_and_clear_of_its_page() {
+    for zoom in [1.0, 2.0] {
+        let pages = rename_pages();
+        let page = pages[0].rect;
+        let shown: Rc<Cell<Option<egui::Rect>>> = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&shown);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(300.0, 150.0), zoom);
+            seen.set(Some(egui::Rect::from_two_pos(view.to_screen(Point::new(page.x0, page.y0)), view.to_screen(Point::new(page.x1, page.y1)))));
+            let _ = Canvas::new("Document").view(view).show(ui, |ui, body| Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect));
+        });
+        fixture.room(vec2(1200.0, 700.0)).settle();
+        let name = fixture.by_label("Artboard 1").expect("the page's name");
+        fixture.click(&name).click(&name).settle();
+        let fields = fixture.by_role(Role::TEXT_INPUT);
+        assert_eq!(fields.len(), 1, "{zoom}x: one rename field opens: {fields:?}");
+        let (field, page) = (fields[0].rect, shown.get().expect("the canvas showed"));
+        assert!(field.bottom() <= page.top(), "{zoom}x: the field {field:?} ends at or above the page's top edge at {}", page.top());
+        let name = name.rect;
+        assert!(field.contains_rect(name), "{zoom}x: the field {field:?} covers the name {name:?}");
+    }
+}
+
 /// The colour the pasteboard surround takes in the order trial.
 const SURROUND: Color32 = Color32::from_gray(40);
 /// The picture's own colour in the order trial.
@@ -269,11 +353,16 @@ fn fill_of(shape: &Shape) -> Option<Color32> {
 /// The view and the shapes of a frame of a canvas on a dark pasteboard that shows `pages` and then a picture over the
 /// whole canvas.
 fn pasteboard_shapes(pages: Vec<PageFrame>, shows_outside: bool) -> (CanvasView, Vec<Shape>) {
+    bordered_shapes(pages, shows_outside, PageBorder::DropShadow, 0.0)
+}
+
+/// [`pasteboard_shapes`] with each page bordered by `border`, in a view turned by `rotation` degrees.
+fn bordered_shapes(pages: Vec<PageFrame>, shows_outside: bool, border: PageBorder, rotation: f64) -> (CanvasView, Vec<Shape>) {
     let room = vec2(400.0, 300.0);
-    let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, room), Point::new(200.0, 150.0), 1.0);
+    let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, room), Point::new(200.0, 150.0), 1.0).rotation(rotation);
     let mut fixture = Fixture::new(move |ui| {
         Canvas::new("Document").view(view).pasteboard(PasteboardColor::DarkGray).show(ui, |ui, body| {
-            let pasteboard = Pasteboard::new("Pasteboard", &pages);
+            let pasteboard = Pasteboard::new("Pasteboard", &pages).border(border);
             let _ = if shows_outside { pasteboard.shows_outside() } else { pasteboard }.show_at(ui, body.rect);
             let paint = AppPaint::new(|painter, view: CanvasView| {
                 painter.painter.add(Shape::rect_filled(view.rect, 0.0, PICTURE));
@@ -317,4 +406,36 @@ fn with_shows_outside_a_picture_shows_between_artboards_and_a_checker_page_paint
         .collect();
     assert!(!grids.is_empty(), "the checker page paints a grid");
     assert!(grids.iter().all(|mesh| mesh.vertices.iter().all(|vertex| quad.contains(vertex.pos))), "the grid lies inside the page's quad only");
+}
+
+/// Pages that touch, as artboards made with no spacing, paint every shadow before any page and every line edge after
+/// all of them, so neither a page's shadow nor its fill covers the page above it along the shared edge, in a level
+/// view and in a turned one.
+#[trial]
+fn touching_pages_paint_no_shadow_or_page_over_their_neighbor() {
+    const TOP: Color32 = Color32::from_rgb(250, 240, 230);
+    const BOTTOM: Color32 = Color32::from_rgb(230, 240, 250);
+    let pages = || {
+        vec![
+            PageFrame::new(Rect::new(40.0, 20.0, 360.0, 150.0)).fill(DataColor::new(TOP)),
+            PageFrame::new(Rect::new(40.0, 150.0, 360.0, 280.0)).fill(DataColor::new(BOTTOM)),
+        ]
+    };
+    for (border, rotation) in [(PageBorder::DropShadow, 0.0), (PageBorder::DropShadow, 30.0), (PageBorder::Line, 0.0), (PageBorder::Line, 30.0)] {
+        let (_, shapes) = bordered_shapes(pages(), false, border, rotation);
+        let fills: Vec<usize> =
+            shapes.iter().enumerate().filter(|(_, shape)| matches!(fill_of(shape), Some(TOP | BOTTOM))).map(|(at, _)| at).collect();
+        let (Some(&first), Some(&last)) = (fills.first(), fills.last()) else { panic!("{border:?} at {rotation}°: the pages paint") };
+        assert_eq!(fills.len(), last - first + 1, "{border:?} at {rotation}°: nothing paints between the two pages' fills");
+        if border == PageBorder::DropShadow && rotation == 0.0 {
+            let shadows: Vec<usize> = shapes
+                .iter()
+                .enumerate()
+                .filter(|(_, shape)| matches!(shape, Shape::Rect(rect) if rect.blur_width > 0.0))
+                .map(|(at, _)| at)
+                .collect();
+            assert!(!shadows.is_empty(), "the pages cast shadows");
+            assert!(shadows.iter().all(|&at| at < first), "every shadow lies under both pages");
+        }
+    }
 }

@@ -26,6 +26,9 @@ craft-ui-macros = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 global-hotkey = { version = "0.9", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+craft-win32 = { workspace = true, optional = true }
+
 # The systems where global-hotkey grabs keys through X11.
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 x11rb = { version = "0.13.1", optional = true }
@@ -40,4 +43,4 @@ tempfile = "3"
 # The egui key conversions.
 egui = ["dep:egui", "craft-host/ui"]
 # System-wide hotkeys (the `global` module); not built for wasm32.
-global = ["dep:global-hotkey", "dep:x11rb"]
+global = ["dep:craft-win32", "dep:global-hotkey", "dep:x11rb"]

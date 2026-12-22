@@ -30,6 +30,8 @@ pub struct Common {
     /// Step 16 reads it into `Access` for the label-scope patch (`described_by` instead of `labelled_by`).
     pub(crate) keeps_name: bool,
     pub(crate) access_key: Option<char>,
+    /// The character of the label the access key sits on (`Props::access_key_at`).
+    pub(crate) access_at: Option<usize>,
     pub(crate) default_stop: bool,
     pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     pub(crate) doc_key: Option<DocKey>,
@@ -39,6 +41,26 @@ pub struct Common {
     pub(crate) ltr_axis: bool,
     /// A leaf's `Props::sizing`; a container or collection keeps it in its `ContainerProps`.
     pub(crate) sizing: Option<Sizing>,
+    /// The stable script name of the component's node (`Props::automation_key`).
+    pub(crate) automation_key: Option<std::sync::Arc<str>>,
+    /// `Props::live`.
+    pub(crate) live: Live,
+    /// `Props::fill_weight`; read through `layout::weight_of`, which applies the default.
+    pub(crate) fill_weight: Option<f32>,
+    /// `CanvasControl::canvas_layer`: where a canvas control paints among the canvas's controls.
+    pub(crate) canvas_layer: super::CanvasLayer,
+}
+
+/// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
+/// A field-like control's frame draws `Recording` as the failure-colour edge, and its node says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Live {
+    /// Nothing writes the value as it plays.
+    #[default]
+    Idle,
+    /// The value is being written as it plays.
+    Recording,
 }
 
 impl Common {
@@ -58,12 +80,17 @@ impl Common {
             command: None,
             keeps_name: false,
             access_key: None,
+            access_at: None,
             default_stop: false,
             focus_request: None,
             doc_key: None,
             command_scope: None,
             ltr_axis: false,
             sizing: None,
+            automation_key: None,
+            live: Live::Idle,
+            fill_weight: None,
+            canvas_layer: super::CanvasLayer::Shown,
         }
     }
 }
@@ -130,6 +157,13 @@ pub trait Props: Meta + Sized {
         self
     }
 
+    /// A child filling the main axis of a `Stack` or `Row` takes `weight` shares of the room left; the default is 1, and
+    /// a non-finite or non-positive weight counts as 1.
+    fn fill_weight(mut self, weight: f32) -> Self {
+        self.common_mut(Internal::new()).fill_weight = Some(weight);
+        self
+    }
+
     /// The variant; one the component does not accept gives its default.
     fn variant(mut self, variant: impl Into<Variant>) -> Self {
         self.common_mut(Internal::new()).variant = Some(variant.into());
@@ -154,6 +188,12 @@ pub trait Props: Meta + Sized {
         self
     }
 
+    /// Whether the component's value is being written live, as it plays (`Live`).
+    fn live(mut self, live: Live) -> Self {
+        self.common_mut(Internal::new()).live = live;
+        self
+    }
+
     /// Binds the component to a command: its label, state and activation follow the command.
     fn command(mut self, command: impl Into<CommandRef>) -> Self {
         self.common_mut(Internal::new()).command = Some(command.into());
@@ -170,6 +210,16 @@ pub trait Props: Meta + Sized {
     /// component that owns the key handling reads the letter; the node only reports it.
     fn access_key(mut self, key: char) -> Self {
         self.common_mut(Internal::new()).access_key = Some(key);
+        self
+    }
+
+    /// [`access_key`](Props::access_key), on the character `at` of the label: a control that shows its own label
+    /// after it (a check box) underlines that character while Alt is held, never on macOS. Where the character there
+    /// does not type the letter (a translated label), the first that does takes the underline.
+    fn access_key_at(mut self, key: char, at: usize) -> Self {
+        let common = self.common_mut(Internal::new());
+        common.access_key = Some(key);
+        common.access_at = Some(at);
         self
     }
 
@@ -213,6 +263,17 @@ pub trait Props: Meta + Sized {
         self.common_mut(Internal::new()).doc_key = Some(key);
         self
     }
+
+    /// A stable script name for the component's node, reported as the AccessKit `author_id`; never shown or announced.
+    fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.common_mut(Internal::new()).automation_key = Some(key.into());
+        self
+    }
+
+    /// The key set with `automation_key`, for a composite that keys its parts.
+    fn automation_key_ref(&self) -> Option<&str> {
+        self.common(Internal::new()).automation_key.as_deref()
+    }
 }
 
 impl<T: Meta> Props for T {}
@@ -227,6 +288,8 @@ pub struct Resolved<'p> {
     pub label: &'p str,
     /// The label as given, for `WordSetCx::label`.
     pub(crate) label_value: &'p Label,
+    /// Whether the bound command gave the label (its own label, or its state's title), the component having none.
+    pub label_from_command: bool,
     /// The resolved enabled state.
     pub enabled: bool,
     /// True when the instance or any scope says so; nothing below can make it writable.
@@ -237,6 +300,8 @@ pub struct Resolved<'p> {
     pub variant: Variant,
     /// `Common.selected`.
     pub selected: Option<bool>,
+    /// `Common.live`.
+    pub live: Live,
     /// Read by the label-scope patch: the name stays and the field label describes.
     pub(crate) keeps_name: bool,
     /// `Common.access_key`.
@@ -247,6 +312,8 @@ pub struct Resolved<'p> {
     pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     /// `Common.ltr_axis`.
     pub(crate) ltr_axis: bool,
+    /// `Common.canvas_layer`.
+    pub(crate) canvas_layer: super::CanvasLayer,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
     /// The padding the shape's props add on every side, over the style's: a collection's `ContainerProps::pad`.
@@ -259,14 +326,27 @@ pub struct Resolved<'p> {
     /// The undo adapter's key for edits of this component.
     #[doc(hidden)]
     pub doc_key: Option<DocKey>,
+    /// `Common.automation_key`: the node's stable script name.
+    pub automation_key: Option<&'p str>,
     /// Step 1's resolved command: the bound command as the scopes above the component see it.
     pub(crate) command: Option<&'p crate::runtime::commands::ResolvedCommand>,
 }
 
 impl Resolved<'_> {
+    /// Whether the bound command itself is enabled, independently of the component's other actions.
+    /// An unbound component has no command restriction.
+    pub fn command_enabled(&self) -> bool {
+        self.command.is_none_or(|command| command.enabled)
+    }
+
     /// The sizing the host set on this component, if any: a leaf with `Sizing::Content` sizes to its content.
     pub fn sizing(&self) -> Option<Sizing> {
         self.sizing
+    }
+
+    /// The letter that activates the component from the keyboard (`Props::access_key`), if any.
+    pub const fn access_key(&self) -> Option<char> {
+        self.access_key
     }
 
     /// The text of the component's own tooltip as the tooltip shows it: its disabled text while the component is
@@ -292,6 +372,8 @@ pub struct TooltipSpec {
     pub at: TooltipAt,
     /// When it appears.
     pub when: TooltipWhen,
+    /// Whether rich content can show when the window's plain tooltips are disabled.
+    pub(super) independent_rich_content: bool,
 }
 
 /// Where a tooltip appears.
@@ -317,7 +399,7 @@ pub enum TooltipWhen {
 impl TooltipSpec {
     /// A tooltip of `text` under the control, after the hover delay.
     pub fn new(text: impl Into<Label>) -> Self {
-        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover }
+        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover, independent_rich_content: false }
     }
 
     /// The text shown while the control is disabled.
@@ -335,6 +417,14 @@ impl TooltipSpec {
     /// When it appears.
     pub const fn when(mut self, when: TooltipWhen) -> Self {
         self.when = when;
+        self
+    }
+
+    /// Allows content from `show_with_tip` to appear even when the window disables tooltips.
+    /// Use this for rich content governed by a separate host preference. Text-only tooltips still follow the
+    /// window setting.
+    pub const fn independent_rich_content(mut self) -> Self {
+        self.independent_rich_content = true;
         self
     }
 }

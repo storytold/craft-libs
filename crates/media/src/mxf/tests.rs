@@ -657,6 +657,361 @@ fn damaged_link_clip_wrapped_picture_needs_its_own_frame_boundaries() {
 }
 
 #[test]
+fn a_one_byte_edit_unit_cannot_split_a_clip_into_millions_of_pictures() {
+    // One picture KLV one byte longer than the edit-unit limit, indexed by a 1-byte EditUnitByteCount.
+    let size = file::MAX_CLIP_EDIT_UNITS as usize + 1;
+    let build = |separate_picture: bool, package: [u8; 32]| {
+        let mut bytes = build_with_packages(1, |_| vec![0; size], &[], &[], Some(&umid(2)), separate_picture);
+        replace_fixture_set(&mut bytes, &[0x3f, 0x0b, 0, 8, 0, 0, 0, 25, 0, 0, 0, 1], &[0x3f, 0x05, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
+        for seq in [21, 23] {
+            replace_fixture_set(&mut bytes, &sequence(seq, PICTURE_DEF, 1, seq + 10), &sequence(seq, PICTURE_DEF, -1, seq + 10));
+        }
+        let picture_package = if separate_picture { umid(3) } else { umid(2) };
+        replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 1, picture_package, 2), &source_clip(31, PICTURE_DEF, -1, package, 2));
+        bytes
+    };
+    // A resolved clip-wrapped picture keeps its track without samples.
+    let plain = build(false, umid(2));
+    let file = open(plain.as_slice()).unwrap();
+    assert!(file.warnings.iter().any(|w| w.contains("edit units")), "{:?}", file.warnings);
+    let picture = file.tracks.iter().find(|t| t.kind == TrackKind::Picture).unwrap();
+    assert!(picture.samples.is_empty() && picture.display_order.is_empty());
+    assert_eq!(picture.wrapping, Wrapping::Clip);
+    assert!(file.track_of_kind(TrackKind::Sound).is_some());
+    // Without the sound, nothing playable is left.
+    let mut picture_only = plain.clone();
+    for at in picture_only.windows(16).enumerate().filter_map(|(i, k)| (k == SND_KEY).then_some(i)).collect::<Vec<_>>() {
+        picture_only[at + 12] = 0x7f;
+    }
+    match open(picture_only.as_slice()) {
+        Err(Error::Unsupported(text)) => assert!(text.contains("edit units"), "{text}"),
+        other => panic!("{:?}", other.map(|f| f.warnings)),
+    }
+    // A recovered picture without usable boundaries is not claimed.
+    let mut recovered = build(true, [0; 32]);
+    replace_fixture_set(&mut recovered, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+    let file = open(recovered.as_slice()).unwrap();
+    assert!(file.warnings.iter().any(|w| w.contains("edit units")), "{:?}", file.warnings);
+    assert!(file.tracks.iter().all(|t| t.kind != TrackKind::Picture));
+    assert!(file.track_of_kind(TrackKind::Sound).is_some());
+}
+
+#[test]
+fn clip_wrapped_picture_tracks_share_an_edit_unit_budget() {
+    let size = file::MAX_CLIP_EDIT_UNITS as usize / 2 + 1;
+    let mut bytes = build(1, |_| vec![0; size], &[], &[]);
+    replace_fixture_set(&mut bytes, &[0x3f, 0x0b, 0, 8, 0, 0, 0, 25, 0, 0, 0, 1], &[0x3f, 0x05, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
+    for seq in [21, 23] {
+        replace_fixture_set(&mut bytes, &sequence(seq, PICTURE_DEF, 1, seq + 10), &sequence(seq, PICTURE_DEF, -1, seq + 10));
+    }
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 1, umid(2), 2), &source_clip(31, PICTURE_DEF, -1, umid(2), 2));
+    replace_fixture_set(&mut bytes, &sequence(22, SOUND_DEF, 1, 32), &sequence(22, PICTURE_DEF, -1, 32));
+    replace_fixture_set(&mut bytes, &source_clip(32, SOUND_DEF, 1, umid(2), 3), &source_clip(32, PICTURE_DEF, -1, umid(2), 3));
+    replace_fixture_set(&mut bytes, &sequence(24, SOUND_DEF, 1, 34), &sequence(24, PICTURE_DEF, -1, 34));
+    replace_fixture_set(&mut bytes, &track(14, 3, 0x1601_0300, 24), &track(14, 3, 0x1501_0500, 24));
+
+    let file = open(&bytes).unwrap();
+    assert_eq!(file.tracks.len(), 2);
+    let first = &file.tracks[0];
+    let second = &file.tracks[1];
+    assert_eq!(first.kind, TrackKind::Picture);
+    assert_eq!(second.kind, TrackKind::Picture);
+    assert_eq!(first.samples.len(), size);
+    assert_eq!(first.display_order.len(), size);
+    assert!(second.samples.is_empty() && second.display_order.is_empty());
+    assert_eq!(second.wrapping, Wrapping::Clip);
+    assert!(file.warnings.iter().any(|w| w.contains("edit units")), "{:?}", file.warnings);
+}
+
+#[test]
+fn damaged_link_clip_wrapped_picture_ignores_empty_elements_in_its_body() {
+    let mut bytes = build_with_packages(2, |_| vec![0; 80], &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 2, umid(3), 2), &source_clip(31, PICTURE_DEF, 2, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+    let second_picture = bytes.windows(16).rposition(|v| v == PIC_KEY).unwrap();
+    let mut empty_and_filler = Vec::new();
+    klv(&mut empty_and_filler, PIC_KEY, &[]);
+    klv(&mut empty_and_filler, [6, 14, 43, 52, 1, 1, 1, 2, 3, 1, 2, 16, 1, 0, 0, 0], &[0; 60]);
+    bytes[second_picture..second_picture + empty_and_filler.len()].copy_from_slice(&empty_and_filler);
+    let last_offset = bytes.len() - 8;
+    bytes[last_offset..].copy_from_slice(&40u64.to_be_bytes());
+
+    let file = open(&bytes).unwrap();
+    let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+    assert_eq!(picture.samples.iter().map(|s| s.size).collect::<Vec<_>>(), [40, 40]);
+}
+
+#[test]
+fn damaged_link_frame_wrapped_picture_keeps_the_slot_of_an_empty_element() {
+    let mut bytes = build_with_packages(3, |i| if i == 1 { Vec::new() } else { prores_like(i) }, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+
+    let file = open(&bytes).unwrap();
+    let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+    assert_eq!(picture.wrapping, Wrapping::Frame);
+    assert_eq!(picture.samples.len(), 3);
+    assert_eq!(picture.samples[1].size, 0);
+    assert_eq!(picture.samples[2].pts, 2);
+    assert_eq!(picture.sample_at(2), Some(2));
+}
+
+#[test]
+fn damaged_link_frame_wrapped_picture_keeps_the_slots_around_its_only_picture() {
+    let mut bytes = build_with_packages(3, |i| if i == 1 { prores_like(i) } else { Vec::new() }, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+
+    let file = open(&bytes).unwrap();
+    let track = file.track_of_kind(TrackKind::Picture).expect("the recovered picture track is kept");
+    let picture = &file.tracks[track];
+    assert_eq!(picture.wrapping, Wrapping::Frame);
+    assert_eq!(picture.samples.iter().map(|s| s.size > 0).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!(picture.samples[1].pts, 1);
+    assert_eq!(picture.sample_at(1), Some(1));
+    assert_eq!(file.read_sample(&bytes, track, 1).unwrap(), prores_like(1));
+}
+
+#[test]
+fn damaged_link_picture_whose_only_picture_is_truncated_is_not_kept() {
+    let mut bytes = build_with_packages(2, |i| if i == 1 { prores_like(i) } else { Vec::new() }, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 2, umid(3), 2), &source_clip(31, PICTURE_DEF, 2, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+    let second_picture = bytes.windows(16).rposition(|v| v == PIC_KEY).unwrap();
+    bytes.truncate(second_picture + 35);
+
+    let file = open(&bytes).unwrap();
+    assert_eq!(file.track_of_kind(TrackKind::Picture), None);
+    assert!(file.warnings.iter().any(|w| w.contains("no verified edit-unit boundaries")), "{:?}", file.warnings);
+}
+
+#[test]
+fn damaged_link_single_picture_ignores_a_leading_empty_element() {
+    let mut bytes = build_with_packages(1, prores_like, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 1, umid(3), 2), &source_clip(31, PICTURE_DEF, 1, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+    let picture_at = bytes.windows(16).position(|v| v == PIC_KEY).unwrap();
+    let mut empty = Vec::new();
+    klv(&mut empty, PIC_KEY, &[]);
+    bytes.splice(picture_at..picture_at, empty);
+
+    let file = open(&bytes).unwrap();
+    let track = file.track_of_kind(TrackKind::Picture).unwrap();
+    let picture = &file.tracks[track];
+    assert_eq!(picture.wrapping, Wrapping::Frame);
+    assert_eq!(picture.duration, Some(1));
+    assert_eq!(picture.samples.len(), 1);
+    assert_eq!(picture.samples[0].pts, 0);
+    assert_eq!(picture.sample_at(0), Some(0));
+    assert_eq!(file.read_sample(&bytes, track, 0).unwrap(), prores_like(0));
+}
+
+#[test]
+fn damaged_link_empty_picture_slot_is_not_a_seek_target() {
+    for empty in [0, 1] {
+        for (mpeg, flags) in [(false, &[][..]), (true, &[][..]), (true, &[0xC0; 3][..])] {
+            let mut bytes = build_with_packages(
+                3,
+                |i| {
+                    if i == empty {
+                        Vec::new()
+                    } else if mpeg {
+                        vec![0, 0, 1, 0xB3, i as u8]
+                    } else {
+                        prores_like(i)
+                    }
+                },
+                &[],
+                flags,
+                Some(&umid(2)),
+                true,
+            );
+            replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+            replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+
+            let file = open(&bytes).unwrap();
+            let track = file.track_of_kind(TrackKind::Picture).unwrap();
+            let picture = &file.tracks[track];
+            assert_eq!(picture.codec == Codec::Mpeg2, mpeg);
+            assert_eq!(picture.indexed, !flags.is_empty());
+            assert_eq!(picture.samples.len(), 3);
+            assert_eq!(picture.samples[empty].size, 0);
+            assert!(!picture.samples[empty].key);
+            assert_eq!(picture.samples[empty].pts, empty as i64);
+            assert_eq!(picture.sample_at(empty as i64), Some(empty));
+            let target = picture.sync_before(empty);
+            assert_eq!(target, if empty == 0 { 1 } else { 0 });
+            assert!(picture.samples[target].key);
+            assert!(!file.read_sample(&bytes, track, target).unwrap().is_empty());
+            assert_eq!(picture.sync_before(usize::MAX), 2);
+
+            let mut without_keys = picture.clone();
+            for sample in &mut without_keys.samples {
+                sample.key = false;
+            }
+            assert!(without_keys.samples[without_keys.sync_before(empty)].size > 0);
+        }
+    }
+}
+
+#[test]
+fn damaged_link_first_nonempty_picture_has_a_key_fallback() {
+    for leading_empty in 0..=2 {
+        for flags in [&[][..], &[0, 0, 0, 0xC0][..]] {
+            let mut bytes = build_with_packages(
+                4,
+                |i| {
+                    if i < leading_empty {
+                        Vec::new()
+                    } else if i == leading_empty {
+                        vec![0, 0, 1, 0, i as u8]
+                    } else {
+                        vec![0, 0, 1, 0xB3, i as u8]
+                    }
+                },
+                &[],
+                flags,
+                Some(&umid(2)),
+                true,
+            );
+            replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 4, umid(3), 2), &source_clip(31, PICTURE_DEF, 4, [0; 32], 2));
+            replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+            let coding_label = [0x04, 0x01, 0x02, 0x02, 0x03, 0x06, 0x03, 0x00];
+            replace_fixture_set(&mut bytes, &coding_label, &[0x04, 0x01, 0x02, 0x02, 0x01, 0x01, 0x00, 0x00]);
+
+            let file = open(&bytes).unwrap();
+            let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+            assert_eq!(picture.codec, Codec::Mpeg2);
+            assert_eq!(picture.indexed, !flags.is_empty());
+            assert_eq!(picture.samples.len(), 4);
+            assert!(picture.samples[..leading_empty].iter().all(|s| s.size == 0 && !s.key));
+            assert!(picture.samples[leading_empty].key);
+            assert_eq!(picture.sync_before(leading_empty), leading_empty);
+        }
+    }
+}
+
+#[test]
+fn damaged_link_index_flags_on_empty_pictures_fall_back_to_scanning() {
+    for empty in [0, 1] {
+        let mut flags = [0; 3];
+        flags[empty] = 0xC0;
+        let mut bytes =
+            build_with_packages(3, |i| if i == empty { Vec::new() } else { vec![0, 0, 1, 0xB3, i as u8] }, &[], &flags, Some(&umid(2)), true);
+        replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+        replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+
+        let file = open(&bytes).unwrap();
+        let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+        assert_eq!(picture.codec, Codec::Mpeg2);
+        assert!(!picture.indexed);
+        assert_eq!(picture.samples.len(), 3);
+        assert_eq!(picture.samples[empty].size, 0);
+        assert!(!picture.samples[empty].key);
+        assert!(picture.samples.iter().filter(|s| s.size > 0).all(|s| s.key));
+        assert_eq!(picture.sync_before(2), 2);
+    }
+}
+
+#[test]
+fn damaged_link_scanned_seek_points_keep_nonempty_picture_b_flags() {
+    for empty in [0, 1] {
+        let mut flags = [0, 0, 0x33];
+        flags[empty] = 0xC0;
+        let mut bytes =
+            build_with_packages(3, |i| if i == empty { Vec::new() } else { vec![0, 0, 1, 0xB3, i as u8] }, &[], &flags, Some(&umid(2)), true);
+        replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+        replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+
+        let file = open(&bytes).unwrap();
+        let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+        assert_eq!(picture.codec, Codec::Mpeg2);
+        assert!(!picture.indexed);
+        assert!(!picture.temporal_offsets);
+        assert_eq!(picture.samples.len(), 3);
+        assert_eq!(picture.samples[empty].size, 0);
+        assert!(!picture.samples[empty].key);
+        assert!(!picture.samples[empty].b_picture);
+        assert!(picture.samples.iter().filter(|s| s.size > 0).all(|s| s.key));
+        assert!(picture.samples[2].b_picture);
+        assert!(picture.needs_reorder);
+        assert_eq!(picture.sync_before(2), 2);
+    }
+
+    let bytes = build(3, |i| vec![0, 0, 1, 0xB3, i as u8], &[], &[]);
+    let file = open(&bytes).unwrap();
+    let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+    assert_eq!(picture.codec, Codec::Mpeg2);
+    assert!(!picture.indexed);
+    assert!(!picture.needs_reorder);
+    assert!(picture.samples.iter().all(|s| s.key && !s.b_picture));
+    assert_eq!(picture.sync_before(2), 2);
+}
+
+#[test]
+fn damaged_link_empty_picture_b_flag_does_not_require_reordering() {
+    for b_picture in [1, 2] {
+        let mut flags = [0xC0, 0, 0];
+        flags[b_picture] = 0x33;
+        let mut bytes = build_with_packages(3, |i| if i == 1 { Vec::new() } else { vec![0, 0, 1, 0xB3, i as u8] }, &[], &flags, Some(&umid(2)), true);
+        replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+        replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+
+        let file = open(&bytes).unwrap();
+        let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+        assert_eq!(picture.codec, Codec::Mpeg2);
+        assert!(picture.indexed);
+        assert_eq!(picture.samples.len(), 3);
+        assert_eq!(picture.samples[1].size, 0);
+        assert!(!picture.samples[1].b_picture);
+        assert_eq!(picture.samples[2].b_picture, b_picture == 2);
+        assert_eq!(picture.needs_reorder, b_picture == 2);
+    }
+}
+
+#[test]
+fn recovered_picture_ignores_an_empty_element_in_another_body() {
+    let mut bytes = build_with_packages(3, |i| if i == 1 { Vec::new() } else { prores_like(i) }, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(99), 1, 2));
+    let footer = bytes.windows(16).rposition(|k| k[..13] == partition(4, 0, 0, 0, 0)[..13] && k[13] == 4).unwrap();
+    let mut other_body = partition(3, footer as u64, 2, 0, 0);
+    klv(&mut other_body, PIC_KEY, &[]);
+    bytes.splice(footer..footer, other_body);
+
+    let file = open(&bytes).unwrap();
+    let track = file.track_of_kind(TrackKind::Picture).unwrap();
+    let picture = &file.tracks[track];
+    assert_eq!(picture.body_sid, 0);
+    assert_eq!(picture.wrapping, Wrapping::Frame);
+    assert_eq!(picture.samples.len(), 3);
+    assert_eq!(picture.samples[1].size, 0);
+    assert_eq!(picture.samples[2].pts, 2);
+    assert_eq!(picture.sample_at(2), Some(2));
+    assert_eq!(file.read_sample(&bytes, track, 2).unwrap(), prores_like(2));
+}
+
+#[test]
+fn damaged_link_picture_sniffs_its_codec_past_a_leading_empty_element() {
+    for leading_empty in [false, true] {
+        let mut bytes = build_with_packages(3, |i| if leading_empty && i == 0 { Vec::new() } else { prores_like(i) }, &[], &[], Some(&umid(2)), true);
+        replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+        replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+        let coding_label = [0x06, 0x0E, 0x2B, 0x34, 0x04, 0x01, 0x01, 0x0A, 0x04, 0x01, 0x02, 0x02, 0x03, 0x06, 0x03, 0x00];
+        replace_fixture_set(&mut bytes, &coding_label, &[0; 16]);
+
+        let file = open(&bytes).unwrap();
+        let picture = &file.tracks[file.track_of_kind(TrackKind::Picture).unwrap()];
+        assert_eq!(picture.codec, Codec::ProRes { profile: None });
+        assert_eq!(picture.wrapping, Wrapping::Frame);
+        assert_eq!(picture.samples.len(), 3);
+        assert_eq!(picture.samples[0].size == 0, leading_empty);
+        assert_eq!(picture.samples[1].pts, 1);
+        assert_eq!(picture.sample_at(1), Some(1));
+    }
+}
+
+#[test]
 fn partial_picture_a_lone_index_entry_cannot_split_a_two_frame_payload() {
     let mut base = build_with_packages(1, |_| vec![0; 80], &[], &[], Some(&umid(2)), true);
     replace_fixture_set(&mut base, &source_clip(31, PICTURE_DEF, 1, umid(3), 2), &source_clip(31, PICTURE_DEF, 1, [0; 32], 2));
@@ -670,5 +1025,61 @@ fn partial_picture_a_lone_index_entry_cannot_split_a_two_frame_payload() {
         let file = open(&bytes).unwrap();
         assert_eq!(file.track_of_kind(TrackKind::Picture).is_some(), duration == 1);
         assert!(file.track_of_kind(TrackKind::Sound).is_some());
+    }
+}
+
+/// Add sets to the header metadata, right after the primer or at its end, and grow the
+/// header partition's HeaderByteCount.
+fn insert_header_metadata(bytes: &mut Vec<u8>, extra: &[u8], after_primer: bool) {
+    let pack = partition(2, 0, 0, 0, 0).len();
+    let hbc_at = 16 + 4 + 2 + 2 + 4 + 8 + 8 + 8;
+    let hbc = u64::from_be_bytes(bytes[hbc_at..hbc_at + 8].try_into().unwrap());
+    let primer = 16 + 4 + batch(&[]).len();
+    let at = if after_primer { pack + primer } else { pack + hbc as usize };
+    bytes.splice(at..at, extra.iter().copied());
+    bytes[hbc_at..hbc_at + 8].copy_from_slice(&(hbc + extra.len() as u64).to_be_bytes());
+}
+
+#[test]
+fn partial_recovery_ignores_a_same_numbered_package_whose_body_holds_no_essence() {
+    let mut base = build_with_packages(2, prores_like, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut base, &source_clip(32, SOUND_DEF, 2, umid(2), 3), &source_clip(32, SOUND_DEF, 2, [0; 32], 3));
+    // A second source package declares the stored sound's track number.
+    let mut other = Vec::new();
+    let mut package = LocalSet::new(8);
+    package.p(0x4401, &umid(5)).p(0x4403, &batch(&[&uuid(15)])).p(0x4701, &uuid(42));
+    klv(&mut other, set_key(0x37), &package.0);
+    klv(&mut other, set_key(0x3B), &track(15, 3, 0x1601_0300, 25));
+    klv(&mut other, set_key(0x0F), &sequence(25, SOUND_DEF, 2, 35));
+    klv(&mut other, set_key(0x11), &source_clip(35, SOUND_DEF, 2, [0; 32], 0));
+    // Body 2 holds only an empty sound element, ahead of the footer.
+    let mut with_empty_body = base.clone();
+    let footer = with_empty_body.windows(16).rposition(|k| k[..13] == partition(4, 0, 0, 0, 0)[..13] && k[13] == 4).unwrap();
+    let mut empty_body = partition(3, footer as u64, 2, 0, 0);
+    klv(&mut empty_body, SND_KEY, &[]);
+    with_empty_body.splice(footer..footer, empty_body);
+    // The second package is read before and after the one that owns the stored sound.
+    for (linked_body, after_primer, base) in
+        [(Some(2u32), false, &base), (Some(2), true, &base), (Some(2), true, &with_empty_body), (None, false, &base), (None, true, &base)]
+    {
+        let mut bytes = base.clone();
+        let mut extra = other.clone();
+        if let Some(body) = linked_body {
+            let mut link = LocalSet::new(9);
+            link.p(0x2701, &umid(5)).p(0x3F07, &body.to_be_bytes()).p(0x3F06, &0u32.to_be_bytes());
+            klv(&mut extra, set_key(0x23), &link.0);
+        }
+        insert_header_metadata(&mut bytes, &extra, after_primer);
+        let file = open(&bytes).unwrap();
+        let sound = file.track_of_kind(TrackKind::Sound);
+        if linked_body.is_some() {
+            // Body 2 stores no sound payload, so only the package linked to body 1 can own it.
+            let sound = sound.expect("the package whose body holds the sound keeps it");
+            assert_eq!(file.tracks[sound].file_package_uid, Some(umid(2)));
+            assert!(file.read_pcm(&bytes, sound, 0, 8).unwrap()[0][7] > 0.0);
+        } else {
+            // An unlinked package could own any body, so the number stays ambiguous.
+            assert!(sound.is_none());
+        }
     }
 }

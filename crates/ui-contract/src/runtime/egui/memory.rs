@@ -51,11 +51,19 @@ pub(crate) fn peek_copy<T: Any + Copy + Send + Sync>(ctx: &Context, id: Id) -> O
 }
 
 /// Stores `mark(None)` under `id`, or `mark(Some(old))` over the value of its type there already; true when there
-/// was none. `T` is a plain mark: `Copy`, so no slot code runs under the data lock.
+/// was none. `T` is a plain mark: `Copy`, so no slot code runs under the data lock. A mark already stored is written
+/// in place, in the allocation it has.
 pub(crate) fn mark_seen<T: Any + Copy + Send + Sync>(data: &mut Map, id: Id, mark: impl FnOnce(Option<T>) -> T) -> bool {
-    let old = data.get_temp::<T>(id);
-    data.insert_temp(id, mark(old));
-    old.is_none()
+    match data.get_temp::<T>(id) {
+        Some(old) => {
+            *data.get_temp_mut_or(id, old) = mark(Some(old));
+            false
+        }
+        None => {
+            data.insert_temp(id, mark(None));
+            true
+        }
+    }
 }
 
 /// Puts a taken-out box back under `id`, in the allocation it left in. The value it replaced, if any, is returned
@@ -81,6 +89,13 @@ fn restore<T: Any + Clone + Send + Sync>(ctx: &Context, id: Id, value: Box<T>) {
 /// A copy of the slot under `id`, read as [`peek_with`] reads it.
 pub(crate) fn peek_clone<T: Any + Clone + Send + Sync>(ctx: &Context, id: Id) -> Option<T> {
     peek_with(ctx, id, |slot: Option<&T>| slot.cloned())
+}
+
+/// Runs `read` on the value of type `T` under `id` where it lies, temp or persisted, under the data's read lock; `None`
+/// when no value of that type is there or it is still in its saved form. `read` runs no app code and makes no call that
+/// reaches the context.
+pub(crate) fn read_in_place<T: Any + Send + Sync, R>(ctx: &Context, id: Id, read: impl FnOnce(&T) -> R) -> Option<R> {
+    ctx.data(|data| data.get_temp_raw(RawKey::new::<T>(id)).and_then(|value| value.downcast_ref::<T>()).map(read))
 }
 
 /// Whether a slot of type `T` is stored under `id`.
@@ -281,6 +296,13 @@ impl<S: Default + Send + 'static> Service<S> {
 #[doc(hidden)]
 pub fn with<S: Default + Send + 'static, R>(ctx: &Context, f: impl FnOnce(&mut S) -> R) -> R {
     Service::<S>::run(ctx, f)
+}
+
+/// A child `Ui` of `ui` whose ids, its auto ids included, come from `ui`'s scope and `salt` alone, taking no space in the
+/// parent: equal widgets under different salts never meet, and the child's ids do not change when children shown before
+/// it in `ui` come or go.
+pub(crate) fn salted_child(ui: &mut egui::Ui, salt: Id) -> egui::Ui {
+    ui.new_child(egui::UiBuilder::new().scope_id(ui.scope_id().with(salt)))
 }
 
 /// Runs `f` on a child `Ui` of `ui` whose auto ids start from `salt`: equal widgets under different salts never meet.

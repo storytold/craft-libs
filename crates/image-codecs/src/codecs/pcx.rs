@@ -72,12 +72,13 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let (bits, planes, stride) = (usize::from(b[3]), usize::from(b[65]), usize::from(le16(b, 66)));
     let row_len = stride.checked_mul(planes).ok_or_else(|| bad("row size overflow"))?;
     let total = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(layout.channels())).ok_or_else(|| bad("pixel size overflow"))?;
-    // The last 769 bytes are the optional VGA palette for 8-bit indexed images.
-    let vga = bits == 8 && planes == 1 && b.len() >= HEADER + 769 && b[b.len() - 769] == 0x0c;
+    // The last 769 bytes may contain a VGA palette for 8-bit indexed images.
+    let mut vga = bits == 8 && planes == 1 && b.len() >= HEADER + 769 && b[b.len() - 769] == 0x0c;
     if bits == 8 && planes == 1 && !vga && le16(b, 68) != 2 {
         return Err(bad("8-bit indexed PCX has no 256-colour palette"));
     }
-    let image_end = if vga { b.len() - 769 } else { b.len() };
+    let mut image_end = if vga { b.len() - 769 } else { b.len() };
+    let ambiguous_palette = vga && le16(b, 68) == 2;
     // A 63-byte RLE packet takes 2 bytes; a trailing remainder of 1 byte below 0xC0
     // can be encoded as a 1-byte literal, while any larger remainder takes at least 2 bytes.
     // Because RLE packets may span planes within a scanline (`row_len`), compute the
@@ -95,11 +96,30 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         })
         .ok_or_else(|| bad("compressed row size overflow"))?;
     let min_encoded = min_packets.checked_mul(h as usize).ok_or_else(|| bad("compressed image size overflow"))?;
-    let encoded_len = image_end.saturating_sub(HEADER);
+    let encoded_end = if ambiguous_palette { b.len() } else { image_end };
+    let encoded_len = encoded_end.saturating_sub(HEADER);
     if encoded_len < min_encoded {
         return Err(bad("PCX pixel data is too short for the declared image"));
     }
     let mut row = vec![0u8; row_len];
+    if ambiguous_palette {
+        // Palette-free grayscale images can contain 0x0c at the expected
+        // VGA marker position. Validate the scanline boundary before
+        // allocating the image, using the existing bounded RLE reader.
+        let mut raster_end = HEADER;
+        for _ in 0..h {
+            read_row(b, &mut raster_end, &mut row)?;
+        }
+        if raster_end > image_end {
+            // Keep a genuine palette when the raster ends before it.
+            // Otherwise accept only an exact palette-free raster.
+            if raster_end != b.len() {
+                return Err(bad("ambiguous grayscale PCX palette boundary"));
+            }
+            vga = false;
+            image_end = b.len();
+        }
+    }
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(total).map_err(|_| bad("PCX pixel buffer is too large"))?;
     pixels.resize(total, 0);
