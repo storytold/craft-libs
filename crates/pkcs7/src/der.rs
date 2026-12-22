@@ -255,11 +255,21 @@ impl<'a> Tlv<'a> {
         }
     }
 
-    /// UTCTime / GeneralizedTime as (year, month, day, hour, minute, second) in UTC.
+    /// UTCTime / GeneralizedTime as (year, month, day, hour, minute, second) in UTC. A GeneralizedTime's fraction
+    /// of a second is dropped.
     pub fn time(&self) -> Result<Time, Error> {
         let s = std::str::from_utf8(self.value).map_err(|_| bad("time"))?;
         let s = s.strip_suffix('Z').ok_or_else(|| bad("times must be in UTC (Z)"))?;
-        let num = |r: std::ops::Range<usize>| s.get(r).and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad("time"));
+        let (fields, fraction) = match s.split_once(['.', ',']) {
+            Some((fields, fraction)) if self.tag == tag::GENERALIZED_TIME => (fields, Some(fraction)),
+            _ => (s, None),
+        };
+        // `parse` takes a leading `+`, which is no digit.
+        let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+        if !digits(fields) || !fraction.is_none_or(digits) {
+            return Err(bad("time"));
+        }
+        let num = |r: std::ops::Range<usize>| fields.get(r).and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad("time"));
         let (year, rest) = match self.tag {
             tag::UTC_TIME => {
                 let y = num(0..2)?;
@@ -274,7 +284,7 @@ impl<'a> Tlv<'a> {
             day: num(rest + 2..rest + 4)?,
             hour: num(rest + 4..rest + 6)?,
             minute: num(rest + 6..rest + 8)?,
-            second: if s.len() >= rest + 10 { num(rest + 8..rest + 10)? } else { 0 },
+            second: if fraction.is_some() || fields.len() >= rest + 10 { num(rest + 8..rest + 10)? } else { 0 },
         };
         Ok(t)
     }
@@ -640,6 +650,25 @@ mod tests {
         // Nesting is bounded, so a file made of nothing but wrappers fails instead of crashing.
         let deep = [[0x30u8, 0x80].repeat(400), [0u8, 0].repeat(400)].concat();
         assert!(Tlv::parse_all_ber(&deep).is_err());
+    }
+
+    #[test]
+    fn a_time_holds_only_digits_and_a_fraction_of_a_second() {
+        let time = |tag_byte: u8, text: &str| tlv(tag_byte, text.as_bytes());
+        let read = |tag_byte: u8, text: &str| Tlv::parse_all(&time(tag_byte, text)).unwrap().time();
+        let t = Time { year: 2026, month: 10, day: 2, hour: 9, minute: 30, second: 5 };
+        assert_eq!(read(tag::GENERALIZED_TIME, "20261002093005.123Z").unwrap(), t);
+        for (tag_byte, text) in [
+            (tag::UTC_TIME, "2610020930+5Z"),
+            (tag::UTC_TIME, "261002093005.1Z"),
+            (tag::UTC_TIME, "261002093005 Z"),
+            (tag::GENERALIZED_TIME, "+0261002093005Z"),
+            (tag::GENERALIZED_TIME, "20261002093005.Z"),
+            (tag::GENERALIZED_TIME, "20261002093005.+1Z"),
+            (tag::GENERALIZED_TIME, "202610020930.5Z"),
+        ] {
+            assert!(read(tag_byte, text).is_err(), "accepted {text}");
+        }
     }
 
     #[test]
