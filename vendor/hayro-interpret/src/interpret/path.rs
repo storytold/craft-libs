@@ -526,7 +526,10 @@ fn plate_paint<'a>(
                 .ink_use(&plate.ink, plate.spots_as_process)
             {
                 InkUse::Nothing => return untouched(),
-                InkUse::Unspecified if plate.overprint && overprint => return untouched(),
+                // Craft patch (plate page group): as a color over the shading's whole path.
+                InkUse::Unspecified if plate.overprint && overprint => {
+                    return Paint::Color(Color::overprinted(data.alpha));
+                }
                 InkUse::Paints | InkUse::Unspecified => {}
             }
             std::sync::Arc::make_mut(&mut s.shading).for_plate(plate);

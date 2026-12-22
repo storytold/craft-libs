@@ -878,6 +878,53 @@ pub(crate) struct Renderer {
     ink: InkState,
     /// Craft patch (hard edges): how vector edges are drawn (see [`Edges`]).
     edges: Edges,
+    /// Craft patch (plate page group): set on a page's renderer when its plate blends as the
+    /// page group does (`InterpreterSettings::plate_page_group`). Tiling cells and soft masks,
+    /// which have renderers of their own, are drawn as without it.
+    pub(crate) plate_group: Option<PlateGroup>,
+}
+
+/// Craft patch (plate page group): see `InterpreterSettings::plate_page_group`.
+pub(crate) struct PlateGroup {
+    /// The plate is a spot ink's.
+    spot: bool,
+    /// The blend mode set for the element now painting.
+    blend: peniko::BlendMode,
+    /// The next group goes under what the plate holds.
+    under: bool,
+}
+
+impl PlateGroup {
+    pub(crate) fn new(plate: &hayro_interpret::color::Plate) -> Self {
+        Self {
+            spot: matches!(plate.ink, hayro_interpret::color::Ink::Spot(_)),
+            blend: peniko::BlendMode::default(),
+            under: false,
+        }
+    }
+
+    /// `mode` as it applies to the plate's ink: a spot ink takes only the separable modes that
+    /// keep white white (ISO 32000-1, 11.7.4.2).
+    fn mode(&self, mode: BlendMode) -> BlendMode {
+        match mode {
+            BlendMode::Difference
+            | BlendMode::Exclusion
+            | BlendMode::Hue
+            | BlendMode::Saturation
+            | BlendMode::Color
+            | BlendMode::Luminosity
+                if self.spot =>
+            {
+                BlendMode::Normal
+            }
+            mode => mode,
+        }
+    }
+}
+
+/// Craft patch (plate page group): painting under what is there.
+fn under_blend_mode() -> peniko::BlendMode {
+    peniko::BlendMode::new(Mix::Normal, Compose::DestOver)
 }
 
 /// Craft patch (hard edges): how this renderer draws the edges of fills, strokes, glyph outlines
@@ -1085,6 +1132,7 @@ impl Renderer {
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
             edges,
+            plate_group: None,
         }
     }
 
@@ -1954,6 +2002,21 @@ impl Renderer {
             self.knockout_shading(paint, path, is_stroke, true);
             return PaintSetup::Nothing;
         }
+        // Craft patch (plate page group): a paint that overprints without the ink raises the
+        // coverage under what the plate holds. In a knockout group it shows the group's
+        // backdrop, as without the patch.
+        if !self.in_knockout()
+            && let Some(group) = &self.plate_group
+        {
+            let paper = match paint {
+                Paint::Color(c) => c.paper_under(),
+                Paint::Pattern(_) => None,
+            };
+            self.ctx.set_blend_mode(if paper.is_some() { under_blend_mode() } else { group.blend });
+            if let Some(paper) = paper {
+                return self.paint_setup(&Paint::Color(paper), path, is_stroke);
+            }
+        }
         self.paint_setup(paint, path, is_stroke)
     }
 
@@ -2657,12 +2720,17 @@ impl<'a> Device<'a> for Renderer {
             self.erase_groups += 1;
             return;
         }
+        // Craft patch (plate page group)
+        let blend_mode = self.plate_group.as_ref().map_or(blend_mode, |g| g.mode(blend_mode));
+        let under = self.plate_group.as_mut().is_some_and(|g| std::mem::take(&mut g.under));
         // PdfCraft patch (26): an image or group of another pass than the current one clears
         // what is under its shape instead of painting: its layer, drawn at full opacity with no
         // soft mask, composites with `Compose::DestOut`. That clears the coverage of a masked
         // image's or a stencil's mask too, which `knockout_image` leaves alone.
         let (opacity, mask, layer_blend) = if self.knockout_pass_skips(blend_mode) {
             (1.0, None, peniko::BlendMode::new(Mix::Normal, Compose::DestOut))
+        } else if under {
+            (opacity, mask, under_blend_mode())
         } else {
             (opacity, mask, convert_blend_mode(blend_mode))
         };
@@ -2910,7 +2978,20 @@ impl<'a> Device<'a> for Renderer {
         }
     }
 
+    fn next_group_goes_under(&mut self) -> bool {
+        // In a knockout group the image is left out, as without the patch.
+        if self.erasing || self.in_knockout() {
+            return false;
+        }
+        self.plate_group.as_mut().is_some_and(|g| {
+            g.under = true;
+            true
+        })
+    }
+
     fn set_blend_mode(&mut self, blend_mode: BlendMode) {
+        // Craft patch (plate page group)
+        let blend_mode = self.plate_group.as_ref().map_or(blend_mode, |g| g.mode(blend_mode));
         // PdfCraft patch (26): the blend mode of the element about to paint, for its pass (an
         // erase pass paints nothing, and its content's modes are not the element's).
         if !self.erasing
@@ -2924,6 +3005,9 @@ impl<'a> Device<'a> for Renderer {
         } else {
             convert_blend_mode(blend_mode)
         };
+        if let Some(group) = &mut self.plate_group {
+            group.blend = mode;
+        }
         self.ctx.set_blend_mode(mode);
     }
 }
@@ -3032,6 +3116,7 @@ fn soft_mask_renderer(
         // Craft patch (hard edges): a soft mask keeps anti-aliased edges, and the page's
         // thinnest-stroke floor (see `Edges::soft_mask`).
         edges,
+        plate_group: None,
     }
 }
 

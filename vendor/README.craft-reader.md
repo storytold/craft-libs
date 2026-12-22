@@ -127,6 +127,17 @@ that reduces the render, in soft masks as on the page. Both default to the unpat
 behaviour. `craft_pdf::raster::render_supersampled_into` uses them; its tests are in
 `crates/pdf/tests/hard_edges.rs`.
 
+A craft-libs patch, labeled `Craft patch (plate page group)` in code comments, adds
+`InterpreterSettings::plate_page_group`, off by default. With it, a plate render blends as ISO
+32000-1 has it: the page is an isolated group put on the paper when it is finished (11.4.7), as
+patch (18) has it on screen; Difference, Exclusion and the non-separable modes act as Normal on a
+spot ink (11.7.4.2); and a paint that overprints without the plate's ink raises the coverage under
+what the plate holds (`Compose::DestOver`, `Color::paper_under`, `Device::next_group_goes_under`)
+instead of being skipped, which is 11.7.4.3 for a tint of 0. Not covered: the cells of tiling
+patterns, soft masks and the elements of knockout groups are drawn as without it, a shading that
+leaves the ink alone counts as covering its whole path, and an overprinting paint with a blend mode
+of its own leaves the ink as it is. Tests: `tests/flatten_blending.rs` in craft-prepress.
+
 The self-draw check of hayro-interpret patch 89 runs a soft mask's group, a tiling pattern's
 cell and a Type 3 glyph's procedure inside the forms being drawn where the mask or pattern was
 set or the glyph was shown (`context::forms_drawing`, `context::drawing_within`), not inside the

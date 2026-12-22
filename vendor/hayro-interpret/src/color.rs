@@ -1988,6 +1988,8 @@ pub struct Color {
     color_space: ColorSpace,
     components: ColorComponents,
     opacity: f32,
+    /// Craft patch (plate page group): see [`Color::paper_under`].
+    under: bool,
 }
 
 impl Color {
@@ -2006,13 +2008,22 @@ impl Color {
             color_space,
             components,
             opacity,
+            under: false,
         }
     }
 
     /// Return the color as an RGBA color.
     pub fn to_rgba(&self) -> AlphaColor {
+        let opacity = if self.under { 0.0 } else { self.opacity };
         self.color_space
-            .to_rgba(&self.components, self.opacity, false)
+            .to_rgba(&self.components, opacity, false)
+    }
+
+    /// Craft patch (plate page group): for a paint that overprints and so leaves the plate's
+    /// ink as it is, the film of no ink at the paint's opacity, to draw under what the plate
+    /// holds; `None` for any other paint. [`Self::to_rgba`] of such a paint is transparent.
+    pub fn paper_under(&self) -> Option<Self> {
+        self.under.then(|| Self::film(0.0, self.opacity))
     }
 
     /// PdfCraft patch (70): the colour as process ink tints `[C, M, Y, K]` (0 = no ink) and
@@ -2062,6 +2073,7 @@ impl Color {
             color_space: ColorSpace::device_rgb(),
             components: smallvec![c[0], c[1], c[2]],
             opacity: c[3],
+            under: false,
         }
     }
 
@@ -2074,16 +2086,24 @@ impl Color {
         )
     }
 
+    /// Craft patch (plate page group): a paint of `opacity` that overprints without the plate's
+    /// ink (see [`Self::paper_under`]).
+    pub(crate) fn overprinted(opacity: f32) -> Self {
+        Self {
+            under: true,
+            ..Self::film(0.0, opacity)
+        }
+    }
+
     /// PdfCraft patch (35): this colour as drawn on `plate`. `overprint` is the graphics
     /// state's overprint parameter for this paint (`OP` for strokes, `op` otherwise) and
     /// `overprint_mode` its `OPM` (ISO 32000-2 §8.6.7). A paint that leaves the plate as it is
-    /// becomes fully transparent.
+    /// becomes fully transparent; one that does so by overprinting has a [`Self::paper_under`].
     pub(crate) fn for_plate(&self, plate: &Plate, overprint: bool, overprint_mode: u8) -> Self {
         let overprint = plate.overprint && overprint;
-        let untouched = Self::film(0.0, 0.0);
         match self.color_space.ink_use(&plate.ink, plate.spots_as_process) {
-            InkUse::Nothing => untouched,
-            InkUse::Unspecified if overprint => untouched,
+            InkUse::Nothing => Self::film(0.0, 0.0),
+            InkUse::Unspecified if overprint => Self::overprinted(self.opacity),
             InkUse::Unspecified => Self::film(0.0, self.opacity),
             InkUse::Paints => {
                 let tint = self.color_space.ink_tint(
@@ -2101,7 +2121,7 @@ impl Color {
                     && self.color_space.is_device_cmyk()
                     && tint <= 0.0
                 {
-                    untouched
+                    Self::overprinted(self.opacity)
                 } else {
                     Self::film(tint, self.opacity)
                 }

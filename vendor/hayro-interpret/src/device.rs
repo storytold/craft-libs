@@ -142,6 +142,12 @@ pub trait Device<'a> {
     /// (`mode`, 0 or 1; ISO 32000-2 §8.6.7). Called where `set_blend_mode` is called for a
     /// paint.
     fn set_overprint(&mut self, _fill: bool, _stroke: bool, _mode: u8) {}
+    /// Craft patch (plate page group): the next transparency group holds an image that
+    /// overprints without the plate's ink, drawn as the film of no ink. Return `true` to put it
+    /// under what the plate holds; on `false` (the default) the image is left out.
+    fn next_group_goes_under(&mut self) -> bool {
+        false
+    }
     /// Craft patch (flatten): the transparency group just pushed is isolated (`/I true`), until
     /// the matching `pop_transparency_group`.
     fn set_isolated(&mut self) {}

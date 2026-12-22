@@ -464,6 +464,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         cs.report_spots(sink);
     }
     let mut on_plate = None;
+    let mut under = false;
     if let Some(plate) = &context.settings.plate
         && !x_object.is_mask
     {
@@ -473,7 +474,9 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
             None => InkUse::Unspecified,
         };
         let overprint = plate.overprint && context.get().graphics_state.overprint_fill;
-        if ink_use == InkUse::Nothing || (ink_use == InkUse::Unspecified && overprint) {
+        // Craft patch (plate page group): an image that overprints without the ink.
+        under = ink_use == InkUse::Unspecified && overprint && device.next_group_goes_under();
+        if ink_use == InkUse::Nothing || (ink_use == InkUse::Unspecified && overprint && !under) {
             if has_oc {
                 context.ocg_state.end_marked_content();
             }
@@ -518,6 +521,13 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         device.knockout_image(&RasterImage(x_object.clone()), transform);
     }
 
+    // Craft patch (plate page group): the same for a stencil mask, by its paint.
+    if x_object.is_mask
+        && context.settings.plate.is_some()
+        && matches!(get_paint(context, false), Paint::Color(c) if c.paper_under().is_some())
+    {
+        under = device.next_group_goes_under();
+    }
     device.push_transparency_group(
         context.get().graphics_state.non_stroke_alpha,
         std::mem::take(&mut soft_mask),
@@ -540,6 +550,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
             // A pattern paint keeps the opacity it was set with: drop it too (patch 46).
             paint: match get_paint(context, false) {
                 Paint::Pattern(pattern) => Paint::Pattern(Box::new(pattern.without_opacity())),
+                Paint::Color(c) if under => Paint::Color(c.paper_under().unwrap_or(c)),
                 paint => paint,
             },
             image_xobject: x_object.clone(),
