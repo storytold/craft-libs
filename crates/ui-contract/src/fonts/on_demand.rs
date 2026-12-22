@@ -5,6 +5,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -370,6 +371,22 @@ impl OnDemandFonts {
 }
 
 impl OnDemandFonts {
+    /// Whether the candidates have a face for each of `letters`, within the files a script may read.
+    fn finds(&self, letters: &[char]) -> bool {
+        let mut by_script: BTreeMap<&str, Vec<char>> = BTreeMap::new();
+        for c in letters {
+            let Some(script) = face_script(*c) else { return false };
+            by_script.entry(script).or_default().push(*c);
+        }
+        by_script.into_iter().all(|(script, mut left)| {
+            let files = self.candidates.files(script, self.han);
+            files.iter().filter_map(|path| read_font(path)).take(MAX_SCRIPT_READS).any(|bytes| {
+                left.retain(|c| !self.candidates.covers(&bytes, *c).is_some_and(|index| face_is_readable(&bytes, index)));
+                left.is_empty()
+            })
+        })
+    }
+
     /// What a pass leaves to do: registers one face for the first drawn character without a glyph.
     fn scan(&mut self, ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
         if std::mem::take(&mut self.skip_pass) {
@@ -420,6 +437,14 @@ fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
             slot.0 = Some(loader);
         }
     });
+}
+
+/// Whether the loader installed in `ctx` finds a face for each of `letters`, as it does once text draws them. `false`
+/// without a loader. What a background lookup may still add doesn't count until it ends.
+pub(super) fn finds(ctx: &Context, letters: &[char]) -> bool {
+    let mut found = false;
+    with_loader(ctx, |loader| found = loader.finds(letters));
+    found
 }
 
 /// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.

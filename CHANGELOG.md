@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a language counts as covered when the on-demand loader finds its letters
+
+- `fonts::covers_language` with `with_system` also asks the loader of `UiFonts::on_demand`. An app built without a craft
+  face for Japanese refused to switch to it on a Mac or PC with a Japanese font, although its text would be drawn.
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
