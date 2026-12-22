@@ -16,9 +16,9 @@ use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::style::{ComponentStyle, DataChannel, DataColor, StyleCx, TypeRole};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::{Follow, Order, RowOp, RowRules, Thumb, ThumbOp, ThumbRow, TrackFace};
-use egui::{Color32, Rect, Response, Vec2, pos2};
+use egui::{Color32, Id, Rect, Response, Vec2, pos2};
 
 use super::style::tones;
 use crate::ui::curve::ToneRamp;
@@ -249,6 +249,25 @@ pub struct LevelsEditorOutput {
     /// leaves, until the draft reads as a number or Escape puts the value back. A host holds what would take the focus
     /// elsewhere (a switch of the channel edited) and may say why.
     pub invalid: bool,
+    /// A value typed in a field committed outside the field's range and was held to it, in the pass it committed
+    /// (Enter, Tab, focus loss): which field, and the range in effect in that pass (an input end's stops the gap short
+    /// of the other end, as does an output's under [`LevelsOutputs::KeepSides`]). The levels hold the nearest value either way; a host may say so. Never for arrow keys, the
+    /// wheel, a scrub or a thumb's drag or keys. The kept value is the one the editor proposes to its binding; a
+    /// binding that refuses or changes the edit holds its own value, which the host reads from its levels.
+    pub out_of_range: Option<LevelsRangeAlert>,
+}
+
+/// A value typed in one of a levels editor's fields that the field held to its range
+/// ([`LevelsEditorOutput::out_of_range`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LevelsRangeAlert {
+    /// The value the field edits.
+    pub part: LevelsPart,
+    /// The number typed, the value kept and the range the field held it to in that pass.
+    pub alert: RangeAlert,
+    /// The field's id, for a host that gives the focus back to it.
+    pub field: Id,
 }
 
 impl Outcome for LevelsEditorOutput {
@@ -354,6 +373,8 @@ pub struct LevelsEditor<'a> {
     next_open: Option<FieldsOpen>,
     /// A shown field holds a draft that is no number ([`LevelsEditorOutput::invalid`]).
     invalid: bool,
+    /// A typed value a shown field held to its range in this pass ([`LevelsEditorOutput::out_of_range`]).
+    out_of_range: Option<LevelsRangeAlert>,
 }
 
 /// What an editor keeps between passes: whether its five fields show ([`LevelsFields::OnDemand`]), and the field a thumb
@@ -374,6 +395,9 @@ fn opened_field(input: Option<usize>, output: Option<usize>) -> Option<usize> {
 
 /// How many of the five fields are input fields.
 const INPUT_FIELDS: usize = 3;
+
+/// The value each of the five fields edits, in field order ([`opened_field`]).
+const FIELD_PARTS: [LevelsPart; 5] = [LevelsPart::InBlack, LevelsPart::Gamma, LevelsPart::InWhite, LevelsPart::OutBlack, LevelsPart::OutWhite];
 
 impl<'a> LevelsEditor<'a> {
     /// An editor named `label` ("Levels") of the host's `levels`.
@@ -399,6 +423,7 @@ impl<'a> LevelsEditor<'a> {
             field_widths: [0.0; 2],
             next_open: None,
             invalid: false,
+            out_of_range: None,
         }
         .label(label)
     }
@@ -714,6 +739,48 @@ fn input_range(editor: &LevelsEditor<'_>, thumb: usize, placed: [f64; 3]) -> Ran
     }
 }
 
+/// The end of the range the field of output thumb `thumb` of `levels` takes with the thumbs at `placed` that the gap
+/// to the other output sets, under [`LevelsOutputs::KeepSides`] ([`kept_sides`]): the gap short of the other output, on
+/// the side it is on. The side comes from the stored `levels`, as the row's orders do, so a pair drawn at one end keeps
+/// its order; the bound comes from where the other output is drawn. Whether it is the range's upper end, and the end.
+fn output_gap_end(editor: &LevelsEditor<'_>, thumb: usize, levels: &Levels, placed: [f64; 2]) -> Option<(bool, f64)> {
+    if editor.outputs != LevelsOutputs::KeepSides {
+        return None;
+    }
+    let (start, end) = editor.ends();
+    let gap = editor.min_gap * editor.step;
+    let inverted = levels.out_black > levels.out_white;
+    let other = placed[1 - thumb];
+    // Output black is the lower thumb of an upright pair, output white of an inverted one.
+    Some(if (thumb == 0) != inverted { (true, (other - gap).clamp(start, end)) } else { (false, (other + gap).clamp(start, end)) })
+}
+
+/// The range the field of output thumb `thumb` of `levels` takes with the thumbs at `placed`: the full range, or under
+/// [`LevelsOutputs::KeepSides`] the gap short of the other output on the side it is on ([`output_gap_end`]).
+fn output_range(editor: &LevelsEditor<'_>, thumb: usize, levels: &Levels, placed: [f64; 2]) -> RangeInclusive<f64> {
+    let (start, end) = editor.ends();
+    match output_gap_end(editor, thumb, levels, placed) {
+        Some((true, bound)) => start..=bound,
+        Some((false, bound)) => bound..=end,
+        None => start..=end,
+    }
+}
+
+/// `levels` with the output thumb `thumb` set to `value` from its field, whose range stops at `gap_end`
+/// ([`output_gap_end`]). A value the field held to that end stays on it: the gap may leave the end off the row's step,
+/// and the row would snap it to the stop past it, away from the other output. Any other value the row puts on its step,
+/// as a drag would.
+fn set_output_field(rules: &RowRules<'_, 2>, levels: &Levels, thumb: usize, value: f64, gap_end: Option<f64>) -> Levels {
+    match gap_end {
+        Some(end) if (value - end).abs() <= f64::EPSILON * end.abs().max(1.0) => {
+            let mut output = levels.output();
+            output[thumb] = Mixed::Same(end);
+            levels.with_output(&output)
+        }
+        _ => set_output(rules, levels, thumb, value),
+    }
+}
+
 /// `levels` with the input thumb `thumb` set to `value` as a drag of it would stop, so the input ends keep their gap.
 fn set_input(rules: &RowRules<'_, 3>, levels: &Levels, thumb: usize, value: f64) -> Levels {
     levels.with_input(&rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &levels.input()))
@@ -799,6 +866,7 @@ impl Component for LevelsEditor<'_> {
         let out_row = self.output_row(&words, shown, &bar);
         let out_rules = out_row.rules();
         let placed = in_rules.placed(&base.input());
+        let out_placed = out_rules.placed(&base.output());
 
         if self.captions {
             let caption = |label: &Label| Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted);
@@ -831,13 +899,14 @@ impl Component for LevelsEditor<'_> {
         let output = ui.child("output", at(rows.output), self.output_row(&words, shown, &bar));
         let typed_out: Vec<_> = if open {
             let fields = field_rects(rows.fields_out, self.field_widths[0], 0.0, 2);
-            let (low, high) = self.ends();
             let out_labels = [words.out_black.clone(), words.out_white.clone()];
             let out_values = [base.out_black, base.out_white];
             let out_parts = [LevelsPart::OutBlack, LevelsPart::OutWhite];
             (0..2)
                 .map(|i| {
-                    let field = self.field(out_labels[i].clone(), out_values[i], low..=high, self.step).enabled(!self.is_locked(out_parts[i]));
+                    let field = self
+                        .field(out_labels[i].clone(), out_values[i], output_range(self, i, &base, out_placed), self.step)
+                        .enabled(!self.is_locked(out_parts[i]));
                     ui.child(("out-field", i), at(fields[i]), focus(INPUT_FIELDS + i, field))
                 })
                 .collect()
@@ -855,6 +924,23 @@ impl Component for LevelsEditor<'_> {
         let invalid = typed.iter().chain(&typed_out).position(|out| out.invalid);
         let refocus = invalid.filter(|&i| typed.iter().chain(&typed_out).nth(i).is_some_and(|out| !out.edit.response.has_focus()));
         self.invalid = invalid.is_some();
+        // Only a typed commit carries a field's range report, so steps, a scrub and the thumbs report nothing.
+        // The rows put the value a field kept on their step within the gap, so the report carries the value the levels
+        // hold after the commit. A value held to the number the field already had makes no edit, and the levels keep it.
+        self.out_of_range = typed.iter().chain(&typed_out).zip(FIELD_PARTS).enumerate().find_map(|(i, (out, part))| {
+            let mut alert = out.out_of_range.clone()?;
+            let held = if out.edit.events.is_empty() {
+                base
+            } else if i < INPUT_FIELDS {
+                set_input(&in_rules, &base, i, alert.kept)
+            } else {
+                let thumb = i - INPUT_FIELDS;
+                let gap_end = output_gap_end(self, thumb, &base, out_placed).map(|(_, end)| end);
+                set_output_field(&out_rules, &base, thumb, alert.kept, gap_end)
+            };
+            alert.kept = [held.in_black, held.gamma, held.in_white, held.out_black, held.out_white][i];
+            Some(LevelsRangeAlert { part, alert, field: out.edit.response.id })
+        });
         if on_demand {
             let any = |test: fn(&EditResponse<Option<f64>>) -> bool| typed.iter().chain(&typed_out).any(|out| test(&out.edit));
             // A commit or an Escape in a field closes them, as does the focus leaving one for somewhere outside all five;
@@ -882,9 +968,10 @@ impl Component for LevelsEditor<'_> {
             });
         }
         for (i, edit) in typed_out.iter().enumerate() {
+            let gap_end = output_gap_end(self, i, &base, out_placed).map(|(_, end)| end);
             cx.adopt(edit, &base, |value, mine| {
                 if let Some(value) = value {
-                    *mine = set_output(&out_rules, mine, i, *value);
+                    *mine = set_output_field(&out_rules, mine, i, *value, gap_end);
                 }
             });
         }
@@ -899,7 +986,7 @@ impl Component for LevelsEditor<'_> {
         if let Some(next) = self.next_open {
             *cx.memory::<FieldsOpen>() = next;
         }
-        LevelsEditorOutput { edit: cx.edit_response(), clipping: self.clip, invalid: self.invalid }
+        LevelsEditorOutput { edit: cx.edit_response(), clipping: self.clip, invalid: self.invalid, out_of_range: self.out_of_range }
     }
 }
 
