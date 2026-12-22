@@ -22,7 +22,12 @@ pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
-    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+    // Only a pointer activation or a reported click can be cleared here. Keep routing
+    // keyboard and accessibility intents even on passes with neither.
+    if (core.activation.is_some() || core.response.flags.contains(egui::response::Flags::CLICKED))
+        && !core.activation.is_some_and(|activation| activation.by_key)
+        && super::label::click_blocked(core)
+    {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }
@@ -140,17 +145,17 @@ pub(crate) fn secondary_click(core: &CxCore<'_>) -> bool {
 /// not take. The request is at the part under the pointer for a release, at the active part for the intent, at the
 /// named part for the AccessKit request, else at the component.
 pub(crate) fn record_context(core: &CxCore<'_>) {
-    let part = if core.intents.untaken(&Intent::ContextMenu) {
-        focus::active_part(&core.ctx, core.id)
+    let (part, source) = if core.intents.untaken(&Intent::ContextMenu) {
+        (focus::active_part(&core.ctx, core.id), keys::ContextSource::KeyOrAccess)
     } else if let Some(part) = core.intents.access_context() {
-        Some(part)
+        (Some(part), keys::ContextSource::KeyOrAccess)
     } else if secondary_click(core) {
-        core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index })
+        (core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index }), keys::ContextSource::Pointer)
     } else {
         return;
     };
     let part = part.and_then(|part| core.results.get(&(part.key, part.index)).map(|result| (part, result.rect)));
-    keys::request_context(&core.ctx, core.id, part.map_or(core.rect, |(_, rect)| rect), part.map(|(part, _)| part));
+    keys::request_context(&core.ctx, core.id, part.map_or(core.rect, |(_, rect)| rect), part.map(|(part, _)| part), source);
 }
 
 /// Writes back what the component left untaken, and its state-dependent claims for the next frames.

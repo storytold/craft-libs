@@ -602,7 +602,6 @@ pub fn rank(index: &SearchIndex, query: &str, recent: &[usize], uses: &dyn Fn(us
     let packed = Some(packed).filter(|p| (2..=6).contains(&p.chars().count()) && p.chars().all(char::is_alphabetic));
     let mut ranked: Vec<(RankKey, usize)> = Vec::new();
     for (i, e) in index.entries.iter().enumerate() {
-        let substring = spaced.iter().all(|w| e.haystack.contains(w));
         let initials = packed.as_deref().is_some_and(|p| index.initials_are(i, p));
         // Each word's grade, the worst and their sum; with initials, every word counts as a word the label starts, as
         // the initials stand for every word of the label.
@@ -619,10 +618,11 @@ pub fn rank(index: &SearchIndex, query: &str, recent: &[usize], uses: &dyn Fn(us
         let (mut synonym, mut meant): (bool, Vec<(usize, Vec<&str>)>) = (false, vec![]);
         for (k, (grades, token)) in indexed.iter().zip(&tokens).enumerate() {
             let mut g = grades.get(i).copied().unwrap_or(NONE);
+            let contains_token = g > SUBSTRING && e.haystack.contains(token);
             if g == NONE {
-                held &= e.haystack.contains(token);
+                held &= contains_token;
             }
-            if g > SUBSTRING && e.haystack.contains(token) {
+            if contains_token {
                 g = SUBSTRING;
             }
             // A word that is text inside a word of the entry counts as matched, so it combines with words matched
@@ -680,7 +680,7 @@ pub fn rank(index: &SearchIndex, query: &str, recent: &[usize], uses: &dyn Fn(us
             worst = worst.max(g);
             sum += u32::from(g);
         }
-        if !(substring || all_indexed || initials || (typo && held)) {
+        if !(all_indexed || initials || (typo && held) || spaced.iter().all(|w| e.haystack.contains(w))) {
             continue;
         }
         let tier = if typo {

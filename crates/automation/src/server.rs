@@ -13,7 +13,7 @@ use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Value, json};
 
-use crate::control::{ControlRequest, REPLY_DEADLINE};
+use crate::control::{ControlRequest, PICKUP_DEADLINE, REPLY_DEADLINE, undrawn_error};
 use crate::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use crate::security::{
     AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, ConnectionPermit, DeadlineClock, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES,
@@ -31,11 +31,13 @@ pub struct ServerLimits {
     pub max_response: usize,
     /// The time a connection has to authenticate.
     pub auth_deadline: Duration,
+    /// The time a request waits for a frame to pick it up before it is withdrawn ([`PICKUP_DEADLINE`]).
+    pub pickup_deadline: Duration,
 }
 
 impl Default for ServerLimits {
     fn default() -> Self {
-        Self { max_request: MAX_REQUEST_BYTES, max_response: MAX_RESPONSE_BYTES, auth_deadline: AUTH_DEADLINE }
+        Self { max_request: MAX_REQUEST_BYTES, max_response: MAX_RESPONSE_BYTES, auth_deadline: AUTH_DEADLINE, pickup_deadline: PICKUP_DEADLINE }
     }
 }
 
@@ -53,6 +55,11 @@ impl ServerLimits {
     /// Sets the time a connection has to authenticate.
     pub fn auth_deadline(self, d: Duration) -> Self {
         Self { auth_deadline: d, ..self }
+    }
+
+    /// Sets the time a request waits for a frame to pick it up.
+    pub fn pickup_deadline(self, d: Duration) -> Self {
+        Self { pickup_deadline: d, ..self }
     }
 }
 
@@ -296,9 +303,15 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
                     break;
                 }
                 host.repaint_in(ViewportId::ROOT, -1.0);
-                let mut r = rrx
-                    .recv_timeout(deadline.saturating_duration_since(motion::now()))
-                    .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}));
+                // No frame picked it up in time: the window is not drawn, so withdraw it rather than wait or run late.
+                let mut r = rrx.recv_timeout(limits.pickup_deadline.min(REPLY_DEADLINE)).unwrap_or_else(|_| {
+                    if dispatch.withdraw() {
+                        json!({"ok": false, "error": undrawn_error()})
+                    } else {
+                        rrx.recv_timeout(deadline.saturating_duration_since(motion::now()))
+                            .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}))
+                    }
+                });
                 if let Some(o) = r.as_object_mut() {
                     o.insert("id".into(), id);
                 }

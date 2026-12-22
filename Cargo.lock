@@ -1888,6 +1888,7 @@ dependencies = [
  "craft-font-features",
  "craft-font-info",
  "craft-font-manager",
+ "craft-font-marks",
  "craft-font-metrics",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
@@ -2215,9 +2216,11 @@ name = "craft-audio"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-keymap",
  "craft-media",
  "craft-media-testkit",
  "craft-theme",
+ "craft-timeline",
  "craft-ui",
  "craft-xml",
  "egui",
@@ -2966,11 +2969,13 @@ dependencies = [
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
+ "rustix 1.1.6",
  "skrifa 0.47.0",
  "thiserror 2.0.21",
  "unicode-bidi",
  "unicode-segmentation",
  "windows-registry",
+ "winx",
  "write-fonts 0.54.1",
  "yeslogic-fontconfig-sys",
 ]
@@ -3007,6 +3012,7 @@ version = "0.1.0"
 name = "craft-font-info"
 version = "0.1.0"
 dependencies = [
+ "icu_locale_core",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
 ]
@@ -3035,6 +3041,19 @@ dependencies = [
  "skrifa 0.47.0",
  "tempfile",
  "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-marks"
+version = "0.1.0"
+dependencies = [
+ "craft-font-catalog",
+ "craft-settings",
+ "serde",
+ "skrifa 0.47.0",
+ "tempfile",
+ "write-fonts 0.54.1",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4603,6 +4622,7 @@ dependencies = [
  "craft-settings",
  "dirs",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -4991,12 +5011,14 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-behavior",
  "craft-settings",
  "craft-theme",
  "craft-tracked",
- "craft-ui",
  "craft-ui-macros",
+ "craft-ui-widgets",
  "dirs",
+ "egui",
  "serde",
  "serde_json",
  "tempfile",
@@ -5030,6 +5052,7 @@ name = "craft-timeline"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-keymap",
  "craft-theme",
  "craft-time",
@@ -5424,6 +5447,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "wayland-server",
 ]
 

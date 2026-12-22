@@ -3530,9 +3530,11 @@ fn matched_smart_lines_are_drawn_and_reported() {
 
     let color = Color32::from_rgb(12, 200, 34);
     let (coloured, _) = shapes(true, Some(DataColor(color)));
-    assert!(coloured.iter().any(|shape| strokes_in(shape, color)), "a smart line is drawn in `smart_guide_color` when it is set");
+    // A line on a pixel boundary is drawn at half strength on the pixel on each side of it.
+    let drawn = color.gamma_multiply(0.5);
+    assert!(coloured.iter().any(|shape| strokes_in(shape, drawn)), "a smart line is drawn in `smart_guide_color` when it is set");
     let (plain, _) = shapes(true, None);
-    assert!(!plain.iter().any(|shape| strokes_in(shape, color)), "and not otherwise");
+    assert!(!plain.iter().any(|shape| strokes_in(shape, drawn)), "and not otherwise");
 }
 
 /// The shapes a frame paints with the probe's equal gaps in a row or a `column`, Smart Guides on or off, in `color`.

@@ -70,6 +70,9 @@ bitflags! {
         /// The whole wheel, taken only while a primary press on the component is captured: at rest the wheel over the
         /// shape goes to what is around it (a pad that scales what it drags).
         const WHEEL_HELD = 2097152;
+        /// With DRAG, keep the desktop click radius (at least six points) on a fine adjustment
+        /// control. A drag that crosses it still measures its full travel from the press.
+        const DESKTOP_DRAG = 4194304;
     }
 }
 
