@@ -4,21 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-prepress: flattener settings per page
-
-- `flatten::flatten_pages` flattens a list of pages, each with its own `FlattenSettings`:
-  - `gradient_dpi`: the resolution of pictures a gradient, mesh or function-based shading reaches;
-  - `keep_strokes`: a stroke no region cuts stays a stroke with its width, caps, joins and dashes;
-  - `clip_regions: false`: a picture fills its region's rectangle and replaces the art under it;
-  - `outline_text`: text on a page where something was flattened becomes outlines;
-  - `spot_overlaps` and `over_limit`: spot inks become process color where paints overlap, or where a
-    color has more inks than the PDF version takes. The report gives the count and the ink names.
-- `FlattenDocumentReport::regions` lists each page's regions: rectangle, vector or picture, what made it
-  a picture, and its resolution. `flatten::analyze_pages` returns the same report without making
-  pictures.
-- `pdfx1a::flatten_x1a_pages` is `flatten_x1a` with these options.
-- `flatten_document`, `flatten_page` and `flatten_x1a` write the same files as before.
-
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
@@ -46,6 +31,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-prepress: flattener settings per page
+
+- `flatten::flatten_pages` flattens a list of pages, each with its own `FlattenSettings`:
+  - `gradient_dpi`: the resolution of pictures a gradient, mesh or function-based shading reaches;
+  - `keep_strokes`: a stroke no region cuts stays a stroke with its width, caps, joins and dashes;
+  - `clip_regions: false`: a picture fills its region's rectangle and replaces the art under it;
+  - `outline_text`: text on a page where something was flattened becomes outlines;
+  - `spot_overlaps` and `over_limit`: spot inks become process color where paints overlap, or where a
+    color has more inks than the PDF version takes. The report gives the count and the ink names.
+- `FlattenDocumentReport::regions` lists each page's regions: rectangle, vector or picture, what made it
+  a picture, and its resolution. `flatten::analyze_pages` returns the same report without making
+  pictures.
+- `pdfx1a::flatten_x1a_pages` is `flatten_x1a` with these options.
+- `flatten_document`, `flatten_page` and `flatten_x1a` write the same files as before.
 
 ### craft-font-marks: the user's font library data, read only
 
