@@ -11,8 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   used to take 48 points off the display's height instead, so a window as tall as the screen allows reopened with a
   strip of the desktop under it. Displays of different scales are still not listed.
 - `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
-  on macOS when it restores a saved window, so one with a native title bar opens no taller than the work area, its
-  title bar included.
+  on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
+  than the work area, its title bar included. A window laid across displays keeps its size as before.
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
