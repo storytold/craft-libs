@@ -928,16 +928,19 @@ pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2>
     runs_elsewhere(ctx, viewport).then(|| WindowHost::of(ctx).pointer_spot().and_then(|spot| foreign_point(ctx, viewport, spot))).flatten()
 }
 
-/// The place `spot` of a drag that started in another window, in `viewport`'s window: `None` outside it,
-/// and where a window at the top level, such as a palette, stands over it ([`windows::covered_at`]), other than the
-/// window the drag moves. Every window maps the same desktop pointer and their targets have no order between windows,
-/// so a covered window would take the drop the person aimed at the window over it (a main window that floats a release
-/// no spot takes, under a palette's tab row). Files the OS drags keep the plain mapping: their targets find the pointer
-/// through the system pointer ([`os_files_pointer`]), which no window over them filters, and the drop must reach the
-/// window whose target showed the mark.
+/// The place `spot` of a drag that started in another window, in `viewport`'s window at that window's own scale
+/// ([`WindowHost::desktop_for`]): `None` outside it, and where a window at the top level, such as a palette, stands over
+/// it ([`windows::covered_at`]), other than the window the drag moves. Every window maps the same desktop pointer and
+/// their targets have no order between windows, so a covered window would take the drop the person aimed at the window
+/// over it (a main window that floats a release no spot takes, under a palette's tab row). Files the OS drags keep the
+/// plain mapping of the desktop point: their targets find the pointer through the system pointer ([`os_files_pointer`]),
+/// which is in the window's scale already and which no window over them filters, and the drop must reach the window
+/// whose target showed the mark.
 fn foreign_point(ctx: &Context, viewport: ViewportId, spot: Spot) -> Option<Pos2> {
-    let at = WindowHost::of(ctx).desktop_in(viewport, spot.desktop)?;
+    let host = WindowHost::of(ctx);
     let (os, moved) = board(ctx, |board| board.session.as_ref().map(|session| (session.os, session.moving.viewport))).unwrap_or((false, None));
+    let desktop = if os { spot.desktop } else { host.desktop_for(viewport, spot)? };
+    let at = host.desktop_in(viewport, desktop)?;
     (os || !windows::covered_at(ctx, viewport, spot, moved)).then_some(at)
 }
 
@@ -1175,7 +1178,7 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         let session = board.session.as_ref().filter(|session| session.viewport != viewport)?;
         session.foreign_release.and_then(|(spot, _)| spot)
     });
-    let foreign = foreign.zip(origin).map(|(spot, origin)| Pos2::ZERO + (spot.desktop - origin));
+    let foreign = foreign.zip(origin).and_then(|(spot, origin)| Some(Pos2::ZERO + (WindowHost::of(ctx).desktop_for(source?, spot)? - origin)));
     // A drop taken in another window lies in that window's space; the source reads it in its own.
     let pointer = foreign.or_else(|| {
         session_pointer(ctx).map(|pos| match source {

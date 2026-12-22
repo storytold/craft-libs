@@ -290,7 +290,7 @@ pub(crate) struct Record {
     moved_by_app: bool,
     /// While the app moves the window: the desktop pointer, at the pressed point of the window where the move last put
     /// it. The window's reported place lags the move.
-    moved_pointer: Option<Pos2>,
+    moved_pointer: Option<host::Spot>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
     /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,

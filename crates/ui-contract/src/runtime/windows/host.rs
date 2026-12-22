@@ -625,6 +625,15 @@ impl WindowHost {
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
     }
 
+    /// `spot` as a desktop point in the points of `viewport`'s window, the ones [`Self::desktop_in`] and
+    /// [`Self::to_desktop`] work in: its place at the scale the window last reported. Where the place is unknown, the
+    /// point is taken to be in those points already.
+    pub(crate) fn desktop_for(&self, viewport: ViewportId, spot: Spot) -> Option<Pos2> {
+        let Some(place) = spot.place else { return Some(spot.desktop) };
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        Some(place / desktop_scale_of(&self.ctx, &facts))
+    }
+
     /// Where the desktop pointer is ([`Self::desktop_pointer`]).
     pub(crate) fn pointer_spot(&self) -> Option<Spot> {
         self.system_spot().or_else(|| shared(&self.ctx, |shared| shared.source_pointer))
@@ -715,10 +724,13 @@ pub(super) fn monitors(ctx: &Context) -> Vec<Monitor> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Spot {
     /// The point in desktop points, which outside macOS are points of the scale where it was measured: the source
-    /// window's, or that of the monitor under the system's pointer.
+    /// window's, that of the monitor under the system's pointer, or for a window the app moves the one the window had at
+    /// the move's last step ([`note_moved_pointer`]).
     pub desktop: Pos2,
-    /// The same point in the space all the app's windows share ([`desktop_scale_of`]), which tells where it lies among
-    /// windows of different scales. `None` where the platform told points of an unknown scale.
+    /// The same point in the space all the app's windows share ([`desktop_scale_of`]): physical pixels over the interface
+    /// zoom, on macOS desktop points. It tells where the point lies in and among windows of different scales, and stays
+    /// right when the scale of the window it was measured in changes. `None` where the platform told points of an unknown
+    /// scale.
     pub place: Option<Pos2>,
 }
 
@@ -754,9 +766,8 @@ pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
 /// position: the fallback where the platform tells no system pointer. While the app moves that viewport's window the
 /// move's own pointer counts ([`note_moved_pointer`]). `None` keeps the last position.
 pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Option<Pos2>) {
-    let (inner, moved) = PerViewport::<Record>::with(ctx, viewport, |record| (record.facts.and_then(|facts| facts.inner), record.moved_pointer));
-    if let Some(desktop) = moved.or_else(|| local.zip(inner).map(|(local, inner)| inner.min + local.to_vec2())) {
-        let spot = Spot { desktop, place: WindowHost::of(ctx).place_of(viewport, desktop) };
+    let moved = PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer);
+    if let Some(spot) = moved.or_else(|| WindowHost::of(ctx).spot_of(viewport, local?)) {
         shared(ctx, |shared| shared.source_pointer = Some(spot));
     }
 }
@@ -774,9 +785,15 @@ pub(crate) fn system_primary_held(ctx: &Context) -> bool {
 }
 
 /// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
-/// move last put it. `None` once the move ends.
+/// move last put it, in the window's points. `None` once the move ends. Its place is taken now, from the system where it
+/// tells one: a window that reaches a monitor of another scale reports the new scale while the pointer rests.
 pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: Option<Pos2>) {
-    PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
+    let host = WindowHost::of(ctx);
+    let spot = desktop.map(|desktop| {
+        let place = host.system_spot().and_then(|system| system.place).or_else(|| host.place_of(viewport, desktop));
+        Spot { desktop, place }
+    });
+    PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = spot);
 }
 
 /// Ends a tracked OS move of `viewport`'s window ([`Shared::tracked_move`](super::Shared::tracked_move)) when the
