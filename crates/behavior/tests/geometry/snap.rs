@@ -53,6 +53,17 @@ fn a_target_leaves_the_excepted_part_of_a_moved_box_alone() {
     assert_eq!((offset.y, lines.len()), (-3.0, 1), "the guide at the same place takes the bottom");
 }
 
+/// Another target pulls the box so its bottom lands on a target that leaves the bottom out: only the pull draws a line.
+#[test]
+fn an_excepted_part_that_lands_on_the_target_draws_no_line() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 500.0, SnapKind::LayerEdge).except(SnapAnchor::HighEdge));
+    targets.add(guide(Axis::X, 420.0));
+    let (offset, lines) = targets.snap_rect(Rect::new(0.0, 423.0, 150.0, 503.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(0.0, -3.0), "the guide takes the top");
+    assert_eq!(lines.iter().map(|l| l.position).collect::<Vec<_>>(), [420.0]);
+}
+
 #[test]
 fn a_spanned_target_catches_only_a_box_that_overlaps_its_span_on_the_other_axis() {
     let mut targets = SnapTargets::new();
