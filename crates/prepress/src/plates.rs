@@ -110,10 +110,10 @@ pub enum Blending {
     /// - An overprinting paint with a blend mode of its own leaves the amount of the inks it
     ///   doesn't name as it is.
     /// - An overprinting paint doesn't count as covering the page for the inks it doesn't name in a
-    ///   knockout group, in a transparent path or text that is filled and stroked at once (which is
-    ///   a knockout group), and in a group that isn't isolated but has an opacity, a blend mode or a
-    ///   soft mask. An isolated group around it then knocks out too little of those inks, and a
-    ///   later blend mode finds less to blend with.
+    ///   knockout group; in a path or text that is filled and stroked at once and is transparent or
+    ///   has a gradient or pattern, which makes it a knockout group; and in a group that isn't
+    ///   isolated but has an opacity, a blend mode or a soft mask. An isolated group around it then
+    ///   knocks out too little of those inks, and a later blend mode finds less to blend with.
     PageGroup,
 }
 
