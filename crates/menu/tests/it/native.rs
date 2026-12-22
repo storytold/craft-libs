@@ -593,6 +593,24 @@ fn shortcuts_the_layout_assigns_come_back_as_clicks() {
     assert_eq!(chosen(&cmd("tool.brush"), Some(&chord("B")), false, true, enter), Event::Click("tool.brush".into()));
 }
 
+/// With no window open a key equivalent has no window to go to, so ⌘N comes back as a click.
+#[trial]
+fn with_no_window_a_key_equivalent_is_a_click() {
+    let (mut menu, _, _, dispatch) = driver();
+    let cmd_n = chord("Cmd+N");
+    let chosen =
+        |dispatch: &craft_menu::Dispatch| dispatch.chosen(&cmd("file.new"), Some(&cmd_n), false, true, held([true, false, false, false]), None);
+    assert_eq!(chosen(&dispatch), Event::Key(cmd_n), "in a window, the key press");
+    menu.set_gate(Gate::default().no_window(true));
+    assert_eq!(chosen(&dispatch), Event::Click("file.new".into()), "with none, the command");
+    menu.set_gate(Gate::default().no_window(true).recording_shortcut(true));
+    assert_eq!(chosen(&dispatch), Event::Key(cmd_n), "the recorder still receives the key");
+    menu.set_gate(Gate::default().no_window(true));
+    let shifted = chord("Cmd+Shift+N");
+    let actual = dispatch.chosen(&cmd("file.new"), Some(&shifted), false, true, held([true, false, false, false]), None);
+    assert_eq!(actual, Event::Key(cmd_n), "a mismatched menu row must not run");
+}
+
 /// ⌥ on a row with an alternate runs the alternate, for a click only: the row's key equivalent
 /// keeps its own command, so the app's key handling still sees the key that was made.
 #[trial]

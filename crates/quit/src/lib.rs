@@ -11,7 +11,7 @@
 //! another display cycle runs.
 //!
 //! [`quit`] is that quit. With the `ui` feature, [`on_menu_event`] turns a native Quit menu item
-//! into a close request of the root window, and [`intercept_close`] holds a close while documents
+//! into a close request of the root window (or, with [`set_peer_windows`], a request the app reads), and [`intercept_close`] holds a close while documents
 //! are unsaved.
 #![warn(missing_docs)]
 
@@ -23,7 +23,7 @@ pub mod web;
 
 pub use close::{CloseAnswer, CloseGuard, CloseScope, GuardStep, QUIT_MENU_ID};
 #[cfg(feature = "ui")]
-pub use close::{intercept_close, on_menu_event};
+pub use close::{intercept_close, on_menu_event, set_peer_windows, take_quit_asked};
 
 /// Quit through the platform's own path, where leaving by closing the window is not safe.
 ///
