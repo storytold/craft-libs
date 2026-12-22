@@ -136,17 +136,21 @@ show this panel: its async dialogs always begin a sheet, on the main or first wi
 parent is given (`backend/macos/modal_future.rs:71-102`). The crate shows it with objc2-app-kit's
 safe bindings. A request made while the panel is open brings the panel to the front.
 
-Save and message boxes are sheets through rfd's async dialogs. rfd falls back to the blocking
+Message boxes are sheets through rfd's async dialogs, and so is a Save whose parent window can't
+be found. rfd falls back to the blocking
 `runModal` when the app isn't running or has no window (`modal_future.rs:79-118`), so on macOS
 they start only with a parent in a running app, and answer `Unavailable` otherwise. Dialogs needed
 before the event loop starts or after it ends (startup and crash messages) stay blocking `rfd`
 calls in the app.
 
-A Save that offers two or more file types is a sheet the crate makes itself, with a Format menu
+A Save with a parent window on screen is a sheet the crate makes itself, so rfd's panel, which
+orders the window that was key when it opened front again when it closes, can't bring back a
+dialog window the app closed as it saved. A Save that offers two or more file types has a Format menu
 that lists each type by name, the suggested name's type chosen. Choosing a type changes the
 extension in the name field, and the answer is `Saved` with the chosen type's index in `filter`.
 The menu's label is `FileDialog::format_label`, set from `FilePanels::set_format_label` (English
-"Format:" when unset). A Save with one type is rfd's sheet, which has no menu.
+"Format:" when unset). A Save with one type or none has no menu, allows that type's extensions (any
+file for none or `*`) and answers `Saved` with no `filter`.
 
 ## Follow-ups
 

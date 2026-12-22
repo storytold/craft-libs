@@ -7,8 +7,9 @@
 //!   operands, as a gradient stop's `… 50 100 %_Bs`: AI7 spec §1.4.3); any other `%` later in a
 //!   line starts a comment that is skipped, but for a line of hex digits after `%_` (a hidden
 //!   blend's record), a hidden [`Tok::Comment`].
-//! - The binary image data after `%%BeginData:` is one [`Tok::Data`]; the binary preview of a placed
-//!   file is one [`Tok::Preview`].
+//! - The binary image data after `%%BeginData:` is one [`Tok::Data`], also when the count is smaller
+//!   than the size the image's `XI` operands give and `%%EndData` follows there; the binary preview
+//!   of a placed file is one [`Tok::Preview`].
 //! - A document included whole (`%%BeginDocument:` … `%%EndDocument` lines, DSC 3.0 p. 68, nested
 //!   ones counted, the counted payloads of `%%BeginData:` and `%%BeginBinary:` inside skipped) is
 //!   one [`Tok::Document`].
@@ -93,17 +94,80 @@ pub(crate) fn previous_line(src: &[u8], at: usize) -> Option<&[u8]> {
 /// The longest line of an image's `XI` operands looked at.
 pub(crate) const OPERAND_LINE: usize = 1024;
 
-/// How many bytes the alpha channel of an image whose `XI` operands are on `line` takes (`[matrix]
-/// llx lly urx ury w h bits type alpha …`, `%_` before them in a hidden object): a byte a pixel when
-/// the alpha count isn't 0, else none (or when the operands aren't of that shape).
+/// The first nine numbers of an image's `XI` operands on `line`, after the `]` that ends the matrix
+/// (`[matrix] llx lly urx ury w h bits type alpha …`); fewer when the line has fewer, and none
+/// without a `]`.
+fn image_operands(line: &[u8]) -> Vec<f64> {
+    let after = line.iter().rposition(|b| *b == b']').and_then(|i| line.get(i + 1..)).unwrap_or_default();
+    after.split(|b| is_space(*b)).filter(|w| !w.is_empty()).take(9).map_while(number).collect()
+}
+
+/// How many bytes the alpha channel of an image whose `XI` operands are on `line` takes: a byte a
+/// pixel when the alpha count is more than 0, else none (or when the operands aren't of the shape
+/// [`image_operands`] reads).
 pub(crate) fn alpha_bytes(line: &[u8]) -> usize {
-    let line = line.strip_prefix(b"%_").unwrap_or(line);
-    let Some(after) = line.iter().rposition(|b| *b == b']').and_then(|i| line.get(i + 1..)) else { return 0 };
-    let nums: Vec<f64> = std::str::from_utf8(after).unwrap_or_default().split_whitespace().take(9).map_while(|w| w.parse().ok()).collect();
+    let nums = image_operands(line);
     match (nums.get(4), nums.get(5), nums.get(8)) {
         // At most the pixels the reader reads an image with.
         (Some(&w), Some(&h), Some(&a)) if a > 0.0 && w >= 1.0 && h >= 1.0 && w * h <= (1u64 << 25) as f64 => (w * h) as usize,
         _ => 0,
+    }
+}
+
+/// How many bytes the samples of an image whose `XI` operands are on `line` take, and how many the
+/// alpha channel after them: rows of `w` pixels of 1 (type 1), 3 (type 3) or 4 (type 4) channels of
+/// 1, 2, 4, 8 or 16 bits, each row padded to a whole byte, then a byte a pixel when the alpha count is
+/// more than 0. A size too large for a `usize` is `usize::MAX`, which no data holds. `None` when the
+/// operands aren't of that shape.
+fn image_bytes(line: &[u8]) -> Option<(usize, usize)> {
+    let nums = image_operands(line);
+    let [_, _, _, _, w, h, bits, kind, alpha] = nums[..] else { return None };
+    let whole = |v: f64| (v >= 1.0 && v.fract() == 0.0).then_some(u128::from(v as u64));
+    let (w, h, bits) = (whole(w)?, whole(h)?, whole(bits).filter(|b| matches!(b, 1 | 2 | 4 | 8 | 16))?);
+    let channels = whole(kind).filter(|k| matches!(k, 1 | 3 | 4))?;
+    // A row's bits fit: each side is at most 64 bits wide.
+    let samples = (w * bits * channels).div_ceil(8).saturating_mul(h);
+    let alpha = if alpha > 0.0 { w.saturating_mul(h) } else { 0 };
+    let bytes = |n: u128| usize::try_from(n).unwrap_or(usize::MAX);
+    Some((bytes(samples), bytes(alpha)))
+}
+
+/// Where the samples of an image, which start at `data`, and its alpha channel end by its `XI`
+/// operands on `line`, when the `declared` end is before the samples' (a count that covers only the
+/// `XI` line, say). `None` when the count holds the samples or the operands don't give their size.
+/// The end is not bounded by the length of the data.
+pub(crate) fn sized_end(line: &[u8], declared: usize, data: usize) -> Option<usize> {
+    let (samples, alpha) = image_bytes(line)?;
+    let end = data.saturating_add(samples);
+    (declared < end).then(|| end.saturating_add(alpha))
+}
+
+/// What the bytes at a [`sized_end`] make of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AtSizedEnd {
+    /// `%%EndData` ends the samples: `gap` bytes of a line end (0 to 2) are before it, and then the
+    /// `prefix` bytes of a hidden object's `%_` (0 or 2).
+    Marker { gap: usize, prefix: usize },
+    /// Something else is there.
+    Other,
+    /// The bytes held so far can still become [`Self::Marker`].
+    Undecided,
+}
+
+/// What `rest`, the bytes from a [`sized_end`] on, makes of it: only a line end, then `%_` in a
+/// `hidden` object, can be before the `%%EndData`, and a line end or the end of the data is after
+/// it. `complete` is whether no more bytes than `rest` will come.
+pub(crate) fn at_sized_end(rest: &[u8], hidden: bool, complete: bool) -> AtSizedEnd {
+    let gap = if rest.starts_with(b"\r\n") { 2 } else { usize::from(rest.first().is_some_and(|b| is_eol(*b))) };
+    let marker = rest.get(gap..).unwrap_or_default();
+    let prefix = if hidden && marker.starts_with(b"%_") { 2 } else { 0 };
+    let marker = marker.get(prefix..).unwrap_or_default();
+    match marker.strip_prefix(END_DATA).map(<[u8]>::first) {
+        Some(Some(b)) if is_eol(*b) => AtSizedEnd::Marker { gap, prefix },
+        Some(None) if complete => AtSizedEnd::Marker { gap, prefix },
+        Some(None) => AtSizedEnd::Undecided,
+        None if !complete && END_DATA.starts_with(marker) => AtSizedEnd::Undecided,
+        Some(Some(_)) | None => AtSizedEnd::Other,
     }
 }
 
@@ -416,8 +480,16 @@ impl<'a> Lexer<'a> {
         // samples: the marker is looked for after it.
         let line_start = self.pos.saturating_sub(line.len());
         let line_start = if line_start >= 2 && self.src.get(line_start - 2..line_start) == Some(b"%_") { line_start - 2 } else { line_start };
-        let alpha = previous_line(self.src, line_start).map_or(0, alpha_bytes);
-        let (start, stop) = samples_window(declared, n, alpha, data);
+        let operands = previous_line(self.src, line_start).unwrap_or_default();
+        // A count too small for the image's samples: the marker is where its size puts it, or else
+        // where the count does.
+        if let Some(at) = sized_end(operands, declared, data)
+            && let AtSizedEnd::Marker { gap, prefix } = self.src.get(at..).map_or(AtSizedEnd::Other, |rest| at_sized_end(rest, hidden, true))
+        {
+            self.pos = at + gap + prefix;
+            return Some(Token { tok: Tok::Data(self.slice(data, at + gap)), hidden: false });
+        }
+        let (start, stop) = samples_window(declared, n, alpha_bytes(operands), data);
         let stop = stop.min(self.src.len());
         let end = match self.src.get(start..stop).and_then(end_data) {
             Some(i) => start + i,
@@ -620,6 +692,40 @@ mod tests {
         let toks = all(b"%_XI\r%_%%BeginData: 4\r%_XI\r(\x00\x00\x00%_%%EndData\r%_XH\r1\r");
         assert!(toks.contains(&t(Tok::Data(b"(\x00\x00\x00"), true)), "{toks:?}");
         assert_eq!(toks.last(), Some(&t(Tok::Num(1.0), false)));
+    }
+
+    #[test]
+    fn a_line_end_and_a_hidden_objects_prefix_can_be_before_the_marker_at_the_images_size() {
+        let at = |rest: &[u8], hidden| at_sized_end(rest, hidden, false);
+        let marker = |gap, prefix| AtSizedEnd::Marker { gap, prefix };
+        assert_eq!(at(b"%%EndData\n", false), marker(0, 0));
+        assert_eq!(at(b"\r\n%%EndData\r", false), marker(2, 0));
+        assert_eq!(at(b"\r%_%%EndData\r", true), marker(1, 2));
+        assert_eq!(at(b"%%EndData\r", true), marker(0, 0));
+        // The first marker counts, whatever follows its line.
+        assert_eq!(at(b"%%EndData\n%%EndData\nXH\n", false), marker(0, 0));
+        // `%_` before the marker of an image that isn't hidden, another byte before the marker or
+        // after it, and a second line end.
+        for rest in [&b"%_%%EndData\n"[..], b"x%%EndData\n", b"%%EndDatas\n", b"\n\n%%EndData\n"] {
+            assert_eq!(at(rest, false), AtSizedEnd::Other, "{:?}", String::from_utf8_lossy(rest));
+        }
+        // Bytes cut short decide once no more will come.
+        for (rest, complete) in
+            [(&b""[..], AtSizedEnd::Other), (b"\r", AtSizedEnd::Other), (b"%_%%End", AtSizedEnd::Other), (b"%%EndData", marker(0, 0))]
+        {
+            assert_eq!(at(rest, true), AtSizedEnd::Undecided, "{:?}", String::from_utf8_lossy(rest));
+            assert_eq!(at_sized_end(rest, true, true), complete, "{:?}", String::from_utf8_lossy(rest));
+        }
+    }
+
+    #[test]
+    fn an_images_size_past_a_usize_is_the_largest_one() {
+        let side = 1u64 << 63;
+        // A row of 2^64 bytes.
+        let row = format!("[1 0 0 1 0 0] 0 0 {side} 1 {side} 1 16 1 0");
+        assert_eq!(image_bytes(row.as_bytes()), Some((usize::MAX, 0)));
+        let square = format!("[1 0 0 1 0 0] 0 0 {side} {side} {side} {side} 8 4 1");
+        assert_eq!(image_bytes(square.as_bytes()), Some((usize::MAX, usize::MAX)));
     }
 
     #[test]

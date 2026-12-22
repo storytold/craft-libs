@@ -1,9 +1,10 @@
 //! RootEnv, the app's root values each frame, and their resolved form.
 
 use super::app_values::AppValues;
-use super::values::{AltCodeKeys, AltCodePages, Scale, WheelSpeed};
+use super::values::{AltCodeKeys, AltCodePages, Scale, ScaleChoice, WheelSpeed};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::focus::{DialogFocus, TabReach};
+use crate::style::{AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::CalendarDate;
 use craft_i18n::Direction;
@@ -31,8 +32,11 @@ pub struct RootEnv {
     pub contrast: ContrastChoice,
     /// The density preset.
     pub density: Size,
-    /// The interface scale over the native pixels per point.
+    /// The interface scale over the native pixels per point. Under [`ScaleChoice::System`] the runtime sets it each
+    /// frame to the scale it follows, so a pass reads the scale it is drawn at.
     pub scale: Scale,
+    /// Whether the interface scale is `scale` or follows the OS's text scale.
+    pub scale_choice: ScaleChoice,
     /// Whether Tab reaches every control.
     pub tab_all_controls: bool,
     /// Whether a bare Tab toggles the window's chrome in place of moving focus where the key stage's gate allows it.
@@ -68,6 +72,12 @@ pub struct RootEnv {
     pub(super) theme_def: Option<Arc<ThemeDef>>,
     /// The user's accent over the theme (`ThemeDef::with_accents`); `None` keeps the theme's own.
     pub(super) accent: Option<craft_theme::AccentSeeds>,
+    /// The library icon packs a theme may name, here and in every theme scope under the root. Private, so it changes
+    /// only through its setter, which keeps the held `Arc` the token cache compares by.
+    pub(super) icon_packs: Arc<IconPacks>,
+    /// The library app-icon sets a theme may name, here and in every theme scope under the root. Private, so it changes
+    /// only through its setter, which keeps the held `Arc` the token cache compares by.
+    pub(super) app_icon_sets: Arc<AppIconSets>,
     /// Root app values.
     pub values: AppValues,
     /// Today's date in the host's time zone; the runtime reads no wall clock.
@@ -103,6 +113,7 @@ impl Default for RootEnv {
             contrast: ContrastChoice::Standard,
             density: Size::default(),
             scale: Scale::default(),
+            scale_choice: ScaleChoice::Set,
             tab_all_controls: true,
             tab_toggles_chrome: false,
             escape_leaves_fields: false,
@@ -115,6 +126,8 @@ impl Default for RootEnv {
             theme: ThemeId::suite_default(),
             theme_def: None,
             accent: None,
+            icon_packs: Arc::default(),
+            app_icon_sets: Arc::default(),
             values: AppValues::default(),
             today: None,
             wheel: WheelSpeed::default(),
@@ -139,9 +152,23 @@ impl RootEnv {
         Self::default()
     }
 
-    /// Sets the interface scale.
+    /// Sets the interface scale ([`ScaleChoice::Set`]).
     pub fn scale(mut self, scale: Scale) -> Self {
         self.scale = scale;
+        self.scale_choice = ScaleChoice::Set;
+        self
+    }
+
+    /// Makes the interface scale follow the OS's text scale ([`ScaleChoice::System`]): the desktop's text size within
+    /// 50–250%, 100% where the OS gives none.
+    ///
+    /// Either choice counts the text size once where the window's own scale already carries it (an X11 window under
+    /// GNOME or Cinnamon, whose settings daemon turns the text size into the window's DPI): the zoom is what the
+    /// window's scale lacks, so a set 100% stays 100% of the display while the text size is larger. While the window's
+    /// scale and the system's text size disagree, a new display scale is taken only once the disagreement has lasted
+    /// ten seconds; before that it is the text size the reader has not heard of yet.
+    pub fn system_scale(mut self) -> Self {
+        self.scale_choice = ScaleChoice::System;
         self
     }
 
@@ -186,9 +213,56 @@ impl RootEnv {
 
     /// Sets a library theme: `def` is the theme and its id the root's theme.
     pub fn library_theme(mut self, def: Arc<ThemeDef>) -> Self {
+        self.set_library_theme(def);
+        self
+    }
+
+    /// Sets a library theme in place: `def` is the theme and its id the root's theme. The root keeps its value when
+    /// it already holds this very `def`, so a repeat costs its readers nothing.
+    pub fn set_library_theme(&mut self, def: Arc<ThemeDef>) {
+        if self.theme_def.as_ref().is_some_and(|held| Arc::ptr_eq(held, &def)) {
+            return;
+        }
         self.theme = def.id.clone();
         self.theme_def = Some(def);
+    }
+
+    /// Sets the library icon packs a theme may name ([`IconPacks::follow`] builds them from what the host loaded).
+    pub fn icon_packs(mut self, packs: Arc<IconPacks>) -> Self {
+        self.icon_packs = packs;
         self
+    }
+
+    /// Sets the library icon packs in place. The root keeps its value when it already holds this very `packs`, so a
+    /// repeat costs its readers nothing.
+    pub fn set_icon_packs(&mut self, packs: &Arc<IconPacks>) {
+        if !Arc::ptr_eq(&self.icon_packs, packs) {
+            self.icon_packs = Arc::clone(packs);
+        }
+    }
+
+    /// The library icon packs a theme may name.
+    pub fn loaded_icon_packs(&self) -> &Arc<IconPacks> {
+        &self.icon_packs
+    }
+
+    /// Sets the library app-icon sets a theme may name ([`AppIconSets::follow`] builds them from what the host loaded).
+    pub fn app_icon_sets(mut self, sets: Arc<AppIconSets>) -> Self {
+        self.app_icon_sets = sets;
+        self
+    }
+
+    /// Sets the library app-icon sets in place. The root keeps its value when it already holds this very `sets`, so a
+    /// repeat costs its readers nothing.
+    pub fn set_app_icon_sets(&mut self, sets: &Arc<AppIconSets>) {
+        if !Arc::ptr_eq(&self.app_icon_sets, sets) {
+            self.app_icon_sets = Arc::clone(sets);
+        }
+    }
+
+    /// The library app-icon sets a theme may name.
+    pub fn loaded_app_icon_sets(&self) -> &Arc<AppIconSets> {
+        &self.app_icon_sets
     }
 
     /// Overrides `seeds.accent` of whichever theme resolves, built-in or library, in both modes; the accent ramp derives

@@ -6,9 +6,11 @@
 
 use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
-use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
+use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
+use crate::runtime::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
+use crate::runtime::keys::HeldKeys;
 use crate::runtime::motion::loop_phase;
 use crate::style::StyleCx;
 use craft_behavior::geometry::{SnapKinds, SnapLine};
@@ -41,12 +43,15 @@ pub struct ToolPointer {
     pub time: f64,
     /// Mouse, pen or touch, from the pass's pointer frame.
     pub kind: PointerKind,
+    /// The platform's verified device kind; unknown when the input route cannot distinguish it.
+    /// Unlike `kind`, this never infers a mouse from absent tablet data.
+    pub verified_kind: Option<PointerKind>,
 }
 
 impl ToolPointer {
     /// A mouse sample of `button` at `pos` and `time`, with no modifiers and no press.
     pub const fn new(pos: Pos2, button: PointerButton, time: f64) -> Self {
-        ToolPointer { pos, mods: Mods::NONE, sample: PointerSample::new(1.0), button, clicks: 0, time, kind: PointerKind::Mouse }
+        ToolPointer { pos, mods: Mods::NONE, sample: PointerSample::new(1.0), button, clicks: 0, time, kind: PointerKind::Mouse, verified_kind: None }
     }
 
     /// The modifiers held.
@@ -67,6 +72,13 @@ impl ToolPointer {
     #[must_use]
     pub const fn kind(mut self, kind: PointerKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Sets a device kind explicitly established by the input route, or leaves it unknown.
+    #[must_use]
+    pub const fn verified_kind(mut self, kind: Option<PointerKind>) -> Self {
+        self.verified_kind = kind;
         self
     }
 
@@ -255,6 +267,8 @@ pub(crate) struct ToolRequests {
     pub(crate) drag: Option<DragRequest>,
     /// The pointer tip, from [`ToolContext::tip`].
     pub(crate) tip: Option<Tooltip>,
+    /// Announcements in call order, from [`ToolContext::announce`].
+    pub(crate) announce: Vec<(String, Politeness)>,
 }
 
 /// A drag session a tool asked for: the payload, the extra content some targets read, and the ghost.
@@ -292,7 +306,7 @@ pub struct ToolContext<'a> {
     view_target: Option<ViewTarget>,
     navigation: Option<NavigationOptions>,
     gesture: Option<GestureId>,
-    down: &'a [Key],
+    down: Option<&'a HeldKeys>,
     painter: Option<&'a ContentPainterCx<'a>>,
     style: Option<StyleCx<'a>>,
     env: Option<&'a Env>,
@@ -301,6 +315,8 @@ pub struct ToolContext<'a> {
     requests: ToolRequests,
     over_drop_target: bool,
     pointer_moved: bool,
+    /// The context of the pass the host runs the call in, which [`waker`](ToolContext::waker) lends from.
+    ctx: Option<&'a egui::Context>,
     /// How many eases the canvas's tools asked for before this call: the next ease's number.
     eases: u64,
 }
@@ -353,7 +369,7 @@ impl<'a> ToolContext<'a> {
             view_target: None,
             navigation: None,
             gesture: None,
-            down: &[],
+            down: None,
             caps_lock: false,
             invert_wheel_zoom: false,
             painter: None,
@@ -364,8 +380,29 @@ impl<'a> ToolContext<'a> {
             requests: ToolRequests::default(),
             over_drop_target: false,
             pointer_moved: false,
+            ctx: None,
             eases: 0,
         }
+    }
+
+    /// The pass's context, which [`waker`](Self::waker) lends from; the host sets it.
+    #[must_use]
+    pub(crate) fn in_pass(mut self, ctx: &'a egui::Context) -> Self {
+        self.ctx = Some(ctx);
+        self
+    }
+
+    /// A waker of the canvas's window, for work the tool started that ends outside a pass (a render on a worker, a
+    /// stroke the engine applies later): the tool keeps the waker, never the context. `None` in a context built by
+    /// hand.
+    pub fn waker(&self) -> Option<Waker> {
+        self.ctx.map(Waker::of_pass)
+    }
+
+    /// Announces `text` to assistive technology with `politeness`, after the call (a stroke the engine refused, the
+    /// layer under the pointer). The same announcement made again in a frame is said once.
+    pub fn announce(&mut self, text: impl Into<String>, politeness: Politeness) {
+        self.requests.announce.push((text.into(), politeness));
     }
 
     /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
@@ -433,10 +470,10 @@ impl<'a> ToolContext<'a> {
         self
     }
 
-    /// The keys held now.
+    /// The keys held now; a context built without them holds none.
     #[must_use]
-    pub fn down(mut self, down: &'a [Key]) -> Self {
-        self.down = down;
+    pub fn down(mut self, down: &'a HeldKeys) -> Self {
+        self.down = Some(down);
         self
     }
 
@@ -724,7 +761,14 @@ impl<'a> ToolContext<'a> {
     /// reads `held(Key::Space)` on every drag. The host withholds Space from the app's shortcuts while a gesture
     /// runs, so a momentary Hand does not take over mid-drag.
     pub fn held(&self, key: Key) -> bool {
-        self.down.contains(&key)
+        self.down.is_some_and(|down| down.contains(key))
+    }
+
+    /// Whether `chord` is held now, matched as a shortcut's press is: a rebindable hold (a chord with modifiers, a
+    /// shifted symbol on the user's layout) reads it instead of [`held`](Self::held). The modifiers of `also` that
+    /// `chord` lacks may be held too: a hold whose stroke Shift snaps passes `Mods::SHIFT`.
+    pub fn held_chord(&self, chord: &Chord, also: Mods) -> bool {
+        self.down.is_some_and(|down| down.holds(chord, also))
     }
 
     /// Labelled values to show beside the pointer this pass (a marquee's W and H). The last request of a pass wins.
@@ -814,6 +858,10 @@ pub struct ToolClaims {
     pub nudges: bool,
     /// An active gesture owns the view and suppresses canvas wheel navigation.
     pub(crate) freeze_wheel: bool,
+    /// On a canvas with a view, the wheel turned with Shift, Ctrl or Cmd held reaches [`CanvasTool::wheel`] instead
+    /// of moving the view (a brush's size and hardness); an unmodified wheel still moves the view. Unclaimed, the
+    /// view takes every share.
+    pub modified_wheel: bool,
     /// The tool takes a lone Alt tap, delivered as [`ToolKey::AltTap`].
     pub alt_tap: bool,
     /// Single chords the tool takes while the rest of the keyboard stays the app's, delivered as [`ToolKey::Kept`].
@@ -822,7 +870,15 @@ pub struct ToolClaims {
 
 impl ToolClaims {
     /// No keys: every key stays the app's.
-    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, freeze_wheel: false, keys: &[] };
+    pub const NONE: ToolClaims =
+        ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, freeze_wheel: false, modified_wheel: false, keys: &[] };
+
+    /// The same claims with the modified wheel on a canvas with a view.
+    #[must_use]
+    pub const fn modified_wheel(mut self) -> Self {
+        self.modified_wheel = true;
+        self
+    }
 
     /// The same claims with the single chords `keys`.
     #[must_use]
@@ -953,7 +1009,8 @@ pub trait CanvasTool {
 
     /// A raw wheel share over a canvas without a view, at `pointer` in the canvas's space; true when the tool used it.
     /// Use `cx.invert_wheel_zoom` to invert a zoom gesture, keeping panning direction intact. A canvas with a view
-    /// moves its view with the wheel and never calls this. Default: `false`.
+    /// moves its view with the wheel and calls this only for a share turned with Shift, Ctrl or Cmd held while the
+    /// tool claims it ([`ToolClaims::modified_wheel`]). Default: `false`.
     fn wheel(&mut self, wheel: &craft_behavior::Wheel, pointer: Pos2, cx: &mut ToolContext<'_>) -> bool {
         let _ = (wheel, pointer, cx);
         false
@@ -962,10 +1019,30 @@ pub trait CanvasTool {
     /// Whether a press of `button` with `mods` held starts a gesture with this tool. A gesture keeps its button
     /// until that button comes up. A brush takes the primary button, and the secondary while Alt is held (the
     /// resize chord). On a canvas with a view the middle button never reaches `takes`: the canvas turns every middle
-    /// press into a pan or an autoscroll before the host asks. On a canvas without a view a middle press is a tool
+    /// press into a pan or an autoscroll before the host asks, unless its navigation leaves the middle button to the
+    /// tool ([`MiddlePress::Tool`](super::MiddlePress::Tool)). On a canvas without a view a middle press is a tool
     /// press and reaches `takes` like any other. Default: the primary button.
     fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
         button == PointerButton::Primary
+    }
+
+    /// As a stand-in ([`ToolHost::stand_in`](super::ToolHost::stand_in)): whether it takes over a running drag of the
+    /// selected tool, pressed with no modifier and held with `button`, once its key goes down mid-drag with `mods`
+    /// held (a 3D view's Ctrl+Alt camera pan during a brush stroke). The host ends the selected tool's gesture where the
+    /// pointer is, as its release does, and starts the stand-in's there with a press of `button`; the stand-in keeps
+    /// the gesture until the button comes up, whatever keys are let go meanwhile. A canvas opts in through the stand-in
+    /// it hands the host. Default: `false`.
+    fn takes_over(&self, _button: PointerButton, _mods: Mods) -> bool {
+        false
+    }
+
+    /// Whether a secondary press with `mods` held that this tool takes only moves the view (the momentary Hand's pan, a
+    /// 3D view's right-drag orbit): its drag is the tool's, and a release within the click distance still asks for the
+    /// canvas menu ([`ToolHostResponse::context`](super::ToolHostResponse::context)), as a secondary click the tool does
+    /// not take does. A secondary press the tool takes for its own work (a Polygonal Lasso's retract, a dropper's pick)
+    /// asks for no menu. Default: `false`.
+    fn secondary_navigates(&self, _mods: Mods) -> bool {
+        false
     }
 
     /// With a stand-in's key held ([`ToolHost::stand_in`](super::ToolHost::stand_in)) and no gesture running, whether
@@ -1087,6 +1164,14 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (**self).takes(button, mods)
+    }
+
+    fn takes_over(&self, button: PointerButton, mods: Mods) -> bool {
+        (**self).takes_over(button, mods)
+    }
+
+    fn secondary_navigates(&self, mods: Mods) -> bool {
+        (**self).secondary_navigates(mods)
     }
 
     fn lends(&self, cx: &ToolContext<'_>) -> bool {

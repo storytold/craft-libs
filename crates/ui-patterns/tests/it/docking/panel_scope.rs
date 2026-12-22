@@ -48,11 +48,13 @@ impl PanelSpecs<usize> for Specs {
     }
 }
 
-/// What the scoped panel took and the buttons focus is put on.
+/// What the scoped panel took, in its body and in its header tools, and the buttons focus is put on.
 #[derive(Clone, Default)]
 struct Seen {
     panel: Rc<Cell<usize>>,
+    header: Rc<Cell<usize>>,
     buttons: [Rc<Cell<Option<Id>>>; 2],
+    tool: Rc<Cell<Option<Id>>>,
 }
 
 struct Panels(Seen);
@@ -66,6 +68,15 @@ impl DockPanels<usize> for Panels {
             }
         }
         seen.buttons[*panel - 1].set(Some(Button::new(format!("Button {panel}")).show(ui).id));
+    }
+
+    fn group_header(&mut self, panels: &[usize], active: usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if panels[active] == SCOPED {
+            while cx.take_command::<PanelCommand>().is_some() {
+                self.0.header.set(self.0.header.get() + 1);
+            }
+            self.0.tool.set(Some(Button::new("Tool").show(ui).id));
+        }
     }
 }
 
@@ -94,4 +105,25 @@ fn a_panel_scoped_binding_fires_only_with_focus_in_its_panel() {
     assert!(seen.panel.get() == 1 && !app, "with focus in the scoped panel its binding fires, not the app's: app fired {app}");
     let app = press(&mut fixture, 2);
     assert!(seen.panel.get() == 1 && app, "with focus elsewhere the app's binding fires, not the panel's: app fired {app}");
+}
+
+/// A tool the scoped panel shows in its group's header is inside the panel's scope: with key focus on it the panel's
+/// binding fires and reaches the header, not the app's binding of the same chord.
+#[trial]
+fn a_panel_scoped_binding_fires_with_focus_on_its_header_tool() {
+    let seen = Seen::default();
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1], 0), Node::tabs(vec![2], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let (mut panels, specs) = (Panels(seen.clone()), Tracked::new(Specs));
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    request(fixture.ctx(), FocusTarget::Id(seen.tool.get().expect("the scoped panel's header tool ran")));
+    fixture.settle();
+    let _ = take_output(fixture.ctx());
+    fixture.key(Key::P, Modifiers::COMMAND | Modifiers::ALT);
+    fixture.settle();
+    let app = take_output(fixture.ctx()).fired.iter().any(|fired| fired.command == CommandRef::from(AppCommand::Publish));
+    assert!(seen.header.get() == 1 && !app, "with focus on the header tool the panel's binding fires there: app fired {app}");
 }

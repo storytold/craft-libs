@@ -22,7 +22,12 @@ pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
-    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+    // Only a pointer activation or a reported click can be cleared here. Keep routing
+    // keyboard and accessibility intents even on passes with neither.
+    if (core.activation.is_some() || core.response.flags.contains(egui::response::Flags::CLICKED))
+        && !core.activation.is_some_and(|activation| activation.by_key)
+        && super::label::click_blocked(core)
+    {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }
@@ -68,8 +73,11 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
         let core = v.core();
         // Typing in a dialog whose Escape closes it ends with the dialog: the typing is cancelled and the Escape is
         // left for the dialog, so one Escape cancels both (`focus::escape_closes_dialog`).
-        let dialog_escape =
-            !core.escape_to_list && matches!(input, Input::Text) && core.intents.untaken(&Intent::Cancel) && focus::escape_closes_dialog(&core.ctx);
+        let dialog_escape = !core.escape_to_list
+            && matches!(input, Input::Text)
+            && core.intents.untaken(&Intent::Cancel)
+            && focus::escape_closes_dialog(&core.ctx)
+            && !focus::escape_leaves_dialog_fields(&core.ctx);
         let escapes = !core.escape_to_list && !crate::runtime::keys::focus_in_modal_dialog(&core.ctx);
         let reason = if dialog_escape {
             // A dialog that keeps typing on Escape (`FocusPolicy::escape_keeps_typing`) commits it instead.
@@ -137,17 +145,17 @@ pub(crate) fn secondary_click(core: &CxCore<'_>) -> bool {
 /// not take. The request is at the part under the pointer for a release, at the active part for the intent, at the
 /// named part for the AccessKit request, else at the component.
 pub(crate) fn record_context(core: &CxCore<'_>) {
-    let part = if core.intents.untaken(&Intent::ContextMenu) {
-        focus::active_part(&core.ctx, core.id)
+    let (part, source) = if core.intents.untaken(&Intent::ContextMenu) {
+        (focus::active_part(&core.ctx, core.id), keys::ContextSource::KeyOrAccess)
     } else if let Some(part) = core.intents.access_context() {
-        Some(part)
+        (Some(part), keys::ContextSource::KeyOrAccess)
     } else if secondary_click(core) {
-        core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index })
+        (core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index }), keys::ContextSource::Pointer)
     } else {
         return;
     };
     let part = part.and_then(|part| core.results.get(&(part.key, part.index)).map(|result| (part, result.rect)));
-    keys::request_context(&core.ctx, core.id, part.map_or(core.rect, |(_, rect)| rect), part.map(|(part, _)| part));
+    keys::request_context(&core.ctx, core.id, part.map_or(core.rect, |(_, rect)| rect), part.map(|(part, _)| part), source);
 }
 
 /// Writes back what the component left untaken, and its state-dependent claims for the next frames.
