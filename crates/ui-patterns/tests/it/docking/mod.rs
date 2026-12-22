@@ -37,6 +37,7 @@ pub(crate) mod sources;
 
 pub(crate) mod app_modal;
 pub(crate) mod columns;
+pub(crate) mod delete_workspace_button;
 pub(crate) mod dock_back;
 pub(crate) mod documents;
 pub(crate) mod group_view;
