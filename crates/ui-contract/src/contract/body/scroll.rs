@@ -70,6 +70,21 @@ pub(super) fn placed_offset(offset: ScrollPos, pixels_per_point: f32) -> Vec2 {
     Vec2::new(place(offset.x), place(offset.y))
 }
 
+/// A reveal asks for a move from where the content is painted, but a fractional scroll offset can
+/// round the jump short of that edge. In that case move one more physical pixel, only if there is
+/// room on the far side of the control. An item as tall as the view must not bounce between edges.
+pub(super) fn reveal_offset(from: ScrollPos, by: Vec2, spare: Vec2, pixels_per_point: f32) -> ScrollPos {
+    let mut to = ScrollPos { x: from.x + f64::from(by.x), y: from.y + f64::from(by.y) };
+    let moved = placed_offset(to, pixels_per_point) - placed_offset(from, pixels_per_point);
+    let pixel = 1.0 / pixels_per_point;
+    let extra = |asked: f32, placed: f32, room: f32| {
+        if room >= pixel && (asked - placed) * asked > 0.0 { f64::from(pixel.copysign(asked)) } else { 0.0 }
+    };
+    to.x += extra(by.x, moved.x, spare.x);
+    to.y += extra(by.y, moved.y, spare.y);
+    to
+}
+
 /// Where the keyed children of a scroll area started in the last real run that laid its content out, from the
 /// content's start, with the view that run showed: the area's record for `BodyCx::child_at_view_start` and the room
 /// past the end (`PastEnd`) of a measuring run.
@@ -212,6 +227,15 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
         let state = crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll"));
         ScrollPos { x: state.offset.0, y: state.offset.1 }
     })
+}
+
+/// Whether the scrolling body `owner` is still bringing a `Lazy` child into view (`Lazy::reveal`): the request waits
+/// for the body's next pass, or the glide has not reached the child yet. Once it reads false after a reveal, the pass
+/// that ended the glide ran the child where it shows: a host that holds an automation request on a control inside the
+/// child waits for this.
+pub fn scroll_revealing(ctx: &Context, owner: Id) -> bool {
+    crate::contract::steps::scroll_owner::child_reveal_queued(ctx, owner)
+        || crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll")).glide.is_some()
 }
 
 /// Clears a body's retained scroll position and pending moves. Its next layout starts at the top.
@@ -378,7 +402,7 @@ impl BodyHooks<'_> {
             use crate::contract::Pointer as _;
             let core = pass.core();
             let overlay = scroll_of(props).is_some_and(|scroll| scroll.overlay_hides_at_rest());
-            for (bar, span) in self.scroll_geometry(props, view, rtl, tokens) {
+            for (bar, span) in self.scroll_geometry(props, view, tokens) {
                 let overflow = span.content.end - span.content.start > span.visible.end - span.visible.start;
                 // An overlay bar shows while the pointer is over the container, or keeps the press that drags it, unless
                 // it shows at rest.
@@ -387,7 +411,8 @@ impl BodyHooks<'_> {
                     continue;
                 }
                 let state = core.scroll_bar_state(bar.key);
-                ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, rtl, &span, &state));
+                let bar_rtl = if bar.axis == Axis::Y { self.frame_rtl } else { rtl };
+                ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, bar_rtl, &span, &state));
             }
         }
     }
@@ -429,7 +454,7 @@ impl BodyHooks<'_> {
     /// AccessKit scroll actions aimed at the container's node, applied to `offset`: a page along an axis, or an offset.
     fn access_scroll(&self, scroll: Scroll, offset: &mut ScrollPos, core: &mut CxCore<'_>) {
         use craft_behavior::{AccessAction as Action, AccessData as ActionData};
-        let rtl = core.env.direction().is_rtl();
+        let rtl = core.flow.is_rtl();
         let view = self.last.view.map_or(Vec2::ZERO, |view| self.shown_view(scroll, rect_of(view)).size());
         while let Some(request) = core.intents.take_scroll_access(false) {
             let (vertical, toward_end) = match request.action {
@@ -461,8 +486,8 @@ impl<'b> BodyHooks<'b> {
     /// The offset a drag held in an edge band of the view scrolls the body to from `from`, by the frame's time. The
     /// body takes the step only while no scroller inside it took one this pass (`reorder::edge_step_taken`), and marks
     /// it taken so a body around it does not step too. `None` when nothing moves, a rerun pass of a frame included: it
-    /// has no elapsed time.
-    pub(super) fn edge_step_body(&self, scroll: Scroll, ctx: &Context, from: ScrollPos) -> Option<ScrollPos> {
+    /// has no elapsed time. Content that flows right to left (`rtl`) scrolls on toward the left edge.
+    pub(super) fn edge_step_body(&self, scroll: Scroll, ctx: &Context, from: ScrollPos, rtl: bool) -> Option<ScrollPos> {
         use crate::contract::reorder;
         if !crate::runtime::drag::running(ctx) || reorder::edge_step_taken(ctx) {
             return None;
@@ -476,7 +501,8 @@ impl<'b> BodyHooks<'b> {
         }
         let max = self.max_offset(view.size());
         let unit = |on: bool, at: f32, len: f32, room: f64| if on && room > 0.0 { reorder::edge_step(len, self.row, at, 1.0) } else { 0.0 };
-        let x = unit(scroll.horizontal_on(), pos.x - view.min.x, view.width(), max.x);
+        let from_start = if rtl { view.max.x - pos.x } else { pos.x - view.min.x };
+        let x = unit(scroll.horizontal_on(), from_start, view.width(), max.x);
         let y = unit(scroll.vertical_on(), pos.y - view.min.y, view.height(), max.y);
         if x == 0.0 && y == 0.0 {
             return None;
@@ -497,8 +523,11 @@ impl<'b> BodyHooks<'b> {
         view_within(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.strip)
     }
 
-    pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, rtl: bool, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
+    /// The tracks and spans of the scroll bars of the body rect `view`. The vertical bar stands at the body's end
+    /// edge in the direction the regions stand in (`frame_rtl`), so not under a label before the control.
+    pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
         let Some(scroll) = scroll_of(props) else { return Vec::new() };
+        let rtl = self.frame_rtl;
         // While the strips show, only their arrows are painted. An invisible track would compete for their hover.
         if self.strips(scroll, view).is_some() {
             return Vec::new();
@@ -525,10 +554,10 @@ impl<'b> BodyHooks<'b> {
         }
         if h_on {
             let outer = view.max.y + past.y;
-            let track = Rect::from_min_max(
-                Pos2::new(view.min.x, outer - thickness),
-                Pos2::new(view.max.x - if v_on && !scroll.has_overlay() { thickness } else { 0.0 }, outer),
-            );
+            // It leaves the corner to a vertical bar, which stands at the end edge.
+            let corner = if v_on && !scroll.has_overlay() { thickness } else { 0.0 };
+            let (left, right) = if rtl { (view.min.x + corner, view.max.x) } else { (view.min.x, view.max.x - corner) };
+            let track = Rect::from_min_max(Pos2::new(left, outer - thickness), Pos2::new(right, outer));
             let content = f64::from(ex).max(f64::from(view.width()));
             let span = ScrollSpan::new(0.0..content, self.offset.x..self.offset.x + f64::from(view.width()));
             bars.push((Bar { key: SCROLL_X, axis: Axis::X, track }, span));

@@ -8,6 +8,9 @@ use skrifa::raw::tables::name::{Name, NameRecord};
 use skrifa::raw::{FileRef, TableProvider};
 use skrifa::string::{LocalizedString, StringId};
 
+use crate::FontFileError;
+use crate::confined::{self, Confinement, FoundIn};
+
 /// Where a face comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -123,6 +126,8 @@ pub struct FaceInfo {
     pub(crate) indexed_stamp: IndexedStamp,
     /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
     pub(crate) hidden: bool,
+    /// The confined folders its file was found in, which it is read from.
+    pub(crate) found_in: FoundIn,
 }
 
 impl FaceInfo {
@@ -137,6 +142,34 @@ impl FaceInfo {
     /// last read the file; `None` for a face added as bytes or one whose file the catalog has no record of.
     pub fn file_revision(&self) -> Option<u64> {
         self.indexed_stamp.observed()
+    }
+
+    /// Opens the face's file, for a caller that reads it itself in place of [`crate::Catalog::load`]. Opening
+    /// [`FaceInfo::path`] again can give another file than the scan found. This gives the file only when what was opened
+    /// is a regular file and, for a face found in a confined folder ([`crate::Catalog::set_confined_dirs`]), one inside a
+    /// confined folder. It doesn't wait for a writer when the path names a FIFO. A Mac suitcase font's own data is empty:
+    /// its fonts are in the resource fork, which [`crate::Catalog::load`] reads.
+    ///
+    /// # Errors
+    ///
+    /// [`FontFileError::Gone`] for a face added as bytes, [`FontFileError::NotAFont`] when the path names something
+    /// other than a regular file, and [`FontFileError::Io`] when the file can't be opened, or is outside the confined
+    /// folders (`PermissionDenied`).
+    pub fn open_file(&self) -> Result<std::fs::File, FontFileError> {
+        let path = self.path.as_deref().filter(|_| self.blob.is_none()).ok_or(FontFileError::Gone)?;
+        confined::open_font(path, self.confinement())
+    }
+
+    pub(crate) fn confinement(&self) -> Option<&Confinement> {
+        self.found_in.0.as_ref()
+    }
+
+    /// Whether the face's file is still the one the catalog read the face from (its size and modification time), so
+    /// what a caller has just read from the file belongs to this face. Looks at the file's metadata. True for a face
+    /// added as bytes; false when the file is gone, or when it changed while the catalog read it.
+    pub fn is_file_current(&self) -> bool {
+        let Some(path) = &self.path else { return true };
+        self.indexed_stamp.for_fallback().is_some_and(|indexed| crate::catalog::FileStamp::now(path).is_some_and(|now| now.hash() == indexed))
     }
 }
 
@@ -575,6 +608,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         blob: None,
         indexed_stamp: IndexedStamp::default(),
         hidden: false,
+        found_in: FoundIn::default(),
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
@@ -690,68 +724,37 @@ pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: O
 /// and `OS/2` tables, at most `max_read` bytes in all: a scan opens thousands of files, many of
 /// them megabytes long. A Mac suitcase font's `sfnt` resources are read instead.
 pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face> {
+    confined_faces(path, max_read, source, None).unwrap_or_default()
+}
+
+/// [`file_faces`] of a file found under `confinement`: an error when the file can't be opened or is outside its folders.
+pub(crate) fn confined_faces(path: &Path, max_read: u64, source: Source, confinement: Option<&Confinement>) -> Result<Vec<Face>, FontFileError> {
     if crate::suitcase::is_suitcase(path) {
         if crate::suitcase::fork_len(path) > max_read {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut faces = Vec::new();
         let file_bytes = Some(crate::suitcase::fork_len(path));
-        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path)) {
+        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path, confinement)?) {
             for mut face in data_faces(&font, 1, Some(path), source) {
                 face.info.index = resource;
                 face.info.file_bytes = file_bytes;
                 faces.push(face);
             }
         }
-        return faces;
+        return Ok(faces);
     }
-    // A path that names something other than a regular file now (a FIFO swapped in after the caller's check) is read
-    // as no font.
-    match open_nonblocking(path) {
-        Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => reader_faces(file, MAX_FACES, max_read, path, source),
-        _ => vec![],
-    }
+    Ok(reader_faces(confined::open_font(path, confinement)?, MAX_FACES, max_read, path, source))
 }
 
 /// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
-/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets, 0x80 on Linux MIPS
-/// and on Haiku, 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain one on any other target.
 pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            any(target_arch = "mips", target_arch = "mips32r6", target_arch = "mips64", target_arch = "mips64r6")
-        ))]
-        o.custom_flags(0x80);
-        #[cfg(target_os = "haiku")]
-        o.custom_flags(0x80);
-        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
-        o.custom_flags(0x4000);
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            not(any(
-                target_arch = "mips",
-                target_arch = "mips32r6",
-                target_arch = "mips64",
-                target_arch = "mips64r6",
-                target_arch = "sparc",
-                target_arch = "sparc64"
-            ))
-        ))]
-        o.custom_flags(0o4000);
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly"
-        ))]
-        o.custom_flags(0x4);
+        o.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
     }
     o.open(path)
 }

@@ -4,7 +4,7 @@
 
 use super::{Erased, ErasedPass, Host, HostCx, LeafHooks, Measuring, ShapeHooks, ShowAt, TypeFacts, blank_core, paint_ui};
 use crate::contract::PaintUi;
-use crate::contract::cx::{CxCore, PartsCx, gesture_key};
+use crate::contract::cx::{CxCore, PartsCx};
 use crate::contract::steps::{self, MeasureIn, PartsStep, ShapeKind};
 use crate::contract::{
     Access, BodyCx, Collection, Common, Component, Container, Cx, Inner, Internal, ItemFn, Meta, OverlayUi, Resolved, Show, TipFn, Validity, ValueOf,
@@ -19,7 +19,7 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::reads::{self, BindKey};
 use crate::style::{Flags, StateSet, StyleCx, StyleView, UiTokens};
-use craft_behavior::{EditEvent, Flow, Gesture, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
+use craft_behavior::{EditEvent, Flow, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
 use craft_theme::Variant;
 use egui::{Context, Id, Rect, Ui, Vec2};
 use std::collections::HashMap;
@@ -331,6 +331,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.comp.wheel_notch()
     }
 
+    fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)> {
+        self.comp.wheel_gate()
+    }
+
     fn bound(&mut self) -> (bool, bool) {
         self.comp.bind().map_or((false, false), |bind| (true, bind.reset_value().is_some()))
     }
@@ -354,7 +358,8 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         let measure = steps::measure_cx::<C>(input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
         let geometry = self.hooks.geometry(self.comp, &measure, (rect, content_rect), rtl);
         let mut pcx = PartsCx {
-            clip: self.cx.core.clip,
+            // The core's clip is set after the parts are sensed; the parts read the clip they are shown under now.
+            clip: input.ui.clip_rect(),
             content_rect,
             flow,
             decls: &mut parts.decls,
@@ -362,7 +367,6 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
             scrolls: &mut parts.scrolls,
             text: &mut parts.text,
             last_state: last,
-            gesture_running: self.cx.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(id)).is_running(),
             measure,
             items: geometry,
             stage: Some((&*self.cx.core.memory, id)),
@@ -673,6 +677,9 @@ pub(crate) fn next_id<C: Component>(comp: &C, ui: &Ui) -> Id {
 /// registering it, and returns its output's unshown form. Its shown life ends at once: the first pass it shows
 /// nothing forgets its layer and drops its shown and press entries, so a reopen is a first pass. `None` when it
 /// shows, or when its output has no unshown form.
+// Kept out of `show_container`: opt-level 2 inlines it there, so its copy of the props would stay on the stack while
+// the body's children run.
+#[inline(never)]
 fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
     let props = comp.props(Internal::new());
     if matches!(props.mount, crate::contract::Mount::Inline | crate::contract::Mount::Pane(_) | crate::contract::Mount::Window { .. }) {
@@ -930,7 +937,7 @@ pub(crate) struct MemberPrep<C: Component> {
 
 /// Steps 1, 2, 4 (read only) and 7 of the member `id` at `row`; `hovered` is the arena's hover of the member this pass,
 /// which `PartsCx::hovered` reads.
-pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hovered: bool, mut item: C) -> MemberPrep<C> {
+pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (Rect, Rect), hovered: bool, mut item: C) -> MemberPrep<C> {
     let ctx = ui.ctx();
     let mut common = std::mem::take(item.common_mut(Internal::new()));
     let tooltip = common.tooltip.take();
@@ -947,7 +954,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hov
         let content_rect = flow.inset(item.padding(row, &style));
         let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
         let mut pcx = PartsCx {
-            clip: ui.clip_rect(),
+            clip,
             content_rect,
             flow,
             decls: &mut parts.decls,
@@ -955,7 +962,6 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hov
             scrolls: &mut parts.scrolls,
             text: &mut parts.text,
             last_state: (hovered, false),
-            gesture_running: false,
             measure: steps::measure_cx::<C>(&input, &style, &resolved, shown.as_deref()),
             items: None,
             stage: None,
@@ -1074,7 +1080,7 @@ pub(crate) fn member_show<C: Show>(
         #[cfg(feature = "testing")]
         crate::runtime::measure::count_access_build(&ctx);
         item.access(&mut access, &cx);
-        let member_node = report_member(cx.core, &access, node, C::ROLE);
+        let member_node = report_member(cx.core, &access, node, C::ROLE, tooltip.as_ref());
         let paint = cx.core.paint.borrow();
         steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node);
     }
@@ -1084,8 +1090,15 @@ pub(crate) fn member_show<C: Show>(
 }
 
 /// The member's own sub-node of the collection's node: the facts the item's `access` declared, its row's place and
-/// flags. Returns the node's id, which its parts' nodes attach to.
-fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: crate::contract::Role) -> Id {
+/// flags. Returns the node's id, which its parts' nodes attach to. `tooltip` is the member's own, which its prepare
+/// took out of its props.
+fn report_member(
+    core: &CxCore<'_>,
+    access: &Access,
+    node: &MemberNode,
+    role: crate::contract::Role,
+    tooltip: Option<&crate::contract::Tooltip>,
+) -> Id {
     use crate::runtime::access::{Name, SubDecl, SubNode};
     let name = match &access.name {
         Name::FromLabel => Name::Text(core.paint.borrow().elided.clone().unwrap_or_else(|| core.resolved.label.to_owned())),
@@ -1122,7 +1135,12 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
         parent: node.parent,
     };
     crate::runtime::access::report_sub(&core.ctx, &decl);
-    crate::runtime::access::sub_node_id(node.owner, node.part)
+    let id = crate::runtime::access::sub_node_id(node.owner, node.part);
+    // A member with a tooltip has a hint, as a component with one does: the member node is the item's only node.
+    if tooltip.is_some_and(|tip| !core.env.resolve(&tip.spec().text).as_str().is_empty()) {
+        crate::runtime::egui::access::note_hinted(&core.ctx, id);
+    }
+    id
 }
 
 /// The tooltip of a hovered member: its hovered part's, else its own. A part's subject is keyed by the member, so two
