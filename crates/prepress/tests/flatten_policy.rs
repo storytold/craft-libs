@@ -603,24 +603,28 @@ fn a_converted_gradient_is_right_between_its_stops() {
     assert!(worst <= 8.0, "off by {worst} of 255");
 }
 
-/// The same in a picture of more spots than are separated, which is painted in process color.
+/// The same in a picture whose items name more spots than are separated, which is painted in
+/// process color.
 #[test]
 fn a_gradient_in_a_picture_painted_in_process_color_is_right_between_its_stops() {
     let mut inks = InkSet::new();
     let spots: Vec<InkId> = (0..36)
         .map(|i| inks.add(Ink::Spot(Spot { name: format!("Cyan {i}"), alternate: Alternate::Cmyk([1.0, 0.0, 0.0, 0.0]), solidity: None })).unwrap())
         .collect();
-    let color = |t: f32| InkColor::Tints(spots.iter().map(|id| (*id, t)).collect());
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    let color = |t: f32| InkColor::Tints(spots.iter().take(9).map(|id| (*id, t)).collect());
     let geometry =
         GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
-    let shade = Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.2))], geometry };
-    let source = drawn(&inks, &[vec![group(0.5, false, vec![fill(square(10.0, 10.0, 90.0, 90.0), shade, false)])]]);
-    let (out, _) = listed(&source, limited(), PdfVersion::Pdf14);
+    // All the spots are under a gradient of nine, with magenta at 50% over it.
+    let mut items: Vec<Item> = (0..36).map(|i| fill(all(), solid(&inks, 4 + i, 1.0), false)).collect();
+    items.push(fill(all(), Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.9))], geometry }, false));
+    items.push(group(0.5, false, vec![fill(all(), solid(&inks, 1, 1.0), false)]));
+    let (out, _) = listed(&drawn(&inks, &[items]), limited(), PdfVersion::Pdf14);
     for x in [14, 18, 24, 32, 46, 68] {
         let [got] = values(&out, 0, &inks, [(x, 50)]);
-        let tint = (f64::from(x) + 1.0 - 10.0) / 80.0 * 0.2;
-        let want = (1.0 - (1.0 - tint).powi(36)) / 2.0 * 255.0;
-        assert!((f64::from(got[0]) - want).abs() <= 5.0, "at {x}: {got:?}, expected {want}");
+        let tint = (f64::from(x) + 1.0 - 10.0) / 80.0 * 0.9;
+        let want = (1.0 - (1.0 - tint).powi(9)) / 2.0 * 255.0;
+        assert!((f64::from(got[0]) - want).abs() <= 6.0, "at {x}: {got:?}, expected {want}");
     }
 }
 

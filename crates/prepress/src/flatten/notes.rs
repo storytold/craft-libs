@@ -19,6 +19,9 @@ pub(super) struct StrokeNote {
     pub transform: Affine,
 }
 
+/// The address of an image's samples, their channels, and the value of an empty one.
+type ChannelKey = (usize, usize, u8);
+
 /// Notes on one page's [`DisplayList`](super::DisplayList).
 #[derive(Debug, Default)]
 pub(super) struct PageNotes {
@@ -31,7 +34,7 @@ pub(super) struct PageNotes {
     /// Soft masks of images that fade ([`fades`]), by address, held likewise.
     fading: HashMap<usize, Arc<[u8]>>,
     /// What [`Self::used_channels`] found, by address, channels and empty value, held likewise.
-    used: RefCell<HashMap<(usize, usize, u8), (Arc<[u8]>, Vec<bool>)>>,
+    used: RefCell<HashMap<ChannelKey, (Arc<[u8]>, Vec<bool>)>>,
 }
 
 impl PageNotes {
