@@ -12,6 +12,7 @@ use std::fmt;
 
 use craft_xml::{El, Node};
 
+use crate::model::GraphicKind;
 use crate::{DOM_VERSION, Props, designmap_xml_with_pi};
 
 /// An IDML version a package can be written for, oldest first.
@@ -68,8 +69,7 @@ pub struct Feature {
     /// [`ExportVersion::V16_0`]: only the current version is written with it.
     pub since: ExportVersion,
     names: &'static [Name],
-    /// Properties and the values that turn the feature off ([`Feature::is_off`]).
-    off: &'static [(&'static str, &'static str)],
+    off: Off,
 }
 
 /// A property here is an attribute or a child of `<Properties>`, as in [`Props`]; its owner is the
@@ -80,6 +80,48 @@ enum Name {
     Property(Option<&'static str>, &'static str),
     /// Every property whose name starts so.
     Family(Option<&'static str>, &'static str),
+}
+
+/// When an element that has names of a feature doesn't use it.
+#[derive(Debug, PartialEq, Eq)]
+enum Off {
+    Never,
+    /// It states at least one of these properties, and each one it states has this value.
+    Stated(&'static [(&'static str, &'static str)]),
+    /// It isn't a cell that shows a graphic, and doesn't state that it clips one: a text cell or
+    /// a cell style can hold the options of a graphic cell without being one.
+    NotGraphicCell,
+}
+
+impl Off {
+    fn holds(&self, el: &El) -> bool {
+        match self {
+            Off::Never => false,
+            Off::Stated(values) => {
+                let mut stated = values.iter().filter_map(|(key, off)| el.value(key).map(|v| v == *off)).peekable();
+                stated.peek().is_some() && stated.all(|off| off)
+            }
+            Off::NotGraphicCell => el.boolean("ClipContentToGraphicCell") != Some(true) && !is_graphic_cell(el),
+        }
+    }
+}
+
+/// Is `el` a cell with a graphic in it? No attribute this crate knows marks a graphic cell, so a
+/// text cell with a graphic anchored in its text counts too. A graphic in a nested table doesn't.
+fn is_graphic_cell(el: &El) -> bool {
+    if el.local() != "Cell" {
+        return false;
+    }
+    let mut open = vec![el];
+    while let Some(el) = open.pop() {
+        for child in el.elements().filter(|e| e.local() != "Table") {
+            if GraphicKind::of(child.local()).is_some() {
+                return true;
+            }
+            open.push(child);
+        }
+    }
+    false
 }
 
 impl Feature {
@@ -93,13 +135,6 @@ impl Feature {
             Name::Property(on, name) => on.is_none_or(|on| on == owner) && *name == property,
             Name::Family(on, prefix) => on.is_none_or(|on| on == owner) && property.starts_with(prefix),
         })
-    }
-
-    /// Does `el` say it doesn't use the feature? It states at least one property of `off`, and
-    /// every one it states has the value that turns the feature off.
-    fn is_off(&self, el: &El) -> bool {
-        let mut stated = self.off.iter().filter_map(|(key, off)| el.value(key).map(|v| v == *off)).peekable();
-        stated.peek().is_some() && stated.all(|off| off)
     }
 
     fn may_be_on(&self, owner: &str) -> bool {
@@ -135,7 +170,7 @@ static FEATURES: &[Feature] = &[
             Name::Property(None, "SplitColumnInsideGutter"),
             Name::Property(None, "SplitColumnOutsideGutter"),
         ],
-        off: &[("SpanColumnType", "SingleColumn")],
+        off: Off::Stated(&[("SpanColumnType", "SingleColumn")]),
     },
     Feature {
         label: "options for each corner",
@@ -150,56 +185,56 @@ static FEATURES: &[Feature] = &[
             Name::Property(None, "BottomRightCornerOption"),
             Name::Property(None, "BottomRightCornerRadius"),
         ],
-        off: &[
+        off: Off::Stated(&[
             ("TopLeftCornerOption", "None"),
             ("TopRightCornerOption", "None"),
             ("BottomLeftCornerOption", "None"),
             ("BottomRightCornerOption", "None"),
-        ],
+        ]),
     },
     // Guide only, 7.0, for this and the next.
     Feature {
         label: "balanced columns",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("TextFramePreference"), "VerticalBalanceColumns")],
-        off: &[("VerticalBalanceColumns", "false")],
+        off: Off::Stated(&[("VerticalBalanceColumns", "false")]),
     },
     Feature {
         label: "keep with previous",
         since: ExportVersion::V8_0,
         names: &[Name::Property(None, "KeepWithPrevious")],
-        off: &[("KeepWithPrevious", "false")],
+        off: Off::Stated(&[("KeepWithPrevious", "false")]),
     },
-    // Dated 7.0. A change with text in it raises the version instead of being left out.
+    // CS5 "What's New": 7.0. A change with text in it raises the version instead of being left out.
     Feature {
         label: "tracked changes",
         since: ExportVersion::V8_0,
         names: &[Name::Element("Change"), Name::Property(Some("Story"), "TrackChanges")],
-        off: &[("TrackChanges", "false")],
+        off: Off::Stated(&[("TrackChanges", "false")]),
     },
     // The CS5 user manual: 7.5, for this and the next.
-    Feature { label: "object export options", since: ExportVersion::V8_0, names: &[Name::Element("ObjectExportOption")], off: &[] },
+    Feature { label: "object export options", since: ExportVersion::V8_0, names: &[Name::Element("ObjectExportOption")], off: Off::Never },
     Feature {
         label: "EPUB splits at a paragraph style",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("ParagraphStyle"), "SplitDocument")],
-        off: &[("SplitDocument", "false")],
+        off: Off::Stated(&[("SplitDocument", "false")]),
     },
     // "Map styles to export tags": CS5.5 and later.
-    Feature { label: "export tags of styles", since: ExportVersion::V8_0, names: &[Name::Element("StyleExportTagMap")], off: &[] },
+    Feature { label: "export tags of styles", since: ExportVersion::V8_0, names: &[Name::Element("StyleExportTagMap")], off: Off::Never },
     // "New Document options": CS6 and later.
     Feature {
         label: "primary text frame",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("DocumentPreference"), "CreatePrimaryTextFrame")],
-        off: &[("CreatePrimaryTextFrame", "false")],
+        off: Off::Stated(&[("CreatePrimaryTextFrame", "false")]),
     },
     // "Text Frame fitting options": CS6 and later, for both this and the next.
     Feature {
         label: "flexible column width",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("TextFramePreference"), "UseFlexibleColumnWidth")],
-        off: &[("UseFlexibleColumnWidth", "false")],
+        off: Off::Stated(&[("UseFlexibleColumnWidth", "false")]),
     },
     Feature {
         label: "text frame auto-sizing",
@@ -212,46 +247,52 @@ static FEATURES: &[Feature] = &[
             Name::Property(Some("TextFramePreference"), "MinimumWidthForAutoSizing"),
             Name::Property(Some("TextFramePreference"), "UseNoLineBreaksForAutoSizing"),
         ],
-        off: &[("AutoSizingType", "Off")],
+        off: Off::Stated(&[("AutoSizingType", "Off")]),
     },
     // "Liquid layouts and Alternate layouts": CS6 and later, for this and the next two.
     Feature {
         label: "liquid page rules",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("Page"), "LayoutRule")],
-        off: &[("LayoutRule", "Off")],
+        off: Off::Stated(&[("LayoutRule", "Off")]),
     },
     Feature {
         label: "liquid guides",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("Guide"), "GuideType")],
-        off: &[("GuideType", "Ruler")],
+        off: Off::Stated(&[("GuideType", "Ruler")]),
     },
     Feature {
         label: "alternate layouts",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("Section"), "AlternateLayout"), Name::Property(Some("Section"), "AlternateLayoutLength")],
-        off: &[],
+        off: Off::Never,
     },
     // Guide only, 10.0. The root group lists every swatch, so it says nothing of groups in use.
     Feature {
         label: "colour groups",
         since: ExportVersion::V10_0,
         names: &[Name::Element("ColorGroup"), Name::Element("ColorGroupSwatch")],
-        off: &[("IsRootColorGroup", "true")],
+        off: Off::Stated(&[("IsRootColorGroup", "true")]),
     },
     // The CC 2015 manual: 11.0, for this and the next.
     Feature {
         label: "paragraph shading",
         since: ExportVersion::V12_0,
         names: &[Name::Family(None, "ParagraphShading")],
-        off: &[("ParagraphShadingOn", "false")],
+        off: Off::Stated(&[("ParagraphShadingOn", "false")]),
     },
     Feature {
-        label: "clipping in graphic cells",
+        label: "graphic cells",
         since: ExportVersion::V12_0,
-        names: &[Name::Property(None, "ClipContentToGraphicCell")],
-        off: &[("ClipContentToGraphicCell", "false")],
+        names: &[
+            Name::Property(None, "ClipContentToGraphicCell"),
+            Name::Property(None, "GraphicTopInset"),
+            Name::Property(None, "GraphicLeftInset"),
+            Name::Property(None, "GraphicBottomInset"),
+            Name::Property(None, "GraphicRightInset"),
+        ],
+        off: Off::NotGraphicCell,
     },
     // "Make all footnotes span across columns": on in new documents of CC 2017, off in documents
     // of earlier versions.
@@ -259,51 +300,51 @@ static FEATURES: &[Feature] = &[
         label: "footnotes that span columns",
         since: ExportVersion::V12_0,
         names: &[Name::Property(Some("FootnoteOption"), "EnableStraddling")],
-        off: &[("EnableStraddling", "false")],
+        off: Off::Stated(&[("EnableStraddling", "false")]),
     },
     // "What's New in InDesign" (and, for this one, the October 2017 release announcement): new in
     // the October 2017 release, 13.0, for this and the next.
-    Feature { label: "endnotes", since: ExportVersion::V14_0, names: &[Name::Element("EndnoteRange")], off: &[] },
+    Feature { label: "endnotes", since: ExportVersion::V14_0, names: &[Name::Element("EndnoteRange")], off: Off::Never },
     Feature {
         label: "paragraph borders",
         since: ExportVersion::V14_0,
         names: &[Name::Family(None, "ParagraphBorder")],
-        off: &[("ParagraphBorderOn", "false")],
+        off: Off::Stated(&[("ParagraphBorderOn", "false")]),
     },
     // "What's New in InDesign": new in the March 2018 release.
     Feature {
         label: "merged paragraph borders and shading",
         since: ExportVersion::V14_0,
         names: &[Name::Property(None, "MergeConsecutiveParaBorders")],
-        off: &[("MergeConsecutiveParaBorders", "false")],
+        off: Off::Stated(&[("MergeConsecutiveParaBorders", "false")]),
     },
     // Guide only, 14.0.
     Feature {
         label: "spacing between paragraphs of one style",
         since: ExportVersion::V14_0,
         names: &[Name::Property(None, "SameParaStyleSpacing")],
-        off: &[("SameParaStyleSpacing", "Nothing")],
+        off: Off::Stated(&[("SameParaStyleSpacing", "Nothing")]),
     },
     // "What's new in InDesign": the November 2019 release (15.0), for this and the next.
-    Feature { label: "SVG graphics", since: ExportVersion::V16_0, names: &[Name::Element("SVG")], off: &[] },
+    Feature { label: "SVG graphics", since: ExportVersion::V16_0, names: &[Name::Element("SVG")], off: Off::Never },
     Feature {
         label: "column rules",
         since: ExportVersion::V16_0,
         names: &[Name::Family(Some("TextFramePreference"), "ColumnRule")],
-        off: &[("ColumnRuleOverride", "false")],
+        off: Off::Stated(&[("ColumnRuleOverride", "false")]),
     },
     // Release notes, version 21.5: header columns and captions in the table setup.
     Feature {
         label: "table header columns",
         since: ExportVersion::V16_0,
         names: &[Name::Property(Some("Table"), "NumHeaderColumns"), Name::Property(Some("Table"), "HeaderColumnsPosition")],
-        off: &[],
+        off: Off::Never,
     },
     Feature {
         label: "table captions",
         since: ExportVersion::V16_0,
         names: &[Name::Property(Some("Table"), "CaptionParagraphCount"), Name::Property(Some("Table"), "CaptionPosition")],
-        off: &[],
+        off: Off::Never,
     },
 ];
 
@@ -372,7 +413,11 @@ pub struct Raised {
 /// - An element newer than the version is left out with its contents, and so is a newer property,
 ///   as an attribute or in `<Properties>`.
 /// - A newer element that holds text, or shows a story, is kept: the version is raised to the
-///   oldest that has it, and [`VersionReport::raised`] says so. Text is never left out.
+///   oldest that has it, and [`VersionReport::raised`] says so. A story's text is
+///   never left out.
+/// - Typed text outside stories, such as an object's alternative text, goes with the feature it
+///   belongs to. [`Dropped::used`] says how many elements used a feature that was left out: warn
+///   about those.
 /// - A reference to an element left out is removed, in whichever part it is; a list of references
 ///   keeps the others. In an `OverrideList` the pair of a parent item left out goes, and a local
 ///   copy left out becomes `n`, which is how the format says there is none.
@@ -461,7 +506,7 @@ fn drop_newer(root: &mut El, dropped: &mut [Dropped], gone: &mut HashSet<String>
                 gone.extend(e.attr("Self").map(str::to_string));
                 if let Some(d) = dropped.iter_mut().find(|d| d.feature.has_element(e.local())) {
                     // What is in an element of the feature is off with it.
-                    let off = if d.feature.has_element(child.local()) { d.feature.is_off(child) } else { d.feature.is_off(e) };
+                    let off = if d.feature.has_element(child.local()) { d.feature.off.holds(child) } else { d.feature.off.holds(e) };
                     d.names.insert(e.local().to_string());
                     d.count += 1;
                     d.used += usize::from(!off);
@@ -482,7 +527,7 @@ fn drop_properties(el: &mut El, dropped: &mut Dropped) {
     if !feature.may_be_on(el.local()) {
         return;
     }
-    let off = feature.is_off(el);
+    let off = feature.off.holds(el);
     let El { name, attrs, children } = el;
     let owner = name.rsplit_once(':').map_or(name.as_str(), |(_, local)| local);
     let mut names = Vec::new();

@@ -128,3 +128,14 @@ fn colour_groups_go_with_their_members_and_the_references_to_both() {
     assert_eq!(report.dropped.iter().map(|d| (d.count, d.used)).collect::<Vec<_>>(), [(4, 2)], "the root group is always there");
     assert_eq!(report.references, 2);
 }
+
+#[test]
+fn the_options_of_a_graphic_cell_are_in_use_only_in_one() {
+    let story = r#"<idPkg:Story DOMVersion="16.0"><Story Self="u1"><Table Self="ut">
+        <Cell Self="uc1" GraphicTopInset="4" /><Cell Self="uc2" GraphicTopInset="4" ClipContentToGraphicCell="false"><Table Self="un"><Cell Self="uc3"><Rectangle Self="ur1"><Image Self="ui1" /></Rectangle></Cell></Table></Cell>
+        <Cell Self="uc4" GraphicTopInset="4" ClipContentToGraphicCell="false"><ParagraphStyleRange><CharacterStyleRange><Rectangle Self="ur2"><Image Self="ui2" /></Rectangle></CharacterStyleRange></ParagraphStyleRange></Cell>
+    </Table></Story></idPkg:Story>"#;
+    let (older, report) = for_version(parts(&[story]), ExportVersion::V10_0);
+    assert!(!older[0].1.to_xml().contains("Graphic"), "{}", older[0].1.to_xml());
+    assert_eq!(report.dropped.iter().map(|d| (d.count, d.used)).collect::<Vec<_>>(), [(3, 1)]);
+}

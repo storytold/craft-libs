@@ -101,8 +101,9 @@ assert_eq!(report.dropped[0].feature.label, "paragraph borders");
 
 - `DOMVersion` is set in every IDML part. Newer elements and properties are left out, and so is
   every reference to an element left out.
-- Text is never left out: a newer element that holds text raises the version to the oldest that has
-  it (`report.written`, and `report.raised` for why).
+- A story's text is never left out: a newer element that holds text raises the version to the oldest
+  that has it (`report.written`, and `report.raised` for why). Typed text outside stories, such as
+  alternative text, goes with the feature it belongs to.
 - `report.dropped` counts, for each feature, the elements that lost something, and how many of them
   used it (`used`): writers state many properties with the value that turns the feature off.
 - Parts for the current version come back unchanged.
