@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: Page keys in a multi-line field don't page the form around it
+
+- Page Up and Page Down in a focused multi-line field move its caret and no longer also scroll the region around it, which could carry the field out of view.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
