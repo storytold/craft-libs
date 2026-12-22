@@ -473,6 +473,14 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   it; Cues after the scanned part are not read yet), and `MkvFile::extend_index(src, &opts)`
   continues from there with a larger limit (`None`: to the end, which completes the index)
   without rescanning. A read that fails part-way (data not loaded yet) can be retried.
+- **Index by Cue span:** a file opened with `index: false` has its sample tables built a part at a
+  time. `MkvFile::cue_spans(track)` splits the file at the Clusters the track's Cues point at,
+  without reading anything, and `MkvFile::index_span(src, &span)` reads one span and gives the
+  samples the full index has there, for every track, with `Sample::cluster` counted from the span's
+  first Cluster. `CueSpan::pts` finds the span of a time; the frame shown then can be stored in the
+  span after it (open GOPs). When the Cues are missing or wrong, or the span is damaged, either call
+  gives an error other than `Error::Io`, and the full index should be used. A long gap in the Cues
+  is a long span: compare `end - start` with what the caller is willing to read.
 - **Timestamps:** Matroska ticks are `TimestampScale` ns (usually 1 ms); `Track::timebase` is that
   as a reduced fraction of a second. `pts` is in ticks, `pts_ns` in exact nanoseconds. `CodecDelay`
   is subtracted (RFC 9559), as FFmpeg does, so Opus and Vorbis priming gives negative pts. Laced

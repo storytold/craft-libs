@@ -199,6 +199,17 @@ pub(super) fn parse_block_elem<S: ByteSource + ?Sized>(
     }
 }
 
+/// Nanoseconds to ticks of `scale` ns, rounded half away from zero.
+fn ns_to_ticks(ns: i128, scale: u64) -> i64 {
+    let scale = i128::from(scale);
+    sat_i64(if ns >= 0 { (ns + scale / 2) / scale } else { (ns - scale / 2) / scale })
+}
+
+/// The track's `CodecDelay` in ticks: what [`expand`] takes off every timestamp.
+pub(super) fn codec_delay_ticks(t: &Track, scale: u64) -> i64 {
+    ns_to_ticks(i128::from(t.codec_delay_ns), scale)
+}
+
 /// Expand a block into frames with per-lace timestamps.
 pub(super) fn expand(b: &BlockRef, t: &Track, scale: u64, skip: u16, out: &mut impl Extend<FrameRef>) {
     let n = b.frames.len() as u64;
@@ -209,12 +220,11 @@ pub(super) fn expand(b: &BlockRef, t: &Track, scale: u64, skip: u16, out: &mut i
         _ => None,
     };
     let scale_i = scale as i128;
-    // round half away from zero
-    let to_ticks = |ns: i128| -> i64 { sat_i64(if ns >= 0 { (ns + scale_i / 2) / scale_i } else { (ns - scale_i / 2) / scale_i }) };
+    let to_ticks = |ns: i128| ns_to_ticks(ns, scale);
     // CodecDelay is subtracted from every timestamp (RFC 9559 §5.1.4.1.25); in ticks it is rounded
     // once, so tick timestamps stay on the block grid.
     let delay_ns = t.codec_delay_ns as i128;
-    let delay_ticks = to_ticks(delay_ns);
+    let delay_ticks = codec_delay_ticks(t, scale);
     // `parse_info` caps the scale at 2^32, which keeps these products within i128; results
     // outside i64 saturate.
     let base_ns = b.ts as i128 * scale_i;

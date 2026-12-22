@@ -7,6 +7,8 @@
 //!   containers alike. Frame data is read on demand with [`MkvFile::read_sample`].
 //! - [`Demuxer`] iterates [`Packet`]s in file order (from any [`ByteSource`], `Read + Seek`, or a
 //!   byte slice) and seeks to the keyframe preceding a time, via the index, Cues, or a cluster scan.
+//! - [`MkvFile::cue_spans`] and [`MkvFile::index_span`] build the sample tables of a file with Cues
+//!   one Cue span at a time, without reading the Clusters of the others.
 //!
 //! No dependencies beyond `std`, no `unsafe`, builds for `wasm32-unknown-unknown`.
 
@@ -27,7 +29,7 @@ mod vp9_features;
 
 pub use crate::source::{ByteSource, ReadSeekSource};
 pub use codec::Codec;
-pub use demux::{Demuxer, Keyframe, MkvFile, OpenOptions, Packet, SeekPoint, open, open_with};
+pub use demux::{CueSpan, Demuxer, Keyframe, MkvFile, OpenOptions, Packet, SeekPoint, SpanIndex, open, open_with};
 pub use error::{Error, Result};
 pub use meta::{
     Attachment, Chapter, ChapterDisplay, ClusterInfo, CuePoint, CuePosition, Edition, SeekEntry, SegmentInfo, SimpleTag, Tag, TagTargets,

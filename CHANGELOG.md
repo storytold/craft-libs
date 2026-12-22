@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-media: Matroska sample tables one Cue span at a time
+
+- `matroska::MkvFile::cue_spans` splits a file at the Clusters a track's Cues point at, and `MkvFile::index_span` builds
+  the sample tables of one such span with the samples the full index has there. A long file opened with `index: false` no
+  longer needs a scan of every Cluster before its first frame. Missing or wrong Cues are an error, so that a caller can
+  use the full index instead. After the lazy open monomadic wrote for FilmCraft (storytold/filmcraft#3835).
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
