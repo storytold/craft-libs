@@ -1,9 +1,9 @@
 //! `Badge`: a small label in a tone, soft or solid, and the count form.
 
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _};
-use crate::primitives::{TextRun, Wrap};
+use crate::primitives::{PaintShape, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{Flow, Insets, Metrics, Sense};
 use craft_theme::{
     Variant,
@@ -17,6 +17,18 @@ pub(crate) mod stories;
 
 /// The largest count a count badge shows; more reads `99+`.
 pub const MAX_COUNT: u32 = 99;
+
+/// The outline of a badge.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+pub enum BadgeShape {
+    /// Rounded as the theme's pill-shaped parts are (`shape.radius.pill`).
+    #[default]
+    Pill,
+    /// A rectangle with the small parts' corners (`shape.radius.sm`), as tall as its label's line: a tag, as
+    /// FilmCraft's proxy mark on a clip.
+    Tag,
+}
 
 /// The style of a badge.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -34,6 +46,7 @@ pub const MAX_COUNT: u32 = 99;
     Variant::look(Emphasis::Solid, Tone::Warn),
     Variant::look(Emphasis::Solid, Tone::Bad),
     Variant::look(Emphasis::Outline, Tone::Neutral),
+    Variant::look(Emphasis::Filled, Tone::Neutral),
 ])]
 #[non_exhaustive]
 pub struct BadgeStyle {
@@ -51,7 +64,7 @@ pub struct BadgeStyle {
 }
 
 /// A small label in a tone: a soft tint by default, a solid fill with a solid variant, an edge without fill with the
-/// secondary variant (a chip). The tone is the variant
+/// secondary variant (a chip), a control tile's fill under the normal ink with the filled neutral variant. The tone is the variant
 /// (`Variant::look(Emphasis::Soft, Tone::Good)`); the text always says what the tone means. A count reads `99+`
 /// above `MAX_COUNT`. A label longer than the badge's room is cut at its end.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -65,12 +78,19 @@ pub struct Badge {
     /// it (a chip's remove button).
     #[prop(flag)]
     end_mark: bool,
+    /// The outline: a pill, or a tag with small corners.
+    #[style_key]
+    #[prop]
+    shape: BadgeShape,
+    /// A colour from the item the badge identifies. The label uses contrasting ink on this fill.
+    #[prop]
+    tint: Option<DataColor>,
 }
 
 impl Badge {
     /// A neutral, soft badge showing `label`, which is also its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
-        Badge { common: Common::new(), muted: false, end_mark: false }.label(label)
+        Badge { common: Common::new(), muted: false, end_mark: false, shape: BadgeShape::Pill, tint: None }.label(label)
     }
 
     /// A count: `99+` above `MAX_COUNT`.
@@ -96,11 +116,16 @@ impl Component for Badge {
     type Style = BadgeStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: BadgeStyleKey) -> BadgeStyle {
+    fn style(cx: &StyleCx<'_>, key: BadgeStyleKey) -> BadgeStyle {
         let parts = cx.variant_look();
         let control = cx.control();
-        let pad_y = cx.tokens.space.pad.chip;
-        let mut surface = SurfaceLook::new(parts.fill.clone()).radius(crate::style::UiTokens::corner(cx.tokens.shape.radius.pill));
+        // A tag is a mark as tall as its line, so it sits inside a row beside the row's text; a pill keeps the chip's
+        // room above and below its label.
+        let (radius, pad_y) = match key.shape {
+            BadgeShape::Pill => (cx.tokens.shape.radius.pill, cx.tokens.space.pad.chip),
+            BadgeShape::Tag => (cx.tokens.shape.radius.sm, 0.0),
+        };
+        let mut surface = SurfaceLook::new(parts.fill.clone()).radius(crate::style::UiTokens::corner(radius));
         if let Some(edge) = &parts.edge {
             surface = surface.border(edge.clone(), cx.tokens.stroke.thin);
         }
@@ -124,7 +149,14 @@ impl Component for Badge {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let draw = ui.draw();
         let text = if self.muted { &cx.style.muted } else { &cx.style.text };
-        let run = TextRun::new(cx.resolved.label).role(text.role).color(cx.resolve(&text.color)).wrap(Wrap::Elide);
+        // The item's colour is project data. Keep it out of the theme's variant and style cache.
+        let ink = if let Some(tint) = self.tint {
+            draw.data_fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), tint);
+            ui.with_style(cx.resolved.variant, |style| style.ink_on(tint))
+        } else {
+            cx.resolve(&text.color)
+        };
+        let run = TextRun::new(cx.resolved.label).role(text.role).color(ink).wrap(Wrap::Elide);
         let content = cx.content_rect;
         let room = self.mark_room(cx.style, content.height());
         let (label, _) = Flow::new(content, cx.flow.is_rtl()).take_start((content.width() - room).max(0.0));

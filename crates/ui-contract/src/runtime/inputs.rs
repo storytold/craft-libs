@@ -7,7 +7,7 @@
 //! runs when it is shown again.
 //!
 //! The scroll view a nested `Lazy` child decides by is noted too, as `Scroll`; it has no generation: the record keeps
-//! the view it ran with, and a replay needs the same view.
+//! the view it ran with, and a replay needs the same view. Caps Lock is compared by value too, only when read.
 
 use crate::runtime::egui::pass;
 use crate::runtime::frame::PerViewport;
@@ -25,7 +25,7 @@ pub(crate) enum Input {
     /// `overlay::absorbed_press`): a layer's dismissal reads them, so a press anywhere runs the views that show layers,
     /// and a pointer move does not.
     Press,
-    /// The keys held, Caps Lock and whether a key arrived (`keys::input::down`, `keyed`, `lock_keys::caps_lock`).
+    /// The keys held and whether a key arrived (`keys::input::down`, `keyed`).
     Keys,
     /// The platform and window facts (`EnvView::shell`) and the viewport's safe rect (`areas::safe_rect`): its
     /// content rect and the visible part of its monitor.
@@ -51,10 +51,14 @@ pub(crate) enum Input {
     Requests,
     /// The view of the scroll area a nested `Lazy` child decides by. No generation: compared by value.
     Scroll,
+    /// The lock value actually read. Like scroll it is compared by value. Taking a snapshot of
+    /// every input for each new record must not force an X11 round trip to read Caps Lock.
+    CapsOn,
+    CapsOff,
 }
 
 impl Input {
-    pub(crate) const ALL: [Input; 14] = [
+    pub(crate) const ALL: [Input; 16] = [
         Input::Modifiers,
         Input::Pointer,
         Input::Press,
@@ -69,9 +73,12 @@ impl Input {
         Input::Toasts,
         Input::Requests,
         Input::Scroll,
+        Input::CapsOn,
+        Input::CapsOff,
     ];
 
     fn bit(self) -> u16 {
+        const { assert!(Input::ALL.len() <= u16::BITS as usize) };
         1 << self as u16
     }
 }
@@ -95,7 +102,7 @@ impl Inputs {
 
     /// The inputs in the set that have a generation.
     pub(crate) fn generational(self) -> impl Iterator<Item = Input> {
-        Input::ALL.into_iter().filter(move |input| *input != Input::Scroll && self.contains(*input))
+        Input::ALL.into_iter().filter(move |input| !matches!(input, Input::Scroll | Input::CapsOn | Input::CapsOff) && self.contains(*input))
     }
 }
 
@@ -117,7 +124,12 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Generations) -> R) -> R {
 
 /// Moves the generation of `input` in the running viewport: its value changed.
 pub(crate) fn bump(ctx: &Context, input: Input) {
-    with(ctx, |generations| generations.gens[input as usize] += 1);
+    bump_in(ctx, pass::current_viewport(ctx), input);
+}
+
+/// Moves the generation of `input` in `viewport`.
+pub(crate) fn bump_in(ctx: &Context, viewport: egui::ViewportId, input: Input) {
+    PerViewport::<Generations>::with(ctx, viewport, |generations| generations.gens[input as usize] += 1);
 }
 
 /// Notes the value `input` has now in the running viewport, and moves its generation when it differs from the last
@@ -147,6 +159,7 @@ pub(crate) fn generation(ctx: &Context, input: Input) -> u64 {
         Input::Overlays => observe(ctx, input, crate::runtime::overlay::open_state(ctx)),
         Input::Toasts => observe(ctx, input, crate::runtime::toast::queued(ctx)),
         Input::Keymap => return crate::runtime::commands::keymap_built(ctx),
+        Input::CapsOn | Input::CapsOff => return 0,
         Input::Modifiers | Input::Pointer | Input::Press | Input::Shell | Input::Keyboard | Input::Requests | Input::Scroll => {}
     }
     with(ctx, |generations| generations.gens[input as usize])
@@ -161,7 +174,11 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     seen
 }
 
-/// Whether an input of `read` has another generation now than in `seen`.
+/// Whether a generation changed or the current lock state differs from a value the run read.
+/// Nested runs contribute their bits too. If injected input changed during a run that read
+/// both states, neither answer can replay the whole run.
 pub(crate) fn moved(ctx: &Context, read: Inputs, seen: &Seen) -> bool {
     read.generational().any(|input| generation(ctx, input) != seen[input as usize])
+        || (read.contains(Input::CapsOn) && !crate::runtime::lock_keys::caps_on(ctx))
+        || (read.contains(Input::CapsOff) && crate::runtime::lock_keys::caps_on(ctx))
 }

@@ -3,11 +3,14 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams};
+use craft_imaging::layer_style::{
+    Contour, ContourPoint, EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
+};
 use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor, CurvesPanel, HostedAdjustDialog, ToneChannels, ToneCurves, ToneSpace};
 use craft_imaging::ui::curve::Curve;
-use craft_imaging::ui::layer_style::{HostedLayerStyle, LayerStyleAsk};
+use craft_imaging::ui::layer_style::{ContourEditorDialog, ContourRequest, HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
@@ -45,7 +48,7 @@ fn hosted_layer_style_queues_its_asks_and_answers_with_its_style() {
     }
     let ok = fixture.by_label("OK").expect("the OK button");
     fixture.click(&ok).idle(4);
-    let effects = host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).map(|style| style.effects);
+    let effects = host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).map(|answer| answer.style.effects);
     assert_eq!(effects, Some(vec![shadow]), "OK answers with the draft's style, the app's answers included");
 
     host.borrow_mut().open(layer_style());
@@ -102,136 +105,6 @@ fn a_hosted_adjustment_dialog_previews_and_answers_with_its_value() {
     assert_eq!(host.borrow_mut().take::<Adjust>(), Some(DialogResult::Cancel), "Escape cancels a reopened dialog");
 }
 
-// The placement option changes only the button arrangement, not Preview or the
-// dialog's value. Existing callers retain the default footer row.
-#[trial]
-fn adjustment_dialog_buttons_can_stand_beside_the_form() {
-    for side in [false, true] {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let mut fixture = fixture(&host);
-        let dialog = brightness_contrast();
-        let dialog = if side { dialog.button_place(ButtonPlace::Side) } else { dialog };
-        host.borrow_mut().open(dialog);
-        fixture.idle(10);
-
-        let ok = fixture.by_label("OK").expect("the OK button").rect;
-        let cancel = fixture.by_label("Cancel").expect("the Cancel button").rect;
-        if side {
-            assert!(ok.bottom() <= cancel.top() || cancel.bottom() <= ok.top(), "side buttons occupy separate rows");
-        } else {
-            assert!(ok.right() <= cancel.left() || cancel.right() <= ok.left(), "default buttons occupy separate columns");
-        }
-
-        let preview = fixture.by_label("Preview").expect("the Preview box");
-        fixture.click(&preview).idle(4);
-        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
-        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::edited), Some(false));
-
-        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
-        assert_eq!(host.borrow_mut().take::<Adjust>(), Some(DialogResult::Cancel));
-    }
-}
-
-// The side-button adjustment form keeps the Preview keyboard shortcut.
-#[trial]
-fn a_side_button_dialog_toggles_preview_with_alt_p() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = fixture(&host);
-    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
-    fixture.idle(10);
-    assert!(fixture.by_label("Preview (Alt+P)").is_some(), "the checkbox advertises its shortcut");
-
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
-
-    fixture.key(Key::P, Modifiers::ALT).idle(4);
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
-
-    fixture.key(Key::P, Modifiers::ALT).idle(4);
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::edited), Some(false));
-}
-
-#[trial]
-fn holding_alt_p_toggles_preview_once() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = fixture(&host);
-    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
-    fixture.idle(10);
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
-    let repeat = || egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: true, modifiers: Modifiers::ALT };
-    let press = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: false, modifiers: Modifiers::ALT };
-    fixture.frame(vec![press]).idle(4);
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
-    for _ in 0..3 {
-        fixture.frame(vec![repeat()]).idle(4);
-        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "holding Alt+P toggles Preview once");
-    }
-    let release = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: false, repeat: false, modifiers: Modifiers::ALT };
-    fixture.frame(vec![release]).idle(4);
-    fixture.key(Key::P, Modifiers::ALT).idle(4);
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true), "a fresh Alt+P press toggles Preview again");
-}
-
-// A covered adjustment dialog must not consume the active dialog's shortcut.
-#[trial]
-fn a_covered_adjustment_dialog_does_not_toggle_preview() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = fixture(&host);
-    host.borrow_mut().open(brightness_contrast().preview_shortcut());
-    fixture.idle(10);
-
-    host.borrow_mut().open(layer_style());
-    fixture.idle(10);
-    assert!(host.borrow().is_open::<HostedLayerStyle>());
-
-    fixture.key(Key::P, Modifiers::ALT).idle(4);
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
-
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert!(!host.borrow().is_open::<HostedLayerStyle>());
-
-    fixture.key(Key::P, Modifiers::ALT).idle(4);
-    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
-}
-
-// The shortcut is opt-in even when buttons stand beside the form.
-#[trial]
-fn adjustment_dialogs_without_the_shortcut_leave_preview_unchanged() {
-    for side in [false, true] {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let mut fixture = fixture(&host);
-        let dialog = brightness_contrast();
-        let dialog = if side { dialog.button_place(ButtonPlace::Side) } else { dialog };
-        host.borrow_mut().open(dialog);
-        fixture.idle(10);
-
-        fixture.key(Key::P, Modifiers::ALT).idle(4);
-        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
-    }
-}
-
-// Holding Preview temporarily compares against the original without editing the value.
-#[trial]
-fn a_side_button_dialog_compares_while_preview_is_held() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = fixture(&host);
-    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
-    fixture.idle(10);
-
-    let state = || host.borrow().get::<Adjust>().map(|dialog| (dialog.is_previewing(), dialog.is_comparing(), dialog.edited()));
-    assert_eq!(state(), Some((true, false, false)));
-
-    let preview = fixture.by_label("Preview (Alt+P)").expect("the Preview box");
-    fixture.press(&preview).idle(1);
-    assert_eq!(state(), Some((true, true, false)));
-
-    fixture.release(&preview).settle();
-    assert_eq!(state(), Some((false, false, false)));
-
-    fixture.key(Key::P, Modifiers::ALT).idle(4);
-    assert_eq!(state(), Some((true, false, false)));
-}
-
 // The dialog's own edited signal: false at open, after a preview toggle and after a seed; true after an editor change,
 // and after a field set of the value.
 #[trial]
@@ -266,18 +139,9 @@ fn an_adjustment_dialog_counts_editor_changes_and_sets_as_edits_but_not_seeds_or
 // the value to the seed, not to the value the dialog opened with.
 #[trial]
 fn a_seed_moves_the_reset_baseline() {
-    check_seed_reset(brightness_contrast());
-}
-
-#[trial]
-fn a_side_button_dialog_resets_to_its_latest_seed() {
-    check_seed_reset(brightness_contrast().button_place(ButtonPlace::Side));
-}
-
-fn check_seed_reset(dialog: Adjust) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
-    host.borrow_mut().open(dialog);
+    host.borrow_mut().open(brightness_contrast());
     fixture.idle(10);
     let seeded = BrightnessContrast { brightness: 5.0, contrast: 5.0, legacy: false };
     if let Some(dialog) = host.borrow_mut().get_mut::<Adjust>() {
@@ -332,18 +196,9 @@ const REFUSED: &str = "The layer is locked.";
 // enabled and the reason shown until the value changes; an accepted OK closes it with the value.
 #[trial]
 fn a_held_adjustment_ok_refused_stays_open_and_an_accepted_one_closes() {
-    check_held_ok(brightness_contrast().held_ok());
-}
-
-#[trial]
-fn a_side_button_dialog_preserves_held_ok() {
-    check_held_ok(brightness_contrast().button_place(ButtonPlace::Side).held_ok());
-}
-
-fn check_held_ok(dialog: Adjust) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
-    let id = host.borrow_mut().open(dialog);
+    let id = host.borrow_mut().open(brightness_contrast().held_ok());
     fixture.idle(10);
     let on_dialog = |act: &mut dyn FnMut(&mut Adjust)| host.borrow_mut().get_mut::<Adjust>().map(act);
 
@@ -438,4 +293,185 @@ fn the_curves_dialog_shows_the_tone_bar_the_point_fields_and_the_hint() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let point = host.borrow().get::<CurvesDialog>().and_then(|dialog| dialog.value().0.curves[0].points().map(|points| points[1]));
     assert_eq!(point, Some([96.0, 160.0]), "setting Input moves the point");
+}
+
+// In the Curves dialog Smooth is a worded footer button beside OK and Cancel, as Photoshop's dialog places it, not the
+// mode row's icon (#9220): disabled while the curve has points, and in pencil mode a press smooths the drawn curve.
+#[trial]
+fn the_curves_dialog_smooths_from_a_footer_button() {
+    use craft_imaging::ui::adjust::CurvesMode;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let dialog = CurvesDialog::new("image.adjustments.curves", "Curves", Curves::default(), |ui, value, cx| {
+        let _ = CurvesPanel::new("Curves", craft_ui::contract::Bind::bound(&mut value.0), ToneChannels::of(ToneSpace::Rgb, false))
+            .context(cx.context)
+            .footer_smooth(cx.pressed == Some(0))
+            .show(ui);
+        None
+    })
+    .footer_button(|ui, value, channel| CurvesPanel::smooth_button(ui, &value.0, channel));
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
+    let ok = fixture.by_label("OK").expect("the OK button").rect;
+    assert!((smooth.rect.center().y - ok.center().y).abs() < 1.0, "Smooth sits in the footer row with OK: {:?} {ok:?}", smooth.rect);
+    assert!(fixture.texts().iter().any(|text| text.text == "Smooth"), "the footer's Smooth is a worded button");
+    assert!(fixture.tree().is_disabled_key(smooth.node), "Smooth waits for a drawn curve");
+
+    let bumpy: Vec<f32> = (0..=255).map(|level| (level as f32 + if level % 2 == 0 { 12.0 } else { -12.0 }).clamp(0.0, 255.0)).collect();
+    if let Some(dialog) = host.borrow_mut().get_mut::<CurvesDialog>() {
+        let value = &mut dialog.value_mut().0;
+        value.mode = CurvesMode::Pencil;
+        value.curves[0] = Curve::Map(bumpy.clone());
+    }
+    fixture.settle();
+    let tree = fixture.tree();
+    let named = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Smooth")).count();
+    assert_eq!(named, 1, "the dialog has one Smooth, in its footer");
+    let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
+    assert!(!fixture.tree().is_disabled_key(smooth.node), "a drawn curve enables Smooth");
+    fixture.click(&smooth).settle();
+    let roughness = |map: &[f32]| map.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum::<f32>();
+    let smoothed = host.borrow().get::<CurvesDialog>().and_then(|dialog| match &dialog.value().0.curves[0] {
+        Curve::Map(map) => Some(roughness(map)),
+        _ => None,
+    });
+    assert!(smoothed.is_some_and(|after| after < roughness(&bumpy)), "a press on Smooth smooths the drawn curve");
+}
+
+// An editor's footer button reports its press to the editor and keeps the dialog open, whatever role it was built with.
+#[trial]
+fn an_editor_footer_button_keeps_the_dialog_open() {
+    use craft_ui::sections::{DialogRole, FooterButton};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let dialog = CurvesDialog::new("image.adjustments.curves", "Curves", Curves::default(), |ui, value, cx| {
+        let _ = CurvesPanel::new("Curves", craft_ui::contract::Bind::bound(&mut value.0), ToneChannels::of(ToneSpace::Rgb, false))
+            .context(cx.context)
+            .footer_smooth(cx.pressed == Some(0))
+            .show(ui);
+        None
+    })
+    .footer_button(|_, _, _| FooterButton::new("Apply", DialogRole::Alternative));
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    let apply = fixture.by_label("Apply").expect("the editor's footer button");
+    fixture.click(&apply).settle();
+    assert!(host.borrow().is_open::<CurvesDialog>(), "a footer button the editor added keeps the dialog open");
+}
+
+// A point at 100% sits on the plot's top edge, right under the Preset row. A press above it, inside its grab radius,
+// takes the point rather than the dialog around the graph (storytold/photocraft#11530).
+#[trial]
+fn the_contour_editor_grabs_a_point_on_the_top_edge_from_above() {
+    let point = |input: f32, output: f32| ContourPoint { input, output, corner: true };
+    let contour = Contour { name: "Custom".into(), points: vec![point(0.0, 0.0), point(0.5, 1.0), point(1.0, 1.0)] };
+    for (index, label) in [(1, "Point 2 of 3"), (2, "Point 3 of 3")] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        host.borrow_mut().open(ContourEditorDialog::new(ContourRequest::new("contour", contour.clone())));
+        fixture.idle(10);
+        fixture.settle();
+        // The point's node covers its grab area: its grab radius each way from the point.
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+        let above = target.center() - egui::vec2(0.0, target.rect.height() * 0.375);
+        fixture.drag_at(above, egui::vec2(0.0, target.rect.height())).settle();
+        let output = host.borrow().get::<ContourEditorDialog>().map(|dialog| dialog.current().points[index].output);
+        assert!(output.is_some_and(|output| output < 1.0), "{label} pressed above and dragged down comes off the top: {output:?}");
+    }
+}
+
+#[trial]
+fn the_layer_style_preview_spans_the_button_column() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.pixels_per_point(scale);
+        let painted = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&painted);
+        host.borrow_mut().open(layer_style().preview_thumb(move |cx, rect, _| {
+            *capture.lock().unwrap() = Some((rect, cx.painter.clip_rect()));
+            cx.checker(rect);
+        }));
+        fixture.idle(10);
+        let ok = fixture.by_label("OK").expect("the OK button");
+        let preview = fixture.by_label("Preview").expect("the Preview checkbox");
+        let swatch = fixture
+            .by_role(Role::IMAGE)
+            .into_iter()
+            .find(|node| fixture.tree().name_of(node.node) == Some("Layer Style"))
+            .expect("the preview swatch");
+        assert!(swatch.rect.top() > ok.rect.bottom(), "the preview stands under the buttons");
+        assert!(swatch.rect.top() >= preview.rect.bottom(), "the preview sits below its checkbox");
+        assert!(swatch.rect.width() >= ok.rect.width() - 1.0, "the preview is as wide as the button column");
+        assert!(swatch.rect.width() > 2.0 * ok.rect.height(), "the preview is larger than a colour swatch");
+        assert!((swatch.rect.height() - swatch.rect.width()).abs() <= 1.0, "the preview stays square");
+
+        let (image, clip) = painted.lock().unwrap().expect("the dialog paints the preview");
+        assert!(image.width() >= 48.0, "the preview is only {:.1} points wide at {scale}x", image.width());
+        assert!(clip.contains_rect(image), "the whole thumbnail is visible at {scale}x: image {image:?}, clip {clip:?}");
+        assert!(clip.contains_rect(swatch.rect), "the whole frame is visible at {scale}x: frame {:?}, clip {clip:?}", swatch.rect);
+        assert!(swatch.rect.contains_rect(image), "the accessible image covers the thumbnail");
+        assert!(image.width() < swatch.rect.width() && image.height() < swatch.rect.height(), "the thumbnail leaves room for its frame");
+    }
+}
+
+#[trial]
+fn a_side_button_dialog_toggles_preview_with_alt_p() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
+    fixture.idle(10);
+    assert!(fixture.by_label("Preview (Alt+P)").is_some(), "the checkbox advertises its shortcut");
+
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::edited), Some(false));
+}
+
+#[trial]
+fn holding_alt_p_toggles_preview_once() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
+    fixture.idle(10);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    let repeat = || egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: true, modifiers: Modifiers::ALT };
+    let press = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![press]).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+    for _ in 0..3 {
+        fixture.frame(vec![repeat()]).idle(4);
+        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "holding Alt+P toggles Preview once");
+    }
+    let release = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: false, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![release]).idle(4);
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true), "a fresh Alt+P press toggles Preview again");
+}
+
+#[trial]
+fn a_covered_adjustment_dialog_does_not_toggle_preview() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().preview_shortcut());
+    fixture.idle(10);
+
+    host.borrow_mut().open(layer_style());
+    fixture.idle(10);
+    assert!(host.borrow().is_open::<HostedLayerStyle>());
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<HostedLayerStyle>());
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
 }

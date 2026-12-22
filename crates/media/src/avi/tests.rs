@@ -31,6 +31,10 @@ fn list(ltype: &[u8; 4], body: &[u8]) -> Vec<u8> {
 }
 
 fn strl(video: bool) -> Vec<u8> {
+    stream_list(video, &[])
+}
+
+fn stream_list(video: bool, extra: &[u8]) -> Vec<u8> {
     let mut strh = vec![0u8; 56];
     strh[..4].copy_from_slice(if video { b"vids" } else { b"auds" });
     strh[4..8].copy_from_slice(if video { b"MJPG" } else { &[0; 4] });
@@ -61,7 +65,61 @@ fn strl(video: bool) -> Vec<u8> {
     let mut body = chunk(b"strh", &strh);
     body.extend(chunk(b"strf", &strf));
     body.extend(chunk(b"strn", if video { b"Camera\0" } else { b"Mic\0" }));
+    body.extend(extra);
     list(b"strl", &body)
+}
+
+// Generated here using the AVI helpers above, following the stream and retry cases in FilmCraft #5816.
+#[test]
+fn video_properties_belong_to_their_stream_and_can_be_retried() {
+    let mut props = [0; 68];
+    props[20..24].copy_from_slice(&0x0004_0003u32.to_le_bytes());
+    props[24..28].copy_from_slice(&720u32.to_le_bytes());
+    props[28..32].copy_from_slice(&480u32.to_le_bytes());
+    let mut extra = chunk(b"JUNK", &[1, 2, 3]);
+    extra.extend(chunk(b"vprp", &props));
+    extra.extend(chunk(b"vprp", &[0; 32]));
+    let mut hdrl = strl(false);
+    hdrl.extend(strl(true));
+    hdrl.extend(stream_list(true, &extra));
+    let mut riff = b"AVI ".to_vec();
+    riff.extend(list(b"hdrl", &hdrl));
+    riff.extend(list(b"movi", &chunk(b"02dc", &[0; 4])));
+    let file = chunk(b"RIFF", &riff);
+    let at = file.windows(4).position(|w| w == b"vprp").unwrap() as u64 + 8;
+
+    struct Pending<'a>(&'a [u8], u64);
+    impl ByteSource for Pending<'_> {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            if offset == self.1 {
+                assert_eq!(buf.len(), 32);
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.0.read_at(offset, buf)
+        }
+    }
+    let pending = Pending(&file, at);
+    let avi = open(&pending).unwrap();
+    assert_eq!(avi.streams[1].pixel_aspect_ratio(&file).unwrap(), None);
+    let video = &avi.streams[2];
+    assert_eq!(video.pixel_aspect_ratio(&pending).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(video.pixel_aspect_ratio(&file).unwrap(), Some((8, 9)));
+}
+
+#[test]
+fn video_properties_fall_back_per_dimension_and_reject_unusable_ratios() {
+    let mut props = [0; 32];
+    props[20..24].copy_from_slice(&0x0010_0009u32.to_le_bytes());
+    props[24..28].copy_from_slice(&720u32.to_le_bytes());
+    assert_eq!(vprp_par(&props[..23], 640, 480), None);
+    assert_eq!(vprp_par(&props[..24], 640, 480), Some((4, 3)));
+    assert_eq!(vprp_par(&props, 640, 480), Some((32, 27)));
+    assert_eq!(vprp_par(&props, 640, 0), None);
+    props[20..24].copy_from_slice(&0xffff_0001u32.to_le_bytes());
+    assert_eq!(vprp_par(&props[..24], 1, u32::MAX), None);
 }
 
 /// A small AVI: 3 video frames (the second a delta, the third odd-sized) and 2 audio chunks,
@@ -434,6 +492,7 @@ fn read_chunk_range_reads_only_the_range_and_refuses_one_outside_the_chunk() {
         chunks: vec![Chunk { offset: 10, size: 50, key: true }],
         keyframes_known: false,
         super_index: Vec::new(),
+        vprp: None,
     };
     let file = AviFile { header: MainHeader::default(), streams: vec![stream], index: IndexSource::Scan };
     assert_eq!(file.read_chunk_range(&data, 0, 0, 5, 3).unwrap(), [15, 16, 17]);
@@ -547,12 +606,15 @@ fn codec_params_map_fourccs_and_format_tags() {
         (b"apch", CodecId::ProRes),
         (b"AVdn", CodecId::Dnxhd),
         (b"FFV1", CodecId::Ffv1),
+        (b"cvid", CodecId::Cinepak),
+        (b"CVID", CodecId::Cinepak),
         (b"YUY2", CodecId::Unknown),
         (&[0; 4], CodecId::Unknown),
     ] {
         let p = video(&mut s, fourcc, -48);
         assert_eq!((p.codec, p.tag, p.height, p.extradata.as_slice()), (codec, Some(*fourcc), Some(48), &[1u8, 2][..]), "{fourcc:?}");
     }
+
     assert_eq!(video(&mut s, b"MJPG", i32::MIN).height, Some(1 << 31));
     let mut s = f.streams[1].clone();
     for (tag, bits, codec, pcm) in [
@@ -572,6 +634,21 @@ fn codec_params_map_fourccs_and_format_tags() {
     // a stream that is neither
     s.audio = None;
     assert_eq!(s.codec_params().codec, CodecId::Unknown);
+}
+
+#[test]
+fn cinepak_bitmap_palette_reaches_codec_params() {
+    let info =
+        BitmapInfo { width: 4, height: 4, bit_count: 8, compression: *b"cvid", size_image: 0, colors_used: 2, extra: vec![3, 2, 1, 0, 6, 5, 4, 0] };
+    assert_eq!(info.palette().as_ref().map(|palette| &palette[..6]), Some(&[1, 2, 3, 4, 5, 6][..]));
+
+    let mut file = open(&avi(true, false, false)).unwrap();
+    file.streams[0].video = Some(info.clone());
+    let params = file.streams[0].codec_params();
+    assert_eq!(params.palette.as_deref().map(|palette| &palette[..6]), Some(&[1, 2, 3, 4, 5, 6][..]));
+
+    let truncated = BitmapInfo { extra: vec![3, 2, 1, 0], ..info };
+    assert!(truncated.palette().is_none());
 }
 
 /// `WAVE_FORMAT_EXTENSIBLE` resolves to the tag its sub-format GUID starts with.

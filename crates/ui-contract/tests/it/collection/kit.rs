@@ -1,9 +1,9 @@
 //! Collections for the trials, written with the derives and nothing else of the library.
 
-use craft_behavior::{DisplayOrder, ItemSource, Selection, SpanLayout};
+use craft_behavior::{DisplayOrder, ItemSource, NavMove, ScrollPos, Selection, SpanLayout};
 use craft_ui::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, ItemOutput, ListDrag, Outcome,
-    Role, SelectMode,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, Focus as _, ItemOutput,
+    ListDrag, Outcome, Role, SelectMode,
 };
 use craft_ui::style::StyleCx;
 use craft_ui_test_kit::contract::PlainStyle;
@@ -135,6 +135,12 @@ impl Row {
         Row { common: Common::new(), seen: None, scroll_owner: None }
     }
 
+    /// The row records its rect in `seen` each run.
+    pub fn record_rect(mut self, seen: &'static Cell<Rect>) -> Self {
+        self.seen = Some(seen);
+        self
+    }
+
     pub fn record_scroll_owner(mut self, owner: &'static Cell<Option<Id>>) -> Self {
         self.scroll_owner = Some(owner);
         self
@@ -174,10 +180,12 @@ pub struct List<'a> {
     props: ContainerProps,
     items: CollectionProps,
     selection: Option<Bind<'a, Selection<usize>>>,
+    scroll: Option<Bind<'a, ScrollPos>>,
     tree: bool,
     sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
     drops: Vec<DropKind<'a, usize>>,
+    cursor: Option<&'a RefCell<Vec<NavMove>>>,
 }
 
 impl<'a> List<'a> {
@@ -187,11 +195,25 @@ impl<'a> List<'a> {
             props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
             items: CollectionProps::new().select(select),
             selection: None,
+            scroll: None,
             tree: false,
             sized: false,
             on_empty: None,
             drops: Vec::new(),
+            cursor: None,
         }
+    }
+
+    pub fn docked(mut self) -> Self {
+        self.items = self.items.docked_bar(true);
+        self
+    }
+
+    /// The arrows move a cursor of the list's own (`ItemKeys::Cursor`): its `update` takes each arrow move into `moves`.
+    pub fn cursor(mut self, moves: &'a RefCell<Vec<NavMove>>) -> Self {
+        self.items = self.items.item_keys(craft_ui::contract::ItemKeys::Cursor);
+        self.cursor = Some(moves);
+        self
     }
 
     /// A row drag also carries `map` of it.
@@ -233,6 +255,19 @@ impl<'a> List<'a> {
         self
     }
 
+    /// Reset the list's unbound scroll when its containing overlay opens.
+    pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
+        self.items.reset_scroll_on_open = on;
+        self
+    }
+
+    /// The end the offset follows, the end of the view short rows sit against, and whether a row's empty room lies
+    /// before the first row inside the scroll range.
+    pub fn placed(mut self, anchor: craft_ui::contract::ScrollAnchor, align: craft_ui::contract::ContentAlign, lead_room: bool) -> Self {
+        self.items = self.items.scroll_anchor(anchor).content_align(align).lead_room(lead_room);
+        self
+    }
+
     /// The arrows move the lead only.
     pub fn arrows_move_only(mut self) -> Self {
         self.items = self.items.arrows_select(false);
@@ -268,6 +303,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The trial holds the scroll.
+    pub fn scrolled(mut self, scroll: Bind<'a, ScrollPos>) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
+
     /// Deletable and renamable, taking `keys` under the pointer too.
     pub fn hover_keys(mut self, keys: craft_ui::contract::HoverKeys) -> Self {
         self.items = self.items.deletable(true).rename(true).hover_keys(keys);
@@ -299,6 +340,18 @@ impl Component for List<'_> {
 
     fn style(_: &StyleCx<'_>, _: ListStyleKey) -> PlainStyle {
         PlainStyle::default()
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(moves) = self.cursor else { return };
+        let arrow = |mv: NavMove, _: craft_behavior::MoveMods| matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
+        while let Some((mv, _)) = cx.intents().take_move_where(arrow) {
+            moves.borrow_mut().push(mv);
+        }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

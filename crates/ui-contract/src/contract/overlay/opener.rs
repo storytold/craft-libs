@@ -7,7 +7,7 @@ use crate::runtime::egui::areas::{self};
 use crate::runtime::egui::response;
 use crate::runtime::{keys, pointer};
 use craft_behavior::PointerButton;
-use egui::{Context, Id, Rect, Response};
+use egui::{Context, Id, Pos2, Rect, Response};
 
 /// How a free-standing popup's trigger fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +53,12 @@ pub struct Opener {
     pub trigger: Trigger,
     /// Whether the opener was enabled in the pass that recorded it; a disabled opener closes the layer.
     pub enabled: bool,
+    /// Whether any of the opener's rect lay inside its clip in the pass that recorded it. An opener a scroll moved out
+    /// of its view (a submenu row scrolled past its menu's strips) is no longer shown, and closes a layer that hangs
+    /// from its rect as a disabled one does, unless the layer's dismissal leaves that out
+    /// ([`Dismiss::opener_out_of_view`](crate::contract::overlay::Dismiss::opener_out_of_view)). An opener with no area (no pass laid it
+    /// out yet) counts as shown.
+    pub(crate) shown: bool,
     /// Where the layer hangs when this opener opened it. `None` hangs it at the opener's rect, or, for a
     /// `Trigger::Context` opener, at the pointer a release opened it at or the rect its key request named.
     pub anchor: Option<Anchor>,
@@ -71,6 +77,24 @@ pub struct Opener {
 }
 
 impl Opener {
+    /// The device-independent screen position of this pass's secondary release that would open
+    /// a context menu on `anchor`. Uses the same layer and anchor bounds as the context trigger,
+    /// including while the press lifecycle still holds capture. Keyboard requests return none.
+    pub fn context_release_at(anchor: &Response) -> Option<Pos2> {
+        if !anchor.enabled() {
+            return None;
+        }
+        pointer::with_pass_pointer(&anchor.ctx, |pass| {
+            pass.frame.as_ref().and_then(|frame| last_secondary(frame).and_then(|pos| context_release_at(anchor, pos)))
+        })
+    }
+
+    /// The rectangle a keyboard or accessibility context request names, in the opener's layer.
+    /// Hosts with their own pointer hit testing can register the action with offer_context_menu.
+    pub fn context_key_at(anchor: &Response) -> Option<Rect> {
+        keys::context_key_request(&anchor.ctx, anchor.id).filter(|_| anchor.enabled())
+    }
+
     pub(super) fn new(anchor: &Response, trigger: Trigger) -> Opener {
         // The opener's `Response` carries the press path's verdict, for a root with its own egui widget and for an
         // arena member alike: whether the open press is on it and whether a click released on it.
@@ -84,12 +108,13 @@ impl Opener {
             let inside = frame
                 .pos
                 .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
-            let by_pointer = inside
-                && frame.release == Some(PointerButton::Secondary)
-                && frame
-                    .pos
-                    .and_then(|pos| areas::layer_at(&anchor.ctx, pos))
-                    .is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id));
+            let released_at = if trigger == Trigger::Context {
+                last_secondary(frame)
+            } else {
+                frame.pos.filter(|_| frame.release == Some(PointerButton::Secondary))
+            };
+            let pointer = released_at.and_then(|pos| context_release_at(anchor, pos));
+            let by_pointer = pointer.is_some();
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
             // then held; a `Click` opener's release completes the click that press began.
             let primary = pressed_on && frame.press.is_some_and(|press| press.button == PointerButton::Primary);
@@ -100,7 +125,9 @@ impl Opener {
                 Trigger::Hover | Trigger::Hold | Trigger::Manual => false,
             };
             let opening = match (trigger, request) {
-                (Trigger::Context, _) if fired && by_pointer => Opening::Pointer,
+                (Trigger::Context, _) if by_pointer => pointer.map_or(Opening::Pointer, |at| {
+                    Opening::PointerAt(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(at, |map| map.to_layer(at)))
+                }),
                 (Trigger::Context, Some(rect)) if fired => Opening::At(rect),
                 // Opened through its open binding a pass after the press: it still hangs at the pointer over the opener.
                 (Trigger::Context, None) if inside => Opening::Pointer,
@@ -118,6 +145,7 @@ impl Opener {
             layer: anchor.layer_id,
             trigger,
             enabled: anchor.enabled(),
+            shown: !anchor.rect.is_positive() || anchor.interact_rect.is_positive(),
             anchor: None,
             others: Vec::new(),
             fired,
@@ -144,6 +172,17 @@ impl Opener {
     }
 }
 
+fn last_secondary(frame: &pointer::PointerFrame) -> Option<Pos2> {
+    frame.releases.iter().rev().find(|release| release.button == PointerButton::Secondary).map(|release| release.pos)
+}
+
+// The pointer branch of a context opener, shared with hosts that handle a distant release themselves.
+fn context_release_at(anchor: &Response, pos: Pos2) -> Option<Pos2> {
+    (anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos)))
+        && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
+    .then_some(pos)
+}
+
 /// Whether a secondary-button release lands inside `response`'s rect, where its clip shows it, in this pass: the secondary click a
 /// `Trigger::Press` opener opens on.
 pub(super) fn secondary_release_in(response: &Response) -> bool {
@@ -166,6 +205,8 @@ pub(crate) enum Opening {
     Plain,
     /// A secondary-button release: the layer hangs at the pointer.
     Pointer,
+    /// The release position in the opener layer, even if a later event moved the pointer.
+    PointerAt(Pos2),
     /// A context request by key or AccessKit at this rect in the opener's layer space: a collection's lead row.
     At(Rect),
 }
@@ -199,15 +240,18 @@ impl crate::runtime::env::EnvValue for LayerFloor {
     }
 }
 
-/// The anchor a layer opened by `opener` hangs from: the opener's own, else the layer's `Pointer` or `Corner`
-/// place, else the pointer for a context request a secondary release made, else the rect a key's context request
-/// named, else the opener's rect.
+/// The anchor a layer opened by `opener` hangs from: the opener's own, else the layer's `Pointer`, `Corner`, `Parent`
+/// or `Panel` place, else the pointer for a context request a secondary release made, else the rect a key's context
+/// request named, else the opener's rect. A `Panel` still here had no enclosing panel (the container step turns one
+/// it finds into a rect), and the placement hangs it from the opener's rect.
 pub(super) fn opener_anchor(opener: &Opener, opening: Opening, place: &Place) -> Anchor {
     if let Some(anchor) = &opener.anchor {
         return anchor.clone();
     }
     match (place, opening) {
-        (Place::Anchored { anchor: anchor @ (Anchor::Pointer | Anchor::Corner(..) | Anchor::Parent), .. }, _) => anchor.clone(),
+        (Place::Anchored { anchor: anchor @ (Anchor::Corner(..) | Anchor::Parent | Anchor::Panel), .. }, _) => anchor.clone(),
+        (_, Opening::PointerAt(at)) => Anchor::Point(at),
+        (Place::Anchored { anchor: Anchor::Pointer, .. }, _) => Anchor::Pointer,
         (_, Opening::Pointer) => Anchor::Pointer,
         (_, Opening::At(rect)) => Anchor::Rect(rect),
         (_, Opening::Plain) => Anchor::Response,

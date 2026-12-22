@@ -31,7 +31,7 @@ pub(crate) enum SetCommand {
     /// Asks to delete the active set.
     #[command(label = "Delete", modal = "in_dialogs")]
     Delete,
-    /// Stores the edits in the active set.
+    /// Stores the edits in the active set; on a built-in, asks for the name of a new set to hold them.
     #[command(label = "Save", modal = "in_dialogs")]
     Save,
     /// Puts the active set's stored shortcuts back.
@@ -57,6 +57,30 @@ pub(crate) fn show(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     Stack::new().command_scope(SetCommand::SCOPE).show(ui, |ui, cx| contents(ui, cx, env, state));
 }
 
+/// The labels shown in a picker must distinguish the stored keys, including a set whose name
+/// shadows a newly added built-in. On a collision prefer the stored names; the Based on picker's
+/// additional Current shortcuts choice reserves a label of its own.
+pub(crate) fn picker_labels(env: &Env<'_>, names: &[String], reserved: Option<&str>) -> Vec<(String, String)> {
+    let mut unique = std::collections::BTreeSet::new();
+    let labels: Vec<_> = names.iter().filter(|name| unique.insert(name.as_str())).map(|name| (name, env.set_label(name))).collect();
+    labels
+        .iter()
+        .map(|(name, label)| {
+            let collision = reserved == Some(label.as_str())
+                || labels.iter().any(|(other, shown)| *other != *name && (shown == label || other.as_str() == label));
+            let mut shown = if collision { (*name).clone() } else { label.clone() };
+            if reserved == Some(shown.as_str()) {
+                // There are at most two occupied strings per set, so one of these candidates is free.
+                shown = (2..=labels.len().saturating_mul(2).saturating_add(2))
+                    .map(|n| format!("{name} ({n})"))
+                    .find(|candidate| !labels.iter().any(|(key, label)| key.as_str() == candidate || label == candidate))
+                    .unwrap_or(shown);
+            }
+            ((*name).clone(), shown)
+        })
+        .collect()
+}
+
 fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
     let Some((p, b)) = env.sets.as_ref() else { return };
     let names = p.names(b);
@@ -69,7 +93,12 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
 
     let words = env.text.words();
     let set_label = words.set.as_str().to_owned();
-    let entries: Vec<Entry<String>> = names.iter().map(|n| Entry::new(n.clone(), n.clone())).collect();
+    // The name New Set… and Save on a built-in's edits suggest: "<set> Copy", the set as the row shows it (#14329).
+    let labels = picker_labels(env, &names, None);
+    let active_label = labels.iter().find(|(name, _)| name == &active).map_or_else(|| env.set_label(&active), |(_, label)| label.clone());
+    let shown = if modified { words.set_modified.fill(&[("set", active_label.as_str())]) } else { active_label };
+    let copy_name = words.set_copy.fill(&[("set", shown.as_str())]);
+    let entries: Vec<Entry<String>> = labels.into_iter().map(|(name, label)| Entry::new(name, label)).collect();
     let mut picked = active.clone();
     let mut export_pick = None;
     Row::new().enabled(idle).show(ui, |ui, _| {
@@ -93,9 +122,12 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
             None => state.export_set(env),
         }
     }
+    let new_form = || SetForm { kind: SetFormKind::New { based_on: None }, name: copy_name.clone(), focus: true };
     while let Some((command, _)) = cx.take_command::<SetCommand>() {
         match command {
-            SetCommand::New => state.set_form = Some(SetForm { kind: SetFormKind::New { based_on: None }, name: String::new(), focus: true }),
+            SetCommand::New => state.set_form = Some(new_form()),
+            // Save on a built-in asks for the name of a new set to hold the edits, as New Set… does; the built-in stays.
+            SetCommand::Save if builtin => state.set_form = Some(new_form()),
             SetCommand::Rename => state.set_form = Some(SetForm { kind: SetFormKind::Rename, name: active.clone(), focus: true }),
             SetCommand::Delete => state.ask_delete_set(env),
             SetCommand::Save => state.save_set(env),
@@ -129,7 +161,20 @@ fn publish(cx: &mut BodyCx<'_>, env: &Env<'_>, idle: bool, builtin: bool, modifi
 
 /// The strip's items. An app that writes other formats gets its own Export menu in place of the Export item.
 fn items(env: &Env<'_>, formats: bool) -> Vec<BarItem> {
-    let item = |command: SetCommand| BarItem::new(command).display(ItemDisplay::Button);
+    // The file and delete items are keyed under the dialog by what they do (`<key>.import`), as the apps name them.
+    let item = |command: SetCommand| {
+        let item = BarItem::new(command).display(ItemDisplay::Button);
+        let part = match command {
+            SetCommand::Delete => Some("delete"),
+            SetCommand::Export => Some("export"),
+            SetCommand::Import => Some("import"),
+            _ => None,
+        };
+        match part.and_then(|part| env.part_key(part)) {
+            Some(key) => item.automation_key(key),
+            None => item,
+        }
+    };
     let mut items = vec![item(SetCommand::New), item(SetCommand::Rename), item(SetCommand::Delete), item(SetCommand::Save), item(SetCommand::Revert)];
     if !formats {
         items.push(item(SetCommand::Export));
@@ -175,7 +220,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
         if let SetFormKind::New { based_on } = &mut form.kind {
             Text::new(based_label.clone()).show(ui);
             let mut entries = vec![Entry::new(None, current.clone())];
-            entries.extend(names.iter().map(|n| Entry::new(Some(n.clone()), n.clone())));
+            entries.extend(picker_labels(env, names, Some(&current)).into_iter().map(|(name, label)| Entry::new(Some(name), label)));
             Select::new(based_label.clone(), Bind::bound(based_on), &entries).show(ui);
         }
         let valid = set_name(&form.name).is_some();

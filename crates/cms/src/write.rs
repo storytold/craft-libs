@@ -279,17 +279,23 @@ pub fn encode(p: &Profile) -> Vec<u8> {
     if let Some(k) = &p.gray_trc {
         tags.push((*b"kTRC", curve_elem(k)));
     }
-    for (luts, names, a2b) in [(&p.a2b, [b"A2B0", b"A2B1", b"A2B2"], true), (&p.b2a, [b"B2A0", b"B2A1", b"B2A2"], false)] {
-        for (l, name) in luts.iter().zip(names) {
-            if let Some(l) = l {
-                let data = match l.kind {
-                    LutKind::Lut16 => encode_mft(&l.stages, true),
-                    LutKind::Lut8 => encode_mft(&l.stages, false),
-                    LutKind::Ab => encode_ab(&l.stages, a2b, l.inputs, l.outputs),
-                };
-                if let Some(data) = data {
-                    tags.push((*name, data));
-                }
+    // The gamut tag maps the PCS to one channel, so it is stored as a BToA table is. A table of
+    // other dimensions is not a gamut tag and is left out.
+    let gamut = match &p.gamut {
+        Some(g) if g.inputs == 3 && g.outputs == 1 => &p.gamut,
+        _ => &None,
+    };
+    let luts = p.a2b.iter().zip([b"A2B0", b"A2B1", b"A2B2"]).map(|(l, name)| (l, name, true));
+    let luts = luts.chain(p.b2a.iter().zip([b"B2A0", b"B2A1", b"B2A2"]).map(|(l, name)| (l, name, false)));
+    for (l, name, a2b) in luts.chain([(gamut, b"gamt", false)]) {
+        if let Some(l) = l {
+            let data = match l.kind {
+                LutKind::Lut16 => encode_mft(&l.stages, true),
+                LutKind::Lut8 => encode_mft(&l.stages, false),
+                LutKind::Ab => encode_ab(&l.stages, a2b, l.inputs, l.outputs),
+            };
+            if let Some(data) = data {
+                tags.push((*name, data));
             }
         }
     }

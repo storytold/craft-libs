@@ -48,8 +48,20 @@ pub trait DisplayOrder<K> {
         false
     }
 
+    /// Whether a pointer drop in the middle of entry `at` may land inside it.
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.has_children(at)
+    }
+
     /// Whether the children of entry `at` show.
     fn open(&self, _at: usize) -> bool {
+        false
+    }
+
+    /// Whether entry `at` is a part of the row above it that holds it (a layer's effects), not one of its children.
+    /// Over the lower edge of an open row whose next entry is a part, a tree drop is marked on the whole row instead of
+    /// as a line between the row and its parts. Refusing a drop among the parts is left to the host.
+    fn is_part(&self, _at: usize) -> bool {
         false
     }
 
@@ -105,6 +117,13 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         SizeHint::Auto
     }
 
+    /// Every row is auto-height, every key is unique, and `index_of` looks up a key without
+    /// scanning the source. A span layout can restore measurements by their known keys when
+    /// the source also reports its display order's `revision`.
+    fn indexed_auto_rows(&self) -> bool {
+        false
+    }
+
     /// Whether the cell of entry `at` in the toggle column `column` is on.
     fn toggled(&self, _at: usize, _column: &ColumnKey) -> bool {
         false
@@ -123,6 +142,15 @@ pub trait ItemSource<K>: DisplayOrder<K> {
     /// are not sub-rows.
     fn sub_row(&self, _at: usize) -> Option<usize> {
         None
+    }
+
+    /// Whether a plain primary click on entry `at`, or Enter on it as the lead, asks for its menu, under the
+    /// collection's `menu_on_click` prop. The default `true` leaves the prop's answer for every entry; a source returns
+    /// `false` for an entry whose click and Enter only pick and activate (a rack's filled effect slot, beside the empty
+    /// one that lists effects to load). Without the prop no click asks for a menu, whatever this returns. A secondary
+    /// click and the context-menu key are not filtered.
+    fn menu_on_click(&self, _at: usize) -> bool {
+        true
     }
 }
 
@@ -167,8 +195,16 @@ impl<K> NavOutline for Outline<'_, K> {
         self.order.has_children(at)
     }
 
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.order.allows_center_drop(at)
+    }
+
     fn open(&self, at: usize) -> bool {
         self.order.open(at)
+    }
+
+    fn is_part(&self, at: usize) -> bool {
+        self.order.is_part(at)
     }
 
     fn is_section(&self, at: usize) -> bool {
@@ -201,6 +237,7 @@ impl<K> NavOutline for Outline<'_, K> {
 type KeyFn<'a, T, K> = Box<dyn Fn(&T) -> K + 'a>;
 type TextFn<'a, T> = Box<dyn for<'t> Fn(&'t T) -> Cow<'t, str> + 'a>;
 type ToggledFn<'a, T> = Box<dyn Fn(&T, &ColumnKey) -> bool + 'a>;
+type MenuOnClickFn<'a> = Box<dyn Fn(usize) -> bool + 'a>;
 
 /// A slice as an item source, each entry keyed by `key`.
 pub struct Keyed<'a, T, K> {
@@ -208,11 +245,12 @@ pub struct Keyed<'a, T, K> {
     key: KeyFn<'a, T, K>,
     text: Option<TextFn<'a, T>>,
     toggled: Option<ToggledFn<'a, T>>,
+    menu_on_click: Option<MenuOnClickFn<'a>>,
 }
 
 /// Shows `items` keyed by `key`: the one way to show a slice (7.1 rule 4).
 pub fn keyed<'a, T, K>(items: &'a [T], key: impl Fn(&T) -> K + 'a) -> Keyed<'a, T, K> {
-    Keyed { items, key: Box::new(key), text: None, toggled: None }
+    Keyed { items, key: Box::new(key), text: None, toggled: None, menu_on_click: None }
 }
 
 impl<'a, T, K> Keyed<'a, T, K> {
@@ -227,6 +265,14 @@ impl<'a, T, K> Keyed<'a, T, K> {
     #[must_use]
     pub fn with_toggled(mut self, toggled: impl Fn(&T, &ColumnKey) -> bool + 'a) -> Self {
         self.toggled = Some(Box::new(toggled));
+        self
+    }
+
+    /// Which entries, by position, a plain click asks the menu of under the collection's `menu_on_click` prop
+    /// (`ItemSource::menu_on_click`). Without it every entry does.
+    #[must_use]
+    pub fn with_menu_on_click(mut self, menu_on_click: impl Fn(usize) -> bool + 'a) -> Self {
+        self.menu_on_click = Some(Box::new(menu_on_click));
         self
     }
 }
@@ -248,5 +294,9 @@ impl<T, K> DisplayOrder<K> for Keyed<'_, T, K> {
 impl<T, K> ItemSource<K> for Keyed<'_, T, K> {
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
         self.toggled.as_ref().is_some_and(|toggled| toggled(&self.items[at], column))
+    }
+
+    fn menu_on_click(&self, at: usize) -> bool {
+        self.menu_on_click.as_ref().is_none_or(|menu_on_click| menu_on_click(at))
     }
 }

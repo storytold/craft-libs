@@ -1,7 +1,7 @@
 //! Scroll bar parts: their declarations, thumb geometry and the moves their results ask for.
 
 use crate::primitives::sensing::PartResults;
-use craft_behavior::{Axis, PartKey, PressPhase, ScrollSpan};
+use craft_behavior::{Axis, PartKey, PressPhase, ScrollSpan, ThumbEnd};
 use egui::{Pos2, Rect, Vec2};
 use std::ops::Range;
 
@@ -12,9 +12,27 @@ pub(super) fn thumb_covers_centre(track: Rect, thumb: Rect, axis: Axis) -> bool 
     if axis == Axis::X { thumb.x_range().contains(middle.x) } else { thumb.y_range().contains(middle.y) }
 }
 
-/// The index of a scroll bar's thumb part.
-#[doc(hidden)]
+/// The index of a scroll bar's thumb part: the part `key.at(THUMB)` of a bar declared with `PartsCx::scroll`, whose
+/// press a component reads with `Pointer::part_if_declared`.
 pub const THUMB: u64 = 0;
+
+/// The index of a scroll bar's start arrow part (ui-canvas).
+#[doc(hidden)]
+pub const START_ARROW: u64 = 1;
+
+/// The index of a scroll bar's end arrow part (ui-canvas).
+#[doc(hidden)]
+pub const END_ARROW: u64 = 2;
+
+/// The index of the resize part at the start of the thumb, declared when the span resizes its ends
+/// (`ScrollSpan::resize_ends`): the part `key.at(THUMB_START)` of a bar declared with `PartsCx::scroll`, whose press a
+/// component reads with `Pointer::part_if_declared`.
+pub const THUMB_START: u64 = 3;
+
+/// The index of the resize part at the end of the thumb, declared when the span resizes its ends
+/// (`ScrollSpan::resize_ends`): the part `key.at(THUMB_END)` of a bar declared with `PartsCx::scroll`, whose press a
+/// component reads with `Pointer::part_if_declared`.
+pub const THUMB_END: u64 = 4;
 
 /// One axis's scroll bar, declared by `PartsCx::scroll`.
 pub(crate) struct ScrollDecl {
@@ -23,6 +41,8 @@ pub(crate) struct ScrollDecl {
     pub rtl: bool,
     pub track: Rect,
     pub thumb: Rect,
+    /// The two resize end parts inside the thumb, with `span.resize_ends` set.
+    pub ends: Option<[Rect; 2]>,
     pub span: ScrollSpan,
     pub min_thumb: f32,
 }
@@ -44,9 +64,22 @@ pub(crate) struct ScrollMove {
     pub(super) clicked: Option<Range<f64>>,
 }
 
+/// The range held by a scroll bar's current press.
+#[derive(Clone)]
+pub(crate) struct HeldScroll {
+    pub key: PartKey,
+    pub range: Range<f64>,
+}
+
+impl Default for HeldScroll {
+    fn default() -> Self {
+        Self { key: PartKey::new(""), range: 0.0..0.0 }
+    }
+}
+
 /// The ranges this pass's scroll-part presses moved, and the ranges an AccessKit click on each track would move
 /// to, from step 8's results.
-pub(crate) fn scroll_moves(decls: &[ScrollDecl], results: &PartResults) -> Vec<ScrollMove> {
+pub(crate) fn scroll_moves(decls: &[ScrollDecl], results: &PartResults, held: Option<&HeldScroll>) -> Vec<ScrollMove> {
     let mut moves = Vec::new();
     for decl in decls {
         let sign = if decl.axis == Axis::X && decl.rtl { -1.0 } else { 1.0 };
@@ -54,17 +87,25 @@ pub(crate) fn scroll_moves(decls: &[ScrollDecl], results: &PartResults) -> Vec<S
         let axis_pos = |pos: Pos2| if decl.axis == Axis::X { pos.x } else { pos.y };
         let page_toward = |at: f32| craft_behavior::scroll::page(&decl.span, sign * (at - axis_pos(decl.thumb.center())) > 0.0);
         let length = track_length(decl.track, decl.axis);
-        let thumb = results.get(&(decl.key, Some(THUMB))).map(|result| result.press.phase);
-        let track = results.get(&(decl.key, None)).map(|result| result.press.phase);
-        let pressed = match (thumb, track) {
-            (Some(PressPhase::Drag { start, delta, .. }), _) if start.button == craft_behavior::PointerButton::Primary => {
-                Some(craft_behavior::scroll::drag(&decl.span, length, decl.min_thumb, along(delta)))
-            }
-            (_, Some(PressPhase::Down { start, .. })) if start.button == craft_behavior::PointerButton::Primary => {
-                Some(page_toward(axis_pos(start.origin)))
-            }
-            _ => None,
+        let moved = |index, end| {
+            // DragStart is the first motion past slop. No later Drag reports the
+            // distance the pointer already covered, even for a single-move drag.
+            let delta = match results.get(&(decl.key, Some(index)))?.press.phase {
+                PressPhase::DragStart { start, pos, .. } if start.button == craft_behavior::PointerButton::Primary => pos - start.origin,
+                PressPhase::Drag { start, delta, .. } if start.button == craft_behavior::PointerButton::Primary => delta,
+                PressPhase::Cancel { .. } => return held.filter(|held| held.key == decl.key).map(|held| held.range.clone()),
+                _ => return None,
+            };
+            Some(match end {
+                Some(end) => craft_behavior::scroll::resize_end(&decl.span, length, end, along(delta)),
+                None => craft_behavior::scroll::drag(&decl.span, length, decl.min_thumb, along(delta)),
+            })
         };
+        let end_move = decl.ends.and_then(|_| moved(THUMB_START, Some(ThumbEnd::Start)).or_else(|| moved(THUMB_END, Some(ThumbEnd::End))));
+        let pressed = end_move.or_else(|| moved(THUMB, None)).or_else(|| match results.get(&(decl.key, None))?.press.phase {
+            PressPhase::Down { start, .. } if start.button == craft_behavior::PointerButton::Primary => Some(page_toward(axis_pos(start.origin))),
+            _ => None,
+        });
         let middle = decl.track.center();
         let clicked = (!thumb_covers_centre(decl.track, decl.thumb, decl.axis)).then(|| page_toward(axis_pos(middle)));
         moves.push(ScrollMove { key: decl.key, pressed, clicked });

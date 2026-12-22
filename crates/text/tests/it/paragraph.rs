@@ -134,9 +134,12 @@ fn paragraph_fields_stay_inside_the_controls_in_a_measured_container() {
     let group = fixture.by_label("Paragraph").expect("the controls' group is shown").rect;
     assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
     for label in ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"] {
-        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
-        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        assert!(group.expand(EDGE).contains_rect(field.rect), "{label} {:?} is inside the controls {group:?}", field.rect);
+        let chevron = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), field.node.into(), craft_behavior::PartKey::new("presets"));
+        assert!(chevron.is_none(), "{label} has no empty preset dropdown");
     }
+    assert!(fixture.by_label("Presets").is_none(), "the empty preset buttons are also absent from accessibility");
 }
 
 /// The host's rows between the alignment rows and the indents count in the controls' measured height: a container
@@ -165,4 +168,46 @@ fn the_rows_between_count_in_the_measured_height_of_the_paragraph_controls() {
     assert!(host.rect.bottom() < hyphenate.rect.top(), "the host's row is above Hyphenate: {host:?}, {hyphenate:?}");
     let reach = hyphenate.rect.bottom() - shown.top();
     assert!(measured.y >= reach - 0.5, "the measure ({}) reaches Hyphenate's foot ({reach}) in {shown:?}", measured.y);
+}
+
+/// A value typed into a number field and not yet committed belongs to the edit target it was typed for: when the
+/// target changes, the controls drop it, though the new target has the same values, and Enter commits nothing.
+#[trial]
+fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_field() {
+    use craft_text::ui::character::ParagraphChange;
+    use egui::{Key, Modifiers};
+
+    let values = ParagraphValues {
+        start_indent: Some(10.0),
+        end_indent: Some(10.0),
+        first_line_indent: Some(10.0),
+        space_before: Some(10.0),
+        space_after: Some(10.0),
+        ..ParagraphValues::default()
+    };
+    let labels = ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
+    for label in labels {
+        let target = Rc::new(Cell::new(0_u32));
+        let edits: Rc<RefCell<Vec<(u32, ParagraphChange)>>> = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, sink, shown_values) = (target.clone(), edits.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let out = ParagraphControls::new("Paragraph", &shown_values).edit_target(current).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().copied()).map(|change| (current, change)));
+        });
+        fixture.room(Vec2::new(402.0, 1200.0)).settle();
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the typed value is shown");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the new target drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*edits.borrow(), [], "{label}: Enter commits nothing to the new target");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+1").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
+    }
 }

@@ -1,6 +1,7 @@
 //! The XDG Settings portal: reading colour scheme, contrast, motion, text scale, button layout and icons, and
 //! watching for changes.
 
+use super::desktop::{self, Schemas};
 use super::files::{kde_factor_reduces, reduced_motion_from_files};
 use super::{Contrast, Shared, Theme};
 use futures_lite::{StreamExt, future::zip};
@@ -20,8 +21,8 @@ const MOTION_KEY: &str = "reduced-motion";
 const ANIMATIONS_KEY: &str = "enable-animations";
 const KDE: &str = "org.kde.kdeglobals.KDE";
 const KDE_MOTION_KEY: &str = "AnimationDurationFactor";
-// Read on GNOME-like sessions only (`Shared::gnome`): elsewhere the schema's key holds its default
-// or a GNOME session's value, not what this desktop applies to its own text.
+// Read from the desktop's own schema only (`Shared::schemas`): elsewhere the schema's key holds its
+// default or another session's value, not what this desktop applies to its own text.
 const TEXT_SCALE_KEY: &str = "text-scaling-factor";
 /// The text scales applied; outside them a desktop's factor is no scaling, never clamped.
 const TEXT_SCALES: std::ops::RangeInclusive<f64> = 0.5..=3.0;
@@ -166,9 +167,13 @@ pub(super) struct Fallbacks {
     icons_used: bool,
     motion_used: bool,
     text_scale_used: bool,
+    desktop_used: bool,
     path: Option<std::ffi::OsString>,
     /// `$XDG_CONFIG_HOME`, or `~/.config` when that is empty or unset.
     config_home: Option<PathBuf>,
+    /// A Flatpak (it names itself in `/.flatpak-info`): `gsettings` runs on the host, where the desktop's settings
+    /// are; the portal is asked from inside, as it is meant to be.
+    sandboxed: bool,
 }
 impl Fallbacks {
     fn from_env() -> Self {
@@ -182,8 +187,25 @@ impl Fallbacks {
             icons_used: false,
             motion_used: false,
             text_scale_used: false,
+            desktop_used: false,
             path: std::env::var_os("PATH"),
             config_home,
+            sandboxed: std::path::Path::new("/.flatpak-info").exists(),
+        }
+    }
+    /// The desktop's own contrast and motion answers (Cinnamon's and GNOME's schemas), where the portal asks for no
+    /// more contrast or has no motion answer of GNOME's.
+    async fn desktop(&mut self, schemas: Schemas, answers: &mut Answers) {
+        if std::mem::replace(&mut self.desktop_used, true) || schemas == Schemas::Other {
+            return;
+        }
+        if answers.portal_contrast != Some(Contrast::High) {
+            answers.desktop_contrast = desktop::high_contrast(schemas, |schema, key| self.get(schema, key))
+                .await
+                .map(|high| if high { Contrast::High } else { Contrast::Standard });
+        }
+        if schemas == Schemas::Cinnamon || answers.gnome_motion.is_none() {
+            answers.desktop_motion = desktop::reduced_motion(schemas, |schema, key| self.get(schema, key)).await;
         }
     }
     /// The settings files' motion answer, for a session with no bus or a portal that knows none
@@ -197,8 +219,10 @@ impl Fallbacks {
         }
     }
     async fn get(&self, schema: &str, key: &str) -> Option<String> {
-        let exe = gsettings_exe(self.path.as_deref())?;
-        let text = crate::process::capture(&exe, &["get", schema, key], TIMEOUT).await?;
+        let words = desktop::gsettings_get(self.sandboxed, schema, key);
+        let (program, args) = words.split_first()?;
+        let exe = tool_exe(self.path.as_deref(), program)?;
+        let text = crate::process::capture(&exe, args, TIMEOUT).await?;
         Some(text.trim().trim_matches('\'').to_string())
     }
     async fn theme(&mut self, shared: &Shared) {
@@ -231,15 +255,12 @@ impl Fallbacks {
             shared.publish_layout(answer);
         }
     }
-    async fn text_scale(&mut self, shared: &Shared) {
-        if std::mem::replace(&mut self.text_scale_used, true) || !shared.gnome {
-            return;
+    /// The text size from the desktop's own schema, where the portal passed on none.
+    async fn text_scale(&mut self, schemas: Schemas) -> Option<Option<f32>> {
+        if std::mem::replace(&mut self.text_scale_used, true) {
+            return None;
         }
-        if let Some(text) = self.get(GNOME, TEXT_SCALE_KEY).await
-            && let Some(answer) = gsettings_text_scale(&text)
-        {
-            shared.publish_text_scale(answer);
-        }
+        gsettings_text_scale(&self.get(schemas.text_scale_schema()?, TEXT_SCALE_KEY).await?)
     }
 }
 pub(super) async fn watch(shared: Arc<Shared>) {
@@ -259,9 +280,9 @@ pub(super) async fn watch(shared: Arc<Shared>) {
     }
 }
 // Keep Nix/profile PATH entries, but never execute a helper from a relative search folder.
-fn gsettings_exe(path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+fn tool_exe(path: Option<&std::ffi::OsStr>, name: &str) -> Option<std::path::PathBuf> {
     let dirs = path.map(std::env::split_paths).into_iter().flatten().filter(|p| p.is_absolute());
-    dirs.chain(["/usr/bin", "/bin", "/usr/local/bin"].map(std::path::PathBuf::from)).map(|p| p.join("gsettings")).find(|p| p.is_file())
+    dirs.chain(["/usr/bin", "/bin", "/usr/local/bin"].map(std::path::PathBuf::from)).map(|p| p.join(name)).find(|p| p.is_file())
 }
 async fn session(shared: &Shared, fallbacks: &mut Fallbacks, connected: &mut bool) -> Option<()> {
     let connection = match zbus::connection::Builder::session() {
@@ -269,12 +290,14 @@ async fn session(shared: &Shared, fallbacks: &mut Fallbacks, connected: &mut boo
         Err(_) => None,
     };
     let Some(connection) = connection else {
-        // Motion first: it is a file read, and `wait_first` settles with the theme.
-        fallbacks.motion(shared);
+        // Contrast, motion and text size first: `wait_first` settles with the theme.
+        let mut answers = Answers::default();
+        fallbacks.desktop(shared.schemas, &mut answers).await;
+        let text_scale = fallbacks.text_scale(shared.schemas).await;
+        publish_first_reads(shared, fallbacks, &answers, text_scale);
         fallbacks.theme(shared).await;
         fallbacks.layout(shared).await;
         fallbacks.icons(shared).await;
-        fallbacks.text_scale(shared).await;
         return None;
     };
     watch_connection(shared, fallbacks, connected, connection).await
@@ -284,19 +307,29 @@ enum Event {
     Owner(zbus::Result<zbus::Message>),
 }
 /// The latest valid answer from each source of a setting that combines several namespaces.
+#[derive(Default)]
 struct Answers {
     standard: Option<Option<Theme>>,
     gnome: Option<Option<Theme>>,
     motion: Option<bool>,
     gnome_motion: Option<bool>,
     kde_motion: Option<bool>,
+    /// The desktop's own schemas, read once (`Fallbacks::desktop`).
+    desktop_motion: Option<bool>,
+    portal_contrast: Option<Contrast>,
+    /// The desktop's own schemas, read once where the portal asked for no more contrast.
+    desktop_contrast: Option<Contrast>,
 }
 impl Answers {
-    /// The three motion keys as one: any asking for reduced motion wins, then any answering at
+    /// The motion keys as one: any asking for reduced motion wins, then any answering at
     /// all; `None` when none answers.
     fn reduced_motion(&self) -> Option<bool> {
-        let answers = [self.motion, self.gnome_motion, self.kde_motion];
+        let answers = [self.motion, self.gnome_motion, self.kde_motion, self.desktop_motion];
         if answers.contains(&Some(true)) { Some(true) } else { answers.into_iter().flatten().next() }
+    }
+    /// The portal asking for more contrast wins; otherwise the desktop's own answer, then the portal's.
+    fn contrast(&self) -> Option<Contrast> {
+        if self.portal_contrast == Some(Contrast::High) { self.portal_contrast } else { self.desktop_contrast.or(self.portal_contrast) }
     }
     fn publish_motion(&self, shared: &Shared) {
         if let Some(reduced) = self.reduced_motion() {
@@ -323,10 +356,13 @@ impl Answers {
             }
             (STANDARD, CONTRAST_KEY) => {
                 if let Some(contrast) = decode_contrast(namespace, value) {
-                    shared.publish_contrast(contrast);
+                    self.portal_contrast = Some(contrast);
+                    if let Some(contrast) = self.contrast() {
+                        shared.publish_contrast(contrast);
+                    }
                 }
             }
-            (GNOME, TEXT_SCALE_KEY) if shared.gnome => {
+            (_, TEXT_SCALE_KEY) if shared.schemas.text_scale_schema() == Some(namespace) => {
                 if let Some(scale) = decode_text_scale(value) {
                     shared.publish_text_scale(scale);
                 }
@@ -385,13 +421,24 @@ async fn next_event(settings: &mut [zbus::MessageStream], owners: &mut zbus::Mes
     });
     futures_lite::future::race(setting, async { owners.next().await.map(Event::Owner) }).await
 }
-/// GNOME's text scale, read on GNOME-like sessions only (`TEXT_SCALE_KEY`).
-async fn read_text_scale(connection: &zbus::Connection, gnome: bool) -> Option<Option<f32>> {
-    if gnome { read_with(connection, GNOME, TEXT_SCALE_KEY, text_scale_reply).await } else { None }
+/// The text size as the portal passes it on, from the desktop's own schema only (`TEXT_SCALE_KEY`), then GNOME's
+/// key, which a Cinnamon portal may pass on in place of its own.
+async fn read_text_scale(connection: &zbus::Connection, schemas: Schemas) -> (Option<Option<f32>>, Option<Option<f32>>) {
+    match schemas {
+        Schemas::Gnome => (read_with(connection, GNOME, TEXT_SCALE_KEY, text_scale_reply).await, None),
+        Schemas::Cinnamon => {
+            zip(
+                read_with(connection, desktop::CINNAMON_INTERFACE, TEXT_SCALE_KEY, text_scale_reply),
+                read_with(connection, GNOME, TEXT_SCALE_KEY, text_scale_reply),
+            )
+            .await
+        }
+        Schemas::Other => (None, None),
+    }
 }
-/// Publishes the contrast, motion and text scale of the first concurrent read.
-fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, contrast: Option<Contrast>, answers: &Answers, text_scale: Option<Option<f32>>) {
-    if let Some(contrast) = contrast {
+/// Publishes the contrast, motion and text scale of the first reads.
+fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, answers: &Answers, text_scale: Option<Option<f32>>) {
+    if let Some(contrast) = answers.contrast() {
         shared.publish_contrast(contrast);
     }
     match answers.reduced_motion() {
@@ -418,16 +465,22 @@ async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected:
     let mut owners = subscribe(&connection, owner_rule(), 8).await?;
     // Concurrent reads, so contrast, motion and text scale are known by the time the theme
     // settles `wait_first` without adding round trips before it.
-    let (((standard, gnome), (contrast, (motion, gnome_motion, kde_motion))), text_scale) = zip(
+    let (((standard, gnome), (portal_contrast, (motion, gnome_motion, kde_motion))), (text_scale, gnome_text_scale)) = zip(
         zip(
             zip(read(&connection, STANDARD, shared.gnome), read(&connection, GNOME, shared.gnome)),
             zip(read_with(&connection, STANDARD, CONTRAST_KEY, contrast_reply), read_motion(&connection)),
         ),
-        read_text_scale(&connection, shared.gnome),
+        read_text_scale(&connection, shared.schemas),
     )
     .await;
-    let mut answers = Answers { standard, gnome, motion, gnome_motion, kde_motion };
-    publish_first_reads(shared, fallbacks, contrast, &answers, text_scale);
+    let mut answers = Answers { standard, gnome, motion, gnome_motion, kde_motion, portal_contrast, ..Answers::default() };
+    // The desktop's own schemas answer before the theme settles `wait_first`, so the first frame has them too.
+    fallbacks.desktop(shared.schemas, &mut answers).await;
+    let text_scale = match text_scale {
+        Some(scale) => Some(scale),
+        None => fallbacks.text_scale(shared.schemas).await.or(gnome_text_scale),
+    };
+    publish_first_reads(shared, fallbacks, &answers, text_scale);
     match combined(standard, gnome) {
         Some(answer) => {
             *connected = true;
@@ -437,7 +490,6 @@ async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected:
             fallbacks.theme(shared).await;
             fallbacks.layout(shared).await;
             fallbacks.icons(shared).await;
-            fallbacks.text_scale(shared).await;
             return None;
         }
     }
@@ -449,10 +501,6 @@ async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected:
     match read_with(&connection, GNOME, ICONS_KEY, icons_reply).await {
         Some(icons) => shared.publish_icons(icons),
         None => fallbacks.icons(shared).await,
-    }
-    // A portal without GNOME's keys answered nothing for the text scale either.
-    if text_scale.is_none() {
-        fallbacks.text_scale(shared).await;
     }
     follow(shared, &connection, &mut settings, &mut owners, &mut answers).await
 }
@@ -496,6 +544,18 @@ mod tests {
     use crate::appearance::{Theme, Watcher};
     use craft_testkit::deadline::with_deadline;
     use std::time::Duration;
+    // Production LoopCraft read the portal's contrast only when it asked for more (c4e01b3): its "no preference" leaves
+    // the answer to the desktop's own schemas (Cinnamon's theme, GNOME's switch), which answer only through `gsettings`.
+    #[test]
+    fn the_portal_asking_for_more_contrast_wins_and_otherwise_the_desktop_answers() {
+        use crate::appearance::Contrast::{High, Standard};
+        let of = |portal_contrast, desktop_contrast| Answers { portal_contrast, desktop_contrast, ..Answers::default() }.contrast();
+        assert_eq!(of(Some(High), Some(Standard)), Some(High));
+        assert_eq!(of(Some(Standard), Some(High)), Some(High));
+        assert_eq!(of(None, Some(High)), Some(High));
+        assert_eq!(of(Some(Standard), None), Some(Standard));
+        assert_eq!(of(None, None), None);
+    }
     // A hang guard only: each wait under it ends at a message the worker sends, so a run that works
     // never reaches the limit.
     const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -529,7 +589,7 @@ mod tests {
         )
         .ok_or("worker creation failed")?;
         let shared = with_deadline(HANG_GUARD, "the source's shared state", move || sent.recv())?;
-        let mut answers = Answers { standard: None, gnome: None, motion: None, gnome_motion: None, kde_motion: None };
+        let mut answers = Answers::default();
         answers.apply(&shared, KDE, "SingleClick", &Value::F64(0.0));
         answers.apply(&shared, KDE, KDE_MOTION_KEY, &Value::from("fast"));
         assert_eq!(watcher.reduced_motion(), None, "no key answered, so nothing is published");

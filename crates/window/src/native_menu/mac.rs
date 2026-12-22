@@ -14,8 +14,11 @@
 //!   it back to the app's state.
 //! - The platform items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window) are
 //!   AppKit's predefined ones, titled by the caller.
-//! - While a menu is open, changes wait until it closes: replacing or changing an `NSMenu` while
-//!   AppKit tracks it can leave the displayed menu stranded.
+//! - While a menu is open, a rebuild waits until it closes: replacing an `NSMenu` while AppKit tracks
+//!   it can leave the displayed menu stranded. Labels, enabled and checked can change in place
+//!   ([`Installed::update_in_place`]); AppKit redraws an open menu's items when they change.
+//! - `wake` runs when tracking ends, and with [`Options::wake_on_open`] when it begins too, so the app runs a frame
+//!   while the menu is open.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,8 +29,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+use objc2::{ClassType, MainThreadMarker, sel};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSPanel};
 use objc2_foundation::{NSBundle, NSLocale, NSObjectProtocol, NSString};
 
 use super::{AppMenu, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
@@ -51,14 +54,16 @@ pub(super) fn take_menu_began() -> bool {
     BEGAN.swap(false, Ordering::Relaxed)
 }
 
-/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking ends so the
-/// app applies the changes it held back while the menu was open.
-fn observe_tracking(wake: Wake) {
+/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking ends, so the
+/// app applies the changes it held back while the menu was open. With `on_open`, `wake` runs when tracking begins
+/// too, so the app runs a frame while the menu is open and can bring its items' state up to date.
+fn observe_tracking(wake: Wake, on_open: bool) {
     craft_appkit::observe_menu_tracking(Arc::new(move |tracking| {
         TRACKING.store(tracking, Ordering::Relaxed);
         if tracking {
             BEGAN.store(true, Ordering::Relaxed);
-        } else {
+        }
+        if !tracking || on_open {
             wake();
         }
     }));
@@ -90,8 +95,11 @@ fn handle_event(e: MenuEvent) {
         .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
         .map(|ev| {
             let flags = ev.modifierFlags();
+            let key_down = ev.r#type() == NSEventType::KeyDown;
             Chosen {
-                key_down: ev.r#type() == NSEventType::KeyDown,
+                key_down,
+                // Asked of key events only: AppKit raises for any other type.
+                repeat: key_down && ev.isARepeat(),
                 held: Held {
                     command: flags.contains(NSEventModifierFlags::Command),
                     control: flags.contains(NSEventModifierFlags::Control),
@@ -236,7 +244,7 @@ impl Installed {
             INSTALLED.store(false, Ordering::SeqCst);
             return None;
         }
-        observe_tracking(wake);
+        observe_tracking(wake, options.wake_on_open);
         Some(installed)
     }
 
@@ -345,6 +353,23 @@ impl Installed {
         if self.window.as_ref().map(|w| w.2) != Some(bar.windows) {
             rebuilt = self.rebuild_window(bar);
         }
+        self.set_items(bar);
+        rebuilt
+    }
+
+    /// [`Installed::apply`] when it would rebuild nothing; false, changing nothing, when it would.
+    pub(super) fn update_in_place(&mut self, bar: &Bar) -> bool {
+        // A bar without a Windows menu has no window list to rebuild: the same structure means the incoming bar has
+        // none either.
+        if self.menu.is_none() || bar.structure != self.structure || self.window.as_ref().is_some_and(|w| w.2 != bar.windows) {
+            return false;
+        }
+        self.set_items(bar);
+        true
+    }
+
+    /// Set the label, enabled and checked state of every native item `bar` describes.
+    fn set_items(&mut self, bar: &Bar) {
         let items: HashMap<&str, &Item> = bar.items().into_iter().map(|it| (it.id.as_str(), it)).collect();
         for (id, e) in &mut self.entries {
             let Some(it) = items.get(id.as_str()) else { continue };
@@ -371,7 +396,6 @@ impl Installed {
                 h.set_checked(c);
             }
         }
-        rebuilt
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -380,6 +404,12 @@ impl Installed {
 
     pub(super) fn tracking(&self) -> bool {
         menu_tracking()
+    }
+
+    pub(super) fn system_panel_has_keys(&self) -> bool {
+        MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).keyWindow())
+            .is_some_and(|window| window.isKindOfClass(NSPanel::class()))
     }
 
     pub(super) fn take_began(&self) -> bool {
@@ -421,6 +451,13 @@ fn append(entries: &mut Entries, sub: &Submenu, nodes: &[Node]) -> muda::Result<
                     Platform::Zoom => PredefinedMenuItem::maximize(text),
                     Platform::BringAllToFront => PredefinedMenuItem::bring_all_to_front(text),
                     Platform::CloseWindow => PredefinedMenuItem::close_window(text),
+                    Platform::Undo => PredefinedMenuItem::undo(text),
+                    Platform::Redo => PredefinedMenuItem::redo(text),
+                    Platform::Cut => PredefinedMenuItem::cut(text),
+                    Platform::Copy => PredefinedMenuItem::copy(text),
+                    Platform::Paste => PredefinedMenuItem::paste(text),
+                    Platform::Delete => PredefinedMenuItem::delete(text),
+                    Platform::SelectAll => PredefinedMenuItem::select_all(text),
                 };
                 sub.append(&p)?;
             }
