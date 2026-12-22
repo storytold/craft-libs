@@ -47,12 +47,12 @@ pub(super) fn is_floating(o: &InlineObject) -> bool {
 
 /// The picture of `o`, when it [`is_floating`].
 pub(super) fn picture(doc: &Document, o: &InlineObject) -> Option<model::Img> {
-    let InlineObject::Image { media, w, h, float, .. } = o else { return None };
+    let InlineObject::Image { media, w, h, float, crop, .. } = o else { return None };
     let data = doc.media.get(media).filter(|_| can_place(float))?;
     // A metafile isn't known by its bytes: its key's extension says what it is.
     let ext = model::sniff_image(data).map(str::to_string).unwrap_or_else(|| media.rsplit('.').next().unwrap_or_default().to_ascii_lowercase());
     let mut img = model::sized_img(data.clone(), &ext, None, Some(*w), Some(*h), "");
-    (img.w, img.h) = (*w, *h);
+    (img.w, img.h, img.crop) = (*w, *h, *crop);
     img.float = Some(Box::new(float.clone()));
     Some(img)
 }
