@@ -6,10 +6,10 @@ use std::sync::mpsc::channel;
 
 use craft_behavior::EditEvent;
 use craft_print::ui::{
-    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintMode, PrintPreviewView, PrintSection, PrintSheet, Printer,
-    Settings, SheetPage, State,
+    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintMode, PrintPreview, PrintPreviewView, PrintSection,
+    PrintSheet, Printer, Settings, SheetPage, State,
 };
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetError, PresetRow};
@@ -975,6 +975,35 @@ fn the_paper_view_reads_out_the_paper_and_its_margins() {
     );
     assert!(fixture.texts().iter().any(|run| run.text == "Tabloid"), "and painted");
     assert!(fixture.by_label("Stock: Cream").is_none(), "the Text view's rows stay there");
+}
+
+/// The views that draw the image box put it where the value says, also where that is not the sheet's own corner.
+#[trial]
+fn the_image_box_stands_at_the_value_in_every_view_that_draws_it() {
+    const PAPER: Color32 = Color32::from_rgb(0x21, 0x43, 0x65);
+    for view in [PrintPreviewView::Standard, PrintPreviewView::Paper] {
+        for at in [IMAGE_AT, pos2(250.0, 400.0)] {
+            let mut fixture = Fixture::new(move |ui| {
+                let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into()).paper_color(PAPER);
+                let _ = PrintPreview::new("Preview", &sheet, Bind::given(at)).view(view).show(ui);
+            });
+            fixture.settle();
+            let shapes = fixture.frame_shapes();
+            let paper = shapes.iter().find_map(|shape| match shape {
+                Shape::Rect(rect) if rect.fill == PAPER => Some(rect.rect),
+                _ => None,
+            });
+            let image = shapes.iter().find_map(|shape| match shape {
+                Shape::Mesh(mesh) if view == PrintPreviewView::Standard && mesh.texture_id != TextureId::default() => Some(mesh.calc_bounds()),
+                // The outline: the four corners, and the first again.
+                Shape::Path(path) if view == PrintPreviewView::Paper && path.points.len() == 5 => Some(Rect::from_points(&path.points)),
+                _ => None,
+            });
+            let (paper, image) = (paper.expect("the paper"), image.expect("the image box"));
+            let shown = Pos2::ZERO + (image.min - paper.min) * LETTER.x / paper.width();
+            assert!((shown - at).length() < 2.0, "{view:?}: the box stands at {shown:?}, the value is {at:?}");
+        }
+    }
 }
 
 /// Automation lists and sets the view while the dialog has the control over it, and refuses the key otherwise.

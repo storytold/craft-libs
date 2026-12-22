@@ -834,6 +834,11 @@ impl<'a> PrintPreview<'a> {
         Some(Placement { origin: room.center() - paper * scale / 2.0, scale })
     }
 
+    /// `image`, the sheet's image box, with its top-left corner where the value puts it: during a drag, ahead of the sheet.
+    fn placed(image: Rect, cx: &Cx<'_, Self>) -> Rect {
+        Rect::from_min_size(cx.value().copied().unwrap_or(image.min), image.size())
+    }
+
     /// Paints the hatched band outside the printable area, the slug areas and the areas that do not fit, over the
     /// pictures. `paper` is the paper on screen.
     fn paint_areas(&self, painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: Placement, paper: Rect) {
@@ -942,7 +947,7 @@ impl<'a> PrintPreview<'a> {
         let fill = sheet.paper_fill();
         painter.data_shapes([Shape::rect_filled(paper, 0.0, fill)]);
         let on_paper = ui.with_style(cx.resolved.variant, |style| style.ink_on(DataColor::new(fill)));
-        self.paint_areas_of_paper(&painter, style, place, paper, on_paper);
+        self.paint_areas_of_paper(&painter, cx, place, paper, on_paper);
 
         let mut details = Vec::new();
         let mut dimension = |name: &Label, value: &str, (from, to): (Pos2, Pos2), centre: Pos2, ink: StyleColor| {
@@ -976,10 +981,13 @@ impl<'a> PrintPreview<'a> {
     }
 
     /// Paints the areas of the Paper view: the outline of what prints, the printable area and the paper's edge.
-    fn paint_areas_of_paper(&self, painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: Placement, paper: Rect, ink: StyleColor) {
-        let sheet = self.sheet;
+    fn paint_areas_of_paper(&self, painter: &ContentPainterCx<'_>, cx: &Cx<'_, Self>, place: Placement, paper: Rect, ink: StyleColor) {
+        let (sheet, style) = (self.sheet, cx.style);
         let outlines: Vec<[Pos2; 4]> = match &sheet.content {
-            SheetContent::Image { image, .. } => vec![[image.left_top(), image.right_top(), image.right_bottom(), image.left_bottom()]],
+            SheetContent::Image { image, .. } => {
+                let image = Self::placed(*image, cx);
+                vec![[image.left_top(), image.right_top(), image.right_bottom(), image.left_bottom()]]
+            }
             SheetContent::Pages(pages) => pages.iter().map(|page| page.corners).collect(),
             SheetContent::Message(_) => Vec::new(),
         };
@@ -1188,8 +1196,7 @@ impl Component for PrintPreview<'_> {
         // The box the marks stand around: the image box, or the pages' extent.
         let marked = match &sheet.content {
             SheetContent::Image { image, picture } => {
-                let position = cx.value().copied().unwrap_or(image.min);
-                let image = place.rect(Rect::from_min_size(position, image.size()));
+                let image = place.rect(Self::placed(*image, cx));
                 let visible = image.intersect(paper);
                 if image.width() > 0.0 && image.height() > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
                     let uv = Rect::from_min_max(
