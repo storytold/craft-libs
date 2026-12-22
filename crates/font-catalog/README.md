@@ -26,7 +26,7 @@ The font service covers fonts outside those folders:
 
 - macOS: CoreText's available fonts, which include fonts that Adobe Fonts, RightFont and other font managers activate from their own folders.
 - Windows: DirectWrite's system font collection, which includes per-user fonts and the fonts that font services such as Adobe Fonts load at run time. The registry adds fonts that programs register by full path.
-- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs.
+- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families.
 
 `listed_font_files(refresh)` gives the files the font service and the registry list, for an app that scans the font folders with its own catalog.
 
@@ -66,6 +66,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
 - If `load` cannot read a regular font file, it can reuse bytes still held for the requested face's indexed file version. The cache stores a new read only when the file metadata matches before and after the read.
+- `set_confined_dirs` names folders whose fonts are read only from inside them. The scan and the loads check each font file of such a folder again once it is open, so a file or folder replaced by a link after it was listed gives no font from outside. A caller that reads a face's file itself calls `FaceInfo::open_file` in place of opening `FaceInfo::path`.
 - `add_bytes` and `add_file` add fonts from documents, downloads or the app's bundle, within `Limits`. Added faces win over installed faces of the same family and style. `remove_added` removes a source's faces, for example when a document closes.
 - `add_static` adds a font the app carries in its binary without copying it. Its faces are not read when it is added. The catalog reads pending faces on the next of these calls: a lookup that searches the faces, `faces` or `families`, a scan or rescan (including one already running), a successful `add_bytes` or `add_file` call, or `generation` or `changes_since` once the first scan has finished. `face_data(face)` gives such a face's static bytes; `load(face)` gives a copy, shared while it is held.
 
@@ -83,9 +84,9 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 `app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
 
-## One enumeration for the UI and documents
+## Shared collection for the UI and documents
 
-With the `system` feature, `system::collection()` returns the process's fontique `Collection`: the system's fonts and the font store's. The catalog lists its files, and craft-ui's font fallback can query the same collection instead of building its own, so the system's fonts are enumerated once per process. A rescan builds a new collection; `system::generation()` tells holders of an older clone to take a new one.
+With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. The catalog lists the files, and craft-ui's font fallback queries the same collection. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. The collection and that file list are kept until a refresh. A rescan builds a new collection. `system::generation()` tells holders of an older clone to take a new one.
 
 ## Try it
 

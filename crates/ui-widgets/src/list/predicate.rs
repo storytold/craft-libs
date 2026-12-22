@@ -97,3 +97,19 @@ impl<K> DragTest<'_, K> {
         (self.0)(drag)
     }
 }
+
+/// A validation message for a proposed row name.
+pub struct RowNameCheck<'a, K>(Box<RowNameCheckFn<'a, K>>);
+
+type RowNameCheckFn<'a, K> = dyn Fn(&K, &str) -> Option<crate::runtime::env::Label> + 'a;
+
+impl<'a, K> RowNameCheck<'a, K> {
+    /// Checks the proposed name of the item at `key`.
+    pub fn new(check: impl Fn(&K, &str) -> Option<crate::runtime::env::Label> + 'a) -> Self {
+        Self(Box::new(check))
+    }
+
+    pub(crate) fn problem(&self, key: &K, name: &str) -> Option<crate::runtime::env::Label> {
+        (self.0)(key, name)
+    }
+}

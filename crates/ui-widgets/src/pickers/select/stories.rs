@@ -155,6 +155,25 @@ fn select_chosen_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     output
 }
 
+/// The select of an app that sets `ChosenOption::Radio` and `PickListWidth::Content` at its root (LoopCraft's): its
+/// open list marks every entry with a radio mark, the chosen one's filled, with no fill, and is as wide as its rows
+/// under a wider field.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Custom(open_listbox), group = "Looks", title = "Radio list as wide as its rows")]
+fn select_chosen_radio(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = [Entry::new(0u8, "Linear"), Entry::new(1, "Soft"), Entry::new(2, "Hard"), Entry::new(3, "Fixed")];
+    let mut output = StoryOutput::default();
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::list::ChosenOption::Radio).set(super::super::PickListWidth::Content);
+        },
+        |ui| {
+            output = Select::new("Velocity curve", data.bind("radio", 0u8), &entries).sizing(Sizing::FillWidth).show(ui).into();
+        },
+    );
+    output
+}
+
 fn open_listbox(fixture: &mut Fixture) {
     if let Some(field) = fixture.by_role(Role::COMBO_BOX).first().copied() {
         fixture.click(&field);

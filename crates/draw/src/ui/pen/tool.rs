@@ -110,7 +110,7 @@ impl PenStyle {
         PenStyle {
             line,
             handle: cx.handle(),
-            selected: cx.color(tokens.color.accent.solid),
+            selected: cx.color(tokens.color.overlay.line),
             halo: cx.color(tokens.color.overlay.halo),
             halo_width: tokens.stroke.thin,
             dash: tokens.stroke.dash,
@@ -209,10 +209,10 @@ struct Run {
 ///   follows the pointer while the button is down (past the click slop); a press on the first anchor of 3 or more
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
-///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
-///   end point resumes it. Hover: with Path Options' Rubber Band on (off by default), with two or more anchors a
-///   dashed preview of the curve the next click makes, with one a dashed line; none with it off, and none while the
-///   pointer is over an anchor a press only grabs.
+///   [`kept`](Self::kept)). Alt alone places, toggles, moves or inserts a corner while drawing a fresh curve. The
+///   keys and the gesture are the Pen's, and a press on an open path's end point resumes it. Hover: with Path Options'
+///   Rubber Band on (off by default), one anchor previews a dashed line and larger drafts preview the next click's
+///   curve or edit, including Alt corner edits; no preview while it is off or over an anchor a press only grabs.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
 /// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn (but while a press is held, which ⌘ pressed mid-drag does not end, the Pen goes on drawing its pull): the host's path overlay, which it passes
@@ -469,7 +469,8 @@ impl PenTool {
     /// anchor of a draft that can close (2 or more anchors with the Pen, 3 or more in Curvature mode).
     pub fn closes(&self, cx: &ToolContext<'_>) -> bool {
         let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return false };
-        self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
+        let alt_corner = self.mode == PenMode::Curvature && self.alt_corner(&self.shown, pointer.mods);
+        self.sensing && self.drag.is_none() && !alt_corner && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
     /// Whether a press at the pointer would grab a handle: sensing, the Pen, ⌥ held without ⌘ (the Pen does not take a ⌘
@@ -715,11 +716,15 @@ impl PenTool {
             let mut draft = self.shown.clone();
             match drag.kind {
                 Kind::Move(index) => {
+                    let alt_corner = self.mode == PenMode::Curvature && self.alt_corner(&draft, mods);
                     if let Some(k) = draft.knots.get_mut(index) {
                         let by = to - k.anchor;
                         k.anchor += by;
                         k.in_ctrl += by;
                         k.out_ctrl += by;
+                        if alt_corner && k.smooth {
+                            *k = Knot::corner(k.anchor);
+                        }
                         draft.reflow_kept(self.kept);
                         self.change(draft);
                     }

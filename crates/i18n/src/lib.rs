@@ -190,7 +190,7 @@ impl Locale {
                     // A payload whose destructor panics would panic here, so it is dropped under a
                     // second guard, and only a payload from that destructor is kept.
                     if let Err(again) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload))) {
-                        std::mem::forget(again);
+                        let _ = std::mem::ManuallyDrop::new(again);
                     }
                     Err("its source panicked".to_string())
                 })
