@@ -1,10 +1,15 @@
 //! [`SliceBar`]: the members the Slice tools add to the app's options `Bar`.
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "select_bar_tests.rs"]
+pub(crate) mod select_bar_tests;
+
 use super::{SliceCommand, SliceMode, SliceToolSettings, SliceToolWords, SliceWords};
-use craft_behavior::PixelSize;
+use craft_behavior::{IconId, PixelSize};
+use craft_theme::Variant;
 use craft_ui::bars::{BarItem, BarItems, ConstraintFields, ItemDisplay};
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _};
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, clicked};
 use craft_ui::display::{Divider, Elide, Shade, Text};
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::style::TypeRole;
@@ -44,9 +49,12 @@ impl Outcome for SliceBarOutput {
 ///
 /// - Slice: the Style, Width, swap and Height cells ([`ConstraintFields`]) over [`SliceToolSettings::style`], a rule,
 ///   Slices From Guides. Fixed Size shows in the units of [`size_units`](Self::size_units).
-/// - Select: Promote, Divide…, Delete, a rule, the Hide Auto Slices check box, a rule, Slice Options….
-/// - The buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled`] as command
-///   state, and takes them when they run.
+/// - Select: Promote, Divide…, a rule, the Hide Auto Slices text button (it reads Show Auto Slices while
+///   [`SliceToolSettings::hide_auto`] is on, and a press flips it), a rule, Slice Options as an icon button. Delete
+///   is not on the bar: the Delete key and the app's menus run [`SliceCommand::Delete`].
+/// - Each Select button has a tooltip that says what it does.
+/// - The command buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled`] as
+///   command state, and takes them when they run.
 /// - [`locked`](Self::locked): a muted notice after the members in both modes, with no rule before it.
 /// - Keyboard: each member is a Tab stop in the bar's order.
 #[must_use = "show the members with `show`"]
@@ -102,12 +110,20 @@ impl<'a> SliceBar<'a> {
                 text(&[SliceCommand::FromGuides]).show(ui).response
             }
             SliceMode::Select => {
-                text(&[SliceCommand::Promote, SliceCommand::Divide, SliceCommand::Delete]).show(ui);
+                let command = |command: SliceCommand| Button::command(command).variant(Variant::GHOST);
+                command(SliceCommand::Promote).tooltip(words.promote_tip.clone()).show(ui);
+                command(SliceCommand::Divide).tooltip(words.divide_tip.clone()).show(ui);
                 Divider::vertical().show(ui);
-                let hide = Checkbox::new(Bind::bound(&mut settings.hide_auto)).label(words.hide_auto.clone()).show(ui);
-                settings_changed = hide.value().is_some();
+                let hide_label = if settings.hide_auto { words.show_auto.clone() } else { words.hide_auto.clone() };
+                // Room for the other label, so a press that flips it does not move what follows.
+                let other_label = if settings.hide_auto { words.hide_auto.clone() } else { words.show_auto.clone() };
+                let hide = Button::new(hide_label).room_for(other_label).variant(Variant::GHOST).tooltip(words.hide_auto_tip.clone()).show(ui);
+                settings_changed = clicked(&hide);
+                if settings_changed {
+                    settings.hide_auto = !settings.hide_auto;
+                }
                 Divider::vertical().show(ui);
-                text(&[SliceCommand::Options]).show(ui).response
+                IconButton::command(IconId::new("settings"), SliceCommand::Options).tooltip(words.options_tip.clone()).show(ui).response
             }
         };
         if locked {
