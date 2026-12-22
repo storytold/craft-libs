@@ -49,7 +49,7 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMatte, WebMetadata, WebPreset,
     WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
@@ -637,6 +637,12 @@ pub struct SaveForWebDialog<'a> {
     /// The label of the confirming button; Save… unless the host names another.
     #[prop]
     ok_label: Option<Label>,
+    /// The host's foreground colour, for the Matte list's Foreground Color; without it that entry is disabled.
+    #[prop]
+    foreground: Option<[u8; 3]>,
+    /// The host's background colour, for the Matte list's Background Color; without it that entry is disabled.
+    #[prop]
+    background: Option<[u8; 3]>,
     /// What automation sets on the dialog's own state, applied once.
     inputs: Vec<WebInput>,
 }
@@ -670,6 +676,8 @@ impl<'a> SaveForWebDialog<'a> {
             optimize_answer: None,
             optimize_forget: false,
             ok_label: None,
+            foreground: None,
+            background: None,
             inputs: Vec::new(),
         }
     }
@@ -706,6 +714,8 @@ impl<'a> SaveForWebDialog<'a> {
             optimize_answer,
             optimize_forget,
             ok_label,
+            foreground,
+            background,
             inputs,
         } = self;
         let mut view_held = view.map(Held::new);
@@ -772,6 +782,7 @@ impl<'a> SaveForWebDialog<'a> {
                     HostAnswer::Color { key, color } if key == MATTE_COLOR_KEY => {
                         let Rgba([r, g, b, _]) = color.to_rgba();
                         options.matte = [r, g, b];
+                        options.matte_kind = WebMatte::Other;
                     }
                     HostAnswer::Color { key, color } if key == PALETTE_COLOR_KEY => {
                         if let Some(from) = live.editing.take() {
@@ -890,6 +901,8 @@ impl<'a> SaveForWebDialog<'a> {
                         optimize,
                         table_files,
                         has_slices: !slices.is_empty(),
+                        foreground,
+                        background,
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
                 });

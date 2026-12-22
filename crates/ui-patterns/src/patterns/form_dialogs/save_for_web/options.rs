@@ -4,7 +4,7 @@
 use super::{
     ColorTable, ColorTableEdit, ColorTableEvent, Dither, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope, OptimizeStart,
     PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias, WebDocument,
-    WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, hex, percent_of,
+    WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebSlices, hex, percent_of,
 };
 use crate::runtime::requests::ColorRequest;
 
@@ -29,7 +29,7 @@ use crate::runtime::focus::{self, FocusTarget};
 
 use crate::sections::Section;
 use crate::style::TypeRole;
-use crate::text::{HexField, NumberField};
+use crate::text::NumberField;
 
 use craft_behavior::{IconId, NumberCodec};
 use craft_theme::{Rgba, Srgba};
@@ -43,6 +43,21 @@ craft_ui::words! {
     struct TableFileWords {
         save_table: "saveForWeb.saveTable" = "Save Color Table…";
         load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
+craft_ui::words! {
+    /// The entries of the Matte list and why some are disabled.
+    struct MatteWords {
+        none: "saveForWeb.matteNone" = "None";
+        eyedropper: "saveForWeb.matteEyedropper" = "Eyedropper Color";
+        foreground: "saveForWeb.matteForeground" = "Foreground Color";
+        background: "saveForWeb.matteBackground" = "Background Color";
+        white: "saveForWeb.matteWhite" = "White";
+        black: "saveForWeb.matteBlack" = "Black";
+        other: "saveForWeb.matteOther" = "Other…";
+        no_eyedropper: "saveForWeb.matteNoEyedropper" = "The dialog has no eyedropper yet.";
+        no_host_color: "saveForWeb.matteNoHostColor" = "The app did not give this color.";
     }
 }
 
@@ -115,6 +130,10 @@ pub(super) struct Kit<'k> {
     pub(super) table_files: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
+    /// The host's foreground colour, for the Matte list.
+    pub(super) foreground: Option<[u8; 3]>,
+    /// The host's background colour, for the Matte list.
+    pub(super) background: Option<[u8; 3]>,
 }
 
 /// What the settings column asks of the dialog besides edits to the settings.
@@ -134,6 +153,8 @@ pub(super) struct Asked {
 pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, sizing, units, has_slices, document, .. } = *kit;
     let vector = matches!(document, WebDocument::Vector { .. });
+    // The matte follows its entry: the host's colours can change between opens, and a host can write the colour alone.
+    options.settle_matte(kit.foreground, kit.background);
     FieldGroup::new(words.settings.clone()).gap(Gap::Section).show(ui, |ui, _| {
         Stack::new().sizing(Sizing::FillWidth).id_salt("presets").show(ui, |ui, _| {
             preset_row(ui, kit, options, live, asked);
@@ -150,7 +171,7 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
         }
         Stack::new().sizing(Sizing::FillWidth).id_salt("output").show(ui, |ui, _| {
             if options.has_matte() {
-                matte_row(ui, words, options, &mut asked.color);
+                matte_row(ui, kit, options, &mut asked.color);
             }
             if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
                 options.convert_srgb = on;
@@ -208,6 +229,8 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
                     apply_preset(options, preset);
+                    // A preset's Foreground Color or Background Color is this host's colour now, not the saved one.
+                    options.settle_matte(kit.foreground, kit.background);
                 }
             }
             NamedPresetEvent::Create { name, .. } => {
@@ -604,18 +627,53 @@ fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut 
     }
 }
 
-/// The Matte button, which asks the app's colour picker, and the matte as hexadecimal text.
-fn matte_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, ask: &mut Option<ColorRequest>) {
+/// An entry of the Matte list that stands for a colour of the host's: disabled, saying why, while the host gave none.
+fn host_entry(value: WebMatte, label: &Label, color: Option<[u8; 3]>, reason: &Label) -> Entry<WebMatte> {
+    let entry = Entry::new(value, label.clone());
+    if color.is_some() { entry } else { entry.disabled_reason(reason.clone()) }
+}
+
+/// The Matte list (None; Eyedropper Color, Foreground Color, Background Color, White, Black; Other…) with the swatch of
+/// the chosen colour beside it. Other… and a click on the swatch ask the app's colour picker; the picked colour becomes
+/// the matte. Eyedropper Color stays disabled: the dialog has no eyedropper.
+fn matte_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, ask: &mut Option<ColorRequest>) {
+    let words = kit.words;
+    let matte = Env::of(ui).words::<MatteWords>();
+    let entries = [
+        Entry::new(WebMatte::None, matte.none.clone()),
+        Entry::separator(),
+        Entry::new(WebMatte::Eyedropper, matte.eyedropper.clone()).disabled_reason(matte.no_eyedropper.clone()),
+        host_entry(WebMatte::Foreground, &matte.foreground, kit.foreground, &matte.no_host_color),
+        host_entry(WebMatte::Background, &matte.background, kit.background, &matte.no_host_color),
+        Entry::new(WebMatte::White, matte.white.clone()),
+        Entry::new(WebMatte::Black, matte.black.clone()),
+        Entry::separator(),
+        // Other… is an action, not a matte to step onto: it opens the app's colour picker.
+        Entry::new(WebMatte::Other, matte.other.clone()).stepped(false),
+    ];
     let [r, g, b] = options.matte;
-    let color = Rgba([r, g, b, OPAQUE]);
+    // No matte shows as a clear swatch.
+    let alpha = if options.matte_kind == WebMatte::None { 0 } else { OPAQUE };
+    let color = Srgba::from(Rgba([r, g, b, alpha]));
     row(ui, &words.matte, "matte", |ui| {
         Row::new().show(ui, |ui, _| {
-            let swatch = Swatch::new(words.matte.clone(), Srgba::from(color)).picker(MATTE_COLOR_KEY).id_salt("choose").show(ui);
-            if let Some(request) = swatch.pick_color {
-                *ask = Some(request);
+            let shown = Select::new(words.matte.clone(), Bind::given(options.matte_kind), &entries).id_salt("kind").show(ui);
+            // Only a finished pick counts: a row the keys only highlight in the open list is not the matte, and Escape
+            // leaves the matte as it was.
+            match shown.events.committed().copied() {
+                // The entry changes when the picker answers, so a dismissed picker keeps the matte.
+                Some(WebMatte::Other) => *ask = Some(ColorRequest::new(MATTE_COLOR_KEY, srgba(options.matte))),
+                Some(kind) => {
+                    options.matte_kind = kind;
+                    options.resolve_matte(kit.foreground, kit.background);
+                }
+                None => {}
             }
-            if let Some(Rgba([r, g, b, _])) = HexField::hex(words.matte_hex.clone(), Bind::given(color)).id_salt("hex").show(ui).value().cloned() {
-                options.matte = [r, g, b];
+            let swatch = Swatch::new(words.matte_hex.clone(), color).picker(MATTE_COLOR_KEY).id_salt("choose").show(ui);
+            if let Some(mut request) = swatch.pick_color {
+                // The picker opens on the matte's colour, also while the swatch shows no matte as clear.
+                request.color = Some(srgba(options.matte));
+                *ask = Some(request);
             }
         });
     });
