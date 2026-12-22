@@ -7,7 +7,7 @@ use craft_tiff::{Ifd, Tiff, Value};
 /// A `w`×`h` image whose samples all differ from their neighbours; float samples go above 1.
 fn pattern(w: u32, h: u32, layout: ChannelLayout, sample: SampleType) -> Image {
     let n = w as usize * h as usize * layout.channels();
-    let v = |i: usize| (i * 2_654_435_761usize) >> 7;
+    let v = |i: usize| i.wrapping_mul(2_654_435_761) >> 7;
     let data: Vec<u8> = match sample {
         SampleType::U8 => (0..n).map(|i| v(i) as u8).collect(),
         SampleType::U16 => (0..n).flat_map(|i| (v(i) as u16).to_ne_bytes()).collect(),
@@ -124,6 +124,21 @@ fn options_no_reader_takes_are_refused() {
     assert!(dated("2026:01:02 03:04:05").is_ok());
     assert!(dated("2026-01-02T03:04:05").is_err());
     assert!(dated("2026:01:02").is_err());
+}
+
+/// A reader divides by the resolution: an axis that would be stored as 0 leaves the pair out.
+#[test]
+fn a_resolution_is_never_zero() {
+    let img = [pattern(16, 16, ChannelLayout::Gray, SampleType::U8)];
+    let tags = |x: f64, y: f64| {
+        let bytes = encode_tx(&img, &TxEncodeOptions { dpi: Some((x, y)), ..Default::default() }).unwrap();
+        let ifd = Tiff::parse(&bytes).unwrap().ifds.remove(0);
+        [282, 283, 296].map(|t| ifd.contains(t))
+    };
+    assert_eq!(tags(300.0, 72.0), [true; 3]);
+    for (x, y) in [(0.001, 72.0), (72.0, 0.001), (0.0, 72.0), (f64::NAN, 72.0), (72.0, f64::INFINITY)] {
+        assert_eq!(tags(x, y), [false; 3], "{x} × {y}");
+    }
 }
 
 /// Uncompressed samples start the file's data; they must not pass for a raw file's signature.

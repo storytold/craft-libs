@@ -72,7 +72,7 @@ pub struct TxEncodeOptions {
     /// The `DateTime` tag, `"YYYY:MM:DD HH:MM:SS"` (`None`: not written; the codec has no clock).
     /// Any other form is an error.
     pub date_time: Option<String>,
-    /// Resolution in pixels per inch (`None`: not written).
+    /// Resolution in pixels per inch (`None`: not written, nor is a pair with an axis below 0.005).
     pub dpi: Option<(f64, f64)>,
     /// Hashed after the samples into the fingerprint: whatever else should make two textures
     /// differ, such as the options that shaped the lower levels.
@@ -139,12 +139,16 @@ impl Field {
         bytes.push(0);
         Field { tag, ty: TIFF_ASCII, count: bytes.len() as u32, bytes }
     }
-    fn rational(tag: u16, v: f64) -> Self {
+    /// A resolution, or `None` when there is none to write: not finite, or 0 once rounded.
+    fn resolution(tag: u16, v: f64) -> Option<Self> {
         // Whole hundredths are enough for a resolution and keep the fraction exact for 72 or 300.
         let num = (v.clamp(0.0, 42_949_672.0) * 100.0).round() as u32;
+        if !v.is_finite() || num == 0 {
+            return None;
+        }
         let mut bytes = num.to_le_bytes().to_vec();
         bytes.extend_from_slice(&100u32.to_le_bytes());
-        Field { tag, ty: TIFF_RATIONAL, count: 1, bytes }
+        Some(Field { tag, ty: TIFF_RATIONAL, count: 1, bytes })
     }
     fn float(tag: u16, v: f32) -> Self {
         Field { tag, ty: TIFF_FLOAT, count: 1, bytes: v.to_le_bytes().to_vec() }
@@ -333,8 +337,9 @@ impl Shared {
         }
         fields.extend(opts.software.as_deref().map(|s| Field::ascii(305, s)));
         fields.extend(opts.date_time.as_deref().map(|s| Field::ascii(306, s)));
-        if let Some((x, y)) = opts.dpi.filter(|(x, y)| x.is_finite() && y.is_finite() && *x > 0.0 && *y > 0.0) {
-            fields.extend([Field::rational(282, x), Field::rational(283, y), Field::shorts(296, &[2])]);
+        // Both axes or neither: one alone, or a zero, is no resolution to a reader.
+        if let Some((x, y)) = opts.dpi.and_then(|(x, y)| Some((Field::resolution(282, x)?, Field::resolution(283, y)?))) {
+            fields.extend([x, y, Field::shorts(296, &[2])]);
         }
         fields.sort_by_key(|f| f.tag);
         fields
