@@ -279,8 +279,110 @@ fn a_cleared_stop_leaves_the_others_in_place_in_an_indented_document() {
     for _ in 0..2 {
         d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
         assert_eq!(resolved(&d), [[second]]);
-        assert!(tabs(&d).contains(&second), "a stop that the file lists for the paragraph is its own");
+        assert_eq!(tabs(&d), [clear], "a stop that the list repeats from the style is not the paragraph's own");
     }
+}
+
+/// Paragraph style `id` of `d` with its own formatting changed by `f`, as an app edits it.
+fn restyle(d: &mut Document, id: &str, f: impl Fn(&mut craft_wordmodel::styles::Style)) {
+    let mut style = d.styles.get(id).unwrap().clone();
+    f(&mut style);
+    std::sync::Arc::make_mut(&mut d.styles).upsert(style);
+}
+
+#[test]
+fn a_style_changed_after_opening_reaches_paragraphs_with_stops_of_their_own() {
+    let stop = |pos: f32| TabStop { pos, align: TabAlign::Left, leader: TabLeader::None };
+    let clear = TabStop { align: TabAlign::Clear, ..stop(45.0) };
+    // One paragraph clears a stop of its style, one adds a stop, one has a child style that does,
+    // and one has a stop of its own so near its style's second one that it is in place of that.
+    let styles = [("Two", "Normal", vec![stop(45.0), stop(90.0)]), ("Child", "Two", vec![stop(200.0)])];
+    let paras = [("Two", vec![clear]), ("Two", vec![stop(200.0)]), ("Child", vec![]), ("Two", vec![stop(90.25)])];
+    // A save that leaves what nobody edited as it was read: the paragraphs, not the style.
+    let reopened = |d: &Document| import(&export(d).unwrap()).unwrap();
+    for tabs_from_indent in [false, true] {
+        let mut d = styled(&styles, &paras, None);
+        d.settings.odf = Some(craft_wordmodel::OdfLayout { tabs_from_indent });
+        let shown = resolved(&d);
+        d = reopened(&d);
+        assert_eq!(resolved(&d), shown);
+        // Another indent moves no stop, though a file may measure them from it.
+        restyle(&mut d, "Two", |s| s.para.indent_left = Some(36.0));
+        d = reopened(&d);
+        assert_eq!(resolved(&d), shown);
+        // The style's second stop moves and is a right one now, and it has a new one.
+        let moved = TabStop { align: TabAlign::Right, ..stop(100.0) };
+        restyle(&mut d, "Two", |s| s.para.tabs = Some(vec![stop(45.0), moved, stop(300.0)]));
+        let added = vec![stop(45.0), moved, stop(200.0), stop(300.0)];
+        let shown = [vec![moved, stop(300.0)], added.clone(), added, vec![stop(45.0), stop(90.25), moved, stop(300.0)]];
+        assert_eq!(resolved(&d), shown);
+        assert_eq!(resolved(&reopened(&d)), shown);
+    }
+}
+
+/// Paragraph properties with a list of stops `at` these points.
+fn list_of(at: &[f32]) -> String {
+    let stops: String = at.iter().map(|p| format!(r#"<style:tab-stop style:position="{p}pt"/>"#)).collect();
+    format!("<style:paragraph-properties><style:tab-stops>{stops}</style:tab-stops></style:paragraph-properties>")
+}
+
+#[test]
+fn a_kept_list_of_stops_follows_its_style_and_all_else_stays_as_read() {
+    // `x:odd` tells markup written as read. A paragraph that lists one of its style's two stops:
+    // in the body, a table, a list, an index, a note and a header. The last one has no list.
+    let auto = format!(r#"<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Two">{}</style:style>"#, list_of(&[90.0]));
+    let p = r#"<text:p text:style-name="P1" x:odd="1">a</text:p>"#;
+    let note = format!(
+        r#"<text:p x:odd="1"><text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body>{p}</text:note-body></text:note></text:p>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:x="urn:example:x"><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{p}<table:table><table:table-column/><table:table-row><table:table-cell>{p}</table:table-cell></table:table-row></table:table><text:list><text:list-item>{p}</text:list-item></text:list><text:table-of-content text:name="C"><text:index-body>{p}</text:index-body></text:table-of-content>{note}<text:p text:style-name="Two" x:odd="1">b</text:p></office:text></office:body></office:document-content>"#
+    );
+    let styles = format!(
+        r#"<office:document-styles {NS_T} xmlns:x="urn:example:x"><office:styles><style:style style:name="Two" style:family="paragraph">{}</style:style></office:styles><office:automatic-styles><style:page-layout style:name="L1"/>{auto}</office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="L1"><style:header>{p}</style:header></style:master-page></office:master-styles></office:document-styles>"#,
+        list_of(&[45.0, 90.0])
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    let parts = |saved: &[u8]| [crate::text::tests::content_of(saved), crate::text::tests::styles_of(saved)];
+    // The style in another size and with an indent, from which this file doesn't measure stops.
+    restyle(&mut d, "Two", |s| (s.chr.size, s.para.indent_left) = (Some(20.0), Some(36.0)));
+    for xml in parts(&export(&d).unwrap()) {
+        assert!(xml.contains(&auto), "{xml}");
+    }
+    // The style with a third stop, which every paragraph shows, before the save and after it.
+    restyle(&mut d, "Two", |s| s.para.tabs.as_mut().unwrap().push(TabStop { pos: 300.0, align: TabAlign::Left, leader: TabLeader::None }));
+    let with_new_stop = |d: &Document| {
+        let mut n = 0;
+        for b in d.body.iter().chain(d.parts.values().flat_map(|part| &part.blocks)) {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| n += usize::from(d.styles.resolve_para(&p.props).tabs.iter().any(|t| t.pos == 300.0)));
+        }
+        n
+    };
+    assert_eq!(with_new_stop(&d), 7);
+    let saved = export(&d).unwrap();
+    assert_eq!(with_new_stop(&import(&saved).unwrap()), 7);
+    assert_eq!(parts(&saved).map(|xml| xml.matches("x:odd=").count()), [7, 1]);
+}
+
+#[test]
+fn a_kept_list_is_written_anew_from_the_indent_of_its_paragraph_style() {
+    // Stops at 45 and 90 pt, measured from the style's 36 pt; the paragraph lists the second one.
+    // A character style has the same name.
+    let two = list_of(&[9.0, 54.0]).replace("<style:paragraph-properties>", r#"<style:paragraph-properties fo:margin-left="36pt">"#);
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Two" style:family="text"/><style:style style:name="Two" style:family="paragraph">{two}</style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Two">{}</style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">a</text:p></office:text></office:body></office:document-content>"#,
+        list_of(&[54.0])
+    );
+    let settings = settings_xml(true);
+    let parts = [("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("settings.xml", settings.as_bytes())];
+    let mut d = import(&crate::text::tests::zip_of(&parts)).unwrap();
+    let [second, third] = [90.0, 300.0].map(|pos| TabStop { pos, align: TabAlign::Left, leader: TabLeader::None });
+    assert_eq!(resolved(&d), [[second]]);
+    restyle(&mut d, "Two", |s| s.para.tabs.as_mut().unwrap().push(third));
+    assert_eq!(resolved(&import(&export(&d).unwrap()).unwrap()), [[second, third]]);
 }
 
 #[test]

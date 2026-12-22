@@ -81,6 +81,9 @@ pub struct KeptXml {
     /// only those it read (its text's styles and what they derive from), not every style the
     /// file defines.
     pub style_ids: BTreeMap<String, String>,
+    /// The document's styles when read, for what a kept definition says in place of them (a list
+    /// of tab stops).
+    pub styles: Option<Arc<crate::StyleSheet>>,
     /// The document's page setup's [`pages_fingerprint`] when read: while it is the same, the
     /// file's own page layouts and master pages can be written as they were.
     pub pages_fp: Option<u64>,

@@ -268,6 +268,17 @@ pub(super) fn children(xml: &str, container: &str, group: &str) -> (Vec<(String,
     (out, content)
 }
 
+/// The byte range in `xml` (a definition) of its first element `q`.
+pub(super) fn element(xml: &str, q: &str) -> Option<(usize, usize)> {
+    let (mut from, mut to) = (None, None);
+    events_at(xml.as_bytes(), |ev, at| match ev {
+        Ev::Start(n, _) if n == q => from = from.or(Some(at.0)),
+        Ev::End(n) if n == q => to = to.or(Some(at.1)),
+        _ => {}
+    });
+    Some((from?, to?))
+}
+
 /// `xml` (a part WordCraft wrote) with `container`'s children as read: the file's (those of
 /// `group` in `defs`, in `order`; `pick` may choose WordCraft's instead, or neither), then
 /// WordCraft's own the file had none of by that key (as `fresh` gives them, by key and markup).
