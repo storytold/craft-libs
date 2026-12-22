@@ -7,7 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-print: views and marks in the sheet preview, a settings-only dialog, and more about a CUPS queue
 
 - `PrintSheet` marks what does not fit (`overflow`, with the text "Does not fit the paper", or "Outside the printable
-  area" when all of it lies on the paper), slug areas (`slugs`) and the band outside the printable area (`hatch_unprintable`), and `announce` reads a change out once.
+  area" when all of it lies on the paper), slug areas (`slugs`) and the band outside the printable area
+  (`hatch_unprintable`), and `announce` reads a change out once.
 - `preview_view` on `PrintDialog` and `HostedPrint` adds a control over the preview's views: Standard, Text (the sheet's
   `rows`) and Paper (dimensions in the sheet's `dimension_unit`). A click on the drawing shows the next view.
 - `PrintPreview` is public, for a dialog of the app's own. `PrintMode::Settings` shows the sections with OK and Cancel only.
@@ -21,7 +22,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-patterns: focus a parameter row by its key
 
-- `ParamRows::focus_row` moves the focus to the control of the row with a key.
+- `ParamRows::focus_row` moves the focus to the control of the row with a key, also in the pass its dialog opens in.
+
+### craft-ui-contract: a focus request that wins over a dialog's initial focus
+
+- `runtime::focus::request_on_open` moves the focus as `request` does. In the pass a scope opens in, the scope then keeps it
+  there instead of moving it to its initial stop.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 

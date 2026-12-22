@@ -196,6 +196,7 @@ impl State {
         self.slots.clear();
         self.entered = false;
         self.asked = false;
+        self.settled.clear();
         self.candidates_seen = 0;
         self.host_canvases.clear();
     }
@@ -963,7 +964,8 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
             !previous.is_some_and(|last| last + 1 >= frame)
         }
     };
-    if !new {
+    // The body asked for the focus itself (`request_on_open`): it opens there.
+    if !new || state.settled.contains(&scope) {
         return Vec::new();
     }
     let stops = &state.stops[first.min(state.stops.len())..];

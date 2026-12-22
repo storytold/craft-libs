@@ -251,6 +251,8 @@ pub(crate) struct State {
     pub(super) entered: bool,
     /// A component asked for the focus in the running pass (`request`), as an editor that appears under a press does.
     pub(super) asked: bool,
+    /// The scopes whose initial focus gives way in the running pass (`request_on_open`).
+    pub(super) settled: IdSet,
     /// The last key or pointer press was a key, an app command's included.
     pub(super) keyed: bool,
     /// The focused stop shows its ring.
@@ -1139,6 +1141,20 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
     with(ctx, |state| state.pending = Some(target));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     true
+}
+
+/// [`request`] from the body of a scope that may open in this pass (a dialog that opens on the row a refusal is about):
+/// every scope open around the call that opens in this pass keeps the focus on `target` instead of moving it to its
+/// initial stop. In a scope that opened before, and outside a pass, it is `request`.
+pub fn request_on_open(ctx: &Context, target: FocusTarget) -> bool {
+    let requested = request(ctx, target);
+    if requested && crate::runtime::frame::in_pass(ctx) {
+        with(ctx, |state| {
+            let open: Vec<Id> = state.open.iter().map(|(scope, _)| *scope).collect();
+            state.settled.extend(open);
+        });
+    }
+    requested
 }
 
 /// Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running
