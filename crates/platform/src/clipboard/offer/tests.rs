@@ -1171,6 +1171,12 @@ fn wayland_data_device_keeps_explicit_text_beside_files() {
     let wh_names: Vec<&str> = wh_offer.iter().map(|(mime, _)| *mime).collect();
     assert_eq!(wh_names, vec![URI_LIST, GNOME_COPIED_FILES, HTML, OWNER]);
 
+    let with_emf = [Flavor::new(crate::clipboard::types::EMF, b"emf".to_vec()), Flavor::files(&paths), Flavor::text("hello")];
+    let with_emf_plan = Plan::new(&with_emf, None);
+    let (we_first, we_offer) = data_control_offer(&with_emf_plan, b"owner").unwrap().unwrap();
+    assert_eq!(we_first, 1, "unoffered leading EMF must not prevent files-first omission");
+    assert_eq!(we_offer, vec![(URI_LIST, list.clone()), (GNOME_COPIED_FILES, gnome.clone()), (OWNER, b"owner".to_vec())]);
+
     // Files only: exactly the file types and the marker, no text aliases.
     let flavors = [Flavor::files(&paths)];
     let plan = Plan::new(&flavors, None);

@@ -682,7 +682,11 @@ pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<
 /// The `data-control` Wayland offer: for a files-primary copy, `data-control` still omits
 /// plain-text entries while preserving other non-text parts; text-first copies keep their text.
 pub(super) fn data_control_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
-    let files_first = plan.parts.first().is_some_and(|part| matches!(part.content, Content::Files(_)));
+    let files_first = plan
+        .parts
+        .iter()
+        .find(|part| !matches!(part.content, Content::Bytes { mime, .. } if unix_name(mime).is_none()))
+        .is_some_and(|part| matches!(part.content, Content::Files(_)));
     wayland_offer_with(plan, owner, files_first)
 }
 
