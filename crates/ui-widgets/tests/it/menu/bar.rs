@@ -345,6 +345,33 @@ fn title_type_and_padding_size_the_hit_target_and_the_painted_label_together() {
     assert!(fixture.by_label("Minimize").is_some(), "the compact title opens its menu");
 }
 
+/// A short menu in a packed bar remains an accessible button even beside a much wider title.
+#[trial]
+fn dense_menu_titles_keep_a_square_target_for_short_names() {
+    use craft_ui::menu::MenuTitlePad;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = ["X", "Window"]
+            .into_iter()
+            .map(|title| {
+                MenuTitle::new(title, |ui| {
+                    MenuItem::new("Open").show(ui);
+                })
+            })
+            .collect();
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).root_value(MenuTitlePad::Compact).settle();
+    let compact = fixture.by_label("Window").expect("compact title").rect;
+    fixture.root_value(MenuTitlePad::Dense).settle();
+    let dense = fixture.by_label("Window").expect("dense title").rect;
+    let short = fixture.by_label("X").expect("short title");
+    assert!(dense.width() < compact.width() && dense.height() == compact.height());
+    assert!(short.rect.width() >= short.rect.height() && short.rect.right() <= dense.left());
+    fixture.click(&short).settle();
+    assert!(fixture.by_label("Open").is_some());
+}
+
 /// Alt draws a title's mnemonic as a separately styled text span. That span must fit in the same measured title
 /// width; otherwise a title that exactly fits with Alt up is elided while its access key is shown.
 #[trial]

@@ -70,6 +70,9 @@ pub enum MenuTitlePad {
     Control,
     /// Half the padding inside controls on each side. Adjacent titles share a control pad between their labels.
     Compact,
+    /// Share half a tight gap less between labels than [`Self::Compact`]. Row titles keep at least a square
+    /// control target, including the overflow menu.
+    Dense,
 }
 
 /// The text role for menu bar titles, including the overflow title. Popup rows keep their own typography.
@@ -170,15 +173,21 @@ impl Component for TitleFace {
         let surface = cx.command_row_look();
         let ink = cx.command_row_ink(tokens.color.text.normal);
         let control = cx.control();
-        let (surface, pad, height) = match (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>()) {
+        let mode = (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>());
+        let (surface, pad, height) = match mode {
             (MenuTitleLook::Button, _) => (surface.radius(UiTokens::corner(tokens.shape.radius.button)), tokens.space.gap.tight, cx.button_height()),
             (MenuTitleLook::Row, MenuTitlePad::Regular) => (surface, tokens.space.pad.regular, control.height),
             (MenuTitleLook::Row, MenuTitlePad::Control) => (surface, tokens.space.pad.control, control.height),
             (MenuTitleLook::Row, MenuTitlePad::Compact) => (surface, tokens.space.pad.control * 0.5, control.height),
+            (MenuTitleLook::Row, MenuTitlePad::Dense) => {
+                let pad = (tokens.space.pad.control * 0.5 - tokens.space.gap.tight * 0.25).max(0.0);
+                (surface, pad, control.height)
+            }
         };
+        let width = if mode == (MenuTitleLook::Row, MenuTitlePad::Dense) { height } else { 0.0 };
         TitleFaceStyle {
             surface,
-            metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(0.0, height)).gap(control.gap),
+            metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(width, height)).gap(control.gap),
             focus: cx.focus_look(),
             text: TextLook::new(cx.env::<MenuTitleRole>().0, ink.clone()),
             icon: IconLook::new(control.icon, ink),
