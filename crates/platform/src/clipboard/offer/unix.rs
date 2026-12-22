@@ -692,20 +692,36 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
-/// Reads both types from the native data device when it is the established Wayland backend. Returns no marked flavor
-/// for X11, data-control, and an unprobed Wayland backend so the caller can fall back to an ordinary read.
+/// Read from a single Wayland offer carrying both the requested MIME and its marker.
 pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     #[cfg(target_os = "linux")]
-    if (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none())
-        && let Some(wl) = state.wayland_clipboard()
     {
         state.begin_read();
-        let read = wl.read_marked(mime, marker, limit, state.read_deadline());
+        let end = state.read_deadline();
+        let data_control = state.data_control != Some(false) && std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let read = if data_control {
+            craft_wayland::clipboard::read_data_control_marked(mime, marker, limit, end)
+        } else if let Some(wl) = state.wayland_clipboard() {
+            wl.read_marked(mime, marker, limit, end)
+        } else {
+            Ok(None)
+        };
         state.end_read();
-        return read.map_err(|error| wayland_read_error(error, limit));
+        // An offer invalidated before receive cannot authorize a data-control read.
+        match read {
+            Ok(bytes) => Ok(bytes),
+            Err(WaylandReadError::Failed(reason)) if data_control => {
+                log::debug!("Wayland marked clipboard read unavailable: {reason}");
+                Ok(None)
+            }
+            Err(error) => Err(wayland_read_error(error, limit)),
+        }
     }
-    let _ = (state, mime, marker, limit);
-    Ok(None)
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, mime, marker, limit);
+        Ok(None)
+    }
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has

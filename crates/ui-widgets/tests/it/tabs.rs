@@ -709,6 +709,51 @@ fn a_double_click_on_the_empty_strip_asks_for_a_new_document() {
     assert!(!seen.contains(&DocumentTabsEvent::EmptyDoubleClick), "{seen:?}");
 }
 
+#[trial]
+fn document_tabs_classify_an_empty_context_release_before_a_later_move() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, "First"), DocumentTab::new(1, "Second")];
+        let out = DocumentTabs::new("Documents", &tabs)
+            .selected(0)
+            .trailing(|ui| {
+                use craft_ui::contract::Show as _;
+                let _ = craft_ui::buttons::Button::new("New File").show(ui);
+            })
+            .show(ui);
+        if let Some(at) = out.empty_context_release {
+            held.borrow_mut().push(at);
+        }
+    });
+    fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+    let last = fixture.by_label("Second").expect("the tab's node").rect;
+    let tab = last.center();
+    let control = fixture.by_label("New File").expect("the trailing action was drawn").rect;
+    let empty = Pos2::new(control.right() + 60.0, tab.y);
+
+    fixture.frame(vec![moved(empty), secondary(empty, true)]);
+    fixture.frame(vec![secondary(empty, false), moved(tab)]);
+    assert_eq!(*seen.borrow(), [empty], "the release beside a tab opens at its recorded point");
+    seen.borrow_mut().clear();
+
+    fixture.frame(vec![moved(tab), secondary(tab, true)]);
+    fixture.frame(vec![secondary(tab, false), moved(empty)]);
+    assert!(seen.borrow().is_empty(), "a release over a tab never opens the empty-strip menu");
+
+    fixture.frame(vec![moved(empty), secondary(empty, true)]);
+    fixture.frame(vec![press(empty)]);
+    fixture.frame(vec![secondary(empty, false), release(empty)]);
+    assert_eq!(*seen.borrow(), [empty], "a later primary release must not hide the secondary release");
+    seen.borrow_mut().clear();
+
+    let button = control.center();
+    fixture.frame(vec![moved(button), secondary(button, true)]);
+    fixture.frame(vec![secondary(button, false), moved(empty)]);
+    assert!(seen.borrow().is_empty(), "a release over the trailing control never opens the empty-strip menu");
+}
+
 /// A tab that shows the name alone gives its whole title as its tooltip, also when the strip cuts its name.
 #[trial]
 fn a_document_tab_shows_its_own_tooltip() {

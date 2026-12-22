@@ -36,8 +36,14 @@ use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 
-#[path = "clipboard_data_control.rs"]
 mod data_control;
+#[path = "clipboard_data_control.rs"]
+mod data_control_receipts;
+
+/// Read a marked regular selection through a single ext or wlr data-control offer, if supported.
+pub fn read_data_control_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+    data_control::read_marked(mime, marker, limit, end)
+}
 
 /// Maximum MIME types of one selection: an offer is recorded up to this many, to bound memory on hostile peers, and a
 /// write refuses more, so that the compositor's offer of our own copy is recorded whole.
@@ -492,7 +498,7 @@ struct State {
     seats: HashMap<u32, SeatEntry>,
     latest_seat: Option<u32>,
     pending_offers: HashMap<ObjectId, Vec<String>>,
-    data_control: data_control::DataControl,
+    data_control: data_control_receipts::DataControl,
     sources: HashMap<u64, SourceEntry>,
     next_source_id: u64,
     outgoing: Vec<OutgoingWrite>,
@@ -513,7 +519,7 @@ impl State {
             seats: HashMap::new(),
             latest_seat: None,
             pending_offers: HashMap::new(),
-            data_control: data_control::DataControl::default(),
+            data_control: data_control_receipts::DataControl::default(),
             sources: HashMap::new(),
             next_source_id: 1,
             outgoing: Vec::new(),
@@ -1037,8 +1043,9 @@ fn read_until_end(
         if now >= end || now >= stall_deadline {
             return Ok(None);
         }
-        match read_pipe_available(fd, &mut out, &mut buf, limit)? {
+        match read_pipe_available(fd, &mut out, &mut buf, limit, end)? {
             PipeRead::Done => return Ok(Some(out)),
+            PipeRead::TimedOut => return Ok(None),
             PipeRead::Progress => stall_deadline = Instant::now() + stall,
             PipeRead::WouldBlock => {}
         }
@@ -1048,17 +1055,27 @@ fn read_until_end(
 
 enum PipeRead {
     Done,
+    TimedOut,
     Progress,
     WouldBlock,
 }
 
-fn read_pipe_available(fd: std::os::fd::BorrowedFd<'_>, out: &mut Vec<u8>, buf: &mut [u8; READ_CHUNK], limit: u64) -> Result<PipeRead, ReadError> {
+fn read_pipe_available(
+    fd: std::os::fd::BorrowedFd<'_>,
+    out: &mut Vec<u8>,
+    buf: &mut [u8; READ_CHUNK],
+    limit: u64,
+    end: Instant,
+) -> Result<PipeRead, ReadError> {
     let mut progressed = false;
     loop {
+        if Instant::now() >= end {
+            return Ok(PipeRead::TimedOut);
+        }
         let remaining = limit.saturating_sub(out.len() as u64);
         let max_read = remaining.saturating_add(1).min(buf.len() as u64) as usize;
         match rustix::io::read(fd, &mut buf[..max_read]) {
-            Ok(0) => return Ok(PipeRead::Done),
+            Ok(0) => return Ok(if Instant::now() < end { PipeRead::Done } else { PipeRead::TimedOut }),
             Ok(n) => {
                 progressed = true;
                 out.extend_from_slice(&buf[..n]);
