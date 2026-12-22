@@ -114,6 +114,9 @@ pub enum OverLimit {
     #[default]
     Fail,
     /// The spot inks of that color or picture become process color, in kept items too.
+    ///
+    /// A kept gradient or image that overprints then replaces every process ink under it, also
+    /// those it has none of: a PDF has no nonzero overprint for them (ISO 32000-1, 8.6.7).
     ToProcess,
 }
 
