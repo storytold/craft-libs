@@ -16,7 +16,9 @@ use craft_behavior::ControlMetrics;
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_theme::Stroke as StrokeStep;
-use craft_theme::{BySize, Contrast, ControlSize, Flags, RadiusStep, Rgba, Size, Stateful, States, TokenGroup, Variant, VariantLook, variant::Tone};
+use craft_theme::{
+    BySize, Contrast, ControlSize, Flags, Mix as _, RadiusStep, Rgba, Size, Stateful, States, TokenGroup, Variant, VariantLook, variant::Tone,
+};
 use egui::{Color32, Context, CornerRadius, Id};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -635,6 +637,21 @@ impl<'a> StyleCx<'a> {
         look.fill.off.hover = hover;
         look.fill.off.pressed = hover;
         look
+    }
+
+    /// The look of a box with a light edge and the control's corners, a step darker than the surface it stands on: an
+    /// outlined push button, and a dropdown joined to its list
+    /// ([`PopupLook::Joined`](crate::style::PopupLook::Joined)).
+    pub fn outlined(&self) -> SurfaceLook {
+        let colors = &self.tokens.color;
+        let edge = |line: Rgba| self.color(line).mix(self.color(colors.text.normal), super::surface::OUTLINED_EDGE_INK);
+        let (rest, hover, off) = (edge(colors.line.control_edge), edge(colors.line.button_edge), self.color(colors.line.divider));
+        let fill = self.color(colors.surface.background.faded(super::surface::OUTLINED_FILL));
+        let lit = self.color(colors.state.hover);
+        SurfaceLook::new(Stateful::new(fill).off(States::new(fill, lit, lit, fill)))
+            .radius(UiTokens::corner(self.tokens.shape.radius.control))
+            .border(Stateful::new(rest).off(States::new(rest, hover, hover, off)), self.tokens.stroke.thin)
+            .border_replaces_edge()
     }
 
     /// The line a rule of `kind` draws.

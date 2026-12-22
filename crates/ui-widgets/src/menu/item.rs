@@ -6,17 +6,17 @@ use crate::contract::{
     Role, Styled as _,
 };
 use crate::display::Kbd;
-use crate::list::RowStyleCx as _;
-use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
+use crate::list::{RowStyleCx as _, strong_ink};
+use crate::primitives::{IconSource, IconSpec, PaintShape, StrokeWidth, TextRun, WellFill, glyph};
 use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, IconLook, PopupLook, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
-use craft_theme::{Contrast, MenuTint, Rgba, States};
-use egui::{Context, Id, Rect, Response, Vec2, pos2};
+use craft_theme::{Contrast, MenuTint, Rgba, Stateful, States};
+use egui::{Context, CornerRadius, Id, Rect, Response, Vec2, pos2};
 use std::borrow::Cow;
 
 use super::level::{MenuLevel, ValueMark};
@@ -77,12 +77,20 @@ fn shared_width(ctx: &Context, column: &ColumnKey, own: f32) -> f32 {
 
 /// The metrics of a menu row. Its content sits `space.pad.regular` in from the popup's own padding, so a label starts
 /// clear of the edge; under [`MenuGutters::Both`] the slots at the row's two ends are that inset. The text line sets a
-/// `compact` row's height, as in a classic menu; any other row stands a menu row high.
+/// `compact` row's height, as in a classic menu; any other row stands as high as [`MenuRows`] says.
 pub(super) fn row_metrics(cx: &StyleCx<'_>, compact: bool) -> Metrics {
-    let pad = if cx.env::<MenuGutters>() == MenuGutters::Both { 0.0 } else { cx.tokens.space.pad.regular };
+    let space = &cx.tokens.space;
+    let (start, end) = match cx.env::<MenuGutters>() {
+        MenuGutters::Fit if cx.env::<PopupLook>() == PopupLook::Tool => (space.pad.regular, space.pad.regular + cx.tokens.space.pad.segment),
+        MenuGutters::Fit => (space.pad.regular, space.pad.regular),
+        // A card's padding counts its edge in, so the rows keep less of their own.
+        MenuGutters::Start if cx.env::<PopupLook>() == PopupLook::Card => (0.0, space.pad.chip / 2.0),
+        MenuGutters::Start => (space.gap.tight, space.pad.chip),
+        MenuGutters::Both => (0.0, 0.0),
+    };
     let mut metrics = cx.control().metrics();
-    metrics.padding = Insets::new(pad, pad, metrics.padding.top, metrics.padding.bottom);
-    metrics.min_size.y = if compact { 0.0 } else { cx.menu_row_height() };
+    metrics.padding = Insets::new(start, end, metrics.padding.top, metrics.padding.bottom);
+    metrics.min_size.y = if compact { 0.0 } else { cx.env::<MenuRows>().height(cx) };
     metrics
 }
 
@@ -209,7 +217,39 @@ pub struct MenuItemStyle {
     submenu_gap: f32,
     /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
     shortcut_in_label_type: bool,
+    /// The size of a heading's text as a factor of its role's.
+    heading_scale: f32,
+    /// How far a row's icon and mark reach past their slot on each side, in points.
+    icon_bleed: f32,
+    /// The edge of a row's swatch under [`PopupLook::Tool`]; `None` draws it in the row's ink.
+    swatch_edge: Option<(StyleColor, CornerRadius)>,
+    /// The side of a card's submenu arrow and how far it stands out of its slot, in points; `None` draws the shared icon.
+    card_arrow: Option<(f32, f32)>,
+    /// How far a row's label is set below the middle of its line, in points.
+    label_drop: f32,
 }
+
+/// How much of its ink an unavailable row of a card ([`PopupLook::Card`]) keeps.
+const CARD_UNAVAILABLE: f32 = 0.5;
+
+/// The side of the square a submenu's arrow is drawn in on a card ([`PopupLook::Card`]), in points.
+const CARD_ARROW_SIDE: f32 = 14.5;
+
+/// How far that arrow stands out of its slot towards the row's end, in points.
+const CARD_ARROW_OUT: f32 = 0.875;
+
+/// How far the labels of a tool row's menu ([`PopupLook::Tool`]) are set below the middle of their line, in points: their
+/// letters then stand on the middle of the icons beside them.
+const TOOL_LABEL_DROP: f32 = 0.5;
+
+/// The size of a heading in a tool row's menu ([`PopupLook::Tool`]) as a factor of the caption's.
+const TOOL_HEADING_SCALE: f32 = 0.95;
+
+/// How far the icons of a tool row's menu reach past their slot on each side, in points.
+const TOOL_ICON_BLEED: f32 = 0.5;
+
+/// How far the check of a checked row reaches past its slot in a tool menu, in points.
+const TOOL_CHECK_BLEED: f32 = 2.5;
 
 /// What a row reports.
 #[derive(Debug)]
@@ -350,6 +390,24 @@ pub enum MenuGutters {
     /// mark and an icon widens only its start side by the icon's slot, as a native menu widens only its check and
     /// bitmap side; the end slot stays one arrow wide. PhotoCraft's.
     Both,
+    /// Every row keeps the start slot, so the labels of all menus start at one inset, and shortcuts and submenu arrows
+    /// end close to the popup's edge. TextureCraft's.
+    Start,
+}
+
+/// The shape of a menu row's highlight, and the inks and heading that go with it. An app sets it once at its root
+/// (`RootEnv::values`); it holds for every menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuRowLook {
+    /// A square band, with headings in line with the labels and unavailable rows in the disabled ink.
+    #[default]
+    Band,
+    /// A rounded plate, which stands apart from its neighbours in [`MenuRows::Large`] rows, with headings at the row's start, over the icons. Unavailable rows read
+    /// in the muted ink, and in a card ([`PopupLook::Card`]) at half the strength of their own.
+    /// TextureCraft's.
+    Plate,
 }
 
 /// The type a menu row's shortcut reads in. An app sets it once at its root (`RootEnv::values`); it holds for every
@@ -363,6 +421,53 @@ pub enum MenuShortcutType {
     Caption,
     /// In the row label's type, as a native menu's shortcut reads. FilmCraft's.
     Label,
+}
+
+/// How a menu's headings ([`MenuItem::heading`], `Entry::heading`) read. An app sets it once at its root
+/// (`RootEnv::values`); it holds for every menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuHeadingLook {
+    /// In the detail's look, as written ("Add effect").
+    #[default]
+    Caption,
+    /// In the detail's look, in capitals ("ADD EFFECT"), as a small overline over the rows it names: TextureCraft's.
+    /// The heading's accessible name stays as written.
+    Overline,
+}
+
+/// How high and how large the rows of menus read. An app sets it at its root (`RootEnv::values`) for every menu, or on
+/// the scope a menu opens from (`with_env`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuRows {
+    /// A menu row high (`size.row.menu`), in the body type.
+    #[default]
+    Theme,
+    /// An item row high (`size.row.item`), in the body type: a tool bar's small menus in an app with higher menu rows.
+    Item,
+    /// A menu row high, in the large body type, the menu bar's titles too. TextureCraft's.
+    Large,
+}
+
+impl MenuRows {
+    /// The role of a row's label.
+    pub(super) fn role(self) -> TypeRole {
+        match self {
+            MenuRows::Theme | MenuRows::Item => TypeRole::Body,
+            MenuRows::Large => TypeRole::BodyLarge,
+        }
+    }
+
+    /// The least height of a row under `cx`.
+    fn height(self, cx: &StyleCx<'_>) -> f32 {
+        match self {
+            MenuRows::Theme | MenuRows::Large => cx.menu_row_height(),
+            MenuRows::Item => cx.item_row_height(),
+        }
+    }
 }
 
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
@@ -390,6 +495,7 @@ pub struct MenuItem<'a> {
     common: Common,
     command_ref: Option<CommandRef>,
     submenu: bool,
+    #[style_key]
     heading: bool,
     /// An icon before the label.
     #[prop(into)]
@@ -521,6 +627,12 @@ impl<'a> MenuItem<'a> {
         MenuItem { heading: true, ..MenuItem::new(label) }
     }
 
+    /// The label as the row draws it: a heading in capitals under [`MenuHeadingLook::Overline`], else as written.
+    fn drawn_label(&self, resolved: &Resolved<'_>, env: &EnvView<'_>) -> String {
+        let text = Self::shown_label(resolved, env);
+        if self.heading && env.get::<MenuHeadingLook>() == MenuHeadingLook::Overline { craft_i18n::to_display_upper(&text) } else { text }
+    }
+
     /// The look of the label: a heading's is the detail's.
     fn label_look<'s>(&self, style: &'s MenuItemStyle) -> &'s TextLook {
         if self.heading { &style.detail } else { &style.text }
@@ -637,11 +749,11 @@ impl<'a> MenuItem<'a> {
 
     /// The row's lead column with the gap after each of its slots: a slot for a mark (a check, a radio or a swatch) or
     /// an icon, two for both, as wide as the column group of the menu body gives it (the widest of its rows, from this
-    /// pass's measuring run), or the row's own outside a group. Under [`MenuGutters::Both`] a row has at least one slot.
+    /// pass's measuring run), or the row's own outside a group. A level that keeps its start slot has at least one.
     fn lead_column(&self, ctx: &Context, (side, gap): (f32, f32), command: Option<&ResolvedCommand>, level: &MenuLevel, env: &EnvView<'_>) -> f32 {
         let marked = self.mark(command, level).is_some() || self.swatch.is_some();
         let slots = u8::from(marked) + u8::from(self.lead_icon(command, env.get::<MenuIcons>()).is_some());
-        let slots = if env.get::<MenuGutters>() == MenuGutters::Both { slots.max(1) } else { slots };
+        let slots = if env.get::<MenuGutters>() == MenuGutters::Fit { slots } else { slots.max(1) };
         let own = f32::from(slots) * (side + gap);
         shared_width(ctx, &LEADS, own)
     }
@@ -672,7 +784,7 @@ impl<'a> MenuItem<'a> {
 
     /// The row's columns, for a label line `line` high.
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
-        let side = cx.icon();
+        let side = cx.style.icon.side;
         let command = cx.command();
         let lead = self.lead_column(cx.ui.ctx(), (side, cx.gap()), command, level, &cx.env);
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
@@ -715,34 +827,60 @@ impl Component for MenuItem<'_> {
         let (chosen, chosen_ink) = cx.env::<crate::list::ChosenOption>().fill_and_ink(&tokens.color);
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
+        let plate = cx.env::<MenuRowLook>() == MenuRowLook::Plate;
+        let disabled = if plate { text.muted } else { text.disabled };
         let mut surface = cx.command_row_look();
+        if plate {
+            let gap = if cx.env::<MenuRows>() == MenuRows::Large { tokens.space.gap.tight } else { 0.0 };
+            surface = surface.radius(UiTokens::corner(tokens.shape.radius.surface)).inset_y(gap);
+        }
         surface.fill =
             surface.fill.off(States::new(rest, rest, rest, rest)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
         // A tinted row's disabled ink is moved until it reads on the tint; the `on` look draws the row without it.
-        let greyed = tint.map_or(text.disabled, |tint| {
-            craft_theme::ensure_contrast(
-                craft_theme::over(text.disabled, tint.fill),
-                tint.fill,
-                if cx.contrast() == Contrast::High { 4.5 } else { 3.0 },
-            )
+        let greyed = tint.map_or(disabled, |tint| {
+            craft_theme::ensure_contrast(craft_theme::over(disabled, tint.fill), tint.fill, if cx.contrast() == Contrast::High { 4.5 } else { 3.0 })
         });
+        // A card's rows keep half their own ink while unavailable, the shortcut too, and their label lights under the pointer.
+        let card = plate && cx.env::<PopupLook>() == PopupLook::Card && cx.contrast() != Contrast::High;
         let ink = |base: Rgba| {
-            cx.command_row_ink(base)
-                .off(States::new(c(base), c(base), c(base), c(greyed)))
-                .on(States::new(c(base), c(base), c(base), c(text.disabled)))
+            let (greyed, disabled) =
+                if card && tint.is_none() { (base.faded(CARD_UNAVAILABLE), base.faded(CARD_UNAVAILABLE)) } else { (greyed, disabled) };
+            let ink = if card && tint.is_none() && base == text.normal {
+                Stateful::new(c(base)).when(Flags::LEAD, c(strong_ink(base)))
+            } else {
+                cx.command_row_ink(base)
+            };
+            ink.off(States::new(c(base), c(base), c(base), c(greyed)))
+                .on(States::new(c(base), c(base), c(base), c(disabled)))
                 .when(Flags::SELECTED, c(chosen_ink))
         };
         let control = cx.control();
+        let mut metrics = row_metrics(cx, key.compact);
+        let mut icon = control.icon;
+        let tool = cx.env::<PopupLook>() == PopupLook::Tool;
+        if tool {
+            // A slot a small icon wide, then room that sets the labels clear of it.
+            icon = tokens.size.icon.sm;
+            metrics.gap = tokens.space.pad.segment;
+            if key.heading {
+                metrics.min_size.y -= tokens.space.pad.control;
+            }
+        }
         MenuItemStyle {
             surface,
-            metrics: row_metrics(cx, key.compact),
-            text: TextLook::new(TypeRole::Body, ink(normal)),
-            icon: IconLook::new(control.icon, ink(normal)),
+            metrics,
+            text: TextLook::new(cx.env::<MenuRows>().role(), ink(normal)),
+            icon: IconLook::new(icon, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
             shortcut_in_label_type: cx.env::<MenuShortcutType>() == MenuShortcutType::Label,
+            heading_scale: if tool { TOOL_HEADING_SCALE } else { 1.0 },
+            icon_bleed: if tool { TOOL_ICON_BLEED } else { 0.0 },
+            swatch_edge: tool.then(|| (cx.color(cx.tokens.color.line.control_edge), UiTokens::corner(cx.tokens.space.gap.tight))),
+            card_arrow: (cx.env::<PopupLook>() == PopupLook::Card).then_some((CARD_ARROW_SIDE, CARD_ARROW_OUT)),
+            label_drop: if tool && !key.heading { TOOL_LABEL_DROP } else { 0.0 },
         }
     }
 
@@ -753,14 +891,15 @@ impl Component for MenuItem<'_> {
             register_row(cx.ui.ctx(), &level, cx.id, &Self::marked_label(cx.resolved), self.mnemonic, cx.resolved.enabled);
         }
         let detail = self.detail_size(cx);
-        let text = Self::shown_label(cx.resolved, &cx.env);
-        let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role);
+        let text = self.drawn_label(cx.resolved, &cx.env);
+        let scale = if self.heading { cx.style.heading_scale } else { 1.0 };
+        let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role).size_scale(scale);
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
         let metrics = &cx.style.metrics;
         let padding = metrics.padding;
         // The label line paint finds (`label_line`): the row is at least its least height, and the sample is as high
         // as that line.
-        let line = label.y.max(cx.icon()).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
+        let line = label.y.max(cx.style.icon.side).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
         let columns = self.columns(cx, &level, line);
         let gap = cx.gap();
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
@@ -932,7 +1071,7 @@ impl Component for MenuItem<'_> {
         let icons = cx.env.get::<MenuIcons>();
         let lead_column = self.lead_column(&cx.core.ctx, (side, gap), command, &level, &cx.env);
         let end = Self::end_column(&cx.env, (side, gap));
-        let text = Self::shown_label(cx.resolved, &cx.env);
+        let text = self.drawn_label(cx.resolved, &cx.env);
         let mark = self.mark(command, &level);
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
@@ -952,9 +1091,13 @@ impl Component for MenuItem<'_> {
             let square = Rect::from_center_size(Flow::new(placed.lead, rtl).take_start(side).0.center(), Vec2::splat(side));
             // One mark per row: a checked row's check wins over its swatch, which the swatch painter every icon swatch
             // uses draws otherwise.
+            let tool = cx.style.swatch_edge.is_some();
             match (mark, self.swatch) {
                 (Some(Mark::Radio(true)), _) => draw.fill(&glyph::dot(square.center(), side), ink),
-                (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Check(MarkState::On)), _) => {
+                    let (bleed, width) = if tool { (TOOL_CHECK_BLEED, StrokeWidth::Thin) } else { (0.0, StrokeWidth::Medium) };
+                    draw.stroke(&glyph::check(square.expand(bleed)), width, ink);
+                }
                 (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
                 (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
                 (Some(Mark::Radio(false)), None) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
@@ -967,17 +1110,28 @@ impl Component for MenuItem<'_> {
             let slot = Flow::new(placed.lead, rtl).take_end(side + gap).0;
             let slot = Flow::new(slot, rtl).take_start(side).0;
             let icon = if icon.color.is_some() { icon } else { icon.color(ink) };
-            draw.icon(centred(slot), &icon);
+            match (&cx.style.swatch_edge, &icon.source) {
+                // A tool menu's swatch keeps the slot's own size, inside the popup's hairline rather than the row's ink.
+                (Some((edge, corners)), IconSource::Swatch(Some(color))) => {
+                    draw.swatch_well(centred(slot), *corners, WellFill::Color(*color));
+                    draw.stroke(&PaintShape::Rect(centred(slot), *corners), StrokeWidth::Thin, *edge);
+                }
+                _ => draw.icon(centred(slot).expand(cx.style.icon_bleed), &icon),
+            }
         }
+        // A plate menu's heading stands over the icons, not in line with the labels.
+        let label_rect =
+            if self.heading && cx.env.get::<MenuRowLook>() == MenuRowLook::Plate { placed.lead.union(placed.label) } else { placed.label };
         let mnemonic = if level.keyboard() || cx.modifiers().alt { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
         let look = self.label_look(cx.style);
-        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
+        let scale = if self.heading { cx.style.heading_scale } else { 1.0 };
+        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).size_scale(scale).color(cx.resolve(&look.color));
         // A sample-only row draws no label: the label stays its accessible name and its mnemonic source.
         if !self.sample_replaces_label() {
-            let layout = draw.layout(&run, placed.label.width());
+            let layout = draw.layout(&run, label_rect.width());
             let size = layout.size();
-            let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
-            let y = placed.label.center().y - size.y / 2.0;
+            let x = if rtl { label_rect.max.x - size.x } else { label_rect.min.x };
+            let y = label_rect.center().y - size.y / 2.0 + cx.style.label_drop;
             draw.galley(pos2(x, y), &layout);
         }
         // The detail starts where the label starts, under the label line.
@@ -1000,7 +1154,14 @@ impl Component for MenuItem<'_> {
         if self.submenu {
             // The arrow ends the row: in the end slot past the shortcuts when the row has one, else at the trailing column's end.
             let slot = Flow::new(if columns.end > 0.0 { placed.end } else { placed.trail }, rtl).take_end(side).0;
-            draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
+            let slot = centred(slot);
+            if let Some((side, out)) = cx.style.card_arrow {
+                let place = Rect::from_center_size(slot.center() + Vec2::new(if rtl { -out } else { out }, 0.0), Vec2::splat(side));
+                let points = crate::controls::disclosure::DisclosureGlyph::submenu_form().path(place, cx.env.direction());
+                draw.fill(&PaintShape::Polygon(points), ink);
+            } else {
+                draw.icon(slot, &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
+            }
         } else if cx.part_if_declared(SHORTCUT).is_some()
             && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)
         {
@@ -1021,6 +1182,10 @@ impl Component for MenuItem<'_> {
             }
             Some(Mark::Check(_)) => {
                 access.role(Role::MENU_ITEM_CHECK_BOX);
+            }
+            // The fill replaces the painted radio mark only. Keep the same choice and checked state for assistive technology.
+            None if self.entry.is_some() && level.values() => {
+                access.role(Role::MENU_ITEM_RADIO);
             }
             None => {}
         }

@@ -238,11 +238,20 @@ pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
     scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
 }
 
+/// How much of the text ink a thumb that shows under [`ScrollBarRest::Pointed`](super::ScrollBarRest) keeps at rest.
+const POINTED_THUMB: f32 = 0.6;
+
 /// A scroll area's bar: the floating look, at the app's `rest`. Its thickness is the same at either rest.
 pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> ScrollBarLook {
     let look = scroll_bar_look_of(tokens, ScrollBarKind::Floating);
     match rest {
         super::ScrollBarRest::Thin => look,
+        super::ScrollBarRest::Pointed => {
+            let text = &tokens.color.text;
+            let disabled = style_color(tokens.color.state.disabled_fill);
+            let [rest, lit] = [style_color(text.normal.faded(POINTED_THUMB)), style_color(text.normal)];
+            ScrollBarLook { thumb: Stateful::new(rest).off(craft_theme::States::new(rest, lit, lit, disabled)), ..look }
+        }
         super::ScrollBarRest::Solid => {
             // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
             ScrollBarLook {

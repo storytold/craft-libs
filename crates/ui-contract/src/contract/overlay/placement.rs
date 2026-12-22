@@ -96,9 +96,12 @@ fn stored_opening(ctx: &Context, id: Id) -> Option<Opening> {
 
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
 /// embedded shell it is opened in (`AppShell::embedded`), for a popup the env's [`PopupRegion`]; `None` for a window's
-/// own layers and for toasts and tooltips, which may reach past it.
+/// own layers and for toasts and tooltips, which may reach past it. A popup that asks to cover its anchor
+/// ([`Place::covering_anchor`]) may cover the shell's bars too, and stays in the region of an embedded shell only.
 pub(crate) fn region_for(env: &Env, overlay: &Overlay) -> Option<Rect> {
+    let covers = matches!(overlay.place, Place::Anchored { covers: true, .. });
     match overlay.rank {
+        crate::runtime::overlay::Rank::Popup if covers => env.get::<crate::runtime::env::ShellEntry>().0.and_then(|shell| shell.region()),
         crate::runtime::overlay::Rank::Popup => env.get::<PopupRegion>().0,
         rank if rank.is_modal() || matches!(rank, crate::runtime::overlay::Rank::Window) => {
             env.get::<crate::runtime::env::ShellEntry>().0.and_then(|shell| shell.region())

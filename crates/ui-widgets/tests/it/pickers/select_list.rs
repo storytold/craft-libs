@@ -5,15 +5,17 @@
 use craft_host::{AppInfo, Host};
 use craft_theme::TypeRole;
 use craft_ui::buttons::Button;
-use craft_ui::contract::overlay::close_popups;
+use craft_ui::contract::overlay::{PopupRegion, close_popups};
 use craft_ui::contract::{Bind, CommandSet, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::ListRow;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::Commands as _;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use egui::epaint::RectShape;
 use egui::{Event, Key, Modifiers, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -214,6 +216,142 @@ fn a_heading_in_the_open_list_is_set_as_a_caption_over_its_options() {
     let roles = open_list_roles(craft_ui::pickers::PickListHeading::Caption);
     assert!(roles.contains(&TypeRole::Caption), "a heading row takes the caption role: {roles:?}");
     assert!(roles.iter().any(|role| *role != TypeRole::Caption), "the options keep their own role: {roles:?}");
+}
+
+/// Under `PickListHeading::ItalicCaption` (TextureCraft's) a group's heading reads in its options' own size, starts left
+/// of their labels and stands lower than a row of theirs.
+#[trial]
+fn an_italic_heading_reads_in_its_options_size_and_stands_apart_from_them() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::ItalicCaption);
+    assert!(!roles.contains(&TypeRole::Caption), "the heading keeps the options' role: {roles:?}");
+
+    let mut fixture = Fixture::story(&Story::new("select_grouped", grouped));
+    fixture.root_value(craft_ui::pickers::PickListHeading::ItalicCaption);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let mut text_left = |text: &str| {
+        let shapes = fixture.frame_shapes();
+        let left = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Text(run) if run.galley.text() == text => Some(run.pos.x),
+            _ => None,
+        });
+        left.expect("the text is painted")
+    };
+    assert!(text_left("Lines") < text_left("Three"), "the heading starts left of its options");
+    let (heading, option) = (fixture.by_label("Lines").expect("the heading"), fixture.by_label("Three").expect("the option"));
+    assert!(heading.rect.height() < option.rect.height(), "{:?} against {:?}", heading.rect, option.rect);
+}
+
+/// The colours the rows of the open list paint under the root value `chosen`, and the list's options' states.
+fn chosen_row_paint(chosen: craft_ui::list::ChosenOption) -> (Vec<egui::Color32>, Vec<egui::Color32>) {
+    let mut fixture = Fixture::story(&Story::new("select_list", select));
+    fixture.root_value(chosen);
+    fixture.settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    let row = fixture.by_role(Role::LIST_BOX_OPTION).first().expect("the chosen row").rect;
+    let (mut fills, mut edges) = (Vec::new(), Vec::new());
+    for shape in fixture.frame_shapes() {
+        if let egui::Shape::Rect(rect) = shape
+            && (rect.rect.center() - row.center()).length() < 1.0
+            && (rect.rect.height() - row.height()).abs() < 2.0
+        {
+            if rect.fill.a() > 0 {
+                fills.push(rect.fill);
+            }
+            if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 {
+                edges.push(rect.stroke.color);
+            }
+        }
+    }
+    (fills, edges)
+}
+
+/// Under `ChosenOption::Tint` (TextureCraft's) the chosen row of an open list has a fill of its own inside a quiet
+/// hairline, not the default's outline in the accent.
+#[trial]
+fn a_tinted_chosen_option_has_a_fill_and_an_edge_of_its_own() {
+    let (fills, edges) = chosen_row_paint(craft_ui::list::ChosenOption::Selected);
+    assert!(!fills.is_empty() && !edges.is_empty(), "by default the chosen row has a fill and an outline: {fills:?} {edges:?}");
+    let (tinted, outlined) = chosen_row_paint(craft_ui::list::ChosenOption::Tint);
+    assert!(!tinted.is_empty() && tinted != fills, "the tint is a fill of its own: {tinted:?} against {fills:?}");
+    assert!(!outlined.is_empty() && outlined != edges, "the tint's edge is not the accent outline: {outlined:?} against {edges:?}");
+}
+
+/// The select's field, the surface of its open list and the first row's height, with `joined` the looks of a list joined
+/// to its field at the root.
+fn field_and_list(joined: bool) -> (RectShape, RectShape, f32) {
+    let mut fixture = Fixture::story(&Story::new("select_list", select));
+    if joined {
+        fixture.root_value(craft_ui::style::PopupLook::Joined);
+        fixture.root_value(craft_ui::list::ChosenOption::Sunken);
+    }
+    fixture.settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("the list is open").rect;
+    let row = fixture.by_role(Role::LIST_BOX_OPTION).first().expect("an option").rect.height();
+    let shapes = fixture.frame_shapes();
+    let around = |inner: egui::Rect| {
+        let edged = shapes.iter().filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(rect),
+            _ => None,
+        });
+        let holding = edged.filter(|rect| rect.rect.expand(1.0).contains_rect(inner));
+        holding.min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned()
+    };
+    (around(field.rect).expect("the field's box"), around(list).expect("the list's box"), row)
+}
+
+/// Under `PopupLook::Joined` an open list and its field are two boxes of one look that touch, and the options are lower
+/// than another list's.
+#[trial]
+fn a_joined_list_stands_under_its_field_in_the_same_box() {
+    let (field, list, row) = field_and_list(true);
+    let (other_field, other_list, other_row) = field_and_list(false);
+    assert_eq!(field.stroke.color, list.stroke.color, "one edge");
+    assert_eq!(field.corner_radius, list.corner_radius, "one corner");
+    assert!((list.rect.top() - field.rect.bottom()).abs() < 1.0, "{:?} under {:?}", list.rect, field.rect);
+    assert!((list.rect.width() - field.rect.width()).abs() < 1.0, "{:?} as wide as {:?}", list.rect, field.rect);
+    assert_ne!(other_field.stroke.color, other_list.stroke.color, "by default the open field has an edge of its own");
+    assert!(row < other_row, "{row} against {other_row}");
+}
+
+/// A `ChosenOption::Sunken` row is marked by a fill alone, another than the tint's.
+#[trial]
+fn a_sunken_chosen_option_has_a_fill_and_no_edge() {
+    let (fills, edges) = chosen_row_paint(craft_ui::list::ChosenOption::Sunken);
+    let (tinted, _) = chosen_row_paint(craft_ui::list::ChosenOption::Tint);
+    assert!(!fills.is_empty() && fills != tinted, "{fills:?} against {tinted:?}");
+    assert!(edges.is_empty(), "{edges:?}");
+}
+
+/// `Select::snug_rows` starts the labels of a tinted list nearer the edge of their fills than its other lists do.
+#[trial]
+fn snug_rows_start_their_labels_nearer_the_edge() {
+    fn gap(story: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> f32 {
+        let mut fixture = Fixture::story(&Story::new("select_rows", story));
+        fixture.root_value(craft_ui::list::ChosenOption::Tint);
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(Key::ArrowDown, Modifiers::ALT);
+        fixture.settle();
+        let row = fixture.by_role(Role::LIST_BOX_OPTION).first().expect("an option").rect;
+        let shapes = fixture.frame_shapes();
+        let label = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Text(run) if row.contains(run.visual_bounding_rect().center()) => Some(run.pos.x),
+            _ => None,
+        });
+        label.expect("the option's label") - row.left()
+    }
+    let plain =
+        gap(|ui, data| Select::new("Mode", data.bind("chosen", 1u8), &[Entry::new(1u8, "One"), Entry::new(2, "Two")]).menu_rows().show(ui).into());
+    let snug = gap(|ui, data| {
+        Select::new("Mode", data.bind("chosen", 1u8), &[Entry::new(1u8, "One"), Entry::new(2, "Two")]).menu_rows().snug_rows().show(ui).into()
+    });
+    assert!(snug < plain, "{snug} against {plain}");
 }
 
 /// By default a group's heading in the open list is a list heading row, in no caption role.
@@ -758,6 +896,107 @@ fn a_select_that_lists_every_option_shows_more_than_the_standard_list() {
     let every = shown_options(true);
     assert!(capped < RATES.len(), "the standard list stops at its share of the window: {capped} shown");
     assert_eq!(every, RATES.len(), "every option shows: {every} of {}", RATES.len());
+}
+
+/// The open list of the thirteen rates, and its field, with the field in the middle of a window too low to hold the list
+/// on either side of it.
+fn centred_rates(over: bool) -> (egui::Rect, egui::Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(200.0);
+        let entries: Vec<Entry<u8>> = RATES.iter().enumerate().map(|(at, rate)| Entry::new(at as u8, *rate)).collect();
+        let select = Select::new("Frame rate", Bind::given(0u8), &entries).lists_every_option();
+        let _ = if over { select.list_over_field().show(ui) } else { select.show(ui) };
+    });
+    fixture.window(Vec2::new(480.0, 420.0)).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    (fixture.by_role(Role::LIST_BOX).first().copied().expect("the open list").rect, field.rect)
+}
+
+/// A list too tall for either side of its field slides over the field with `list_over_field`, and is taller for it; by
+/// default it stays clear of the field.
+#[trial]
+fn a_list_over_its_field_uses_more_of_the_window() {
+    let (beside, field) = centred_rates(false);
+    assert!(!beside.shrink(1.0).intersects(field), "by default the list stays clear of its field: {beside:?} {field:?}");
+    let (over, _) = centred_rates(true);
+    assert!(over.height() > beside.height() + 1.0, "over the field the list is taller: {over:?} against {beside:?}");
+}
+
+/// The height of the open list of the thirteen rates where popups are kept to a band of the window, as an app's shell
+/// keeps them between its bars.
+fn list_height_between_bars(over: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        let band = egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(480.0, 340.0));
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(PopupRegion::new(Some(band)));
+            },
+            |ui| {
+                ui.add_space(200.0);
+                let entries: Vec<Entry<u8>> = RATES.iter().enumerate().map(|(at, rate)| Entry::new(at as u8, *rate)).collect();
+                let select = Select::new("Frame rate", Bind::given(0u8), &entries).lists_every_option();
+                let _ = if over { select.list_over_field().show(ui) } else { select.show(ui) };
+            },
+        );
+    });
+    fixture.window(Vec2::new(480.0, 420.0)).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    fixture.by_role(Role::LIST_BOX).first().expect("the open list").rect.height()
+}
+
+/// A list over its field may cover the bars of the app's shell; another list stays between them.
+#[trial]
+fn a_list_over_its_field_reaches_past_the_shells_bars() {
+    const BETWEEN_BARS: f32 = 260.0;
+    assert!(list_height_between_bars(false) <= BETWEEN_BARS, "by default the list stays between the bars");
+    assert!(list_height_between_bars(true) > BETWEEN_BARS, "over the field it takes more than the room between them");
+}
+
+/// The height of an option of the open list, as a menu's row or not, in an app whose menu rows are taller than its items.
+fn option_height(menu_rows: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two")];
+        let select = Select::new("Pick", Bind::given(1u8), &entries);
+        let _ = if menu_rows { select.menu_rows().show(ui) } else { select.show(ui) };
+    });
+    let mut sizes = craft_theme::AppSizes::default();
+    sizes.all.insert("size.row.menu".to_owned(), craft_theme::SizeValue::Number(44.0));
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    fixture.root(root).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    fixture.by_role(Role::LIST_BOX_OPTION).first().expect("an option").rect.height()
+}
+
+/// A select with `menu_rows` opens a list whose options stand as high as the app's menu rows; another select's options
+/// keep the height of a list item.
+#[trial]
+fn a_select_with_menu_rows_lists_its_options_a_menu_row_high() {
+    let (item, menu) = (option_height(false), option_height(true));
+    assert!(menu > item + 10.0, "a menu row is taller than an item: {menu} against {item}");
+}
+
+/// The width of the closed box under `look` for a short pick among longer entries.
+fn closed_width(look: craft_ui::pickers::SelectLook) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "A much longer entry than that")];
+        let _ = Select::new("Pick", Bind::given(1u8), &entries).look(look).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    fixture.by_role(Role::COMBO_BOX).first().expect("the select").rect.width()
+}
+
+/// The plain text and the button looks fit the pick they show, where a field keeps its widest entry's width, and a
+/// button keeps a least width over plain text.
+#[trial]
+fn plain_text_and_button_selects_fit_their_pick() {
+    use craft_ui::pickers::SelectLook;
+    let (field, button, plain) = (closed_width(SelectLook::Field), closed_width(SelectLook::Button), closed_width(SelectLook::PlainText));
+    assert!(plain < button && button < field, "plain text {plain}, a button {button}, a field {field}");
 }
 
 /// The optional host-submit policy on an otherwise ordinary select, including a disabled first row.

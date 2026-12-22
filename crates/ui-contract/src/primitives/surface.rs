@@ -1,6 +1,6 @@
 //! `Surface`: the pure shapes of a surface kind.
 
-use crate::style::{Corners, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens, ring_width, surface_style};
+use crate::style::{Corners, SurfaceEdge, SurfaceStyle, ring_width};
 use craft_i18n::Direction;
 use egui::emath::GuiRounding as _;
 use egui::epaint::{Mesh, RectShape};
@@ -199,9 +199,9 @@ impl SurfaceSlot {
         SurfaceSlot { painter, slot }
     }
 
-    /// Paints the surface `kind` over `rect`, kept to its layer's frame ([`frame_surfaces`]).
-    pub(crate) fn paint(&self, tokens: &UiTokens, kind: SurfaceKind, rect: Rect, direction: Direction) {
-        let mut shapes = Surface::shapes(&surface_style(tokens, kind), None, rect, Corners::All, direction, self.painter.pixels_per_point());
+    /// Paints the surface `style` over `rect`, kept to its layer's frame ([`frame_surfaces`]).
+    pub(crate) fn paint(&self, style: &SurfaceStyle, rect: Rect, direction: Direction) {
+        let mut shapes = Surface::shapes(style, None, rect, Corners::All, direction, self.painter.pixels_per_point());
         fit_to_frame(self.painter.ctx(), self.painter.layer_id(), &mut shapes);
         self.painter.set(self.slot, Shape::Vec(shapes));
     }

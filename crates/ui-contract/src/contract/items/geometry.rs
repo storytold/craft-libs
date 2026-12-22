@@ -191,6 +191,16 @@ pub(super) fn clear_of_bar(view: Rect, shows: bool, thickness: f32, rtl: bool) -
     }
 }
 
+/// How far a bar under [`ScrollBarRest::Pointed`](crate::style::ScrollBarRest) stands past the rows, in points: over the
+/// popup's padding, against its edge.
+const POINTED_OUT: f32 = 5.0;
+
+/// The rows' rect `view` as the scroll bar sees it at the app's `rest`: reaching past the rows to the popup's edge under
+/// [`ScrollBarRest::Pointed`](crate::style::ScrollBarRest).
+pub(super) fn bar_view(view: Rect, rest: crate::style::ScrollBarRest) -> Rect {
+    if rest == crate::style::ScrollBarRest::Pointed { view.expand2(egui::vec2(POINTED_OUT, 0.0)) } else { view }
+}
+
 /// The scroll bar's track of `thickness` along the end edge of the rows' rect `view` (its left edge under right-to-left).
 pub(super) fn bar_track(view: Rect, thickness: f32, rtl: bool) -> Rect {
     if rtl {
