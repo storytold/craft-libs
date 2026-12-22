@@ -34,6 +34,12 @@ const BOARD: PartKey = PartKey::new("board");
 /// The name label of one board under [`ArtboardRules::move_by_label`]: `LABEL.at(index)`, over the `Pasteboard`'s name.
 const LABEL: PartKey = PartKey::new("label");
 
+/// How far above a board's top edge its label's hit area reaches, in screen points.
+const LABEL_BAND: f32 = 21.0;
+
+/// How far from the board's left edge a label's hit area reaches at least, in screen points: past the point 100 from it.
+const LABEL_LEAST: f32 = 101.0;
+
 /// One content rect of one board under [`ArtboardRules::move_by_label`]: `CONTENT.at(content_part(index, k))`, over
 /// the part of [`ArtboardItem::content`]'s rect `k` inside board `index`.
 const CONTENT: PartKey = PartKey::new("content");
@@ -110,8 +116,8 @@ impl Held {
     }
 }
 
-/// The board whose name label the latest press landed on, and when: its second press in a double click is left to
-/// the `Pasteboard`'s name beneath.
+/// The board whose name label (the text itself) the latest press landed on, and when: its second press in a double
+/// click is left to the `Pasteboard`'s name beneath.
 #[derive(Clone, Debug, Default)]
 struct LabelPressed(Option<(usize, f64)>);
 
@@ -145,6 +151,8 @@ pub struct ArtboardOverlay<'a> {
     /// theme's smart guide colour.
     #[prop]
     smart_guide_color: Option<DataColor>,
+    /// Where each board's name shows this pass ([`name_rect`]).
+    names: Vec<Option<Rect>>,
     events: Vec<ArtboardEvent>,
     dragging: bool,
     snapped: Vec<SnapLine>,
@@ -160,6 +168,7 @@ impl<'a> ArtboardOverlay<'a> {
             selected,
             rules: ArtboardRules::PHOTOSHOP,
             smart_guide_color: None,
+            names: Vec::new(),
             events: Vec::new(),
             dragging: false,
             snapped: Vec::new(),
@@ -197,8 +206,10 @@ impl<'a> ArtboardOverlay<'a> {
                     let mods = press.mods;
                     live = true;
                     held = Held::Hold;
-                    *cx.memory::<LabelPressed>() = LabelPressed((part.key == LABEL).then_some((index, start.time)));
-                    if part.key == LABEL {
+                    // Only the name itself is the `Pasteboard`'s to rename; the hit area beside it is the overlay's alone.
+                    let on_name = part.key == LABEL && self.names.get(index).copied().flatten().is_some_and(|name| name.contains(start.origin));
+                    *cx.memory::<LabelPressed>() = LabelPressed(on_name.then_some((index, start.time)));
+                    if on_name {
                         // The pass after the double-click time restores the label.
                         craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, MULTI_CLICK_TIME + 0.05);
                     }
@@ -404,7 +415,7 @@ impl<'a> ArtboardOverlay<'a> {
 /// Where the `Pasteboard` shows board `item`'s name: a caption above the board's top-left corner on screen, as wide
 /// as the name (elided to the board's width); `None` while the board is narrower than the name's readable least, when
 /// the `Pasteboard` shows no name.
-fn label_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::CanvasView, item: &ArtboardItem) -> Option<Rect> {
+fn name_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::CanvasView, item: &ArtboardItem) -> Option<Rect> {
     let rect = item.rect.abs();
     let run = TextRun::new(&item.name).role(TypeRole::Caption).elide();
     let quad = view.quad(rect);
@@ -415,6 +426,29 @@ fn label_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::Canv
     let size = cx.layout_at(&run, width).size();
     let corner = view.to_screen(Point::new(rect.x0, rect.y0));
     Some(Rect::from_min_size(Pos2::new(corner.x, corner.y - cx.style.name_gap - size.y), size))
+}
+
+/// The hit area of board `item`'s name label, whose name shows at `name`: the band above the board's top edge, from just
+/// right of its left edge over a third of its width, at least [`LABEL_LEAST`] and at least the name, never past its right
+/// edge. The board's own edges are not in it. In a turned or mirrored view, where the band above the corner can lie on
+/// the board, the name alone.
+fn label_area(view: &craft_behavior::CanvasView, item: &ArtboardItem, name: Rect) -> Rect {
+    let rect = item.rect.abs();
+    let corner = view.to_screen(Point::new(rect.x0, rect.y0));
+    let far = view.to_screen(Point::new(rect.x1, rect.y1));
+    let along = view.to_screen(Point::new(rect.x1, rect.y0));
+    if (along.y - corner.y).abs() > 0.5 || along.x <= corner.x || far.y <= corner.y {
+        return name;
+    }
+    let width = along.x - corner.x;
+    let reach = (width / 3.0).max(LABEL_LEAST).max(name.right() - corner.x).min(width);
+    Rect::from_min_max(Pos2::new(corner.x + 1.0, corner.y - LABEL_BAND.max(corner.y - name.top())), Pos2::new(corner.x + reach, corner.y))
+}
+
+/// `rect` as a shape without its right and bottom edges: a press on the board's top row, or on the first point past the
+/// reach, is not in it.
+fn half_open(rect: Rect) -> HitShape {
+    HitShape::Polygon(vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()])
 }
 
 /// A gesture id no gesture of this context has had.
@@ -506,15 +540,28 @@ impl Component for ArtboardOverlay<'_> {
             let after_press = !held || frame.release.is_some();
             let again =
                 cx.recall::<LabelPressed>().0.filter(|&(_, time)| after_press && frame.time - time <= MULTI_CLICK_TIME).map(|(index, _)| index);
+            self.names = self.items.iter().map(|item| name_rect(cx, &view, item)).collect();
             for (index, item) in self.items.iter().enumerate() {
-                let rect = match label_rect(cx, &view, item) {
-                    Some(rect) => rect,
+                let mut area = match self.names[index] {
+                    Some(name) => label_area(&view, item, name),
                     None if held => Rect::from_min_size(view.to_screen(Point::new(item.rect.abs().x0, item.rect.abs().y0)), Vec2::ZERO),
                     None => continue,
                 };
-                let sense = if again == Some(index) { Sense::HOVER } else { Sense::DRAG | Sense::CLICK };
-                cx.part(LABEL.at(index as u64), rect)
+                let mut sense = Sense::DRAG | Sense::CLICK;
+                if again == Some(index)
+                    && let Some(name) = self.names[index]
+                {
+                    // The area past the name's end stays the overlay's: a press there is no rename.
+                    if name.right() < area.right() {
+                        area.min.x = name.right();
+                    } else {
+                        sense = Sense::HOVER;
+                    }
+                }
+                // Exact: grown to the pointer's target size it would reach into the board and past its right edge.
+                cx.part(LABEL.at(index as u64), half_open(area))
                     .sense(sense)
+                    .exact_hit()
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                     .pointer_only("the board's own stop selects it and the arrows move it");

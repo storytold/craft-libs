@@ -1,0 +1,137 @@
+//! The hit area of an artboard's name label (photocraft#25452): the band above the board's top edge, from just right of
+//! its left edge over about a third of its width, at least about 100 screen points and never past its right edge.
+//!
+//! The distances are the issue's, measured from the board's top-left corner on screen. The canvas and the overlay run as
+//! an app runs them; every probe is a press on a fresh canvas.
+
+use super::{ArtboardEvent, ArtboardItem, ArtboardOverlay};
+use craft_behavior::kurbo::{Point, Rect, Size};
+use craft_behavior::{CanvasView, EditEvent};
+use craft_ui::canvas::{Canvas, NavigationOptions};
+use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Modifiers, Pos2, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const SIZE: Size = Size::new(2000.0, 1000.0);
+const CORNER: Point = Point::new(300.0, 200.0);
+
+struct Rig {
+    fixture: Fixture,
+    view: Rc<RefCell<Option<CanvasView>>>,
+    events: Rc<RefCell<Vec<ArtboardEvent>>>,
+}
+
+impl Rig {
+    /// A board `width` wide at [`CORNER`], its corner 60, 100 from the canvas's at `zoom`, in the view `turn` makes of it.
+    fn new(name: &str, width: f64, zoom: f64, turn: fn(CanvasView) -> CanvasView) -> Self {
+        let items = vec![ArtboardItem::new(name, Rect::from_origin_size(CORNER, (width, 400.0)))];
+        let (seen, events) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(Vec::new())));
+        let (view_out, log) = (Rc::clone(&seen), Rc::clone(&events));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let centre =
+                Point::new(CORNER.x + (f64::from(room.width()) / 2.0 - 60.0) / zoom, CORNER.y + (f64::from(room.height()) / 2.0 - 100.0) / zoom);
+            let view = turn(CanvasView::new(room, centre, zoom));
+            *view_out.borrow_mut() = Some(view);
+            let mut navigation = NavigationOptions::default();
+            navigation.overscroll = true;
+            Canvas::new("Document").document(SIZE).navigation(navigation).view(view).show(ui, |ui, body| {
+                let overlay = ArtboardOverlay::new("Artboards", &items, &[]).show_at(ui, body.rect);
+                log.borrow_mut().extend(overlay.events);
+            });
+        });
+        fixture.window(Vec2::new(900.0, 600.0));
+        fixture.settle();
+        fixture.hold(Modifiers::NONE);
+        Rig { fixture, view: seen, events }
+    }
+
+    /// The screen point `dx` right of the board's top-left corner and `dy` below it.
+    fn at(&self, dx: f32, dy: f32) -> Pos2 {
+        self.view.borrow().expect("the canvas ran").to_screen(CORNER) + Vec2::new(dx, dy)
+    }
+
+    fn press(&mut self, at: Pos2) {
+        self.fixture.frame(vec![pointer::moved(at)]);
+        self.fixture.frame(vec![pointer::press(at)]);
+    }
+
+    fn release(&mut self, at: Pos2) {
+        self.fixture.frame(vec![pointer::release(at)]);
+        self.fixture.frame(Vec::new());
+    }
+}
+
+/// Whether a press `dx` right of and `dy` below the top-left corner of a board `width` wide at `zoom` picks the board.
+fn picks(width: f64, zoom: f64, dx: f32, dy: f32) -> bool {
+    let mut rig = Rig::new("Board1", width, zoom, |view| view);
+    let at = rig.at(dx, dy);
+    rig.press(at);
+    rig.release(at);
+    let picked = rig.events.borrow().iter().any(|event| matches!(event, ArtboardEvent::Select { indices, .. } if indices == &[0]));
+    picked
+}
+
+/// Along the board: a third of its width at 100 % and at other zooms, about 100 points on a narrow board, and the whole
+/// board but nothing past it when it is narrower than that.
+#[trial]
+fn the_label_reaches_a_third_of_the_board_and_never_past_it() {
+    for (width, zoom, hit, miss) in [
+        (400.0, 1.0, 130.0, 140.0),
+        (1200.0, 1.0, 395.0, 410.0),
+        (150.0, 1.0, 99.0, 105.0),
+        (1200.0, 2.0 / 3.0, 255.0, 278.0),
+        (150.0, 2.0 / 3.0, 97.0, 103.0),
+    ] {
+        assert!(picks(width, zoom, hit, -2.0), "{width} px at {zoom}: {hit} from the left edge is on the label");
+        assert!(!picks(width, zoom, miss, -2.0), "{width} px at {zoom}: {miss} from the left edge is past the label");
+    }
+}
+
+/// Up from the board: from about 21 points above the top edge down to the row just above it. The board's own top row
+/// is not the label's, and neither is anything left of the board.
+#[trial]
+fn the_label_fills_the_band_above_the_board_and_not_the_board() {
+    for dy in [-20.0, -10.0, -1.0] {
+        assert!(picks(400.0, 1.0, 60.0, dy), "{dy} from the top edge is on the label");
+    }
+    for dy in [-24.0, 0.0, 2.0] {
+        assert!(!picks(400.0, 1.0, 60.0, dy), "{dy} from the top edge is not on the label");
+    }
+    assert!(!picks(400.0, 1.0, -2.0, -10.0), "left of the board is not on the label");
+}
+
+/// Beside the name there is no name to rename, so a drag right after a click there still moves the board.
+#[trial]
+fn a_drag_right_after_a_click_beside_the_name_moves_the_board() {
+    let mut rig = Rig::new("Board1", 400.0, 1.0, |view| view);
+    let at = rig.at(120.0, -5.0);
+    rig.press(at);
+    rig.release(at);
+    rig.press(at);
+    let to = at + Vec2::new(40.0, 30.0);
+    rig.fixture.frame(vec![pointer::moved(to)]);
+    rig.release(to);
+    let moved = rig.events.borrow().iter().any(|event| matches!(event, ArtboardEvent::Move { event: EditEvent::Commit { .. }, .. }));
+    assert!(moved, "{:?}", rig.events.borrow());
+}
+
+/// In a turned view the band above the corner can lie on the board, so only the name takes the press there.
+#[trial]
+fn in_a_turned_view_only_the_name_is_the_label() {
+    fn turned(mut view: CanvasView) -> CanvasView {
+        view.rotation = -45.0;
+        view
+    }
+    let picks = |dx: f32| {
+        let mut rig = Rig::new("Board1", 400.0, 1.0, turned);
+        let at = rig.at(dx, -10.0);
+        rig.press(at);
+        let picked = !rig.events.borrow().is_empty();
+        picked
+    };
+    assert!(picks(8.0), "the name");
+    assert!(!picks(120.0), "beside the name lies the board");
+}
