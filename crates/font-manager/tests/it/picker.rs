@@ -474,13 +474,16 @@ fn duplicate_served_names_keep_one_row_and_its_favorite() {
         let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), served.clone(), settings.clone(), Some(filters));
         open(&mut fx);
         let expected = if only_favorites { &["Gotham", "Inter"][..] } else { &["Gotham", "Inter", "Zulu"][..] };
-        let tree = fx.tree();
-        for name in ["Gotham", "Inter", "Zulu"] {
-            let count = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some(name)).count();
-            assert_eq!(count, usize::from(expected.contains(&name)), "one row for each shown family: {name}");
+        // A row's name is also on nodes inside the row, so only the row nodes count.
+        let rows = fx.by_role(craft_ui::runtime::access::Role::TREE_ITEM);
+        let names: Vec<_> = rows.iter().filter_map(|row| fx.tree().name_of(row.node)).collect();
+        assert_eq!(names, expected, "one row for each shown family, in alphabetical order");
+        assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()), "the rows stand in that order on screen");
+        for name in expected {
+            let star = fx.by_label(&format!("Favorite {name}")).expect("the row's star");
+            let starred = craft_behavior::Mixed::Same(*name != "Zulu");
+            assert_eq!(fx.tree().toggled_of(star.node), Some(starred), "the star of {name}");
         }
-        let positions: Vec<_> = expected.iter().map(|name| fx.by_label(name).expect("the ranked family").rect.top()).collect();
-        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "the family order stays alphabetical");
     }
 }
 
