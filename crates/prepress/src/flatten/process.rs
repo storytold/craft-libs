@@ -89,7 +89,10 @@ impl<'a> Spots<'a> {
             fill => std::slice::from_mut(fill),
         };
         for (fill, overlap) in fills.iter_mut().zip(overlap) {
-            let done = matches!(fill, Item::Fill(f) if self.paint(&mut f.paint, &mut f.overprint, *overlap));
+            let done = match fill {
+                Item::Fill(f) => self.paint(&mut f.paint, &mut f.overprint, *overlap),
+                _ => false,
+            };
             self.report.regions += usize::from(done);
             converted.push(done);
         }
