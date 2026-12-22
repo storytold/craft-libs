@@ -1311,6 +1311,41 @@ fn a_printable_area_off_the_paper_leaves_none_on_it() {
     }
 }
 
+/// A paper with a side that is zero, below zero, infinite or no number has no known size: the Paper view says so, and
+/// nothing is said to miss it, whatever the areas are.
+#[trial]
+fn a_paper_of_unknown_size_is_said_to_be_unknown_and_judges_nothing() {
+    const UNKNOWN: &str = "The paper size is not known";
+    let shown = Rc::new(Cell::new((LETTER, PrintPreviewView::Standard)));
+    let rig = Rc::clone(&shown);
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let (paper, view) = rig.get();
+        let sheet = PrintSheet::pages(paper, Vec::new(), "Custom".into());
+        let sheet = sheet.overflow(vec![Rect::from_min_max(pos2(-9.0, -9.0), pos2(9.0, 9.0)), Rect::EVERYTHING]);
+        let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+        let _ = dialog.sheet(&sheet).preview_view(Bind::given(view)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let mut papers = vec![(LETTER, true)];
+    for side in [0.0, -612.0, f32::INFINITY, f32::NAN] {
+        papers.extend([(vec2(side, 792.0), false), (vec2(612.0, side), false), (vec2(side, side), false)]);
+    }
+    for (paper, known) in papers {
+        for view in [PrintPreviewView::Standard, PrintPreviewView::Text, PrintPreviewView::Paper] {
+            shown.set((paper, view));
+            fixture.settle();
+            let drawing = fixture.by_label("Print preview image").expect("the preview");
+            assert!(drawing.rect.is_finite() && drawing.rect.is_positive(), "{paper:?} in {view:?}: {:?}", drawing.rect);
+            assert_eq!(fixture.by_label("Does not fit the paper").is_some(), known, "{paper:?} in {view:?}");
+            assert_eq!(fixture.tree().description_of(drawing.node).is_some(), known, "{paper:?} in {view:?}");
+            let said = fixture.by_label(UNKNOWN).is_some();
+            assert_eq!(said, !known && view == PrintPreviewView::Paper, "{paper:?} in {view:?}");
+        }
+    }
+}
+
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that
 /// runs twice too: a press taken again, or lost to the second pass, leaves the app opening the driver's options twice
 /// or never.

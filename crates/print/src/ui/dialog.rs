@@ -312,13 +312,23 @@ impl PrintSheet {
         self.paper_color.unwrap_or(Color32::WHITE)
     }
 
+    /// Whether the paper's size is known: two positive, finite sides of a proportion that can be drawn.
+    fn knows_paper(&self) -> bool {
+        let Vec2 { x, y } = self.paper;
+        x > 0.0 && y > 0.0 && (x / y).is_finite() && (y / x).is_finite()
+    }
+
     /// The printable area, when it is known.
     fn printable_area(&self) -> Option<Rect> {
         self.printable.filter(|area| !area.any_nan())
     }
 
-    /// What the areas that do not fit miss; `None` while everything fits.
+    /// What the areas that do not fit miss; `None` while everything fits, and on a paper of unknown size, against which
+    /// nothing can be judged.
     fn missed(&self) -> Option<Missed> {
+        if !self.knows_paper() {
+            return None;
+        }
         let paper = Rect::from_min_size(Pos2::ZERO, self.paper).expand(PAPER_TOLERANCE);
         let mut areas = known(&self.overflow).filter(|area| area.is_positive()).peekable();
         areas.peek()?;
@@ -392,7 +402,7 @@ impl PrintSheet {
     /// The areas where the sheet's content does not fit, in paper points: filled in red with a cross hatch, cut at the
     /// paper's edges. While there is one the print dialog says so under the readout, and the accessible description of the
     /// preview says it too: "Does not fit the paper" when an area leaves the paper, "Outside the printable area" when every
-    /// area lies on it.
+    /// area lies on it. Nothing is said while the paper's size is unknown (a side that is zero, infinite or no number).
     #[must_use]
     pub fn overflow(mut self, areas: Vec<egui::Rect>) -> Self {
         self.overflow = areas;
@@ -813,10 +823,10 @@ impl<'a> PrintPreview<'a> {
 
     /// Where the paper stands, as large as `room` allows and centred in it.
     fn place_in(&self, room: Rect) -> Option<Placement> {
-        let paper = self.sheet.paper;
-        if !(paper.x > 0.0 && paper.y > 0.0) {
+        if !self.sheet.knows_paper() {
             return None;
         }
+        let paper = self.sheet.paper;
         let scale = (room.width() / paper.x).min(room.height() / paper.y);
         if !(scale.is_finite() && scale > 0.0) {
             return None;
@@ -912,7 +922,7 @@ impl<'a> PrintPreview<'a> {
         let sheet = self.sheet;
         let (words, units, style) = (cx.words::<PrintDialogWords>(), cx.env.units(), cx.style);
         let painter = ui.content_painter(cx);
-        if !(sheet.paper.x > 0.0 && sheet.paper.y > 0.0) {
+        if !sheet.knows_paper() {
             self.paint_note(&painter, cx, rect, &words.paper_unknown);
             return;
         }
@@ -1049,7 +1059,7 @@ impl Component for PrintPreview<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let plot = cx.tokens.size.plot.width;
         let paper = self.sheet.paper;
-        let aspect = if paper.x > 0.0 && paper.y > 0.0 { paper.y / paper.x } else { 1.0 };
+        let aspect = if self.sheet.knows_paper() { paper.y / paper.x } else { 1.0 };
         let width =
             if self.wide { cx.tokens.size.dialog.wrap.min(cx.room.unwrap_or(f32::INFINITY)).max(plot) } else { cx.room.unwrap_or(plot).min(plot) }
                 .max(1.0);
