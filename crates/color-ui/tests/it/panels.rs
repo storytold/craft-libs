@@ -2334,6 +2334,33 @@ fn a_swatch_dropped_on_a_folder_reaches_the_host_as_an_onto_drop() {
 }
 
 #[trial]
+fn swatches_search_keeps_the_children_of_a_matching_group() {
+    use craft_ui::patterns::presets::PresetView;
+    use std::collections::BTreeMap;
+
+    for open_folder in [false, true] {
+        for query in ["Grays", "Translated group"] {
+            let groups = [
+                SwatchGroup { name: "Grays".into(), entries: vec![SwatchEntry::new("Studio Ink", SwatchColor::Rgb([1.0, 0.0, 0.0]))] },
+                SwatchGroup { name: "Other colors".into(), entries: vec![SwatchEntry::new("Other Ink", SwatchColor::Rgb([0.0, 0.0, 1.0]))] },
+            ];
+            let labels = BTreeMap::from([(SwatchKey::Group("Grays".into()), "Translated group".to_owned())]);
+            let mut state = SwatchesState::default();
+            state.browser.view = PresetView::List;
+            state.browser.filter = query.to_owned();
+            let mut fixture = Fixture::new(move |ui| {
+                let panel = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).labels(&labels).search(true);
+                let panel = if open_folder { panel.folder_navigation(Some("Grays")) } else { panel };
+                panel.show(ui);
+            });
+            fixture.room(Vec2::new(480.0, 400.0)).settle();
+            assert!(fixture.by_label("Studio Ink, #ff0000").is_some(), "{query}, folder {open_folder}");
+            assert!(fixture.by_label("Other Ink, #0000ff").is_none(), "{query}, folder {open_folder}");
+        }
+    }
+}
+
+#[trial]
 fn a_swatches_folder_footer_deletes_only_rows_in_the_current_group() {
     use craft_ui::contract::SelectMode;
     use craft_ui::patterns::presets::{PresetEvent, PresetView};
