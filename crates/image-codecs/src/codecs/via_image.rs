@@ -143,15 +143,66 @@ const MAX_ICO_ICC_BYTES: u64 = 255 * 65_519;
 /// Entries may point into overlapping chunk chains, so this bounds the check's own work.
 const MAX_ICO_ICC_TOTAL: u64 = 64 << 20;
 
+/// Refuses the PNG file that starts at `start` in `b` when its iCCP profile inflates past `cap` bytes, or past
+/// [`MAX_ICO_ICC_TOTAL`] with the `total` already checked. The `png` crate inflates the profile while its decoder is
+/// built, up to the decoder's allocation limit: a few kilobytes of zlib would ask for gigabytes. The profile is
+/// inflated here into a sink, so the check allocates nothing. `visited` holds the chunk offsets already walked.
+pub(crate) fn png_profile_fits(
+    b: &[u8],
+    start: usize,
+    cap: u64,
+    total: &mut u64,
+    visited: &mut std::collections::HashSet<usize>,
+) -> Result<(), CodecError> {
+    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let be32 = |at: usize| b.get(at..at.checked_add(4)?).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes);
+    if b.get(start..start.saturating_add(8)) != Some(&PNG_SIGNATURE[..]) {
+        return Ok(());
+    }
+    // Chunks up to the image data: the png crate parses iCCP only before IDAT.
+    let mut at = start + 8;
+    while let (Some(len), Some(kind)) = (be32(at), b.get(at.saturating_add(4)..at.saturating_add(8))) {
+        if !visited.insert(at) {
+            break;
+        }
+        let data_at = at + 8;
+        let Some(data) = usize::try_from(len).ok().and_then(|n| b.get(data_at..data_at.checked_add(n)?)) else { break };
+        match kind {
+            b"IDAT" | b"IEND" => break,
+            b"iCCP" => {
+                // Profile name, NUL, compression method, then the zlib stream.
+                let Some(z) = data.iter().position(|&c| c == 0).and_then(|n| data.get(n + 2..)) else { break };
+                // Count what inflates before a corrupt stream fails too: the png crate
+                // allocates that much before it finds the error.
+                let mut inflated = flate2::read::ZlibDecoder::new(z).take(cap.saturating_add(1));
+                let (mut n, mut buf) = (0u64, [0u8; 8192]);
+                while let Ok(got @ 1..) = inflated.read(&mut buf) {
+                    n += got as u64;
+                }
+                *total = total.saturating_add(n);
+                if n > cap || *total > MAX_ICO_ICC_TOTAL {
+                    return Err(CodecError::LimitExceeded(format!("an embedded colour profile inflates past {cap} bytes")));
+                }
+                // The png crate refuses a second iCCP chunk without inflating it.
+                break;
+            }
+            _ => {}
+        }
+        at = data_at + data.len() + 4;
+    }
+    Ok(())
+}
+
+/// Most bytes one embedded colour profile may inflate to when only the profile is asked for.
+pub(crate) const MAX_ICC_BYTES: u64 = MAX_ICO_ICC_BYTES;
+
 /// Refuses an icon whose embedded PNG images carry an iCCP profile larger than the profile cap
 /// (or `max_alloc`). The `image` crate's ICO decoder opens the PNG with no limits, and the `png`
 /// crate inflates the profile while the decoder is built: a few kilobytes of zlib would ask for
 /// gigabytes. Each profile is inflated here into a sink, so the check itself allocates nothing.
 fn ico_png_profiles_fit(b: &[u8], limits: &Limits) -> Result<(), CodecError> {
-    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let u16_at = |at: usize| b.get(at..at + 2).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes);
     let u32_at = |at: usize| b.get(at..at.checked_add(4)?).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
-    let be32 = |at: usize| b.get(at..at.checked_add(4)?).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes);
     let cap = MAX_ICO_ICC_BYTES.min(limits.max_alloc);
     let Some(count) = u16_at(4) else { return Ok(()) };
     let mut offsets: Vec<usize> = (0..usize::from(count)).filter_map(|i| u32_at(6 + 16 * i + 12)).filter_map(|o| usize::try_from(o).ok()).collect();
@@ -161,40 +212,7 @@ fn ico_png_profiles_fit(b: &[u8], limits: &Limits) -> Result<(), CodecError> {
     // Chunk offsets already walked by any start: a walk from here repeats the earlier one, so stop.
     let mut visited = std::collections::HashSet::new();
     for start in offsets {
-        if b.get(start..start.saturating_add(8)) != Some(&PNG_SIGNATURE[..]) {
-            continue;
-        }
-        // Chunks up to the image data: the png crate parses iCCP only before IDAT.
-        let mut at = start + 8;
-        while let (Some(len), Some(kind)) = (be32(at), b.get(at.saturating_add(4)..at.saturating_add(8))) {
-            if !visited.insert(at) {
-                break;
-            }
-            let data_at = at + 8;
-            let Some(data) = usize::try_from(len).ok().and_then(|n| b.get(data_at..data_at.checked_add(n)?)) else { break };
-            match kind {
-                b"IDAT" | b"IEND" => break,
-                b"iCCP" => {
-                    // Profile name, NUL, compression method, then the zlib stream.
-                    let Some(z) = data.iter().position(|&c| c == 0).and_then(|n| data.get(n + 2..)) else { break };
-                    // Count what inflates before a corrupt stream fails too: the png crate
-                    // allocates that much before it finds the error.
-                    let mut inflated = flate2::read::ZlibDecoder::new(z).take(cap.saturating_add(1));
-                    let (mut n, mut buf) = (0u64, [0u8; 8192]);
-                    while let Ok(got @ 1..) = inflated.read(&mut buf) {
-                        n += got as u64;
-                    }
-                    total = total.saturating_add(n);
-                    if n > cap || total > MAX_ICO_ICC_TOTAL {
-                        return Err(CodecError::LimitExceeded(format!("an icon's embedded colour profile inflates past {cap} bytes")));
-                    }
-                    // The png crate refuses a second iCCP chunk without inflating it.
-                    break;
-                }
-                _ => {}
-            }
-            at = data_at + data.len() + 4;
-        }
+        png_profile_fits(b, start, cap, &mut total, &mut visited)?;
     }
     Ok(())
 }
@@ -491,6 +509,17 @@ mod indexed_tests {
         ico.extend_from_slice(&22u32.to_le_bytes());
         ico.extend_from_slice(&png_icc);
         ico
+    }
+
+    /// A PNG file's profile is read as before when it is of a real size, and refused unread past the cap.
+    #[test]
+    fn a_png_profile_inflating_past_the_cap_is_refused_before_any_decode() {
+        let png = |profile: usize| icon_with_profile(profile)[22..].to_vec();
+        let icc = crate::embedded_icc(&png(4096)).unwrap().expect("a profile");
+        assert_eq!(icc.len(), 4096);
+        let huge = png(MAX_ICC_BYTES as usize + 1);
+        assert!(huge.len() < 64 << 10, "{} bytes", huge.len());
+        assert!(matches!(crate::embedded_icc(&huge), Err(CodecError::LimitExceeded(_))));
     }
 
     #[test]

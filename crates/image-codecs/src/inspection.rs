@@ -7,7 +7,15 @@ use crate::{ChannelLayout, DecodeOptions, Format, Limits, SampleType, decode_wit
 ///
 /// This fully decodes the image; callers that already need the pixels should read `Image::meta.icc`
 /// from that decode instead of invoking this helper separately.
+///
+/// A PNG's profile is inflated to a sink first and refused (`CodecError::LimitExceeded`) when it is larger than
+/// 16 MiB, the most a JPEG can hold and far past any real profile: a few kilobytes of zlib in an `iCCP` chunk would
+/// otherwise inflate to the decode's allocation limit (8 GiB) while its decoder is built.
 pub fn embedded_icc(bytes: &[u8]) -> Result<Option<Vec<u8>>, CodecError> {
+    if crate::detect(bytes) == Some(Format::Png) {
+        let cap = crate::codecs::via_image::MAX_ICC_BYTES.min(Limits::default().max_alloc);
+        crate::codecs::via_image::png_profile_fits(bytes, 0, cap, &mut 0, &mut std::collections::HashSet::new())?;
+    }
     Ok(decode_with(bytes, &DecodeOptions::default())?.icc)
 }
 
