@@ -121,7 +121,8 @@ pub(super) struct PageOutput {
 /// - `GradientMethod`: Smooth, Perceptual, Linear, Classic, with Custom first while the value names none of them.
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
 ///   `fill_default`, not as an edit. With a `phase` point in the spec's defaults (Pattern Overlay), Snap to Origin
-///   beside it is one `Set` of `phase` to (0, 0).
+///   beside it is one `Set` of `phase` to (0, 0), and no edit when the page already shows (0, 0), as for an instance
+///   with no stored `phase`.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
 ///
@@ -343,7 +344,9 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 let edit = edit.map(Option::unwrap_or_default);
                 push_edit(&mut out.edit, style_edit(&edit, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
-            if snapped {
+            // The page shows the spec's default under a missing `phase`; with that already (0, 0) nothing would move, and
+            // writing the missing key must not count as an edit.
+            if snapped && !matches!(shown.get(PHASE), Some(StyleValue::Point([0.0, 0.0]))) {
                 let op = StyleOp::Param { id, key: PHASE.to_owned(), value: StyleValue::Point([0.0, 0.0]) };
                 push_edit(&mut out.edit, set_edit(input.style, &op, words.snap_to_origin.as_str()));
             }

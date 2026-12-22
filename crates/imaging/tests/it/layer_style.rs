@@ -248,6 +248,16 @@ fn pattern_overlay_snap_to_origin_sets_the_phase_to_zero() {
     assert_eq!(written.number("scale"), Some(250.0), "the other values stay");
 }
 
+/// An instance with no stored `phase` already shows (0, 0), so Snap to Origin moves nothing and records no edit.
+#[trial]
+fn snap_to_origin_without_a_stored_phase_records_no_edit() {
+    let (mut fixture, host) = page_rig(EffectKind::PatternOverlay, Some(StyleParams::default()));
+    let snap = one(&fixture, Role::BUTTON, "Snap to Origin");
+    fixture.click(&snap);
+    fixture.idle(2);
+    assert!(host.borrow().edits.is_empty(), "no edit: {}", host.borrow().edits.len());
+}
+
 /// Only Pattern Overlay's page offers Snap to Origin.
 #[trial]
 fn only_the_pattern_overlay_page_offers_snap_to_origin() {
