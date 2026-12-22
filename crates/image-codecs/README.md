@@ -355,6 +355,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   written as 0). Each plane must be exactly
   `width × height × sample.bytes()` bytes; a plane of any other length, and more than 16 planes,
   are encode errors rather than silently truncated or reinterpreted.
+* **`.tx` textures**: `encode_tx` writes the tiled, MIP-mapped TIFF that renderers page in, laid
+  out as OpenImageIO's `maketx` lays it out: one directory per MIP level down to 1×1, 64×64 tiles,
+  Deflate with a predictor, premultiplied alpha, and a SHA-1 fingerprint over every level. It takes
+  the finished levels (`tx_level_sizes` gives their sizes), gray or RGB with or without alpha, in
+  any sample type, and stores the samples as they are; filtering and premultiplying are the
+  caller's. It isn't a `Format`: the TIFF decoder reads a `.tx`, and `encode` never writes one.
+  ICC, EXIF and XMP are not written, and a file past 4 GiB is an error.
 * **EXR**
   * Multi-part files (a Maya/Arnold render writes one part per AOV) open the part that
     looks most like a colour image — RGBA beats RGB beats YA beats a single channel, so a

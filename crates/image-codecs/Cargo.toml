@@ -54,6 +54,7 @@ cms = ["dep:craft-cms"]
 jp2 = ["dep:hayro-jpeg2000"]
 
 [dependencies]
+sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
 craft-color = { workspace = true }
 # The HLG OOTF and its inverse (`hlg::Ootf`), which the HLG decode and the AVIF HLG encode use.

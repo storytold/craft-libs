@@ -18,6 +18,7 @@ fn omitted_tiff_pixels_are_refused_but_metadata_remains_readable() {
         TiffBands::open(&bytes, None, &Limits::default()).err(),
         encode(&image, Format::Tiff, &EncodeOptions::default()).err(),
         encode_tiff_plain_rgba16(1, 1, &[1, 2, 3, u16::MAX]).err(),
+        encode_tx(std::slice::from_ref(&image), &TxEncodeOptions::default()).err(),
     ];
     for error in errors {
         match error.unwrap() {

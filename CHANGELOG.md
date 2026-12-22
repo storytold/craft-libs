@@ -14,6 +14,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
 
+### craft-image-codecs: write `.tx` render textures
+
+- `encode_tx` writes a MIP chain as the tiled TIFF that OpenImageIO's `maketx` makes: one directory per level,
+  Deflate with predictor 2 or 3, premultiplied alpha, wrap modes and a SHA-1 fingerprint over every level.
+  `encode_tx_with` can be cancelled, `tx_level_sizes` gives the sizes of the levels, and `TxEncodeOptions` and
+  `TxWrap` hold the settings. Reading a `.tx` is unchanged.
+
 ### craft-pdf: a decode pays for the encoded bytes it reads
 
 - `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods
