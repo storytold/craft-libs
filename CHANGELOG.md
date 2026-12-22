@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mime: dates written by other tools
+
+- `parse_date` reads a date without the comma after the weekday (`Tue 01 Jul 2003 …`), the output of the `date` command and
+  `asctime` (`Tue Jul  1 08:52:37 CEST 2003`), a month before the day, hyphens (`01-Jul-03`) and a zone with no space before
+  it (`08:52:37+0200`). It gave `None` for all of them.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

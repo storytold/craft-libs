@@ -67,7 +67,10 @@ pub fn format_date(date: &DateTime) -> Option<String> {
 }
 
 /// Parse an RFC 5322 date, leniently: a missing weekday or seconds, two-digit years, obsolete
-/// zone names, comments. `None` when it is no date, or one that doesn't exist. A leap second
+/// zone names, comments. The forms of other standards and tools that messages carry are read too: no
+/// comma after the weekday, the month before the day (`Tue Jul  1 08:52:37 CEST 2003`, as the `date`
+/// command and C's `asctime` write it), hyphens (`Tuesday, 01-Jul-03 08:52:37 GMT`), and a zone
+/// right after the time. `None` when it is no date, or one that doesn't exist. A leap second
 /// (60) is read as the last second of the minute; a zone that can't be read is UTC.
 pub fn parse_date(s: &str) -> Option<DateTime> {
     let s = strip_comments(s);
@@ -76,11 +79,33 @@ pub fn parse_date(s: &str) -> Option<DateTime> {
         Some((day, rest)) if is_weekday(day) || day.trim().is_empty() => rest,
         _ => s.as_str(),
     };
-    let mut it = s.split_whitespace();
-    let day: u8 = it.next()?.parse().ok()?;
-    let month = it.next()?;
-    let month = MONTHS.iter().position(|m| month.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(m)))?;
-    let year: i32 = match it.next()? {
+    let mut it = s.split_whitespace().peekable();
+    // A weekday without its comma.
+    it.next_if(|word| is_weekday(word));
+    let first = it.next()?;
+    let mut hyphens = first.split('-');
+    let (day, month, year, clock, zone) = match (hyphens.next(), hyphens.next(), hyphens.next(), hyphens.next()) {
+        (Some(day), Some(month), Some(year), None) => (day, month_of(month)?, year, it.next()?, it.next()),
+        _ => match month_of(first) {
+            Some(month) => {
+                let day = it.next()?;
+                let day = day.strip_suffix(',').unwrap_or(day);
+                let next = it.next()?;
+                if next.contains(':') {
+                    // The time comes before the year, and a zone before or after the year.
+                    match (it.next()?, it.next()) {
+                        (zone, Some(year)) if !zone.bytes().all(|b| b.is_ascii_digit()) => (day, month, year, next, Some(zone)),
+                        (year, zone) => (day, month, year, next, zone),
+                    }
+                } else {
+                    (day, month, next.strip_suffix(',').unwrap_or(next), it.next()?, it.next())
+                }
+            }
+            None => (first, month_of(it.next()?)?, it.next()?, it.next()?, it.next()),
+        },
+    };
+    let day: u8 = day.parse().ok()?;
+    let year: i32 = match year {
         y if y.len() <= 2 => {
             // RFC 5322 §4.3: two-digit years 00–49 are 2000–2049, 50–99 are 1950–1999.
             let y: i32 = y.parse::<u8>().ok()?.into();
@@ -89,13 +114,23 @@ pub fn parse_date(s: &str) -> Option<DateTime> {
         y if y.len() == 3 => 1900 + i32::from(y.parse::<u16>().ok()?),
         y => y.parse::<u16>().ok()?.into(),
     };
-    let mut clock = it.next()?.split(':');
+    let (clock, zone) = match clock.find(['+', '-']) {
+        Some(at) => (clock.get(..at)?, clock.get(at..)),
+        None => (clock, zone),
+    };
+    let mut clock = clock.split(':');
     let hour: u8 = clock.next()?.parse().ok()?;
     let minute: u8 = clock.next()?.parse().ok()?;
     let second: u8 = clock.next().map_or(Some(0), |x| x.parse().ok())?.min(59);
-    let offset_minutes = it.next().map_or(0, zone_offset);
-    let date = DateTime { year, month: u8::try_from(month).ok()?.checked_add(1)?, day, hour, minute, second, offset_minutes };
+    let offset_minutes = zone.map_or(0, zone_offset);
+    let date = DateTime { year, month, day, hour, minute, second, offset_minutes };
     date.date().map(|_| date)
+}
+
+/// The number of the month a word names by its first three letters.
+fn month_of(word: &str) -> Option<u8> {
+    let at = MONTHS.iter().position(|m| word.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(m)))?;
+    u8::try_from(at).ok()?.checked_add(1)
 }
 
 fn is_weekday(s: &str) -> bool {
@@ -166,6 +201,33 @@ mod tests {
         for zone in ["+9999", "-12", "+123", "Mars", "+2460"] {
             let want = if zone == "-12" { -720 } else { 0 };
             assert_eq!(parse_date(&format!("1 Jul 2003 08:52:37 {zone}")).map(|d| d.offset_minutes), Some(want), "{zone}");
+        }
+    }
+
+    #[test]
+    fn reads_the_forms_of_other_tools() {
+        let date = |offset_minutes| Some(at(2003, 7, 1, 8, 52, 37, offset_minutes));
+        assert_eq!(parse_date("Tue 01 Jul 2003 08:52:37 +0200"), date(120), "no comma");
+        assert_eq!(parse_date("Tue Jul  1 08:52:37 2003"), date(0), "asctime");
+        assert_eq!(parse_date("Tue Jul  1 08:52:37 EST 2003"), date(-300), "the date command");
+        assert_eq!(parse_date("Tue Jul  1 08:52:37 +0200 2003"), date(120));
+        assert_eq!(parse_date("Tue Jul  1 08:52:37 2003 +0200"), date(120));
+        assert_eq!(parse_date("Tuesday, July 1, 2003 08:52:37 +0200"), date(120), "month first");
+        assert_eq!(parse_date("Tuesday, 01-Jul-03 08:52:37 GMT"), date(0), "RFC 850");
+        assert_eq!(parse_date("1-Jul-2003 08:52:37 +0200"), date(120));
+        assert_eq!(parse_date("Tue, 1 Jul 2003 08:52:37+0200"), date(120), "zone right after the time");
+        for bad in [
+            "Tue",
+            "Tue Jul",
+            "Tue Jul 1",
+            "Jul 1 08:52:37",
+            "Jul 1 08:52:37 EST",
+            "Jul 1 2003",
+            "1-Jul 08:52:37",
+            "1-Jul-2003",
+            "1-Jul-2003-4 08:52",
+        ] {
+            assert_eq!(parse_date(bad), None, "{bad}");
         }
     }
 
