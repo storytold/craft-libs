@@ -35,8 +35,8 @@ pub enum DocumentTabHeight {
     /// The theme's document tab height.
     #[default]
     Standard,
-    /// Targets one tight gap shorter than Standard, while keeping room for the title, close icon and any underline.
-    /// Large interface text can require the standard height or more to keep all three visible.
+    /// Targets one tight gap shorter than Standard while keeping room for the text, close icon and underline.
+    /// Large interface text can require the standard height or more.
     Compact,
 }
 
@@ -48,7 +48,8 @@ impl DocumentTabHeight {
             Self::Compact => {
                 let underline_gap = if look == DocumentTabLook::Underline { 2.0 * tokens.space.gap.tight } else { 0.0 };
                 let title_height = tokens.typography.label.line_height + tokens.stroke.thick + underline_gap;
-                (tokens.size.bar.tab - tokens.space.gap.tight).max(tokens.size.icon.md).max(title_height)
+                let text_height = title_height.max(tokens.typography.caption.line_height);
+                (tokens.size.bar.tab - tokens.space.gap.tight).max(tokens.size.icon.md).max(text_height)
             }
         }
     }

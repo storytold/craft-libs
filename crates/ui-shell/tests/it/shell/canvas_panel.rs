@@ -182,6 +182,32 @@ fn the_tab_strip_is_as_high_as_its_tabs() {
 }
 
 #[trial]
+fn compact_tabs_fit_a_theme_with_tall_captions() {
+    let windows = Windows::new();
+    let caption_height = 44.0;
+    let mut sizes = AppSizes::default();
+    sizes.all.insert("typography.caption.line_height".to_owned(), SizeValue::Number(caption_height));
+    let mut root = RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    root.values.set(DocumentTabHeight::Compact);
+    windows.root_env(root);
+    let tabs = [DocumentTab::new(0, "Document").detail("Opening")];
+    let mut placed = None;
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| {
+            assert_eq!(Env::of(ui).tokens.typography.caption.line_height, caption_height);
+            let mut strip = Rect::NOTHING;
+            let output =
+                CanvasPanel::new().tabs(|ui, _| strip = DocumentTabs::new("Documents", &tabs).selected(0).show(ui).response.rect).show(ui, |_, _| {});
+            placed = output.tabs.map(|pane| (pane, strip));
+        });
+    }
+    let (pane, strip) = placed.expect("the panel shows its tab strip");
+    assert!(pane.contains_rect(strip), "the tab strip lies inside its pane");
+    assert!(strip.height() >= caption_height, "the strip is tall enough for the caption: {strip:?}");
+}
+
+#[trial]
 fn compact_tabs_stay_above_the_document_in_horizontal_and_justified_hosts() {
     let tabs = [DocumentTab::new(0, "Document")];
     let layouts = [egui::Layout::left_to_right(egui::Align::Min), egui::Layout::centered_and_justified(egui::Direction::TopDown)];
