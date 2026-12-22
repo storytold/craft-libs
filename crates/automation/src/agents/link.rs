@@ -22,8 +22,8 @@ use crate::server::{self, Listening};
 /// freeing a taken port is enough. A refused token file is not tried again: see [`AgentLink::sync`].
 pub const RETRY: Duration = Duration::from_secs(5);
 
-/// A timed-out token check may recover, but repeating Windows owner-only tools at the port
-/// retry cadence would stall the UI every few seconds (photocraft#17006).
+/// A token check that Windows ended with a timeout may recover, but repeating a slow check at the
+/// port retry cadence would stall the UI every few seconds (photocraft#17006).
 const TOKEN_RETRY: Duration = Duration::from_secs(60);
 
 /// How long recovery keeps the refusal of an unchanged token file before checking it again. A
@@ -42,7 +42,8 @@ pub enum LinkProblem {
     NoSettingsFolder,
     /// The token file could not be read or written.
     TokenFile(String),
-    /// A token-file operation exceeded its bounded wait; a later attempt must check it again.
+    /// The system ended a token-file operation with a timeout, as it does for a network drive that
+    /// gave up; a later attempt must check it again. The operations have no time limit of their own.
     TokenFileTimeout(String),
     /// The control server could not listen on `port`.
     Listen {
