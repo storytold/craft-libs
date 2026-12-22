@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml: text between the digits of a number format
+
+- Number formats with text between their digits show it in its place: `(000) 000-0000` gives `(206) 555-1234` for a phone number. The text was dropped, and a space in it grouped the digits: `(2,065,551,234`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
