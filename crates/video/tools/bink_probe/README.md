@@ -25,7 +25,8 @@ are not part of the build or the tests.
   list; `REV=0`: they keep their order). The defaults are the model that matches.
 
 A file named on a script's command line (`probe.py`, `dec.py`, `dec3.py`, `model.py`, `dataset.py`,
-`fit1.py`) must be inside the working directory; `BINK_PROBE_SAMPLE` may be anywhere.
+`fit1.py`) must be inside the working directory once symbolic links are resolved (a link in it
+that points outside is refused); `BINK_PROBE_SAMPLE` may be anywhere.
 
 No sample is in the repository: existing Bink files are not ours to commit, and no tool here
 writes them.
