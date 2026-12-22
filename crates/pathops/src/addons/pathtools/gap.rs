@@ -172,13 +172,13 @@ fn segment_closest((a0, a1): (Point, Point), (b0, b1): (Point, Point)) -> (Point
 /// What the straight stretches of pieces `a` and `b` give: no two points of the pieces lie nearer
 /// each other than the gap between their control boxes, or than the gap between their stretches
 /// less how far they stray from them; and, when both have a stretch, the nearest points of the
-/// stretches with how far the pieces stray from them together.
-fn bound(a: &CubicBez, b: &CubicBez) -> (f64, Option<(Point, Point, f64)>) {
+/// stretches.
+fn bound(a: &CubicBez, b: &CubicBez) -> (f64, Option<(Point, Point)>) {
     let boxes = box_gap(control_box(a), control_box(b));
     match (stretch(a), stretch(b)) {
         (Some((a0, a1, fa)), Some((b0, b1, fb))) => {
             let (p, q) = segment_closest((a0, a1), (b0, b1));
-            (boxes.max(p.distance(q) - fa - fb), Some((p, q, fa + fb)))
+            (boxes.max(p.distance(q) - fa - fb), Some((p, q)))
         }
         _ => (boxes, None),
     }
@@ -195,8 +195,8 @@ struct Best {
 /// Look into pieces `ka` of `a` and `kb` of `b` for a pair of points nearer than `best`, halving
 /// whichever piece is larger while they could hold one. Each pair of pieces looked into starts
 /// pairs of points at their middles and at the nearest points of their straight stretches, and
-/// moves each point in turn to the other segment's point nearest it. A pair of pieces that stray
-/// from their stretches by at most half of [`SLACK`] together is not halved. `None` when `steps`
+/// moves each point in turn to the other segment's point nearest it. A pair is pruned when its
+/// lower bound certifies the best gap within [`SLACK`]. `None` when `steps`
 /// runs out, or when a pair of pieces that could hold a shorter gap is halved [`MAX_DEPTH`] times
 /// and is still wider than [`SMALL`].
 fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best, steps: &mut usize) -> Option<()> {
@@ -209,7 +209,7 @@ fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best,
             continue;
         }
         let mid = ((a0 + a1) / 2.0, (b0 + b1) / 2.0);
-        let near = stretches.map(|(p, q, _)| (nearest_on_piece(a, p).0, nearest_on_piece(b, q).0));
+        let near = stretches.map(|(p, q)| (nearest_on_piece(a, p).0, nearest_on_piece(b, q).0));
         for (mut ta, mut tb) in std::iter::once(mid).chain(near) {
             for round in 0..=PIECE_ROUNDS {
                 let d = a.eval(ta).distance(b.eval(tb));
@@ -222,7 +222,7 @@ fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best,
                 }
             }
         }
-        if stretches.is_some_and(|(_, _, stray)| stray <= SLACK / 2.0) {
+        if lower >= best.distance - SLACK {
             continue;
         }
         let (ta, tb) = mid;
@@ -320,7 +320,7 @@ fn search_bounds(
 /// The shortest gap between the outlines of `a` and `b` (their segments, not their strokes or
 /// fills), from a point on `a` to the point on `b` nearest it. Every subpath counts; a subpath of
 /// one anchor is that point. Outlines that cross or touch, or come nearer each other than
-/// [`TOUCHING`], are 0 apart, with `from` and `to` at one point of `a` where they meet. Of several
+/// `TOUCHING` (1e-6 pt), are 0 apart, with `from` and `to` at one point of `a` where they meet. Of several
 /// gaps of the same length, which one is found is left open. The subdivision stops when both
 /// control boxes are at most `1e-7` pt wide and tall or the lower bound is within `1e-9` pt of
 /// the best gap. A search that exceeds its work limit returns [`GapError::Unresolved`].
@@ -508,6 +508,16 @@ mod tests {
         let point = PathData::single(SubPath::new(vec![Anchor::corner(Point::new(0.0, 10000.0))], false));
         let g = closest_points(&point, &poly(&[(-10000.0, -10000.0), (10000.0, 10000.0)], false)).unwrap();
         assert!((g.distance - 10000.0 / 2.0_f64.sqrt()).abs() < 1e-7 && close(g.to, Point::new(5000.0, 5000.0)), "{g:?}");
+    }
+
+    #[test]
+    fn an_overflowing_nearest_search_does_not_report_an_endpoint_gap() {
+        let line = poly(&[(0.0, 0.0), (2e153, 0.0)], false);
+        let point = poly(&[(5e152, 1.0)], false);
+        match closest_points(&line, &point) {
+            Ok(gap) => assert!((gap.distance - 1.0).abs() <= SLACK, "{gap:?}"),
+            Err(error) => assert_eq!(error, GapError::Unresolved),
+        }
     }
 
     #[test]
