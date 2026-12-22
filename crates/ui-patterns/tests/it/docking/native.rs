@@ -2411,7 +2411,12 @@ const COLLAPSED_SCALE: f32 = 1.25;
 
 /// A native palette collapsed to icons on Windows at 125 %, and the rect its OS window shows the strip at.
 fn collapsed_palette() -> (NativeDock, Rect) {
-    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    collapsed_palette_on(Arc::new(FakeSystem::new()))
+}
+
+/// [`collapsed_palette`] on a desktop whose pointer `system` reports.
+fn collapsed_palette_on(system: Arc<FakeSystem>) -> (NativeDock, Rect) {
+    let mut dock = NativeDock::on(Os::Windows, system);
     // Both windows report the display at 125 % before the column collapses.
     dock.windows.root_info(scaled(true, MAIN_AT, COLLAPSED_SCALE));
     let mut at = FLOAT_AT;
@@ -3782,6 +3787,49 @@ fn tear_palette_off_to_the_desktop(dock: &mut NativeDock, system: &FakeSystem) -
         .find_map(|action| if let Action::Float { panel: 1, rect, .. } = action { Some(*rect) } else { None })
         .expect("the release floats the palette");
     (drop_at, rect)
+}
+
+/// The tab of a collapsed native palette's flyout, released over the desktop outside every window, floats the panel
+/// expanded and closes the flyout: the palette's window does not carry the strip and an open flyout to the pointer.
+#[trial]
+fn a_collapsed_native_palettes_flyout_tab_released_on_the_desktop_floats_the_panel_expanded() {
+    let system = Arc::new(FakeSystem::new());
+    let (mut dock, mut at) = collapsed_palette_on(Arc::clone(&system));
+    let mut probe = BodyProbe::default();
+    let popup = open_flyout(&mut dock, &mut probe, &mut at);
+    let out = collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    let flyout = window_rect(&dock, popup);
+    let tab = node_rect(tree_of_viewport(&out, popup), PALETTE_TITLE, Role::TAB).expect("the flyout shows the panel's tab").center();
+    let start = flyout.min + tab.to_vec2();
+    let drop_at = Pos2::new(flyout.center().x, flyout.max.y.max(MAIN_AT.max.y) + 200.0);
+    let mut step = |pointer: Pos2, buttons: HeldButtons, event: fn(Pos2) -> Event| {
+        system.set_pointer(Some([pointer.x, pointer.y]));
+        system.set_buttons_held(Some(buttons));
+        dock.windows.send(popup, vec![event(pointer - flyout.min.to_vec2())]);
+        collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    };
+    step(start, HeldButtons::NONE, moved);
+    step(start, HeldButtons::PRIMARY, press);
+    for part in 1..=4 {
+        step(start + (drop_at - start) * (part as f32 / 4.0), HeldButtons::PRIMARY, moved);
+    }
+    step(drop_at, HeldButtons::NONE, release);
+
+    let closed = (0..60).any(|_| {
+        let out = collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+        !popups(&dock, &out).contains(&popup)
+    });
+    let window = dock.workspace.layout().floating.iter().find(|window| window.contains(&1)).expect("the panel still floats");
+    assert!(!window.column.iconic, "the panel floats expanded: {window:?}");
+    assert!(closed, "the flyout's window closes");
+    for _ in 0..4 {
+        collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
+    }
+    let after = window_rect(&dock, dock.palette.expect("the palette has its window"));
+    assert!(
+        after.x_range().contains(drop_at.x) && (after.min.y..=after.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {after:?}"
+    );
 }
 
 /// A minimized native palette's tab torn off to the desktop floats the palette expanded, as a float opens: its window
