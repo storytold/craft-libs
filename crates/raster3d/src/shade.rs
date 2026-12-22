@@ -174,6 +174,13 @@ const UNIT_STEP: f32 = 8_388_608.0;
 /// by the texture's modes. A texture with a zero side samples as white, and a texel past the
 /// end of `texels` as transparent black.
 pub fn sample(t: &TexInfo, texels: &[[f32; 4]], u: f32, v: f32) -> [f32; 4] {
+    sample_channels::<false>(t, texels, u, v)
+}
+
+/// Sample alpha-consuming base color with each visible RGB weighted by its texel alpha.
+/// The resulting alpha is still the ordinary bilinear alpha, so mask and shadow coverage agree.
+/// All other texture roles continue to use straight-channel interpolation.
+fn sample_channels<const ALPHA_WEIGHTED: bool>(t: &TexInfo, texels: &[[f32; 4]], u: f32, v: f32) -> [f32; 4] {
     let (w, h) = (t.width as i64, t.height as i64);
     if w == 0 || h == 0 {
         return [1.0; 4];
@@ -211,8 +218,34 @@ pub fn sample(t: &TexInfo, texels: &[[f32; 4]], u: f32, v: f32) -> [f32; 4] {
     // A coordinate past i64 saturates; the next texel saturates too rather than overflowing.
     let (x1, y1) = (x0.saturating_add(1), y0.saturating_add(1));
     let (a, b, c, d) = (get(x0, y0), get(x1, y0), get(x0, y1), get(x1, y1));
+    let color_weights = if ALPHA_WEIGHTED && (a[3] != b[3] || a[3] != c[3] || a[3] != d[3]) {
+        let (fx, fy) = (f64::from(fx), f64::from(fy));
+        // The weights combine spatial coverage with alpha. Using f64 keeps even large finite
+        // colors and tiny alpha values bounded, without changing the existing alpha interpolation.
+        let weights = [
+            (1.0 - fx) * (1.0 - fy) * f64::from(a[3]),
+            fx * (1.0 - fy) * f64::from(b[3]),
+            (1.0 - fx) * fy * f64::from(c[3]),
+            fx * fy * f64::from(d[3]),
+        ];
+        let total = weights.iter().sum::<f64>();
+        (total > 0.0).then_some((weights, total))
+    } else {
+        None
+    };
     let mut o = [0.0; 4];
     for k in 0..4 {
+        // Equal colors already have the right value through straight interpolation. This also
+        // keeps the original exact results for constant-colored masked textures.
+        if let Some((weights, total)) = color_weights
+            && k < 3
+            && (a[k] != b[k] || a[k] != c[k] || a[k] != d[k])
+        {
+            let weighted = f64::from(a[k]) * weights[0] + f64::from(b[k]) * weights[1] + f64::from(c[k]) * weights[2] + f64::from(d[k]) * weights[3];
+            o[k] = (weighted / total).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+            continue;
+        }
+
         let top = a[k] + (b[k] - a[k]) * fx;
         let bot = c[k] + (d[k] - c[k]) * fx;
         o[k] = top + (bot - top) * fy;
@@ -521,17 +554,17 @@ fn attenuation(l: &Light, p: [f32; 3], to_l: [f32; 3], dist: f32) -> f32 {
             }
         }
         2 if l.kind != 0 => {
-            if dist <= l.radius || (l.radius <= 0.0 && dist <= 1.0) {
-                1.0
-            } else {
-                (l.radius.max(1.0) / dist).powi(2)
-            }
+            // The plateau and the inverse square use the same radius, at least 1, so the
+            // factor never exceeds 1.
+            let r = l.radius.max(1.0);
+            if dist <= r { 1.0 } else { (r / dist).powi(2) }
         }
         _ => 1.0,
     };
     let _ = p;
     if l.kind == 1 {
-        let cos_a = dot(scale(to_l, -1.0), l.dir).clamp(-1.0, 1.0);
+        // Validation accepts an axis within 0.001 of unit length; the cone test normalizes it.
+        let cos_a = dot(scale(to_l, -1.0), norm(l.dir)).clamp(-1.0, 1.0);
         k *= if cos_a >= l.cos_inner {
             1.0
         } else if cos_a <= l.cos_outer {
@@ -566,9 +599,13 @@ pub(crate) fn shade(s: &Scene, f: &Frag) -> Option<[f32; 4]> {
     if !f.front && !m.double_sided {
         return None;
     }
-    let tex = |i: i32| -> Option<[f32; 4]> { (i >= 0).then(|| s.textures.get(i as usize).map(|t| sample(t, &s.texels, f.uv[0], f.uv[1]))).flatten() };
+    let texture = |i: i32| usize::try_from(i).ok().and_then(|i| s.textures.get(i));
+    let tex = |i: i32| texture(i).map(|t| sample(t, &s.texels, f.uv[0], f.uv[1]));
     let mut base = m.base;
-    if let Some(t) = tex(m.tex_base) {
+    if let Some(info) = texture(m.tex_base) {
+        // A zero-cutoff mask discards nothing, so its RGB is used like an opaque texture.
+        let alpha_consuming = m.alpha_mode > 1 || (m.alpha_mode == 1 && m.alpha_cutoff > 0.0);
+        let t = if alpha_consuming { sample_channels::<true>(info, &s.texels, f.uv[0], f.uv[1]) } else { sample(info, &s.texels, f.uv[0], f.uv[1]) };
         for k in 0..4 {
             base[k] *= t[k];
         }
@@ -685,7 +722,7 @@ fn shadow_only(s: &Scene, m: &Material, f: &Frag, alpha: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{mix_levels, norm_dir, shadow_coord, shadow_factor, sub_f64, to_light};
+    use super::{attenuation, mix_levels, norm_dir, shadow_coord, shadow_factor, sub_f64, to_light};
     use crate::scene::{Light, ShadowMap};
 
     #[test]
@@ -743,6 +780,57 @@ mod tests {
                 assert_eq!(actual, expected, "ortho {ortho}, normal {normal:?}");
             }
         }
+    }
+
+    fn point_light(pos: [f32; 3], falloff: u32, radius: f32) -> Light {
+        Light {
+            kind: 2,
+            pos,
+            dir: [0.0, 0.0, 1.0],
+            color: [1.0; 3],
+            cos_inner: 1.0,
+            cos_outer: 1.0,
+            falloff,
+            radius,
+            falloff_distance: 0.0,
+            shadow: -1,
+            shadow_darkness: 0.0,
+            shadow_diffusion: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_light_difference_that_overflows_f32_is_taken_in_f64() {
+        let l = point_light([2e38, 0.0, 0.0], 0, 0.0);
+        let (d, len) = to_light(&l, [-2e38, 0.0, 0.0]);
+        assert_eq!(d, [1.0, 0.0, 0.0]);
+        assert!(len.is_infinite() || len > 3e38, "{len}");
+    }
+
+    #[test]
+    fn a_spot_axis_short_of_unit_length_lights_a_receiver_on_its_axis() {
+        // Validation accepts an axis of length 0.9995; a receiver on the axis is inside a narrow cone.
+        let unit = Light { kind: 1, pos: [0.0; 3], cos_inner: 0.9999, cos_outer: 0.9999, ..point_light([0.0; 3], 0, 0.0) };
+        let short = Light { dir: [0.0, 0.0, 0.9995], ..unit };
+        let p = [0.0, 0.0, 10.0];
+        for l in [unit, short] {
+            let (to_l, dist) = to_light(&l, p);
+            assert_eq!(attenuation(&l, p, to_l, dist), 1.0, "axis {:?}", l.dir);
+        }
+    }
+
+    #[test]
+    fn an_overflowing_perspective_denominator_compares_like_a_scaled_down_receiver() {
+        // Scaling the receiver, its depth and the texels by 2^126 keeps every ratio, but
+        // focal × z overflows f32 at that scale.
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let m = ShadowMap { view, focal: 4.0, ortho: false, size: 16, offset: 0, bias: 0.0, radius: 0.0 };
+        let ng = [0.6, 0.0, -0.8];
+        let k = f32::from_bits(253 << 23); // 2^126
+        let small = shadow_factor(&m, &vec![0.95; 256], [0.0, 0.0, 1.0], ng, 1.0);
+        let big = shadow_factor(&m, &vec![0.95 * k; 256], [0.0, 0.0, k], ng, 1.0);
+        assert!(small > 0.0 && small < 1.0, "{small}");
+        assert!((big - small).abs() < 1e-6, "{big} vs {small}");
     }
 
     #[test]

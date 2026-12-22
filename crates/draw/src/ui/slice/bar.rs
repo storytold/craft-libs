@@ -99,7 +99,7 @@ impl<'a> SliceBar<'a> {
                 unit_picked = shown.unit_picked;
                 settings.style = style;
                 Divider::vertical().show(ui);
-                text(&[SliceCommand::FromGuides]).show(ui)
+                text(&[SliceCommand::FromGuides]).show(ui).response
             }
             SliceMode::Select => {
                 text(&[SliceCommand::Promote, SliceCommand::Divide, SliceCommand::Delete]).show(ui);
@@ -107,7 +107,7 @@ impl<'a> SliceBar<'a> {
                 let hide = Checkbox::new(Bind::bound(&mut settings.hide_auto)).label(words.hide_auto.clone()).show(ui);
                 settings_changed = hide.value().is_some();
                 Divider::vertical().show(ui);
-                text(&[SliceCommand::Options]).show(ui)
+                text(&[SliceCommand::Options]).show(ui).response
             }
         };
         if locked {

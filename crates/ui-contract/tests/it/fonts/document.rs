@@ -36,6 +36,13 @@ struct Tally {
     states: Arc<Mutex<HashMap<String, FaceState>>>,
     /// The widths of the same run in the face "variable" at its default, at `wght` 400 and at 900.
     widths: Arc<Mutex<Vec<f32>>>,
+    /// The widths of the same run in the faces whose axis is tagged ` wgh`, by key: "space-tag" at its default and at
+    /// 900 on ` wgh` through the run's coordinates, and "space-tag-900", the face drawn at 900, at its own coordinates.
+    space_tag: Arc<Mutex<HashMap<String, Vec<f32>>>>,
+    /// The width of the Hebrew letter laid out in the face "hebrew".
+    hebrew: Arc<Mutex<Option<f32>>>,
+    /// The widths of the same run in the default face without and with the `smcp` feature.
+    features: Arc<Mutex<Vec<f32>>>,
 }
 
 impl Tally {
@@ -53,14 +60,84 @@ impl Tally {
 }
 
 /// The face `key` loads: "split" is a Latin subset chained to the Arabic subset "arabic", "variable" a variable
-/// font; every other key loads the Latin subset alone.
+/// font, "space-tag" that font with its axis tagged ` wgh` ([`space_tag_face`]) and "space-tag-900" that face drawn
+/// at 900, "hebrew" a face without hinting instructions ([`unhinted_hebrew_face`]); every other key loads the Latin
+/// subset alone.
 fn face_of(key: &str) -> FaceBytes {
     match key {
         "split" => FaceBytes::new(Arc::from(FONT), 0).chain(["arabic"]),
         "arabic" => FaceBytes::new(Arc::from(ARABIC), 0),
         "variable" => FaceBytes::new(Arc::from(VARIABLE), 0),
+        "space-tag" => FaceBytes::new(Arc::from(space_tag_face()), 0),
+        "space-tag-900" => FaceBytes::new(Arc::from(space_tag_face()), 0).coords([(*b" wgh", 900.0)]),
+        "hebrew" => FaceBytes::new(Arc::from(unhinted_hebrew_face()), 0),
         _ => FaceBytes::new(Arc::from(FONT), 0),
     }
+}
+
+/// [`VARIABLE`] with its weight axis tagged ` wgh` in `fvar`: a tag that starts with a space, which the OpenType tag
+/// rules do not allow but a font file can hold. The axis keeps its range and its variations.
+fn space_tag_face() -> Vec<u8> {
+    use skrifa::raw::{FontRef, TableProvider};
+
+    let font = FontRef::new(VARIABLE).expect("the variable font");
+    let record = font.table_directory.table_records().iter().find(|r| r.tag() == skrifa::Tag::new(b"fvar")).expect("fvar");
+    let at = record.offset() as usize + font.fvar().expect("fvar").axis_instance_arrays_offset().to_u32() as usize;
+    let mut bytes = VARIABLE.to_vec();
+    assert_eq!(&bytes[at..at + 4], b"wght", "the axis record starts with its tag");
+    bytes[at..at + 4].copy_from_slice(b" wgh");
+    bytes
+}
+
+/// A TrueType face of 1,000 units per em with no `fpgm`, `prep` or glyph instructions, so egui draws it through the
+/// automatic hinter. Its one mapped character, U+05D1, is a bar 20 units wide and 700 tall.
+fn unhinted_hebrew_face() -> Vec<u8> {
+    use kurbo::BezPath;
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::glyf::{GlyfLocaBuilder, Glyph, SimpleGlyph};
+    use write_fonts::tables::head::Head;
+    use write_fonts::tables::hhea::Hhea;
+    use write_fonts::tables::hmtx::{Hmtx, LongMetric};
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::types::{FWord, GlyphId, UfWord};
+
+    let mut path = BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((0.0, 700.0));
+    path.line_to((20.0, 700.0));
+    path.line_to((20.0, 0.0));
+    path.close_path();
+    let bar = SimpleGlyph::from_bezpath(&path).expect("the bar");
+    let mut glyf = GlyfLocaBuilder::new();
+    glyf.add_glyph(&Glyph::Empty).expect("the .notdef glyph");
+    glyf.add_glyph(&Glyph::Simple(bar)).expect("the bar");
+    let (glyf, loca, loca_format) = glyf.build();
+    let head = Head { units_per_em: 1000, x_max: 20, y_max: 700, index_to_loc_format: loca_format as i16, ..Head::default() };
+    let hhea = Hhea {
+        ascender: FWord::new(800),
+        descender: FWord::new(-200),
+        line_gap: FWord::new(0),
+        advance_width_max: UfWord::new(500),
+        min_left_side_bearing: FWord::new(0),
+        min_right_side_bearing: FWord::new(0),
+        x_max_extent: FWord::new(20),
+        caret_slope_rise: 1,
+        caret_slope_run: 0,
+        caret_offset: 0,
+        number_of_h_metrics: 2,
+    };
+    let hmtx = Hmtx::new(vec![LongMetric::new(500, 0), LongMetric::new(300, 0)], vec![]);
+    let cmap = Cmap::from_mappings([('\u{5d1}', GlyphId::new(1))]).expect("a cmap");
+    let mut builder = FontBuilder::new();
+    builder.add_table(&head).expect("head");
+    builder.add_table(&hhea).expect("hhea");
+    builder.add_table(&Maxp::new(2)).expect("maxp");
+    builder.add_table(&hmtx).expect("hmtx");
+    builder.add_table(&cmap).expect("cmap");
+    builder.add_table(&glyf).expect("glyf");
+    builder.add_table(&loca).expect("loca");
+    builder.build()
 }
 
 /// Asks for the face `key`, whose load counts itself in `tally`; a key starting with `panic` names a load that panics.
@@ -104,8 +181,19 @@ impl Component for Owner {
         for key in &self.keys {
             let state = ask(cx, key, &self.tally);
             if let FaceState::Ready(font) = &state {
-                let runs = [DocRun::new("Ag", font.clone(), 14.0, DataColor::new(Color32::BLACK))];
-                let _ = cx.layout_doc(&DocText::new(&runs));
+                let text = if key == "hebrew" { "\u{5d1}" } else { "Ag" };
+                let runs = [DocRun::new(text, font.clone(), 14.0, DataColor::new(Color32::BLACK))];
+                let laid = cx.layout_doc(&DocText::new(&runs));
+                if key == "hebrew" {
+                    *self.tally.hebrew.lock().expect("the Hebrew width") = Some(laid.size().x);
+                }
+                if key == "features" {
+                    let width = |features: &[([u8; 4], u32)]| {
+                        let runs = [DocRun::new("Hamburg", font.clone(), 100.0, DataColor::new(Color32::BLACK)).features(features)];
+                        cx.layout_doc(&DocText::new(&runs)).size().x
+                    };
+                    *self.tally.features.lock().expect("the widths") = vec![width(&[]), width(&[(*b"smcp", 1)])];
+                }
                 if key == "variable" {
                     let at = [vec![], vec![(*b"wght", 400.0)], vec![(*b"wght", 900.0)]];
                     let width = |coords: &Vec<([u8; 4], f32)>| {
@@ -113,6 +201,14 @@ impl Component for Owner {
                         cx.layout_doc(&DocText::new(&runs)).size().x
                     };
                     *self.tally.widths.lock().expect("the widths") = at.iter().map(width).collect();
+                }
+                if key.starts_with("space-tag") {
+                    let at = if key == "space-tag" { vec![vec![], vec![(*b" wgh", 900.0)]] } else { vec![vec![]] };
+                    let width = |coords: &Vec<([u8; 4], f32)>| {
+                        let runs = [DocRun::new("Hamburg", font.clone(), 100.0, DataColor::new(Color32::BLACK)).coords(coords)];
+                        cx.layout_doc(&DocText::new(&runs)).size().x
+                    };
+                    self.tally.space_tag.lock().expect("the widths").insert(key.clone(), at.iter().map(width).collect());
                 }
             }
             self.tally.states.lock().expect("the states").insert(key.clone(), state);
@@ -175,6 +271,49 @@ fn a_run_is_laid_out_at_its_variation_coordinates() {
     assert_eq!(plain, regular, "the face's default weight");
 }
 
+/// A face whose axis tag starts with a space (` wgh`, against the OpenType tag rules) is laid out at coordinates on
+/// that tag, given to the face or to the run, as at the same coordinates of the face with a valid tag.
+#[trial]
+fn an_axis_tag_that_breaks_the_tag_rules_still_sets_its_axis() {
+    let (mut frames, jobs, tally) = rig();
+    shown(&mut frames, &jobs, &tally, &["variable".to_owned(), "space-tag".to_owned(), "space-tag-900".to_owned()]);
+    let widths = tally.widths.lock().expect("the widths").clone();
+    let [plain, _, black] = widths[..] else { panic!("{widths:?}") };
+    let space_tag = tally.space_tag.lock().expect("the widths").clone();
+    assert_eq!(space_tag["space-tag"], [plain, black], "the run's coordinates on ` wgh` set the face's axis");
+    assert_eq!(space_tag["space-tag-900"], [black], "the face's coordinates on ` wgh` set its axis");
+}
+
+#[trial]
+fn a_run_is_shaped_with_its_opentype_features() {
+    let (mut frames, jobs, tally) = rig();
+    shown(&mut frames, &jobs, &tally, &["features".to_owned()]);
+    let widths = tally.features.lock().expect("the widths").clone();
+    let [plain, small_caps] = widths[..] else { panic!("{widths:?}") };
+    assert_ne!(small_caps, plain, "small capitals are narrower than the lowercase letters they replace");
+}
+
+/// A document face is drawn hinted, and a face without hinting instructions goes through the automatic hinter, whose
+/// blue zones for a Hebrew letter come from the letter's outline. A letter that is a tall bar lays out and the face is
+/// ready within a time limit, and the letter has a width.
+#[trial]
+fn a_face_without_hinting_instructions_lays_out_a_tall_hebrew_letter() {
+    // A hinter that loops never returns, so the native build runs the layout under a time limit.
+    #[cfg(not(target_arch = "wasm32"))]
+    let width = craft_testkit::deadline::with_deadline(std::time::Duration::from_secs(60), "a tall Hebrew letter lays out", hebrew_width);
+    #[cfg(target_arch = "wasm32")]
+    let width = hebrew_width();
+    let width = width.unwrap_or_else(|| panic!("the Hebrew letter was laid out"));
+    assert!(width > 0.0 && width.is_finite(), "the Hebrew letter has a width: {width}");
+}
+
+/// Shows the face "hebrew" until it is ready and returns the width its letter was laid out at.
+fn hebrew_width() -> Option<f32> {
+    let (mut frames, jobs, tally) = rig();
+    shown(&mut frames, &jobs, &tally, &["hebrew".to_owned()]);
+    *tally.hebrew.lock().expect("the Hebrew width")
+}
+
 #[trial]
 fn a_catalog_face_loads_off_the_pass_and_is_ready_in_the_pass_after_its_load() {
     let (mut frames, jobs, tally) = rig();
@@ -187,6 +326,33 @@ fn a_catalog_face_loads_off_the_pass_and_is_ready_in_the_pass_after_its_load() {
     frame(&mut frames, &tally, &wanted);
     assert!(tally.all_ready(&wanted));
     assert_eq!(tally.loads(), 3, "each face loads once, however many passes asked");
+}
+
+/// The queue of face loads lives in the context's memory and holds the context only while loads are queued or
+/// running, so a context whose faces loaded is freed when the app drops it.
+#[trial]
+fn a_context_whose_face_loads_ended_is_freed_when_dropped() {
+    let (mut frames, jobs, tally) = rig();
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    shown(&mut frames, &jobs, &tally, &keys(0..2));
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
+/// A context whose only face load panicked is freed when the app drops it, with no pass after the panic: the queue
+/// ends the load without a result and without a wake.
+#[trial]
+fn a_context_whose_face_load_panicked_is_freed_when_dropped() {
+    let (mut frames, jobs, tally) = rig();
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    frame(&mut frames, &tally, &["panic".to_owned()]);
+    jobs.run_all();
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
 }
 
 #[trial]
@@ -249,6 +415,25 @@ fn a_load_that_panics_leaves_its_face_unavailable_and_asks_for_no_more_passes() 
     assert_eq!(tally.state("panic"), FaceState::Unavailable);
     frame(&mut frames, &tally, &wanted);
     assert!(!frames.repaint_requested(), "the row stops asking for passes");
+}
+
+#[trial]
+fn a_failed_document_face_is_rechecked_without_repainting_or_reloading() {
+    static FAILED: LazyLock<Tally> = LazyLock::new(Tally::default);
+    fn failed(_: &mut u32, ui: &mut egui::Ui) {
+        Owner { common: Common::new(), keys: vec!["panic-memo".to_owned()], tally: FAILED.clone(), in_run: true }.show(ui);
+    }
+    let (mut frames, jobs, _) = rig();
+    for _ in 0..4 {
+        frames.frame(vec![], |ui| {
+            MemoView::new("failed face", 1u32, failed).show(ui);
+        });
+        jobs.run_all();
+    }
+    assert_eq!(FAILED.state("panic-memo"), FaceState::Unavailable);
+    assert_eq!(FAILED.loads(), 1);
+    assert!(!frames.repaint_requested());
+    assert!(!last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
 }
 
 /// The tally of the memoized view's owner: its `show` is a function, so it reaches the tally by name.
