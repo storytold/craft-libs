@@ -409,6 +409,23 @@ mod tests {
                 assert!(pixels != inked(screen(45.0, *other), &tint), "{shape:?} and {other:?} are alike");
             }
         }
+
+        // One upright cell of 100 pixels a side, with a dot of 20%: its width and height, and the
+        // share of that box it fills.
+        const SIDE: usize = 100;
+        let dot = |shape| {
+            let pixels = inked(Screen::new(600.0, 6.0, 0.0).unwrap().with_shape(shape), &flat(SIDE as u32, 51));
+            let places = || pixels.iter().enumerate().filter(|(_, inked)| **inked).map(|(i, _)| (i % SIDE, i / SIDE));
+            let length = |of: fn((usize, usize)) -> usize| (places().map(of).max().unwrap() - places().map(of).min().unwrap() + 1) as f64;
+            let (width, height) = (length(|(x, _)| x), length(|(_, y)| y));
+            (width, height, places().count() as f64 / (width * height))
+        };
+        let (square, diamond, round, ellipse) = (dot(DotShape::Square), dot(DotShape::Diamond), dot(DotShape::Round), dot(DotShape::Ellipse));
+        assert!(square.2 > 0.95, "a square fills its box: {square:?}");
+        assert!((0.4..0.6).contains(&diamond.2), "a diamond fills half of its box: {diamond:?}");
+        assert!(diamond.2 < round.2 && round.2 < square.2, "a round dot lies between the two: {round:?}");
+        assert!((round.0 - round.1).abs() <= 1.0, "a round dot is as wide as high: {round:?}");
+        assert!(ellipse.0 > 1.2 * ellipse.1, "an ellipse is longer along the angle: {ellipse:?}");
     }
 
     #[test]
