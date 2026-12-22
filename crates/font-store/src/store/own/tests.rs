@@ -469,6 +469,26 @@ fn a_removal_that_cant_withdraw_a_copy_keeps_the_family() {
     }
 }
 
+#[test]
+fn a_removal_that_cant_withdraw_one_copy_keeps_the_others() {
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500), &font("My Sans", "Bold", 600)]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    assert_eq!(copies.len(), 2);
+    for copy in &copies {
+        // A folder where the copy goes while it is deleted.
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        std::fs::create_dir_all(aside.join("in the way")).unwrap();
+        assert!(matches!(f.store.remove_family(SOURCE, "My Sans"), Err(Error::Io { .. })));
+        assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
+        assert!(copies.iter().all(|c| c.is_file()));
+        assert_eq!(f.store.available_files(SOURCE, "My Sans").len(), 2);
+        std::fs::remove_dir_all(aside).unwrap();
+    }
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!copies.iter().any(|c| c.exists()));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_removal_the_manifest_cant_record_puts_the_copies_back() {

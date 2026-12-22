@@ -15,8 +15,8 @@
 //! (listed before the copy is made, like the copy), loaded into the running session with
 //! `AddFontResourceW`. Windows keeps a loaded font's file from being replaced or deleted, so a
 //! copy is unloaded before either, and its value deleted before it is deleted. A copy that is
-//! still in use elsewhere can't be deleted: the withdrawal fails with that error, the copy is
-//! registered and loaded again, and the ledger keeps it, so the next withdrawal tries again. An
+//! still in use elsewhere can't be deleted: the withdrawal fails with that error, every copy it
+//! was taking out goes back, registered and loaded again, and the next withdrawal tries again. An
 //! update that can't delete the earlier build's copy leaves it unregistered until the next one.
 //!
 //! Everything here blocks (hashing, copying, a catalog rescan): call it off the UI thread.
@@ -812,34 +812,19 @@ impl FontStore {
         ledger.settle(folder);
         let mut kept = Vec::new();
         let mut removed = Vec::new();
-        let mut failed = None;
         if let Some(entry) = ledger.families.iter_mut().find(|f| f.is(source, name)) {
-            let dir = entry.dir.clone();
-            entry.files.retain(|f| {
-                if only.is_some_and(|o| !o.contains(&f.store_file)) {
-                    return true;
-                }
-                if f.mechanism == Mechanism::Present {
-                    return false;
-                }
-                match withdraw_copy(folder, &dir, f) {
-                    Ok(true) => removed.push(f.path.clone()),
-                    Ok(false) => kept.push(f.path.clone()),
-                    Err(e) => {
-                        failed.get_or_insert(e);
-                        return true;
-                    }
-                }
-                false
-            });
+            let going = |f: &LedgerFile| only.is_none_or(|o| o.contains(&f.store_file));
+            let copies: Vec<LedgerFile> = entry.files.iter().filter(|f| going(f) && f.mechanism == Mechanism::Copy).cloned().collect();
+            let gone = withdraw_copies(folder, &entry.dir, &copies)?;
+            for (f, gone) in copies.into_iter().zip(gone) {
+                if gone { &mut removed } else { &mut kept }.push(f.path);
+            }
+            entry.files.retain(|f| !going(f));
         }
         ledger.families.retain(|f| !f.files.is_empty());
         self.write_ledger(&ledger)?;
         prune_dirs(folder, removed.iter().map(PathBuf::as_path));
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(kept),
-        }
+        Ok(kept)
     }
 
     /// The ledger; empty when there is none. One that can't be read, can't be parsed (an unknown
@@ -948,8 +933,25 @@ fn publish(part: &Path, p: &Planned, found: Option<&str>) -> Result<(), Error> {
 
 /// Deletes a listed copy of the family in store folder `dir` when it is the store's and
 /// unchanged: `Ok(true)` when it is gone (or already was), `Ok(false)` when it is left in place.
-/// The file is moved aside first and checked there, so one changed in the meantime goes back.
 fn remove_if_unchanged(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, Error> {
+    Ok(take_aside(folder, dir, f)? && delete_aside(f).map(|()| true)?)
+}
+
+/// Deletes the copy [`take_aside`] moved aside, if there was one.
+fn delete_aside(f: &LedgerFile) -> Result<(), Error> {
+    let removing = aside(&f.path, "removing");
+    let deleted = match std::fs::symlink_metadata(&removing) {
+        Ok(m) if m.is_file() => std::fs::remove_file(removing),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    deleted.map_err(io(format!("removing {}", f.path.display())))
+}
+
+/// Unregisters a listed copy and moves it aside, for [`delete_aside`]: `Ok(true)` when it is out
+/// of its place (or already was), `Ok(false)` when it isn't the store's or changed, and stays.
+/// The file is checked once aside, so one changed in the meantime goes back.
+fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, Error> {
     if !folder.owns(dir, f) {
         return Ok(false);
     }
@@ -963,7 +965,6 @@ fn remove_if_unchanged(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Resu
     let removing = aside(&f.path, "removing");
     std::fs::rename(&f.path, &removing).map_err(io(what()))?;
     if file_sha256(&removing).as_ref() == Some(&f.sha256) {
-        std::fs::remove_file(&removing).map_err(io(what()))?;
         Ok(true)
     } else {
         std::fs::rename(&removing, &f.path).map_err(io(what()))?;
@@ -971,30 +972,40 @@ fn remove_if_unchanged(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Resu
     }
 }
 
-/// [`remove_if_unchanged`] for a withdrawal: a copy still in use, which can't be deleted, stays
-/// listed and loaded as it was, unless another program changed it or took its value meanwhile.
-fn withdraw_copy(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, Error> {
-    if !folder.owns(dir, f) || !folder.lists(f) {
-        return remove_if_unchanged(folder, dir, f);
+/// Deletes the family's `copies`, each as [`remove_if_unchanged`] does, and returns for each
+/// whether it is gone. They go together: while one is in use and can't be moved, all of them stay,
+/// listed and loaded as they were, but for one another program changed or whose value it took.
+fn withdraw_copies(folder: &OsFontFolder, dir: &str, copies: &[LedgerFile]) -> Result<Vec<bool>, Error> {
+    let listed: Vec<bool> = copies.iter().map(|f| folder.owns(dir, f) && folder.lists(f)).collect();
+    // One that can't be read can't be checked, or loaded again, so none is unloaded.
+    for (f, _) in copies.iter().zip(&listed).filter(|(_, listed)| **listed) {
+        if let Err(e) = File::open(&f.path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(io(format!("removing {}", f.path.display()))(e));
+        }
     }
-    // One that can't be read can't be checked, or loaded again, so it isn't unloaded.
-    if let Err(e) = File::open(&f.path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(io(format!("removing {}", f.path.display()))(e));
-    }
-    let removed = remove_if_unchanged(folder, dir, f);
-    if removed.is_err() {
-        restore_removing(&f.path);
+    let mut gone = Vec::with_capacity(copies.len());
+    let taken = copies.iter().try_for_each(|f| {
+        gone.push(take_aside(folder, dir, f)?);
+        Ok(())
+    });
+    let deleted = taken.and_then(|()| copies.iter().zip(&gone).filter(|(_, gone)| **gone).try_for_each(|(f, _)| delete_aside(f)));
+    let Err(e) = deleted else { return Ok(gone) };
+    for (f, listed) in copies.iter().zip(listed) {
+        if folder.owns(dir, f) {
+            restore_removing(&f.path);
+        }
         let free = || f.registry.as_deref().is_some_and(|name| craft_font_os_windows::registered(name).is_none());
-        if file_sha256(&f.path).as_ref() == Some(&f.sha256)
+        if listed
+            && file_sha256(&f.path).as_ref() == Some(&f.sha256)
             && free()
             && let Err(e) = folder.register(f)
         {
             log::warn!("{} is still in use, but isn't loaded: {e}", f.path.display());
         }
     }
-    removed
+    Err(e)
 }
 
 /// Registers the family's copies, except the `stale` ones about to go, where the OS needs that.
