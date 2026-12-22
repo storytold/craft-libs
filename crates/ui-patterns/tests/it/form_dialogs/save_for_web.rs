@@ -1419,3 +1419,138 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
 }
+
+/// The JPEG quality name list left of Quality: a name sets its quality, and a quality shows the name whose range holds
+/// it.
+#[trial]
+fn the_jpeg_quality_name_and_the_quality_follow_each_other() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    assert_eq!(current(&host).format, WebFormat::Jpeg);
+    let name = fixture.by_label("Quality name").expect("the quality name list");
+    let quality = fixture.by_label("Quality").expect("the Quality slider");
+    assert!(name.rect.right() <= quality.rect.left() + 1.0, "the name list {:?} is left of Quality {:?}", name.rect, quality.rect);
+
+    let mut picked = Vec::new();
+    for entry in ["Low", "Medium", "High", "Very High", "Maximum"] {
+        let name = fixture.by_label("Quality name").expect("the quality name list");
+        fixture.click(&name).settle();
+        let item = fixture.by_label(entry).expect("the quality name entry");
+        fixture.click(&item).settle();
+        picked.push(current(&host).quality);
+    }
+    assert!(picked.windows(2).all(|pair| pair[0] < pair[1]), "each name sets a higher quality than the one before: {picked:?}");
+    assert_eq!(picked.last(), Some(&100), "Maximum sets the most quality");
+
+    for (typed, shown) in
+        [(0, "Low"), (29, "Low"), (30, "Medium"), (59, "Medium"), (60, "High"), (79, "High"), (80, "Very High"), (99, "Very High"), (100, "Maximum")]
+    {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", typed.into()).unwrap();
+        fixture.settle();
+        let name = fixture.by_label("Quality name").expect("the quality name list");
+        assert_eq!(fixture.tree().value_of(name.node), Some(shown), "quality {typed} reads as {shown}");
+        assert_eq!(current(&host).quality, typed, "showing the name leaves the quality");
+    }
+}
+
+/// Escape in the open quality name list puts back the quality from before the list opened, not the quality of the
+/// name the arrow keys reached or of the name the list opened on.
+#[trial]
+fn escape_in_the_jpeg_quality_name_list_puts_the_quality_back() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
+    fixture.settle();
+    let name = fixture.by_label("Quality name").expect("the quality name list");
+    fixture.click(&name).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_ne!(current(&host).quality, 45, "the arrow key previews the next name's quality");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(current(&host).quality, 45, "Escape puts back the quality from before the list opened");
+}
+
+/// A quality the app sets while the quality name list previews one stays: neither the cancel that write causes nor a
+/// later Escape puts back the quality from before the list opened.
+#[trial]
+fn a_quality_set_under_the_open_jpeg_quality_name_list_stays() {
+    // A quality with another name ends the list's gesture itself; one with the previewed name leaves the list open.
+    for (set, escape, why) in [(90, false, "a quality with another name"), (65, true, "a quality with the previewed name")] {
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
+        fixture.settle();
+        let name = fixture.by_label("Quality name").expect("the quality name list");
+        fixture.click(&name).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+        let previewed = current(&host).quality;
+        assert!(previewed != 45 && previewed != set, "the arrow key previews the next name's quality: {previewed}");
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", set.into()).unwrap();
+        fixture.idle(4);
+        assert_eq!(current(&host).quality, set, "{why} stays once the list sees it");
+        if escape {
+            fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+            assert_eq!(current(&host).quality, set, "{why} stays after Escape closes the list");
+        }
+    }
+}
+
+/// Presets the app sets while the quality name list previews a quality take JPEG's rows away and bring them back: the
+/// list's gesture ends once it shows again, and the quality the last preset set stays.
+#[trial]
+fn a_preset_that_brings_the_jpeg_rows_back_keeps_its_quality() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
+    fixture.settle();
+    let name = fixture.by_label("Quality name").expect("the quality name list");
+    fixture.click(&name).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    let previewed = current(&host).quality;
+    assert_ne!(previewed, 45, "the arrow key previews the next name's quality");
+
+    // Both presets hold the previewed quality, so the quality alone does not tell the list the app wrote it.
+    let mut away = gif(16);
+    away.quality = previewed;
+    let mut back = SaveForWebOptions::default();
+    back.quality = previewed;
+    let presets = vec![WebPreset::new("Away", away), WebPreset::new("Back", back)];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(presets);
+    for preset in ["Away", "Back"] {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", preset.into()).unwrap();
+        fixture.idle(4);
+    }
+    assert_eq!(current(&host).format, WebFormat::Jpeg);
+    assert_eq!(current(&host).quality, previewed, "the preset's quality stays once the list shows again");
+}
+
+/// JPEG's Blur takes 0.00 to 2.00 and holds typed and scripted numbers past either end to it; settings remembered
+/// before Blur existed read as no blur.
+#[trial]
+fn the_jpeg_blur_field_holds_its_range() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let blur = |fixture: &mut Fixture, value: &str| {
+        let field = fixture.by_label("Blur").expect("the Blur field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(value).key(Key::Tab, Modifiers::NONE).idle(4);
+    };
+    blur(&mut fixture, "1.25");
+    assert!((current(&host).blur - 1.25).abs() < 1e-9, "a number in the range is kept");
+    blur(&mut fixture, "5");
+    let most = current(&host).blur;
+    blur(&mut fixture, "-1");
+    let least = current(&host).blur;
+    assert!(most > 1.25 && most <= 2.0, "a number past the top is held to the top: {most}");
+    assert!(least < most && least >= 0.0, "a number below the bottom is held to the bottom: {least}");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "blur", 9.0.into()).unwrap();
+    assert_eq!(current(&host).blur, most, "automation is held to the same top");
+
+    let two_decimals = |blur: f64| ((blur * 100.0).round() / 100.0 - blur).abs() < 1e-9;
+    blur(&mut fixture, "1.234");
+    let typed = current(&host).blur;
+    assert!(two_decimals(typed) && typed > 1.0 && typed < 2.0, "a typed third decimal is not kept: {typed}");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "blur", 0.123.into()).unwrap();
+    let scripted = current(&host).blur;
+    assert!(two_decimals(scripted) && scripted > 0.0 && scripted < 1.0, "a scripted third decimal is not kept: {scripted}");
+
+    let mut old = serde_json::to_value(SaveForWebOptions::default()).unwrap();
+    old.as_object_mut().unwrap().remove("blur");
+    let read: SaveForWebOptions = serde_json::from_value(old).expect("settings without Blur still read");
+    assert_eq!(read.blur, 0.0, "settings without Blur read as no blur");
+}

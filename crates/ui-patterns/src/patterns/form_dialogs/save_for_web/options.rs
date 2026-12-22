@@ -31,7 +31,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{HexField, NumberField};
 
-use craft_behavior::{IconId, NumberCodec};
+use craft_behavior::{CancelReason, EditEvent, IconId, NumberCodec};
 use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
@@ -46,10 +46,28 @@ craft_ui::words! {
     }
 }
 
+// The JPEG quality names and Blur, apart from SaveForWebWords for the same reason.
+craft_ui::words! {
+    /// The JPEG quality list and the Blur row.
+    struct JpegWords {
+        quality_name: "saveForWeb.qualityName" = "Quality name";
+        low: "saveForWeb.qualityLow" = "Low";
+        medium: "saveForWeb.qualityMedium" = "Medium";
+        high: "saveForWeb.qualityHigh" = "High";
+        very_high: "saveForWeb.qualityVeryHigh" = "Very High";
+        maximum: "saveForWeb.qualityMaximum" = "Maximum";
+        blur: "saveForWeb.blur" = "Blur";
+    }
+}
+
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
 const QUALITY: RangeInclusive<f64> = 0.0..=100.0;
+/// The range of Blur.
+pub(super) const BLUR: RangeInclusive<f64> = 0.0..=2.0;
+/// The quality each JPEG quality name sets, in list order: Low, Medium, High, Very High, Maximum.
+const QUALITY_NAMES: [u8; 5] = [10, 30, 60, 80, 100];
 /// The range of Colors.
 const COLORS: RangeInclusive<f64> = 2.0..=256.0;
 /// The range of the Desired File Size, in K.
@@ -143,7 +161,7 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
         });
         Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
             format_row(ui, kit, options);
-            format_options(ui, kit, options);
+            format_options(ui, kit, options, live);
         });
         if options.format.indexed() {
             color_table_section(ui, kit, live, asked);
@@ -295,7 +313,7 @@ fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
 }
 
 /// The rows of the chosen format.
-fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live) {
     let Kit { words, units, .. } = *kit;
     match options.format {
         WebFormat::Gif | WebFormat::Png8 => {
@@ -329,7 +347,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             }
         }
         WebFormat::Jpeg => {
-            quality_row(ui, words, options);
+            jpeg_quality_rows(ui, words, units, options, &mut live.quality_before);
             if let Some(on) = check(ui, &words.progressive, "progressive", options.progressive) {
                 options.progressive = on;
             }
@@ -370,6 +388,70 @@ fn quality_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
     if let Some(quality) = slider(ui, &words.quality, "quality", options.quality, QUALITY, false) {
         options.quality = quality;
     }
+}
+
+/// The quality name a JPEG quality reads as, keyed by the quality the name sets: 0-29 Low, 30-59 Medium, 60-79 High,
+/// 80-99 Very High, 100 Maximum.
+fn quality_name(quality: u8) -> u8 {
+    let [low, medium, high, very_high, maximum] = QUALITY_NAMES;
+    match quality {
+        0..=29 => low,
+        30..=59 => medium,
+        60..=79 => high,
+        80..=99 => very_high,
+        _ => maximum,
+    }
+}
+
+/// JPEG's quality: the name list left of the Quality slider (a name sets its quality; the quality picks its name),
+/// then Blur, 0.00 to 2.00 in hundredths. `before` keeps the quality from before the name list's running gesture: a
+/// cancel (Escape, a press outside) puts it back, since the list's own value from before is only the name's quality.
+/// It also keeps the quality the gesture last left, so a quality the app set since is not taken back; nor is one put
+/// back when the rows were taken away under the open list (a preset of another format) and show again.
+fn jpeg_quality_rows(ui: &mut Ui, words: &SaveForWebWords, units: &Units, options: &mut SaveForWebOptions, before: &mut Option<(u8, u8)>) {
+    let jpeg = Env::of(ui).words::<JpegWords>();
+    let names = [&jpeg.low, &jpeg.medium, &jpeg.high, &jpeg.very_high, &jpeg.maximum];
+    let entries: Vec<Entry<u8>> = QUALITY_NAMES.into_iter().zip(names).map(|(quality, name)| Entry::new(quality, name.clone())).collect();
+    if before.is_some_and(|(_, left)| left != options.quality) {
+        *before = None;
+    }
+    Row::new().id_salt("quality-row").show(ui, |ui, _| {
+        let name = Select::new(jpeg.quality_name.clone(), Bind::given(quality_name(options.quality)), &entries).id_salt("quality-name").show(ui);
+        for event in &name.events {
+            match event {
+                EditEvent::Begin { .. } => *before = Some((options.quality, options.quality)),
+                EditEvent::Cancel { reason, .. } => {
+                    // A list taken away mid-gesture reports it only once it shows again: the quality is the app's by then.
+                    let asked = !reason.document_moved() && *reason != CancelReason::Removed;
+                    if let Some((quality, _)) = before.take().filter(|_| asked) {
+                        options.quality = quality;
+                    }
+                }
+                _ => {
+                    let began = before.map_or(options.quality, |(began, _)| began);
+                    if let Some(quality) = event.value().copied() {
+                        options.quality = quality;
+                    }
+                    *before = match event {
+                        EditEvent::Commit { .. } | EditEvent::Set { .. } => None,
+                        EditEvent::Update { .. } => Some((began, options.quality)),
+                        _ => before.map(|_| (began, options.quality)),
+                    };
+                }
+            }
+        }
+        quality_row(ui, words, options);
+    });
+    row(ui, &jpeg.blur, "blur", |ui| {
+        let field = NumberField::new(jpeg.blur.clone(), Bind::given(Some(options.blur)))
+            .codec(NumberCodec::new(units.reader(None), 2).fixed())
+            .step(0.01)
+            .commit_decimals(2)
+            .range(BLUR);
+        if let Some(blur) = field.show(ui).edit.value().cloned().flatten() {
+            options.blur = blur.clamp(*BLUR.start(), *BLUR.end());
+        }
+    });
 }
 
 /// The word of the palette method `table`.

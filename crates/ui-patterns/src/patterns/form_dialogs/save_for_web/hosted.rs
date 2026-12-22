@@ -6,7 +6,7 @@ use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
 };
-use super::options::apply_preset;
+use super::options::{BLUR, apply_preset};
 use super::{
     BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
     WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
@@ -492,6 +492,11 @@ impl StackDialog for HostedSaveForWeb {
                     .and_then(|items| items.iter().map(|item| item.as_str().and_then(parse_hex)).collect::<Option<Vec<_>>>())
                     .ok_or_else(rejected)?;
                 self.inputs.push(WebInput::Selection(colors));
+                Ok(())
+            }
+            "blur" => {
+                let blur = value.as_f64().filter(|blur| blur.is_finite()).ok_or_else(rejected)?;
+                self.options.blur = (blur.clamp(*BLUR.start(), *BLUR.end()) * 100.0).round() / 100.0;
                 Ok(())
             }
             "preset" => {
