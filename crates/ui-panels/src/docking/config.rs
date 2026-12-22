@@ -127,7 +127,9 @@ pub struct DockConfig {
     /// A floating window opens in an OS window of its own where the window host opens OS windows and reports where
     /// they are on the desktop (not on Wayland) and its panels allow it (`PanelSpec::allow_native`). Elsewhere, and
     /// with this off, it shows in the app window. A window that takes over a held press (`DockArea::continue_move`)
-    /// opens its OS window once that press ends.
+    /// opens its OS window once that press ends. With this off, the layout keeps each window's rect from the float
+    /// area's top-left corner rather than in the viewport, so one workspace shows alike in areas at different places
+    /// (two previews of one app side by side).
     pub native_windows: bool,
     /// Docked groups' menus get Minimize and Move Group Up and Down.
     pub group_order_items: bool,
@@ -155,6 +157,11 @@ pub struct DockConfig {
     /// group that last held key focus), shows a `line.focus` rule across the top of its body, under its tab row and
     /// over the panel's own content.
     pub current_outline: bool,
+    /// A pointer that opens an iconic column's flyout leaves the key focus where it was, on the icon, so the flyout
+    /// stands beside what the user works on; the keyboard still opens it with the focus in it
+    /// ([`Flyout::pointer_keeps_focus`](super::Flyout::pointer_keeps_focus)). Off: every opening focuses the first
+    /// control of the flyout's panel.
+    pub flyout_pointer_keeps_focus: bool,
     /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
     /// them, closing first ([`DockMenuOrder::DockFirst`]).
     pub menu_order: DockMenuOrder,
@@ -209,6 +216,7 @@ impl Default for DockConfig {
             panel_menu_glyphs: GlyphRole::Control,
             iconic_mode: IconicMode::Flyouts,
             current_outline: false,
+            flyout_pointer_keeps_focus: false,
             menu_order: DockMenuOrder::HostFirst,
             rail_active_look: None,
         }
@@ -416,6 +424,14 @@ impl DockConfig {
     #[must_use]
     pub fn wheel_selects_tabs(mut self, on: bool) -> Self {
         self.wheel_selects_tabs = on;
+        self
+    }
+
+    /// Whether a pointer that opens a flyout keeps the key focus where it was
+    /// ([`flyout_pointer_keeps_focus`](Self::flyout_pointer_keeps_focus)).
+    #[must_use]
+    pub fn flyout_pointer_keeps_focus(mut self, on: bool) -> Self {
+        self.flyout_pointer_keeps_focus = on;
         self
     }
 

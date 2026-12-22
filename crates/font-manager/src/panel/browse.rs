@@ -34,7 +34,7 @@ use craft_ui::text::TextField;
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
-use crate::index::{Category, Family, Index, source_label};
+use crate::index::{Category, Family, Index, ProblemKind, source_label};
 use crate::panel::app::{
     Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
@@ -46,6 +46,11 @@ use crate::panel::subsets::{Row as SubsetRow, Subsets};
 
 /// The most source problems the panel spells out.
 const SOURCE_NOTICES: usize = 4;
+
+/// The day a font list was issued, `YYYY-MM-DD` in every language.
+pub(crate) fn issued_date(unix: u64) -> String {
+    i64::try_from(unix).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map_or_else(String::new, |d| d.date_naive().to_string())
+}
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;
 
@@ -100,6 +105,13 @@ craft_ui::words! {
         sources_failed: count "fontsBrowse.sourcesFailed" = "{n} font source couldn't be loaded" | "{n} font sources couldn't be loaded";
         source_error: template "fontsBrowse.sourceError" = "{source}: {error}";
         try_again: "fontsBrowse.tryAgain" = "Try again";
+        /// `{date}`: when the font list in use was issued.
+        list_unreachable_dated: template "fontsBrowse.listUnreachableDated" = "Couldn't check for a newer font list. Showing the list from {date}.";
+        list_unreachable: "fontsBrowse.listUnreachable" = "Couldn't check for a newer font list. Showing the built-in list.";
+        list_not_verified: "fontsBrowse.listNotVerified" = "A newer font list failed its check, so it wasn't used.";
+        list_rollback: "fontsBrowse.listRollback" = "The font list offered is older than the one in use, so it wasn't used.";
+        list_needs_app: "fontsBrowse.listNeedsApp" = "A newer font list needs an app update.";
+        list_incomplete: "fontsBrowse.listIncomplete" = "A newer font list couldn't be used in full, so the list in use stays.";
         looking: "fontsBrowse.looking" = "Looking for installed fonts…";
         no_installed: "fontsBrowse.noInstalled" = "No installed fonts match";
         installed_empty: "fontsBrowse.installedEmpty" = "Fonts you install from Browse go here, for every Craft app.";
@@ -126,6 +138,10 @@ craft_ui::words! {
         remove_family: template "fontsBrowse.removeFamily" = "Remove {family}";
         not_curated: "fontsBrowse.notCurated" = "Not curated";
         not_curated_tip: "fontsBrowse.notCuratedTip" = "This family comes from a source you added. Craft doesn't review it.";
+        installed_from: template "fontsBrowse.installedFrom" = "Installed from {source}";
+        installed_from_tip: template "fontsBrowse.installedFromTip" = "The {source} family of this name is installed. Install offers to replace it.";
+        same_name_installed: "fontsBrowse.sameNameInstalled" = "Same name installed";
+        same_name_tip: "fontsBrowse.sameNameTip" = "A font installed outside the font store has this name. Remove it with your system's font tools to install this one.";
         card_sample: "fontsBrowse.cardSample" = "Sample";
     }
 }
@@ -445,9 +461,7 @@ impl FontsPanel {
     /// The family at `i` in the index as a row drawn with a subset: `None` when it is installed or previewed whole.
     fn subset_row<'a>(&self, index: &'a Index, i: usize) -> Option<SubsetRow<'a>> {
         let family = index.families().get(i)?;
-        if self.installed_by_name.contains_key(&family.family.to_lowercase())
-            || self.previewed.contains_key(&family_key(&family.source, &family.family))
-        {
+        if self.installs.installed(&family.source, &family.family) || self.previewed.contains_key(&family_key(&family.source, &family.family)) {
             return None;
         }
         Some((family, self.family_sample(index, family)))
@@ -468,23 +482,40 @@ impl FontsPanel {
     /// Sources that couldn't be loaded, one note each above the list; the others show as usual.
     fn source_problems(&mut self, ui: &mut Ui, texts: &Texts<'_>, index: &Index, host: Option<&Arc<Host>>) {
         let browse = texts.browse;
-        let problems = index.problems();
-        if problems.is_empty() {
-            return;
-        }
+        let (list, problems): (Vec<_>, Vec<_>) = index.problems().iter().partition(|p| p.kind != ProblemKind::Source);
         let retry = self.allowed() && !self.fetching_sources();
-        let title = browse.sources_failed.text(problems.len() as u64, &texts.format.integer(problems.len() as u64));
         let mut again = false;
-        for (at, problem) in problems.iter().take(SOURCE_NOTICES).enumerate() {
-            let message = browse.source_error.fill(&[("source", problem.name.as_str()), ("error", problem.error.as_str())]);
-            let mut notice = Notice::new(Tone::Warn, Label::from(message)).id_salt(at);
-            if at == 0 {
-                notice = notice.title(Label::from(title.clone()));
-            }
+        for (at, problem) in list.iter().enumerate() {
+            let words = match problem.kind {
+                ProblemKind::Unreachable => match index.issued() {
+                    Some(issued) => Label::from(browse.list_unreachable_dated.fill(&[("date", &issued_date(issued))])),
+                    None => browse.list_unreachable.clone(),
+                },
+                ProblemKind::NotVerified => browse.list_not_verified.clone(),
+                ProblemKind::Rollback => browse.list_rollback.clone(),
+                ProblemKind::NeedsNewerApp => browse.list_needs_app.clone(),
+                _ => browse.list_incomplete.clone(),
+            };
+            let tone = if problem.kind == ProblemKind::Unreachable { Tone::Info } else { Tone::Warn };
+            let mut notice = Notice::new(tone, words).id_salt(SOURCE_NOTICES + at);
             if retry {
                 notice = notice.action(NoticeAction::new(browse.try_again.clone()));
             }
             again |= notice.show(ui).action == Some(0);
+        }
+        if !problems.is_empty() {
+            let title = browse.sources_failed.text(problems.len() as u64, &texts.format.integer(problems.len() as u64));
+            for (at, problem) in problems.iter().take(SOURCE_NOTICES).enumerate() {
+                let message = browse.source_error.fill(&[("source", problem.name.as_str()), ("error", problem.error.as_str())]);
+                let mut notice = Notice::new(Tone::Warn, Label::from(message)).id_salt(at);
+                if at == 0 {
+                    notice = notice.title(Label::from(title.clone()));
+                }
+                if retry {
+                    notice = notice.action(NoticeAction::new(browse.try_again.clone()));
+                }
+                again |= notice.show(ui).action == Some(0);
+            }
         }
         if again {
             self.fetch_sources(host);
@@ -517,8 +548,13 @@ impl FontsPanel {
             match event {
                 CollectionEvent::Activate(i) => {
                     if let Some(family) = self.installed.get(i).cloned() {
-                        let in_index =
-                            self.index().and_then(|index| index.families().iter().position(|f| f.family.eq_ignore_ascii_case(&family.name)));
+                        // A store family opens as its own source's family; another's of the name, as the first.
+                        let owner = family.faces.iter().find_map(|f| self.installs.owner(f));
+                        let in_index = self.index().and_then(|index| {
+                            let named = |f: &&Family| f.family.eq_ignore_ascii_case(&family.name);
+                            let own = owner.as_ref().and_then(|o| index.families().iter().position(|f| f.source == o.source && f.family == o.family));
+                            own.or_else(|| index.families().iter().position(|f| named(&f)))
+                        });
                         self.detail = Some(match in_index {
                             Some(i) if family.source == Source::Store => Detail::Family(i),
                             _ => Detail::Installed(family.name.clone(), family.source),
@@ -550,7 +586,7 @@ impl FontsPanel {
     fn catalogue_card(&self, index: &Index, i: usize, texts: &Texts<'_>) -> CardData {
         let Some(family) = index.families().get(i) else { return CardData::empty() };
         let key = family_key(&family.source, &family.family);
-        let installed = self.installed_by_name.get(&family.family.to_lowercase()).and_then(|f| regular(f)).cloned();
+        let installed = regular(&self.installs.faces(&family.source, &family.family)).cloned();
         let previewed = self.previewed.get(&key).and_then(|f| regular(f)).cloned();
         let row = self.subset_row(index, i);
         let drawn = row.as_ref().is_some_and(|row| self.subsets.draws(index, row));
@@ -558,10 +594,21 @@ impl FontsPanel {
             CardState::Running(job.kind, job.fraction())
         } else if let Some(failure) = self.failed.get(&key) {
             CardState::Failed(failure.kind, failure.error.clone(), failure.retry.is_some())
+        } else if self.installs.outside_only(&family.source, &family.family) {
+            CardState::SameName
         } else if installed.is_some() {
             CardState::Installed
         } else {
-            CardState::Offer { preview: !drawn && !self.previewed.contains_key(&key), destinations: self.installer.available_to_all_supported() }
+            let installed_from = self
+                .installs
+                .others(&family.source, &family.family)
+                .first()
+                .map(|key| index.source(&key.source).map_or_else(|| key.source.clone(), |s| s.name.clone()));
+            CardState::Offer {
+                preview: !drawn && !self.previewed.contains_key(&key),
+                destinations: self.installer.available_to_all_supported(),
+                installed_from,
+            }
         };
         let (source, curated) = source_label(index, family);
         let meta = [texts.styles(style_count(family)), category_label(texts.panel, family), source.to_owned()].join(" · ");

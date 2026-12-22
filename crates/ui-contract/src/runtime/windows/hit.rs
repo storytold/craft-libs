@@ -205,7 +205,9 @@ pub(super) struct CaptionReplay {
 /// Turns the caption events the window procedure reported for `viewport` into the pointer events the caption button
 /// would have had, so the button looks and acts as on the other platforms: a hover moves the pointer onto it, a press
 /// presses the primary button, a release releases it there (a click), and a leave or a cancelled press moves the
-/// pointer away first so the release is no click.
+/// pointer away first so the release is no click. A double click on a drag area moves the pointer there and is kept
+/// for the pass ([`band_double_at`]) rather than replayed: its four button events in one pass would end the first press
+/// with the second, and the second press's double click would never be reported (photocraft#26232).
 ///
 /// A pointer that reaches the button from the client area also leaves the client area, so winit reports the pointer
 /// gone in the same frame as the hover or a later one. While the procedure holds the pointer over the button, that
@@ -252,7 +254,8 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
             CaptionEvent::Cancel => replay.extend([egui::Event::PointerMoved(OUTSIDE), primary(OUTSIDE, false), egui::Event::PointerGone]),
             CaptionEvent::BandDouble(pixel) => {
                 if let Some(at) = on_band(pixel) {
-                    replay.extend([egui::Event::PointerMoved(at), primary(at, true), primary(at, false), primary(at, true), primary(at, false)]);
+                    replay.push(egui::Event::PointerMoved(at));
+                    PerViewport::<Record>::with(ctx, viewport, |record| record.band_double = Some(at));
                 }
             }
             CaptionEvent::BandMenu(pixel) => {
@@ -284,6 +287,13 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
     input.events.splice(0..0, replay);
     ctx.request_repaint_of(viewport);
     CaptionReplay { pointed, numeric_cleanup }
+}
+
+/// Whether the window procedure reported a double click inside `band`, a drag area of `viewport`'s window, for this
+/// pass. The system took both presses of it (the drag area is the window's caption to it), so no press of the app
+/// counts it.
+pub(crate) fn band_double_at(ctx: &Context, viewport: ViewportId, band: Rect) -> bool {
+    PerViewport::<Record>::with(ctx, viewport, |record| record.band_double.is_some_and(|at| band.contains(at)))
 }
 
 /// A position outside every window: a release there ends a press without a click.
@@ -331,8 +341,10 @@ fn covers_of(ctx: &Context, viewport: ViewportId, owner: Id, part: PartRef, band
 }
 
 /// Keeps the regions of the running pass's exclusive parts for [`WindowHost::caption_regions`] and gives them to
-/// the viewport's hit-test sink.
+/// the viewport's hit-test sink. A double click the window procedure reported for the pass ([`band_double_at`]) ends
+/// with it.
 pub(super) fn publish_regions(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<Record>::with(ctx, viewport, |record| record.band_double = None);
     let parts = with_exclusive(ctx, viewport, |exclusive| exclusive.current.clone());
     let regions = regions_of(ctx, viewport, &parts);
     with_exclusive(ctx, viewport, |exclusive| exclusive.done = regions.clone());

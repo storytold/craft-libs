@@ -1,1 +1,9 @@
 config_version = 1
+
+[[exception]]
+name = "dialog-default-body-size"
+kind = "marker"
+rule = "props/point-size"
+path = "crates/ui-panels/src/dialog/modal.rs"
+reason = "A resizable dialog whose body fills its room (a split area) has no size of its own: the host gives the body's first size, and the size the user resizes it to is saved and replaces it."
+count = 1
