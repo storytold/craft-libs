@@ -214,7 +214,8 @@ contracts. `engine.commands` now also lists plugin commands and carries a `schem
 ## 6. Bulk frames
 
 1. Control connection: `frames.open {"link_id","format":"rgba8_premul"|"rgba16f_premul","scale":1.0}`
-   -> `{"ticket":"<32 hex>","w","h","stride","len"}`.
+   -> `{"ticket":"<32 hex>","w","h","stride","len"}`. `link_id` is at most 512 bytes. A connection
+   holds at most 1,024 tickets; one more is refused with `busy`.
 2. New connection: `auth`, then `{"method":"bulk.attach","params":{"ticket":"..."}}` -> `{"ok":true}`.
    The connection is now binary in both directions.
 3. Client request record (binary): `'CFRQ' | u32 header_len | header JSON` with header

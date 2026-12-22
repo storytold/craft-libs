@@ -14,6 +14,10 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// Connections that have not authenticated yet. The other `MAX_CONNECTIONS - this` slots are
 /// reserved for authenticated peers.
 pub const MAX_UNAUTHENTICATED: usize = 4;
+/// Frame tickets one control connection may hold. A client needs one per linked item it shows, and
+/// a ticket lives until its connection closes, so without a limit one peer could grow the app's
+/// frame sessions for as long as it stays connected.
+pub const MAX_TICKETS: usize = 1024;
 pub const EVENT_QUEUE: usize = 256;
 pub const REPLY_DEADLINE_SECS: u64 = 60;
 /// `link.open` payload ceiling. The control line cap is the real limit: a longer request line

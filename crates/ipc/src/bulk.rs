@@ -25,6 +25,8 @@ use crate::wire;
 
 /// Largest `scale` a client may ask for in `frames.open`.
 pub const SCALE_MAX: f64 = 16.0;
+/// Longest `link_id` in `frames.open`, in bytes. An open ticket keeps its id.
+pub const LINK_ID_MAX: usize = 512;
 
 /// Pixel format of a frame. Both are premultiplied alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,9 @@ impl FrameSpec {
             .filter(|text| !text.is_empty())
             .ok_or_else(|| LinkError::BadParams("link_id must be a non-empty string".into()))?
             .to_string();
+        if link_id.len() > LINK_ID_MAX {
+            return Err(LinkError::BadParams(format!("link_id must be at most {LINK_ID_MAX} bytes")));
+        }
         let format =
             FrameFormat::parse(params.get("format").and_then(Value::as_str).ok_or_else(|| LinkError::BadParams("format is required".into()))?)?;
         let scale = match params.get("scale") {
@@ -176,7 +181,8 @@ pub trait FrameSource: Send + Sync {
     fn open(&self, spec: &FrameSpec) -> Result<FrameLayout, LinkError>;
     /// Render one frame. The returned epoch must be at least `request.epoch`.
     fn render(&self, spec: &FrameSpec, request: &FrameRequest) -> Result<RenderedFrame, LinkError>;
-    /// The ticket for `spec` is gone. Release anything held for it.
+    /// The ticket for `spec` is gone, or the layout that `open` reported for it was refused.
+    /// Release anything held for it.
     fn close(&self, spec: &FrameSpec);
 }
 
@@ -211,9 +217,15 @@ impl Frames for FrameTickets {
     fn open(&self, params: &Map<String, Value>) -> Result<FrameOpen, LinkError> {
         let spec = FrameSpec::from_params(params)?;
         let layout = self.source.open(&spec)?;
-        layout.check()?;
-        check_row(layout.w, layout.stride, spec.format)?;
-        let ticket = new_ticket()?;
+        let checked = layout.check().and_then(|()| check_row(layout.w, layout.stride, spec.format)).and_then(|()| new_ticket());
+        let ticket = match checked {
+            Ok(ticket) => ticket,
+            Err(err) => {
+                // No ticket exists to close later, so the source's session ends here.
+                self.source.close(&spec);
+                return Err(err);
+            }
+        };
         crate::server::lock(&self.open).insert(ticket.clone(), spec);
         Ok(FrameOpen { ticket, w: layout.w, h: layout.h, stride: layout.stride, len: layout.len })
     }
@@ -456,6 +468,34 @@ mod tests {
             let got = tickets.open(&open_params(format));
             assert_eq!(got.is_ok(), accepted, "w {w} stride {stride} {format}: {got:?}");
             assert_eq!(tickets.open_tickets(), usize::from(accepted), "a refused layout leaves no ticket");
+        }
+    }
+
+    /// Counts the sessions a source still holds.
+    struct Sessions(OneLayout, std::sync::atomic::AtomicIsize);
+
+    impl FrameSource for Sessions {
+        fn open(&self, spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.open(spec)
+        }
+
+        fn render(&self, spec: &FrameSpec, request: &FrameRequest) -> Result<RenderedFrame, LinkError> {
+            self.0.render(spec, request)
+        }
+
+        fn close(&self, _spec: &FrameSpec) {
+            self.1.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_refused_layout_closes_the_session_the_source_opened() {
+        for (stride, held) in [(16, 1), (15, 0)] {
+            let source = Arc::new(Sessions(OneLayout { w: 4, stride, h: 3 }, Default::default()));
+            let tickets = FrameTickets::new(Arc::clone(&source) as Arc<dyn FrameSource>);
+            let _ = tickets.open(&open_params("rgba8_premul"));
+            assert_eq!(source.1.load(std::sync::atomic::Ordering::SeqCst), held, "stride {stride}");
         }
     }
 

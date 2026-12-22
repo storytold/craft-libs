@@ -180,6 +180,11 @@ fn validate_open(params: &Value) -> Result<(), LinkError> {
 
 fn frames_open(hub: &Hub, conn_id: u64, params: &Value) -> Result<Value, LinkError> {
     let obj = wire::params_object(params)?;
+    // Only this connection's thread adds tickets under `conn_id`, so the count cannot grow
+    // between here and the insert below.
+    if lock(&hub.tickets).values().filter(|id| **id == conn_id).count() >= wire::MAX_TICKETS {
+        return Err(LinkError::Busy(format!("this connection already holds {} frame tickets", wire::MAX_TICKETS)));
+    }
     let opened = hub.frames.open(obj)?;
     if opened.ticket.len() != 32 || !crate::auth::is_lower_hex(&opened.ticket) {
         hub.frames.close_ticket(&opened.ticket);
