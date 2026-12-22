@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-affinity: a mask repeated many times can't exhaust the memory
+
+- The outlines of vector masks and artboards count against the document's work limit, as the outlines of shapes did, and so does an outline that can't be read. A small file that attached one shared curve many times decoded and kept a copy for each use without a limit; it now fails with `Error::Limit`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

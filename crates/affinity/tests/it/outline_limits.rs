@@ -306,3 +306,34 @@ fn live_corner_arrays_of_a_shared_curve_are_charged_for_every_visit() {
     assert!(document.warnings.is_empty(), "{:?}", document.warnings);
     assert_eq!(document.spreads[0].nodes[0].children.len(), 10);
 }
+
+/// Each use of a shared outline decodes it again, so masks, artboards and outlines that can't be read
+/// are charged to the document's work like the shapes are.
+#[test]
+fn shared_masks_artboards_and_unreadable_outlines_are_charged_for_every_use() {
+    // A star of 20,000 segments.
+    let star = || shape(100, b"ShSt", vec![(tag(b"Pnts"), F::I32(10_000))]);
+    let with = |mut node: F, field: (craft_affinity::stream::Tag, F)| {
+        if let F::Def(_, _, fields) = &mut node {
+            fields.push(field);
+        }
+        node
+    };
+    let masked = |mask: u32| move |uses: usize| with(shape(300, b"ShNR", vec![]), (tag(b"AdCh"), F::Shared(vec![F::Ref(mask); uses])));
+    let artboards = |uses: usize| group(300, vec![F::Ref(103); uses]);
+    let definitions = || {
+        let board = with(shape(103, b"ShSt", vec![(tag(b"Pnts"), F::I32(10_000))]), (tag(b"ABEn"), F::Bool(true)));
+        vec![star(), compound(101, vec![F::Ref(100), F::Ref(101)]), board]
+    };
+    let cases: [(&str, &dyn Fn(usize) -> F); 3] = [("mask", &masked(100)), ("unreadable mask", &masked(101)), ("artboard", &artboards)];
+    for (name, used) in cases {
+        // The null slots take 16 million of the 2^24, so that the outlines need not fill the memory to pass it.
+        let read_with = |uses: usize| {
+            let mut all = definitions();
+            all.extend([group(200, vec![F::Null; 1_000_000]), used(uses), group(400, [vec![F::Ref(200); 16], vec![F::Ref(300)]].concat())]);
+            try_read(all, 400)
+        };
+        assert!(matches!(read_with(50), Err(craft_affinity::Error::Limit(_))), "{name}");
+        assert!(read_with(2).is_ok(), "{name}: a few uses are read");
+    }
+}

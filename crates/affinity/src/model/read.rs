@@ -345,13 +345,12 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
                 // property object in `phrp`, while older documents use `ABEn`. Ordinary shapes
                 // in that fixture have neither. See the pinned corpus and validation audit.
                 if s.bool(id, b"ABEn") == Some(true) || s.obj(id, b"phrp").is_some_and(|p| s.is(p, b"aprp")) {
-                    return Ok(self.artboard(id, world));
+                    return self.artboard(id, world);
                 }
-                let Some((local, even_odd)) = crate::geometry::outline(self, id, class, world) else {
+                let Some((local, even_odd)) = crate::geometry::outline(self, id, class, world)? else {
                     self.warn(format!("a {} that could not be read", describe(class)));
                     return Ok(Kind::Unsupported);
                 };
-                self.budget.spend(local.subpaths.iter().map(|sp| sp.segments.len() + 1).sum())?;
                 let (fills, strokes) = paint::node_paint(self, id, world);
                 Kind::Shape { path: local.transformed(world), fills, strokes, even_odd }
             }
@@ -547,7 +546,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             }
             if class == Tag::of(b"PCrv") || class == Tag::of(b"ShpN") || class == Tag::of(b"Comp") {
                 let local = s.floats::<6>(a, b"Xfrm").map(Affine::from_xfrm).unwrap_or(Affine::IDENTITY).then(world);
-                if let Some((p, _)) = crate::geometry::outline(self, a, class, local) {
+                if let Some((p, _)) = crate::geometry::outline(self, a, class, local)? {
                     mask.get_or_insert_with(Path::default).subpaths.extend(p.transformed(local).subpaths);
                 }
             } else if class == Tag::of(b"MRst") {
@@ -653,11 +652,11 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         Some(nodes)
     }
 
-    fn artboard(&mut self, id: ObjId, world: Affine) -> Kind {
+    fn artboard(&mut self, id: ObjId, world: Affine) -> Result<Kind, Error> {
         let s = self.s;
         let Some(b) = s.floats::<4>(id, b"ShpB").map(rect).filter(|b| b.x1 > b.x0 && b.y1 > b.y0) else {
             self.warn("an artboard without valid bounds (its children are kept without clipping)");
-            return Kind::Unsupported;
+            return Ok(Kind::Unsupported);
         };
         let corners =
             [Point { x: b.x0, y: b.y0 }, Point { x: b.x1, y: b.y0 }, Point { x: b.x1, y: b.y1 }, Point { x: b.x0, y: b.y1 }].map(|p| world.apply(p));
@@ -675,10 +674,10 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         };
         if ![rect.x0, rect.y0, rect.x1, rect.y1].iter().all(|v| v.is_finite()) || rect.x1 <= rect.x0 || rect.y1 <= rect.y0 {
             self.warn("an artboard with an invalid transformed size (its children are kept without clipping)");
-            return Kind::Unsupported;
+            return Ok(Kind::Unsupported);
         }
         let class = s.class(id).unwrap_or(Tag::of(b"ShpN"));
-        let (path, even_odd) = crate::geometry::outline(self, id, class, world).unwrap_or_else(|| {
+        let (path, even_odd) = crate::geometry::outline(self, id, class, world)?.unwrap_or_else(|| {
             if class == Tag::of(b"PCrv") {
                 self.warn("a converted artboard outline could not be read (clipped to its rectangle)");
             } else {
@@ -687,7 +686,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             (Path { subpaths: vec![crate::shapes::rectangle(b.x0, b.y0, b.x1, b.y1)] }, false)
         });
         let (background, strokes) = paint::node_paint(self, id, world);
-        Kind::Artboard { rect, path: path.transformed(world), even_odd, background, strokes }
+        Ok(Kind::Artboard { rect, path: path.transformed(world), even_odd, background, strokes })
     }
 }
 
