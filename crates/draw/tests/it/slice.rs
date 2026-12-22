@@ -5,11 +5,11 @@ use craft_behavior::geometry::Constraint;
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CanvasView, EditEvent};
 use craft_draw::ui::slice::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog, SliceOrigin,
-    SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceCommand, SliceDimensions, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog,
+    SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
 use craft_ui::contract::{CommandSet, Role, Show as _};
-use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
+use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk, StackDialog as _};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, ToolFixture, access, trial};
@@ -341,4 +341,224 @@ fn divide_slices_can_retry_a_held_answer_and_cancel_it_while_waiting() {
     host.borrow_mut().open(DivideSlicesDialog::new(draft));
     assert!(host.borrow_mut().confirm::<DivideSlicesDialog>(fixture.ctx()), "ordinary callers close immediately");
     assert_eq!(host.borrow_mut().take::<DivideSlicesDialog>().and_then(DialogResult::ok), Some(draft));
+}
+
+/// With several slices selected, every selected user slice has its own handles: a drag on a corner of a slice selected
+/// beside the `selected_slice` resizes that slice instead of moving it.
+#[trial]
+fn each_selected_user_slice_has_handles_that_resize_it() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&events);
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Select).items(&slices).selected(Some(1));
+    let also = [4, 2];
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+        let overlay = SliceOverlay::new("Slices", &slices).pick(true).selected_slice(1).also_selected(&also);
+        seen.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
+    });
+    fixture.fixture().settle();
+    for (name, number, (x, y), expected) in [
+        ("the selected slice's corner", 1, (140.0, 120.0), Rect::new(40.0, 40.0, 150.0, 126.0)),
+        ("the other selected slice's corner", 4, (240.0, 200.0), Rect::new(160.0, 130.0, 250.0, 206.0)),
+    ] {
+        events.borrow_mut().clear();
+        let from = at(&mut fixture, x, y);
+        fixture.drag_from(from, Vec2::new(10.0, 6.0));
+        let seen = events.borrow().clone();
+        let edits: Vec<(usize, bool, Rect)> = seen
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Move { number, event: EditEvent::Commit { after, .. } } => Some((*number, false, *after)),
+                SliceEvent::Resize { number, event: EditEvent::Commit { after, .. } } => Some((*number, true, *after)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits, [(number, true, expected)], "{name}: {seen:?}");
+    }
+}
+
+/// The overlay over `slices` with a selection the test can change between frames, and the events it has pushed.
+type Selection = Rc<RefCell<(usize, Vec<usize>)>>;
+
+fn multi_board(slices: Vec<SliceItem>, selected: usize, also: &[usize]) -> (Board, Selection) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let selection: Selection = Rc::new(RefCell::new((selected, also.to_vec())));
+    let (seen, shown) = (Rc::clone(&events), Rc::clone(&selection));
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Select).items(&slices).selected(Some(selected));
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+        let (selected, also) = shown.borrow().clone();
+        let overlay = SliceOverlay::new("Slices", &slices).pick(true).selected_slice(selected).also_selected(&also);
+        seen.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
+    });
+    fixture.fixture().settle();
+    (Board { fixture, events }, selection)
+}
+
+/// The slices whose resize was committed, in order.
+fn resized(events: &[SliceEvent]) -> Vec<usize> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Resize { number, event: EditEvent::Commit { .. } } => Some(*number),
+            _ => None,
+        })
+        .collect()
+}
+
+/// With several slices selected, Tab into the slices lands on the `selected_slice` and selects it again, whatever
+/// the order of the other selected slices.
+#[trial]
+fn tab_into_several_selected_slices_lands_on_the_selected_slice() {
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let (mut board, _) = multi_board(slices, 1, &[4, 3]);
+    board.events.borrow_mut().clear();
+    // The canvas is the first Tab stop, the slices the next.
+    board.fixture.fixture().key(Key::Tab, Modifiers::NONE).settle();
+    board.fixture.fixture().key(Key::Tab, Modifiers::NONE).settle();
+    let seen = board.events.borrow().clone();
+    let selects: Vec<Option<usize>> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Select { number, .. } => Some(*number),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(selects, [Some(1)], "{seen:?}");
+}
+
+/// Two selected user slices that meet in a corner both have a handle there: the press goes to the `selected_slice`'s.
+#[trial]
+fn a_handle_two_selected_slices_share_resizes_the_selected_slice() {
+    for (selected, also) in [(1, 5), (5, 1)] {
+        let mut slices = items();
+        slices.push(SliceItem::new(5, Some(5), Rect::new(140.0, 120.0, 220.0, 190.0), SliceOrigin::User));
+        let (mut board, _) = multi_board(slices, selected, &[also]);
+        board.events.borrow_mut().clear();
+        let from = at(&mut board.fixture, 140.0, 120.0);
+        board.fixture.drag_from(from, Vec2::new(10.0, 6.0));
+        let seen = board.events.borrow().clone();
+        assert_eq!(resized(&seen), [selected], "{seen:?}");
+    }
+}
+
+/// A resize of a slice selected beside the `selected_slice` still commits when the app makes that slice the
+/// `selected_slice` while its handle is held.
+#[trial]
+fn a_held_handle_commits_after_its_slice_becomes_the_selected_slice() {
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let (mut board, selection) = multi_board(slices, 1, &[4]);
+    board.events.borrow_mut().clear();
+    let from = at(&mut board.fixture, 240.0, 200.0);
+    board.fixture.press_at(from).move_to(from + Vec2::new(6.0, 4.0));
+    *selection.borrow_mut() = (4, vec![1]);
+    board.fixture.move_to(from + Vec2::new(10.0, 6.0)).release_at(from + Vec2::new(10.0, 6.0));
+    let seen = board.events.borrow().clone();
+    assert_eq!(resized(&seen), [4], "{seen:?}");
+}
+
+/// A resize still commits when the app takes its slice out of the selection while the handle is held.
+#[trial]
+fn a_held_handle_commits_after_its_slice_leaves_the_selection() {
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let (mut board, selection) = multi_board(slices, 1, &[4]);
+    board.events.borrow_mut().clear();
+    let from = at(&mut board.fixture, 240.0, 200.0);
+    board.fixture.press_at(from).move_to(from + Vec2::new(6.0, 4.0));
+    *selection.borrow_mut() = (1, Vec::new());
+    board.fixture.move_to(from + Vec2::new(10.0, 6.0)).release_at(from + Vec2::new(10.0, 6.0));
+    let seen = board.events.borrow().clone();
+    assert_eq!(resized(&seen), [4], "{seen:?}");
+}
+
+/// Slice Options for several slices: the Dimensions rows show the values they share and stay empty for the others,
+/// and OK answers an empty row as `None` and a typed one as its value. Options without dimensions show no rows.
+#[trial]
+fn slice_options_dimensions_can_stay_empty() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 900.0));
+    host.borrow_mut().open(SliceOptionsDialog::new(SliceOptions::default()));
+    fixture.idle(10);
+    assert!(fixture.by_role(Role::SPIN_BUTTON).is_empty(), "no dimensions, no rows");
+    assert!(host.borrow_mut().confirm::<SliceOptionsDialog>(fixture.ctx()));
+    assert!(host.borrow_mut().take::<SliceOptionsDialog>().and_then(DialogResult::ok).is_some_and(|options| options.dimensions.is_none()));
+
+    let options = SliceOptions { dimensions: Some(SliceDimensions::new(None, None, Some(150.0), Some(100.0))), ..SliceOptions::default() };
+    let id = host.borrow_mut().open(SliceOptionsDialog::new(options));
+    fixture.idle(10);
+    let tree = fixture.tree();
+    let names: Vec<String> =
+        fixture.by_role(Role::SPIN_BUTTON).iter().map(|target| access::name(tree, target.node).unwrap_or_default().to_owned()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    for (name, label) in names.iter().zip(["X", "Y", "W", "H"]) {
+        assert!(name.starts_with(label), "{name:?} starts with its visible label {label:?}");
+    }
+    let fields = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert!(fields["x"].is_null() && fields["y"].is_null(), "{fields}");
+    assert_eq!(fields["width"], serde_json::json!(150.0));
+    // A JSON number is a whole pixel as a typed one is, and no width or height empties the slice.
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "x", serde_json::json!(30.2)).unwrap();
+    for (field, value) in [("width", 0.0), ("height", -20.0), ("width", 0.4)] {
+        let refused = host.borrow_mut().set_json_field(fixture.ctx(), id, field, serde_json::json!(value));
+        assert!(refused.is_err(), "{field} {value}: {refused:?}");
+    }
+    fixture.idle(4);
+    let height = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| access::name(fixture.tree(), target.node).is_some_and(|name| name.starts_with('H')));
+    fixture.click(&height.expect("the H field shows"));
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("0");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(4);
+    let typed = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert!(typed["height"].as_f64().is_none_or(|height| height >= 1.0), "a typed height never empties the slice: {typed}");
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "height", serde_json::json!(100)).unwrap();
+    fixture.idle(4);
+    assert!(host.borrow_mut().confirm::<SliceOptionsDialog>(fixture.ctx()));
+    let answer = host.borrow_mut().take::<SliceOptionsDialog>().and_then(DialogResult::ok).and_then(|options| options.dimensions);
+    assert_eq!(answer, Some(SliceDimensions::new(Some(30.0), None, Some(150.0), Some(100.0))));
+}
+
+/// A slice's number is the app's own and may be any `usize`: the largest one still has handles that resize it, and
+/// they are not another selected slice's.
+#[trial]
+fn a_slice_with_the_largest_number_has_its_own_handles() {
+    let mut slices = items();
+    let (far, wrapped) = (usize::MAX, usize::MAX / 8 + 2);
+    slices.push(SliceItem::new(far, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    slices.push(SliceItem::new(wrapped, Some(5), Rect::new(250.0, 10.0, 290.0, 30.0), SliceOrigin::User));
+    let (mut board, _) = multi_board(slices, 1, &[far, wrapped]);
+    for (number, (x, y)) in [(far, (240.0, 200.0)), (wrapped, (290.0, 30.0)), (1, (140.0, 120.0))] {
+        board.events.borrow_mut().clear();
+        let from = at(&mut board.fixture, x, y);
+        board.fixture.drag_from(from, Vec2::new(4.0, 3.0));
+        let seen = board.events.borrow().clone();
+        assert_eq!(resized(&seen), [number], "{seen:?}");
+    }
+}
+
+/// A refused batch of fields leaves Slice Options as it was, a dimension between two pixels included.
+#[trial]
+fn a_refused_batch_leaves_slice_options_as_it_was() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 900.0));
+    let options = SliceOptions { dimensions: Some(SliceDimensions::new(Some(12.5), None, Some(150.0), Some(100.0))), ..SliceOptions::default() };
+    let id = host.borrow_mut().open(SliceOptionsDialog::new(options));
+    fixture.idle(10);
+    let before = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    let batch = [("name".to_owned(), serde_json::json!("Header")), ("width".to_owned(), serde_json::json!(-5))];
+    assert!(host.borrow_mut().set_json_fields(fixture.ctx(), id, &batch).is_err());
+    let after = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert_eq!(after, before);
 }

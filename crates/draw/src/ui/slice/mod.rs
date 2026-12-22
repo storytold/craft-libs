@@ -45,7 +45,8 @@ mod words;
 
 pub use bar::{SliceBar, SliceBarOutput};
 pub use dialogs::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceCellAlign, SliceCellVAlign, SliceKind, SliceOptions, SliceOptionsDialog,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceCellAlign, SliceCellVAlign, SliceDimensions, SliceKind, SliceOptions,
+    SliceOptionsDialog,
 };
 pub use overlay::{SliceOverlay, SliceOverlayOutput};
 pub use tool::SliceTool;

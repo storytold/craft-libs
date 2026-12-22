@@ -125,7 +125,37 @@ pub struct SliceOptions {
     /// The vertical alignment of a No Image or HTML Text cell; JSON `vAlign` takes `default`, `top`, `middle`,
     /// `baseline` or `bottom`.
     pub v_align: SliceCellVAlign,
+    /// The slice's place and size; `None` shows no Dimensions rows. JSON `x`, `y`, `width` and `height` take a number
+    /// or null (an empty field); a number is rounded to a whole pixel as a typed one is, and a `width` or `height`
+    /// outside the size range is refused.
+    pub dimensions: Option<SliceDimensions>,
 }
+
+/// The Dimensions rows of Slice Options, in document pixels. A `None` field is empty: the app opens the dialog for
+/// several slices whose values differ, and a field left empty answers `None`, so the app changes only what was typed.
+/// A typed value is a whole number, and a width or height at least one pixel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct SliceDimensions {
+    /// The left edge.
+    pub x: Option<f64>,
+    /// The top edge.
+    pub y: Option<f64>,
+    /// The width.
+    pub width: Option<f64>,
+    /// The height.
+    pub height: Option<f64>,
+}
+
+impl SliceDimensions {
+    /// The rows showing `x`, `y`, `width` and `height`; `None` leaves that row empty.
+    pub fn new(x: Option<f64>, y: Option<f64>, width: Option<f64>, height: Option<f64>) -> Self {
+        SliceDimensions { x, y, width, height }
+    }
+}
+
+/// The widths and heights a slice takes, in document pixels: never empty, up to the largest size Divide Slice takes.
+const SLICE_SIZES: std::ops::RangeInclusive<f64> = 1.0..=AxisState::MAX_SIZE;
 
 /// The name of `kind` in the dialog's JSON fields.
 fn kind_name(kind: SliceKind) -> &'static str {
@@ -179,11 +209,12 @@ fn select_row<T: Copy + Value>(ui: &mut Ui, label: &Label, value: &mut T, entrie
     });
 }
 
-/// Slice Options for one slice: Slice Type (the [`kinds`](Self::kinds) offered), then by type: Name, URL, Target,
-/// Message Text and Alt Tag for an image; the cell's Text for No Image, a note for HTML Text, and for both the
+/// Slice Options for one slice or several: Slice Type (the [`kinds`](Self::kinds) offered), then by type: Name, URL,
+/// Target, Message Text and Alt Tag for an image; the cell's Text for No Image, a note for HTML Text, and for both the
 /// Horizontal and Vertical alignment; then Background (None, Matte, White, Black or a custom colour, asked for with a
-/// [`ColorRequest`]). OK answers the options; Cancel nothing. Enter is OK, Escape Cancel; the first field has the focus
-/// when the dialog opens.
+/// [`ColorRequest`]); then, when the options carry [`dimensions`](SliceOptions::dimensions), X, Y, W and H, each of
+/// which may be empty. OK answers the options; Cancel nothing. Enter is OK, Escape Cancel; the first field has the
+/// focus when the dialog opens.
 ///
 /// The custom colour asks for a colour: the dialog host takes
 /// [`take_color_request`](StackDialog::take_color_request) after each pass, opens its picker and answers with
@@ -251,7 +282,9 @@ impl StackDialog for SliceOptionsDialog {
             SliceBackground::Matte => serde_json::json!("matte"),
             SliceBackground::Color(color) => serde_json::Value::String(Srgba::rgb(color.r, color.g, color.b).to_hex()),
         };
-        Some(serde_json::json!({
+        let dimension = |value: Option<f64>| value.map_or(serde_json::Value::Null, |value| serde_json::json!(value));
+        let dimensions = options.dimensions.unwrap_or_default();
+        let mut fields = serde_json::json!({
             "kind": kind_name(options.kind),
             "name": options.name,
             "url": options.url,
@@ -262,7 +295,15 @@ impl StackDialog for SliceOptionsDialog {
             "background": background,
             "hAlign": name_of(&H_ALIGNS, options.h_align),
             "vAlign": name_of(&V_ALIGNS, options.v_align),
-        }))
+        });
+        if options.dimensions.is_some()
+            && let Some(map) = fields.as_object_mut()
+        {
+            for (key, value) in [("x", dimensions.x), ("y", dimensions.y), ("width", dimensions.width), ("height", dimensions.height)] {
+                map.insert(key.to_owned(), dimension(value));
+            }
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
@@ -286,6 +327,30 @@ impl StackDialog for SliceOptionsDialog {
             "alt" => self.options.alt = text(&value)?,
             "cellText" => self.options.cell_text = text(&value)?,
             "hAlign" => self.options.h_align = pick(&H_ALIGNS, field, &value)?,
+            "x" | "y" | "width" | "height" => {
+                let dimensions =
+                    self.options.dimensions.as_mut().ok_or_else(|| format!("unknown field `{field}`: this dialog shows no dimensions"))?;
+                let number = match &value {
+                    serde_json::Value::Null => None,
+                    other => Some(
+                        other
+                            .as_f64()
+                            .filter(|number| number.is_finite())
+                            .map(f64::round)
+                            .ok_or_else(|| format!("field `{field}` takes a number or null, got {other}"))?,
+                    ),
+                };
+                let size = matches!(field, "width" | "height");
+                if let Some(number) = number.filter(|number| size && !SLICE_SIZES.contains(number)) {
+                    return Err(format!("field `{field}` takes a size from {} to {}, got {number}", SLICE_SIZES.start(), SLICE_SIZES.end()));
+                }
+                match field {
+                    "x" => dimensions.x = number,
+                    "y" => dimensions.y = number,
+                    "width" => dimensions.width = number,
+                    _ => dimensions.height = number,
+                }
+            }
             "vAlign" => self.options.v_align = pick(&V_ALIGNS, field, &value)?,
             "background" => {
                 self.options.background = match &value {
@@ -307,6 +372,19 @@ impl StackDialog for SliceOptionsDialog {
             _ => return Err(format!("unknown field `{field}`")),
         }
         ctx.request_repaint();
+        Ok(())
+    }
+
+    /// Every field or none: a refused batch puts the options back as they were, not through the field setters, which
+    /// would round a dimension the caller opened the dialog with.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = self.options.clone();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.options = before;
+                return Err(refusal);
+            }
+        }
         Ok(())
     }
 
@@ -417,6 +495,22 @@ impl StackDialog for SliceOptionsDialog {
                     }
                 });
             });
+            if let Some(dimensions) = &mut options.dimensions {
+                FieldGroup::new(words.dimensions.clone()).show(ui, |ui, _| {
+                    for (label, value, size) in [
+                        (&words.x, &mut dimensions.x, false),
+                        (&words.y, &mut dimensions.y, false),
+                        (&words.width, &mut dimensions.width, true),
+                        (&words.height, &mut dimensions.height, true),
+                    ] {
+                        Field::new(label.clone()).show(ui, |ui, _| {
+                            let field = NumberField::new(label.clone(), Bind::bound(value)).commit_decimals(0);
+                            let field = if size { field.range(SLICE_SIZES) } else { field };
+                            field.show(ui);
+                        });
+                    }
+                });
+            }
             true
         });
         self.requests.extend(shown.requests);
