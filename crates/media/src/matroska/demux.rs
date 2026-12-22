@@ -236,7 +236,9 @@ pub struct Keyframe {
 mod block;
 mod io;
 mod open;
+mod span;
 mod stream;
 
 pub use open::{open, open_with};
+pub use span::{CueSpan, SpanIndex};
 pub use stream::Demuxer;
