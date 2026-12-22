@@ -50,6 +50,44 @@ fn list_open(fixture: &mut Fixture) -> bool {
 }
 
 #[trial]
+fn clicking_a_select_picture_picks_its_option_but_a_disabled_picture_does_not() {
+    use std::cell::RefCell;
+    let selected = Rc::new(RefCell::new(1u8));
+    let picked_picture = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let blocked_picture = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let (held, picked, blocked) = (selected.clone(), picked_picture.clone(), blocked_picture.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Blocked").enabled(false)];
+        let (picked, blocked) = (picked.clone(), blocked.clone());
+        Select::new("Pick", Bind::bound(&mut *held.borrow_mut()), &entries)
+            .picture(move |value, _, rect| match *value {
+                2 => picked.set(rect),
+                3 => blocked.set(rect),
+                _ => {}
+            })
+            .show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let blocked = fixture.by_label("Blocked").expect("the disabled option").rect;
+    let picture = blocked_picture.get();
+    assert!(picture.is_positive() && blocked.contains_rect(picture), "the disabled picture is inside its row");
+    fixture.click_at(picture.center()).settle();
+    assert_eq!(*selected.borrow(), 1, "the disabled picture cannot be picked");
+    assert!(list_open(&mut fixture), "the disabled picture leaves the menu open");
+
+    let row = fixture.by_label("Two").expect("the enabled option").rect;
+    let picture = picked_picture.get();
+    assert!(picture.is_positive() && row.contains_rect(picture), "the pictured option is inside its row");
+    fixture.click_at(picture.center()).settle();
+    assert_eq!(*selected.borrow(), 2, "the picture picks its row");
+    assert!(!list_open(&mut fixture), "the pick closes the list");
+}
+
+#[trial]
 fn keys_in_the_open_list_move_the_value_and_escape_puts_it_back() {
     let mut fixture = focused();
     fixture.key(Key::ArrowDown, Modifiers::ALT);
