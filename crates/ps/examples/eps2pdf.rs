@@ -25,7 +25,15 @@ fn main() -> std::process::ExitCode {
                 c.memory / 1024
             );
             for w in c.warnings.iter().take(20) {
-                eprintln!("  {w}");
+                let mut clean = String::with_capacity(w.len());
+                for ch in w.chars() {
+                    if ch.is_control() {
+                        clean.extend(ch.escape_default());
+                    } else {
+                        clean.push(ch);
+                    }
+                }
+                eprintln!("  {clean}");
             }
             if let Err(e) = std::fs::write(output, &c.pdf) {
                 eprintln!("{output}: {e}");

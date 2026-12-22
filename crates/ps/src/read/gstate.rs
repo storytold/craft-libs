@@ -252,6 +252,9 @@ pub struct GState {
     pub nulldev: bool,
     /// Glyph widths reported by `setcharwidth`/`setcachedevice` while a glyph runs.
     pub char_width: Option<(f64, f64)>,
+    /// Missing-font outcomes `(sub_id, drawn)` staged on the current path by `charpath`,
+    /// recorded only when a paint or clip operator consumes the path.
+    pub path_missing_fonts: Vec<(std::num::NonZeroUsize, bool)>,
 }
 
 impl Default for GState {
@@ -279,6 +282,7 @@ impl Default for GState {
             pattern_base: None,
             nulldev: false,
             char_width: None,
+            path_missing_fonts: Vec::new(),
         }
     }
 }

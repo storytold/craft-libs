@@ -135,6 +135,8 @@ pub enum Key {
 pub struct DictInner {
     pub map: HashMap<Key, (Obj, Obj)>,
     pub cap: usize,
+    /// Interpreter-owned stand-in font id (invisible to PostScript programs).
+    pub substitute: Option<std::num::NonZeroUsize>,
 }
 
 #[derive(Clone, Debug)]
@@ -142,7 +144,15 @@ pub struct PDict(pub Rc<RefCell<DictInner>>);
 
 impl PDict {
     pub fn new(cap: usize) -> Self {
-        PDict(Rc::new(RefCell::new(DictInner { map: HashMap::new(), cap })))
+        PDict(Rc::new(RefCell::new(DictInner { map: HashMap::new(), cap, substitute: None })))
+    }
+
+    pub fn substitute(&self) -> Option<std::num::NonZeroUsize> {
+        self.0.borrow().substitute
+    }
+
+    pub fn set_substitute(&self, id: Option<std::num::NonZeroUsize>) {
+        self.0.borrow_mut().substitute = id;
     }
 
     pub fn get(&self, k: &Key) -> Option<Obj> {
