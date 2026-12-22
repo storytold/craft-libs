@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-shell: an options bar dragged out of the top band
+
+- A bar docked at the top and dragged out to float lands where it was dropped. It landed its own height higher, because
+  its corner was kept relative to the body before the body grew over the band the bar left.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

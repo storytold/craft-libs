@@ -138,12 +138,12 @@ fn dragging_the_bar_grip_docks_or_floats_the_options_bar_and_escape_leaves_it() 
     let middle = body.center();
     window.hold(middle);
     assert_eq!(window.place, OptionsBarPlace::default(), "the bar stays where it is until the release");
-    window.drop_at(middle);
+    let floating = window.drop_at(middle);
     let at = window.place.at.expect("a released floating bar has a place");
     assert!(window.place.floating && !window.place.bottom, "a release between the bands floats the bar");
     assert!(at[0].abs() < 0.5, "the bar is as wide as the body, so it stays inside at its left edge");
-    assert!((at[1] - (middle.y - grab.y - body.top())).abs() < 0.5, "the bar keeps the grab: pointer minus grab, relative to the body");
-    let floating = window.settle();
+    assert!(floating.body.top() < body.top(), "the body takes the band the bar left");
+    assert!((at[1] - (middle.y - grab.y - floating.body.top())).abs() < 0.5, "the bar keeps the grab: pointer minus grab, relative to the body");
     assert!(floating.options.is_none(), "a floating bar claims no slot");
     assert!(floating.body.height() > body.height(), "a floating bar takes no room from the body");
 
@@ -218,6 +218,20 @@ fn without_the_bottom_dock_the_lower_half_of_a_short_room_floats_the_options_bar
     window.hold(upper);
     window.drop_at(upper);
     assert!(!window.place.floating && !window.place.bottom, "a release in the upper half still docks the bar at the top");
+}
+
+#[trial]
+fn fixed_float_lands_at_the_height_it_was_dropped_from_either_edge() {
+    for bottom in [false, true] {
+        let mut window = Window { fixed_float: true, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.place = OptionsBarPlace::new(bottom, false, None);
+        let to = window.settle().body.center();
+        window.hold(to);
+        let grip = window.drop_at(to).grip;
+        assert!(window.place.floating, "the bar floats");
+        assert!(grip.y_range().contains(to.y), "docked at the bottom {bottom}: the grip is at {grip:?}, dropped at {to:?}");
+    }
 }
 
 #[trial]

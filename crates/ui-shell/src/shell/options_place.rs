@@ -142,10 +142,9 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
             );
             Rect::from_min_size(min, drag.size)
         };
-        Some(Landing {
-            place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some([rect.left() - body.left(), rect.top() - body.top()])),
-            rect,
-        })
+        // The corner is kept relative to the body, which grows over the band of a bar docked at the top once it floats.
+        let top = if held.floating || held.bottom { body.top() } else { body.top() - bar };
+        Some(Landing { place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some([rect.left() - body.left(), rect.top() - top])), rect })
     }
 
     fn mark(&self, drop: &Landing) -> DropMark {
