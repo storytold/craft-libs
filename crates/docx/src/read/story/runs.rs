@@ -143,25 +143,22 @@ impl Reader<'_> {
     /// a compact field's result left out).
     pub(super) fn placeholders_shown(pb: &mut PB) {
         let width = craft_wordmodel::para::OBJ.len_utf8();
-        let (mut open, mut shown) = (Vec::new(), Vec::new());
+        let mut open = Vec::new();
         let objects = pb.text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(at, _)| at);
-        for (index, (at, o)) in objects.zip(&pb.objects).enumerate() {
+        for (at, o) in objects.zip(&mut pb.objects) {
             match o {
-                InlineObject::ControlStart { control } if !control.block => open.push((index, at + width)),
+                InlineObject::ControlStart { control } if !control.block => open.push((control, at + width)),
                 InlineObject::ControlEnd => {
-                    if let Some((start, from)) = open.pop() {
-                        let text: String = pb.text.get(from..at).unwrap_or("").chars().filter(|c| *c != craft_wordmodel::para::OBJ).collect();
-                        shown.push((start, text));
+                    // Copy text only for a control that keeps it, and no more than it keeps: over a
+                    // hundred controls can nest round one long text.
+                    if let Some((control, from)) = open.pop()
+                        && control.showing_placeholder
+                    {
+                        let shown = pb.text.get(from..at).unwrap_or("").chars().filter(|c| *c != craft_wordmodel::para::OBJ);
+                        control.placeholder_text = placeholder_of(&shown.take(craft_wordmodel::control::MAX_CONTROL_TEXT).collect::<String>());
                     }
                 }
                 _ => {}
-            }
-        }
-        for (index, text) in shown {
-            if let Some(InlineObject::ControlStart { control }) = pb.objects.get_mut(index)
-                && control.showing_placeholder
-            {
-                control.placeholder_text = placeholder_of(&text);
             }
         }
     }
