@@ -743,9 +743,10 @@ fn password_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String
     });
 }
 
-/// The check box that turns a password on. Unchecking it clears the password. Returns whether the password is on, also when
-/// the app keeps the row from input: it stays in effect then.
+/// The check box that turns a password on. Unchecking it clears the password. Returns whether the password is on. In a row
+/// without input it is while it is set: it stays in effect, and none can be typed.
 fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bool, password: &mut String, enabled: RowState) -> bool {
+    let takes_input = enabled.enabled;
     let mut on = *switch || !password.is_empty();
     flag(ui, id, label, &mut on, enabled);
     if on != (*switch || !password.is_empty()) {
@@ -754,7 +755,7 @@ fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bo
             password.clear();
         }
     }
-    on
+    if takes_input { on } else { !password.is_empty() }
 }
 
 /// A label and a value that is shown, not edited.

@@ -108,7 +108,9 @@ pub trait PdfExportHost {
 
     /// Why the dialog's own row for the setting at `path` takes no input under `settings`; `None` leaves the row to the
     /// dialog's rules. The row is greyed with the reason. The value the setting has stays in effect, and a preset can still
-    /// set it, so [`check`](Self::check) should refuse one the app can't write.
+    /// set it, so [`check`](Self::check) should refuse one the app can't write. It is asked about rows and about `"artboards"`,
+    /// not about the other groups. A range the app opens the dialog on is still checked while `"artboards"` is disabled, so it
+    /// has to be one that reads.
     fn disabled(&self, path: &str, settings: &PdfSettings) -> Option<Label> {
         let _ = (path, settings);
         None
