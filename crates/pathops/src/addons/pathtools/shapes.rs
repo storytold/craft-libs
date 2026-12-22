@@ -230,23 +230,24 @@ impl ParametricShape {
         self.check().ok()?;
         let (rx, ry) = (self.width / 2.0, self.height / 2.0);
         let at = |x: f64, y: f64| Point::new(x * rx, y * ry);
-        let polygon = |pts: Vec<Point>| vec![SubPath::polyline(&pts, true)];
+        let polygon = |pts: &[Point]| vec![SubPath::polyline(pts, true)];
         let (a, b) = (self.a, self.b);
-        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> Vec<Point> {
-            (0..n)
+        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> SubPath {
+            let anchors = (0..n)
                 .map(|i| {
                     let (s, c) = (i as f64 * turn).sin_cos();
                     let r = radius_at(i);
-                    at(r * s, -r * c)
+                    Anchor::corner(at(r * s, -r * c))
                 })
-                .collect()
+                .collect();
+            SubPath::new(anchors, true)
         };
         let n = self.count as usize;
         let subpaths = match self.kind {
-            ShapeKind::Rectangle => polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
+            ShapeKind::Rectangle => polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
             ShapeKind::Ellipse => vec![ellipse(rx, ry)],
-            ShapeKind::Polygon => polygon(around(n, TAU / n as f64, &|_| 1.0)),
-            ShapeKind::Star => polygon(around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })),
+            ShapeKind::Polygon => vec![around(n, TAU / n as f64, &|_| 1.0)],
+            ShapeKind::Star => vec![around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })],
             ShapeKind::Ring => {
                 let mut hole = ellipse(rx * a, ry * a);
                 hole.reverse();
@@ -255,13 +256,13 @@ impl ParametricShape {
             ShapeKind::Arrow => {
                 // The head from the top down to `yb`, the shaft below it.
                 let (yb, sw) = (-1.0 + 2.0 * a, b);
-                polygon(vec![at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
+                polygon(&[at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
             }
             ShapeKind::Cross => {
                 // The bar across, `a` of the way from the middle to an end of the upright.
                 let (t, y0) = (b, a * (1.0 - b));
                 let (top, bottom) = (y0 - t, y0 + t);
-                polygon(vec![
+                polygon(&[
                     at(-t, -1.0),
                     at(t, -1.0),
                     at(t, top),
@@ -281,20 +282,20 @@ impl ParametricShape {
                 // Each tooth's flanks and tip, centred on its angle; straight roots between them.
                 let step = TAU / n as f64;
                 let root = 1.0 - a;
-                let mut pts = Vec::with_capacity(4 * n);
+                let mut anchors = Vec::with_capacity(4 * n);
                 for i in 0..n {
                     for (f, r) in [(-0.3, root), (-0.15, 1.0), (0.15, 1.0), (0.3, root)] {
                         let (s, c) = ((i as f64 + f) * step).sin_cos();
-                        pts.push(at(r * s, -r * c));
+                        anchors.push(Anchor::corner(at(r * s, -r * c)));
                     }
                 }
-                polygon(pts)
+                vec![SubPath::new(anchors, true)]
             }
             ShapeKind::Bubble => {
                 // The body above `by`, the tail's base on its bottom edge, its tip on the bottom.
                 let by = 1.0 - 2.0 * a;
                 let (mid, half) = (b * 0.5, 0.3);
-                polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
+                polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
             }
         };
         let mut path = PathData::new(subpaths);
