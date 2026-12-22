@@ -5290,9 +5290,11 @@ fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
 fn a_palette_covers_the_main_window_where_it_lies_at_every_scale() {
     let near = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(100.0));
     let far = Rect::from_min_size(Pos2::new(500.0, 500.0), Vec2::splat(200.0));
-    let scales = [1.0, 2.0];
+    // The scales of the drag's own window, the main window and the palette.
+    let scales =
+        [[1.0, 1.0, 1.0], [1.0, 1.0, 2.0], [1.0, 2.0, 1.0], [1.0, 2.0, 2.0], [2.0, 1.0, 1.0], [2.0, 1.0, 2.0], [2.0, 2.0, 1.0], [2.0, 2.0, 2.0]];
     for os in [Os::Windows, Os::Linux, Os::Mac] {
-        for (source, main, tool) in scales.iter().flat_map(|s| scales.iter().flat_map(move |m| scales.iter().map(move |t| (*s, *m, *t)))) {
+        for [source, main, tool] in scales {
             for tool_px in [near, far] {
                 for (pointer_px, covered) in [(tool_px.center(), true), (Pos2::new(300.0, 300.0), false)] {
                     for system in [false, true] {
