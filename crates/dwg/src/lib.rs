@@ -844,18 +844,58 @@ mod native {
         Ok(())
     }
 
+    /// The contents of one MTEXT as binary DXF groups 3 and 1, escaped as the text writer does and
+    /// each group within 250 characters, written to `out` one group at a time so a value over the
+    /// output limit stops at it instead of being built whole first. acadrust writes binary DXF as
+    /// R2010 at least, whose strings are UTF-8 whatever the drawing's code page, so no legacy
+    /// encoding is set. A carriage return stays as it is: a binary string can hold one, and the
+    /// DXF reader does not decode `^M`. A NUL would be dropped by the writer, so it is written as
+    /// `\U+0000`, as for table styles.
+    fn write_mtext_groups_binary(text: &str, sentinel_len: usize, out: &mut CappedWriter) -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfBinaryWriter, DxfStreamWriter};
+        let mut group = |code: i32, chunk: &str| -> acadrust::Result<()> {
+            let mut writer = DxfBinaryWriter::new(Vec::new())?;
+            writer.write_xrecord_string(code, chunk)?;
+            out.write_all(writer.into_inner().get(sentinel_len..).unwrap_or_default())?;
+            Ok(())
+        };
+        let (mut chunk, mut chars) = (String::new(), 0);
+        let mut utf8 = [0; 4];
+        for c in text.chars() {
+            let piece = match c {
+                '^' => "^ ",
+                '\n' => "^J",
+                '\t' => "^I",
+                '\0' => "\\U+0000",
+                _ => c.encode_utf8(&mut utf8),
+            };
+            let len = piece.chars().count();
+            if chars + len > 250 {
+                // This character starts another group, so the full one is not the last.
+                group(3, &chunk)?;
+                chunk.clear();
+                chars = 0;
+            }
+            chunk.push_str(piece);
+            chars += len;
+        }
+        group(1, &chunk)
+    }
+
     /// [`mtext_contents`] for acadrust's binary DXF, which has the same two losses: its string
     /// writer keeps a caret as it is (read back as a control code when a space follows) and turns
     /// a line feed into `\P`. The groups are walked by their binary widths and the contents of
     /// each affected MTEXT are written again the way the text path writes them; every other byte
     /// is copied as it was.
     fn mtext_contents_binary(doc: &acadrust::CadDocument, out: &mut CappedWriter) -> acadrust::Result<()> {
-        use acadrust::io::dxf::{DxfBinaryWriter, DxfStreamWriter};
+        use acadrust::io::dxf::DxfBinaryWriter;
         use craft_dxf::Kind;
         let contents: std::collections::HashMap<_, _> = doc
             .entities()
             .filter_map(|e| match e {
-                acadrust::EntityType::MText(t) if t.value.contains(['^', '\t', '\n']) => Some((t.common.handle.value(), t.value.as_str())),
+                acadrust::EntityType::MText(t) if t.value.contains(['^', '\t', '\n', '\r', '\0']) => {
+                    Some((t.common.handle.value(), t.value.as_str()))
+                }
                 _ => None,
             })
             .collect();
@@ -902,22 +942,7 @@ mod native {
                     if let Some(&text) = text
                         && !written
                     {
-                        // acadrust writes a binary DXF as R2010 at least, whose strings are UTF-8
-                        // whatever the drawing's code page, so no legacy encoding is set here.
-                        let mut writer = DxfBinaryWriter::new(Vec::new())?;
-                        // The binary writer doesn't escape an xrecord string, so do what the text
-                        // writer does, on the same chunks (each within 250 characters). A carriage
-                        // return stays as it is: a binary string can hold one, and the DXF reader
-                        // does not decode `^M`.
-                        let escape = |s: &str| s.replace('^', "^ ").replace('\n', "^J").replace('\t', "^I");
-                        let mut rest = text;
-                        while let Some((end, _)) = rest.char_indices().nth(125) {
-                            let (chunk, tail) = rest.split_at(end);
-                            writer.write_xrecord_string(3, &escape(chunk))?;
-                            rest = tail;
-                        }
-                        writer.write_xrecord_string(1, &escape(rest))?;
-                        out.write_all(writer.into_inner().get(sentinel.len()..).unwrap_or_default())?;
+                        write_mtext_groups_binary(text, sentinel.len(), out)?;
                         written = true;
                     }
                     continue;
@@ -989,9 +1014,28 @@ mod native {
         let body = |buf: &[u8]| -> acadrust::Result<Vec<craft_dxf::Tag>> {
             Ok(craft_dxf::parse_binary(&buf[b"AutoCAD Binary DXF\r\n\x1a\0".len()..]).map_err(|e| std::io::Error::other(e.to_string()))?)
         };
+        let sentinel_len = b"AutoCAD Binary DXF\r\n\x1a\0".len();
         for version in [acadrust::DxfVersion::AC1015, acadrust::DxfVersion::AC1032] {
             let long = "д ^ x\n".repeat(60);
-            let values = ["a ^ b", "a\nb\tc ^I ^J", "^", "a\r\nb\rc ^M", long.as_str(), "plain"];
+            // A lone carriage return and a NUL without any other special character each pick
+            // the value for the rewrite; a NUL is written as an escape the reader turns back. An
+            // escape that fills a group to its 250 characters, or would pass them, stays whole.
+            let full = format!("{}\0", "x".repeat(243));
+            let over = format!("{}\0{}^z", "x".repeat(244), "y".repeat(242));
+            let values = [
+                "a ^ b",
+                "a\nb\tc ^I ^J",
+                "^",
+                "a\r\nb\rc ^M",
+                "x\ry",
+                "a\0b",
+                "a\0b^c",
+                "\\\0\r",
+                long.as_str(),
+                full.as_str(),
+                over.as_str(),
+                "plain",
+            ];
             let mut doc = acadrust::CadDocument::new();
             doc.version = version;
             // A legacy code page whose bytes are not Windows-1252: a binary DXF is written as
@@ -1013,25 +1057,74 @@ mod native {
             let read: Vec<String> = read.iter().map(|s| craft_dxf::model::text::decode_contents(s)).collect();
             assert_eq!(read, values.map(str::to_string), "version {version:?}");
             assert_eq!(others, others_before, "version {version:?}");
+            // `full` is one group of 250 characters; `over` is cut before its NUL and its caret.
+            let groups = |code: i32, start: &str| fixed.iter().filter(|t| t.code == code && t.str().starts_with(start)).count();
+            assert_eq!((groups(3, &"x".repeat(243)), groups(1, &full)), (1, 1), "version {version:?}");
+            assert_eq!((groups(3, "\0yy"), groups(1, "^ z")), (1, 1), "version {version:?}");
             // The output limit still applies.
             let mut limited = CappedWriter { buf: plain.buf.clone(), limit: 1, exceeded: false };
             assert!(mtext_contents_binary(&doc, &mut limited).is_err());
             assert!(limited.exceeded);
             // A stream cut inside the sentinel, a group code, a fixed-width value, a string or the
             // MTEXT contents never panics or reads past its end: every cut through the start and
-            // through the MTEXT entities, byte by byte. A group cut short is an error.
+            // through the MTEXT entities, byte by byte. A cut inside a group is an error; a cut
+            // exactly between two groups is a shorter, complete stream.
+            let mut boundaries = vec![sentinel_len];
+            while *boundaries.last().unwrap_or(&0) < plain.buf.len() {
+                let pos = *boundaries.last().unwrap_or(&0);
+                let code = i32::from(i16::from_le_bytes([plain.buf[pos], plain.buf[pos + 1]]));
+                let size = match craft_dxf::kind_of(code) {
+                    craft_dxf::Kind::Str => plain.buf[pos + 2..].iter().position(|b| *b == 0).map_or(0, |n| n + 1),
+                    craft_dxf::Kind::Real | craft_dxf::Kind::Int64 => 8,
+                    craft_dxf::Kind::Int32 => 4,
+                    craft_dxf::Kind::Int16 => 2,
+                    craft_dxf::Kind::Bool => 1,
+                    craft_dxf::Kind::Hex => 1 + usize::from(plain.buf[pos + 2]),
+                };
+                boundaries.push(pos + 2 + size);
+            }
+            assert_eq!(boundaries.last(), Some(&plain.buf.len()), "the groups tile the stream");
             let find = |from: usize, what: &[u8]| plain.buf[from..].windows(what.len()).position(|w| w == what).map_or(plain.buf.len(), |p| from + p);
             let first = find(find(0, b"ENTITIES\0"), b"MTEXT\0").saturating_sub(2);
             let end = find(first, b"ENDSEC\0");
             assert!(end > first + long.len(), "the sweep covers the MTEXT entities");
+            let (mut inside, mut between) = (0, 0);
             for cut in (0..64).chain(first..end).chain([plain.buf.len() - 1]) {
                 let mut broken = CappedWriter { buf: plain.buf[..cut].to_vec(), limit: 1 << 20, exceeded: false };
                 let result = mtext_contents_binary(&doc, &mut broken);
-                if cut + 1 == plain.buf.len() {
-                    assert!(result.is_err());
+                if boundaries.contains(&cut) {
+                    between += 1;
+                    assert!(result.is_ok(), "version {version:?}: a cut between groups at {cut}: {result:?}");
+                } else {
+                    inside += 1;
+                    assert!(result.is_err(), "version {version:?}: a cut inside a group at {cut} is read as complete");
                 }
             }
+            assert!(inside > 100 && between > 10, "both kinds of cut are covered: {inside} and {between}");
         }
+        Ok(())
+    }
+
+    /// An MTEXT longer than the room left stops at the output limit: the groups before it are
+    /// written, and the value is not built whole first.
+    #[cfg(test)]
+    #[test]
+    fn mtext_contents_binary_stops_at_the_output_limit_within_a_value() -> acadrust::Result<()> {
+        let mut doc = acadrust::CadDocument::new();
+        let mut t = acadrust::MText::with_value("a^b\n".repeat(20_000), acadrust::Vector3::ZERO);
+        t.common.handle = acadrust::Handle::new(0x10);
+        doc.add_entity(acadrust::EntityType::MText(Box::new(t)))?;
+        let mut plain = CappedWriter { buf: Vec::new(), limit: 1 << 24, exceeded: false };
+        acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut plain)?;
+        let mut whole = CappedWriter { buf: plain.buf.clone(), limit: 1 << 24, exceeded: false };
+        mtext_contents_binary(&doc, &mut whole)?;
+        // The limit falls in the middle of the value, whose groups are most of the output.
+        let limit = whole.buf.len() / 2;
+        let mut out = CappedWriter { buf: plain.buf, limit, exceeded: false };
+        assert!(mtext_contents_binary(&doc, &mut out).is_err());
+        assert!(out.exceeded);
+        // Filled up to the last group that fit (a group is under 260 bytes), not left at the start.
+        assert!(out.buf.len() <= limit && out.buf.len() + 260 > limit, "{} of {limit}", out.buf.len());
         Ok(())
     }
 
