@@ -9,8 +9,9 @@ use craft_ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState, RowKind, RowSpec,
 };
 use craft_ui::testing::access::name;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Ui, Vec2};
+use egui::{Key, Modifiers, Ui, Vec2};
 
 /// The settings of the page, in order: the first three stand down the first column, the next two down the second, and
 /// the last in a group of its own.
@@ -121,7 +122,7 @@ fn a_drag_across_the_two_columns_of_a_preferences_group_sets_both() {
 }
 
 /// A drag to another group reaches no box of its own when the rows between do not lie on its way, so it cancels as any
-/// press released outside the box; a click still sets one box alone.
+/// press released outside the box; a click or Space still sets one box alone.
 #[trial]
 fn a_drag_that_reaches_no_box_of_its_preferences_group_changes_nothing() {
     let (mut fixture, checks) = page(PreferencesLayout::Paged, false);
@@ -136,4 +137,7 @@ fn a_drag_that_reaches_no_box_of_its_preferences_group_changes_nothing() {
     fixture.click(&below);
     fixture.settle();
     assert_eq!(checks.borrow().on, [false, false, true, false, false, false], "a click sets one box");
+    fixture.access(AccessActionKind::Focus, &below).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(checks.borrow().on, [false; 6], "Space clears the focused box alone");
 }
