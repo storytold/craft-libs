@@ -337,6 +337,33 @@ pub fn dashes_ok(path: &[Seg], dash: &[f64]) -> bool {
     len.is_finite() && len / period * dash.len() as f64 <= MAX_DASHES
 }
 
+/// How many lines [`flatten`] makes of the curve from `from` through (`x1`, `y1`), (`x2`, `y2`) to (`x3`, `y3`).
+fn curve_lines(from: (f64, f64), [x1, y1, x2, y2, x3, y3]: [f64; 6], tol: f64) -> usize {
+    let d = ((x1 - from.0).hypot(y1 - from.1) + (x2 - x1).hypot(y2 - y1) + (x3 - x2).hypot(y3 - y2)).max(0.0);
+    ((d / tol.max(0.05)).sqrt().ceil() as usize).clamp(1, 256)
+}
+
+/// How many segments [`flatten`] returns, without building them.
+pub fn flattened_len(path: &[Seg], tol: f64) -> usize {
+    let mut cur = (0.0, 0.0);
+    let mut len = 0usize;
+    for s in path {
+        len = len.saturating_add(match *s {
+            Seg::Curve(x1, y1, x2, y2, x3, y3) => {
+                let n = curve_lines(cur, [x1, y1, x2, y2, x3, y3], tol);
+                cur = (x3, y3);
+                n
+            }
+            Seg::Move(x, y) | Seg::Line(x, y) => {
+                cur = (x, y);
+                1
+            }
+            Seg::Close => 1,
+        });
+    }
+    len
+}
+
 /// A path with its curves replaced by line segments (`flattenpath`).
 pub fn flatten(path: &[Seg], tol: f64) -> Vec<Seg> {
     let mut out = Vec::with_capacity(path.len());
@@ -344,8 +371,7 @@ pub fn flatten(path: &[Seg], tol: f64) -> Vec<Seg> {
     for s in path {
         match *s {
             Seg::Curve(x1, y1, x2, y2, x3, y3) => {
-                let d = ((x1 - cur.0).hypot(y1 - cur.1) + (x2 - x1).hypot(y2 - y1) + (x3 - x2).hypot(y3 - y2)).max(0.0);
-                let n = ((d / tol.max(0.05)).sqrt().ceil() as usize).clamp(1, 256);
+                let n = curve_lines(cur, [x1, y1, x2, y2, x3, y3], tol);
                 for i in 1..=n {
                     let t = i as f64 / n as f64;
                     let mt = 1.0 - t;

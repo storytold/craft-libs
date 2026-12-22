@@ -111,6 +111,19 @@ fn huge_arc_checks_temporary_and_retained_memory_before_building_curves() {
     assert_eq!(content(&converted.pdf).lines().filter(|line| *line == "f").count(), 1);
 }
 
+#[test]
+fn flattenpath_charges_every_line_it_makes() {
+    // 20 curves long enough for the most lines each: 5,120 segments, far more than the memory allowed.
+    let body = "10 20 5 5 rectfill 0 0 moveto 20 { 0 9e5 9e5 9e5 9e5 0 curveto } repeat flattenpath";
+    let limits = Limits { memory: 100_000, keep_unpainted: true, ..Limits::default() };
+    let converted = eps_to_pdf(&eps(body), limits).unwrap();
+    assert!(converted.warnings.iter().any(|warning| warning == "out of memory"), "{:?}", converted.warnings);
+    let roomy = eps_to_pdf(&eps(&format!("{body} stroke")), Limits::default()).unwrap();
+    let lines = content(&roomy.pdf).lines().filter(|line| line.ends_with(" l")).count();
+    assert!(lines > 5000, "each line counted is made: {lines}");
+    assert!(roomy.memory > lines * std::mem::size_of::<crate::read::gstate::Seg>(), "{} bytes for {lines} lines", roomy.memory);
+}
+
 /// The data of each sampled function (`/FunctionType 0`) in a converted EPS.
 fn sampled_functions(pdf: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();

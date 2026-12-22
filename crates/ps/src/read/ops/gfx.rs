@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use crate::read::gstate::{Clip, DevColor, GState, M, MAX_PATH, Seg, Space, arc_curve_count, arc_curves, bbox, bounded_arc_sweep, flatten};
+use crate::read::gstate::{
+    Clip, DevColor, GState, M, MAX_PATH, Seg, Space, arc_curve_count, arc_curves, bbox, bounded_arc_sweep, flatten, flattened_len,
+};
 use crate::read::interp::{Interp, PsErr, R, SEG_BYTES, err, matrix_obj};
 use crate::read::obj::{Obj, PArr, PDict};
 use crate::read::pdf::{Ink, MAX_COLORANTS, MAX_SPOT_SPACES, Paint, SpotSpace, StrokeParams};
@@ -548,13 +550,15 @@ pub fn currentpoint(ip: &mut Interp) -> R {
 }
 
 pub fn flattenpath(ip: &mut Interp) -> R {
-    ip.charge_path(ip.gs.path.len().saturating_mul(16))?;
+    ip.charge_path(ip.gs.path.len())?;
     let tol = ip.gs.flat;
-    let flat = flatten(&ip.gs.path, tol);
-    if flat.len() > MAX_PATH {
+    // A curve becomes up to 256 lines, so the result is limited and charged before it is built.
+    let len = flattened_len(&ip.gs.path, tol);
+    if len > MAX_PATH {
         return err("limitcheck");
     }
-    ip.gs.path = flat;
+    ip.charge_path(len)?;
+    ip.gs.path = flatten(&ip.gs.path, tol);
     Ok(())
 }
 
