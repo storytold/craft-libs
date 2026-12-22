@@ -30,9 +30,27 @@ pub(crate) const MAX_CELLS: usize = 63;
 /// Word's default space left of a cell's text (5.4 pt), when the table doesn't say.
 const DEFAULT_GAP: f32 = 5.4;
 
-/// The TAPX sprms of row `ri` of `t` (of `rows`), for its row-end mark; `style_borders` are
-/// the borders of the table's style, for a table without its own.
-pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<Borders>) -> Grpprl {
+/// The TAPX sprms of row `ri` of `t` (of `rows`), for its row-end mark, in `room` bytes;
+/// `style_borders` are the borders of the table's style, for a table without its own.
+///
+/// A row with many cells leaves out what the format can do without, so its cells stay a table's:
+/// first the cell widths, which the cell edges give too, then the TC80s. A cell without a TC80 is
+/// a default one ([MS-DOC] TDefTableOperand), with the borders the table gives its cells.
+pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<Borders>, room: usize) -> Grpprl {
+    let [whole, without_widths, without_tc80s] =
+        [(true, true), (true, false), (false, false)].map(|(tc80s, cell_widths)| row_props(t, ri, rows, style_borders, tc80s, cell_widths));
+    if whole.0.len() <= room {
+        whole
+    } else if without_widths.0.len() <= room {
+        without_widths
+    } else {
+        without_tc80s
+    }
+}
+
+/// [`row_end`]'s sprms, with a TC80 for each cell and the cells' preferred widths or without. What
+/// may not fit comes last.
+fn row_props(t: &Table, ri: usize, rows: usize, style_borders: Option<Borders>, tc80s: bool, preferred_widths: bool) -> Grpprl {
     let mut g = Grpprl::default();
     let Some(row) = t.rows.get(ri) else { return g };
     let cells = &row.cells.get(..row.cells.len().min(MAX_CELLS)).unwrap_or(&[]);
@@ -114,7 +132,7 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     for e in &edges {
         body.extend_from_slice(&e.to_le_bytes());
     }
-    for (ci, cell) in cells.iter().enumerate() {
+    for (ci, cell) in cells.iter().enumerate().filter(|_| tc80s) {
         let mut grf: u16 = 0;
         match cell.props.vmerge {
             VMerge::Restart => grf |= 0x20 | 0x40,
@@ -138,6 +156,21 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     op.extend_from_slice(&body);
     g.raw(T_DEF_TABLE, &op);
 
+    // Vertical merges and alignment, for the readers that take them from sprms rather than from
+    // the TC80s.
+    for (ci, cell) in cells.iter().enumerate() {
+        let i = ci as u8;
+        match cell.props.vmerge {
+            VMerge::Restart => g.var(T_VERT_MERGE, &[i, 3]),
+            VMerge::Continue => g.var(T_VERT_MERGE, &[i, 1]),
+            VMerge::None => {}
+        }
+        if let Some(v) = cell.props.valign
+            && v != VAlign::Top
+        {
+            g.var(T_VERT_ALIGN, &[i, i + 1, valign_bits(Some(v)) as u8]);
+        }
+    }
     // Cell shading, in three arrays of up to 22 cells each.
     if cells.iter().any(|c| c.props.shading.is_some()) || tp.shading.is_some() {
         for (k, op) in T_DEF_TABLE_SHD.iter().enumerate() {
@@ -152,9 +185,8 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
             g.var(*op, &v);
         }
     }
-    // Per-cell preferred widths, vertical merges and alignment, for the readers that take them
-    // from sprms rather than from the TC80s.
-    for (ci, cell) in cells.iter().enumerate() {
+    // The cells' preferred widths, for the same readers.
+    for (ci, cell) in cells.iter().enumerate().filter(|_| preferred_widths) {
         let i = ci as u8;
         let mut op = vec![i, i + 1];
         if let Some(pct) = cell.props.width_pct {
@@ -165,16 +197,6 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
             op.extend_from_slice(&(twips(widths.get(ci).copied().unwrap_or(0.0)) as u16).to_le_bytes());
         }
         g.var(T_CELL_WIDTH, &op);
-        match cell.props.vmerge {
-            VMerge::Restart => g.var(T_VERT_MERGE, &[i, 3]),
-            VMerge::Continue => g.var(T_VERT_MERGE, &[i, 1]),
-            VMerge::None => {}
-        }
-        if let Some(v) = cell.props.valign
-            && v != VAlign::Top
-        {
-            g.var(T_VERT_ALIGN, &[i, i + 1, valign_bits(Some(v)) as u8]);
-        }
     }
     g
 }

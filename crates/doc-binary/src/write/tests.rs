@@ -661,6 +661,33 @@ fn a_table_ending_the_document_gets_a_paragraph_after_it() {
     assert_eq!(texts(&r), vec![String::new()]);
 }
 
+/// A row's properties have to fit in a page of paragraph properties: with many cells the row's
+/// cell edges are still there, so its cells stay a table's.
+#[test]
+fn a_table_with_many_columns_stays_a_table() {
+    use craft_wordmodel::Rgb;
+    for n in [12, 20, 63] {
+        let widths: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { 20.0 } else { 30.0 }).collect();
+        let mut top: Vec<Cell> = (0..n).map(|i| cell(&format!("a{i}"))).collect();
+        top[0].props.vmerge = VMerge::Restart;
+        top[1].props.shading = Some(Rgb(0xFF, 0xEE, 0));
+        let mut below: Vec<Cell> = (0..n).map(|i| cell(&format!("b{i}"))).collect();
+        below[0] = Cell { props: CellProps { vmerge: VMerge::Continue, ..Default::default() }, ..cell("") };
+        let mut t = table_of(widths.clone(), vec![top, below]);
+        t.props.borders = Some(Borders { top: Some(Border::single(0.5)), bottom: Some(Border::single(0.5)), ..Default::default() });
+        let mut d = Document::new();
+        d.body = vec![Arc::new(Block::Table(t)), para_block(para("after"))];
+        let r = round(&d);
+        let t = r.body[0].as_table().unwrap_or_else(|| panic!("{n} columns are a table"));
+        assert_eq!(t.rows.iter().map(|r| r.cells.len()).collect::<Vec<_>>(), [n, n]);
+        assert_eq!(t.grid, widths, "{n} columns");
+        assert_eq!((t.rows[0].cells[0].props.vmerge, t.rows[1].cells[0].props.vmerge), (VMerge::Restart, VMerge::Continue), "{n} columns");
+        assert_eq!(t.rows[0].cells[1].props.shading, Some(Rgb(0xFF, 0xEE, 0)), "{n} columns");
+        let last = t.rows[1].cells[n - 1].blocks[0].as_para().map(|p| p.plain_text());
+        assert_eq!(last, Some(format!("b{}", n - 1)));
+    }
+}
+
 #[test]
 fn rows_wider_than_the_format_keep_their_first_cells() {
     let cells: Vec<Cell> = (0..80).map(|i| cell(&format!("c{i}"))).collect();

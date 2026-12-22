@@ -535,9 +535,10 @@ impl<'d> Text<'d> {
                     self.paragraph(p, false, Some((mark, &in_table)));
                 }
             }
-            let tapx = tables::row_end(t, ri, rows, style_borders);
             let mut extra = Grpprl::default();
             grpprl::in_table(&mut extra, true);
+            let room = super::fkp::MAX_PAPX_GRPPRL.saturating_sub(extra.0.len());
+            let tapx = tables::row_end(t, ri, rows, style_borders, room);
             extra.extend(&tapx);
             self.mark(&Paragraph::new(), CELL, &extra);
         }

@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: wide tables in saved `.doc` files
+
+- Saving a table with many columns as `.doc` keeps it a table. From about 16 columns on, the row's definition did not fit in its record and was left out, and other apps showed all the cells' text run together in one paragraph.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
