@@ -2835,6 +2835,58 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "Enter picked the current family");
 }
 
+/// A keyboard lead in a fitted resizable popup belongs to the visible, scrollable list.
+#[trial]
+fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
+    use craft_ui::contract::SaveKey;
+
+    for kind in [FontPickerKind::Library, FontPickerKind::Plain] {
+        for resizable in [false, true] {
+            let catalog = catalog_of(&[INTER_REGULAR]);
+            let served: Vec<_> = (0..30).map(|i| format!("Zulu Fixture {i:02}")).collect();
+            let mut settings = FontPickerSettings::default();
+            let mut filters = FontFilters::default();
+            let selected = Rc::new(RefCell::new(Seen { family: "Inter".to_owned(), ..Seen::default() }));
+            let shown = Rc::clone(&selected);
+            let mut fx = Fixture::new(move |ui| {
+                ui.add_space(250.0);
+                let mut seen = shown.borrow_mut();
+                let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog)
+                    .kind(kind)
+                    .settings(Bind::bound(&mut settings))
+                    .filters(Bind::bound(&mut filters))
+                    .served(&served);
+                if resizable {
+                    picker = picker.remember_popup_size(SaveKey::new("font_picker_keyboard_viewport"));
+                }
+                let out = picker.show(ui);
+                match out.preview {
+                    Preview::Shows(family) => seen.preview = Some(family),
+                    Preview::Ended => seen.preview = None,
+                    _ => {}
+                }
+            });
+            fx.in_room(Room::Window);
+            fx.window(egui::vec2(780.0, 620.0)).settle();
+            open(&mut fx);
+            for _ in 0..12 {
+                fx.key(Key::ArrowDown, Modifiers::NONE).settle();
+            }
+            let active = selected.borrow().preview.clone().expect("the keyboard previews a family beyond the first rows");
+            assert!(active.starts_with("Zulu Fixture "), "the keyboard reached the served rows: {active}");
+            let row = fx.by_label(&active).expect("the active row is accessible").rect;
+            assert!(row.height() > 0.0, "the active row is visible in the list: {kind:?}, resizable={resizable}, {active}, {row:?}");
+            assert!(
+                fx.frame_clipped_shapes().iter().any(|(clip, shape)| {
+                    matches!(shape, egui::Shape::Text(text) if text.galley.job.text == active
+                    && row.contains(text.visual_bounding_rect().center()) && clip.contains(text.visual_bounding_rect().center()))
+                }),
+                "the active row's text is painted inside the viewport"
+            );
+        }
+    }
+}
+
 #[trial]
 fn reopening_a_scrolled_font_library_shows_recents_and_keeps_the_current_keyboard_choice() {
     assert_library_reopens_at_recents(false);
