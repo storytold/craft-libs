@@ -4,6 +4,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: footnotes in a saved ODT are numbered through the document
+- The ODT export always states where footnote numbers restart (`text:start-numbering-at`). LibreOffice restarts them on every page, and ignores the first number, when the file does not say.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

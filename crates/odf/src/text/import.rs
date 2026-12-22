@@ -1234,10 +1234,11 @@ fn notes_config(a: &Attrs) -> (bool, craft_wordmodel::section::NumFormat, craft_
     let fmt = super::styles::num_format(get(a, "style:num-format").unwrap_or("1"));
     let num_start =
         get(a, "text:start-value").and_then(|v| v.trim().parse::<u64>().ok()).map(|v| v.saturating_add(1).min(u64::from(MAX_NOTE_START)) as u32);
-    let num_restart = get(a, "text:start-numbering-at").map(|v| match v.trim() {
-        "page" => NoteRestart::EachPage,
-        "chapter" => NoteRestart::EachSect,
-        _ => NoteRestart::Continuous,
+    // Through the document is the default, so it is left unset: it is written always.
+    let num_restart = get(a, "text:start-numbering-at").and_then(|v| match v.trim() {
+        "page" => Some(NoteRestart::EachPage),
+        "chapter" => Some(NoteRestart::EachSect),
+        _ => None,
     });
     let pos = match (endnote, get(a, "text:footnotes-position").map(str::trim)) {
         (false, Some("document")) => Some(NotePos::DocEnd),

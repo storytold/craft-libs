@@ -1426,10 +1426,12 @@ fn notes_configuration(doc: &Document) -> String {
     for (class, fmt, pr) in
         [("footnote", doc.settings.footnote_format, &doc.settings.footnote_pr), ("endnote", doc.settings.endnote_format, &doc.settings.endnote_pr)]
     {
-        // Only what the document sets: the rest stays the reader's default.
+        // Only what the document sets, the rest being the reader's default, but where footnotes'
+        // numbers restart always: LibreOffice restarts them on each page when it isn't said.
         let start = pr.num_start.map(|n| format!(" text:start-value=\"{}\"", n.max(1) - 1)).unwrap_or_default();
         let restart = pr
             .num_restart
+            .or((class == "footnote").then(NoteRestart::default))
             .map(|r| {
                 let at = match r {
                     NoteRestart::EachPage => "page",

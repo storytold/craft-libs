@@ -89,6 +89,20 @@ fn page_settings_round_trip() {
     assert_eq!(settings(&import(&export(&plain).unwrap()).unwrap()), settings(&plain));
 }
 
+/// LibreOffice restarts footnotes' numbers on each page, and leaves out the first number, when a
+/// file doesn't say where they restart.
+#[test]
+fn footnotes_numbers_always_say_where_they_restart() {
+    let mut d = Document::new();
+    let footnotes = |d: &Document| {
+        let s = crate::text::tests::entry(&export(d).unwrap(), "styles.xml");
+        s.split("<text:notes-configuration").find(|c| c.contains("text:note-class=\"footnote\"")).unwrap().to_owned()
+    };
+    assert!(footnotes(&d).contains("text:start-numbering-at=\"document\""), "{}", footnotes(&d));
+    d.settings.footnote_pr.num_restart = Some(NoteRestart::EachPage);
+    assert!(footnotes(&d).contains("text:start-numbering-at=\"page\""), "{}", footnotes(&d));
+}
+
 #[test]
 fn hostile_page_settings_do_not_panic() {
     let styles = format!(
