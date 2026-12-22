@@ -517,7 +517,9 @@ pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u6
     #[cfg(target_os = "linux")]
     if let Some(wl) = state.wayland_clipboard() {
         state.begin_read();
-        return wl.read_marked(mime, marker, limit, state.read_deadline()).map_err(|error| wayland_read_error(error, limit));
+        let read = wl.read_marked(mime, marker, limit, state.read_deadline());
+        state.end_read();
+        return read.map_err(|error| wayland_read_error(error, limit));
     }
     let _ = (state, mime, marker, limit);
     Ok(None)
