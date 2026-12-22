@@ -45,7 +45,9 @@
 //! of an accident 2⁻⁴⁰⁶⁴). For the DSC-R1's key `63 be 01 3e` the 11932-byte block becomes a well-formed 101-entry
 //! directory (black `0x7300`, white balance `0x7303`, crop `0x74c3`).
 
-use craft_tiff::{ByteOrder, EntrySpan, Ifd, ParseOptions, decode_value, directory_entries, entry_span, tags as t};
+use std::ops::Range;
+
+use craft_tiff::{ByteOrder, DirectoryEntries, EntrySpan, Ifd, ParseOptions, decode_value, directory_entries, entry_span, tags as t};
 
 /// `SR2Private` tags.
 const SUBIFD_OFFSET: u16 = 0x7200;
@@ -215,22 +217,76 @@ struct PrivateFields {
 fn private_fields(bytes: &[u8], at: u64, order: ByteOrder) -> PrivateFields {
     let opts = ParseOptions::default();
     let Ok(dir) = directory_entries(bytes, at, order, false, opts.max_entries) else { return PrivateFields::default() };
-    let mut budget = opts.budget_for(bytes.len());
-    let (mut offset, mut length, mut key) = (None, None, None);
+    let [offset, length, key] = private_spans(bytes, &dir, order);
+    PrivateFields {
+        offset: offset.and_then(|s| first_number(bytes, &s, order)),
+        length: length.and_then(|s| first_number(bytes, &s, order)),
+        key: key.and_then(|s| four_bytes(bytes, &s, order)),
+    }
+}
+
+/// The entries [`private_fields`] reads the offset, length and key from: each tag's first entry the reader reads,
+/// within its value budget.
+fn private_spans(bytes: &[u8], dir: &DirectoryEntries, order: ByteOrder) -> [Option<EntrySpan>; 3] {
+    let mut budget = ParseOptions::default().budget_for(bytes.len());
+    let mut found = [None; 3];
     for p in dir.positions() {
         let Some(span) = entry_span(bytes, p, order, false, 0) else { continue };
         if span.len > budget {
             continue;
         }
         budget -= span.len;
-        match span.tag {
-            SUBIFD_OFFSET if offset.is_none() => offset = Some(first_number(bytes, &span, order)),
-            SUBIFD_LENGTH if length.is_none() => length = Some(first_number(bytes, &span, order)),
-            SUBIFD_KEY if key.is_none() => key = Some(four_bytes(bytes, &span, order)),
-            _ => {}
+        let slot = match span.tag {
+            SUBIFD_OFFSET => 0,
+            SUBIFD_LENGTH => 1,
+            SUBIFD_KEY => 2,
+            _ => continue,
+        };
+        if found[slot].is_none() {
+            found[slot] = Some(span);
         }
     }
-    PrivateFields { offset: offset.flatten(), length: length.flatten(), key: key.flatten() }
+    found
+}
+
+/// The ranges of the file [`SubIfd::read`] reads that `loaded` says are missing: the `SR2Private` directory's entry
+/// count, then its entries, then the values of its offset, length and key fields, then the block they locate. Each
+/// step is placed by the bytes of the one before, so only the first missing step is named. Empty once every step is
+/// loaded, or when there is no block to read.
+pub(crate) fn reads(bytes: &[u8], ifd0: &Ifd, order: ByteOrder, loaded: impl Fn(Range<usize>) -> bool) -> Vec<Range<usize>> {
+    let Some(at) = ifd0.bytes(t::DNG_PRIVATE_DATA).and_then(|b| order.read_u32(b, 0)) else { return Vec::new() };
+    let Ok(at) = usize::try_from(at) else { return Vec::new() };
+    let count = at..at.saturating_add(2);
+    if count.end > bytes.len() {
+        return Vec::new();
+    }
+    if !loaded(count.clone()) {
+        return vec![count];
+    }
+    let opts = ParseOptions::default();
+    let Ok(dir) = directory_entries(bytes, at as u64, order, false, opts.max_entries) else { return Vec::new() };
+    let table = count.end..count.end.saturating_add(dir.read().saturating_mul(12));
+    if !loaded(table.clone()) {
+        return vec![table];
+    }
+    // (`private_fields` reads the first value of the offset and length, up to eight bytes, and the key's first five)
+    let values: Vec<Range<usize>> = private_spans(bytes, &dir, order)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let start = usize::try_from(s.start).ok()?;
+            Some(start..start.saturating_add(usize::try_from(s.len.min(8)).ok()?))
+        })
+        .filter(|r| !loaded(r.clone()))
+        .collect();
+    if !values.is_empty() {
+        return values;
+    }
+    let fields = private_fields(bytes, at as u64, order);
+    let (Some(start), Some(len), Some(_)) = (fields.offset, fields.length, fields.key) else { return Vec::new() };
+    let Some(end) = start.checked_add(len).filter(|&end| len <= MAX_LEN && end <= bytes.len()) else { return Vec::new() };
+    let block = start..end;
+    if loaded(block.clone()) { Vec::new() } else { vec![block] }
 }
 
 /// The entry's first value as the reader's `u64` lookup reads it (an unsigned or non-negative integer), as a `usize`.

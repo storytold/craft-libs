@@ -324,6 +324,7 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         holes.insert(off.saturating_add(HEAD), len);
     }
     finish(len, loaded, &holes, &meta, || {
+        let format = crate::probe(bytes);
         #[cfg(feature = "arw")]
         {
             let mut w = Want::new(bytes, loaded);
@@ -334,11 +335,20 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
                     w.want(at(r.start), at(r.end));
                 }
             }
+            // An ARW's private directory and the encrypted block it locates are not TIFF metadata the walk follows, and
+            // may lie in strip bytes the plan skips: the ARW reader reads them for its black level and white balance.
+            if format == Some(RawFormat::Arw)
+                && let Some(ifd0) = tiff.ifds.first()
+            {
+                for r in crate::sr2::reads(bytes, ifd0, tiff.order, |r| loaded.contains(r.start as u64, r.end as u64)) {
+                    w.want(r.start as u64, r.end as u64);
+                }
+            }
             if let Some(plan) = w.into_plan() {
                 return plan;
             }
         }
-        match crate::probe(bytes) {
+        match format {
             Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
                 HeaderPlan::Whole("its header probe reads samples")
             }
@@ -743,6 +753,51 @@ mod tests {
                 assert!(loaded.total() < file.len() as u64, "file {i} was read whole");
                 assert_eq!(format!("{:?}", crate::probe_info(&buf)), format!("{whole:?}"), "file {i}, skipped bytes {fill}, preview plan {preview}");
             }
+        }
+    }
+
+    /// A Sony private directory (`DNGPrivateData` to the `SR2Private` IFD, and the encrypted `SR2SubIFD` it locates)
+    /// stored in strip bytes the tile walk does not read, here the first tile's padding: both plans load the
+    /// directory, its fields and the block, so the white balance stored only there is read, and still skip the rest.
+    #[cfg(feature = "arw")]
+    #[test]
+    fn arw6_private_directory_in_strip_padding_is_loaded() {
+        use crate::arw6_testenc::{Qis, arw6_file_private, one_tile_quantised};
+        let tiles = |first: Vec<u8>, second: Vec<u8>| [(0, 0, 64, 48, first), (64, 0, 64, 48, second)];
+        let (mut first, _) = one_tile_quantised(64, 48, 0, Qis::REAL);
+        first.resize(BULK as usize, 0);
+        let second = one_tile_quantised(64, 48, 3, Qis::REAL).0;
+        // the layout does not depend on the pointer's value: place the directory 128 KiB into the first tile
+        let (strip, _) = arw6_strip(&arw6_file_private(&tiles(first.clone(), second.clone()), 128, 48, 0));
+        let private = strip + 512 + 128 * 1024;
+        let mut file = arw6_file_private(&tiles(first, second), 128, 48, private as u32);
+        let start = private + 2 + 3 * 12 + 4;
+        let block = crate::sr2::tests::block(start, &[(0x7313, 3, &[2048, 1024, 1024, 1536])], craft_tiff::ByteOrder::Little);
+        let mut dir = vec![3, 0];
+        for (tag, kind, value) in
+            [(0x7200u16, 4u16, (start as u32).to_le_bytes()), (0x7201, 4, (block.len() as u32).to_le_bytes()), (0x7221, 7, [0x11, 0x22, 0x33, 0x44])]
+        {
+            dir.extend(tag.to_le_bytes());
+            dir.extend(kind.to_le_bytes());
+            dir.extend(if kind == 7 { 4u32 } else { 1 }.to_le_bytes());
+            dir.extend(value);
+        }
+        dir.extend([0; 4]);
+        dir.extend(&block);
+        file[private..private + dir.len()].copy_from_slice(&dir);
+        let whole = crate::probe_info(&file).unwrap();
+        assert!(whole.wb_multipliers.is_some(), "the fixture's white balance is in the SR2SubIFD");
+        for (fill, preview) in [(0, false), (0xff, false), (0, true), (0xff, true)] {
+            let (plan, buf, loaded) = run_plan(&file, 16, fill, preview);
+            assert_eq!(plan, HeaderPlan::Ready, "skipped bytes {fill}, preview plan {preview}");
+            let info = crate::probe_info(&buf);
+            assert_eq!(info.as_ref().ok().and_then(|i| i.wb_multipliers), whole.wb_multipliers, "skipped bytes {fill}, preview plan {preview}");
+            // (the directory's entries, and the block; not the next-IFD pointer between them, which the reader skips)
+            assert!(loaded.contains(private as u64, (start - 4) as u64), "skipped bytes {fill}, preview plan {preview}");
+            assert!(loaded.contains(start as u64, (start + block.len()) as u64), "skipped bytes {fill}, preview plan {preview}");
+            assert!(!loaded.overlaps((private - 4096) as u64, private as u64), "padding before the directory was loaded");
+            assert!(loaded.total() < file.len() as u64, "the file was read whole");
+            assert_eq!(format!("{info:?}"), format!("{:?}", crate::probe_info(&file)), "skipped bytes {fill}, preview plan {preview}");
         }
     }
 

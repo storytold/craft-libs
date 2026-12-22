@@ -380,20 +380,33 @@ pub(crate) fn encode_tile(t: &TileSpec) -> Vec<u8> {
 /// A little-endian ARW6 TIFF: IFD0 (Sony, ILCE-7RM6) + a SubIFD with the strip = tile table, zero padding to 512,
 /// then the tiles `(x, y, w, h, bytes)` back to back.
 pub(crate) fn arw6_file(tiles: &[(usize, usize, usize, usize, Vec<u8>)], width: usize, height: usize) -> Vec<u8> {
-    arw6_file_with(tiles, width, height, true, 14)
+    arw6_file_with(tiles, width, height, true, 14, None)
 }
 
 /// [`arw6_file`] with another BitsPerSample.
 pub(crate) fn arw6_file_bits(tiles: &[(usize, usize, usize, usize, Vec<u8>)], width: usize, height: usize, bits: u16) -> Vec<u8> {
-    arw6_file_with(tiles, width, height, true, bits)
+    arw6_file_with(tiles, width, height, true, bits, None)
 }
 
 /// [`arw6_file`] without the WhiteLevel tag.
 pub(crate) fn arw6_file_no_white(tiles: &[(usize, usize, usize, usize, Vec<u8>)], width: usize, height: usize) -> Vec<u8> {
-    arw6_file_with(tiles, width, height, false, 14)
+    arw6_file_with(tiles, width, height, false, 14, None)
 }
 
-fn arw6_file_with(tiles: &[(usize, usize, usize, usize, Vec<u8>)], width: usize, height: usize, white: bool, bits: u16) -> Vec<u8> {
+/// [`arw6_file`] whose IFD0 has a `DNGPrivateData` pointing at file offset `private` (its four bytes inline, so the
+/// layout is the same for every offset).
+pub(crate) fn arw6_file_private(tiles: &[(usize, usize, usize, usize, Vec<u8>)], width: usize, height: usize, private: u32) -> Vec<u8> {
+    arw6_file_with(tiles, width, height, true, 14, Some(private))
+}
+
+fn arw6_file_with(
+    tiles: &[(usize, usize, usize, usize, Vec<u8>)],
+    width: usize,
+    height: usize,
+    white: bool,
+    bits: u16,
+    private: Option<u32>,
+) -> Vec<u8> {
     let mut strip = (tiles.len() as u32).to_le_bytes().to_vec();
     strip.extend([0; 4]);
     let mut offset = 512u64;
@@ -426,6 +439,9 @@ fn arw6_file_with(tiles: &[(usize, usize, usize, usize, Vec<u8>)], width: usize,
     ifd0.set(t::MAKE, Value::Ascii("SONY".into()));
     ifd0.set(t::MODEL, Value::Ascii("ILCE-7RM6".into()));
     ifd0.set(t::ORIENTATION, Value::Short(vec![1]));
+    if let Some(at) = private {
+        ifd0.set(t::DNG_PRIVATE_DATA, Value::Byte(at.to_le_bytes().to_vec()));
+    }
     ifd0.add_sub_ifd(raw);
     TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap()
 }
