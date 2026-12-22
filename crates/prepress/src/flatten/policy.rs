@@ -580,10 +580,12 @@ pub(super) fn prepare(
     let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
     let mut trace = cut.trace;
     let asked = |t: &RegionTrace| if t.piece.leaf.is_smooth() { gradient_dpi } else { line_dpi };
-    // Difference and Exclusion can put ink on plates that no paint names.
+    // Difference and Exclusion can put ink on plates that no paint names. In the page group they
+    // act as Normal on spot inks.
     for (region, from) in flat.complex.iter().zip(&mut trace.complex) {
         if region.items.iter().filter_map(|&i| list.items.get(i)).any(inks_every_plate) {
-            from.piece.leaf.inks.extend(list.inks.iter().map(|(id, _)| id));
+            let plates = list.inks.iter().map(|(id, _)| id).filter(|id| settings.blending == Blending::OnPaper || !process::is_spot(*id));
+            from.piece.leaf.inks.extend(plates);
         }
     }
     let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };

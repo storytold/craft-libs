@@ -19,7 +19,7 @@ use craft_prepress::flatten::kurbo::{Affine, Point, Rect, Shape};
 use craft_prepress::flatten::write::draw;
 use craft_prepress::flatten::{
     BlendMode, FillItem, FillRule, FlattenOptions, FlattenPagesOptions, FlattenSettings, GradientGeometry, GroupItem, ImageItem, ImageSpace, Item,
-    Paint, flatten_pages,
+    OverLimit, Paint, flatten_pages,
 };
 use craft_prepress::{Blending, CmsConversion, InkColor, InkId, InkSet, Options, Overprint, Plates, plates, plates_in_bands_with, plates_with};
 use craft_testkit::rng::XorShift64;
@@ -251,6 +251,42 @@ fn an_overprinting_picture_at_an_opacity_leaves_the_ink_under_it() {
     let got = read(&films, &inks, (8, 8));
     let want = [0.6, 0.0, 0.48, 0.0].map(|v| v * 255.0);
     assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() <= TOLERANCE), "{got:?}, expected {want:?}");
+}
+
+#[test]
+fn a_picture_in_difference_counts_no_spot_it_puts_no_ink_of() {
+    let inks = inks(5);
+    let id = |i: usize| inks.iter().nth(i).unwrap().0;
+    let square = |x: f64, y: f64, side: f64| Rect::new(x, y, x + side, y + side).to_path(0.1);
+    let fill = |path, paint| Item::Fill(FillItem { path, rule: FillRule::NonZero, paint, overprint: Overprint::default() });
+    let tint = |i, t| InkColor::Tints(vec![(id(i), t)]);
+    let geometry =
+        GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
+    let shade = Paint::Gradient { stops: vec![(0.0, tint(1, 1.0)), (1.0, tint(1, 0.5))], geometry };
+    let veil = GroupItem {
+        opacity: 1.0,
+        blend: BlendMode::Difference,
+        isolated: false,
+        knockout: false,
+        clip: None,
+        clip_rule: FillRule::NonZero,
+        mask: None,
+        actual_text: None,
+        children: vec![fill(square(10.0, 10.0, 80.0), shade)],
+    };
+    // The page has nine inks, the picture four.
+    let beside = (0..5).map(|i| fill(square(120.0, 10.0 + 20.0 * i as f64, 10.0), Paint::Solid(tint(4 + i, 1.0))));
+    let items: Vec<Item> = [fill(square(10.0, 10.0, 80.0), Paint::Solid(tint(0, 1.0))), Item::Group(veil)].into_iter().chain(beside).collect();
+    let source = pdf(&items, &inks);
+    let [kept, limited] = [OverLimit::Fail, OverLimit::ToProcess].map(|over_limit| {
+        let settings = FlattenSettings { over_limit, blending: Blending::PageGroup, ..FlattenSettings::default() };
+        let opts = FlattenPagesOptions { settings, version: PdfVersion::Pdf14, ..FlattenPagesOptions::default() };
+        let (out, report) = flatten_pages(&source, &opts, &mut |_, _| {}).unwrap();
+        assert_eq!(report.regions[0].1.spots.regions, 0);
+        read(&plates_with(&out, 0, 36.0, &Options::default(), Blending::PageGroup).unwrap(), &inks, (4, 4))
+    });
+    assert!(kept[2] > 200.0, "{kept:?}");
+    assert_eq!(kept, limited);
 }
 
 /// A page of 40 x 40 points: 100% cyan, then form `/A`, an isolated group with `cs` in its group
