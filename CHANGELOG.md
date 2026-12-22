@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: artboard Size preset groups and the stored preset
+
+- `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
+  `ArtboardProperties` draws a separator line before it.
+- `ArtboardBar::preset` and `ArtboardProperties::preset` take the target's stored preset name. When two presets share
+  a size, Size shows the stored one; it showed the first preset of that size.
+- `ArtboardBarOutput::preset` reports the index of the preset picked from Size, as `ArtboardPropertiesOutput::preset`
+  does, so the app can store its name on the board.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,

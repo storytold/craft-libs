@@ -22,6 +22,8 @@ pub(crate) mod label_hit_area_tests;
 #[cfg(test)]
 pub(crate) mod label_selected_width_tests;
 pub(crate) mod overlay;
+#[cfg(test)]
+pub(crate) mod preset_list_tests;
 pub(crate) mod properties;
 #[cfg(test)]
 pub(crate) mod smart_guides_tests;
@@ -88,13 +90,43 @@ pub struct ArtboardPreset {
     pub name: String,
     /// In document pixels.
     pub size: Size,
+    /// The preset starts a group: the Size list draws a separator line before it ([`ArtboardPreset::separated`]).
+    pub separated: bool,
 }
 
 impl ArtboardPreset {
     /// A preset named `name` of `size`.
     pub fn new(name: impl Into<String>, size: Size) -> Self {
-        ArtboardPreset { name: name.into(), size }
+        ArtboardPreset { name: name.into(), size, separated: false }
     }
+
+    /// The preset is the first of a group: the Size list draws a separator line before it (after Custom, for the
+    /// first preset).
+    #[must_use]
+    pub fn separated(mut self) -> Self {
+        self.separated = true;
+        self
+    }
+}
+
+/// The Size list's entries: Custom (`None`), then each preset as its index, with a separator before each preset that
+/// starts a group.
+pub(crate) fn preset_entries(custom: craft_ui::runtime::env::Label, presets: &[ArtboardPreset]) -> Vec<craft_ui::contract::Entry<Option<usize>>> {
+    let mut entries = vec![craft_ui::contract::Entry::new(None, custom)];
+    for (i, preset) in presets.iter().enumerate() {
+        if preset.separated {
+            entries.push(craft_ui::contract::Entry::separator());
+        }
+        entries.push(craft_ui::contract::Entry::new(Some(i), preset.name.clone()));
+    }
+    entries
+}
+
+/// The preset the Size list shows for `size`: the one named `name` (the target's stored preset) when it has that
+/// size, else the first preset of that size, else none (Custom). Two presets may share a size.
+pub(crate) fn current_preset(presets: &[ArtboardPreset], size: Size, name: Option<&str>) -> Option<usize> {
+    let named = name.and_then(|name| presets.iter().position(|preset| preset.name == name && preset.size == size));
+    named.or_else(|| presets.iter().position(|preset| preset.size == size))
 }
 
 /// Which product's rules the control and the tool follow.

@@ -1,13 +1,13 @@
 //! [`ArtboardBar`]: the members the Artboard tool adds to the app's options `Bar`.
 
 use super::background::background_cells;
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, current_preset, preset_entries};
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_ui::bars::{AlignAction, BarItem, BarItems, ItemDisplay};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{Bind, Entry, NoValue, Outcome, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use craft_ui::contract::{Bind, NoValue, Outcome, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
 use craft_ui::menu::{Menu, MenuItem};
@@ -44,6 +44,8 @@ pub struct ArtboardBarOutput {
     pub background: Option<ArtboardBackground>,
     /// The request for the app's colour picker.
     pub pick_color: Option<ColorRequest>,
+    /// The index of the size preset picked from the Size select this pass, so the app can store its name.
+    pub preset: Option<usize>,
 }
 
 impl Outcome for ArtboardBarOutput {
@@ -55,15 +57,16 @@ impl Outcome for ArtboardBarOutput {
 }
 
 /// The members the Artboard tool adds to the options bar, in PhotoCraft's order: the Size preset (Custom, then the
-/// app's presets), W and H (1 to 300,000 px), Make Portrait (shown only while the size is wider than tall), Make
-/// Landscape (only while taller than wide; both are off for the next board), the Background cells, a rule, Add New
-/// Artboard ([`ArtboardCommand::AddNew`]), a rule and the Align menu button. Each member is a Tab stop in the bar's
-/// order.
+/// app's presets, a separator before each preset that starts a group), W and H (1 to 300,000 px), Make Portrait
+/// (shown only while the size is wider than tall), Make Landscape (only while taller than wide; both are off for the
+/// next board), the Background cells, a rule, Add New Artboard ([`ArtboardCommand::AddNew`]), a rule and the Align
+/// menu button. Each member is a Tab stop in the bar's order.
 #[must_use = "show the members with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct ArtboardBar<'a> {
     target: ArtboardBarTarget<'a>,
     presets: &'a [ArtboardPreset],
+    preset: Option<&'a str>,
 }
 
 /// What the bar edits: a selected board, or the next board to place.
@@ -92,7 +95,14 @@ impl ArtboardBarTarget<'_> {
 impl<'a> ArtboardBar<'a> {
     /// The members for `target` with the app's `presets`.
     pub fn new(target: ArtboardBarTarget<'a>, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardBar { target, presets }
+        ArtboardBar { target, presets, preset: None }
+    }
+
+    /// The name of the preset the target was last given (a board's stored preset). When that preset has the shown
+    /// size, Size shows it; otherwise Size shows the first preset of that size, so two presets of one size stay apart.
+    pub fn preset(mut self, name: Option<&'a str>) -> Self {
+        self.preset = name;
+        self
     }
 
     /// Adds the members to the bar's row.
@@ -103,16 +113,17 @@ impl<'a> ArtboardBar<'a> {
             ArtboardBarTarget::Next { size, background } => (size, background, false),
         };
         let mut out = EditEvents::new();
-        // The preset the size matches, else Custom.
-        let mut entries = vec![Entry::new(None, words.custom.clone())];
-        entries.extend(self.presets.iter().enumerate().map(|(i, preset)| Entry::new(Some(i), preset.name.clone())));
-        let current = self.presets.iter().position(|preset| preset.size == shown);
+        let mut preset_picked = None;
+        // The stored preset when it has the shown size, else the first preset of that size, else Custom.
+        let entries = preset_entries(words.custom.clone(), self.presets);
+        let current = current_preset(self.presets, shown, self.preset);
         Field::new(words.size.clone()).show(ui, |ui, _| {
             let pick = Select::new(words.size.clone(), Bind::given(current), &entries).show(ui);
             if let Some(Some(i)) = pick.value().copied()
                 && let Some(preset) = self.presets.get(i)
             {
                 out = pick.events.map(|_| preset.size);
+                preset_picked = Some(i);
             }
         });
         let side = |ui: &mut Ui, caption: &craft_ui::runtime::env::Label, name: &craft_ui::runtime::env::Label, value: f64, width: bool| {
@@ -161,6 +172,6 @@ impl<'a> ArtboardBar<'a> {
             MenuItem::new(words.distribute_heights.clone()).enabled(false).show(ui);
         });
         let cells = cells.unwrap_or_default();
-        ArtboardBarOutput { response, size: size_events, background: cells.picked, pick_color: cells.pick_color }
+        ArtboardBarOutput { response, size: size_events, background: cells.picked, pick_color: cells.pick_color, preset: preset_picked }
     }
 }
