@@ -386,6 +386,21 @@ impl Walker<'_> {
     }
 }
 
+/// The sample table entry of a frame in the Cluster with index `cluster`.
+pub(super) fn sample(f: &FrameRef, cluster: u32) -> Sample {
+    Sample {
+        offset: f.offset,
+        size: f.size,
+        pts: f.pts,
+        duration: f.duration,
+        keyframe: f.keyframe,
+        cluster,
+        block_offset: f.block_offset,
+        lace: f.lace,
+        addition: f.addition,
+    }
+}
+
 fn add_blocks(file: &mut MkvFile, cluster: u32, blocks: &[BlockRef]) {
     let scale = file.info.timestamp_scale;
     let mut frames: Vec<FrameRef> = Vec::new();
@@ -398,17 +413,7 @@ fn add_blocks(file: &mut MkvFile, cluster: u32, blocks: &[BlockRef]) {
             if f.keyframe {
                 t.sync.push(t.samples.len() as u32);
             }
-            t.samples.push(Sample {
-                offset: f.offset,
-                size: f.size,
-                pts: f.pts,
-                duration: f.duration,
-                keyframe: f.keyframe,
-                cluster,
-                block_offset: f.block_offset,
-                lace: f.lace,
-                addition: f.addition,
-            });
+            t.samples.push(sample(f, cluster));
         }
     }
 }
