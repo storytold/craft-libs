@@ -22,6 +22,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the press, and `runtime::pointer::press_number` numbers the presses of any button the app's windows took, so a
   component can tell whether two presses came one right after the other.
 
+### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
+
+- `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
+  footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
+  buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
+  was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,

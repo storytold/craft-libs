@@ -13,7 +13,7 @@ use craft_ui::dialog::{
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Direction, Label};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -3312,8 +3312,8 @@ fn a_start_footer_asks_cancel_dont_save_save() {
 }
 
 /// The rects of a dialog's footer content ("Import…") and its Cancel and OK, and the dialog's, with the app's
-/// `DialogFooterLook` when `look` names one.
-fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, Rect, Rect, Rect) {
+/// `DialogFooterLook` when `look` names one, under an interface that reads in `direction`.
+fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>, direction: Direction) -> (Rect, Rect, Rect, Rect) {
     let mut fixture = Fixture::new(|ui| {
         let mut open = true;
         Dialog::new("Preset Manager")
@@ -3329,7 +3329,7 @@ fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, 
     if let Some(look) = look {
         fixture.root_value(look);
     }
-    fixture.os(Os::Linux);
+    fixture.os(Os::Linux).direction(direction);
     fixture.settle();
     let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
     let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
@@ -3340,11 +3340,63 @@ fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, 
 #[trial]
 fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
     for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
-        let (dialog, import, cancel, ok) = leading_footer(look);
+        let (dialog, import, cancel, ok) = leading_footer(look, Direction::Ltr);
         assert!(import.left() - dialog.left() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
         assert!(dialog.right() - ok.right() < 20.0, "{look:?}: the buttons at the end edge: {ok:?} in {dialog:?}");
         assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
         assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
+    }
+}
+
+/// Under a right-to-left interface the footer content stands at the right, its start edge, and the buttons at the left.
+#[trial]
+fn a_dialogs_footer_content_and_buttons_change_edges_under_a_right_to_left_interface() {
+    for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
+        let (dialog, import, cancel, ok) = leading_footer(look, Direction::Rtl);
+        assert!(dialog.right() - import.right() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
+        assert!(cancel.left().min(ok.left()) - dialog.left() < 20.0, "{look:?}: the buttons at the end edge: {cancel:?} {ok:?} in {dialog:?}");
+        assert!(import.left() - cancel.right().max(ok.right()) > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?} {ok:?}");
+    }
+}
+
+/// A dialog that gains and loses a footer button beside its footer content keeps every button inside it, and comes to
+/// rest: the room held between the two groups follows what the buttons need now, not the width they had before.
+#[trial]
+fn a_dialog_that_gains_a_footer_button_beside_its_footer_content_keeps_its_buttons_inside() {
+    for os in [Os::Linux, Os::Mac, Os::Windows] {
+        let more = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&more);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let buttons = [
+                FooterButton::new("OK", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+                FooterButton::new("Refresh Items", DialogRole::Other),
+            ];
+            let toggle = shown.get().then(|| FooterButton::new("Show Shared Options", DialogRole::Other));
+            Dialog::new("Preset Manager")
+                .opened(Bind::bound(&mut open))
+                .buttons(buttons.into_iter().chain(toggle))
+                .footer(|ui, _| {
+                    craft_ui::buttons::Button::new("Import…").show(ui);
+                })
+                .show(ui, |ui, _| {
+                    Text::new("Presets").show(ui);
+                });
+        });
+        fixture.os(os).room(vec2(900.0, 700.0)).settle();
+        for step in [false, true, false, true] {
+            more.set(step);
+            fixture.settle();
+            let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+            let labels = ["OK", "Cancel", "Refresh Items"].into_iter().chain(step.then_some("Show Shared Options"));
+            for label in labels {
+                let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} button")).rect;
+                assert!(dialog.contains_rect(button), "{os:?}, a button more {step}: {label} at {button:?} lies outside the dialog {dialog:?}");
+            }
+            assert_eq!(fixture.passes(), 1, "{os:?}, a button more {step}: the footer comes to rest");
+            assert!(!fixture.repaint_requested(), "{os:?}, a button more {step}: the footer at rest asks for no repaint");
+        }
     }
 }
 
