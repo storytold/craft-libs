@@ -93,6 +93,7 @@ craft-video = { workspace = true, optional = true }
 exr = { version = "1.73", default-features = false, features = ["rayon"], optional = true }
 
 [dev-dependencies]
+craft-heif = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 craft-media-testkit = { workspace = true }
