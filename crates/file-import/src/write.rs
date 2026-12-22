@@ -150,10 +150,25 @@ pub fn write_vector(extension: &str, scene: &OutputScene) -> Result<Vec<u8>, Err
 
 /// Encode an RGBA image using the writer selected by its extension.
 pub fn write_raster(extension: &str, width: u32, height: u32, rgba: &[u8], jpeg_quality: u8) -> Result<Vec<u8>, Error> {
+    write_raster_with_dpi(extension, width, height, rgba, jpeg_quality, None)
+}
+
+/// Encode an RGBA image using the writer selected by its extension, embedding physical
+/// resolution (`dpi`) in PNG `pHYs` or JPEG JFIF/EXIF metadata when supplied.
+pub fn write_raster_with_dpi(
+    extension: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    jpeg_quality: u8,
+    dpi: Option<(f32, f32)>,
+) -> Result<Vec<u8>, Error> {
     let pixels = craft_raster_codecs::common::Pixels::from_raw(width, height, rgba.to_vec()).ok_or(Error::InvalidGeometry)?;
     match writer_format_for_extension(extension).ok_or_else(|| Error::Write(format!("no writer for .{extension}")))? {
-        WriteFormat::Png => craft_raster_codecs::common::encode_png(&pixels).map_err(|error| Error::Write(error.to_string())),
-        WriteFormat::Jpeg => craft_raster_codecs::common::encode_jpeg(&pixels, jpeg_quality).map_err(|error| Error::Write(error.to_string())),
+        WriteFormat::Png => craft_raster_codecs::common::encode_png_with_dpi(&pixels, dpi).map_err(|error| Error::Write(error.to_string())),
+        WriteFormat::Jpeg => {
+            craft_raster_codecs::common::encode_jpeg_with_dpi(&pixels, jpeg_quality, dpi).map_err(|error| Error::Write(error.to_string()))
+        }
         _ => Err(Error::Write("vector output requires paths".into())),
     }
 }
@@ -669,5 +684,21 @@ mod image_tests {
             assert!(!bad.is_valid());
             assert!(write_pdf_pages(&[page(vec![bad])]).is_err());
         }
+    }
+
+    #[test]
+    fn write_raster_with_dpi_roundtrips_png_and_jpeg_density() {
+        let rgba = vec![128u8; 709 * 473 * 4];
+        for (ext, name) in [("png", "board.png"), ("jpg", "board.jpg")] {
+            let bytes = write_raster_with_dpi(ext, 709, 473, &rgba, 90, Some((300.0, 300.0))).unwrap();
+            let crate::Imported::Raster(img) = crate::import(name, &bytes, crate::Limits::default()).unwrap() else {
+                panic!("expected raster import for {ext}");
+            };
+            assert_eq!((img.width, img.height), (709, 473), "{ext}");
+            let (xdpi, ydpi) = img.dpi.unwrap_or_else(|| panic!("{ext} dropped DPI metadata"));
+            assert!((xdpi - 300.0).abs() < 0.5 && (ydpi - 300.0).abs() < 0.5, "{ext} dpi={:?}", img.dpi);
+        }
+        assert!(write_raster_with_dpi("png", 4, 4, &[0u8; 64], 90, Some((0.0, 300.0))).is_err());
+        assert!(write_raster_with_dpi("jpg", 4, 4, &[0u8; 64], 90, Some((f32::NAN, 300.0))).is_err());
     }
 }
