@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-latex: a `%` in an address no longer swallows the rest of the document
+
+- `\url`, `\nolinkurl` and `\href` keep a `%` or `$` in their address (`\url{https://e.com/Caf%C3%A9}`). The `%` was read as a comment that took the closing brace with it, so everything after it became part of the address.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
