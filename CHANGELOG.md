@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-review: balloon cards show minute-precision timestamps and wrap captions
+
+- **Breaking change:** `CommentRow::when` now returns `date_time_minutes_text` (minute precision, `DateStyle::DATE_TIME`) for `CardActions::Buttons` (balloon cards) instead of `age_text`. Inline cards (`CardActions::Inline`) keep `date_time_text` (second precision). Caption wrap changed from `Wrap::Elide` to `Wrap::Wrap` for balloon cards.
+- Apps that read `CommentRow::when` for balloon cards will see a different format (e.g., "Dec 15, 2026, 3:12 PM" vs "Just now").
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
@@ -68,6 +73,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
   `FontFileError::NotAFont`.
 - `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
+
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 

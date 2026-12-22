@@ -3,11 +3,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use craft_i18n::{DateStyle, DateTime, TimeZone};
 use craft_pages::ui::PlacedPage;
 use craft_review::comments::{CommentAnchor, CommentMessage, CommentThread, ThreadId};
 use craft_review::ui::{BalloonItem, BalloonPlace, CommentBalloons, CommentEdit, CommentsPanelState, CommentsWords};
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::runtime::env::Direction;
+use craft_ui::runtime::env::{Direction, Env};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -33,6 +34,10 @@ fn thread(id: u64, text: &str) -> CommentThread {
         locked: false,
         resolved: false,
     }
+}
+
+fn reply(author: &str, text: &str, created: i64) -> CommentMessage {
+    CommentMessage { author: author.into(), created, modified: None, text: text.into(), reactions: Vec::new(), read: true, deletable: true }
 }
 
 /// A panel state with thread `id` selected.
@@ -400,4 +405,108 @@ fn balloons_stack_without_overlap_clip_long_bodies_and_keep_the_next_card_in_vie
     let card = rtl.card(1);
     let body = rtl.fixture.texts().iter().find(|text| text.text == "الهامش ضيق").expect("the right-to-left body").clone();
     assert!(body.rect.max.x >= card.max.x - pad - 0.5, "a right-to-left card's text starts at its right edge: {:?} in {card:?}", body.rect);
+}
+
+/// Balloons show the local date and minute on the root and on each reply, even after a week, and omit it for an
+/// undated message.
+#[trial]
+fn balloons_show_the_local_date_and_minute_on_the_root_and_each_reply() {
+    const STAMP: i64 = 1_800_000_045;
+    const REPLY_STAMP: i64 = STAMP + 20 * 60;
+    const LATER: i64 = STAMP + 30 * 24 * 60 * 60;
+
+    let mut first = thread(1, "Root body");
+    first.messages[0].created = STAMP;
+    first.messages.push(reply("Bo", "Reply body", REPLY_STAMP));
+    let threads = [(first, 100.0)];
+    let expected = Rc::new(RefCell::new(None));
+    let shown = expected.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let dates = env.dates();
+        *shown.borrow_mut() = Some((
+            dates.format(DateTime::from_unix(STAMP, TimeZone::Local), DateStyle::DATE_TIME),
+            dates.format(DateTime::from_unix(REPLY_STAMP, TimeZone::Local), DateStyle::DATE_TIME),
+            dates.format(DateTime::from_unix(STAMP, TimeZone::Local), DateStyle::DATE),
+        ));
+        let pages = [page()];
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
+        let mut state = CommentsPanelState::default();
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state).place(BalloonPlace::Column).now(Some(LATER)).show(ui);
+    });
+    fixture.room(room()).settle();
+    let (root, reply_stamp, date_only) = expected.borrow().clone().expect("formatted timestamps");
+    assert_ne!(root, reply_stamp, "the root and reply show distinct timestamps");
+    assert_ne!(root, date_only, "the timestamp keeps the time of day after a week");
+    let texts = fixture.texts();
+    assert!(texts.iter().any(|run| run.text == root && !run.elided), "the root timestamp is painted: {texts:?}");
+    assert!(texts.iter().any(|run| run.text == reply_stamp && !run.elided), "the reply timestamp is painted: {texts:?}");
+
+    let mut undated = thread(2, "Undated body");
+    undated.messages.push(reply("Bo", "Undated reply", 0));
+    let threads = [(undated, 100.0)];
+    let epoch = Rc::new(RefCell::new(None));
+    let shown = epoch.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        *shown.borrow_mut() = Some(env.dates().format(DateTime::from_unix(0, TimeZone::Local), DateStyle::DATE_TIME));
+        let pages = [page()];
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
+        let mut state = CommentsPanelState::default();
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state).place(BalloonPlace::Column).now(Some(STAMP)).show(ui);
+    });
+    fixture.room(room()).settle();
+    let epoch = epoch.borrow().clone().expect("the epoch timestamp");
+    let texts = fixture.texts();
+    assert!(texts.iter().any(|run| run.text == "Undated body"), "the undated body is painted");
+    assert!(texts.iter().any(|run| run.text == "Undated reply"), "the undated reply is painted");
+    assert!(texts.iter().all(|run| run.text != epoch), "an undated message shows no timestamp: {texts:?}");
+    assert!(texts.iter().all(|run| run.text != "Just now"), "an undated message shows no relative age: {texts:?}");
+}
+
+/// At the narrow dock width the balloon timestamp wraps in full and the card grows to keep the next card below it.
+#[trial]
+fn a_narrow_balloon_wraps_the_timestamp_instead_of_cutting_it() {
+    const STAMP: i64 = 1_800_000_045;
+    const REPLY_STAMP: i64 = STAMP + 20 * 60;
+
+    let mut first = thread(1, "First body");
+    first.messages[0].created = STAMP;
+    let mut second = thread(2, "Second body");
+    second.messages[0].created = STAMP;
+    second.messages.push(reply("Bo", "Reply body", REPLY_STAMP));
+    let threads = [(first, 100.0), (second, 110.0)];
+    let expected = Rc::new(RefCell::new(None));
+    let shown = expected.clone();
+    let cards = Rc::new(RefCell::new(Vec::new()));
+    let shown_cards = cards.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let dates = env.dates();
+        *shown.borrow_mut() = Some((
+            dates.format(DateTime::from_unix(STAMP, TimeZone::Local), DateStyle::DATE_TIME),
+            dates.format(DateTime::from_unix(REPLY_STAMP, TimeZone::Local), DateStyle::DATE_TIME),
+        ));
+        let pages = [page()];
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
+        let mut state = CommentsPanelState::default();
+        let out = CommentBalloons::new("Comments", &pages, &items, &mut state)
+            .place(BalloonPlace::Column)
+            .width(120.0)
+            .now(Some(STAMP + 30 * 24 * 60 * 60))
+            .show(ui);
+        *shown_cards.borrow_mut() = out.cards;
+    });
+    fixture.room(room()).settle();
+    let (root, reply) = expected.borrow().clone().expect("formatted timestamps");
+    let cards = cards.borrow().clone();
+    assert_eq!(cards.len(), 2, "both threads have a card: {cards:?}");
+    for text in [&root, &reply] {
+        let run = fixture.texts().iter().find(|run| run.text == *text).unwrap_or_else(|| panic!("the full timestamp {text:?} is painted"));
+        assert!(!run.elided, "the timestamp wraps instead of being cut: {run:?}");
+        assert!(cards.iter().any(|(_, rect)| rect.contains_rect(run.rect)), "the timestamp stays inside its card: {run:?} in {cards:?}");
+    }
+    let mut sorted = cards.clone();
+    sorted.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    assert!(sorted[1].1.top() >= sorted[0].1.bottom(), "the wrapped timestamp grows the card and pushes the next one down: {cards:?}");
 }

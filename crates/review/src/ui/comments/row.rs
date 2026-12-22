@@ -18,7 +18,7 @@ use craft_ui::text::TextField;
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2, vec2};
 
 use super::list::{CardEvent, RowOut};
-use super::{CommentsWords, EDIT_LINES, Line, REPLY_LINES, age_text, date_time_text, status_label};
+use super::{CommentsWords, EDIT_LINES, Line, REPLY_LINES, age_text, date_time_minutes_text, date_time_text, status_label};
 use crate::annotate::AnnotationKind;
 use crate::comments::{CommentMessage, CommentThread, ReviewStatus, ReviewerStatus, ThreadId};
 use crate::ui::avatar::paint_face;
@@ -355,9 +355,13 @@ fn strip(at: Pos2, width: f32) -> Rect {
 }
 
 impl CommentRow<'_> {
-    /// A message's time as the card writes it: the date and time on an inline card, else its age.
+    /// A message's time as the card writes it: the date and time on an inline card or a balloon card, else its age.
     fn when(&self, env: &EnvView<'_>, then: i64) -> String {
-        if self.actions == CardActions::Inline { date_time_text(env, then) } else { age_text(env, then, self.now) }
+        match self.actions {
+            CardActions::Inline => date_time_text(env, then),
+            CardActions::Buttons => date_time_minutes_text(env, then),
+            CardActions::Menu => age_text(env, then, self.now),
+        }
     }
 
     /// Places every part of the row for `width` and returns the row's height. `age` writes an age.
@@ -425,7 +429,7 @@ impl CommentRow<'_> {
         if let Some(message) = first {
             let when = age(message.modified.unwrap_or(message.created));
             if !when.is_empty() {
-                let caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Elide);
+                let caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Wrap);
                 let size = sink.text(strip(Pos2::new(name_at, y + author_size.y), name_room), caption, &when);
                 head = head.max(author_size.y + size.y);
             }
@@ -449,7 +453,7 @@ impl CommentRow<'_> {
             // A reply's author and age share one line, each centred on it, where both fit whole; else the age goes
             // under the author, as on a card's first message. An undated reply shows its author alone.
             let when = age(message.modified.unwrap_or(message.created));
-            let caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Elide);
+            let caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Wrap);
             let (author_line, when_line) = (sink.size(author_spec, &message.author), sink.size(caption, &when));
             let head = if when.is_empty() {
                 sink.text(strip(Pos2::new(x, y), name_room), author_spec, &message.author).y

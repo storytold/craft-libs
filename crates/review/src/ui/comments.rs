@@ -289,6 +289,14 @@ pub(crate) fn date_time_text(env: &EnvView<'_>, then: i64) -> String {
     env.dates().format(DateTime::from_unix(then, TimeZone::Local), style)
 }
 
+/// The local date and time to the minute, whatever the age, as balloon cards write it; nothing for `then` 0.
+pub(crate) fn date_time_minutes_text(env: &EnvView<'_>, then: i64) -> String {
+    if then == 0 {
+        return String::new();
+    }
+    env.dates().format(DateTime::from_unix(then, TimeZone::Local), DateStyle::DATE_TIME)
+}
+
 /// The host's own menu rows for a thread's message at an index.
 type HostRows<'a, H> = Box<dyn Fn(&CommentThread, usize) -> Vec<Entry<H>> + 'a>;
 
