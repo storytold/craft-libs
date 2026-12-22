@@ -228,14 +228,23 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                 events.borrow_mut().extend(found);
 
                 let open = stack.memory::<Session<K>>().menu.clone();
-                if let Some(row) = open.and_then(|key| rows.iter().find(|row| row.key == key))
-                    && let Some(command) = show_row_menu(ui, &out.response, row, &words)
-                {
-                    match command {
-                        ChannelsCommands::RenameChannel => request_rename(&ctx, list, &row.key),
-                        ChannelsCommands::ChannelOptions => events.borrow_mut().push(ChannelsEvent::Options(row.key.clone())),
-                        command => events.borrow_mut().push(ChannelsEvent::Command { command, key: command_key(command).then(|| row.key.clone()) }),
+                let mut over = open.is_some();
+                if let Some(row) = open.and_then(|key| rows.iter().find(|row| row.key == key)) {
+                    let (picked, closed) = show_row_menu(ui, &out.response, row, &words);
+                    over = closed;
+                    match picked {
+                        Some(ChannelsCommands::RenameChannel) => request_rename(&ctx, list, &row.key),
+                        Some(ChannelsCommands::ChannelOptions) => events.borrow_mut().push(ChannelsEvent::Options(row.key.clone())),
+                        Some(command) => {
+                            events.borrow_mut().push(ChannelsEvent::Command { command, key: command_key(command).then(|| row.key.clone()) })
+                        }
+                        None => {}
                     }
+                }
+                // A menu that is over forgets its row: a right-click that moved past the click slop asks for no menu, and
+                // must not bring back the menu of the row asked for before (photocraft#23505).
+                if over {
+                    stack.memory::<Session<K>>().menu = None;
                 }
                 out.response
             });

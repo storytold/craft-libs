@@ -501,6 +501,58 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
 }
 
 #[trial]
+fn the_opted_in_vector_dialog_picks_artboard_fill_and_dither_from_the_preset() {
+    use craft_ui::patterns::form_dialogs::WebDocument;
+    let mut start = gif(8);
+    start.clip_to_artboard = true;
+    let mut preset_options = start.clone();
+    preset_options.transparency_dither = Dither::Diffusion;
+    preset_options.transparency_dither_amount = 42;
+    let preset = WebPreset::new("Filled artboard", preset_options);
+    let web = HostedSaveForWeb::new("design.svg", IMAGE, texture())
+        .document(WebDocument::vector_with_artboard_fill(vec!["Artboard 1".into()]))
+        .options(start)
+        .presets(vec![preset.clone()]);
+    let (host, mut fixture) = open(web);
+    let fill = fixture.by_label("Include Artboard Fill").expect("the opted-in fill checkbox");
+    assert!(current(&host).include_artboard_fill);
+    fixture.click(&fill).settle();
+    assert!(!current(&host).include_artboard_fill);
+    let clip = fixture.by_label("Clip to Artboard").expect("the clip checkbox");
+    fixture.click(&clip).settle();
+    let fill = fixture.by_label("Include Artboard Fill").expect("the fill checkbox stays displayed");
+    assert!(fixture.tree().is_disabled_key(fill.node));
+    assert!(!current(&host).include_artboard_fill, "unclipping preserves the setting");
+    let clip = fixture.by_label("Clip to Artboard").expect("the clip checkbox");
+    fixture.click(&clip).settle();
+    let fill = fixture.by_label("Include Artboard Fill").expect("the fill checkbox");
+    assert!(!fixture.tree().is_disabled_key(fill.node));
+
+    let picker = fixture.by_label("Preset").expect("the preset list");
+    fixture.click(&picker).settle();
+    let entry = fixture.by_label("Filled artboard").expect("the preset entry");
+    fixture.click(&entry).settle();
+    let selected = current(&host);
+    assert!(preset.is_set_in(&selected));
+    assert!(selected.include_artboard_fill);
+    assert_eq!((selected.transparency_dither, selected.transparency_dither_amount), (Dither::Diffusion, 42));
+}
+
+#[trial]
+fn artboard_fill_is_opt_in_and_older_settings_include_the_fill() {
+    use craft_ui::patterns::form_dialogs::WebDocument;
+    let (_, fixture) = open(HostedSaveForWeb::new("design.svg", IMAGE, texture()).document(WebDocument::vector(vec!["Artboard 1".into()])));
+    assert!(fixture.by_label("Include Artboard Fill").is_none());
+    let (_, fixture) = open(HostedSaveForWeb::new("photo.psd", IMAGE, texture()));
+    assert!(fixture.by_label("Include Artboard Fill").is_none());
+
+    let mut saved = serde_json::to_value(SaveForWebOptions::default()).expect("options serialize");
+    assert_eq!(saved.as_object_mut().expect("settings").remove("includeArtboardFill"), Some(true.into()));
+    let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
+    assert!(read.include_artboard_fill);
+}
+
+#[trial]
 fn table_edits_carry_the_selected_colors() {
     let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
     show_palette(&host, &mut fixture);

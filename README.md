@@ -11,6 +11,15 @@ In the future this may grow to include non-Rust library code.
 If any libraries grow beyond Craft App usage, eg. RAW format support, they may be promoted out and into their own libraries for the broader ecosystem to take advantage of.
 
 
+> **Release status (2026-12-22):** the workspace uses version `0.1.0` and
+> contains 278 crate manifests. The planned release tag `v0.1.0` is not yet
+> published. Existing apps can use a reviewed immutable commit for their
+> dependencies. The tag example below describes the intended release format;
+> follow [versioning](docs/versioning.md) for current pin guidance.
+> [Issue #2084](https://github.com/storytold/craft-libs/issues/2084) and
+> [PR #3262](https://github.com/storytold/craft-libs/pull/3262) track the
+> remaining installation example correction.
+
 ## Layout
 
 A Cargo workspace (edition 2024, resolver 3). Each library is a crate under `crates/<name>`, named
@@ -204,6 +213,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   and filters over the Google Fonts index, installed fonts by family, the font store interface,
   and (`ui` feature) `FontsPanel`, the whole interface as one panel for the launcher's Fonts tab
   and the standalone app.
+- [`craft-font-marks`](crates/font-marks/README.md): the user's font library data, read only:
+  collections, tags, favorites and library folders, re-read on `refresh` when the file has changed,
+  and matched by face identity to the installed fonts of `craft-font-catalog`.
 - [`craft-font-os-fontconfig`](crates/font-os-fontconfig/src/lib.rs): the fontconfig calls
   `craft-font-catalog` needs on Linux and FreeBSD to list the files of every installed font in one
   pass, behind a safe API.
@@ -551,6 +563,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 
 ## Craft framework
 
+A shared crate change becomes part of an app when that app adopts its revision
+and actually uses the shared crate for the relevant operation. For example,
+VectorCraft uses `craft-geom` and `craft-pathops`, while Image Trace still uses
+its own `vectorcraft-trace` package. The shared `craft-trace` crate can be updated
+independently; VectorCraft requires a separate compatibility and integration
+step before its Image Trace uses those improvements. See the application's
+[workspace manifest](https://github.com/storytold/vectorcraft/blob/main/Cargo.toml)
+for its current dependency selection.
+
+
 The shared UI layer of the Craft apps: the design system, the UI library on egui, the host convention and the
 feature families above. Assets, localization and commands stay in each app. Requires Rust 1.95 or later. Design and
 architecture: [docs/craft-framework.md](docs/craft-framework.md).
@@ -575,7 +597,7 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure, window-handle and display colour-profile Win32 calls that need `unsafe`, behind a safe API.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile and file security Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 
