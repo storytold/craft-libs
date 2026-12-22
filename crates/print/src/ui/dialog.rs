@@ -2790,15 +2790,22 @@ impl HostedPrint {
     /// a row with that key or unit key before one that has it as a companion or picked colour.
     /// Without one it is refused: as inactive when it names something the mode does not show, else as unknown.
     fn set_settings_row(&mut self, field: &str, value: serde_json::Value) -> Result<(), String> {
-        let list_with = |owns: fn(&Param, &str) -> bool| {
-            rows_of_settings(self.layout, &self.sections, &self.header).find(|params| params.iter().any(|param| owns(param, field)))
+        let row_with = |owns: fn(&Param, &str) -> bool| {
+            let mut lists = rows_of_settings(self.layout, &self.sections, &self.header);
+            lists.find_map(|params| params.iter().find(|param| owns(param, field)).map(|row| (params, row)))
         };
-        let rows = list_with(|param, field| param.key == field || param.unit_key() == Some(field)).or_else(|| list_with(Param::owns_field));
-        let Some(rows) = rows else {
+        let found = row_with(|param, field| param.key == field || param.unit_key() == Some(field)).or_else(|| row_with(Param::owns_field));
+        let Some((params, row)) = found else {
             let missing = if HIDDEN_KEYS.contains(&field) { FieldRefusal::Inactive } else { FieldRefusal::Unknown };
             return Err(missing.message(field));
         };
-        self.requests.set_field(rows, &mut self.fields, field, value)
+        // The setter takes the first row that owns the field, so it gets this one alone; what the write changed in the
+        // rows beside it is reported from the whole list.
+        let before = self.fields.clone();
+        set_param_field(std::slice::from_ref(row), &mut self.fields, field, value)?;
+        self.requests.request_set(params, &before, &self.fields);
+        self.requests.request_named([field.to_owned()]);
+        Ok(())
     }
 
     /// The title of the shown section: the one named, else the first.
@@ -3016,6 +3023,7 @@ impl StackDialog for HostedPrint {
     /// editor, `name`. A `Settings` key an app's row shows in the sections layout lists the row's value.
     /// [`PrintMode::Settings`] lists `section`, `notes` and the values its rows keep, the sections' and, with
     /// [`PrintLayout::Sections`], the header's: it shows none of the others, and a value no row keeps any more is not listed.
+    /// In every mode the value of a row its conditions hide stays listed, as it stays in the answer; setting it is refused.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut map = match serde_json::to_value(&self.fields).ok()? {
             serde_json::Value::Object(map) => map,

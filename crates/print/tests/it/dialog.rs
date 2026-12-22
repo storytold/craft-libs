@@ -1088,6 +1088,29 @@ fn the_settings_mode_prefers_a_rows_own_key_and_lists_no_value_of_a_text_row() {
     assert!(listed.get("file").is_none(), "read-only text has no value: {listed}");
 }
 
+/// The row with the key takes the value also when a row before it in the same list has that key as a companion, and what
+/// the set changed in the rows beside it is reported. A row its conditions hide is refused and stays listed.
+#[trial]
+fn the_settings_mode_sets_the_row_with_the_key_within_one_list() {
+    let ctx = egui::Context::default();
+    let int = |key: &str| Param::new(key, "Count", ParamKind::int(Some(1), Some(9), 1));
+    let rows = vec![
+        Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]),
+        int("file").on_change(|fields| fields.set("copies", FieldValue::Int(7))),
+        int("copies").visible_when("file", FieldValue::Int(1)),
+    ];
+    let sections = vec![PrintSection::new("Look", rows)];
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).mode(PrintMode::Settings);
+    assert!(dialog.set_json_field(&ctx, "file", serde_json::json!("warm.cube")).is_err(), "the row with the key checks the value");
+    dialog.set_json_field(&ctx, "file", serde_json::json!(3)).expect("a number the row takes");
+    assert_eq!(dialog.requests_mut().take_named(), ["file"]);
+    assert!(dialog.requests_mut().take_edited().contains(&"copies".to_owned()), "the rule changed the row beside it");
+
+    assert!(dialog.set_json_field(&ctx, "copies", serde_json::json!(2)).is_err(), "the row is hidden");
+    let listed = dialog.json_fields().expect("a listing");
+    assert_eq!(listed.get("copies"), Some(&serde_json::json!(7)), "its value stays listed");
+}
+
 #[trial]
 fn the_settings_mode_sets_and_lists_what_its_rows_keep() {
     let ctx = egui::Context::default();
