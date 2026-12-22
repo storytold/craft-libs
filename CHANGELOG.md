@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-vcard: a birthday whose year isn't known is no longer in 1604
+
+- A `BDAY` with `X-APPLE-OMIT-YEAR` naming its own year has no known year, and gives no birthday, as `BDAY:--0412` does.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

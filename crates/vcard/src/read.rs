@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::{Contact, Labeled, PostalAddress};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 
 use crate::lines::{ContentLine, Lines};
 use crate::text::{base64_bytes, component, multi, quoted_printable, single, split, unescape};
@@ -163,7 +163,7 @@ impl Card {
                     contact.websites.push(value);
                 }
             }
-            "BDAY" if contact.birthday.is_none() => contact.birthday = birthday(&line.value),
+            "BDAY" if contact.birthday.is_none() => contact.birthday = birthday(&line.value).filter(|day| !omits_year(line, *day)),
             "NOTE" => {
                 let note = multi(&unescape(&decoded(line)));
                 if !note.is_empty() {
@@ -268,6 +268,11 @@ fn phone_label(types: &[String]) -> &'static str {
 /// `1985-04-12`, `19850412`, or either with a time after it; `None` without a year (`--0412`).
 fn birthday(value: &str) -> Option<NaiveDate> {
     parse_iso(value.trim().split(['T', 't', ' ']).next()?)
+}
+
+/// Whether a birthday's year only stands in for one that isn't known: `BDAY;X-APPLE-OMIT-YEAR=1604:1604-04-12`.
+fn omits_year(line: &ContentLine, day: NaiveDate) -> bool {
+    line.param("X-APPLE-OMIT-YEAR").and_then(|year| year.parse::<i32>().ok()) == Some(day.year())
 }
 
 /// A date from `YYYY-MM-DD` or `YYYYMMDD`, years 1 to 9999.
@@ -572,6 +577,10 @@ ADR;TYPE=dom,postal,parcel:;;1 Main St;Riverton\nitem2.ADR:;;2 Side St\nitem2.X-
         assert_eq!(card("FN:x\nBDAY;VALUE=date:2000-02-29").birthday, Some(d(2000, 2, 29)));
         // A later valid one counts when the first is junk.
         assert_eq!(card("FN:x\nBDAY:--0412\nBDAY:1985-04-12").birthday, Some(d(1985, 4, 12)));
+        // A year that only stands in for one that isn't known, and the same year where it is the year.
+        assert_eq!(card("FN:x\nBDAY;X-APPLE-OMIT-YEAR=1604;VALUE=date:1604-04-12").birthday, None);
+        assert_eq!(card("FN:x\nBDAY;X-APPLE-OMIT-YEAR=1604:1985-04-12").birthday, Some(d(1985, 4, 12)));
+        assert_eq!(card("FN:x\nBDAY:1604-04-12").birthday, Some(d(1604, 4, 12)));
     }
 
     #[test]
