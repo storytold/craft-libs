@@ -140,8 +140,10 @@ fn on_commit_combo(
         if out.edit.submitted {
             shown_submits.set(shown_submits.get() + 1);
         }
-        if out.edit.submitted || out.edit.events.iter().any(|e| matches!(e, EditEvent::Set { .. })) {
-            shown_commits.set(shown_commits.get() + 1);
+        let set_count = out.edit.events.iter().filter(|e| matches!(e, EditEvent::Set { .. })).count() as u32;
+        let commit_count = set_count + u32::from(out.edit.submitted);
+        if commit_count > 0 {
+            shown_commits.set(shown_commits.get() + commit_count);
             *shown_committed.borrow_mut() = text;
         }
     });
