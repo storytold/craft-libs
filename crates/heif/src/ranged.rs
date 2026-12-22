@@ -9,7 +9,8 @@
 //!
 //! 1. the file's first [`HEAD`] bytes, which hold the box headers up to `meta`
 //!    ([`crate::items::meta_extent`]);
-//! 2. the `meta` box, if it runs past them;
+//! 2. the `meta` box, if it runs past them, and the headers of the boxes after it: the census counts
+//!    every top-level box, so a file with another `meta` is read whole;
 //! 3. the descriptors of the derived images the selection reads: the primary image's grid, its
 //!    alpha image's grid, and every `thmb` candidate that is a grid;
 //! 4. the chosen thumbnail's coded data (its tiles, for a grid) and the primary image's EXIF and
@@ -45,6 +46,10 @@ pub const MAX_READS: u32 = 64;
 /// The most item extents one plan names (the decoder's own per-item visit limit): past it the file
 /// is read whole, so a hostile `iloc` costs a bounded walk.
 const MAX_PLANNED: usize = MAX_ITEM_VISITS;
+/// The most item extents one plan's walks visit in all, walks past the decoder's per-item limit
+/// included: many references to one costly item would otherwise repeat its walk for each. A real
+/// file's plan visits a few hundred.
+const MAX_PLAN_VISITS: usize = 4 * MAX_ITEM_VISITS;
 /// The largest `meta` box read. A real one is a few kilobytes (its `iloc` and `ipma` are capped at
 /// 64 KiB each by the census); this is a sixteenth of [`MAX_READ_BYTES`].
 pub const MAX_META_BYTES: u64 = MAX_READ_BYTES / 16;
@@ -112,6 +117,9 @@ fn read(r: &mut Reader<'_>, min_edge: u32, options: &Options) -> io::Result<Rang
     if !s.load(r, &[(meta_start, meta_end)])? {
         return Ok(over_budget());
     }
+    if let Some(why) = other_metadata(r, &mut s, meta_start)? {
+        return Ok(Ranged::WholeFile(why));
+    }
     // Round 3: the descriptors the selection and `probe` read. A container the census caps or
     // heic-rs refuse plans nothing more: the decoder reports on it what it reports on the whole
     // file, from `meta` alone.
@@ -133,6 +141,39 @@ fn read(r: &mut Reader<'_>, min_edge: u32, options: &Options) -> io::Result<Rang
         return Ok(over_budget());
     }
     Ok(decided(&s.buf, min_edge, options))
+}
+
+/// Reads the headers of the file's top-level boxes, as the census walks them, and says why the file
+/// must be read whole: a box besides the `meta` at `meta_start` whose contents the census counts, or
+/// more boxes than the budgets let this read. Boxes past a header that is no box are not reached on
+/// the whole file either.
+fn other_metadata(r: &mut Reader<'_>, s: &mut Sparse, meta_start: u64) -> io::Result<Option<&'static str>> {
+    let mut at = 0u64;
+    while at < r.len {
+        // (a 64-bit size and a `uuid` box's extended type make the longest header, 32 bytes)
+        if !s.load(r, &[(at, at.saturating_add(32).min(r.len))])? {
+            return Ok(Some("the file has more top-level boxes than a ranged read takes"));
+        }
+        let Some(rest) = usize::try_from(at).ok().and_then(|a| s.buf.get(a..)) else { return Ok(None) };
+        let (Some(size), Some(kind)) = (rest.first_chunk::<4>(), rest.get(4..8)) else { return Ok(None) };
+        if at != meta_start && [b"meta", b"iprp", b"ipma", b"iloc"].iter().any(|k| k.as_slice() == kind) {
+            return Ok(Some("the file has item metadata outside its first `meta` box"));
+        }
+        let len = match u32::from_be_bytes(*size) {
+            // the last box, to the end of the file
+            0 => return Ok(None),
+            1 => match rest.get(8..).and_then(|b| b.first_chunk::<8>()) {
+                Some(large) => u64::from_be_bytes(*large),
+                None => return Ok(None),
+            },
+            n => u64::from(n),
+        };
+        match at.checked_add(len) {
+            Some(next) if len >= 8 => at = next,
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 /// What [`crate::probe`] and [`crate::decode_thumbnail`] give on `buf`. Both apply the census caps
@@ -167,51 +208,66 @@ fn over_budget() -> Ranged {
 
 /// The ranges of the derived images whose descriptors [`choose_thumbnail`] and [`crate::probe`]
 /// read: the primary image, its alpha image, and the `thmb` candidates that are grids.
-/// `None` past [`MAX_PLANNED`] extents.
+/// `None` past the limits of [`Plan::item`].
 fn descriptors(ctx: &Context<'_>) -> Option<Vec<(u64, u64)>> {
     let primary = ctx.meta.primary;
     let alpha = ctx.alpha_item(primary).ok().flatten();
-    let candidates = ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)).map(|r| r.from);
-    let mut out = Vec::new();
+    let mut candidates: Vec<u32> =
+        ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)).map(|r| r.from).collect();
+    // each is read once, however many references name it
+    candidates.sort_unstable();
+    candidates.dedup();
+    let mut plan = Plan::default();
     for id in [primary].into_iter().chain(alpha).chain(candidates) {
         if ctx.meta.item(id).is_some_and(|i| i.is_grid()) {
-            item_ranges(ctx, id, &mut out)?;
+            plan.item(ctx, id)?;
         }
     }
-    Some(out)
+    Some(plan.ranges)
 }
 
 /// The ranges of the thumbnail [`choose_thumbnail`] picks (its tiles, for a grid) and of the
 /// primary image's EXIF and XMP items. Nothing when there is no thumbnail: then
-/// [`crate::decode_thumbnail`] reads nothing more. `None` past [`MAX_PLANNED`] extents.
+/// [`crate::decode_thumbnail`] reads nothing more. `None` past the limits of [`Plan::item`].
 fn thumbnail_data(ctx: &Context<'_>, min_edge: u32) -> Option<Vec<(u64, u64)>> {
     let Some(id) = choose_thumbnail(ctx, min_edge) else { return Some(Vec::new()) };
-    let mut out = Vec::new();
-    item_ranges(ctx, id, &mut out)?;
+    let mut plan = Plan::default();
+    plan.item(ctx, id)?;
     if let Ok(Some((_, mut tiles))) = ctx.grid(id) {
         // a grid may name one tile many times; it is read once
         tiles.sort_unstable();
         tiles.dedup();
         for tile in tiles {
-            item_ranges(ctx, tile, &mut out)?;
+            plan.item(ctx, tile)?;
         }
     }
     let primary = ctx.meta.primary;
     for item in [ctx.exif_item(primary), ctx.xmp_item(primary)].into_iter().flatten() {
-        item_ranges(ctx, item, &mut out)?;
+        plan.item(ctx, item)?;
     }
-    Some(out)
+    Some(plan.ranges)
 }
 
-/// Adds the file ranges `id`'s bytes are read from. An item whose reconstruction passes the
-/// decoder's visit or depth limit adds nothing: the decoder refuses or skips it without reading it.
-/// `None` once the plan holds more than [`MAX_PLANNED`] ranges.
-fn item_ranges(ctx: &Context<'_>, id: u32, out: &mut Vec<(u64, u64)>) -> Option<()> {
-    let mut mine = Vec::new();
-    if collect(ctx, id, 0, &mut 0, &mut mine).is_some() {
-        out.extend(mine);
+/// The file ranges a round reads, and the item extents visited to find them.
+#[derive(Default)]
+struct Plan {
+    ranges: Vec<(u64, u64)>,
+    visits: usize,
+}
+
+impl Plan {
+    /// Adds the file ranges `id`'s bytes are read from. An item whose reconstruction passes the
+    /// decoder's visit or depth limit adds nothing: the decoder refuses or skips it without reading
+    /// it. `None` once the plan holds more than [`MAX_PLANNED`] ranges or its walks have visited
+    /// more than [`MAX_PLAN_VISITS`] extents.
+    fn item(&mut self, ctx: &Context<'_>, id: u32) -> Option<()> {
+        let (mut mine, mut visits) = (Vec::new(), 0);
+        if collect(ctx, id, 0, &mut visits, &mut mine).is_some() {
+            self.ranges.extend(mine);
+        }
+        self.visits = self.visits.saturating_add(visits);
+        (self.ranges.len() <= MAX_PLANNED && self.visits <= MAX_PLAN_VISITS).then_some(())
     }
-    (out.len() <= MAX_PLANNED).then_some(())
 }
 
 /// The walk of [`crate::item_visits`], collecting each extent's range. `None` past its limits.
@@ -362,5 +418,27 @@ impl Loaded {
             out.push((at, end));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testdata::{Spec, build};
+
+    /// One plan's walks share a budget: a file can name costly items over and over.
+    #[test]
+    fn a_plan_bounds_the_visits_of_all_its_walks() {
+        let file = build(&Spec { thumbnail: Some(&|_, _| [90; 3]), ..Spec::new(64, 64, &|_, _| [90; 3]) });
+        let ctx = Context::open(&file).unwrap();
+        let mut plan = Plan::default();
+        let mut walks = 0;
+        // (the ranges are dropped, as those of a walk past the per-item limit are)
+        while plan.item(&ctx, ctx.meta.primary).is_some() {
+            plan.ranges.clear();
+            walks += 1;
+            assert!(walks <= MAX_PLAN_VISITS, "the walks are not bounded");
+        }
+        assert!(walks > 100, "a real plan fits: {walks} walks");
     }
 }
