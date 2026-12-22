@@ -1052,9 +1052,13 @@ impl Document {
             }
         };
         let mut media = BTreeMap::new();
+        // Keys that share one allocation (a vector's fallback and its raster,
+        // `add_svg_picture`) are copied and looked up once, not once a key.
+        let mut adopted: std::collections::HashMap<*const Vec<u8>, String> = std::collections::HashMap::new();
         for (key, data) in &src.media {
             let ext = key.rsplit_once('.').map(|(_, e)| e).unwrap_or("png");
-            media.insert(key.clone(), self.add_media(data.to_vec(), ext));
+            let ours = adopted.entry(Arc::as_ptr(data)).or_insert_with(|| self.add_media(data.to_vec(), ext));
+            media.insert(key.clone(), ours.clone());
         }
         let next_abs = self.numbering.abstracts.iter().map(|a| a.id.saturating_add(1)).max().unwrap_or(0);
         let mut abs_map = BTreeMap::new();

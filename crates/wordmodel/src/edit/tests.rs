@@ -1122,3 +1122,47 @@ fn adopted_table_revisions_keep_their_authors() {
     assert_eq!(author(row.cells[0].props.del.unwrap()), "Cell author");
     assert_eq!(author(row.props.exceptions.as_ref().unwrap().fmt_change.as_ref().unwrap().rev), "Formatting author");
 }
+
+/// Pictures that share one fallback's pixels, each with a vector of its own, give the adopting
+/// document that raster once: each fallback key is not looked up as another picture's bytes.
+#[test]
+fn adopting_pictures_that_share_a_fallback_looks_its_raster_up_once() {
+    let source = |paired: bool| {
+        let mut d = doc(&[""]);
+        let raster = d.add_media(vec![7; 64], "png");
+        let mut last = raster.clone();
+        for i in 0..16 {
+            let vector = d.add_media(format!("<svg id='v{i}'/>").into_bytes(), "svg");
+            if paired {
+                last = d.add_svg_picture(&raster, &vector).expect("both are in the document");
+            }
+        }
+        let picture = InlineObject::Image {
+            media: last,
+            w: 1.0,
+            h: 1.0,
+            alt: String::new(),
+            float: Default::default(),
+            crop: [0.0; 4],
+            ole: None,
+            fx: Default::default(),
+        };
+        d.insert_object(&Pos::body(0, 0), picture, &CharProps::default()).unwrap();
+        d
+    };
+    let adopt = |src: Document| {
+        let mut ours = doc(&[""]);
+        let mut fragment = None;
+        let steps = crate::work::count(|| fragment = Some(ours.adopt(src)));
+        ours.insert_fragment(&Pos::body(0, 0), &fragment.expect("adopted")).unwrap();
+        (ours, steps)
+    };
+    let (plain, plain_steps) = adopt(source(false));
+    let (paired, paired_steps) = adopt(source(true));
+    assert!(plain_steps > 0, "no steps counted, so the lookups this test watches no longer count them (crate::work)");
+    assert_eq!(paired_steps, plain_steps, "a fallback's key costs no media lookup of its own");
+    assert_eq!(paired.media.len(), plain.media.len());
+    // The adopted picture still shows the shared raster.
+    let InlineObject::Image { media, .. } = &paired.body[0].as_para().unwrap().objects[0] else { panic!("a picture") };
+    assert_eq!(paired.media[media].as_slice(), [7; 64]);
+}

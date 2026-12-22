@@ -214,3 +214,22 @@ fn a_vector_outside_the_file_or_absent_leaves_the_raster_picture() {
     assert!(d.missing_pictures.list.is_empty(), "{:?}", d.missing_pictures.list);
     assert_eq!(saved_vectors(&craft_docx::write(&d).unwrap()), [None, None, None]);
 }
+
+/// Fallbacks share their raster's part whether their bytes are one allocation (as read) or equal
+/// copies (as recovered from native JSON).
+#[test]
+fn fallbacks_recovered_as_copies_still_share_one_raster_part() {
+    let body = [picture(1, Some("rId2")), picture(2, Some("rId3")), picture(3, None)].concat();
+    let file = package(
+        &body,
+        &[("rId2", "media/image2.svg", false), ("rId3", "media/image3.svg", false)],
+        &[("word/media/image2.svg", svg("red")), ("word/media/image3.svg", svg("blue"))],
+    );
+    let read = craft_docx::read(&file).unwrap();
+    let copies: craft_wordmodel::Document = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+    for d in [&read, &copies] {
+        let saved = craft_docx::write(d).unwrap();
+        assert_eq!(saved_vectors(&saved), [Some(svg("red")), Some(svg("blue")), None]);
+        assert_eq!(unzip(&saved).values().filter(|bytes| **bytes == png()).count(), 1);
+    }
+}
