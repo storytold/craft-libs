@@ -887,6 +887,33 @@ fn a_note_reference_inside_a_note_is_left_out_of_the_saved_file() {
     }
 }
 
+/// A comment may cite a note, so a save writes that note even when the only other reference to it is
+/// inside a note, where it is left out. Notes are collected as their references are written: with the
+/// comments written after the notes, `comments.xml` cited a footnote the file didn't have.
+#[test]
+fn a_note_that_a_comment_cites_is_saved() {
+    let citing = |text: &str, id: u32| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        let end = p.len();
+        p.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() }, &CharProps::default()).unwrap();
+        vec![para_block(p)]
+    };
+    let mut d = Document::new();
+    let cited = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("Cited note.", CharProps::default()))]);
+    let outer = d.add_part(PartKind::Footnote, citing("Outer note.", cited));
+    let part = d.add_part(PartKind::Comment, citing("See", cited));
+    d.comments.insert(0, Comment { author: "Ann".into(), part, ..Default::default() });
+    d.body = citing("Text", outer);
+
+    let bytes = craft_docx::write(&d).expect("write");
+    let comments = part_xml(&bytes, "word/comments.xml");
+    let (_, rest) = comments.split_once(r#"<w:footnoteReference w:id=""#).expect("the comment cites the note");
+    let (id, _) = rest.split_once('"').unwrap();
+    let footnotes = part_xml(&bytes, "word/footnotes.xml");
+    let note = footnotes.split("</w:footnote>").find(|n| n.contains(&format!(r#"<w:footnote w:id="{id}">"#)));
+    assert!(note.is_some_and(|n| n.contains("Cited note.")), "comments.xml cites footnote {id}: {footnotes}");
+}
+
 /// The TOC is a `Contents` paragraph ending in an empty `TOC` field, followed by TOC-styled entries.
 /// In the file the field must contain the entries, inside Word's Table of Contents content control,
 /// or Word shows them as plain text with no Update Table.

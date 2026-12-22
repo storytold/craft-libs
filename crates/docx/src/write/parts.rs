@@ -128,9 +128,10 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         wr.glossary(&mut entries, &mut overrides, &mut rels);
     }
 
-    write_notes(doc, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
-
+    // Comments before the notes too: a note first cited in a comment would otherwise not be written.
     write_comments(doc, &comment_paras, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
+
+    write_notes(doc, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
 
     rels.add(rt::STYLES, "styles.xml", false);
     push_part(&mut entries, &mut overrides, "word/styles.xml", styles_xml(&mut wr), &format!("{CT_WML}styles+xml"), PartRels::default());
