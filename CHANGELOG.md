@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: number formats in Word charts
+
+- Axis and data labels of a chart follow their whole number format: `0.0,,"M"` shows 1,500,000 as `1.5M` instead of `1,500,000.0M`. Optional digits (`0.##`), a section for zero, conditions and fractions work too. The reader now uses the formatter of `craft-drawingml`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
