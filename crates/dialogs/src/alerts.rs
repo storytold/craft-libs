@@ -19,8 +19,8 @@ pub(crate) struct Alerts {
     pub(crate) native: bool,
     /// The session is an X11 one ([`x11_session`]), read once when the service is made.
     pub(crate) x11_session: bool,
-    /// The app window the panels last pumped with is a Wayland one.
-    parent_on_wayland: bool,
+    /// The panels were last pumped with no app window the box could be a dialog of: a Wayland one, or none.
+    unowned: bool,
     /// Alerts the service closed: their answers no longer count.
     closed: HashSet<AlertId>,
     next: u64,
@@ -39,7 +39,7 @@ impl Alerts {
 
     /// `native` says whether the service has a backend; the session and window decide whether it can show here.
     fn shows_box(&self) -> bool {
-        route(self.x11_session, self.parent_on_wayland) == Route::X11Box
+        route(self.x11_session, self.unowned) == Route::X11Box
     }
 
     /// Queues `alert` and returns its ticket, or `None` where the service shows no native alerts, the app window can't
@@ -72,9 +72,9 @@ impl Alerts {
 
     /// Settle queued alerts even while another dialog holds the slot. Otherwise a late poll could revive an
     /// expired request before it reaches the front. Returns whether an asker has an answer to collect.
-    pub(crate) fn pump(&mut self, parent_on_wayland: bool) -> bool {
+    pub(crate) fn pump(&mut self, unowned: bool) -> bool {
         self.pumps += 1;
-        self.parent_on_wayland = parent_on_wayland;
+        self.unowned = unowned;
         let mut queued = std::mem::take(&mut self.queued);
         let before = queued.len();
         queued.retain(|(id, _)| {
@@ -123,13 +123,13 @@ pub(crate) enum Route {
     InWindow,
 }
 
-/// The Wayland rule, kept here alone: a prompt shows as zenity's box only in an X11 session with an app window that
-/// isn't a Wayland one, where the crate can make the box a dialog of the window. In a Wayland session the prompts stay
+/// The Wayland rule, kept here alone: a prompt shows as zenity's box only in an X11 session with an X11 app window (it
+/// isn't `unowned`), where the crate can make the box a dialog of the window. In a Wayland session the prompts stay
 /// in the window, XWayland windows included: zenity opens on Wayland there, and zenity can't be given another
 /// program's window as its parent (in a GNOME session the box opened at the screen's centre and fell behind the app
 /// window at a click). A route for Wayland changes this function.
-pub(crate) fn route(x11_session: bool, parent_on_wayland: bool) -> Route {
-    if x11_session && !parent_on_wayland { Route::X11Box } else { Route::InWindow }
+pub(crate) fn route(x11_session: bool, unowned: bool) -> Route {
+    if x11_session && !unowned { Route::X11Box } else { Route::InWindow }
 }
 
 /// Whether the session is an X11 one, from the environment `var` reads (the process's, in the app): `DISPLAY` set, and
@@ -190,7 +190,7 @@ pub(crate) mod tests {
         NativeAlert::new("Save?", "", vec![AlertButton::new("Save", AlertRole::Default), AlertButton::new("Cancel", AlertRole::Cancel)])
     }
 
-    /// The Wayland rule: zenity's box only in an X11 session, with an app window that isn't a Wayland one. A Wayland
+    /// The Wayland rule: zenity's box only in an X11 session, with an X11 app window. A Wayland
     /// session keeps the prompts in the window, an XWayland window's included, since zenity opens on Wayland there.
     #[trial]
     fn the_box_shows_only_in_an_x11_session() {
@@ -209,7 +209,7 @@ pub(crate) mod tests {
         }
         assert_eq!(route(true, false), Route::X11Box);
         assert_eq!(route(false, false), Route::InWindow, "an XWayland window in a Wayland session");
-        assert_eq!(route(true, true), Route::InWindow, "a Wayland window");
+        assert_eq!(route(true, true), Route::InWindow, "a Wayland window, or none");
         assert!(Alerts::new(true, false).ask(alert()).is_none(), "in a Wayland session an alert is refused when asked");
     }
 

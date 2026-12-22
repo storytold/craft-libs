@@ -310,15 +310,17 @@ struct Inner {
     alerts: crate::alerts::Alerts,
 }
 
-/// Whether `parent` is a Wayland window.
-fn on_wayland<W: HasWindowHandle>(parent: Option<&W>) -> bool {
+/// Whether `parent` is an X11 window whose handles the app gives, which zenity's box can be made a dialog of.
+fn x11_window<W: HasWindowHandle + HasDisplayHandle>(parent: Option<&W>) -> bool {
+    use raw_window_handle::RawWindowHandle;
     parent
+        .filter(|parent| parent.display_handle().is_ok())
         .and_then(|parent| parent.window_handle().ok())
-        .is_some_and(|handle| matches!(handle.as_raw(), raw_window_handle::RawWindowHandle::Wayland(_)))
+        .is_some_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)))
 }
 
 /// Whether the framework's prompts can show as the platform's own alert: on Linux and the BSDs with zenity installed.
-/// Where they then show is [`crate::alerts::route`]'s: in an X11 session, with an app window that isn't a Wayland one.
+/// Where they then show is [`crate::alerts::route`]'s: in an X11 session, with an X11 app window.
 fn native_alerts() -> bool {
     cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
         && std::env::var_os("PATH").is_some_and(|path| probe::on_path("zenity", &path))
@@ -449,7 +451,7 @@ impl FilePanels {
                 self.dialogs.ask_message(self.replace_message(&question.settled), Ticket::Pick(id));
             }
         }
-        self.queue_alert(on_wayland(parent));
+        self.queue_alert(self.unowned(parent));
         // A replace question queued by `finish` shows in the same pass, so the loop runs until no
         // answer is left to settle.
         loop {
@@ -472,16 +474,21 @@ impl FilePanels {
         }
     }
 
+    /// Whether zenity's box would have no window to be a dialog of. An override answers without a box, so it needs none.
+    fn unowned<W: HasWindowHandle + HasDisplayHandle>(&self, parent: Option<&W>) -> bool {
+        matches!(self.dialogs.show, crate::Show::Native) && !x11_window(parent)
+    }
+
     /// Puts the next native alert asked for in the dialog queue when the queue is empty: one alert at a time, never
     /// beside a file dialog. Also counts the pump, so an alert whose asker stopped polling is closed.
     ///
-    /// With a Wayland parent (`on_wayland`) no alert shows: the box would be a window of its own, which in a GNOME
+    /// Without an X11 parent (`unowned`) no alert shows: the box would be a window of its own, which in a GNOME
     /// session opened at the screen's centre whatever the app window's place and fell behind the app window at a
     /// click on it. The prompts then stay in the window: later alerts are refused when asked, and any asked before
     /// this pump are answered `Unavailable`, which the prompt answers by drawing itself.
-    fn queue_alert(&mut self, on_wayland: bool) {
+    fn queue_alert(&mut self, unowned: bool) {
         let mut inner = lock(&self.inner);
-        let mut answered = inner.alerts.pump(on_wayland);
+        let mut answered = inner.alerts.pump(unowned);
         let idle = self.alert.is_none() && !self.dialogs.is_open() && self.dialogs.queued() == 0;
         if idle && let Some((id, alert)) = inner.alerts.next_to_show() {
             if let Some(message) = crate::alerts::message_for(&alert) {
@@ -551,7 +558,7 @@ impl FilePanels {
                 self.ask_panel(id, &request);
             }
         }
-        self.queue_alert(on_wayland(parent));
+        self.queue_alert(self.unowned(parent));
         loop {
             let answers = self.show_pending(parent);
             if answers.is_empty() {
@@ -1269,6 +1276,30 @@ pub(crate) mod service_tests {
         panels.queue_alert(true);
         assert!(service.alert(save()).is_none(), "later alerts are refused");
         assert!(log.borrow().is_empty(), "no box was asked of the queue: {:?}", log.borrow().len());
+    }
+
+    /// Without an X11 app window (none given, or one whose handles the app can't give) the box would be a window of its
+    /// own, so the prompts stay in the window as with a Wayland parent. A message box asked of the queue directly still
+    /// shows.
+    #[trial]
+    fn without_an_x11_app_window_the_prompts_stay_in_the_window() {
+        use craft_host::AlertAnswer;
+        for parent in [NONE, Some(&NoWindow)] {
+            let reached = Rc::new(std::cell::Cell::new(false));
+            let backend = reached.clone();
+            let (service, panels) = FileService::new(Wake::none());
+            // The hook stands before the native backend and shows nothing.
+            let mut panels = panels.show_hook(Box::new(move |_| backend.set(true)));
+            lock(&panels.inner).alerts = crate::alerts::Alerts::new(true, true);
+            let early = service.alert(save_dont_save_cancel()).expect("asked before the first pump");
+            panels.pump(parent);
+            assert!(!reached.get(), "no box is asked of the backend");
+            assert_eq!(service.take_alert(early), Some(AlertAnswer::Unavailable), "the prompt draws itself");
+            assert!(service.alert(save_dont_save_cancel()).is_none(), "later alerts are refused");
+            panels.dialogs.ask_message(Message::default(), Ticket::Pick(PickId(u64::MAX)));
+            panels.pump(parent);
+            assert!(reached.get(), "a message box asked directly still shows");
+        }
     }
 
     /// Picks `answer` as a Save suggesting `png`, pumps, and returns the settled answer.
