@@ -3299,6 +3299,50 @@ fn an_escape_taken_in_a_native_palette_never_reaches_the_main_window() {
     }
 }
 
+/// An Escape that nothing in a native palette takes goes to the main window's open menu before the app's reader there: a
+/// menu of disabled rows closes on the first one, and the reader finds the second.
+#[trial]
+fn an_escape_handed_on_from_a_native_palette_closes_the_main_windows_menu_first() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    assert!(dock.palette.is_some(), "the palette's window opened");
+    let mut panels = EscapePalette { taker: Taker::Nothing, opacity: None };
+    let (at, rows, cancels) = (Cell::new(Pos2::ZERO), Cell::new(false), Cell::new(0_usize));
+    let mut frame = |root: Vec<Event>, child: Vec<Event>| {
+        rows.set(false);
+        dock.windows.frame(root, child, |ui| {
+            let target = Button::new("Preset").show(ui);
+            at.set(target.rect.center());
+            let _ = Menu::context("Preset menu", &target).show(ui, |ui, _| {
+                rows.set(true);
+                MenuItem::new("Rename").enabled(false).show(ui);
+            });
+            let _ = DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut panels, DockConfig::default()).show(ui);
+            if keys::with_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
+                cancels.set(cancels.get() + 1);
+            }
+        })
+    };
+    frame(vec![], vec![]);
+    frame(vec![], vec![]);
+    let target = at.get();
+    for events in [vec![moved(target)], vec![secondary(target, true)], vec![secondary(target, false)], vec![], vec![]] {
+        frame(events, vec![]);
+    }
+    assert!(rows.get(), "premise: the main window's menu is open");
+    let tap = || vec![key_press(Key::Escape, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)];
+    frame(vec![], tap());
+    for _ in 0..30 {
+        frame(vec![], vec![]);
+    }
+    assert!(!rows.get(), "the Escape closes the menu");
+    assert_eq!(cancels.get(), 0, "the app's reader gets no Escape that closed the menu");
+    frame(vec![], tap());
+    for _ in 0..3 {
+        frame(vec![], vec![]);
+    }
+    assert_eq!(cancels.get(), 1, "the next Escape is the main window's Cancel");
+}
+
 /// A palette float made in the app window.
 fn float() -> Floating<u32> {
     Floating::single(104, vec![1], 0, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(300.0, 200.0)))

@@ -373,6 +373,37 @@ fn a_focused_document_editor_types_its_letters_and_a_lone_alt_or_f10_still_shows
     assert!(passes.iter().any(|pass| pass.reached.contains(&Key::T)), "once they end, letters are the document's again");
 }
 
+/// Keytips shown while a context menu of disabled rows is open keep the first Escape, which ends them; the next Escape
+/// closes the menu.
+#[trial]
+fn escape_ends_the_keytips_before_it_closes_a_menu_of_disabled_rows() {
+    use craft_ui::contract::Trigger;
+    use craft_ui::menu::{Menu, MenuItem};
+    let active = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&active);
+    let mut fixture = Fixture::new(move |ui| {
+        let target = Button::new("Preset").show(ui);
+        Menu::new("Preset menu").opened_by(&target, Trigger::Context).show(ui, |ui, _| {
+            MenuItem::new("Rename").enabled(false).show(ui);
+        });
+        let sequences = [("VZ", CommandRef::from(Trial::Zoom))];
+        shown.set(Keytips::new(true).sequences(&sequences).show_over(ui).active);
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    let at = fixture.by_label("Preset").expect("the target").center();
+    fixture.frame(vec![moved(at)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]).settle();
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Rename").is_some() && active.get(), "premise: the menu is open and the keytips show");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!active.get(), "the first Escape ends the keytips");
+    assert!(fixture.by_label("Rename").is_some(), "the first Escape leaves the menu open");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Rename").is_none(), "the next Escape closes the menu");
+}
+
 /// What one pass of the ribbon rig saw: the keytips' output, the ribbon's record and its tab ids.
 type RibbonPass = (KeytipsOutput, Option<Arc<Recorded>>, Vec<(usize, Id)>);
 

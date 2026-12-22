@@ -2200,6 +2200,66 @@ impl Component for TrialDialog {
 
 impl Container for TrialDialog {}
 
+/// A menu with nothing to focus over a window whose button has the focus: a capture of Escape (a window's move mode) and an
+/// egui popup of the app's own keep the first Escape and leave the menu open, and the next one closes the menu.
+#[trial]
+fn a_menu_with_nothing_to_focus_leaves_escape_to_a_capture_and_an_egui_popup() {
+    use crate::contract::overlay::{Anchor, Place};
+    use crate::runtime::keys::{capture, take_claimed};
+    use crate::runtime::overlay::{OpenFilter, any_open};
+    use craft_behavior::overlay::{Align, Side};
+    for captured in [true, false] {
+        let popup = named_id("host popup");
+        let mode = Rc::new(Cell::new(false));
+        let ends = Rc::new(Cell::new(0_usize));
+        let (running, ended) = (Rc::clone(&mode), Rc::clone(&ends));
+        let (host, mut base) = host_window();
+        let mut show = move |ui: &mut Ui| {
+            let escape = craft_keymap::Chord::plain(craft_keymap::Key::Escape);
+            if take_claimed(ui.ctx(), named_id("move mode"), escape) {
+                ended.set(ended.get() + 1);
+                running.set(false);
+            }
+            if running.get() {
+                capture(ui.ctx(), named_id("move mode"), escape);
+            }
+            let anchor = Anchor::Rect(Rect::from_min_size(Pos2::new(200.0, 200.0), egui::vec2(40.0, 20.0)));
+            let overlay = Overlay::menu().place(Place::anchored(anchor, Side::Below, Align::Start));
+            let props = ContainerProps::new().mount(Mount::Layer(overlay));
+            TrialDialog { common: Common::new(), props }.id_salt("trial menu").show(ui, |ui, _| {
+                ui.allocate_space(egui::vec2(60.0, 20.0));
+            });
+            areas::host_popup(ui, popup, Pos2::ZERO);
+            // The app's reader of the window's Escape comes last in its UI.
+            base(ui);
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        focus_stop(&mut frames, &mut show, named_id("button"));
+        if captured {
+            mode.set(true);
+        } else {
+            areas::open_host_popup(&frames.ctx, popup);
+        }
+        frames.idle(2, &mut show);
+        assert!(any_open(&frames.ctx, OpenFilter::Keys), "captured {captured}: premise: the menu is open");
+        assert_eq!(egui_focused(&frames.ctx), Some(named_id("button")), "captured {captured}: premise: the button has the focus");
+        seen(&host);
+
+        press_key(&mut frames, &mut show, Key::Escape);
+        frames.idle(2, &mut show);
+        assert_eq!(ends.get(), usize::from(captured), "captured {captured}: the first Escape ends the mode that holds it");
+        assert!(!areas::host_popup_open(&frames.ctx, popup), "captured {captured}: the app's popup is closed");
+        assert!(any_open(&frames.ctx, OpenFilter::Keys), "captured {captured}: the first Escape leaves the menu open");
+        assert_eq!(seen(&host).1, 0, "captured {captured}: the window gets no Cancel");
+
+        press_key(&mut frames, &mut show, Key::Escape);
+        frames.idle(30, &mut show);
+        assert!(!any_open(&frames.ctx, OpenFilter::Keys), "captured {captured}: the next Escape closes the menu");
+        assert_eq!(seen(&host), (Vec::new(), 0), "captured {captured}: neither egui nor the window gets it");
+    }
+}
+
 /// S-X7: a window shortcut runs while the keyboard is on a pane's title, as after F6, and runs neither from a button of
 /// an open modal dialog (the dialog owns the keys, and the command's modal rule blocks it) nor from a text field (a plain
 /// key there is typing).
