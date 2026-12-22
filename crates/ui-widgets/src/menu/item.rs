@@ -12,8 +12,8 @@ use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
+use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use craft_behavior::{AccessAction, ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
@@ -38,7 +38,7 @@ const AIM_REST: f64 = 0.3;
 
 /// Closes the menus out from the one a picked row runs in. Focus leaves them first, so a command the row fires after
 /// this reaches the stop focus returns to. Every row that runs on a pick (`MenuItem`, `MenuIconRow`) closes through
-/// this one path.
+/// this one path, and so does a pick in a menu body that is no row (`Menu::close_after_pick`).
 pub(crate) fn close_on_pick(ctx: &Context) {
     if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
         crate::runtime::focus::return_from_pick(ctx, crate::runtime::focus::PickedIn::Menus(menu));
@@ -116,7 +116,7 @@ impl RowInput {
     /// `Focus`, the app) was aimed at, and the key runs it.
     pub(crate) fn of<C: Component>(cx: &mut Cx<'_, C>, level: &MenuLevel) -> RowInput {
         // The rest restarts at each move: a tracked read.
-        let moving = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
+        let moving = crate::runtime::pointer::position_changed(&cx.core.ctx);
         // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
         // the pass's resolution of what lies under the pointer answers for it.
         let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
@@ -202,6 +202,9 @@ enum Mark {
 pub struct MenuItemStyle {
     #[style(surface)]
     surface: SurfaceLook,
+    // The command highlight can be as quiet as a pointer hover. Keep key focus distinct.
+    #[style(focus)]
+    focus: FocusLook,
     #[style(metrics)]
     metrics: Metrics,
     /// The label and the marks.
@@ -219,6 +222,8 @@ pub struct MenuItemStyle {
     submenu_gap: f32,
     /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
     shortcut_in_label_type: bool,
+    /// The shortcut is slanted: [`MenuShortcutType::Slanted`].
+    shortcut_slanted: bool,
 }
 
 /// What a row reports.
@@ -290,6 +295,19 @@ struct Placed {
 /// The label line of a row's content `area`: all of it but the detail line of height `detail` under it.
 fn label_line(area: Rect, detail: f32) -> Rect {
     Rect::from_min_max(area.min, pos2(area.max.x, (area.max.y - detail).max(area.min.y)))
+}
+
+/// Where a menu row's detail ([`MenuItem::detail`]) stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MenuDetailPlace {
+    /// On a second line under the label, in the caption type: the row is a line taller.
+    #[default]
+    Under,
+    /// On the label's line after it, in the label's type and the detail's muted ink, the shortcut gap apart: a
+    /// one-line row whose detail cuts first when the row is narrow. LoopCraft's Recent rows (the file, then its
+    /// folder).
+    After,
 }
 
 /// What a menu row shows as its shortcut.
@@ -373,6 +391,34 @@ pub enum MenuShortcutType {
     Caption,
     /// In the row label's type, as a native menu's shortcut reads. FilmCraft's.
     Label,
+    /// In the row label's type, slanted, so it reads apart from the label without being smaller. LoopCraft's.
+    Slanted,
+}
+
+impl MenuShortcutType {
+    /// The shortcut reads in the row label's type.
+    fn in_label_type(self) -> bool {
+        matches!(self, MenuShortcutType::Label | MenuShortcutType::Slanted)
+    }
+}
+
+/// Whether menu rows and menu bar titles underline their mnemonic letters while the keyboard drives the menus or Alt is
+/// held. An app sets it once at its root (`RootEnv::values`). The letters run their rows either way, and AccessKit still
+/// reports each row's access key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum MenuMnemonics {
+    /// The letter is underlined while it is in use, never on macOS.
+    #[default]
+    Underlined,
+    /// No letter is underlined: menus whose rows carry no marks but their text. LoopCraft's.
+    Hidden,
+}
+
+impl crate::runtime::env::EnvValue for MenuMnemonics {
+    fn root() -> Self {
+        MenuMnemonics::Underlined
+    }
 }
 
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
@@ -428,6 +474,9 @@ pub struct MenuItem<'a> {
     /// line. It is the row's accessible description unless the row has a tooltip.
     #[prop(into)]
     detail: Option<Label>,
+    /// Where the detail stands: under the label (the default) or after it on its line.
+    #[prop]
+    detail_place: MenuDetailPlace,
     /// A swatch of a data colour in the mark column, which a text-only menu keeps (it hides the icon column); a checked
     /// row draws its check instead, so a row shows one mark.
     #[prop]
@@ -484,6 +533,7 @@ impl<'a> MenuItem<'a> {
             radio_mark: None,
             mnemonic: None,
             detail: None,
+            detail_place: MenuDetailPlace::default(),
             swatch: None,
             tint: None,
             shortcut: MenuShortcut::default(),
@@ -593,7 +643,8 @@ impl<'a> MenuItem<'a> {
                 _ => None,
             },
         };
-        if style.shortcut_in_label_type { keys.map(|keys| keys.text_role(style.text.role)) } else { keys }
+        let keys = if style.shortcut_in_label_type { keys.map(|keys| keys.text_role(style.text.role)) } else { keys };
+        keys.map(|keys| keys.slanted(style.shortcut_slanted))
     }
 
     /// The shortcut text the caller set.
@@ -696,12 +747,78 @@ impl<'a> MenuItem<'a> {
         Columns { lead, sample, trail, end }
     }
 
-    /// The size of the detail line; zero without one.
+    /// The type the detail reads in: the caption under the label, the label's own after it.
+    fn detail_role(&self, style: &MenuItemStyle) -> TypeRole {
+        match self.detail_place {
+            MenuDetailPlace::Under => style.detail.role,
+            MenuDetailPlace::After => self.label_look(style).role,
+        }
+    }
+
+    /// The size of the detail; zero without one.
     fn detail_size(&self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.detail.as_ref().map_or(Vec2::ZERO, |detail| {
             let detail = cx.env.resolve(detail);
-            cx.layout_at(&TextRun::new(detail.as_str()).role(cx.style.detail.role), f32::INFINITY).size()
+            cx.layout_at(&TextRun::new(detail.as_str()).role(self.detail_role(cx.style)), f32::INFINITY).size()
         })
+    }
+
+    /// A submenu opens on click, hover or forward navigation. Assistive technology can also
+    /// ask explicitly to close it, even while the pointer still rests on its row.
+    fn update_submenu(&mut self, cx: &mut Cx<'_, Self>, level: &MenuLevel, asked: bool, forward: bool, takes_over: bool) {
+        let ctx = cx.core.ctx.clone();
+        let enabled = cx.resolved.enabled;
+        let focused = cx.is_focused();
+        let request = cx.intents().take_access_where(|r| r.target.is_none() && matches!(r.action, AccessAction::Expand | AccessAction::Collapse));
+        if enabled && request.as_ref().is_some_and(|r| r.action == AccessAction::Collapse) {
+            if level.submenu_open(cx.id) {
+                level.clear_submenu();
+                level.activate_row(cx.id);
+                cx.request_focus(crate::runtime::focus::FocusRequest::Take);
+                frame::request_repaint(&ctx);
+            }
+            return;
+        }
+        let asked = asked || (enabled && request.is_some());
+        // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
+        if !enabled && takes_over && level.clear_submenu() {
+            frame::request_repaint(&ctx);
+        }
+        // As the pointer takes over once per move, one Escape closed under a resting pointer stays closed until the
+        // pointer moves again.
+        let pointed = enabled && takes_over;
+        self.opens = asked || (enabled && forward) || pointed;
+        // A click or a typed letter lands on the row as a pointer resting on it does: it becomes the level's active
+        // row and takes the focus, so the lead of a row the keyboard focused before does not shut the submenu.
+        if asked {
+            if level.activate_row(cx.id) {
+                frame::request_repaint(&ctx);
+            }
+            if !focused {
+                cx.request_focus(crate::runtime::focus::FocusRequest::Take);
+            }
+        }
+        if self.opens {
+            let replaces_sibling = level.sibling_submenu_open(cx.id);
+            if level.open_submenu(cx.id) {
+                // An earlier row may already have drawn the old submenu in this pass.
+                if replaces_sibling && frame::discardable(&ctx) {
+                    frame::discard_pass(&ctx, "menu: a sibling replaced the open submenu");
+                }
+                frame::request_repaint(&ctx);
+            }
+        }
+        self.open = level.submenu_open(cx.id);
+        if self.open && level.descended(cx.id, focused) {
+            // The active row is in the submenu. Keep the accent on its parent so the active path stays visible.
+            self.active = false;
+            self.submenu_engaged = enabled;
+        }
+    }
+
+    /// The size of the detail line under the label; zero without one or with the detail after the label.
+    fn detail_under(&self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if self.detail_place == MenuDetailPlace::Under { self.detail_size(cx) } else { Vec2::ZERO }
     }
 }
 
@@ -746,13 +863,15 @@ impl Component for MenuItem<'_> {
         let control = cx.control();
         MenuItemStyle {
             surface,
+            focus: cx.focus_look(),
             metrics: row_metrics(cx, key.compact),
             text: TextLook::new(TypeRole::Body, ink(normal)),
             icon: IconLook::new(control.icon, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
-            shortcut_in_label_type: cx.env::<MenuShortcutType>() == MenuShortcutType::Label,
+            shortcut_in_label_type: cx.env::<MenuShortcutType>().in_label_type(),
+            shortcut_slanted: cx.env::<MenuShortcutType>() == MenuShortcutType::Slanted,
         }
     }
 
@@ -762,7 +881,7 @@ impl Component for MenuItem<'_> {
         if !self.heading {
             register_row(cx.ui.ctx(), &level, cx.id, &Self::marked_label(cx.resolved), self.mnemonic, cx.resolved.enabled);
         }
-        let detail = self.detail_size(cx);
+        let detail = self.detail_under(cx);
         let text = Self::shown_label(cx.resolved, &cx.env);
         let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role);
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
@@ -776,7 +895,9 @@ impl Component for MenuItem<'_> {
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
         // A sample-only row's sample stands in the label's place: the label takes no width.
         let shown = if self.sample_replaces_label() { 0.0 } else { label.x };
-        let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap)) + columns.end;
+        // A detail after the label stands on its line, the shortcut gap after it.
+        let after = if self.detail_place == MenuDetailPlace::After { step(self.detail_size(cx).x, cx.style.shortcut_gap.max(gap)) } else { 0.0 };
+        let rest = (shown + after).max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap)) + columns.end;
         // A row measured before the level's widest lead or sample read narrower columns: the body's group adds the
         // widest columns to what the rows reach past them.
         crate::layout::report_beyond(cx.ui.ctx(), &[LEADS, SAMPLES], padding.start + padding.end + rest);
@@ -795,7 +916,7 @@ impl Component for MenuItem<'_> {
     /// The shortcut's slot, which paints as the face of a `Kbd`.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let level = cx.env.get::<MenuLevel>();
-        let line = label_line(cx.content_rect, self.detail_size(cx).y);
+        let line = label_line(cx.content_rect, self.detail_under(cx).y);
         let columns = self.columns(cx, &level, line.height());
         if columns.trail == 0.0 || self.submenu || self.heading {
             return;
@@ -827,25 +948,28 @@ impl Component for MenuItem<'_> {
         leave_level(&ctx, &level, cx.flow.is_rtl(), back, forward && !self.submenu);
         let now = frame::clock(&ctx);
         let input = RowInput::of(cx, &level);
-        let (moving, hovered, focused) = (input.moving, input.hovered, input.focused);
+        let (moving, hovered) = (input.moving, input.hovered);
         // The pointer's last move headed for the open submenu of another row: this row is one it crosses on the way.
         let heading = level.aimed(cx.id);
         let rested = {
             let rest = cx.memory::<Rest>();
-            // The rest starts at the pointer's last move over the row.
-            if hovered && moving {
-                rest.since = Some(now);
-                rest.opened = false;
-                0.0
-            } else if hovered {
-                now - *rest.since.get_or_insert(now)
-            } else {
+            // Scrolling can put a submenu under a still pointer. Only start the rest when the pointer
+            // moves over the row, or the child can take focus and pin the row while the user wheels past.
+            if !hovered {
                 rest.since = None;
-                rest.opened = false;
-                0.0
+                rest.taken = false;
+            } else if moving {
+                rest.since = Some(now);
+                rest.taken = false;
             }
+            rest.since.map(|since| now - since)
         };
-        let takes_over = hovered && (!heading || rested >= AIM_REST);
+        // The pointer takes the level over once per stay on the row, when the aim lets it: a pointer resting since then
+        // does not take it back from a row that a click, a letter or a key made active after.
+        let takes_over = rested.is_some_and(|time| !heading || time >= AIM_REST) && !cx.memory::<Rest>().taken;
+        if takes_over {
+            cx.memory::<Rest>().taken = true;
+        }
         // The pointer resting on a greyed tinted row draws it plain, without its tint and without a highlight: the fill's
         // `on` look of a disabled row is clear, and the row shows it while the pointer is on it.
         if hovered && !enabled && self.tint.is_some() {
@@ -861,40 +985,17 @@ impl Component for MenuItem<'_> {
         self.active = enabled && active;
         self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
         // A crossed row waits for the rest to end: one pass when it does.
-        if hovered && heading && rested < AIM_REST {
+        if heading
+            && let Some(rested) = rested
+            && rested < AIM_REST
+        {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
         }
         let typed = enabled && level.take_run(cx.id);
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
-            // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
-            if !enabled && takes_over && level.clear_submenu() {
-                frame::request_repaint(&ctx);
-            }
-            // The pointer opens the submenu once per stay: one Escape closed under a resting pointer stays closed until
-            // the pointer moves again.
-            let pointed = enabled && takes_over && !cx.memory::<Rest>().opened;
-            if pointed {
-                cx.memory::<Rest>().opened = true;
-            }
-            self.opens = asked || (enabled && forward) || pointed;
-            if self.opens {
-                let replaces_sibling = level.sibling_submenu_open(cx.id);
-                if level.open_submenu(cx.id) {
-                    // An earlier row may already have drawn the old submenu in this pass.
-                    if replaces_sibling && frame::discardable(&ctx) {
-                        frame::discard_pass(&ctx, "menu: a sibling replaced the open submenu");
-                    }
-                    frame::request_repaint(&ctx);
-                }
-            }
-            self.open = level.submenu_open(cx.id);
-            if self.open && level.descended(cx.id, focused) {
-                // The active row is in the submenu. Keep the accent on its parent so the active path stays visible.
-                self.active = false;
-                self.submenu_engaged = enabled;
-            }
+            self.update_submenu(cx, &level, asked, forward, takes_over);
             return;
         }
         if takes_over && level.clear_submenu() {
@@ -947,8 +1048,9 @@ impl Component for MenuItem<'_> {
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
         let detail_run =
-            detail.as_ref().map(|detail| TextRun::new(detail.as_str()).role(cx.style.detail.role).color(cx.resolve(&cx.style.detail.color)));
-        let detail_height = detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y);
+            detail.as_ref().map(|detail| TextRun::new(detail.as_str()).role(self.detail_role(cx.style)).color(cx.resolve(&cx.style.detail.color)));
+        let detail_after = self.detail_place == MenuDetailPlace::After;
+        let detail_height = if detail_after { 0.0 } else { detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y) };
         let trail = self.trail_width(side, end, || cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()));
         let line = label_line(cx.content_rect, detail_height);
         let sample_gap = cx.style.shortcut_gap.max(gap);
@@ -963,7 +1065,12 @@ impl Component for MenuItem<'_> {
             // One mark per row: a checked row's check wins over its swatch, which the swatch painter every icon swatch
             // uses draws otherwise.
             match (mark, self.swatch) {
-                (Some(Mark::Radio(true)), _) => draw.fill(&glyph::dot(square.center(), side), ink),
+                // A menu's radio pair is ● and ○: the chosen row's disc fills the ring the others show, so the two are
+                // one size and the mark column stays even.
+                (Some(Mark::Radio(true)), _) => {
+                    draw.fill(&glyph::ring(square.center(), side), ink);
+                    draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink);
+                }
                 (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
                 (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
                 (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
@@ -979,19 +1086,34 @@ impl Component for MenuItem<'_> {
             let icon = if icon.color.is_some() { icon } else { icon.color(ink) };
             draw.icon(centred(slot), &icon);
         }
-        let mnemonic = if level.keyboard() || cx.modifiers().alt { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
+        let underlines = cx.env.get::<MenuMnemonics>() == MenuMnemonics::Underlined;
+        let mnemonic = if underlines && (level.keyboard() || cx.modifiers().alt) { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
         let look = self.label_look(cx.style);
         let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
         // A sample-only row draws no label: the label stays its accessible name and its mnemonic source.
+        let mut label_width = 0.0;
         if !self.sample_replaces_label() {
             let layout = draw.layout(&run, placed.label.width());
             let size = layout.size();
+            label_width = size.x;
             let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
             let y = placed.label.center().y - size.y / 2.0;
             draw.galley(pos2(x, y), &layout);
         }
-        // The detail starts where the label starts, under the label line.
-        if let Some(run) = &detail_run {
+        // A detail after the label takes what the label leaves of its room, the shortcut gap after it, and cuts first.
+        let after_gap = cx.style.shortcut_gap.max(gap);
+        if detail_after
+            && let Some(run) = &detail_run
+            && placed.label.width() - label_width - after_gap > 0.0
+        {
+            let (room, _) = Flow::new(placed.label, rtl).take_end(placed.label.width() - label_width - after_gap);
+            let layout = draw.layout(&run.clone().elide(), room.width());
+            let size = layout.size();
+            let x = if rtl { room.max.x - size.x } else { room.min.x };
+            draw.galley(pos2(x, room.center().y - size.y / 2.0), &layout);
+        }
+        // The detail under the label starts where the label starts, under the label line.
+        if !detail_after && let Some(run) = &detail_run {
             let layout = draw.layout(&run.clone().elide(), placed.label.width());
             let size = layout.size();
             let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
@@ -1010,7 +1132,8 @@ impl Component for MenuItem<'_> {
         if self.submenu {
             // The arrow ends the row: in the end slot past the shortcuts when the row has one, else at the trailing column's end.
             let slot = Flow::new(if columns.end > 0.0 { placed.end } else { placed.trail }, rtl).take_end(side).0;
-            draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
+            let arrow = cx.env.get::<crate::controls::disclosure::SubmenuArrow>();
+            draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu_of(arrow).color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
             && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)
         {
@@ -1035,7 +1158,7 @@ impl Component for MenuItem<'_> {
             None => {}
         }
         if self.submenu {
-            access.has_popup(PopupKind::Menu);
+            access.has_popup(PopupKind::Menu).expanded(self.open);
         }
         if let Some((letter, _)) = level.mnemonic_of(cx.id) {
             access.access_key(letter);
@@ -1075,8 +1198,8 @@ impl Component for MenuItem<'_> {
 #[derive(Clone, Default)]
 struct Rest {
     since: Option<f64>,
-    /// Whether the pointer opened the row's submenu since its last move over the row.
-    opened: bool,
+    /// The pointer took the level over for the row since its last move over the row (`MenuItem::update`).
+    taken: bool,
     focused: bool,
     /// Whether the keyboard drove the menu in the last pass.
     keyboard: bool,

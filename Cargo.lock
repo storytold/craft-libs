@@ -2216,9 +2216,11 @@ name = "craft-audio"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-keymap",
  "craft-media",
  "craft-media-testkit",
  "craft-theme",
+ "craft-timeline",
  "craft-ui",
  "craft-xml",
  "egui",
@@ -5007,12 +5009,14 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-behavior",
  "craft-settings",
  "craft-theme",
  "craft-tracked",
- "craft-ui",
  "craft-ui-macros",
+ "craft-ui-widgets",
  "dirs",
+ "egui",
  "serde",
  "serde_json",
  "tempfile",
@@ -5046,6 +5050,7 @@ name = "craft-timeline"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-keymap",
  "craft-theme",
  "craft-time",

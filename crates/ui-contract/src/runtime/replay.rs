@@ -644,7 +644,9 @@ where
 /// run inside it (a body measuring its content) runs only in a pass that measures, and what it hands forward lives in
 /// that body's kept transcript, so a replay in a pass that measures nothing adds only what the real run added.
 fn journaling(ctx: &Context) -> bool {
-    recording(ctx) && !crate::runtime::measure::active(ctx) && !pass_state::with::<Recorder, _>(ctx, |recorder| recorder.replaying)
+    any_open()
+        && pass_state::with::<Recorder, _>(ctx, |recorder| !recorder.open.is_empty() && !recorder.replaying)
+        && !crate::runtime::measure::active(ctx)
 }
 
 /// `journal` for a registration that a second equal one adds nothing to: the innermost open record keeps it once, so
@@ -669,7 +671,10 @@ where
 /// Where the journal of the running pass ends now, when a record is open: the mark [`withdraw`] takes the entries made
 /// since from.
 pub(crate) fn mark(ctx: &Context) -> Option<usize> {
-    recording(ctx).then(|| pass_state::with::<Recorder, _>(ctx, |recorder| recorder.journal.len()))
+    if !any_open() {
+        return None;
+    }
+    pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.last().map(|_| recorder.journal.len()))
 }
 
 /// Takes back the entries of the call `again` (as [`journal`] takes it, with arguments of type `A`) that the open

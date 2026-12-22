@@ -414,6 +414,24 @@ fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
     }
 }
 
+/// A row given a name from data ("Noise & Tone") shows its `&`: an `&` before a space marks no letter and is not
+/// dropped, while `&` before a letter still marks it.
+#[trial]
+fn an_ampersand_before_a_space_shows_as_written() {
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::new("Noise & Tone").show(ui);
+            MenuItem::new("&Bass").show(ui);
+        });
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    assert!(run(&fixture, "Noise & Tone").is_some(), "the row paints its `&`: {:?}", fixture.texts());
+    assert!(fixture.by_label("Noise & Tone").is_some(), "and is named with it");
+    let bass = fixture.by_label("Bass").expect("a marker before a letter is dropped");
+    assert_eq!(fixture.tree().access_key_of(bass.node), Some('B'), "and marks its letter");
+}
+
 #[trial]
 fn a_detail_shows_as_a_second_line_under_the_label() {
     let mut fixture = Fixture::new(|ui| {
@@ -430,6 +448,28 @@ fn a_detail_shows_as_a_second_line_under_the_label() {
     let (label, detail) = (text("A4"), text("210 × 297 mm"));
     assert!(detail.min.y >= label.max.y - 0.5, "the detail lies under the label");
     assert!((detail.min.x - label.min.x).abs() < 1.0, "the detail starts where the label starts");
+}
+
+/// A detail placed after the label stands on the label's line, after the label and inside the row, and the row is no
+/// taller than a plain one: LoopCraft's Recent rows (file, then folder).
+#[trial]
+fn a_detail_after_the_label_stays_on_its_line() {
+    use craft_ui::menu::MenuDetailPlace;
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("Recent").show(ui, |ui, _| {
+            MenuItem::new("Clear list").show(ui);
+            MenuItem::new("Drum machine.loop").detail("~/Music/Sketches").detail_place(MenuDetailPlace::After).show(ui);
+        });
+    });
+    fixture.settle();
+    let plain = fixture.by_label("Clear list").expect("the plain row").rect;
+    let row = fixture.by_label("Drum machine.loop").expect("the row with a detail").rect;
+    assert!(row.height() <= plain.height() + 0.5, "the row is one line high");
+    let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+    let (label, detail) = (text("Drum machine.loop"), text("~/Music/Sketches"));
+    assert!(detail.min.x > label.max.x, "the detail follows the label");
+    assert!(detail.center().y > label.min.y && detail.center().y < label.max.y, "on the label's line");
+    assert!(row.contains_rect(detail), "inside the row");
 }
 
 #[trial]

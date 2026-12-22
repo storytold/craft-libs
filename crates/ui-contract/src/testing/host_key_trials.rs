@@ -1103,7 +1103,8 @@ fn tab_focus_on_an_app_widget_ends_as_the_focus_the_app_gave_it() {
     }
 }
 
-/// A component reached with Tab keeps its focus over Escape and drops it at a press no component takes.
+/// A component reached with Tab lets its focus go at an Escape nothing takes (L-245: `EscapeStep::ReleaseFocus`), so the
+/// app's bare keys reach the app, and drops it at a press no component takes.
 #[trial]
 fn tab_focus_on_a_component_ends_by_the_framework_s_press_rule() {
     let mut show = mixed_window();
@@ -1113,7 +1114,13 @@ fn tab_focus_on_a_component_ends_by_the_framework_s_press_rule() {
     let one = Some(named_id("framework one"));
     assert_eq!(tab_with(&mut frames, &mut show, Modifiers::NONE), one);
     press_key(&mut frames, &mut show, Key::Escape);
-    assert_eq!(egui_focused(&frames.ctx), one, "Escape leaves the component's focus");
+    assert_eq!(egui_focused(&frames.ctx), None, "an Escape nothing takes releases the component's focus");
+    for _ in 0..MIXED.len() {
+        if egui_focused(&frames.ctx) != one {
+            tab_with(&mut frames, &mut show, Modifiers::NONE);
+        }
+    }
+    assert_eq!(egui_focused(&frames.ctx), one, "Tab reaches the component again");
     let empty = Pos2::new(300.0, 450.0);
     assert_eq!(click_focus(&mut frames, &mut show, empty).0, None, "a press no component takes drops it at the press");
 }

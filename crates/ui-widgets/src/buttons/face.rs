@@ -465,6 +465,7 @@ pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control, cx.tokens.color.text.normal),
         ActiveLook::Inverted => filled_parts(cx, cx.tokens.color.surface.inverse, cx.tokens.color.text.on_inverse),
         ActiveLook::Solid => solid_parts(cx),
+        ActiveLook::Indicator => VariantParts { text: cx.accent_indicator(), ..cx.variant_look() },
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
         ActiveLook::Bare => glyph_parts(cx, None),
     }
@@ -476,8 +477,10 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
     let (side, rest) = match cx.glyph_role() {
         GlyphRole::Tool | GlyphRole::Header => (icon.md, None),
+        GlyphRole::LargeTool => (icon.lg, None),
         GlyphRole::ToolRail => (icon.lg, Some(text.muted)),
         GlyphRole::Transport => ((icon.md + icon.lg) / 2.0, Some(text.faint)),
+        GlyphRole::PrimaryTransport => ((icon.md + icon.lg) / 2.0, Some(text.normal)),
         GlyphRole::PanelRail => (cx.glyph(), Some(text.faint)),
         GlyphRole::Compact | GlyphRole::Lead => (icon.glyph_sm, None),
         _ => (cx.glyph(), None),
@@ -490,7 +493,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         // A header's quick action stands its glyph and a control's padding on each side.
         GlyphRole::Header => side + 2.0 * cx.tokens.space.pad.control,
         // A transport's button is a header action's square, its larger glyph filling more of it.
-        GlyphRole::Transport => icon.md + 2.0 * cx.tokens.space.pad.control,
+        GlyphRole::Transport | GlyphRole::PrimaryTransport => icon.md + 2.0 * cx.tokens.space.pad.control,
         _ => super::row_height(cx, cx.control().height),
     };
     // A header's quick action is a tight gap wider than high, so neighbours an item apart stand 38 points apart
