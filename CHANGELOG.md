@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-usd: `over` prims in `.usdc`
+
+- An `over` prim in a `.usdc` layer is read as `Specifier::Over`. Pixar's library leaves its specifier out of the file, and it was read as a `def`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

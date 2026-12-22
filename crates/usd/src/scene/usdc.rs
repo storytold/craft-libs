@@ -385,6 +385,8 @@ impl<'a> Crate<'a> {
     ) -> Result<()> {
         let Some(id) = self.prim(layer, prims, path, 0) else { return Ok(()) };
         let mut spec = std::mem::take(layer.prims.get_mut(id).ok_or_else(truncated)?);
+        // The specifier of an `over` is the field's fallback, which the file leaves out.
+        spec.specifier = Specifier::Over;
         for &(name, rep) in fields {
             match name {
                 "typeName" => spec.type_name = self.tokens_of(rep, budget)?.into_iter().next().unwrap_or_default(),

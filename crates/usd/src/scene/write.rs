@@ -659,4 +659,20 @@ mod tests {
         let p_prim = layer.prims.iter().find(|p| p.path == "/P").unwrap();
         assert_eq!(p_prim.specifier, Specifier::Class);
     }
+
+    /// A prim spec without a specifier is an `over`.
+    #[test]
+    fn prims_have_the_specifier_of_the_file_or_over() {
+        let mut w = Writer::new();
+        let prims = ["None", "Def", "Over", "Class"].map(|name| (name, w.add_path(0, "/", name, false).0));
+        w.root_spec("Def", 1.0, "Y").unwrap();
+        for ((_, path), specifier) in prims.into_iter().zip([None, Some(0), Some(1), Some(2)]) {
+            w.spec(path, SPEC_PRIM, specifier.map(|v| ("specifier", rep(ty::SPECIFIER, codec::IS_INLINED, v))).into_iter().collect());
+        }
+        let layer = read_layer(&w.finish().unwrap()).unwrap();
+        for ((name, _), want) in prims.into_iter().zip([Specifier::Over, Specifier::Def, Specifier::Over, Specifier::Class]) {
+            let prim = layer.prims.iter().find(|p| p.name == name).unwrap();
+            assert_eq!(prim.specifier, want, "{name}");
+        }
+    }
 }
