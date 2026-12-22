@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use craft_font_catalog::{Catalog, FaceInfo, open_font_file, read_suitcase_fonts};
@@ -29,11 +29,42 @@ impl FaceKey {
     }
 }
 
+/// The fonts one read of a file gave, by face index; `None` for one that isn't a usable font.
+pub(crate) type FileFonts = Vec<(u32, Option<Sfnt>)>;
+
+/// Reads a font of a file, as [`read_fonts`] does.
+pub(crate) type ReadFonts<'a> = &'a mut dyn FnMut(u32, &FileKey) -> io::Result<FileFonts>;
+
 /// What was read of one font file, by face index: the named instances of a face share it.
 #[derive(Default)]
-struct FileFaces {
+pub(crate) struct FileFaces {
     read: HashMap<u32, Option<Sfnt>>,
+    /// The one read of a suitcase was made, whatever it gave.
+    suitcase_read: bool,
     io_error: bool,
+}
+
+/// A file that opened but failed while it was read. Opening it again doesn't tell whether it can be read now, so
+/// while the catalog stays the same it is read again after 1, 2, 4 and so on up to 1024 calls.
+#[derive(Debug)]
+struct FailedRead {
+    key: FileKey,
+    faces: Vec<FaceInfo>,
+    /// How many times in a row it failed.
+    failures: u32,
+    /// The calls until the next try.
+    wait: u32,
+}
+
+impl FailedRead {
+    fn new(key: FileKey, faces: Vec<FaceInfo>, earlier_failures: u32) -> Self {
+        Self { key, faces, failures: earlier_failures.saturating_add(1), wait: 1 << earlier_failures.min(10) }
+    }
+}
+
+/// Whether a file that wasn't read can be opened now and is the version the catalog scanned.
+fn is_back(face: &FaceInfo) -> bool {
+    face.is_file_current() && face.path.as_deref().is_some_and(|path| open_font_file(path).is_ok())
 }
 
 /// The catalog state an index was made from.
@@ -55,9 +86,11 @@ impl CatalogState {
 #[derive(Debug, Default)]
 pub struct FaceIndex {
     state: Option<CatalogState>,
-    /// Every face of a path that was unavailable, changed, or had an I/O error during the last update,
-    /// and the faces whose path had another version of the file.
+    /// Every face of a path that was unavailable or changed during the last update, and the faces whose
+    /// path had another version of the file.
     retry_files: Vec<FaceInfo>,
+    /// The files that could be opened but had an I/O error, by path.
+    failed_reads: HashMap<PathBuf, FailedRead>,
     /// The ids successfully read for each file version, reused on later updates.
     files: HashMap<FileKey, HashMap<FaceKey, FaceId>>,
     faces: HashMap<FaceId, Arc<FaceInfo>>,
@@ -72,7 +105,8 @@ impl FaceIndex {
 
     /// Brings the index up to date with `catalog`. Returns true when it looks at the catalog's faces.
     /// An unchanged catalog is skipped unless a file that was unavailable, replaced, changed, or had an
-    /// I/O error can now be opened and matches the version the catalog scanned.
+    /// I/O error can now be opened and matches the version the catalog scanned. A file that opens but
+    /// keeps failing while it is read is tried less and less often, at least once in 1024 calls.
     ///
     /// The first call reads the table directory and `name` table of every font file, and waits for the
     /// catalog's first scan, so it belongs on a background thread. Later rebuilds reuse ids already
@@ -80,14 +114,25 @@ impl FaceIndex {
     /// here until the catalog scans again or the scanned version is back. A save after this call shows
     /// up only after the catalog scans again.
     pub fn update(&mut self, catalog: &Catalog) -> bool {
+        self.update_with(catalog, &mut read_fonts)
+    }
+
+    /// [`FaceIndex::update`], reading the font files with `read_fonts`.
+    pub(crate) fn update_with(&mut self, catalog: &Catalog, read_fonts: ReadFonts<'_>) -> bool {
         // Finish the first scan and static font loading before recording the state.
         drop(catalog.faces());
         // Taken before the faces: a change in between shows in the next call.
         let state = CatalogState::of(catalog);
-        if self.state == Some(state)
-            && !self.retry_files.iter().any(|face| face.is_file_current() && face.path.as_deref().is_some_and(|path| open_font_file(path).is_ok()))
-        {
-            return false;
+        if self.state == Some(state) {
+            for failed in self.failed_reads.values_mut() {
+                failed.wait = failed.wait.saturating_sub(1);
+            }
+            let due = self.failed_reads.values().filter(|failed| failed.wait == 0).flat_map(|failed| &failed.faces);
+            if !self.retry_files.iter().chain(due).any(is_back) {
+                return false;
+            }
+        } else {
+            self.failed_reads.clear();
         }
         let faces = catalog.faces_with_versions();
         let mut ids: Vec<Option<FaceId>> = vec![None; faces.len()];
@@ -105,14 +150,18 @@ impl FaceIndex {
         }
         let mut before = std::mem::take(&mut self.files);
         self.retry_files.clear();
+        let mut failed_before = std::mem::take(&mut self.failed_reads);
         for (path, indexes) in by_path {
             let Some(key) = FileKey::at(path) else {
                 self.retry_files.extend(indexes.into_iter().map(|i| faces[i].clone()));
                 continue;
             };
             let mut known = before.remove(&key).unwrap_or_default();
+            let failed = failed_before.remove(path).filter(|failed| failed.key == key);
+            // Another file brought this update about: this one isn't read before its own next try.
+            let waits = failed.as_ref().is_some_and(|failed| failed.wait > 0);
             let mut read = FileFaces::default();
-            let mut replaced = Vec::new();
+            let (mut current, mut replaced) = (Vec::new(), Vec::new());
             for &i in &indexes {
                 let face = &faces[i];
                 // The names and settings that go into the id are from the catalog's scan. A file saved
@@ -121,8 +170,12 @@ impl FaceIndex {
                     replaced.push(i);
                     continue;
                 }
+                current.push(i);
                 let which = FaceKey::of(face);
-                ids[i] = known.get(&which).copied().or_else(|| read.id(face, &key, &mut self.reads));
+                ids[i] = known.get(&which).copied();
+                if ids[i].is_none() && !waits {
+                    ids[i] = read.id(face, &key, &mut self.reads, read_fonts);
+                }
                 known.extend(ids[i].map(|id| (which, id)));
             }
             // If the file changed or disappeared during the update, discard its ids.
@@ -132,12 +185,23 @@ impl FaceIndex {
                     ids[i] = None;
                 }
             } else {
-                self.files.insert(key, known);
+                self.files.insert(key.clone(), known);
+            }
+            let faces_at = |indexes: &[usize]| -> Vec<FaceInfo> { indexes.iter().map(|&i| faces[i].clone()).collect() };
+            // A file that can't be opened is tried again as soon as it can be.
+            if changed || (read.io_error && open_font_file(path).is_err()) {
+                self.retry_files.extend(faces_at(&indexes));
+                continue;
             }
             // The catalog can have two versions of one path. Only the faces of the other version are tried
             // again: the current ones would rebuild the index on every call.
-            let retry = if changed || read.io_error { indexes } else { replaced };
-            self.retry_files.extend(retry.into_iter().map(|i| faces[i].clone()));
+            self.retry_files.extend(faces_at(&replaced));
+            if waits {
+                self.failed_reads.extend(failed.map(|failed| (path.to_path_buf(), failed)));
+            } else if read.io_error {
+                let failures = failed.map_or(0, |failed| failed.failures);
+                self.failed_reads.insert(path.to_path_buf(), FailedRead::new(key, faces_at(&current), failures));
+            }
         }
         self.faces.clear();
         for (face, id) in faces.into_iter().zip(ids) {
@@ -184,8 +248,10 @@ impl FaceIndex {
 
 impl FileFaces {
     /// The id of `face`, a face of the file `key` names.
-    fn id(&mut self, face: &FaceInfo, key: &FileKey, reads: &mut u64) -> Option<FaceId> {
-        if !self.read.contains_key(&face.index) {
+    pub(crate) fn id(&mut self, face: &FaceInfo, key: &FileKey, reads: &mut u64, read_fonts: ReadFonts<'_>) -> Option<FaceId> {
+        // One read gives every font of a suitcase, so one that failed isn't made again for its other faces.
+        if !self.suitcase_read && !self.read.contains_key(&face.index) {
+            self.suitcase_read = key.stamp.len == 0;
             *reads += 1;
             match read_fonts(face.index, key) {
                 Ok(fonts) => self.read.extend(fonts),
@@ -201,7 +267,7 @@ impl FileFaces {
 }
 
 /// Reads font `index` of the file `key` names, and what comes with it: every font of a suitcase.
-fn read_fonts(index: u32, key: &FileKey) -> io::Result<Vec<(u32, Option<Sfnt>)>> {
+pub(crate) fn read_fonts(index: u32, key: &FileKey) -> io::Result<FileFonts> {
     let file = open_font_file(&key.path)?;
     // Retry if the opened file no longer matches the catalog stamp.
     if Stamp::of(&file.metadata()?) != key.stamp {
@@ -210,7 +276,7 @@ fn read_fonts(index: u32, key: &FileKey) -> io::Result<Vec<(u32, Option<Sfnt>)>>
     // An empty file the catalog has faces of is a Mac suitcase: its fonts are in the resource fork,
     // read once for all of them, and each is identified by all its bytes.
     if key.stamp.len == 0 {
-        return Ok((0..).zip(read_suitcase_fonts(&key.path).iter().map(|font| Sfnt::of_bytes(font))).collect());
+        return Ok((0..).zip(read_suitcase_fonts(&key.path)?.iter().map(|font| Sfnt::of_bytes(font))).collect());
     }
     let mut reader = FontReader { file, error: None };
     let sfnt = Sfnt::read(&mut reader, index);

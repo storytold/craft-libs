@@ -20,7 +20,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `open_font_file` opens a font file, and only a regular file. On systems with a known nonblocking flag it does not wait
   on a named pipe.
 - `read_suitcase_fonts` gives up to 256 fonts of a Mac suitcase font from one read of at most 256 MiB of its resource
-  fork. A damaged fork can give only some of its fonts. Off macOS it gives none.
+  fork. A damaged fork can give only some of its fonts. Off macOS it gives none. It returns an error when the file or
+  its fork can't be read at the moment.
+- `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
+  `FontFileError::NotAFont`.
 - `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB

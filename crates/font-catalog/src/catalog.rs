@@ -822,9 +822,11 @@ pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
 /// place in the list. [`Catalog::load`] reads the whole fork for each face. Empty when the file isn't a suitcase, and
-/// off macOS. A fork past the 256 MiB read cap gives the fonts of that prefix.
-pub fn read_suitcase_fonts(path: &Path) -> Vec<Vec<u8>> {
-    if crate::suitcase::is_suitcase(path) { crate::suitcase::read_fonts(path) } else { Vec::new() }
+/// off macOS. A fork past the 256 MiB read cap gives the fonts of that prefix. An error when the file or its fork can't
+/// be read now, which a later call may be able to.
+pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
+    let meta = std::fs::metadata(path)?;
+    if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path) } else { Ok(Vec::new()) }
 }
 
 impl Catalog {
@@ -1386,9 +1388,9 @@ impl Catalog {
             return Ok(FontData { bytes: within(bytes)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             // Without a limit, a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork.
-            let fonts = if max == u64::MAX { crate::suitcase::read_fonts(path) } else { crate::suitcase::read_fonts_within(path, max)? };
+            let fonts = if max == u64::MAX { crate::suitcase::read_fonts(path)? } else { crate::suitcase::read_fonts_within(path, max)? };
             let font = fonts.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
             return Ok(FontData { bytes: within(font.into())?, index: 0 });
         }
@@ -1402,7 +1404,7 @@ impl Catalog {
     /// changes while it is read is an error. A suitcase font's face and a face added as bytes are [`Catalog::load`]'s.
     pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
         let Some(path) = face.path.as_deref().filter(|_| face.blob.is_none()) else { return self.load(face) };
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             return self.load(face);
         }
         Ok(FontData { bytes: read_single_face(path, face.index, MAX_LOAD)?.into(), index: 0 })

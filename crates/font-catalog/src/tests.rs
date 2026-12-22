@@ -943,6 +943,18 @@ fn opening_a_font_file_refuses_a_fifo_and_a_folder_without_waiting() {
 }
 
 #[test]
+fn a_suitcase_read_tells_a_file_that_cannot_be_read_from_one_without_fonts() {
+    let root = temp("suitcase-read");
+    let _remove = RemoveOnDrop(root.clone());
+    let (empty, plain) = (root.join("Empty"), root.join("Draft.ttf"));
+    write(&empty, Vec::new());
+    write(&plain, font(&spec("Draft Sans", "Regular", 400)));
+    assert!(read_suitcase_fonts(&empty).unwrap().is_empty());
+    assert!(read_suitcase_fonts(&plain).unwrap().is_empty(), "a font file with data is not a suitcase");
+    assert_eq!(read_suitcase_fonts(&root.join("Gone")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
 fn a_face_knows_when_its_file_was_saved_again() {
     let file = temp("file-current").join("Draft-Regular.ttf");
     write(&file, font(&spec("Draft Sans", "Regular", 400)));

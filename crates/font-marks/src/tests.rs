@@ -10,6 +10,7 @@ use write_fonts::FontBuilder;
 use write_fonts::tables::name::{Name, NameRecord};
 use write_fonts::types::{NameId, Tag as TableTag};
 
+use crate::installed::FileFaces;
 use crate::reader::library_dir_in;
 use crate::*;
 
@@ -624,6 +625,86 @@ fn an_unrecognized_font_does_not_retry_when_the_catalog_is_unchanged() {
     assert!(index.update(&catalog));
     assert_eq!(index.faces().count(), 0);
     assert!(!index.update(&catalog));
+}
+
+#[test]
+fn a_font_that_opens_but_fails_to_read_is_retried_less_and_less_often() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("serif.ttf");
+    let bytes = font("Mark Serif", "Regular", 0);
+    std::fs::write(&path, &bytes).unwrap();
+    let catalog = Catalog::of_files(vec![path]);
+    let id = id_of(&bytes, "MarkSerif-Regular");
+
+    // It fails once: the next call reads it.
+    let mut index = FaceIndex::new();
+    let mut fails = |_: u32, _: &FileKey| Err(std::io::ErrorKind::TimedOut.into());
+    assert!(index.update_with(&catalog, &mut fails));
+    assert!(index.face(id).is_none());
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_some());
+    assert_eq!(index.reads(), 2);
+    assert!(!index.update(&catalog));
+
+    // It keeps failing: few of the calls read it.
+    let mut index = FaceIndex::new();
+    let tried: Vec<u32> = (1..=100).filter(|_| index.update_with(&catalog, &mut fails)).collect();
+    assert_eq!(tried, [1, 2, 4, 8, 16, 32, 64]);
+    assert_eq!(index.reads(), 7);
+    // A scan that finds the same file starts over, and a readable file is found at the next try.
+    catalog.rescan();
+    assert!(index.update_with(&catalog, &mut fails));
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_some());
+}
+
+/// Each failing file waits for its own next try, also when another file rebuilds the index.
+#[test]
+fn a_failing_font_waits_while_another_font_comes_back() {
+    let dir = TempDir::new().unwrap();
+    let (serif_path, sans_path, away) = (dir.path().join("serif.ttf"), dir.path().join("sans.ttf"), dir.path().join("away.ttf"));
+    let sans = font("Mark Sans", "Regular", 0);
+    std::fs::write(&serif_path, font("Mark Serif", "Regular", 0)).unwrap();
+    std::fs::write(&sans_path, &sans).unwrap();
+    let catalog = Catalog::of_files(vec![serif_path.clone(), sans_path.clone()]);
+    assert_eq!(catalog.faces().len(), 2);
+    std::fs::rename(&sans_path, &away).unwrap();
+
+    let mut index = FaceIndex::new();
+    let mut read = Vec::new();
+    let mut fails = |_: u32, key: &FileKey| {
+        read.push(key.path.clone());
+        Err(std::io::ErrorKind::TimedOut.into())
+    };
+    // The serif font fails at calls 1, 2 and 4, so its next try is call 8.
+    let tried: Vec<u32> = (1..=5).filter(|_| index.update_with(&catalog, &mut fails)).collect();
+    assert_eq!(tried, [1, 2, 4]);
+    std::fs::rename(&away, &sans_path).unwrap();
+    // The sans font is back and fails for the first time: it is tried at the next call.
+    let tried: Vec<u32> = (6..=8).filter(|_| index.update_with(&catalog, &mut fails)).collect();
+    assert_eq!(tried, [6, 7, 8]);
+    assert_eq!(read[3..], [sans_path.clone(), sans_path, serif_path]);
+}
+
+/// The faces of a suitcase share one read of its resource fork, also when it fails.
+#[test]
+fn a_failed_suitcase_read_is_made_once_for_all_its_faces() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("mark.ttc");
+    std::fs::write(&path, collection(&[font("Mark Serif", "Regular", 0), font("Mark Serif", "Bold", 0)])).unwrap();
+    let faces = Catalog::of_files(vec![path.clone()]).faces();
+    assert_eq!(faces.len(), 2);
+    let mut key = FileKey::at(&path).unwrap();
+    let reads_of = |key: &FileKey| {
+        let (mut file, mut reads) = (FileFaces::default(), 0);
+        for face in faces.iter() {
+            assert!(file.id(face, key, &mut reads, &mut |_, _| Err(std::io::ErrorKind::TimedOut.into())).is_none());
+        }
+        reads
+    };
+    assert_eq!(reads_of(&key), 2, "each face of a collection is read on its own");
+    key.stamp.len = 0;
+    assert_eq!(reads_of(&key), 1);
 }
 
 #[test]

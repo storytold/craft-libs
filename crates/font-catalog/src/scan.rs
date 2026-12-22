@@ -704,7 +704,7 @@ pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face
         }
         let mut faces = Vec::new();
         let file_bytes = Some(crate::suitcase::fork_len(path));
-        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path)) {
+        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path).unwrap_or_default()) {
             for mut face in data_faces(&font, 1, Some(path), source) {
                 face.info.index = resource;
                 face.info.file_bytes = file_bytes;
