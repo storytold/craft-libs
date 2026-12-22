@@ -4,15 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-audio: write Ogg Opus files
-
-- New `EncodeFormat::Opus`: `encode` and `FileEncoder` write Opus in Ogg (`.opus`, RFC 7845),
-  mono or stereo at 48 kHz, 64 kbit/s per channel unless a bit rate is given. The `OpusHead`
-  carries the encoder's delay as the pre-skip and the last page's granule position is the pre-skip
-  plus the frames written, so the file decodes to the frames written. `encode_format_for("opus")` and
-  `ENCODE_EXTENSIONS` name it. The `opus-encode` feature now turns on craft-media's `ogg`
-  (storytold/craft-libs#1364).
-
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -899,6 +890,15 @@ even when the embedding binary disables defaults.
   truncated, damaged or oversized file; `PeakFile::read` reads any run of buckets of a level and
   checks the bucket data of only the chunks it touches, returning `Corrupt` for a damaged one
   (storytold/soundcraft#2229).
+
+### craft-audio: write Ogg Opus files
+
+- New `EncodeFormat::Opus`: `encode` and `FileEncoder` write Opus in Ogg (`.opus`, RFC 7845),
+  mono or stereo at 48 kHz, 64 kbit/s per channel unless a bit rate is given. The `OpusHead`
+  carries the encoder's delay as the pre-skip and the last page's granule position is the pre-skip
+  plus the frames written, so the file decodes to the frames written. `encode_format_for("opus")` and
+  `ENCODE_EXTENSIONS` name it. The `opus-encode` feature now turns on craft-media's `ogg`
+  (storytold/craft-libs#1364).
 
 ### craft-timeline: one reading of In and Out
 
