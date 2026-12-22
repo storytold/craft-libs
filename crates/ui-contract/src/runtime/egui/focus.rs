@@ -1,5 +1,6 @@
 //! egui focus, `move_focus` and the surrender rule of the focus the runtime gives.
 
+use egui::text_edit::TextEditState;
 use egui::{Context, EventFilter, FocusDirection, Id, Pos2, SurrenderFocusOn};
 
 /// The key filter a focused component keeps: egui keeps the keys it lists from moving focus. Arrows and Enter
@@ -84,6 +85,52 @@ pub(crate) fn leave_to_egui(ctx: &Context, id: Id) {
 pub(crate) fn keep_focus(memory: &mut egui::Memory, id: Id) {
     memory.request_focus(id);
     memory.set_focus_surrender(id, SurrenderFocusOn::Never);
+}
+
+/// The widget that held key focus before a hidden run, as egui kept it: its key filter and, for a text edit, its state;
+/// and the pass's events, which the run does not see.
+pub(crate) struct Held {
+    id: Id,
+    filter: EventFilter,
+    edit: Option<TextEditState>,
+    events: Vec<egui::Event>,
+}
+
+/// The widget that holds key focus now, to give the focus back to after a run that draws hidden (`give_back`). The
+/// pass's events are taken until then: egui's text edit handles them before it registers the widget, which is where egui
+/// drops the focus of a disabled one, so the hidden run would type the text a first time.
+pub(crate) fn hold_aside(ctx: &Context) -> Option<Held> {
+    let (id, filter) = ctx.memory(|memory| memory.focused().zip(memory.focus_lock_filter()))?;
+    let edit = TextEditState::load(ctx, id);
+    let events = ctx.input_mut(|input| std::mem::take(&mut input.events));
+    Some(Held { id, filter, edit, events })
+}
+
+/// Gives `held` back what a hidden run took: egui drops the focus of a widget drawn disabled, and its text edit then
+/// drops the selection. A text edit whose text is being dragged over asks for the focus again itself, with neither its
+/// filter nor its selection. A focus the run moved to another widget stays there. `never_surrender` names whether the
+/// runtime holds the focus of a widget off egui's rule. Returns the widget when the run had touched its focus.
+pub(crate) fn give_back(ctx: &Context, held: Held, never_surrender: impl FnOnce(Id) -> bool) -> Option<Id> {
+    let Held { id, filter, edit, events } = held;
+    ctx.input_mut(|input| input.events = events);
+    let touched = match focused(ctx) {
+        None => true,
+        Some(now) => now == id && ctx.is_being_dragged(id),
+    };
+    if !touched {
+        return None;
+    }
+    let never = never_surrender(id);
+    ctx.memory_mut(|memory| {
+        memory.request_focus_with_filter(id, filter);
+        if never {
+            memory.set_focus_surrender(id, SurrenderFocusOn::Never);
+        }
+    });
+    if let Some(edit) = edit {
+        edit.store(ctx, id);
+    }
+    Some(id)
 }
 
 /// Keeps egui from surrendering the focus of `id`, a component's widget that holds it, on a press or click elsewhere: a
