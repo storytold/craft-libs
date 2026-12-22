@@ -153,6 +153,11 @@ pub(super) fn allowed(ctx: &Context, row: &ScalarRow) -> bool {
     })
 }
 
+/// Whether `focused` is the row's own slider, so the row takes the arrows by its focus and not by hover.
+pub(super) fn is_focused(row: &ScalarRow, focused: Option<&StopRec>) -> bool {
+    focused.is_some_and(|record| record.stop.id == row.slider || record.stop.root == row.slider)
+}
+
 /// The focused row wins over a hovered one. Hover takes the arrows only where the focus leaves them, and source order
 /// resolves the remaining rows.
 pub(super) fn choose(ctx: &Context, rows: &[ScalarRow], focused: Option<&StopRec>, press_captured: bool) -> Option<ScalarRow> {
@@ -167,8 +172,7 @@ pub(super) fn choose(ctx: &Context, rows: &[ScalarRow], focused: Option<&StopRec
     {
         return None;
     }
-    let is_focused = |row: &ScalarRow| focused.is_some_and(|record| record.stop.id == row.slider || record.stop.root == row.slider);
-    if let Some(row) = rows.iter().find(|row| is_focused(row) && allowed(ctx, row)).copied() {
+    if let Some(row) = rows.iter().find(|row| is_focused(row, focused) && allowed(ctx, row)).copied() {
         return Some(row);
     }
     // A hovered row never takes Up and Down from a focused component that acts on the arrow moves itself: a
