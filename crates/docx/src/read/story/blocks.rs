@@ -36,6 +36,8 @@ impl Reader<'_> {
                             }
                             props.drop_cap_font = cap_font;
                         }
+                        // The mark is the text's: the frame's is sized like the letter.
+                        first.mark = p.mark.clone();
                         first.append(p);
                         first.props = props;
                         out.push(para_block(first));
