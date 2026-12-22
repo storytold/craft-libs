@@ -14,7 +14,7 @@ use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialo
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetError, PresetRow};
 use craft_ui::primitives::TextureCache;
-use craft_ui::runtime::env::{Label, Scale};
+use craft_ui::runtime::env::{Direction, Label, Scale};
 use craft_ui::runtime::overlay::{self, CloseReason};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -776,6 +776,31 @@ fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
     assert!(beyond.by_label(WHY).is_some());
 }
 
+/// The lists of the Text and Paper views read from the right in a right-to-left interface; the drawing of the paper does
+/// not turn: its height stands at the left either way.
+#[trial]
+fn the_views_lists_follow_the_reading_direction_and_the_paper_does_not() {
+    let painted = |fixture: &Fixture, text: &str| {
+        let run = fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect);
+        run.unwrap_or_else(|| panic!("{text} is painted: {:?}", fixture.texts()))
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (view, label, value) in [(PrintPreviewView::Text, "Stock", "Cream"), (PrintPreviewView::Paper, "Largest size", "Tabloid")] {
+            let (mut fixture, _host) = viewed(Some(view));
+            fixture.direction(direction).settle();
+            let (label, value) = (painted(&fixture, label), painted(&fixture, value));
+            let (first, second) = if direction == Direction::Ltr { (label, value) } else { (value, label) };
+            assert!(first.right() <= second.left(), "{view:?} {direction:?}: label {label:?}, value {value:?}");
+            let preview = fixture.by_label("Print preview image").expect("the preview").rect.expand(0.5);
+            assert!(preview.contains_rect(label) && preview.contains_rect(value), "{view:?} {direction:?}: inside {preview:?}");
+            if view == PrintPreviewView::Paper {
+                let (height, width) = (painted(&fixture, "792 pt"), painted(&fixture, "612 pt"));
+                assert!(height.center().x < width.center().x, "{direction:?}: height {height:?}, width {width:?}");
+            }
+        }
+    }
+}
+
 /// An area with a coordinate that is no number is no area, wherever the sheet has it: nothing of it is painted or said. An
 /// infinite one reaches past every edge.
 #[trial]
@@ -847,7 +872,7 @@ fn viewed(view: Option<PrintPreviewView>) -> (Fixture, Rc<RefCell<DialogHost>>) 
     let mut fixture = Fixture::new(move |ui| {
         let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into())
             .printable(Rect::from_min_max(pos2(18.0, 27.0), pos2(576.0, 747.0)))
-            .rows(vec![("Paper".into(), "Letter".into())])
+            .rows(vec![("Stock".into(), "Cream".into())])
             .paper_rows(vec![("Largest size".into(), "Tabloid".into())]);
         on_print(&shown, |print| print.set_sheet(sheet));
         shown.borrow_mut().run(ui);
@@ -880,7 +905,7 @@ fn the_preview_view_steps_by_a_click_and_by_the_keyboard() {
     fixture.click(&image).settle();
     assert_eq!(shown_view(&host), Some(PrintPreviewView::Text), "a click on the image box steps the view");
     assert!(fixture.by_label("Image box").is_none(), "the Text view has nothing to drag");
-    assert!(fixture.by_label("Paper: Letter").is_some(), "it lists the sheet's details");
+    assert!(fixture.by_label("Stock: Cream").is_some(), "it lists the sheet's details");
     assert!(fixture.by_label("Largest size: Tabloid").is_none(), "and not the Paper view's rows");
     for next in [PrintPreviewView::Paper, PrintPreviewView::Standard] {
         let preview = fixture.by_label("Print preview image").expect("the preview");
@@ -912,7 +937,7 @@ fn the_paper_view_reads_out_the_paper_and_its_margins() {
         "under the drawing, in the preview: {more:?} {bottom:?} {preview:?}"
     );
     assert!(fixture.texts().iter().any(|run| run.text == "Tabloid"), "and painted");
-    assert!(fixture.by_label("Paper: Letter").is_none(), "the Text view's rows stay there");
+    assert!(fixture.by_label("Stock: Cream").is_none(), "the Text view's rows stay there");
 }
 
 /// Automation lists and sets the view while the dialog has the control over it, and refuses the key otherwise.
@@ -1140,6 +1165,79 @@ fn the_dialog_opens_on_the_printer_list_when_asked() {
     };
     assert_eq!(opened_on(false).as_deref(), Some("Copies"));
     assert_eq!(opened_on(true).as_deref(), Some("Printer"));
+}
+
+/// A settings-only dialog with one text row, run through a `DialogHost`; `held` holds its OK.
+fn settings_only(held: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    let sections = vec![PrintSection::new("General", vec![Param::new("note", "Note", ParamKind::text(""))])];
+    let dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).mode(PrintMode::Settings);
+    hosted_dialog(if held { dialog.held_ok() } else { dialog })
+}
+
+/// Whether the OK button is disabled.
+fn ok_disabled(fixture: &Fixture) -> bool {
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.tree().is_disabled_key(ok.node)
+}
+
+/// Enter in a row is OK and answers the typed value as kept; while the app calls the settings invalid neither it, the
+/// button nor automation answers; Escape cancels.
+#[trial]
+fn the_settings_mode_answers_enter_and_escape_and_refuses_invalid_settings() {
+    let ctx = egui::Context::default();
+    let note = |fixture: &mut Fixture| {
+        let row = fixture.by_label("Note").expect("the row");
+        fixture.click(&row).settle();
+        fixture.type_text("draft").key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let (mut fixture, host) = settings_only(false);
+    on_print(&host, |print| print.set_settings_valid(false));
+    fixture.settle();
+    assert!(ok_disabled(&fixture), "OK is off on invalid settings");
+    note(&mut fixture);
+    assert!(host.borrow().is_open::<HostedPrint>(), "Enter answers nothing then");
+    assert!(on_print(&host, |print| print.confirm(&ctx)).flatten().is_none(), "nor does automation");
+    on_print(&host, |print| print.set_settings_valid(true));
+    fixture.settle();
+    assert!(!ok_disabled(&fixture), "valid again, OK is on");
+
+    let (mut fixture, host) = settings_only(false);
+    note(&mut fixture);
+    let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("Enter answers");
+    assert_eq!((answer.finish, answer.fields.text("note")), (PrintFinish::Done, Some("draft")));
+
+    let (mut fixture, host) = settings_only(false);
+    // The focused row may take the first Escape for its typing.
+    for _ in 0..2 {
+        if host.borrow().is_open::<HostedPrint>() {
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        }
+    }
+    assert!(matches!(host.borrow_mut().take::<HostedPrint>(), Some(DialogResult::Cancel)), "Escape cancels");
+}
+
+/// A held OK of the settings-only dialog files the answer as kept, waits, shows a refusal, and closes with the answer the
+/// app accepts.
+#[trial]
+fn the_settings_mode_holds_its_ok_for_the_app() {
+    let (mut fixture, host) = settings_only(true);
+    let press = |fixture: &mut Fixture| {
+        let ok = fixture.by_label("OK").expect("the OK button");
+        fixture.click(&ok).settle();
+    };
+    press(&mut fixture);
+    let filed = on_print(&host, HostedPrint::take_ok).flatten().expect("OK files the held answer");
+    assert_eq!(filed.finish, PrintFinish::Done, "nothing prints");
+    assert!(ok_disabled(&fixture), "OK waits for the app");
+    on_print(&host, |print| print.answer_ok(Err(REFUSED.into())));
+    fixture.settle();
+    assert!(fixture.by_label(REFUSED).is_some(), "the refusal shows under the rows");
+    press(&mut fixture);
+    assert!(on_print(&host, HostedPrint::take_ok).flatten().is_some(), "OK files again");
+    on_print(&host, |print| print.answer_ok(Ok(())));
+    fixture.settle();
+    let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted OK closes the dialog");
+    assert_eq!(answer.finish, PrintFinish::Done);
 }
 
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that
