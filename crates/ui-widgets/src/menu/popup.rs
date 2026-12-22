@@ -3,7 +3,7 @@
 use super::item::{MenuItem, MenuItemOutput, RowInput, close_on_pick, label_start, leave_level, register_row, row_metrics};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
-use crate::contract::overlay::{Anchor, Dismiss, OpenerEscape, Outside, Place, Popup};
+use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, Hosted, HostedKey, Hosting,
     InBar, InMenu, LeastWidth, MeasureCx, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _, Props as _,
@@ -102,12 +102,12 @@ impl<T: Value> Outcome for MenuPick<T> {
 }
 
 /// The layer of a menu, or of a submenu: a press outside closes it, a primary one reaches nothing below, and running a
-/// row closes the chain. A submenu also closes on an Escape at its own row, which keeps the focus while a click or the
-/// pointer opened the submenu, so each Escape closes one level.
+/// row closes the chain. Escape closes the top level, wherever the focus is: on a row of it, on the submenu's row in the
+/// menu before, or on a control below a menu whose rows are all disabled.
 #[doc(hidden)]
 pub fn layer(submenu: bool) -> Overlay {
-    let (base, opener) = if submenu { (Overlay::submenu(), OpenerEscape::Close) } else { (Overlay::menu(), OpenerEscape::Default) };
-    let dismiss = Dismiss::new().outside(Outside::Absorb).on_activate(true).opener_escape(opener);
+    let base = if submenu { Overlay::submenu() } else { Overlay::menu() };
+    let dismiss = Dismiss::new().outside(Outside::Absorb).on_activate(true);
     base.dismiss(dismiss).focus(FocusPolicy::MENU.initial(Initial::Default))
 }
 

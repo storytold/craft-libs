@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets: Escape closes an open menu before anything below it
+
+- An open menu takes Escape before whatever is below it, wherever the focus is. A menu whose rows are all disabled has
+  nothing to focus, so the focus stays below it. Over a dialog, a popover or a panel, the menu then stayed open and the
+  Escape went to the control with the focus or to the app, which could close the dialog. The same holds for a submenu
+  whose rows are all disabled and for a menu over the app's own canvas or egui widget. Each Escape closes one level.
+- An app's reader of the window's Escape (`with_window_intents`) gets no Escape pressed while a menu is open. A held
+  press, a drag and an input method's composition still take theirs first. No public item changes.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

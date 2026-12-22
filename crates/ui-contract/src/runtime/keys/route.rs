@@ -298,8 +298,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();
     let escapes = craft_behavior::focus::route_escapes(kept.len(), press_captured);
     let mut cancel_mods = None;
-    // With a captured press the first kept Escape is the press's; the others are the components' cancels.
-    for escape in kept.iter().skip(usize::from(escapes.cancels_press)) {
+    // With a captured press the first kept Escape is the press's; the others are the components' cancels, or the open
+    // menu's: nothing below the menu gets an Escape pressed while it is open, wherever the focus is.
+    let menu_escape = record.escape_menu.filter(|_| escapes.to_components > 0);
+    let cancels = if menu_escape.is_some() { 0 } else { escapes.to_components };
+    for escape in kept.iter().skip(usize::from(escapes.cancels_press)).take(cancels) {
         // A row's child that claims Escape keeps it; any other returns focus to its row. A text field in a dialog whose
         // fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) takes it to leave the field, as outside a row.
         let claims_escape = target.as_ref().is_some_and(|rec| {
@@ -403,6 +406,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         }
         stage.pasted = pasted;
         stage.modal_open = modal;
+        stage.menu_escape = menu_escape;
         stage.escape_mods = cancel_mods;
         stage.alt_tapped = alt_tapped;
         if let (Some(_), Some(rec)) = (driven.filter(|driven| driven.text), &target) {

@@ -1381,6 +1381,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         host_focus: false,
         host_text: false,
         label_selection: false,
+        escape_menu: None,
     };
     acts
 }

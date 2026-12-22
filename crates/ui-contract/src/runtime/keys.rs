@@ -58,7 +58,8 @@ pub use intents::settle;
 pub use intents::take_submit;
 pub(crate) use intents::{
     ContextSource, Lent, context_key_request, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel,
-    lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
+    lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_menu_escape, take_routed_input,
+    take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
@@ -562,6 +563,9 @@ pub(crate) struct Stage {
     /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
     /// are the canvas's too, whether or not its press fired a command that holds the key.
     canvas_space_down: bool,
+    /// The open menu this pass's Escape belongs to, with the focus outside it (`FocusedRecord::escape_menu`), until the
+    /// menu takes it.
+    menu_escape: Option<Id>,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
     /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`), by their modifiers: the next

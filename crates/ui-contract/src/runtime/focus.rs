@@ -221,6 +221,10 @@ pub(crate) struct FocusedRecord {
     /// egui holds a label text selection: a copy or cut event is egui's, which copies the selection. Written by the
     /// end hook.
     pub(crate) label_selection: bool,
+    /// The open menu that has the next Escape although the focus is not in it: the menu on top whose rows took no focus
+    /// (every one is disabled) or that lies over the submenu row holding it. The Escape goes to the menu and to nothing
+    /// below it, wherever the focus is (`keys::take_menu_escape`). Written by the end hook.
+    pub(crate) escape_menu: Option<Id>,
 }
 
 /// A change to egui's focus, applied after the state lock is released.
@@ -1962,7 +1966,14 @@ pub(crate) fn end(ctx: &Context) {
     let host_text = host_focus && ctx.text_edit_focused();
     // A modal layer keeps the canvas's claims from it, as it keeps the arrows (`overlay::end_pass` ran before).
     let modal = crate::runtime::overlay::top_modal_in(ctx, viewport).is_some();
+    // An egui popup of the app's own keeps its Escape.
+    let escape_menu = if popup {
+        None
+    } else {
+        crate::runtime::overlay::menu_for_escape_at_end(ctx, |id| closing_menu(ctx, id)).filter(|menu| focus_in_layer(ctx, *menu) != Some(true))
+    };
     with(ctx, |state| {
+        state.record.escape_menu = escape_menu;
         state.record.canvas = state.record.canvas.filter(|_| !modal);
         state.record.foreign = foreign;
         state.record.tab_in_egui = tab_in_egui;
@@ -2089,6 +2100,11 @@ pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
             .is_some_and(|scope| matches!(scope.policy.initial, Initial::Keep | Initial::KeyboardControl))
     });
     keeps && focus_in_scope(ctx, layer) == Some(false)
+}
+
+/// Whether the focus scope of the layer `layer` is a menu's and Escape closes it.
+fn closing_menu(ctx: &Context, layer: Id) -> bool {
+    with(ctx, |state| state.scopes.get(&layer).is_some_and(|scope| scope.policy.closes_as_menu()))
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

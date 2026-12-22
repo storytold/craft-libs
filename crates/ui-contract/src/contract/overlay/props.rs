@@ -43,7 +43,8 @@ pub enum Outside {
 /// scope, in no layer at all, or on the opener of a scope that opens with `Initial::KeepAnchor`
 /// (`focus::focus_in_layer` counts that opener). [`Overlay::popover`] normally opens with `Initial::First`. If a
 /// popover opts into `Initial::Keep` and leaves focus on its opener in another layer, `Default` does not make that
-/// opener eligible for dismissal. `Close` and `CloseAndBlur` opt into dismissal from that opener.
+/// opener eligible for dismissal. `Close` and `CloseAndBlur` opt into dismissal from that opener. A menu needs neither:
+/// on top, it takes an Escape wherever the focus is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OpenerEscape {

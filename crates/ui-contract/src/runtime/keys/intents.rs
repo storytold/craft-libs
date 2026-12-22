@@ -739,16 +739,25 @@ fn take_untaken(ctx: &Context, intent: &Intent) -> bool {
     current(ctx, |stage| take_from(stage, focused, intent))
 }
 
+/// Takes this pass's Escape for the open menu `menu`, when the focus is outside it and the Escape is the menu's
+/// (`FocusedRecord::escape_menu`).
+pub(crate) fn take_menu_escape(ctx: &Context, menu: Id) -> bool {
+    if crate::runtime::measure::active(ctx) {
+        return false;
+    }
+    current(ctx, |stage| stage.menu_escape.take_if(|id| *id == menu).is_some())
+}
+
 /// Takes every Escape of this pass that no component has taken, wherever the runtime routed it: the untaken `Cancel`
-/// of every stop and of the window, and every Escape chord held for a claim or a capture. For a dialog opened in this
-/// pass, the top layer from then on: the stop the keys were routed to need not hold focus any more, since the press
-/// that opened the dialog may have moved it.
+/// of every stop and of the window, an open menu's, and every Escape chord held for a claim or a capture. For a dialog
+/// opened in this pass, the top layer from then on: the stop the keys were routed to need not hold focus any more,
+/// since the press that opened the dialog may have moved it.
 pub(crate) fn take_every_escape(ctx: &Context) -> bool {
     if crate::runtime::measure::active(ctx) {
         return false;
     }
     current(ctx, |stage| {
-        let mut taken = false;
+        let mut taken = stage.menu_escape.take().is_some();
         for routed in stage.routed.values_mut() {
             let before = routed.items.len();
             routed.items.retain(|item| !item.intent.same_kind(&Intent::Cancel));
@@ -769,6 +778,7 @@ pub(crate) fn take_routed_input(ctx: &Context) {
     }
     current(ctx, |stage| {
         stage.routed.clear();
+        stage.menu_escape = None;
         stage.claimed.clear();
         stage.activated.clear();
         stage.pasted = None;

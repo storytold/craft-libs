@@ -576,13 +576,15 @@ pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<(Id, Rect)>) {
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
 pub fn top(ctx: &Context) -> Option<Id> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
-    let viewport = pass::current_viewport(ctx);
-    let raised = with_persist(ctx, viewport, |persist| persist.raised.clone());
-    with_pass(ctx, |pass| {
-        let live: Vec<OpenEntry> = pass.last.iter().filter(|entry| !entry.exiting).cloned().collect();
-        let families = families(&live, &raised);
-        families.iter().rev().find_map(|members| members.iter().rev().find(|entry| entry.takes_keys()).map(|entry| entry.id))
-    })
+    top_among(ctx, &with_pass(ctx, |pass| pass.last.clone()))
+}
+
+/// [`top`] of the layers `shown` of the running viewport.
+fn top_among(ctx: &Context, shown: &[OpenEntry]) -> Option<Id> {
+    let raised = with_persist(ctx, pass::current_viewport(ctx), |persist| persist.raised.clone());
+    let live: Vec<OpenEntry> = shown.iter().filter(|entry| !entry.exiting).cloned().collect();
+    let families = families(&live, &raised);
+    families.iter().rev().find_map(|members| members.iter().rev().find(|entry| entry.takes_keys()).map(|entry| entry.id))
 }
 
 /// Whether an Escape pressed while nothing has the focus is the top layer's: the top layer that takes keys asked for it
@@ -599,16 +601,35 @@ pub(crate) fn top_takes_unfocused_escape(ctx: &Context) -> bool {
 /// to its own rule (`Dismiss::opener_escape`), and a keep-anchor layer (a dropdown) counts its opener's focus as its own.
 /// A layer's dismissal and the dialog Escape rules of the fields in it (`focus::escaping_dialog`) both read it.
 pub(crate) fn escape_reaches(ctx: &Context, layer: Id) -> bool {
-    let Some(top) = top(ctx) else { return false };
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    escape_reaches_among(ctx, &with_pass(ctx, |pass| pass.last.clone()), layer)
+}
+
+/// [`escape_reaches`] among the layers `shown` of the running viewport.
+fn escape_reaches_among(ctx: &Context, shown: &[OpenEntry], layer: Id) -> bool {
+    let Some(top) = top_among(ctx, shown) else { return false };
     if top == layer {
         return true;
     }
-    let members = family(ctx, layer);
+    let members = family_among(shown, layer);
     members.contains(&top)
-        && members
+        && shown
             .iter()
-            .filter_map(|id| entry(ctx, *id).filter(|entry| entry.id != layer && !entry.exiting && entry.takes_keys()))
+            .filter(|entry| members.contains(&entry.id) && entry.id != layer && !entry.exiting && entry.takes_keys())
             .all(|entry| !entry.opened && crate::runtime::focus::keeps_focus_elsewhere(ctx, entry.id))
+}
+
+/// The popup an Escape of the next pass reaches ([`escape_reaches`]), if `menu` says that its layer is a menu: read by a
+/// hook at the end of a pass, after every layer of the pass has shown. A popup shown in a window of its own is that
+/// window's to answer for.
+pub(crate) fn menu_for_escape_at_end(ctx: &Context, menu: impl Fn(Id) -> bool) -> Option<Id> {
+    let shown = with_pass(ctx, |pass| pass.current.iter().any(|entry| entry.rank == Rank::Popup).then(|| pass.current.clone()))?;
+    shown
+        .iter()
+        .rev()
+        .filter(|entry| entry.rank == Rank::Popup && !entry.exiting && !entry.window && menu(entry.id))
+        .map(|entry| entry.id)
+        .find(|id| escape_reaches_among(ctx, &shown, *id))
 }
 
 /// Whether `layer` is the layer of a popup open above `below` in last pass's overlay stack: `layer` belongs to a
@@ -627,19 +648,22 @@ pub(crate) fn popup_above(ctx: &Context, layer: Layer, below: Layer) -> bool {
 /// `id` and everything opened from inside it, shown last frame.
 pub fn family(ctx: &Context, id: Id) -> SmallVec<[Id; 4]> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
-    with_pass(ctx, |pass| {
-        let mut out: SmallVec<[Id; 4]> = SmallVec::new();
-        if pass.last.iter().any(|entry| entry.id == id) {
-            out.push(id);
+    with_pass(ctx, |pass| family_among(&pass.last, id))
+}
+
+/// [`family`] among the layers `shown`.
+fn family_among(shown: &[OpenEntry], id: Id) -> SmallVec<[Id; 4]> {
+    let mut out: SmallVec<[Id; 4]> = SmallVec::new();
+    if shown.iter().any(|entry| entry.id == id) {
+        out.push(id);
+    }
+    // Entries are recorded parent first, so one sweep finds every descendant.
+    for entry in shown {
+        if entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
+            out.push(entry.id);
         }
-        // Entries are recorded parent first, so one sweep finds every descendant.
-        for entry in &pass.last {
-            if entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
-                out.push(entry.id);
-            }
-        }
-        out
-    })
+    }
+    out
 }
 
 /// Every layer of the running viewport shown last frame, not exiting, parent first.

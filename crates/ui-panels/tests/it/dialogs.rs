@@ -3890,6 +3890,61 @@ fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
     assert!(!open.get(), "the next Escape closes the dialog");
 }
 
+/// A context menu of disabled rows over a dialog takes no focus, so a field of the dialog keeps it: one Escape closes the
+/// menu, and the dialog, the field's typing and the app's own reader of the window's Escape see none of it.
+#[trial]
+fn escape_closes_a_menu_of_disabled_rows_before_the_dialog_below_it() {
+    use craft_ui::menu::{Menu, MenuItem};
+    use craft_ui::runtime::keys::{Intent, with_window_intents};
+    for modal in [true, false] {
+        let open = Rc::new(Cell::new(true));
+        let typed = Rc::new(RefCell::new(String::new()));
+        let cancels = Rc::new(Cell::new(0_usize));
+        let (shown, text, seen) = (Rc::clone(&open), Rc::clone(&typed), Rc::clone(&cancels));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            let dialog = Dialog::new("Print").opened(Bind::bound(&mut now)).buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)]);
+            let dialog = if modal { dialog } else { dialog.modeless() };
+            dialog.show(ui, |ui, _| {
+                TextField::new("Pages", Bind::bound(&mut *text.borrow_mut())).show(ui);
+                let preset = Button::new("Preset").show(ui);
+                Menu::context("Preset menu", &preset).show(ui, |ui, _| {
+                    MenuItem::new("Rename").enabled(false).show(ui);
+                    MenuItem::new("Delete").enabled(false).show(ui);
+                });
+            });
+            shown.set(now);
+            if with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel)) {
+                seen.set(seen.get() + 1);
+            }
+        });
+        fixture.settle();
+        let pages = fixture.by_label("Pages").expect("the dialog's field shows");
+        fixture.click(&pages).settle();
+        fixture.type_text("12").settle();
+        let at = fixture.by_label("Preset").expect("the menu's target shows").center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]).settle();
+        assert!(fixture.by_label("Rename").is_some(), "modal {modal}: premise: the menu is open");
+        assert_eq!(fixture.tree().focused_key(), pages.node, "modal {modal}: premise: the field keeps the focus");
+
+        cancels.set(0);
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        assert!(fixture.by_label("Rename").is_none(), "modal {modal}: the first Escape closes the menu");
+        assert!(open.get(), "modal {modal}: the first Escape leaves the dialog open");
+        assert_eq!(*typed.borrow(), "12", "modal {modal}: the field keeps its typing");
+        assert_eq!(cancels.get(), 0, "modal {modal}: the app gets no Escape");
+        assert_eq!(fixture.tree().focused_key(), pages.node, "modal {modal}: the field has the focus");
+
+        // A modeless window's field takes the next Escape for its typing first.
+        if modal {
+            fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+            assert!(!open.get(), "the next Escape closes the dialog");
+        }
+    }
+}
+
 /// In a window with a document canvas whose bare Tab hides the panels, Tab inside an open modal dialog moves the focus
 /// between the dialog's controls and never hides the panels; with no dialog open the same Tab hides them (production
 /// TextureCraft's tab_moves_focus_inside_the_dialog_without_hiding_the_panels).

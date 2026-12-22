@@ -220,6 +220,11 @@ impl FocusPolicy {
         self.pages = on;
         self
     }
+
+    /// Whether the scope is a menu's and Escape closes it: open on top, it has the Escape wherever the focus is.
+    pub(crate) fn closes_as_menu(&self) -> bool {
+        self.kind == ScopeKind::Menu && self.cancel != CancelRule::Ignore
+    }
 }
 
 impl Default for FocusPolicy {

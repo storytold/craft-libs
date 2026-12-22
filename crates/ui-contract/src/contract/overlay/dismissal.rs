@@ -174,6 +174,9 @@ fn focus_in_no_layer(ctx: &Context) -> bool {
 /// a component inside that takes the Escape (a gesture, a draft outside a dialog) keeps it, and a captured press goes
 /// first. A text draft in a dialog whose Escape closes it ends without taking the Escape, so one Escape cancels the
 /// dialog (`focus::escape_closes_dialog`).
+/// A menu on top has the Escape wherever the focus is: the focus is below it while it has no row to focus (every row
+/// is disabled) and while a submenu's row keeps it. The key stage hands such an Escape to the menu alone
+/// (`keys::take_menu_escape`), so nothing below it reads it first.
 /// A dialog whose fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) also owns Escape while no stop is
 /// focused and the focus was last inside it (`was_inside`): the field an Escape left gave the focus up, and the next
 /// Escape closes the dialog.
@@ -184,6 +187,7 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
     if policy.cancel == CancelRule::Ignore || !overlay::escape_reaches(ctx, layer.id) {
         return None;
     }
+    let menu = layer.overlay.rank == Rank::Popup && policy.closes_as_menu();
     // A modal on top also owns Escape while the focus is in no layer (nothing focused, or a stop of the window
     // below): its card may have nothing to focus. So does a popup, whose body may have nothing to focus, and a
     // keep-anchor popup, which leaves the focus where it was.
@@ -202,7 +206,7 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
     } else {
         None
     };
-    if inside != Some(true) && !(owns_loose && focus_in_no_layer(ctx)) && opener.is_none() {
+    if !menu && inside != Some(true) && !(owns_loose && focus_in_no_layer(ctx)) && opener.is_none() {
         return None;
     }
     // The focus may be in no record of the layer's host: the Escape is read from the events of the frame.
@@ -216,7 +220,7 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
         && layer.overlay.rank == Rank::Popup
         && matches!(pointer::cancel_of_pass(ctx), Some(craft_behavior::PressCancel::Escape))
         && overlay::current_egui_layer(ctx, layer.id).is_some_and(|area| crate::primitives::sensing::escape_cancelled_in_layer(ctx, area));
-    let step = if cancelled_menu_press {
+    let step = if cancelled_menu_press || (menu && keys::take_menu_escape(ctx, layer.id)) {
         craft_behavior::focus::EscapeStep::CloseScope
     } else {
         keys::scope_escape(ctx, policy.cancel, pointer::press_captured(ctx), false)?
