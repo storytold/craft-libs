@@ -1138,28 +1138,78 @@ fn desktop_home_recent_cards_give_the_picture_and_caption_room() {
     assert_eq!(*log.borrow(), vec![StartAction::OpenRecent(PathBuf::from("/tmp/work/Poster.psd"))]);
 }
 
+/// A Home page asked to stand on the start page surface fills its room with `surface.page`, not the canvas surround, so
+/// an app can change its pasteboard grey and keep its start page's.
+#[trial]
+fn a_home_page_on_the_start_page_fills_its_room_with_the_page_surface() {
+    use craft_theme::ThemeId;
+    use craft_ui::testing::Frames;
+    use egui::{Color32, Shape, vec2};
+
+    let backdrop = |on_page: bool| {
+        let mut frames = Frames::new();
+        // A theme whose start page grey differs from its canvas grey.
+        frames.root(RootEnv::default().theme(ThemeId::parse("craft.vectorcraft-modern").expect("a valid id")).mode(craft_theme::Mode::Light));
+        frames.screen(vec2(1100.0, 700.0));
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let (mut canvas, mut page) = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            let colors = &Env::of(ui).tokens.color.surface;
+            canvas = Color32::from(craft_theme::Srgba::from(colors.canvas));
+            page = Color32::from(craft_theme::Srgba::from(colors.page));
+            let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).home_layout("Photo app", &[]);
+            let _ = if on_page { screen.on_start_page() } else { screen }.show(ui);
+        });
+        let mut paint = frames.take_paint().expect("the frame drew Home");
+        paint.textures_delta.clear();
+        let fill = paint
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.rect.width() > 1000.0 && rect.rect.height() > 600.0 && rect.fill.a() != 0 => Some(rect.fill),
+                _ => None,
+            })
+            .expect("a fill across the page's room");
+        (fill, canvas, page)
+    };
+    let (surround, canvas, page) = backdrop(false);
+    assert_ne!(canvas, page, "the theme's start page and canvas greys differ");
+    assert_eq!(surround, canvas, "by default Home stands on the canvas surround");
+    assert_eq!(backdrop(true).0, page, "asked to, Home stands on the start page surface");
+}
+
 /// The Home surround can have the same colour as ordinary separators. The title and drop card still need visible ink.
 #[trial]
 fn the_home_title_and_drop_card_keep_their_outlines_visible() {
+    use craft_host::{AppInfo, Host};
+    use craft_theme::{Mode, ThemeId};
     use craft_ui::runtime::env::{Env, RootEnv};
     use craft_ui::testing::Frames;
     use egui::{Color32, Shape, vec2};
 
     let ppp = 1.25;
-    for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+    // PhotoCraft's Pro overrides give its start page another grey than its canvas.
+    for (mode, on_page) in [(Mode::Light, false), (Mode::Dark, false), (Mode::Light, true), (Mode::Dark, true)] {
         let mut frames = Frames::new();
-        frames.root(RootEnv::default().mode(mode));
+        let mut root = RootEnv::default().mode(mode);
+        if on_page {
+            frames.host(Arc::new(Host::builder(AppInfo { id: "photocraft", name: "Photo app", version: "0" }).build()));
+            root = root.theme(ThemeId::parse("craft.pro").expect("a valid id"));
+        }
+        frames.root(root);
         frames.screen(vec2(1100.0, 700.0));
         frames.pixels_per_point(ppp);
         let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
-        let mut canvas = Color32::TRANSPARENT;
+        let mut backdrop = Color32::TRANSPARENT;
         frames.record_paint();
         frames.frame(Vec::new(), |ui| {
-            canvas = Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.surface.canvas));
-            let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[])
-                .home_layout("Photo app", &[])
-                .drop_hint("Drop an image")
-                .show(ui);
+            let surface = Env::of(ui).tokens.color.surface;
+            assert_eq!(surface.page != surface.canvas, on_page, "only PhotoCraft's start page has its own grey");
+            backdrop = Color32::from(craft_theme::Srgba::from(if on_page { surface.page } else { surface.canvas }));
+            let screen =
+                StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).home_layout("Photo app", &[]).drop_hint("Drop an image");
+            let _ = if on_page { screen.on_start_page() } else { screen }.show(ui);
         });
         let tree = frames.tree();
         let title =
@@ -1178,7 +1228,7 @@ fn the_home_title_and_drop_card_keep_their_outlines_visible() {
                 _ => None,
             })
             .expect("a full-width title rule");
-        assert!(rule.color.a() != 0 && rule.color != canvas, "the title rule contrasts with the {mode:?} surround");
+        assert!(rule.color.a() != 0 && rule.color != backdrop, "the title rule contrasts with the {mode:?} surround");
         assert!((rule.width * ppp - 1.0).abs() < 0.01);
 
         let card = paint
@@ -1193,7 +1243,7 @@ fn the_home_title_and_drop_card_keep_their_outlines_visible() {
                 _ => None,
             })
             .expect("the drop card has an outline");
-        assert!(card.stroke.color != canvas, "the drop card contrasts with the {mode:?} surround");
+        assert!(card.stroke.color != backdrop, "the drop card contrasts with the {mode:?} surround");
         assert!(card.corner_radius.nw < 12, "the drop card uses control corners");
     }
 }

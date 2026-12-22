@@ -13,6 +13,7 @@ pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, wheel_step};
@@ -23,7 +24,7 @@ use craft_host::Section;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Styled as _, WordSetCx as _, step_stop,
+    Pointer as _, Props as _, Remember as _, Role, SaveKey, Styled as _, WordSetCx as _, step_stop,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::fonts::FontRef;
@@ -62,12 +63,16 @@ craft_ui::words! {
         recently_used: "fontPicker.recentlyUsed" = "Recently Used Fonts";
         /// The `Plain` picker's heading over every family.
         all_fonts: "fontPicker.allFonts" = "All Fonts";
+        /// The `Plain` picker's heading over the families that cover the interface language's script, with `{script}` for
+        /// the script's name.
+        language_fonts: template "fontPicker.languageFonts" = "{script} Fonts";
         favorites: "fontPicker.favorites" = "Show favorite fonts";
         similar: "fontPicker.similar" = "Show similar fonts";
         variable: "fontPicker.variable" = "Show variable fonts";
         classes: "fontPicker.classes" = "Filter by class";
         all_classes: "fontPicker.allClasses" = "All Classes";
-        clear_all: "fontPicker.clearAll" = "Clear All";
+        /// The filter row's button that turns every filter off.
+        clear: "fontPicker.clear" = "Clear";
         /// The active filters, in toolbar order, under the filter controls.
         filtering: template "fontPicker.filtering" = "Filtering {filters}";
         filtering_variable: "fontPicker.filteringVariable" = "Variable fonts";
@@ -84,7 +89,7 @@ craft_ui::words! {
         list: "fontPicker.list" = "Fonts";
         hide_classes: "fontPicker.hideClasses" = "Hide Font Classes";
         show_classes: "fontPicker.showClasses" = "Show Font Classes";
-        no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
+        no_similar: "fontPicker.noSimilar" = "No similar fonts: that font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
         no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
         information_loading: "fontPicker.informationLoading" = "Font information is loading.";
@@ -325,6 +330,47 @@ impl FontScript {
         FontScript::Kannada,
         FontScript::Malayalam,
     ];
+
+    /// The script other than Latin that the picker reads and `language` (a code such as `ja`, `zh-Hant` or `pa-Arab`)
+    /// is written in: its script subtag when it has one, else its language's usual script. `None` for a language
+    /// written in Latin or in a script the picker does not read.
+    pub fn of_language(language: &str) -> Option<FontScript> {
+        // A single-character subtag starts an extension or private use, whose subtags name no script.
+        let mut subtags = language.split(['-', '_']).take_while(|tag| tag.len() != 1);
+        let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
+        if let Some(script) = subtags.find(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphabetic())) {
+            return match script.to_ascii_lowercase().as_str() {
+                "hans" | "hant" | "hani" | "hanb" | "hang" | "kore" => Some(FontScript::EastAsian),
+                "jpan" | "hrkt" | "hira" | "kana" => Some(FontScript::Japanese),
+                "thai" => Some(FontScript::Thai),
+                "deva" => Some(FontScript::Devanagari),
+                "beng" => Some(FontScript::Bengali),
+                "guru" => Some(FontScript::Gurmukhi),
+                "gujr" => Some(FontScript::Gujarati),
+                "orya" => Some(FontScript::Odia),
+                "taml" => Some(FontScript::Tamil),
+                "telu" => Some(FontScript::Telugu),
+                "knda" => Some(FontScript::Kannada),
+                "mlym" => Some(FontScript::Malayalam),
+                _ => None,
+            };
+        }
+        match primary.as_str() {
+            "zh" | "ko" | "yue" => Some(FontScript::EastAsian),
+            "ja" => Some(FontScript::Japanese),
+            "th" => Some(FontScript::Thai),
+            "hi" | "mr" | "ne" | "sa" | "kok" | "mai" => Some(FontScript::Devanagari),
+            "bn" | "as" => Some(FontScript::Bengali),
+            "pa" => Some(FontScript::Gurmukhi),
+            "gu" => Some(FontScript::Gujarati),
+            "or" => Some(FontScript::Odia),
+            "ta" => Some(FontScript::Tamil),
+            "te" => Some(FontScript::Telugu),
+            "kn" => Some(FontScript::Kannada),
+            "ml" => Some(FontScript::Malayalam),
+            _ => None,
+        }
+    }
 }
 
 /// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
@@ -537,7 +583,7 @@ pub struct FontFilters {
 }
 
 impl FontFilters {
-    /// Whether any filter narrows the list (Clear All is enabled).
+    /// Whether any filter narrows the list (Clear is enabled).
     pub fn any(&self) -> bool {
         self.class.is_some()
             || self.favorites
@@ -549,7 +595,7 @@ impl FontFilters {
             || self.properties.any()
     }
 
-    /// Clear All: every filter off.
+    /// Clear: every filter off.
     pub fn clear(&mut self) {
         *self = FontFilters::default();
     }
@@ -579,6 +625,10 @@ pub struct FontPickerSettings {
     /// The key of the sample text chosen in the Sample Text dropdown; without one, or with a key the host no longer
     /// offers, the first of the host's sample texts.
     pub sample_text: Option<String>,
+    /// The browse list (nothing typed, no filter on) lists the families that cover the interface language's script as
+    /// a group under the recents, then every family as without it ([`FontScript::of_language`]). An interface in a
+    /// language written in Latin, or in a script the picker does not read, lists as without it. Off by default.
+    pub language_fonts_first: bool,
 }
 
 impl Default for FontPickerSettings {
@@ -591,6 +641,7 @@ impl Default for FontPickerSettings {
             names_in_english: false,
             samples_on_white: false,
             sample_text: None,
+            language_fonts_first: false,
         }
     }
 }
@@ -660,15 +711,24 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
+    /// The row is in the group of the interface language's families under the recents
+    /// ([`FontPickerSettings::language_fonts_first`]); the family is listed again below the group.
+    pub language_group: bool,
     /// The row is in the emoji section after the recents ([`FontPicker`]'s `emoji_section`); the family is not listed
     /// again below it.
     pub(crate) emoji: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
-/// then the matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
+/// then, under [`FontPickerSettings::language_fonts_first`], the families that cover `language`'s script, then the
+/// matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
 /// For apps that draw their own list from the picker's filtering. `infos` is [`FamilyInfos::of`] of `catalog`, built
 /// again by the app when the catalog's generation moves.
+///
+/// Font files the list needs read are read on the calling thread and kept in `infos`. With
+/// [`FontPickerSettings::language_fonts_first`] on, a `language` that has a script ([`FontScript::of_language`]) and
+/// nothing typed or filtered, the first call with `infos` reads the regular face of every listed family, so an app
+/// should not make that call on its UI thread.
 pub fn family_rows(
     catalog: &Arc<Catalog>,
     infos: &FamilyInfos,
@@ -912,7 +972,8 @@ impl Codec for Loading {
 
 /// What the picker keeps between passes: the draft the list was last filtered for, the family the list previews,
 /// whether the class column is hidden, the watch that reports a preview the picker stopped showing, and, for the open
-/// list only, the families whose styles show and the families already reported as rested.
+/// list only, the highlighted family, the families whose styles show and the families already reported as rested. The
+/// room the class column took and the width of the column and list are kept for the picker's lifetime.
 #[derive(Clone, Default)]
 struct Typing {
     /// Armed while a preview shows: the picker's eviction then ends the preview it proposed.
@@ -923,21 +984,24 @@ struct Typing {
     lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
-    /// The family of the row the lead last moved to while the list is open, kept after its preview ends: the row the
-    /// pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    /// The family of the last family row the lead moved to while the list is open, kept after its preview ends: the
+    /// family row the pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    /// A host or action row leaves it on the earlier family.
     highlight: Option<String>,
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
     /// The room the class column took when it last showed, across (with the gap after it) and down: the similar view
-    /// gives it to the list, so collapsing the column there keeps the menu's rect.
+    /// gives it to the list, so collapsing the column there keeps the menu's rect, and so does hiding the column.
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
+    /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
+    popup_floor: Option<egui::Vec2>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,
-    rested: Vec<String>,
+    rested: HashSet<String>,
     focused: bool,
     /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
     /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
@@ -951,6 +1015,8 @@ struct Typing {
     discard_wheel: bool,
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
+    /// The face whose unavailable preview the open list's banner announced last, so it is announced once.
+    unavailable: Option<String>,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
@@ -1054,6 +1120,19 @@ enum Stop {
     Family(String),
 }
 
+/// Settings and filters shared by pickers whose components outlive the call that constructs them, such as table cells.
+/// Reads return snapshots; writes take effect before returning so the next picker sees the change.
+pub trait FontPickerStore {
+    /// The current stars, recents and preview settings.
+    fn settings(&self) -> FontPickerSettings;
+    /// The current filters.
+    fn filters(&self) -> FontFilters;
+    /// Replace the stars, recents and preview settings.
+    fn set_settings(&self, settings: FontPickerSettings);
+    /// Replace the filters.
+    fn set_filters(&self, filters: FontFilters);
+}
+
 /// The font family field. Typing filters the list to the families whose name (in any language) matches, the best
 /// match first, and opens it; in the library picker a click on the name while the list is closed opens it on every
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
@@ -1081,6 +1160,9 @@ pub struct FontPicker<'a> {
     /// The filters, kept by the caller so they survive the list closing; without them the filter row is hidden.
     #[prop]
     filters: Option<Bind<'a, FontFilters>>,
+    /// Shared settings and filters. When supplied, this store takes precedence over both bindings.
+    #[prop]
+    store: Option<&'a dyn FontPickerStore>,
     picked: Option<String>,
     picked_style: Option<String>,
     rested: Option<String>,
@@ -1132,6 +1214,10 @@ pub struct FontPicker<'a> {
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
+    /// Escape leaves the focused Library family field, also when dismissing its popup.
+    /// Off by default: other pickers and dialogs retain their existing focus behavior. Tab and Enter are unchanged.
+    #[prop]
+    escape_leaves: bool,
     /// Action rows after the families (the `Plain` box), reported through `FontPickerOutput::action`.
     #[prop]
     actions: &'a [Label],
@@ -1157,6 +1243,10 @@ pub struct FontPicker<'a> {
     /// width.
     #[style_key]
     width_chars: Option<u16>,
+    /// Lets the user resize the dropdown at its free corners and remembers its size under a host-owned key.
+    /// Give related picker fields the same key to share their menu size, or distinct keys for independent sizes.
+    #[prop(name = "remember_popup_size", must_use)]
+    popup_size: Option<SaveKey>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1186,6 +1276,7 @@ impl<'a> FontPicker<'a> {
             catalog,
             settings: None,
             filters: None,
+            store: None,
             picked: None,
             picked_style: None,
             rested: None,
@@ -1202,6 +1293,7 @@ impl<'a> FontPicker<'a> {
             kind: FontPickerKind::default(),
             search_styles: false,
             name_click: NameClick::default(),
+            escape_leaves: false,
             actions: &[],
             shown_as: None,
             advice: MissingAdvice::default(),
@@ -1211,6 +1303,7 @@ impl<'a> FontPicker<'a> {
             host_picked: None,
             compact: false,
             width_chars: None,
+            popup_size: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1226,6 +1319,34 @@ impl<'a> FontPicker<'a> {
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
         self
+    }
+
+    fn read_settings(&mut self, cx: &mut impl StageAccess) -> Option<FontPickerSettings> {
+        match self.store {
+            Some(store) => Some(store.settings()),
+            None => read(&mut self.settings, cx),
+        }
+    }
+
+    fn read_filters(&mut self, cx: &mut impl StageAccess) -> Option<FontFilters> {
+        match self.store {
+            Some(store) => Some(store.filters()),
+            None => read(&mut self.filters, cx),
+        }
+    }
+
+    fn write_settings(&mut self, cx: &mut impl StageAccess, settings: FontPickerSettings, label: &str) {
+        match self.store {
+            Some(store) => store.set_settings(settings),
+            None => write(&mut self.settings, cx, settings, label),
+        }
+    }
+
+    fn write_filters(&mut self, cx: &mut impl StageAccess, filters: FontFilters) {
+        match self.store {
+            Some(store) => store.set_filters(filters),
+            None => write(&mut self.filters, cx, filters, "Font filters"),
+        }
     }
 
     /// The adornments at the end of the field: the missing mark when `missing`, then the chevron. The mark is a glyph
@@ -1447,14 +1568,25 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group and without the emoji section, which the arrows and the wheel step through. `None` while that order still
+    /// group and the language's group, and without the emoji section, which the arrows and the wheel step through. `None`
+    /// while that order still
     /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing =
-            rank::Listing { query: "", search_styles: false, settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
+        // Without the language's group, so the steps wait on no script reads for it.
+        let settings = settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });
+        let listing = rank::Listing {
+            query: "",
+            search_styles: false,
+            settings: settings.as_ref(),
+            filters,
+            language: &language,
+            served: &[],
+            sets: self.sets,
+            emoji: false,
+        };
         let (found, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         let mut rows = found.families;
         if pending {
@@ -1479,7 +1611,7 @@ pub struct FontPickerStyle {
     warning: Stateful<StyleColor>,
     /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
     /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
-    /// list row holding one.
+    /// list row holding one, at least the caption line that a sample's "Unavailable" note takes.
     pub(crate) samples: [Sample; 6],
     /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
     /// disclosure, the check and the format badge around it.
@@ -1493,6 +1625,8 @@ pub struct FontPickerStyle {
     pub(crate) kept_line: f32,
     /// The gap between the menu's stacked rows: `space.gap.row`.
     pub(crate) row_gap: f32,
+    /// Padding surrounding a remembered dropdown's content.
+    pub(crate) popup_pad: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1550,13 +1684,17 @@ impl Component for FontPicker<'_> {
             let side = large.side * steps;
             Sample { side, row: large.row + (side - large.side) }
         };
+        // A row with a sample is at least the caption line high: the line of the sample's "Unavailable" note
+        // (`FontSample`), which the row would otherwise clip in a theme whose caption line is taller than the row.
+        let note_line = cx.tokens.typography.get(craft_theme::TypeRole::Caption).line_height;
+        let holds_note = |sample: Sample| Sample { row: sample.row.max(note_line), ..sample };
         let samples = [
             sample(ThumbSize::None, 0.0),
-            sample(ThumbSize::Small, thumb.sm),
-            sample(ThumbSize::Medium, thumb.md),
-            large,
-            past_large(EXTRA_LARGE_SAMPLE),
-            past_large(HUGE_SAMPLE),
+            holds_note(sample(ThumbSize::Small, thumb.sm)),
+            holds_note(sample(ThumbSize::Medium, thumb.md)),
+            holds_note(large),
+            holds_note(past_large(EXTRA_LARGE_SAMPLE)),
+            holds_note(past_large(HUGE_SAMPLE)),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
         let control = cx.control();
@@ -1577,6 +1715,7 @@ impl Component for FontPicker<'_> {
             star_column,
             kept_line: control.height,
             row_gap: cx.tokens.space.gap.row,
+            popup_pad: cx.tokens.space.pad.control,
         }
     }
 
@@ -1673,10 +1812,12 @@ impl Component for FontPicker<'_> {
             self.catalog.scan_in_background();
             let loading = Loading(cx.words::<FontPickerWords>().loading.clone());
             cx.text(text_key(), placed.text, &loading, &family, &options);
+            cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
             return;
         }
         let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog), &cx.env);
         cx.text(text_key(), placed.text, &codec, &family, &options);
+        cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
     }
 
     fn bind(&mut self) -> Option<craft_ui::contract::BindMut<'_, String>> {
@@ -1732,8 +1873,10 @@ impl Component for FontPicker<'_> {
         // The one place the picker forgets what belongs to an open list.
         rows::end_preview(self, cx);
         let typing = cx.memory::<Typing>();
+        typing.highlight = None;
         typing.expanded.clear();
         typing.rested.clear();
+        typing.unavailable = None;
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor
         // wheel ticks, so skipping `stops` avoids collating every installed family on every repaint.
         let mut moves: Vec<bool> = Vec::new();
@@ -1820,8 +1963,8 @@ impl Component for FontPicker<'_> {
         if (!moves.is_empty() || wheel_along.is_some() || wheel_ended) && inputs.len() < MAX_QUEUED_INPUTS {
             inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
         }
-        let settings = read(&mut self.settings, cx);
-        let filters = read(&mut self.filters, cx).unwrap_or_default();
+        let settings = self.read_settings(cx);
+        let filters = self.read_filters(cx).unwrap_or_default();
         let Some(all) = self.stops(cx, settings.as_ref(), &filters) else {
             cx.memory::<Typing>().steps = inputs;
             cx.memory::<Typing>().steps_origin = Some(origin);
@@ -1860,21 +2003,20 @@ impl Component for FontPicker<'_> {
         ui.face(CHEVRON, IconButton::new(DisclosureGlyph::dropdown_of(cx.env.get())).label(name));
     }
 
-    fn finish(self, mut cx: Cx<'_, Self>) -> FontPickerOutput {
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> FontPickerOutput {
         let edit = cx.edit_response();
         let committed = edit.events.iter().rev().find_map(|event| match event {
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.clone()),
             _ => None,
         });
-        let host_picked = self.host_picked;
+        let host_picked = self.host_picked.take();
         // A host row is no family: it writes no binding and is not a recent family.
-        let picked = if host_picked.is_some() { None } else { committed.or(self.picked) };
-        let mut bind = self.settings;
+        let picked = if host_picked.is_some() { None } else { committed.or(self.picked.take()) };
         if let Some(family) = &picked
-            && let Some(mut settings) = read(&mut bind, &mut cx)
+            && let Some(mut settings) = self.read_settings(&mut cx)
         {
             settings.note_recent(family);
-            write(&mut bind, &mut cx, settings, "Recent font");
+            self.write_settings(&mut cx, settings, "Recent font");
         }
         FontPickerOutput {
             edit,

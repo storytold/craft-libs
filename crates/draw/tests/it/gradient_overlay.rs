@@ -968,6 +968,21 @@ fn a_click_on_the_line_or_past_the_band_adds_nothing() {
     assert_eq!(a.ended.get(), 0);
 }
 
+/// A click 18 px below and 5 px along from the start adds nothing (measured in the reference application); one 18 px
+/// below and 20 px along still does.
+#[trial]
+fn a_click_beside_the_start_adds_nothing() {
+    let mut a = adds();
+    let before = a.value.borrow().clone();
+    let beside = a.screen(0.0, vec2(5.0, 18.0));
+    a.fixture.click_at(beside).settle();
+    assert_eq!(*a.value.borrow(), before, "nothing beside the start");
+    assert_eq!(a.ended.get(), 0);
+    let further = a.screen(0.0, vec2(20.0, 18.0));
+    a.fixture.advance(1.0).click_at(further).settle();
+    assert_eq!(a.value.borrow().stops.color.len(), 4, "further along the band adds a stop");
+}
+
 /// A click on the line's extension 19 px before the start adds a stop at the start.
 #[trial]
 fn a_click_on_the_extension_before_the_start_adds_a_stop_at_the_start() {

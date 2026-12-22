@@ -802,12 +802,12 @@ impl Component for RasterDisplay<'_> {
             (Picture::Source(_), Some(textures), Some(mapping), _) => {
                 let (texture, factor) = textures.base;
                 for offset in shown.tiles.offsets() {
-                    painter.painter.add(mapped_mesh(&shifted(shown.view, offset), texture, factor, shown.size, mapping));
+                    painter.painter.extend(mapped_mesh(&shifted(shown.view, offset), texture, factor, shown.size, mapping));
                 }
             }
             (Picture::Provided { frame: Some(texture), .. }, _, Some(mapping), _) => {
                 for offset in shown.tiles.offsets() {
-                    painter.painter.add(mapped_mesh_uv(&shifted(shown.view, offset), *texture, 1.0, 1.0, mapping));
+                    painter.painter.extend(mapped_mesh_uv(&shifted(shown.view, offset), *texture, 1.0, 1.0, mapping));
                 }
             }
             (Picture::Source(_), Some(textures), None, Some(area)) => {
@@ -1134,15 +1134,16 @@ fn wrapped_detail_footprints(texture: CachedTexture, plan: DetailPlan, size: Pix
 }
 
 /// `texture`, which holds the whole document at one texel per `factor` pixels, as a mesh of `mapping.cells` squared
-/// cells through the mapping's frame. A cell whose centre lies outside the frame's unit square is left out.
-fn mapped_mesh(view: &CanvasView, texture: CachedTexture, factor: u32, size: PixelSize, mapping: &Mapping) -> Shape {
+/// cells through the mapping's frame. A cell whose centre lies outside the frame's unit square is left out; with every
+/// cell out (a placed picture dragged off its frame) there is no mesh, since the renderer refuses one without triangles.
+fn mapped_mesh(view: &CanvasView, texture: CachedTexture, factor: u32, size: PixelSize, mapping: &Mapping) -> Option<Shape> {
     let (texels_x, texels_y) = (texture.size.width as f32 * factor as f32, texture.size.height as f32 * factor as f32);
     let (u, v) = (size.width as f32 / texels_x, size.height as f32 / texels_y);
     mapped_mesh_uv(view, texture.id, u, v, mapping)
 }
 
 /// [`mapped_mesh`] of a texture whose document part spans `u` by `v` of its texture coordinates.
-fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, mapping: &Mapping) -> Shape {
+fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, mapping: &Mapping) -> Option<Shape> {
     let n = mapping.cells;
     let placed = mapping.placed;
     let at = |s: f64, t: f64| {
@@ -1170,5 +1171,5 @@ fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, m
             mesh.add_triangle(a, a + row + 1, a + row);
         }
     }
-    Shape::mesh(mesh)
+    (!mesh.indices.is_empty()).then(|| Shape::mesh(mesh))
 }

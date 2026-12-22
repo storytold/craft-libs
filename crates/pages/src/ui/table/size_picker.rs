@@ -151,7 +151,7 @@ impl Component for TableSizePicker {
     fn style(cx: &StyleCx<'_>, _: TableSizePickerStyleKey) -> TableSizePickerStyle {
         let colors = &cx.tokens.color;
         let off = cx.surface(SurfaceKind::Sunken);
-        let accent = Stroke::new(cx.tokens.stroke.thin, cx.color(colors.accent.solid).egui());
+        let accent = Stroke::new(cx.tokens.stroke.thin, cx.color(colors.accent.indicator).egui());
         let on = SurfaceStyle { fill: cx.color(colors.state.selected).egui(), edge: SurfaceEdge::Border(accent), ..off };
         TableSizePickerStyle {
             metrics: Metrics::new(),

@@ -235,9 +235,12 @@ pub trait Props: Meta + Sized {
 
     /// The component's horizontal axis keeps its left-to-right order under a right-to-left interface: a time axis, a
     /// ruler, a document view. The component sits where its parent's flow puts it (mirrored); its own content flow,
-    /// keys and roving order, the components inside it, and its access node do not mirror. A container declares it on
-    /// the one part of its content that is such an axis, and its other parts mirror. A layer opened from inside it (a
-    /// popover, a bar, a menu) mirrors as the interface does.
+    /// keys and roving order, the components inside it, and its access node do not mirror. A container that scrolls
+    /// shows the left of its content at offset zero, and its header, end region and scroll bars keep that order too. A
+    /// labeled one lines up with the rows around it: its label, the places of its header and end region and the side of
+    /// its vertical bar mirror, and the order inside each region does not. When only part of a larger component is such
+    /// an axis, the nested component that is the axis declares it, and the rest of the larger component mirrors. A layer
+    /// opened from inside it (a popover, a bar, a menu) follows the interface unless the layer declares its own.
     fn ltr_axis(mut self) -> Self {
         self.common_mut(Internal::new()).ltr_axis = true;
         self
@@ -372,6 +375,8 @@ pub struct TooltipSpec {
     pub at: TooltipAt,
     /// When it appears.
     pub when: TooltipWhen,
+    /// Whether rich content can show when the window's plain tooltips are disabled.
+    pub(super) independent_rich_content: bool,
 }
 
 /// Where a tooltip appears.
@@ -397,7 +402,7 @@ pub enum TooltipWhen {
 impl TooltipSpec {
     /// A tooltip of `text` under the control, after the hover delay.
     pub fn new(text: impl Into<Label>) -> Self {
-        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover }
+        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover, independent_rich_content: false }
     }
 
     /// The text shown while the control is disabled.
@@ -415,6 +420,14 @@ impl TooltipSpec {
     /// When it appears.
     pub const fn when(mut self, when: TooltipWhen) -> Self {
         self.when = when;
+        self
+    }
+
+    /// Allows content from `show_with_tip` to appear even when the window disables tooltips.
+    /// Use this for rich content governed by a separate host preference. Text-only tooltips still follow the
+    /// window setting.
+    pub const fn independent_rich_content(mut self) -> Self {
+        self.independent_rich_content = true;
         self
     }
 }

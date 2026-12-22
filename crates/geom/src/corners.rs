@@ -32,8 +32,8 @@ impl Side {
     /// the corner. `None` when the side has no length.
     fn direction(&self) -> Option<Vec2> {
         let c = self.curve;
-        let d = [c.p1, c.p2, c.p3].into_iter().map(|q| q - c.p0).find(|d| d.hypot() > EPS)?;
-        let d = d / d.hypot();
+        let (d, len) = [c.p1, c.p2, c.p3].into_iter().map(|q| q - c.p0).map(|d| (d, d.hypot())).find(|(_, len)| *len > EPS)?;
+        let d = d / len;
         d.x.is_finite().then_some(d)
     }
 
@@ -57,7 +57,8 @@ impl Side {
         }
         let t = c.inv_arclen(s, ARCLEN_ACCURACY).clamp(0.0, 1.0);
         let d = c.deriv().eval(t).to_vec2();
-        let dir = if d.hypot() > EPS { d / d.hypot() } else { u };
+        let len = d.hypot();
+        let dir = if len > EPS { d / len } else { u };
         (t, c.eval(t), dir)
     }
 }
@@ -102,12 +103,15 @@ impl Corner {
         let side_u = Side { curve: CubicBez::new(a.p, a.h_in, prev.h_out, prev.p) };
         let side_v = Side { curve: CubicBez::new(a.p, a.h_out, next.h_in, next.p) };
         let (u, v) = (side_u.direction()?, side_v.direction()?);
+        let sine = u.cross(v).abs();
+        if sine <= MIN_SINE || sine.is_nan() {
+            return None;
+        }
         let (lu, lv) = (side_u.length(), side_v.length());
         if !(lu > EPS && lv > EPS && lu.is_finite() && lv.is_finite()) {
             return None;
         }
-        let c = Self { index, at: a.p, u, v, lu, lv, side_u, side_v, before, after };
-        (c.sin() > MIN_SINE).then_some(c)
+        Some(Self { index, at: a.p, u, v, lu, lv, side_u, side_v, before, after })
     }
 
     /// The cosine of the angle between the sides.
@@ -322,6 +326,14 @@ pub fn cut_corners(path: &PathData, radii: &[f64], kinds: &[CornerKind]) -> (Pat
                 (radius > EPS).then(|| c.cut(radius, kinds.get(index).copied().unwrap_or_default()))
             })
             .collect();
+        // No segment can need trimming if neither of its ends has a cut. Keep the original
+        // anchors and their source indices without rebuilding the subpath.
+        if cuts.iter().all(Option::is_none) {
+            subpaths.push(sp.clone());
+            sources.push((first..first + n).collect());
+            first += n;
+            continue;
+        }
         // Each segment from anchor j, trimmed to the part the cuts at its ends leave: its handles
         // (out of its first anchor, into its last), `None` when it is untouched.
         let trimmed: Vec<Option<(Point, Point)>> = (0..n)
@@ -441,6 +453,7 @@ mod tests {
             SubPath::polyline(&[Point::new(50.0, 0.0), Point::new(60.0, 0.0), Point::new(50.0, 10.0)], true),
         ]);
         let (cut, from) = cut_corners(&two, &[0.0, 0.0, 0.0, 1.0], &[]);
+        assert_eq!(cut.subpaths[0], two.subpaths[0]);
         assert_eq!(from, [vec![0, 1, 2], vec![3, 4, 5, 3]]);
         assert_eq!(cut.anchor_count(), 7);
     }

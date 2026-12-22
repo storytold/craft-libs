@@ -226,9 +226,14 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         component: facts.name,
         state: live_state.as_ref().map(Label::as_str),
         role,
-        // The part of its rect that its collection's view shows, never grown by what it paints outside its rect
-        // (`paint_outset`, a graph node's ports), so a node's bounds are its card.
-        rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, item_share(core, id, core.rect)),
+        // The bounds it places its node at (`Access::bounds`), else the part of its rect that its collection's view
+        // shows, never grown by what it paints outside its rect (`paint_outset`, a graph node's ports), so a node's
+        // bounds are its card.
+        rect: crate::runtime::egui::areas::out_of_sublayer(
+            ctx,
+            core.response.layer_id,
+            access.bounds.unwrap_or_else(|| item_share(core, id, core.rect)),
+        ),
         clip: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.clip),
         label: resolved.label,
         automation_key: resolved.automation_key.filter(|_| !access.key_moved),
@@ -250,7 +255,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         // bound command is unavailable: the click would run nothing.
         clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK),
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
-        keeps_name: resolved.keeps_name,
+        keeps_name: resolved.keeps_name || access.keeps_name,
         scrolls: input.scrolls,
         access: &access,
         popups: &if facts.overlays { crate::contract::overlay::popups_shown(ctx, id) } else { Vec::new() },

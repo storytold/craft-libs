@@ -6,9 +6,8 @@ use crate::contract::{Component, Cx, ValueOf};
 use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
-use crate::runtime::windows::WindowHost;
-use craft_behavior::{CancelReason, Cursor, CursorPriority, DragSegments, DragWarp, Gesture, GesturePhase, PaintedCursor, ValueDrag};
-use egui::{Pos2, Vec2};
+use crate::runtime::pointer_hold::hold_pointer;
+use craft_behavior::{CancelReason, Cursor, CursorPriority, DragSegments, Gesture, GesturePhase, ValueDrag};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
 /// is the component's own and is never gated.
@@ -41,6 +40,16 @@ fn side_label(core: &CxCore<'_>) -> Option<(craft_behavior::PressState, bool)> {
         Some(part) => Some((part.press, part.hovered)),
         None => scope::field_label(&core.ctx).map(|label| (label.press, label.hovered)),
     }
+}
+
+/// Whether a scrub starts in this pass: a drag starts on one of the scrub's sources as `press_of` reads them (a scrub
+/// part, the side label of a `by_label` scrub the root's `ScrubDrags` leaves on, the body while the text leaves it the
+/// pointer). A drag on another part that senses one (a presets chevron) starts no scrub, and neither does a press of an
+/// earlier edit target.
+pub(crate) fn scrub_drag_started(scrub: Option<&ScrubSources<'_>>, core: &CxCore<'_>) -> bool {
+    scrub
+        .and_then(|scrub| press_of(scrub, core))
+        .is_some_and(|(press, _)| matches!(press.phase, craft_behavior::PressPhase::DragStart { .. }) && !scrub_press_blocked(core, press))
 }
 
 /// The value a label scrub started from.
@@ -122,37 +131,9 @@ fn press_key(seen: &ScrubSeen, press: craft_behavior::PressState) -> Option<Pres
     Some(seen.0.iter().find(|key| key.button == start.button && key.time == start.time && key.clicks == start.clicks).copied().unwrap_or(start))
 }
 
-/// The pointer warps of the running label scrub.
-#[derive(Clone, Default)]
-struct ScrubWarp(DragWarp);
-
 /// The modifier segments of the running label scrub: Shift or Alt pressed mid-scrub scales only the travel after it.
 #[derive(Clone, Default)]
 struct ScrubSegments(DragSegments);
-
-/// The total warp of the running scrub. A scrub that warps moves the pointer to the other side of the window when
-/// it reaches an edge, once the pointer from the last warp has shown up at its new place; a platform that cannot
-/// warp leaves the drag as it is.
-fn scrub_warp(core: &mut CxCore<'_>, drag: &ValueDrag, pos: Pos2) -> Vec2 {
-    if !drag.warps() {
-        return Vec2::ZERO;
-    }
-    let id = sub(core.id, "scrub_warp");
-    let ctx = core.ctx.clone();
-    let warp = &mut core.memory.shown::<ScrubWarp>(id).0;
-    let shift = warp.shift(pos);
-    if warp.pending() {
-        return shift;
-    }
-    let Some(screen) = crate::runtime::pointer::frame_raw(&ctx).pos else { return shift };
-    let hosts = WindowHost::of(&ctx);
-    if let (Some(by), Some(desktop)) = (drag.warp_by(screen, ctx.content_rect()), hosts.desktop_pointer())
-        && hosts.warp_pointer(desktop + by)
-    {
-        warp.sent(pos, by);
-    }
-    shift
-}
 
 /// Step 9, before the component: a drag on a source of the component's `Component::scrub` (its side label, its body,
 /// a part) scrubs its value. A label scrub registers the control with its label scope so the label senses the drag
@@ -323,33 +304,49 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let start = v.scrub_start();
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
-            *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
+            if drag.holds_pointer() {
+                hold_pointer(&core.ctx);
+            }
             // Seeded with the factors held within slop and the one held now, so a modifier pressed on the first `Drag`
             // pass leaves the travel so far at its factors rather than scaling it from the press.
             let held = core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
-            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(drag.begin_held_segments(start, &press, rtl, held));
-            hide_scrub_cursor(core, &drag);
+            let mut segments = drag.begin_held_segments(start, &press, rtl, held);
+            // The move that crossed the slop is the scrub's first move: it lands in this pass.
+            let first = drag.value_segmented(start, &press, rtl, &mut segments);
+            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(segments);
             v.begin();
-        }
-        PressPhase::Drag { pos, .. } => {
-            hide_scrub_cursor(core, &drag);
-            let start = core.memory.shown::<ScrubStart>(start_id).0;
-            let shift = scrub_warp(core, &drag, pos);
-            let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
-            if let Some(next) = drag.value_segmented(start, &press, rtl, shift, segments) {
+            if let Some(next) = first {
                 v.scrub_to(start, next);
             }
         }
-        PressPhase::Release { .. } if running => v.commit(),
+        PressPhase::Drag { .. } => {
+            if drag.holds_pointer() {
+                hold_pointer(&core.ctx);
+            }
+            let start = core.memory.shown::<ScrubStart>(start_id).0;
+            let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
+            if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
+                v.scrub_to(start, next);
+            }
+        }
+        PressPhase::Release { .. } if running => {
+            // A release reports where the pointer let go, which may lie past the last move the scrub saw.
+            let core = v.core();
+            let start = core.memory.shown::<ScrubStart>(start_id).0;
+            let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
+            if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
+                v.scrub_to(start, next);
+            }
+            v.commit();
+        }
         PressPhase::Cancel { reason, .. } if running => v.cancel(reason.into()),
         _ => {}
     }
-}
-
-/// A scrub that hides the pointer asks for no cursor while it runs.
-fn hide_scrub_cursor(core: &CxCore<'_>, drag: &ValueDrag) {
-    if drag.hides_cursor() {
-        crate::runtime::cursor::request(&core.ctx, Cursor::Painted(PaintedCursor::Hidden), CursorPriority::Drag);
+    // An ended press leaves no segments: a press that began in the frame of this release shows no `Down` of its own,
+    // which would otherwise start it fresh, and must not scale its travel by this press's.
+    if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
+        let core = v.core();
+        *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default();
     }
 }
 
