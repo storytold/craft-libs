@@ -226,7 +226,7 @@ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Optio
     let close = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let closed = Arc::clone(&close);
     if let Some(worker) = worker(reply) {
-        let _ = worker.send(Box::pin(async move { crate::zenity::run(&m, parent_xid, &closed) }));
+        let _ = worker.send(Box::pin(async move { crate::zenity::run(&m, parent_xid, &closed).into() }));
     }
     Shown { close: Some(close), ..Shown::default() }
 }

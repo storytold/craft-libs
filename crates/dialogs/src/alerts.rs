@@ -261,5 +261,8 @@ pub(crate) mod tests {
         assert_eq!(answer_for(&question, &Answer::Unavailable("no zenity".into())), AlertAnswer::Unavailable);
         let two_defaults = NativeAlert::new("?", "", vec![AlertButton::new("A", AlertRole::Default), AlertButton::new("B", AlertRole::Default)]);
         assert!(message_for(&two_defaults).is_none(), "a box has one default button");
+        let no_default =
+            NativeAlert::new("?", "", vec![AlertButton::new("Revert", AlertRole::Destructive), AlertButton::new("Cancel", AlertRole::Cancel)]);
+        assert!(message_for(&no_default).is_none(), "Return in a box always answers, so a question that Enter must not answer has none");
     }
 }

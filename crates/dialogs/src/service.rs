@@ -1172,7 +1172,7 @@ impl FilePanels {
         lock(&self.inner)
             .pending
             .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name, asked_filter });
-        self.dialogs.ask_save(dialog, hint, id);
+        self.dialogs.ask_save(dialog, hint, Ticket::Pick(id));
     }
 
     /// Ends the pick whose replace question has been answered: the settled path on Replace,
