@@ -17,6 +17,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
+
+- The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
+  interface, and the wheel, the scroll bars, a drag held at an edge, a reveal of a child and the AccessKit scroll
+  actions all move it in that order. Before, the content started at the right while the bars and the wheel's room were
+  registered for the left, so a horizontal wheel did not scroll into the content. The container's header, end region
+  and vertical bar keep the left-to-right order too. A labeled container still lines up with the rows around it: its
+  label, the places of its header and end region and the side of its vertical bar mirror, and the order inside each
+  region does not.
+- A horizontally scrolling layer opened from inside such a container takes the wheel in the direction it lays its
+  content out in: the interface's, unless the layer declares `ltr_axis` itself.
+- In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
+  scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
+  the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -71,6 +86,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-ui-patterns: a range alert that names its bounds without the unit
+
+- `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
+  unit stays beside the field. Rows that do not opt in keep their wording.
 
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
@@ -222,6 +242,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-draw: Pulled String Mode disables the catch-up options
+
+- In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
+  on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
 
 ### craft-draw: a placement menu for Free Transform, and a menu that opens upward
 

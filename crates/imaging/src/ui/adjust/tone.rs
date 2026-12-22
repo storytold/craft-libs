@@ -12,7 +12,7 @@ use craft_behavior::{CancelReason, Cursor, IconId, PaintedCursor};
 use craft_theme::Srgba;
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
-use craft_ui::contract::{Bind, CanvasGesture, Held, NoValue, Outcome, Pattern, Props, Sampler as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CanvasGesture, Held, NoValue, Outcome, Pattern, Props, Sampler as _, Show as _, ShowContainer as _, TooltipSpec};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::{Draw, IconSpec};
@@ -110,6 +110,8 @@ impl Outcome for TonePickerRowOutput {
 ///   Keys, focus and Escape stay the dialog's.
 /// - A picker the host disabled ([`enabled_picker`](Self::enabled_picker)) shows disabled.
 ///   [`unavailable`](Self::unavailable) disables all three and shows the note after them.
+/// - [`uncaptioned`](Self::uncaptioned) is the row for a dialog's button column: the three buttons alone. An
+///   unavailable one shows the note as the buttons' tooltip instead, and they stay Tab stops so the keyboard reaches it.
 /// - Keyboard: each button is a Tab stop; Space or Enter acts as a click.
 #[must_use = "show the row with `show`"]
 #[derive(Pattern, Props)]
@@ -123,12 +125,18 @@ pub struct TonePickerRow<'a> {
     /// note shows.
     #[prop(flag)]
     unavailable: bool,
+    /// Leaves out the "Eyedroppers:" caption, for a row that stands in a dialog's button column
+    /// ([`HostedAdjustDialog::side_controls`](super::HostedAdjustDialog::side_controls)): the row is as wide as its
+    /// three buttons and keeps its accessible name, and the "Unavailable in this color mode" note is the buttons'
+    /// tooltip instead of a text after them, shown on hover and on keyboard focus.
+    #[prop(flag)]
+    uncaptioned: bool,
 }
 
 impl<'a> TonePickerRow<'a> {
     /// The row over the armed picker `armed`.
     pub fn new(armed: Bind<'a, Option<TonePicker>>) -> Self {
-        Self { armed, canvas: None, enabled: [true; 3], unavailable: false }
+        Self { armed, canvas: None, enabled: [true; 3], unavailable: false, uncaptioned: false }
     }
 
     /// Enables or disables one picker (the host passes [`TonePicker::supported`] for its mode).
@@ -141,7 +149,7 @@ impl<'a> TonePickerRow<'a> {
     pub fn show(self, ui: &mut Ui) -> TonePickerRowOutput {
         // pc: crates/ui-egui/src/dialogs/adjust_dialog.rs:177-183 `picker_button`, :186-216
         // `picker_controls` ("Eyedroppers:" caption, the note in the caption role, faint).
-        let Self { armed, canvas, enabled, unavailable } = self;
+        let Self { armed, canvas, enabled, unavailable, uncaptioned } = self;
         let words = Env::of(ui).words::<AdjustWords>();
         let mut held = Held::new(armed);
         let mut change = None;
@@ -150,22 +158,28 @@ impl<'a> TonePickerRow<'a> {
             if let (Some(canvas), Some(_)) = (canvas, current) {
                 cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
             }
-            Text::new(words.eyedroppers.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+            if !uncaptioned {
+                Text::new(words.eyedroppers.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+            }
             for picker in TonePicker::ALL {
                 let on = current == Some(picker);
                 let usable = enabled[picker as usize] && !unavailable;
-                let toggle = ToggleButton::new(picker.label(&words), Bind::given(on))
+                let mut toggle = ToggleButton::new(picker.label(&words), Bind::given(on))
                     .icon(picker.icon())
                     .icon_only()
                     .enabled(usable)
                     .id_salt(picker as u8)
-                    .escape_disarms()
-                    .show(ui);
+                    .escape_disarms();
+                if unavailable && uncaptioned {
+                    // The reason is the disabled text, so each button stays a Tab stop that shows it on focus.
+                    toggle = toggle.tooltip(TooltipSpec::new(picker.label(&words)).disabled_text(words.unavailable_mode.clone()));
+                }
+                let toggle = toggle.show(ui);
                 if let Some(next) = toggle.value().copied() {
                     change = Some(next.then_some(picker));
                 }
             }
-            if unavailable {
+            if unavailable && !uncaptioned {
                 Text::new(words.unavailable_mode.clone()).shade(Shade::Faint).role(TypeRole::Caption).show(ui);
             }
             if let Some(next) = change {
