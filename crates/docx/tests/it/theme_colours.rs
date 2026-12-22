@@ -684,3 +684,35 @@ fn word_2003_xml_keeps_a_nil_shading_as_nil() {
     let shd = run.path(&["w:rPr", "w:shd"]).map(colour_attrs);
     assert_eq!(shd, Some(attrs(&[("w:val", "nil"), ("w:color", "auto"), ("w:fill", "auto")])));
 }
+
+/// A paragraph can state that it has no shading (`ParaProps::shading_auto`). A shading set to that,
+/// or to inherit, since the file was read is saved as set, not as its theme colour record gives
+/// it: a pattern and a `nil` shading set to automatic in place show none, and an automatic one set
+/// to inherit shows its style's.
+#[test]
+fn a_paragraphs_shading_set_to_automatic_or_to_inherit_is_saved_as_set() {
+    let styles = format!(
+        r#"{STYLES}<w:style w:type="paragraph" w:styleId="SyntheticShaded"><w:name w:val="Synthetic Shaded"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F2E6A0"/></w:pPr></w:style>"#
+    );
+    let shadings = [
+        r#"<w:shd w:val="pct25" w:color="auto" w:themeColor="accent1" w:fill="auto"/>"#,
+        r#"<w:shd w:val="nil" w:color="auto" w:fill="auto" w:themeFill="accent2"/>"#,
+        r#"<w:shd w:val="clear" w:color="auto" w:themeColor="accent1" w:fill="auto"/>"#,
+    ];
+    let body =
+        shadings.map(|shd| format!(r#"<w:p><w:pPr><w:pStyle w:val="SyntheticShaded"/>{shd}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#)).concat();
+    let mut d = craft_docx::read(&package(&body, &styles, true)).unwrap();
+    for (i, b) in d.body.iter_mut().enumerate().take(3) {
+        let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) else { panic!("a paragraph") };
+        if i < 2 { p.props.shading_auto = true } else { p.props.set_shading(None) }
+    }
+    let out = craft_docx::write(&d).unwrap();
+    let doc = part(&out, "word/document.xml");
+    let written = [0, 1, 2].map(|i| nth(doc.child("w:body").unwrap(), "w:p", i).path(&["w:pPr", "w:shd"]).map(colour_attrs));
+    let automatic = Some(attrs(&[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")]));
+    assert_eq!(written, [automatic.clone(), automatic, None]);
+    for d in [d, craft_docx::read(&out).unwrap()] {
+        let shown: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).take(3).map(|p| d.styles.resolve_para(&p.props).shading).collect();
+        assert_eq!(shown, [None, None, Some(Rgb(0xF2, 0xE6, 0xA0))]);
+    }
+}

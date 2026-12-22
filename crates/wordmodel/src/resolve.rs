@@ -489,13 +489,13 @@ fn pair_char_colors(patch: &mut CharProps, with: &CharProps, without: &CharProps
     patch.edit_color_sources(|s| *s = kept);
 }
 
-/// [`pair_char_colors`] for a paragraph's shading and borders.
+/// [`pair_char_colors`] for a paragraph's shading, automatic or not, and borders.
 fn pair_para_colors(patch: &mut ParaProps, with: &ParaProps, without: &ParaProps) {
     let mine = patch.color_sources.as_deref().cloned().unwrap_or_default();
     let (theirs, base) = (with.held_color_sources(), without.held_color_sources());
     let mut kept = crate::props::BlockColorSources::default();
     if patch.shading.is_some() || mine.shading.is_some() || (with.shading, &theirs.shading) != (without.shading, &base.shading) {
-        (patch.shading, kept.shading) = (with.shading, theirs.shading);
+        (patch.shading, patch.shading_auto, kept.shading) = (with.shading, with.shading_auto, theirs.shading);
     }
     if patch.borders.is_some() || !mine.borders.is_empty() || (with.borders, theirs.borders) != (without.borders, base.borders) {
         (patch.borders, kept.borders) = (with.borders, theirs.borders);
@@ -587,6 +587,22 @@ mod tests {
         let patch = sheet.table_para_patch(&ParaProps::default(), &ParaProps { shading: Some(rgb), ..Default::default() });
         let para = sheet.default_para.clone().overlaid(&patch);
         assert_eq!((para.shading, para.color_sources), (Some(rgb), None), "the shading fixed, its theme colour gone");
+    }
+
+    /// The document defaults and a table style both state that a paragraph has no shading
+    /// (`ParaProps::shading_auto`), the table style with a theme colour on its pattern colour:
+    /// the patch gives that record with the statement, so where it is applied both stand.
+    #[test]
+    fn a_table_style_patch_gives_an_automatic_shading_with_its_theme_colour() {
+        use crate::props::{ShadingSource, ThemeColor, ThemeRef};
+        let theme = ThemeRef { color: ThemeColor::Accent1, tint: None, shade: None };
+        let shading = ShadingSource { pattern: Some("clear".into()), color_theme: Some(theme), fill: Some(TextColor::Auto), ..Default::default() };
+        let mut table = ParaProps { shading_auto: true, ..Default::default() };
+        table.edit_color_sources(|s| s.shading = Some(shading.clone()));
+        let mut sheet = StyleSheet::empty();
+        sheet.default_para.shading_auto = true;
+        let para = sheet.default_para.clone().overlaid(&sheet.table_para_patch(&ParaProps::default(), &table));
+        assert_eq!((para.shading, para.shading_auto, para.held_color_sources().shading), (None, true, Some(shading)));
     }
 
     /// #2036: only a character itself (direct formatting) has a symbol font of its own; a

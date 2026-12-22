@@ -17,7 +17,8 @@
 //! and the writer. So a property sets its colour when it has one or a record that holds; a record
 //! of a colour that shows nothing (a clear pattern over an automatic fill, in a theme colour)
 //! holds no colour, and still sets the property, to none. Only a `nil` shading on a run or a
-//! paragraph doesn't ([`ShadingSource::is_nil`]).
+//! paragraph doesn't ([`ShadingSource::is_nil`]). A paragraph can also state that it has no
+//! shading (`ParaProps::shading_auto`): then only a record that gives the same counts.
 
 use super::color::{Rgb, TextColor};
 use super::{Deserialize, Serialize};
@@ -258,6 +259,11 @@ impl ShadingSource {
     pub fn is_nil(&self) -> bool {
         self.pattern.as_deref() == Some("nil")
     }
+
+    /// A clear pattern over an automatic fill: no shading, as `ParaProps::shading_auto` states.
+    fn is_automatic(&self) -> bool {
+        self.pattern.as_deref() == Some("clear") && self.fill_theme.is_none() && self.shown.is_none()
+    }
 }
 
 /// `source` while it still holds its property's colour, now `now` ([`ColorSource::holds`]): the
@@ -392,9 +398,14 @@ impl super::CharProps {
 }
 
 impl super::ParaProps {
-    /// Its theme colour records that count ([`held`]).
+    /// Its theme colour records that count ([`held`]). Where it states that it has no shading
+    /// (`shading_auto`), the record of a pattern or a `nil` shading it was read with doesn't.
     pub fn held_color_sources(&self) -> BlockColorSources {
-        BlockColorSources::held_by(&self.color_sources, self.shading, self.borders.as_ref())
+        let mut held = BlockColorSources::held_by(&self.color_sources, self.shading, self.borders.as_ref());
+        if self.shading_auto && self.shading.is_none() {
+            held.shading = held.shading.filter(ShadingSource::is_automatic);
+        }
+        held
     }
 }
 

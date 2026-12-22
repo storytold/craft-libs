@@ -621,9 +621,11 @@ impl ParaProps {
         }
     }
 
-    /// Set the shading as a colour chosen: the theme colour it had goes.
+    /// Set the shading as a colour chosen (`None` inherits): the theme colour it had goes, and so
+    /// does an automatic shading (`shading_auto`).
     pub fn set_shading(&mut self, shading: Option<Rgb>) {
         self.shading = shading;
+        self.shading_auto = false;
         put(&mut self.color_sources, |s| &mut s.shading, None, BlockColorSources::is_empty);
     }
 
