@@ -5834,6 +5834,49 @@ fn a_turned_picture_s_shadow_room_is_on_the_side_its_shadow_falls() {
     only(saved("", ""), 2, "an unturned picture's shadow falls right");
 }
 
+/// A glow or shadow smaller than a hundredth of a point is still room: a turned inline picture
+/// with one, and no recorded effect extent, saves its turn's overhang and room on the sides the
+/// effect reaches. Without an effect it stays a bare turn and saves none.
+#[test]
+fn a_turned_picture_s_small_effects_still_keep_room() {
+    // A square with no `wp:effectExtent`: whether it is a bare turn, the turn's overhang (EMU) and
+    // the effect extent it saves (EMU).
+    let saved = |rot: &str, effects: &str| {
+        let body = format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm>{effects}</pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        );
+        let file = docx(&body, &[("rId1", "image", "media/marker.png")], &[("word/media/marker.png", "synthetic")]);
+        let d = craft_docx::read(&file).unwrap();
+        let Some(InlineObject::Image { float, .. }) = paras(&d)[0].objects.first() else { panic!("no picture") };
+        let pad = float.effect_spin_pad(100.0, 100.0).0 * 12_700.0;
+        let xml = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml");
+        let room = ["l", "t", "r", "b"].map(|side| {
+            let v = attr_values(&xml, "wp:effectExtent", side);
+            assert_eq!(v.len(), 1, "{xml}");
+            v[0].parse::<f32>().unwrap()
+        });
+        (float.is_bare_turn(), pad, room)
+    };
+    let glow = |rad: u32| format!(r#"<a:effectLst><a:glow rad="{rad}"><a:srgbClr val="203040"/></a:glow></a:effectLst>"#);
+    let shadow = r#"<a:effectLst><a:outerShdw dist="63" dir="0"><a:srgbClr val="203040"/></a:outerShdw></a:effectLst>"#;
+
+    for (what, effects) in [("no effect", String::new()), ("a glow of no size", glow(0))] {
+        let (bare, pad, room) = saved("2700000", &effects);
+        assert!(bare && pad > 0.0, "{what}: the file keeps no room for the turn");
+        assert_eq!(room, [0.0; 4], "{what}");
+    }
+    let (bare, pad, room) = saved("2700000", &glow(63));
+    assert!(!bare, "a faint glow is room past the frame");
+    assert!(room.iter().all(|r| *r > pad), "the turn's {pad} and the glow's room on every side: {room:?}");
+    // A quarter turn of a square overhangs nothing: the shadow cast to the shape's right falls down
+    // the page, and only there.
+    let (bare, pad, room) = saved("5400000", shadow);
+    assert!(!bare && pad.abs() < 1.0, "a short shadow is room past the frame ({pad})");
+    for (i, r) in room.into_iter().enumerate() {
+        assert_eq!(r > 0.0, i == 3, "{room:?}");
+    }
+}
+
 /// An effect whose colour does not resolve (a placeholder colour outside a theme's style, an
 /// unknown preset) falls back to the default colour but keeps the transparency it states.
 #[test]

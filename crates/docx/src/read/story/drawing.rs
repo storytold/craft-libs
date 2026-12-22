@@ -106,7 +106,7 @@ impl Reader<'_> {
         // Shadow or glow room the file didn't record: saving records it (and the turn's room).
         let fx_room = match &obj {
             InlineObject::Shape { effects, .. } => effects.extent() != [0.0; 4],
-            InlineObject::Image { fx, .. } => fx.shape_effects().extent() != [0.0; 4],
+            InlineObject::Image { fx, float, .. } => fx.shape_effects().picture_extent_turned(float.spin()) != [0.0; 4],
             _ => false,
         };
         if let Some(f) = obj.float_mut() {

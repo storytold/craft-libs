@@ -283,8 +283,9 @@ impl Writer<'_> {
         let name = format!("Picture {docpr}");
         // The effect extent leaves room for the shadow and glow, as a shape's does, on the sides
         // the picture's turn carries a shadow that turns with it to.
+        // Room too small for a hundredth of a point is still room: the turn's overhang is saved with it.
         let mut float = float.clone();
-        let room = fx.shape_effects().extent_turned(float.spin());
+        let room = fx.shape_effects().picture_extent_turned(float.spin());
         for (e, room) in float.effect.iter_mut().zip(room) {
             *e = craft_wordmodel::geom::finite(*e).max(room);
         }
