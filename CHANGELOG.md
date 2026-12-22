@@ -4,11 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-draw: Pulled String Mode disables the catch-up options
-
-- In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
-  on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
-
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
@@ -193,6 +188,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-draw: Pulled String Mode disables the catch-up options
+
+- In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
+  on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
 
 ### craft-draw: a placement menu for Free Transform, and a menu that opens upward
 
