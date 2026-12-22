@@ -217,6 +217,18 @@ mod tests {
     }
 
     #[test]
+    fn published_windows_tags_use_their_numeric_records() -> Result<(), NameError> {
+        for &(id, tag) in WINDOWS_LCID {
+            assert_eq!(windows_id(&canonical_language(tag)?), Some(id), "{tag}");
+        }
+        assert_eq!(windows_id(&canonical_language("qps-ploc")?), Some(0x0501));
+        assert_eq!(windows_id(&canonical_language("ff-NG")?), Some(0x0467));
+        assert_eq!(windows_id(&canonical_language("ff-Latn-NG")?), Some(0x0467));
+        assert_eq!(write_name_table(&english(), &[translation("ff-NG"), translation("ff-Latn-NG")]), Err(NameError::DuplicateName));
+        Ok(())
+    }
+
+    #[test]
     fn registered_subtags_are_not_required() -> Result<(), NameError> {
         assert_eq!(canonical_language("ZZ-zz")?, "zz-ZZ");
         assert_eq!(canonical_language("en-x-Proof")?, "en-x-proof");
