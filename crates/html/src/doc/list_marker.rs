@@ -1,7 +1,8 @@
 //! List items that a word processor writes as paragraphs. The paragraph's `mso-list` names its list
 //! and level, and its bullet or number stands before its text for programs that know no lists:
 //! between `<![if !supportLists]>` and `<![endif]>` ([conditional comments]), in a span styled
-//! `mso-list:Ignore`, or both. Read here, that marker becomes the label of a real list item.
+//! `mso-list:Ignore`, or both. Read here, that marker becomes the label of a real list item, in a
+//! list that shows it as it was written.
 //!
 //! [conditional comments]: https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/compatibility/ms537512(v=vs.85)
 
@@ -56,11 +57,12 @@ pub(super) struct Marker {
 }
 
 impl Marker {
-    /// The item on `level` that the marker, `written` in its paragraph, stands for: bulleted for one
-    /// symbol or one picture, else numbered. `None` when no list label reads as it does: it is
-    /// blank, has more than that or no number (`••`, `Note:`), or has one that a label can't show.
-    pub(super) fn item(&self, written: &[Inline], level: u8) -> Option<ListInfo> {
-        let bulleted = |bullet| ListInfo { level, label: Some(Label::bulleted(bullet)), ..Default::default() };
+    /// The next item of `list`, on `level`, that the marker, `written` in its paragraph, stands for:
+    /// bulleted for one symbol or one picture, else numbered. `None` when its label there would not
+    /// read as the marker does. No label does when the marker is blank, has more than that or no
+    /// number (`••`, `Note:`), or has more text around its number than a label keeps.
+    pub(super) fn item(&self, written: &[Inline], level: u8, list: &mut List) -> Option<ListInfo> {
+        let mut bulleted = |bullet: Option<char>| list.next(level, &bullet.map(String::from).unwrap_or_default(), Some(Label::bulleted(bullet)));
         let texts = written.iter().filter_map(|inline| match inline {
             Inline::Text(text, fmt) => Some((text.as_str(), fmt)),
             _ => None,
@@ -70,7 +72,7 @@ impl Marker {
         let text = text.trim();
         // A label holds no picture: one by itself is the usual round bullet.
         if let [picture, more @ ..] = self.pictures.as_slice() {
-            return (more.is_empty() && text == picture.trim()).then(|| bulleted(Some('•')));
+            return if more.is_empty() && text == picture.trim() { bulleted(Some('•')) } else { None };
         }
         let mut chars = text.chars();
         let (first, alone) = (chars.next()?, chars.next().is_none());
@@ -84,39 +86,96 @@ impl Marker {
             // A small letter o by itself is a hollow round bullet drawn with a letter.
             None if text == "o" => Some('○'),
             None if alone && !first.is_alphanumeric() => Some(first),
-            None => return numbered(text, level),
+            None => return list.next(level, text, None),
         };
-        Some(bulleted(bullet))
+        bulleted(bullet)
     }
 }
 
-/// The numbered item whose label reads as `marker`: `1.`, `(b)`, `Article IV`, `2.1`.
-fn numbered(marker: &str, level: u8) -> Option<ListInfo> {
-    let number = last_word(marker)?;
+/// A list while its items are read, counted as its document will count it
+/// ([`Counters`](craft_wordmodel::numbering::Counters)): so an item is only put into a list that
+/// shows what was written before the item's text.
+pub(super) struct List {
+    /// Its number ([`ListInfo::list`]).
+    pub(super) number: u32,
+    levels: [Level; 9],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Level {
+    /// The label of its items, once it has one.
+    label: Option<Label>,
+    /// The number it starts from.
+    start: u32,
+    /// The number it is at, when it has counted since an item above it.
+    at: Option<u32>,
+}
+
+impl Level {
+    /// The number it is at, as its label writes it.
+    fn number(&self) -> Option<String> {
+        let label = self.label.filter(|label| label.format != NumFormat::Bullet)?;
+        Some(label.format.format(self.at?))
+    }
+}
+
+impl List {
+    pub(super) fn new(number: u32) -> List {
+        List { number, levels: Default::default() }
+    }
+
+    /// The list's next item, on `level`, if its label then reads as `marker`: the label `bullet`,
+    /// or one with a number.
+    fn next(&mut self, level: u8, marker: &str, bullet: Option<Label>) -> Option<ListInfo> {
+        let mut levels = self.levels;
+        let (above, rest) = levels.split_at_mut(level.into());
+        let (own, below) = rest.split_first_mut()?;
+        // An item counts the levels above it that have not counted yet, and has those below it start over.
+        for level in above.iter_mut() {
+            level.at.get_or_insert(level.start);
+        }
+        for level in below {
+            level.at = None;
+        }
+        match (own.label, own.at) {
+            (Some(_), at) => own.at = Some(at.map_or(own.start, |number| number.saturating_add(1))),
+            (None, None) => {
+                let (label, start) = bullet.map(|label| (label, 1)).or_else(|| numbered(marker, above))?;
+                *own = Level { label: Some(label), start, at: Some(start) };
+            }
+            // Only items below it came so far: the number that they counted for it is not known.
+            (None, Some(_)) => return None,
+        }
+        let (label, first) = (own.label?, above.iter().all(|level| level.label.is_none()));
+        // On the list's first level this is the number of the item itself, for a writer that opens
+        // the list again after other text.
+        let start = if first && bullet.is_none() { own.at? } else { own.start };
+        let shown = levels.get(..=usize::from(level))?.iter().rev().take(label.shown.into());
+        let numbers = shown.filter_map(Level::number).reduce(|below, above| format!("{above}.{below}")).unwrap_or_default();
+        if format!("{}{numbers}{}", label.prefix.as_str(), label.suffix.as_str()) != marker {
+            return None;
+        }
+        self.levels = levels;
+        Some(ListInfo { ordered: bullet.is_none(), level, start, list: self.number, label: Some(label), ..Default::default() })
+    }
+}
+
+/// The label that reads as `marker`, and the number in it: `1.`, `(b)`, `Article IV`, `2.1`.
+fn numbered(marker: &str, above: &[Level]) -> Option<(Label, u32)> {
+    let number = marker.split(|c: char| !c.is_alphanumeric()).rfind(|word| !word.is_empty())?;
     let (format, start) = written(number)?;
     let (mut prefix, suffix) = marker.rsplit_once(number)?;
-    // Numbers joined to the item's own by full stops are those of the levels above it. The first
-    // level has none above: there all that stands before the number is plain text.
+    // The numbers that the levels above it are at, joined to its own by full stops, are theirs.
+    // Any other number there is plain text, like that of a level that has no items in this list.
     let mut shown = 1;
-    while shown <= level
-        && let Some(above) = prefix.strip_suffix('.')
-    {
-        prefix = above.trim_end_matches(char::is_alphanumeric);
-        shown += 1;
+    for level in above.iter().rev() {
+        let Some(rest) = level.number().and_then(|number| prefix.strip_suffix('.')?.strip_suffix(number.as_str())) else { break };
+        if rest.ends_with(char::is_alphanumeric) {
+            break;
+        }
+        (prefix, shown) = (rest, shown + 1);
     }
-    let label = Label { format, prefix: Affix::new(prefix), suffix: Affix::new(suffix), shown, indent: None, hanging: None, align: None };
-    // A label keeps short text only, and shows the levels above only so joined (not `1-1`).
-    let kept = label.prefix.as_str() == prefix && label.suffix.as_str() == suffix;
-    let joined = level == 0 || last_word(prefix).and_then(written).is_none();
-    // Only the first level goes on from the number written: one below it starts over under each
-    // item above, so a copy that begins inside a sublist must not set where the next one starts.
-    let start = if level == 0 { start } else { 1 };
-    (kept && joined).then(|| ListInfo { ordered: true, level, start, label: Some(label), ..Default::default() })
-}
-
-/// The last word of letters and digits in `text`.
-fn last_word(text: &str) -> Option<&str> {
-    text.split(|c: char| !c.is_alphanumeric()).rfind(|word| !word.is_empty())
+    Some((Label { format, prefix: Affix::new(prefix), suffix: Affix::new(suffix), shown, indent: None, hanging: None, align: None }, start))
 }
 
 /// The format that writes a number as `text`, and the number. Formats can write different numbers

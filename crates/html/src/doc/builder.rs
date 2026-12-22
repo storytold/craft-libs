@@ -1,6 +1,6 @@
 use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
-use super::list_marker::{self, Marker, MsoList};
+use super::list_marker::{self, List, Marker, MsoList};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
@@ -192,9 +192,9 @@ pub(super) struct Builder<'r> {
     marker: Option<Marker>,
     /// The last number given to a list ([`ListInfo::list`]).
     last_list: u32,
-    /// The number of each list, as numbered by one `lfo`, that `mso-list` named, and whether an
-    /// item of its first level has come.
-    mso_lists: std::collections::HashMap<(u32, u32), (u32, bool)>,
+    /// The list last read for each that `mso-list` named, as numbered by one `lfo`, and (`None`)
+    /// for items that named none.
+    mso_lists: std::collections::HashMap<Option<(u32, u32)>, List>,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -753,32 +753,29 @@ impl<'r> Builder<'r> {
     }
 
     /// The marker is read: its paragraph is an item of the list `mso-list` names, else of the one
-    /// the items around it make, on the level its indent suggests.
+    /// the items right before it make, on the level its indent suggests.
     fn close_marker(&mut self) {
         let Some(marker) = self.marker.take() else { return };
         let own = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline);
-        let named = own.and_then(|e| e.mso_list);
-        let level = match named {
-            Some(MsoList::Item { level, .. }) => level,
-            _ => list_marker::level_at(own.and_then(|e| e.spacing.left).unwrap_or(0.0)),
+        let (name, level) = match own.and_then(|e| e.mso_list) {
+            Some(MsoList::Item { list, numbering, level }) => (Some((list, numbering)), level),
+            _ => (None, list_marker::level_at(own.and_then(|e| e.spacing.left).unwrap_or(0.0))),
         };
         let written = self.para.as_ref().and_then(|p| p.inlines.get(marker.from..)).unwrap_or_default();
-        // A marker that no label reads like stays as it is.
-        let Some(mut item) = marker.item(written, level) else { return };
-        if let Some(MsoList::Item { list, numbering, .. }) = named {
-            if let Some((number, begun)) = self.mso_lists.get_mut(&(list, numbering)) {
-                item.list = *number;
-                // Where only deeper items came before the first level's first, they were under the
-                // number before its own: the count starts there.
-                if level == 0 && !std::mem::replace(begun, true) {
-                    item.start = item.start.saturating_sub(1);
-                }
-            } else {
-                self.last_list = self.last_list.saturating_add(1);
-                item.list = self.last_list;
-                self.mso_lists.insert((list, numbering), (item.list, level == 0));
+        let before = self.containers.last().and_then(|blocks| if let FBlock::Para(p) = blocks.last()? { p.list } else { None });
+        let list = self.mso_lists.get_mut(&name).filter(|list| name.is_some() || before.is_some_and(|before| before.list == list.number));
+        let item = match list.and_then(|list| marker.item(written, level, list)) {
+            Some(item) => item,
+            None => {
+                // The list would show something else for this item, so it begins another. A marker
+                // that no label reads like stays as it is.
+                let mut list = List::new(self.last_list.saturating_add(1));
+                let Some(item) = marker.item(written, level, &mut list) else { return };
+                self.last_list = list.number;
+                self.mso_lists.insert(name, list);
+                item
             }
-        }
+        };
         let p = self.start_para();
         p.list = Some(item);
         // The label stands for its text or picture; anything else in it (a bookmark) stays.

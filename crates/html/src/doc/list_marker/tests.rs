@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use craft_flow::{FBlock, Inline};
@@ -43,10 +44,14 @@ fn shown(doc: &Document) -> Vec<String> {
     paras.iter().zip(labels).map(|(p, label)| label.map_or(p.text.clone(), |(label, _)| format!("{label} | {}", p.text))).collect()
 }
 
-/// The labels of the items with these markers, each `(list, marker)`, all in a text font.
-fn labels(items: &[(&str, &str)]) -> Vec<String> {
-    let html: String = items.iter().map(|(list, text)| item(list, &marker("Calibri", text), "x")).collect();
-    shown(&import(&html)).iter().map(|p| p.strip_suffix(" | x").unwrap_or("no list").to_string()).collect()
+/// How many lists the items with these markers make, each `(list, marker)`, all in a text font.
+/// Each item has to read as it is written: in its label, or in its text where it has none.
+#[track_caller]
+fn lists(items: &[(&str, &str)]) -> usize {
+    let doc = import(&items.iter().map(|(list, text)| item(list, &marker("Calibri", text), "x")).collect::<String>());
+    let read: Vec<String> = shown(&doc).iter().map(|p| p.split(" | ").flat_map(|p| p.split('\u{a0}')).next().unwrap().to_string()).collect();
+    assert_eq!(read, items.iter().map(|(_, marker)| *marker).collect::<Vec<_>>());
+    paras(&doc.body).iter().filter_map(|p| p.props.numbering).map(|n| n.num).collect::<HashSet<_>>().len()
 }
 
 #[test]
@@ -85,11 +90,19 @@ fn a_bullet_keeps_its_symbol() {
 /// Each marker is the first of a list, then the next one: the list has to count on as written.
 #[test]
 fn a_numbered_list_counts_in_the_format_and_from_the_number_written() {
-    let l = "l0 level1 lfo1";
-    for pair in
-        [["1.", "2."], ["b)", "c)"], ["(i)", "(ii)"], ["IX.", "X."], ["Article 4", "Article 5"], ["101.", "102."], ["1.1", "1.2"], ["九、", "十、"]]
-    {
-        assert_eq!(labels(&pair.map(|marker| (l, marker))), pair);
+    for pair in [
+        ["1.", "2."],
+        ["b)", "c)"],
+        ["(i)", "(ii)"],
+        // By itself this `i.` would be the first roman number.
+        ["h.", "i."],
+        ["IX.", "X."],
+        ["Article 4", "Article 5"],
+        ["101.", "102."],
+        ["1.1", "1.2"],
+        ["九、", "十、"],
+    ] {
+        assert_eq!(lists(&pair.map(|marker| ("l0 level1 lfo1", marker))), 1, "{pair:?}");
     }
 }
 
@@ -98,14 +111,37 @@ fn levels_and_separate_lists_count_as_written() {
     // Level 2 starts over under each item of level 1, in its own format or showing both numbers.
     let (top, sub) = ("l0 level1 lfo1", "l0 level2 lfo1");
     for written in [["1.", "a.", "b.", "2.", "a."], ["1.", "1.1.", "1.2.", "2.", "2.1."]] {
-        assert_eq!(labels(&[(top, written[0]), (sub, written[1]), (sub, written[2]), (top, written[3]), (sub, written[4])]), written);
+        assert_eq!(lists(&[(top, written[0]), (sub, written[1]), (sub, written[2]), (top, written[3]), (sub, written[4])]), 1, "{written:?}");
     }
-    // A copy that begins inside a sublist: the sublist counts from its start, the rest as written.
-    assert_eq!(labels(&[(sub, "3.2."), (sub, "3.3."), (top, "4."), (sub, "4.1.")]), ["3.1.", "3.2.", "4.", "4.1."]);
     // Another list between its items does not end a list, and the same list numbered anew is another.
     let (other, again) = ("l1 level1 lfo2", "l0 level1 lfo3");
-    let written = [(top, "1."), (top, "2."), (other, "1)"), (other, "2)"), (top, "3."), (again, "1."), (again, "2.")];
-    assert_eq!(labels(&written), written.map(|(_, marker)| marker));
+    assert_eq!(lists(&[(top, "1."), (top, "2."), (other, "1)"), (other, "2)"), (top, "3."), (again, "1."), (again, "2.")]), 3);
+}
+
+/// A list only counts the levels that it has items on. Where it would show another number than an
+/// item has, or another level's, the item begins a list of its own.
+#[test]
+fn an_item_that_its_list_would_show_otherwise_begins_another() {
+    let (top, sub, deep) = ("l0 level1 lfo1", "l0 level2 lfo1", "l0 level3 lfo1");
+    for (made, written) in [
+        // A copy that begins inside a sublist, without and with what follows that.
+        (1, &[(sub, "2.3."), (sub, "2.4.")][..]),
+        (3, &[(deep, "1.1.2"), (sub, "1.2"), (deep, "1.2.1"), (top, "2"), (sub, "2.1")]),
+        // The first level has more text than a label keeps, and stays text.
+        (2, &[(top, "Appendix A"), (sub, "A.1"), (sub, "A.2"), (top, "Appendix B"), (sub, "B.1")]),
+        (2, &[(top, "Appendix A"), (sub, "1."), (sub, "2."), (top, "Appendix B"), (sub, "1.")]),
+        // Level 2 shows its number in another format, or joined by no full stop.
+        (2, &[(top, "I."), (sub, "1.1"), (sub, "1.2"), (top, "II."), (sub, "2.1")]),
+        (2, &[(top, "1"), (sub, "1-1"), (sub, "1-2"), (top, "2"), (sub, "2-1")]),
+        // Level 2 does not start over.
+        (3, &[(top, "1."), (sub, "a."), (top, "2."), (sub, "b."), (top, "3.")]),
+    ] {
+        assert_eq!(lists(written), made, "{written:?}");
+    }
+    // Items that name no list make one only with those right before them.
+    let (other, top, sub) = (top, "none", "none;margin-left:1.0in");
+    assert_eq!(lists(&[(sub, "3.2."), (sub, "3.3."), (top, "4."), (sub, "4.1.")]), 2);
+    assert_eq!(lists(&[(top, "1."), (top, "2."), (other, "1)"), (top, "3.")]), 3);
 }
 
 /// Rows of a table can number on, so a cell may be the first place where a list uses a level.
@@ -122,12 +158,15 @@ fn a_list_keeps_its_labels_from_one_table_cell_to_the_next() {
     }
 }
 
-/// Written to HTML without a document between, a list that other text breaks goes on from the number it showed.
+/// Written to HTML without a document between, a list that other text breaks goes on from the number
+/// it showed, also where the copy begins inside a sublist.
 #[test]
 fn an_item_after_other_text_starts_its_list_at_its_own_number() {
-    let number = |text| item("l0 level1 lfo1", &marker("Calibri", text), "x");
-    let html = export_flow(&parse(&[number("4."), "<p>between</p>".into(), number("5.")].concat()), "en");
-    assert!(html.contains("<ol start=\"4\">") && html.contains("<ol start=\"5\">"), "{html}");
+    let item = |level, text| item(&format!("l0 level{level} lfo1"), &marker("Calibri", text), "x");
+    for (first, start) in [(item(1, "4."), 4), (item(2, "4.2."), 2)] {
+        let html = export_flow(&parse(&[first, "<p>between</p>".into(), item(1, "5.")].concat()), "en");
+        assert!(html.contains(&format!("<ol start=\"{start}\">")) && html.contains("<ol start=\"5\">"), "{html}");
+    }
 }
 
 /// Mail programs and browsers drop or rewrite parts of the markup; what is left still marks an item.
@@ -151,13 +190,9 @@ fn a_marker_is_found_by_either_of_its_signs_and_an_unnamed_lists_level_by_the_in
 /// A label that read differently would change what the text says.
 #[test]
 fn a_marker_that_no_label_reads_like_stays_text() {
-    for (list, written) in [
-        ("l0 level1 lfo1", "Note:"),
-        // Longer than a label keeps, and numbers of two levels joined without a full stop.
-        ("l0 level1 lfo1", "Appendix A"),
-        ("l0 level2 lfo1", "1-1"),
-    ] {
-        let doc = import(&item(list, &marker("Calibri", written), "x"));
+    // No number, more text than a label keeps, and a number that no format writes so.
+    for written in ["Note:", "Appendix A", "001."] {
+        let doc = import(&item("l0 level1 lfo1", &marker("Calibri", written), "x"));
         assert_eq!(shown(&doc), [format!("{written}\u{a0}\u{a0}\u{a0} x")]);
     }
     // One that never ends takes no other paragraph's text.
