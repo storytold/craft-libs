@@ -2815,3 +2815,20 @@ fn css_pre_line_keeps_its_breaks_before_preserved_ones() {
         assert_eq!(texts(&parse(src)), [want], "{src}");
     }
 }
+
+#[test]
+fn css_pre_line_drops_its_space_before_a_preserved_break() {
+    let cases = [
+        ("<p style='white-space:pre-line'>A <span style='white-space:pre-wrap'>\nB</span></p>", "NormalNone:A\nB"),
+        // Only that one space goes, not the preserved ones before it.
+        (
+            "<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'>  </span> <span style='white-space:pre-wrap'>\nB</span></p>",
+            "NormalNone:A  \nB",
+        ),
+        // Browsers do not end the line at a break in ruby, so they show the space before it.
+        ("<p style='white-space:pre-line'>A <span style='white-space:pre-wrap'><ruby>\nB</ruby></span></p>", "NormalNone:A \nB"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}

@@ -866,6 +866,9 @@ impl<'r> Builder<'r> {
         }
         let mode = self.white_space();
         if mode == WhiteSpace::Preserve {
+            if t.starts_with('\n') && self.pre_tail == WhiteSpace::PreLine {
+                self.trim_before_break();
+            }
             self.note_edge(mode, t);
             self.start_para().push_text(t, &f);
             return;
