@@ -127,6 +127,8 @@ pub(super) struct Asked {
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
     pub(super) optimize_request: Option<OptimizeRequest>,
+    /// Automation asked for Remember.
+    pub(super) remember: bool,
 }
 
 /// The settings column over `options`; the Output size `live.link`, the Color Table's selection, the Preset row's
