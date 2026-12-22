@@ -977,6 +977,26 @@ fn cx_level(w: &mut Writer, pts: &[String], format: Option<&str>) {
     w.close();
 }
 
+/// How many series `build_chartex` writes within `budget` points. Each series repeats the
+/// categories (and their levels) in its own data block, so the output grows with series times
+/// categories: series stop once the caches pass the budget the classic chart writer uses. The first
+/// series is always written.
+fn chartex_series_kept(c: &Chart, budget: usize) -> usize {
+    let shared = c.categories.len().saturating_add(c.category_levels.iter().map(Vec::len).fold(0, usize::saturating_add));
+    let mut left = budget;
+    let mut kept = 0usize;
+    for s in &c.series {
+        let cost = shared.saturating_add(s.values.len());
+        if kept > 0 && cost > left {
+            log::warn!("chartex: chart export stopped after {kept} series; the data caches passed {budget} points");
+            break;
+        }
+        left = left.saturating_sub(cost);
+        kept += 1;
+    }
+    kept
+}
+
 /// The `cx:layoutPr` of the region map series in a kept `chartEx` part.
 fn kept_region_layout(raw: &str) -> Option<String> {
     let doc = crate::xmlx::parse(raw.as_bytes()).ok()?;
@@ -993,10 +1013,11 @@ fn kept_region_layout(raw: &str) -> Option<String> {
 /// per series (categories and values), then the plot area with each series' layout, the axes
 /// the layout uses, the title and the legend.
 pub fn build_chartex(c: &Chart) -> Vec<u8> {
+    let kept = chartex_series_kept(c, MAX_EXPORT_POINTS);
     let mut w = Writer::document();
     w.tag("cx:chartSpace").attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).attr("xmlns:cx", NS_CX).open();
     w.open("cx:chartData", &[]);
-    for (i, s) in c.series.iter().enumerate() {
+    for (i, s) in c.series.iter().enumerate().take(kept) {
         w.tag("cx:data").attr("id", i).open();
         if !c.categories.is_empty() {
             w.tag("cx:strDim").attr("type", "cat").open();
@@ -1036,7 +1057,7 @@ pub fn build_chartex(c: &Chart) -> Vec<u8> {
         _ => "clusteredColumn",
     };
     let one = !matches!(c.kind, ChartType::BoxWhisker);
-    for (i, s) in c.series.iter().enumerate().take(if one { 1 } else { usize::MAX }) {
+    for (i, s) in c.series.iter().enumerate().take(if one { 1 } else { kept }) {
         w.tag("cx:series").attr("layoutId", layout).attr("uniqueId", format!("{{DC00000{i}-0000-4000-8000-000000000000}}")).open();
         cx_text(&mut w, &s.name);
         if c.series_data_labels(s) {
@@ -1156,6 +1177,20 @@ mod tests {
     use crate::chart::{Chart, ChartType, Series};
     use crate::color::{ColorTransform, Rgba};
     use crate::style::ColorRef;
+
+    /// Each series of an extended chart repeats the categories, so the series written are cut where
+    /// their caches pass the budget; the first is always written.
+    #[test]
+    fn a_chartex_writes_series_only_within_the_point_budget() {
+        let series =
+            |n: usize| (0..n).map(|i| Series { name: format!("s{i}"), values: vec![Some(1.0); 4], ..Default::default() }).collect::<Vec<_>>();
+        let c = Chart { kind: ChartType::BoxWhisker, categories: vec!["c".into(); 6], series: series(10), ..Default::default() };
+        assert_eq!(super::chartex_series_kept(&c, 1_000), 10);
+        assert_eq!(super::chartex_series_kept(&c, 35), 3, "10 points each: three fit");
+        assert_eq!(super::chartex_series_kept(&c, 0), 1, "the first series is always written");
+        let xml = String::from_utf8(super::build_chartex(&c)).unwrap();
+        assert_eq!(xml.matches("<cx:data ").count(), 10);
+    }
 
     /// A legend entry's own text (`c:legendEntry/c:txPr`: size, bold, colour) is read, and a
     /// rebuilt part writes it back, in schema order before `c:overlay` (DeckCraft #2067).

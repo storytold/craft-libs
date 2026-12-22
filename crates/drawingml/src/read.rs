@@ -656,11 +656,32 @@ pub fn text_body(src: &mut dyn Source, tx: &El) -> TextBody {
         }
     }
     let list_style = tx.child(Local("lstStyle")).map(|l| list_style(src, l)).unwrap_or_default();
-    let paragraphs = tx.children(Local("p")).take(100_000).map(|p| paragraph(src, p)).collect();
+    // Each paragraph is capped at MAX_PARAGRAPH_RUNS, and a body at MAX_BODY_RUNS in all: runs
+    // each hold a copy of their properties, so many full paragraphs would multiply a small file.
+    let paragraphs = paragraphs_within(src, tx, MAX_BODY_RUNS);
     TextBody { body, list_style, paragraphs }
 }
 
 const MAX_PARAGRAPH_RUNS: usize = 10_000;
+/// Runs one text body keeps in all, paragraphs together (a paragraph is cut at [`MAX_PARAGRAPH_RUNS`]).
+/// A text of a million runs is not a text anyone wrote by hand.
+const MAX_BODY_RUNS: usize = 1_000_000;
+
+/// The paragraphs of `tx`, up to 100,000 of them, stopping once they hold `max_runs` runs.
+fn paragraphs_within(src: &mut dyn Source, tx: &El, max_runs: usize) -> Vec<Paragraph> {
+    let mut runs = 0usize;
+    let mut paragraphs = Vec::new();
+    for p in tx.children(Local("p")).take(100_000) {
+        if runs >= max_runs {
+            log::warn!("drawingml: a text body's paragraphs stop after {runs} runs");
+            break;
+        }
+        let para = paragraph(src, p);
+        runs = runs.saturating_add(para.runs.len());
+        paragraphs.push(para);
+    }
+    paragraphs
+}
 
 /// The run properties of `e`'s `rPr` child, or the defaults.
 fn run_props(src: &mut dyn Source, e: &El) -> RunProps {
@@ -748,6 +769,16 @@ pub fn paragraph(src: &mut dyn Source, p: &El) -> Paragraph {
 mod tests {
     use super::*;
     use crate::xmlx::parse;
+
+    #[test]
+    fn a_text_body_stops_adding_paragraphs_past_its_run_budget() {
+        let para = "<a:p><a:r><a:t>a</a:t></a:r><a:r><a:t>b</a:t></a:r></a:p>".repeat(50);
+        let d = parse(format!(r#"<p:txBody xmlns:a="a" xmlns:p="p">{para}</p:txBody>"#).as_bytes()).unwrap();
+        let all = paragraphs_within(&mut crate::part::NoSource, &d, usize::MAX);
+        assert_eq!(all.len(), 50);
+        let some = paragraphs_within(&mut crate::part::NoSource, &d, 10);
+        assert_eq!(some.len(), 5, "a paragraph that starts within the budget is kept whole");
+    }
 
     #[test]
     fn nested_math_text_is_taken_once() {
