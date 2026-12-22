@@ -5,13 +5,14 @@ choose limits, and receive converted bytes plus notes about data the conversion 
 Application document mapping remains with the caller.
 
 The default limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB.
-`Limits::for_machine` (opening) and `Limits::for_saving` (saving a drawing the process holds)
-let the DXF take what the free memory holds at 16 bytes per byte, from 1 GiB up to 8 GiB: on Linux
+`Limits::for_machine` (opening) and `Limits::for_saving` (saving a drawing the process holds) let
+the DXF take what the free memory holds at 16 bytes per byte, from 1 GiB up to 8 GiB: on Linux
 `MemAvailable`, bounded by the process's cgroup v2 limits; elsewhere, or to assume another figure
-(never less than 16 GiB), the `CADCRAFT_MEMORY_GB` variable. A limit set that way says, when
-exceeded, what was known of the free memory (read, set, or not read on this system) rather than
-that the file is damaged; at the 8 GiB cap it still says the file is probably damaged. A 32-bit
-build keeps the 1 GiB default. The bridge
+(never less than 16 GiB), the `CADCRAFT_MEMORY_GB` variable. Where a limit below the cap follows the
+memory, an exceeded limit says what was known of the free memory (read, set, or not read on this
+system) rather than that the file is damaged. That note is left out at the 8 GiB cap
+and in every 32-bit build (which keeps the 1 GiB default): opening a DWG then reports that the file
+is probably damaged, and saving reports only the size of the DXF. The bridge
 also catches panics from the dependency and validates its conversion diagnostics. Because a small
 hostile file can declare very large internal sections, size checks alone cannot prevent an
 allocation failure inside the decoder. On native applications, call `use_own_worker()` during
