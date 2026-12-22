@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mime: DOS code page names
+
+- `charset::is_known` says yes to the DOS code pages `decode` reads (`IBM850`, `cp437`, `ibm-857`). A caller that asks it
+  before decoding took such text for unknown and used its fallback.
+- `decode` reads `ibm-866` and `cp-866` as it reads `ibm866`, instead of as UTF-8.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

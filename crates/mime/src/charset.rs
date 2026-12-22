@@ -61,6 +61,7 @@ fn encoding(label: &str) -> Option<&'static Encoding> {
         "latin-2" => "latin2",
         "cp-1250" => "windows-1250",
         "cp-1252" => "windows-1252",
+        "ibm-866" | "cp-866" => "ibm866",
         other => other,
     };
     Encoding::for_label_no_replacement(label.as_bytes())
@@ -69,7 +70,8 @@ fn encoding(label: &str) -> Option<&'static Encoding> {
 /// Does [`decode`] know the character set `label` names? An unknown one is read as UTF-8; a
 /// caller with a better fallback (detection, a container's own default) asks first.
 pub fn is_known(label: &str) -> bool {
-    encoding(&label.trim().trim_matches(['"', '\'']).trim().to_ascii_lowercase()).is_some()
+    let label = label.trim().trim_matches(['"', '\'']).trim().to_ascii_lowercase();
+    dos(&label).is_some() || encoding(&label).is_some()
 }
 
 /// Text from bytes that don't say what they are: UTF-8 when they are valid UTF-8, else Windows-1252.
@@ -140,10 +142,10 @@ mod tests {
 
     #[test]
     fn known_and_unknown_names() {
-        for known in ["utf-8", " GBK ", "\"Shift_JIS\"", "latin-9", "cp-1250", "windows-1251", "koi8-r", "utf-16le"] {
+        for known in ["utf-8", " GBK ", "\"Shift_JIS\"", "latin-9", "cp-1250", "windows-1251", "koi8-r", "utf-16le", "IBM850", "cp437", "ibm-866"] {
             assert!(is_known(known), "{known}");
         }
-        for unknown in ["", "x-unknown", "iso-2022-kr", "hz-gb-2312", "utf-99"] {
+        for unknown in ["", "x-unknown", "iso-2022-kr", "hz-gb-2312", "utf-99", "ibm999", "cp"] {
             assert!(!is_known(unknown), "{unknown}");
         }
     }
@@ -185,6 +187,7 @@ mod tests {
         assert_eq!(decode(b"50%", "cp437"), "50%");
         // IBM866 is the standard's own.
         assert_eq!(decode(b"\x91\xAB\xAE\xA9", "IBM866"), "Слой");
+        assert_eq!(decode(b"\x91\xAB\xAE\xA9", "ibm-866"), "Слой");
         // Names that are no DOS page still read as UTF-8 (lossy).
         for label in ["ibm999", "cp", "ibm", "cp-1", "4370"] {
             assert_eq!(decode(b"\x94", label), "\u{FFFD}", "{label}");
