@@ -8,6 +8,7 @@
 //! ```
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use wasm_bindgen::closure::Closure;
@@ -237,7 +238,12 @@ pub enum PickReply {
 }
 
 /// What waits for a host's `picked`: the pick's `id` and what to do with the answer.
-type WaitingPick = (String, Box<dyn FnOnce(PickReply)>);
+/// How many given-up picks a host remembers ([`ExportState::given_up`]): a host sends its `open` right after its
+/// `picked`, so a few are plenty.
+const GIVEN_UP_KEPT: usize = 8;
+
+/// A pick posted and not answered yet: its id, and what takes the answer and says whether the app still wants it.
+type WaitingPick = (String, Box<dyn FnOnce(PickReply) -> bool>);
 
 #[derive(Clone)]
 enum Transport {
@@ -270,6 +276,9 @@ struct ExportState {
     waiting_picks: RefCell<Vec<WaitingPick>>,
     /// The last pick id given out to this host: one counter for all its connections, so no two picks share an id.
     last_pick: Cell<u64>,
+    /// Picks the host answered `open: true` after the app had given them up, most recent last: the `open` that names
+    /// one of them is dropped, so a document the app no longer asked for does not open.
+    given_up: RefCell<VecDeque<String>>,
     /// Whether a connection's `host` listener has registered and so applies the `host` messages to `advertised`; a
     /// failed registration does not take the role. Every listener hears every message, so if each applied it, a
     /// message dispatched while an earlier one is still being delivered would be overwritten by the earlier one
@@ -318,6 +327,14 @@ fn export_flag(app: &'static str, transport: &Transport) -> Rc<ExportState> {
 /// The connection to the hosting page, once [`Host::connect`] found one.
 pub(crate) fn connected() -> Option<Host> {
     CONNECTED.with(|connected| connected.borrow().clone())
+}
+
+/// Whether this page has connected to one host at most: one canvas, or one parent window and origin, however often.
+/// The file service's hooks reach the host through [`connected`], the last connection, and cannot tell which canvas
+/// a request came from; where there are several hosts, a pick stays with the browser's picker so that no host is
+/// handed a request, or answers it with a file, meant for another.
+pub(crate) fn one_host() -> bool {
+    EXPORT_FLAGS.with(|flags| flags.borrow().iter().filter(|(.., flag)| Rc::strong_count(flag) > 1).count() <= 1)
 }
 
 impl Transport {
@@ -432,6 +449,9 @@ impl Host {
             self.answer_pick(data);
             return None;
         }
+        if matches!(kind, Incoming::Open) && string(data, "pick").is_some_and(|pick| self.drop_given_up(&pick)) {
+            return None;
+        }
         let message = read(kind, data)?;
         if applies_export && matches!(message, Message::Host { .. }) {
             self.0.export.advertised.set(get(data, "export").as_bool() == Some(true));
@@ -449,7 +469,24 @@ impl Host {
             let Some(at) = picks.iter().position(|(waiting, _)| *waiting == id) else { return };
             picks.remove(at).1
         };
-        waiting(pick_reply(data));
+        let reply = pick_reply(data);
+        let opened = matches!(reply, PickReply::Opened);
+        if !waiting(reply) && opened {
+            let mut given_up = self.0.export.given_up.borrow_mut();
+            if given_up.len() == GIVEN_UP_KEPT {
+                given_up.pop_front();
+            }
+            given_up.push_back(id);
+        }
+    }
+
+    /// Whether `pick` is a pick the app gave up before the host opened its document; it is forgotten either way, so
+    /// only one `open` is dropped for it.
+    fn drop_given_up(&self, pick: &str) -> bool {
+        let mut given_up = self.0.export.given_up.borrow_mut();
+        let Some(at) = given_up.iter().position(|id| id == pick) else { return false };
+        given_up.remove(at);
+        true
     }
 
     /// Whether the hosting page has advertised, in its `host` message, that it answers `pick`: it shared, as
@@ -460,10 +497,12 @@ impl Host {
 
     /// Ask the host for the files of an Open: `purpose` is what they are for (`"document"`, `"image"`), `accept` the
     /// file types as `.docx` (empty: any), `many` whether more than one is taken. `reply` gets the host's `picked`,
-    /// handled before the app's message handler sees anything; when the pick cannot be posted, it gets
-    /// [`PickReply::Refused`] at once and the error is returned too. Send a pick only to a host that
-    /// [`Self::supports_picks`]: another never answers, and `reply` then waits for the life of the connection.
-    pub fn post_pick(&self, purpose: &str, accept: &[String], many: bool, reply: impl FnOnce(PickReply) + 'static) -> Result<(), String> {
+    /// handled before the app's message handler sees anything, and says whether the app still wanted it: the `open` a
+    /// host sends after answering `open: true` to a pick the app no longer wanted is dropped when it names that pick.
+    /// When the pick cannot be posted, `reply` gets [`PickReply::Refused`] at once and the error is returned too. Send a
+    /// pick only to a host that [`Self::supports_picks`]: another never answers, and `reply` then waits for the life of
+    /// the connection.
+    pub fn post_pick(&self, purpose: &str, accept: &[String], many: bool, reply: impl FnOnce(PickReply) -> bool + 'static) -> Result<(), String> {
         let counter = &self.0.export.last_pick;
         counter.set(counter.get().wrapping_add(1));
         let id = format!("pick-{}", counter.get());
@@ -761,7 +800,6 @@ pub(crate) fn string(data: &JsValue, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
@@ -1385,6 +1423,127 @@ mod tests {
         assert_eq!(files.take_answer(first), Some(Picked::Contents(vec![("first.txt".into(), b"1".to_vec())])));
         assert_eq!(files.take_answer(second), Some(Picked::Contents(vec![("second.txt".into(), b"2".to_vec())])), "each pick gets its own answer");
         drop(listening);
+        forget_connection();
+    }
+
+    /// Sends the host's `picked` for `id` with `fields`, as a host that answers later than the pick.
+    fn answer_later(canvas: &web_sys::Element, app: &str, id: &str, fields: JsValue) {
+        js_sys::Reflect::set(&fields, &"id".into(), &id.into()).unwrap();
+        let init = web_sys::CustomEventInit::new();
+        init.set_detail(&fields);
+        canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict(&format!("{app}:picked"), &init).unwrap()).unwrap();
+    }
+
+    fn pick_ids(asked: &Rc<RefCell<Vec<JsValue>>>) -> Vec<String> {
+        asked.borrow().iter().map(|pick| get(pick, "id").as_string().unwrap()).collect()
+    }
+
+    #[wasm_bindgen_test]
+    fn picks_outstanding_from_two_connections_keep_their_own_answers() {
+        use craft_host::{Files as _, PickRequest, Picked};
+        forget_connection();
+        let canvas = page_canvas();
+        let listening = Host::connect("pick-outstanding-test", &canvas).unwrap();
+        listening.listen(|_| {});
+        let asked = pick_host(&canvas, "pick-outstanding-test", |_| None);
+        announce(&canvas, "pick-outstanding-test", &[("pick", true.into())]);
+        let files = craft_platform::browser_files::BrowserFiles::new(|| {}).page_picks(crate::files::page_pick);
+
+        // Each pick goes out through the connection made last; both wait while the host has answered neither.
+        let _first_poster = Host::connect("pick-outstanding-test", &canvas).unwrap();
+        let first = files.pick(PickRequest::open("document"));
+        let _second_poster = Host::connect("pick-outstanding-test", &canvas).unwrap();
+        let second = files.pick(PickRequest::open("document"));
+        let ids = pick_ids(&asked);
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1], "two connections to one host never give out the same pick id");
+
+        answer_later(&canvas, "pick-outstanding-test", &ids[1], picked_files(&[("second.txt", b"2")]));
+        answer_later(&canvas, "pick-outstanding-test", &ids[0], picked_files(&[("first.txt", b"1")]));
+        assert_eq!(files.take_answer(first), Some(Picked::Contents(vec![("first.txt".into(), b"1".to_vec())])));
+        assert_eq!(files.take_answer(second), Some(Picked::Contents(vec![("second.txt".into(), b"2".to_vec())])));
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn the_hosts_open_for_a_pick_the_app_gave_up_does_not_reach_it() {
+        use craft_host::{Files as _, PickRequest};
+        forget_connection();
+        let canvas = page_canvas();
+        let host = Host::connect("pick-open-test", &canvas).unwrap();
+        let opened = Rc::new(Cell::new(0));
+        let count = opened.clone();
+        host.listen(move |message| {
+            if matches!(message, Message::Open { .. }) {
+                count.set(count.get() + 1);
+            }
+        });
+        let asked = pick_host(&canvas, "pick-open-test", |_| None);
+        announce(&canvas, "pick-open-test", &[("pick", true.into())]);
+        let files = craft_platform::browser_files::BrowserFiles::new(|| {}).page_picks(crate::files::page_pick);
+        let open = |pick: Option<&str>| {
+            let mut fields = vec![("name", "Report.docx".into()), ("bytes", js_sys::Uint8Array::from(&b"doc"[..]).into())];
+            if let Some(pick) = pick {
+                fields.push(("pick", pick.into()));
+            }
+            let init = web_sys::CustomEventInit::new();
+            init.set_detail(&obj(&fields));
+            canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict("pick-open-test:open", &init).unwrap()).unwrap();
+        };
+
+        let gave_up = files.pick(PickRequest::open("document"));
+        files.forget(gave_up);
+        let id = pick_ids(&asked)[0].clone();
+        answer_later(&canvas, "pick-open-test", &id, obj(&[("open", true.into())]));
+        open(Some(&id));
+        assert_eq!(opened.get(), 0, "the document of a pick the app gave up does not open");
+        open(Some(&id));
+        assert_eq!(opened.get(), 1, "only the one open that followed is dropped");
+
+        let wanted = files.pick(PickRequest::open("document"));
+        let id = pick_ids(&asked)[1].clone();
+        answer_later(&canvas, "pick-open-test", &id, obj(&[("open", true.into())]));
+        open(Some(&id));
+        assert_eq!(opened.get(), 2, "the document of a pick the app still waits for opens");
+        assert_eq!(files.take_answer(wanted), Some(craft_host::Picked::Cancelled), "the pick itself took no file");
+        open(None);
+        assert_eq!(opened.get(), 3, "an open that names no pick is the host's own, as before");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn of_several_picked_files_those_that_fit_are_taken() {
+        use craft_host::{Files as _, PickRequest, Picked};
+        forget_connection();
+        let canvas = page_canvas();
+        let host = Host::connect("pick-fit-test", &canvas).unwrap();
+        host.listen(|_| {});
+        pick_host(&canvas, "pick-fit-test", |_| Some(picked_files(&[("a.png", b"aa"), ("b.png", b"bbb"), ("c.png", b"c")])));
+        announce(&canvas, "pick-fit-test", &[("pick", true.into())]);
+        let files = craft_platform::browser_files::BrowserFiles::new(|| {})
+            .limits(craft_platform::browser_files::PickLimits { files: 2, pending_bytes: 4 })
+            .page_picks(crate::files::page_pick);
+
+        let id = files.pick(PickRequest::open_many("image"));
+        let Some(Picked::Contents(taken)) = files.take_answer(id) else { panic!("several files fail no pick") };
+        let names: Vec<&str> = taken.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["a.png", "b.png"], "no more files than the service takes");
+        assert_eq!(taken[0].1, b"aa", "a file that fits is taken");
+        assert!(taken[1].1.is_empty(), "a file past the bytes the app holds comes back empty, as from the browser");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_page_with_two_hosts_keeps_picks_with_the_browser() {
+        forget_connection();
+        let first = page_canvas();
+        let a = Host::connect("pick-hosts-test", &first).unwrap();
+        let again = Host::connect("pick-hosts-test", &first).unwrap();
+        assert!(one_host(), "two connections to one canvas are one host");
+        let second = page_canvas();
+        let b = Host::connect("pick-hosts-test", &second).unwrap();
+        assert!(!one_host(), "a second canvas is a second host, and the file service cannot tell which one asked");
+        drop((a, again, b));
         forget_connection();
     }
 }

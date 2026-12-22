@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
 //! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs), `export?` (`true`: it saves copies separately), `pick?` (`true`: it answers `pick`) |
-//! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
+//! | `open` | host → app | `name?`, `pick?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
 //! | `fonts` | host → app | `indexes`: 1 to [`MAX_FONT_INDEXES`] entries, each `{bytes}` or `{url, sha256}` (see [`FontIndex`]) |
 //! | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?`, `export?` |
@@ -25,10 +25,12 @@
 //! which shows only the user's disk. `purpose` is the app's name for what the files are for (`"document"`,
 //! `"image"`), `accept` the file types as the browser's `accept` names them (`[".docx"]`; empty: any file), and
 //! `multiple` whether the app takes more than one. The host answers each `id` once with `picked`: the files it
-//! chose, `cancelled` when the user chose none, or `open` when it opened the document itself and sends its own
-//! `open`. A `picked` reaches the bridge, not the app's message handler: the app sees the files as the answer of
-//! its pick, under its usual size and count limits. Without `pick: true` the app opens the browser's picker, as
-//! before.
+//! chose, `cancelled` when the user chose none, or `open` when it opened the document itself: it then sends its own
+//! `open` after the `picked`, naming the pick's `id` as `pick`, and the bridge drops that `open` if the app had given
+//! the pick up meanwhile. A `picked` reaches the bridge, not the app's message handler: the app sees the files as the
+//! answer of its pick, under its usual size and count limits, as the browser's picker gives them. Without `pick: true`
+//! the app opens the browser's picker, as before; so does an app whose page connected to more than one host, since a
+//! pick cannot say which canvas asked.
 //!
 //! `fonts` hands the app font indexes in craft-font-index format (RFC-0034, storytold/craft-libs#2331).
 //! The host is trusted (RFC-0034 section 7). Its message is plain data, as structured clone gives in

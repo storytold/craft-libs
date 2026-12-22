@@ -163,6 +163,13 @@ impl PageAnswer {
         self.give(Picked::Failed(error));
     }
 
+    /// Whether the app still waits for this answer: `false` once the feature that asked gave the pick up
+    /// ([`Files::forget`]). A page that opens the document itself in place of answering with its files should not
+    /// open it for a pick the app gave up.
+    pub fn wanted(&self) -> bool {
+        self.open && !lock(&self.state).forgotten.contains(&self.id)
+    }
+
     /// The most files this answer may give: the service's file limit, and one for an Open of one.
     fn most_files(&self) -> usize {
         if self.many { self.limits.files } else { self.limits.files.min(1) }

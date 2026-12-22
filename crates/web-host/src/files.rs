@@ -27,36 +27,56 @@ pub fn page_save_for(name: &str, bytes: &[u8], intent: WriteIntent) -> Option<Re
 
 /// The hosting page's pick, for [`PlatformFiles::page_picks`]: when the page `Host::connect` connected advertised
 /// `pick`, the Open goes to it as a `pick` message and its `picked` answers it; otherwise the pick comes back (`Err`)
-/// and the browser's picker opens. `craft_platform::browser_files::BrowserFiles::new(wake).page_picks(page_pick)` is
-/// a web build whose File › Open and Insert › Picture choose from the page's storage when it offers it.
+/// and the browser's picker opens. It also comes back when the page has connected to more than one host (two
+/// canvases): the hook cannot tell which one the request came from, and no host is handed another's pick.
+/// `craft_platform::browser_files::BrowserFiles::new(wake).page_picks(page_pick)` is a web build whose File › Open
+/// and Insert › Picture choose from the page's storage when it offers it.
 pub fn page_pick(pick: PagePick) -> Result<(), PagePick> {
-    let Some(host) = crate::web::connected().filter(crate::web::Host::supports_picks) else { return Err(pick) };
+    let Some(host) = crate::web::connected().filter(|host| host.supports_picks() && crate::web::one_host()) else { return Err(pick) };
     let (purpose, accept, many, max) = (pick.request().purpose.clone(), pick.accept(), pick.many(), pick.max_file_bytes());
     let answer = pick.answer();
     // A pick that cannot be posted is answered `Refused` at once, through `reply`.
-    let _ = host.post_pick(&purpose, &accept, many, move |reply| take_reply(answer, reply, max));
+    let _ = host.post_pick(&purpose, &accept, many, move |reply| take_reply(answer, reply, max, many));
     Ok(())
 }
 
-/// Answers a pick with the host's `picked`: each file copied up to `max` bytes.
-fn take_reply(answer: PageAnswer, reply: PickReply, max: usize) {
+/// Answers a pick with the host's `picked`, as the browser's picker would: at most as many files as the pick takes,
+/// each copied up to `max` bytes. Of several files, one that does not fit the bytes the app still holds comes back
+/// empty, as the browser's picker gives it, and the others are taken; one file that does not fit fails the pick.
+/// Returns whether the app still wanted the answer.
+fn take_reply(answer: PageAnswer, reply: PickReply, max: usize, many: bool) -> bool {
+    let wanted = answer.wanted();
     match reply {
         PickReply::Files(files) => {
-            // The count and the total are checked on the sizes the files report, before anything is copied.
+            // Sizes are checked as the files report them, before anything is copied.
             let (most, room) = answer.room();
-            if files.len() > most {
-                return answer.failed(format!("the host gave {} files for a pick that takes {most}", files.len()));
+            if !many && files.len() > most {
+                answer.failed(format!("the host gave {} files for a pick that takes {most}", files.len()));
+                return wanted;
             }
-            let total: f64 = files.iter().map(|(_, data)| data.size()).sum();
-            if total.is_nan() || total > room as f64 {
-                return answer.failed("the picked files are more than the app holds at once; take fewer".into());
-            }
-            let mut taken = Vec::with_capacity(files.len());
-            for (at, (name, data)) in files.into_iter().enumerate() {
+            let mut taken = Vec::with_capacity(files.len().min(most));
+            let mut held = 0usize;
+            for (at, (name, data)) in files.into_iter().take(most).enumerate() {
                 let name = name.unwrap_or_else(|| format!("file {}", at + 1));
+                let size = data.size();
+                let fits = size.is_finite() && size >= 0.0 && held as f64 + size <= room as f64;
+                if !fits {
+                    if !many {
+                        answer.failed("the picked file is more than the app holds at once".into());
+                        return wanted;
+                    }
+                    taken.push((name, Vec::new()));
+                    continue;
+                }
                 match data.bytes(max) {
-                    Ok(bytes) => taken.push((name, bytes)),
-                    Err(refused) => return answer.failed(format!("{name}: {refused:?}")),
+                    Ok(bytes) => {
+                        held = held.saturating_add(bytes.len());
+                        taken.push((name, bytes));
+                    }
+                    Err(refused) => {
+                        answer.failed(format!("{name}: {refused:?}"));
+                        return wanted;
+                    }
                 }
             }
             answer.files(taken);
@@ -64,6 +84,7 @@ fn take_reply(answer: PageAnswer, reply: PickReply, max: usize) {
         PickReply::Cancelled | PickReply::Opened => answer.cancelled(),
         PickReply::Refused(error) => answer.failed(error),
     }
+    wanted
 }
 
 /// The message kind a write intent goes out as.
