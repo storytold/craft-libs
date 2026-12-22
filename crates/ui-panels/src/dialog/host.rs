@@ -505,6 +505,9 @@ struct OpenedDialog {
     /// opening, `None` until it opens: the dialog closes when that opening does, whichever other dialogs share either
     /// id.
     parent: Option<(DialogId, Option<u64>)>,
+    /// Tells its component ids from those of the other dialogs of its id shown in the same pass; set when it first
+    /// shows and kept, so its layers stay the same ones from pass to pass.
+    scope: Option<usize>,
 }
 
 impl OpenedDialog {
@@ -704,18 +707,25 @@ impl DialogHost {
         // The ids still to show, bottom first, and the ids shown so far, in the order they took their places. A dialog
         // that closes during the run can move an id above the ones after it (the next open dialog of an id whose first
         // dialog closed), so the ids still to show then take the stack's new order and the places of the pass follow
-        // it.
+        // it. When the id was shown already, that next dialog shows too, at its new place.
         let mut pending: VecDeque<DialogId> = ids.iter().copied().collect();
         let mut shown_ids: Vec<DialogId> = Vec::with_capacity(ids.len());
+        // The openings shown so far: each one's id, scope and serial.
+        let mut shown_openings: Vec<(DialogId, usize, u64)> = Vec::with_capacity(ids.len());
+        // A dialog opened during the run has a later serial, and shows from the next pass.
+        let newest = self.opens;
         while let Some(id) = pending.pop_front() {
             let place = shown_ids.len();
             shown_ids.push(id);
             let Some(at) = self.position_by_id(id) else { continue };
-            // The dialog's own ids: by its id, and by how many dialogs of the same id are under it.
-            let scope = id.with(shown_ids[..place].iter().filter(|&&under| under == id).count());
+            // The dialog's own ids: by its id, and by a number no other dialog of that id took in this pass.
+            let free = (0..).find(|&scope| !shown_openings.iter().any(|&(other, taken, _)| other == id && taken == scope)).unwrap_or_default();
             let stack = &self.stack;
             let dialog = &mut self.open[at];
             let opener = dialog.opener;
+            let number = *dialog.scope.get_or_insert(free);
+            let scope = id.with(number);
+            shown_openings.push((id, number, dialog.serial));
             let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
             let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| match values {
                 Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.show_erased(ui, stack)),
@@ -740,7 +750,11 @@ impl DialogHost {
             self.store_result(&mut dialog, result);
             self.cancel_orphans(Some(&ctx));
             // The dialogs that closed are off the stack, and the ids still to show take its order.
-            pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
+            let took_over = |id: &DialogId| {
+                let first = self.position_by_id(*id).map(|at| self.open[at].serial);
+                shown_ids.contains(id) && first.is_some_and(|serial| serial <= newest && !shown_openings.iter().any(|shown| shown.2 == serial))
+            };
+            pending = self.stack.ids().filter(|id| pending.contains(id) || took_over(id)).collect();
         }
         if self.open_next_queued() {
             crate::runtime::frame::request_repaint(&ctx);
@@ -1181,7 +1195,7 @@ impl DialogHost {
                 child.parent = Some((id, Some(self.opens)));
             }
         }
-        self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent });
+        self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent, scope: None });
         self.sync_stack();
         id
     }
