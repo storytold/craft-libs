@@ -352,8 +352,18 @@ names. The dialog keeps no store: the row's Apply, Create, Rename and Delete go 
 
 A `PrintSheet` with `count(n)` more than one shows Previous, "{n} of {count}" and Next under the preview; a step is
 `PrintDialogOutput::sheet` and `HostedPrint::sheet_index`. `outlines` draws each sheet's rectangle on the paper.
+`overflow` marks what does not fit, in red with a cross hatch cut at the paper's edges, and the dialog says "Does not fit
+the paper" under the readout. `slugs` outlines the slug areas in dots, and `hatch_unprintable` hatches the band outside
+`printable`. `announce` reads a text out politely, once, for a change made away from the preview.
 
-Automation lists `section`, `sheet`, `preset` and, in the editor, `name` beside the settings keys. `choice: "done"`
+`preview_view` (on `PrintDialog` a binding, on `HostedPrint` the first view) shows a control over three views of the
+preview above it: Standard, Text (the sheet's `rows`, a label and a value each) and Paper (the paper's sides and the four
+margins outside `printable` as dimensions, in the sheet's `dimension_unit`). A click on the drawing shows the next view;
+the pick is `PrintDialogOutput::preview_view`. A dialog that binds the view also shows the sheet's `notes` and reports
+`paper_px` in every layout. Without it the preview is the Standard view and has no control.
+
+Automation lists `section`, `sheet`, `preset`, `previewView` (`standard`, `text` or `paper`, while the dialog shows the
+control over the views) and, in the editor, `name` beside the settings keys. `choice: "done"`
 makes the next `confirm` answer Done; any other value is refused. `held_ok` keeps the dialog open until the app
 answers its Print or Done with `answer_ok`, and the Done button files its answer for `take_ok` as `choice: "done"`
 does; an `Err` shows its reason under the sections.

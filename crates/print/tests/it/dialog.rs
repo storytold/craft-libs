@@ -6,9 +6,10 @@ use std::sync::mpsc::channel;
 
 use craft_behavior::EditEvent;
 use craft_print::ui::{
-    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintSection, PrintSheet, Printer, Settings, SheetPage, State,
+    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintPreviewView, PrintSection, PrintSheet, Printer, Settings,
+    SheetPage, State,
 };
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetRow};
@@ -762,6 +763,118 @@ fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
     let mut beyond = show(vec![Rect::from_min_max(pos2(700.0, 100.0), pos2(900.0, 300.0))]);
     assert!(hatch(&mut beyond).is_empty(), "nothing is hatched beyond the paper");
     assert!(beyond.by_label(WHY).is_some());
+}
+
+/// The hosted dialog on a sheet with an image box, a printable area and one detail, with the control over the views when
+/// `view` names the first.
+fn viewed(view: Option<PrintPreviewView>) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    let dialog = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
+    let dialog = match view {
+        Some(view) => dialog.preview_view(view),
+        None => dialog,
+    };
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into())
+            .printable(Rect::from_min_max(pos2(18.0, 27.0), pos2(576.0, 747.0)))
+            .rows(vec![("Paper".into(), "Letter".into())]);
+        on_print(&shown, |print| print.set_sheet(sheet));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.settle();
+    (fixture, host)
+}
+
+/// The view the hosted dialog shows.
+fn shown_view(host: &Rc<RefCell<DialogHost>>) -> Option<PrintPreviewView> {
+    on_print(host, |print| print.shown_preview_view()).flatten()
+}
+
+/// The control over the preview's views is there only when the host asks for it. A click on the drawing shows the next
+/// view and the first after the last, wherever it lands, the image box included, and the control picks one with the
+/// keyboard.
+#[trial]
+fn the_preview_view_steps_by_a_click_and_by_the_keyboard() {
+    let (mut fixture, host) = viewed(None);
+    assert!(fixture.by_role(Role::RADIO_GROUP).is_empty(), "no control without a view");
+    let image = fixture.by_label("Image box").expect("the image box");
+    fixture.click(&image).settle();
+    assert!(fixture.by_label("Image box").is_some(), "a click steps nothing");
+    assert_eq!(shown_view(&host), None);
+
+    let (mut fixture, host) = viewed(Some(PrintPreviewView::Standard));
+    assert_eq!(fixture.by_role(Role::RADIO_BUTTON).len(), 3, "a button for each view");
+    let image = fixture.by_label("Image box").expect("the image box");
+    fixture.click(&image).settle();
+    assert_eq!(shown_view(&host), Some(PrintPreviewView::Text), "a click on the image box steps the view");
+    assert!(fixture.by_label("Image box").is_none(), "the Text view has nothing to drag");
+    assert!(fixture.by_label("Paper: Letter").is_some(), "it lists the sheet's details");
+    for next in [PrintPreviewView::Paper, PrintPreviewView::Standard] {
+        let preview = fixture.by_label("Print preview image").expect("the preview");
+        fixture.click(&preview).settle();
+        assert_eq!(shown_view(&host), Some(next));
+    }
+
+    let standard = fixture.by_label("Standard").expect("the view's button");
+    fixture.click(&standard);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown_view(&host), Some(PrintPreviewView::Text), "the arrow keys and Space pick a view");
+}
+
+/// The Paper view reads out the paper's sides and each margin, in points until the host names a unit. The four margins
+/// of the sheet differ, so a swapped pair shows.
+#[trial]
+fn the_paper_view_reads_out_the_paper_and_its_margins() {
+    let (fixture, _host) = viewed(Some(PrintPreviewView::Paper));
+    for text in ["Paper width: 612 pt", "Paper height: 792 pt", "Left margin: 18 pt", "Top margin: 27 pt", "Right margin: 36 pt"] {
+        assert!(fixture.by_label(text).is_some(), "{text} is read out");
+    }
+    let bottom = fixture.by_label("Bottom margin: 45 pt").expect("the bottom margin").rect;
+    let top = fixture.by_label("Top margin: 27 pt").expect("the top margin").rect;
+    assert!(top.bottom() < bottom.top(), "each number stands at its own edge");
+}
+
+/// Automation lists and sets the view while the dialog has the control over it, and refuses the key otherwise.
+#[trial]
+fn automation_sets_the_preview_view() {
+    let ctx = egui::Context::default();
+    let print = || HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
+    let mut dialog = print().preview_view(PrintPreviewView::Standard);
+    dialog.set_json_field(&ctx, "previewView", serde_json::json!("paper")).expect("a view is named");
+    assert_eq!(dialog.json_fields().expect("a listing")["previewView"], "paper");
+    assert!(dialog.set_json_field(&ctx, "previewView", serde_json::json!("sideways")).is_err());
+    assert_eq!(dialog.shown_preview_view(), Some(PrintPreviewView::Paper), "a refused name changes nothing");
+    let mut plain = print();
+    assert!(plain.set_json_field(&ctx, "previewView", serde_json::json!("paper")).is_err());
+    assert!(plain.json_fields().expect("a listing").get("previewView").is_none());
+}
+
+/// What a sheet asks to read out is said once while the sheet keeps it, and again only after a different text.
+#[trial]
+fn a_sheet_announces_a_change_once() {
+    let text = Rc::new(Cell::new("The page does not fit the paper"));
+    let said = Rc::clone(&text);
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).announce(said.get());
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields)).sheet(&sheet).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let heard = |fixture: &Fixture, text: &str| {
+        let output = craft_ui::runtime::frame::take_output(fixture.ctx());
+        output.announcements.iter().filter(|said| said.trim_end_matches('\u{200b}') == text).count()
+    };
+    fixture.idle(6);
+    assert_eq!(heard(&fixture, "The page does not fit the paper"), 1);
+    fixture.idle(6);
+    assert_eq!(heard(&fixture, "The page does not fit the paper"), 0, "the same text is not repeated");
+    text.set("The page fits");
+    fixture.idle(6);
+    assert_eq!(heard(&fixture, "The page fits"), 1);
 }
 
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that

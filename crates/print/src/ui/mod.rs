@@ -12,6 +12,7 @@ pub use dialog::{
     PrintSection, PrintSheet, SheetContent, SheetPage,
 };
 pub use panel::{Destinations, DriverControls, PrintPanel, PrintPanelLayout, PrintPanelOutput, PrintWords};
+pub use views::PrintPreviewView;
 
 use craft_ui::contract::Bind;
 use craft_ui::runtime::frame::request_repaint_after;

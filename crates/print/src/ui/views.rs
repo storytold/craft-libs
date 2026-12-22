@@ -1,8 +1,53 @@
-//! The hatches and dotted outlines the sheet preview draws over the sheet.
+//! What the sheet preview draws besides the sheet: the hatches and dotted outlines of the Standard view, the rows of
+//! the Text view and the dimensions of the Paper view.
 
-use craft_ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
-use craft_ui::style::{RuleLook, StyleColor};
-use egui::{CornerRadius, Pos2, Rect, pos2};
+use craft_behavior::Flow;
+use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun, Wrap};
+use craft_ui::runtime::env::{UnitKind, Units};
+use craft_ui::style::{RuleLook, StyleColor, TypeRole};
+use egui::{CornerRadius, Pos2, Rect, Vec2, pos2, vec2};
+
+/// What the print preview shows of a sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PrintPreviewView {
+    /// The sheet as it prints: the pages or the image box with the marks and outlines.
+    #[default]
+    Standard,
+    /// The sheet's details as a list of labels and values.
+    Text,
+    /// The paper with its size and the four unprintable margins as dimensions, and the outline of what prints on it.
+    Paper,
+}
+
+impl PrintPreviewView {
+    /// The views in the order the control lists them and a click on the drawing steps through them.
+    pub(super) const ALL: [PrintPreviewView; 3] = [PrintPreviewView::Standard, PrintPreviewView::Text, PrintPreviewView::Paper];
+
+    /// The view after this one; the first after the last.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            PrintPreviewView::Standard => PrintPreviewView::Text,
+            PrintPreviewView::Text => PrintPreviewView::Paper,
+            PrintPreviewView::Paper => PrintPreviewView::Standard,
+        }
+    }
+
+    /// The view's automation name.
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            PrintPreviewView::Standard => "standard",
+            PrintPreviewView::Text => "text",
+            PrintPreviewView::Paper => "paper",
+        }
+    }
+
+    /// The view the automation name `key` names.
+    pub(super) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|view| view.key() == key)
+    }
+}
 
 /// The lines of a hatch over `area`, `step` apart: rising to the right, or falling with `falling`. Every line is one of
 /// a set fixed on the screen, so the hatches of areas that touch run on into each other.
@@ -97,4 +142,95 @@ pub(super) fn paint_overflow(painter: &ContentPainterCx<'_>, area: Rect, paper: 
             draw.stroke_path(vec![from, to], StrokeWidth::Thin, look.line);
         }
     });
+}
+
+/// A text of the Text or Paper view as it is read out, and where it stands.
+#[derive(Clone, Debug)]
+pub(super) struct Detail {
+    /// The label and the value.
+    pub(super) text: String,
+    /// Where it is painted.
+    pub(super) rect: Rect,
+}
+
+/// `label` and `value` as one text.
+pub(super) fn spoken(label: &str, value: &str) -> String {
+    let (label, value) = (label.trim(), value.trim());
+    if label.is_empty() || value.is_empty() {
+        format!("{label}{value}")
+    } else if label.ends_with(':') {
+        format!("{label} {value}")
+    } else {
+        format!("{label}: {value}")
+    }
+}
+
+/// A cell of the Text view.
+fn cell(text: &str) -> TextRun<'_> {
+    TextRun::new(text).wrap(Wrap::Wrap)
+}
+
+/// The two columns of the Text view: the labels as wide as the widest, up to half the room, the values in the rest.
+pub(super) struct DetailRows {
+    label: f32,
+    value: f32,
+    gap: f32,
+    heights: Vec<f32>,
+}
+
+impl DetailRows {
+    /// The columns of `rows` in a room `width` wide, `gap` between columns and rows; `size` lays a text out in a width.
+    pub(super) fn new(rows: &[(String, String)], width: f32, gap: f32, size: impl Fn(&TextRun<'_>, f32) -> Vec2) -> Self {
+        // A whole point, so a label laid out in the column does not wrap by a rounding of its own width.
+        let widest = rows.iter().map(|(label, _)| size(&TextRun::new(label.as_str()), f32::INFINITY).x).fold(0.0, f32::max).ceil();
+        let label = widest.min((width - gap).max(0.0) / 2.0);
+        let value = (width - gap - label).max(0.0);
+        let heights = rows.iter().map(|(name, text)| size(&cell(name), label).y.max(size(&cell(text), value).y)).collect();
+        DetailRows { label, value, gap, heights }
+    }
+
+    /// The height of the rows.
+    pub(super) fn height(&self) -> f32 {
+        self.heights.iter().sum::<f32>() + self.gap * self.heights.len().saturating_sub(1) as f32
+    }
+
+    /// Paints `rows` from the top of `room`, the labels in `ink`, and says where each row stands.
+    pub(super) fn paint(&self, painter: &ContentPainterCx<'_>, rows: &[(String, String)], room: Rect, ink: StyleColor, rtl: bool) -> Vec<Detail> {
+        let mut top = room.min.y;
+        painter.with_draw(|draw| {
+            rows.iter()
+                .zip(&self.heights)
+                .map(|((label, value), height)| {
+                    let rect = Rect::from_min_size(pos2(room.min.x, top), vec2(room.width(), *height));
+                    let line = Flow::new(rect, rtl);
+                    let _ = draw.text(line.span(0.0, self.label), &cell(label).color(ink));
+                    let _ = draw.text(line.span(self.label + self.gap, self.value), &cell(value));
+                    top += height + self.gap;
+                    Detail { text: spoken(label, value), rect }
+                })
+                .collect()
+        })
+    }
+}
+
+/// `points` in `unit`, with the unit; in points for a unit that is no length.
+pub(super) fn length(units: &Units, unit: UnitKind, points: f32) -> String {
+    let inches = f64::from(points) / UnitKind::POINTS_PER_INCH;
+    match unit.per_inch(UnitKind::POINTS_PER_INCH) {
+        Some(per_inch) => units.show(unit, inches * per_inch),
+        None => units.show(UnitKind::Points, f64::from(points)),
+    }
+}
+
+/// A dimension's number.
+pub(super) fn number(text: &str) -> TextRun<'_> {
+    TextRun::new(text).role(TypeRole::Caption)
+}
+
+/// The line of a dimension from `from` to `to`, with a tick `tick` long across each end.
+pub(super) fn dimension_line(draw: &Draw<'_>, from: Pos2, to: Pos2, tick: f32, color: StyleColor) {
+    let across = (to - from).normalized().rot90() * tick / 2.0;
+    for (a, b) in [(from, to), (from - across, from + across), (to - across, to + across)] {
+        draw.stroke_path(vec![a, b], StrokeWidth::Thin, color);
+    }
 }
