@@ -191,9 +191,9 @@ mod tests {
         let exe = stand_in(dir.path(), "echo \"'$(cat \"$dir/value\")'\"", FOLLOWS)?;
         let watcher = spawn(exe, Duration::from_secs(60)).ok_or("worker creation failed")?;
         assert!(eventually(|| names(&watcher) == Some(RawLayout::Names("menu:minimize,maximize,close".into()))), "read at start");
+        assert!(eventually(|| dir.path().join("monitor.ready").exists()), "the monitor read the first value");
         let pid = std::fs::read_to_string(dir.path().join("monitor.pid"))?;
         assert!(alive(&pid), "the monitor runs");
-        assert!(eventually(|| dir.path().join("monitor.ready").exists()), "the monitor read the first value");
         std::fs::write(dir.path().join("value"), "close,minimize:maximize")?;
         assert!(eventually(|| names(&watcher) == Some(RawLayout::Names("close,minimize:maximize".into()))), "the change is read");
         drop(watcher);
@@ -307,7 +307,8 @@ mod tests {
 
     // A monitor that ends at once is started again, after a wait that doubles each time, so a helper that can't
     // monitor (a schema that is not installed) is not restarted in a loop. The waits here start at 100 ms; the gaps
-    // are only bounded below, as a slow machine makes them longer.
+    // are only bounded below, as a slow machine makes them longer. Linux only, for GNU `date`'s nanoseconds (`%N`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_ending_monitor_is_started_again_after_ever_longer_waits() -> Result<(), Box<dyn std::error::Error>> {
         let ending = crate::temp::TempDir::new("craft-caption-gsettings-ending")?;
