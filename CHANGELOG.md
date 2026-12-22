@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets: A table header with nothing to do is no Tab stop
+
+- A header cell takes the keyboard focus only when it sorts, moves or resizes its column, or when the header menu would open. Tab no longer stops on the headers of a fixed table with `plain_header_menu(true)`. The cells stay column headers in the accessibility tree, without the focus and context-menu actions that did nothing.
+- `Collection::opens_header_menu` tells the header whether its menu opens. It is true unless a collection overrides it.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

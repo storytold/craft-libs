@@ -559,6 +559,36 @@ fn a_plain_header_menu_lists_no_column_commands() {
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Resize Column…").is_none(), "no Resize Column");
 }
 
+/// Tab stops on a header only when one of its cells does something from the keyboard, and the arrows then reach only the
+/// cells that do. The other cells stay in the accessibility tree as column headers.
+#[trial]
+fn a_header_cell_with_nothing_to_do_is_no_focus_stop() {
+    // (a column sorts, the plain menu, the header cells the keyboard reaches)
+    let cases: [(bool, bool, &[&str]); 3] = [(false, true, &[]), (true, true, &["Date"]), (false, false, &["Name", "Date"])];
+    for (sorts, plain, reached) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            let date = ColumnSpec::new(DATE, "Date", ColumnWidth::Controls(4.0));
+            let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)), if sorts { date.sortable() } else { date }];
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            Table::new("Files", columns)
+                .plain_header_menu(plain)
+                .show_items(ui, &source, &mut |key, icx| ListRow::new(format!("File {key}")).cells(icx.cells()));
+        });
+        fixture.in_room(Room::Dialog).settle();
+        let mut focused = Vec::new();
+        for key in [Key::Tab, Key::ArrowRight, Key::ArrowLeft, Key::Tab, Key::ArrowRight, Key::ArrowLeft, Key::Tab] {
+            fixture.key(key, Modifiers::NONE).settle();
+            focused.extend(fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned));
+        }
+        assert!(!focused.is_empty(), "Tab reaches the table");
+        for name in ["Name", "Date"] {
+            assert_eq!(focused.iter().any(|held| held == name), reached.contains(&name), "{name}, sorts {sorts}, plain {plain}: {focused:?}");
+        }
+        assert_eq!(headers(&fixture), ["Name", "Date"], "the cells stay column headers");
+    }
+}
+
 /// Host commands precede the built-in rows in either header menu and run when chosen.
 #[trial]
 fn host_command_rows_lead_the_header_menu_and_run_their_command() {

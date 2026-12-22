@@ -798,6 +798,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         None
     }
 
+    /// Whether the collection opens a menu when its header asks for one (`Cx::header_menu`). When it opens none, a header
+    /// cell that neither sorts, moves nor resizes its column is no focus stop.
+    fn opens_header_menu(&self) -> bool {
+        true
+    }
+
     /// Whether the collection hosts a component in the header cell of `column`: the header then calls `header_cell`
     /// for it and paints no label.
     fn hosts_header(&self, _column: &ColumnKey) -> bool {

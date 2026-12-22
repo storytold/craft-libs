@@ -188,9 +188,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     /// The header menu: the item step's header asks for it after `update`, so it opens here.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup(HEADER_MENU);
-        let arranges = |spec: &ColumnSpec| spec.hideable || spec.resizable || spec.movable || spec.remove.is_some();
-        // A plain menu would hold only a Reset Columns with nothing to reset.
-        if self.plain_header_menu && self.header_commands.is_empty() && self.column_layout.is_none() && !self.items.columns.iter().any(arranges) {
+        if !self.opens_header_menu() {
             return;
         }
         let Some((_, asked)) = cx.header_menu() else { return };
@@ -323,6 +321,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
         let field = crate::text::rename_field(draft, name);
         let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
         Some(field.show_at(ui, label))
+    }
+
+    /// A plain menu of a table whose columns can't be arranged would hold only a Reset Columns with nothing to reset.
+    fn opens_header_menu(&self) -> bool {
+        let arranges = |spec: &ColumnSpec| spec.hideable || spec.resizable || spec.movable || spec.remove.is_some();
+        !self.plain_header_menu || !self.header_commands.is_empty() || self.column_layout.is_some() || self.items.columns.iter().any(arranges)
     }
 
     fn hosts_header(&self, column: &ColumnKey) -> bool {
