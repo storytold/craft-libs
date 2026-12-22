@@ -292,8 +292,10 @@ impl<'a> ParamRows<'a> {
         self
     }
 
-    /// Moves the focus to the control of the row `key` in this pass, as after a refusal of its value. Give it in one pass
-    /// only: a later pass takes the focus back. A key no shown row has, and a disabled row, leave the focus where it is.
+    /// Moves the focus to the control of the row `key` in this pass, as after a refusal of its value. In the pass the
+    /// dialog around the rows opens in, the row takes the focus in place of the dialog's initial stop. Give it in the passes
+    /// of one frame only: a later frame takes the focus back. A key no shown row has, and a disabled row, leave the focus
+    /// where it is.
     pub fn focus_row(mut self, key: &'a str) -> Self {
         self.focus_row = Some(key);
         self
@@ -1086,7 +1088,7 @@ impl<'p> Pass<'p> {
                 self.focused_row = Some(at);
             }
             if let Some(target) = stops.first.filter(|_| wants_focus) {
-                crate::runtime::focus::request(&ctx, target);
+                crate::runtime::focus::request_on_open(&ctx, target);
             }
             let scope = Env::of(ui);
             if let Some((letter, _)) = param.access().filter(|_| line.enabled && scope.enabled && !scope.read_only) {
@@ -1100,7 +1102,7 @@ impl<'p> Pass<'p> {
             let ctx = ui.ctx().clone();
             let ((), stops) = crate::runtime::focus::stops_in(&ctx, || param.with_draft_owner(ui, |ui| self.show_row(ui, &line)));
             if let Some(target) = stops.first {
-                crate::runtime::focus::request(&ctx, target);
+                crate::runtime::focus::request_on_open(&ctx, target);
             }
         } else {
             param.with_draft_owner(ui, |ui| self.show_row(ui, &line));

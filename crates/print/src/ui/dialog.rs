@@ -1640,7 +1640,8 @@ pub struct PrintDialog<'a> {
     #[prop]
     header: &'a [Param],
     /// Moves the focus to the row of a section or of the header with this key in this pass, as after a refusal of its
-    /// value. Give it in one pass only. A key no shown row has leaves the focus where it is.
+    /// value; a dialog that opens in this pass opens on that row. Give it in the passes of one frame only. A key no shown
+    /// row has leaves the focus where it is, and the initial focus of a dialog that opens.
     #[prop]
     focus_field: Option<&'a str>,
     /// The values the host refuses, by row key: each row shows its reason under its control in the error tone, and the
@@ -1736,6 +1737,8 @@ pub struct PrintDialogOutput {
     pub(crate) printer_chosen: Option<Destination>,
     /// Print was pressed on a dialog that holds its OK: the host files the answer.
     pub(crate) held: bool,
+    /// The dialog's body ran for real, not only to be measured.
+    pub(crate) rows_shown: bool,
 }
 
 impl Outcome for PrintDialogOutput {
@@ -1879,7 +1882,9 @@ impl<'a> PrintDialog<'a> {
         let mut preview_step = None;
         let mut printer_chosen = None;
         let mut turned = None;
+        let mut rows_shown = false;
         let shown = form.show(ui, |ui, form, values| {
+            rows_shown |= !craft_ui::runtime::measure::active(ui.ctx());
             drawn = Drawn::new();
             view_picked = None;
             refresh = false;
@@ -2148,6 +2153,7 @@ impl<'a> PrintDialog<'a> {
             preview_view: view_picked,
             printer_chosen,
             held,
+            rows_shown,
         }
     }
 }
@@ -2169,6 +2175,14 @@ struct HeldPresets {
     rows: Vec<PresetRow<String>>,
     held: Option<String>,
     built_in: Vec<String>,
+}
+
+/// A row the host asked to focus. Every pass of the first frame that shows the rows asks for it, so a pass egui discards
+/// does not lose it, and no later frame does, so the user can move on.
+struct AskedRow {
+    key: String,
+    /// The frame that first showed the rows.
+    frame: Option<u64>,
 }
 
 /// The check on a typed preset name, as the host gave it.
@@ -2203,8 +2217,8 @@ pub struct HostedPrint {
     layout: PrintLayout,
     mode: PrintMode,
     header: Vec<Param>,
-    /// The key of the row to focus in the next pass.
-    focus_field: Option<String>,
+    /// The row to focus.
+    focus_field: Option<AskedRow>,
     /// The rows whose values the host refuses, by key, with the reasons.
     field_refusals: Vec<(String, Label)>,
     check_name: Option<Box<NameFn>>,
@@ -2398,16 +2412,18 @@ impl HostedPrint {
         self.fields.set(&key, value);
     }
 
-    /// Moves the focus, in the next pass, to the row with the key `key` of the sections or the header: the row a refusal is
-    /// about. It is asked for once. Only a row that shows then takes the focus, so with [`PrintLayout::Sections`] the app
-    /// shows the row's section first (`set_json_field("section", ..)`); a key no shown row has does nothing.
+    /// Moves the focus, in the next frame that shows the rows, to the row with the key `key` of the sections or the header:
+    /// the row a refusal is about. Asked for before the dialog opens, the row takes the place of the dialog's initial focus.
+    /// It is asked for once. Only a row that shows then takes the focus, so with [`PrintLayout::Sections`] the app shows the
+    /// row's section first (`set_json_field("section", ..)`); a key no shown row has does nothing.
     pub fn focus_field(&mut self, key: impl Into<String>) {
-        self.focus_field = Some(key.into());
+        self.focus_field = Some(AskedRow { key: key.into(), frame: None });
     }
 
     /// `Some`: the host refuses the value of the row `key`, which shows `reason` under its control in the error tone, and
     /// its control reads invalid until the host ends the refusal with `None`. The value stands, so the user corrects it in
-    /// place, and Print stays as it is: [`set_settings_valid`](Self::set_settings_valid) turns that off.
+    /// place. The focus stays where it is ([`focus_field`](Self::focus_field) moves it), and so does Print's state
+    /// ([`set_settings_valid`](Self::set_settings_valid) turns Print off).
     pub fn refuse_field(&mut self, key: &str, reason: Option<Label>) {
         self.field_refusals.retain(|(refused, _)| refused != key);
         if let Some(reason) = reason {
@@ -2697,8 +2713,13 @@ impl StackDialog for HostedPrint {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<PrintAnswer>> {
         self.state.poll(ui.ctx());
         // A measuring run takes nothing: the real run of the pass does.
-        let (answers, focus) =
-            if craft_ui::runtime::measure::active(ui.ctx()) { Default::default() } else { (self.requests.take_answers(), self.focus_field.take()) };
+        let measuring = craft_ui::runtime::measure::active(ui.ctx());
+        let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
+        let frame = ui.ctx().cumulative_frame_nr();
+        if !measuring && self.focus_field.as_ref().is_some_and(|asked| asked.frame.is_some_and(|shown| shown != frame)) {
+            self.focus_field = None;
+        }
+        let focus = self.focus_field.as_ref().filter(|_| !measuring).map(|asked| asked.key.clone());
         let finish_held = self.held.is_accepted();
         let ok_waits = self.held.is_waiting();
         // The settings alone need no printer.
@@ -2772,8 +2793,12 @@ impl StackDialog for HostedPrint {
             turned,
             printer_chosen,
             held,
+            rows_shown,
             ..
         } = shown;
+        if let Some(asked) = self.focus_field.as_mut().filter(|_| rows_shown) {
+            asked.frame.get_or_insert(frame);
+        }
         self.moves.extend(moved);
         if paper_px.is_some() {
             self.paper_px = paper_px;

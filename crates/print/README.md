@@ -360,8 +360,9 @@ drag of the image box, the page box in pixels and the view a click asked for.
 `opens_on_printer` opens the dialog with the focus on the printer list instead of its first field. `own_window` shows it
 in an OS window of its own where the platform has such windows, and `resizable` lets the user resize it.
 
-`focus_field` moves the focus once to the row with a key, and `field_refusals` (`HostedPrint::refuse_field`) shows why the
-host refuses a row's value under its control, which then reads invalid.
+`focus_field` moves the focus once to the row with a key; asked for before the dialog opens, it is where the dialog opens.
+`field_refusals` (`HostedPrint::refuse_field`) shows why the host refuses a row's value under its control, which then reads
+invalid. It does not move the focus.
 
 `PrintPresets` fills the preset row: the presets, the held one (`[Custom]` shows while none is) and the built-in
 names. The dialog keeps no store: the row's Apply, Create, Rename and Delete go to `PrintDialogOutput::presets`

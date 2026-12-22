@@ -995,6 +995,29 @@ fn the_host_focuses_and_marks_a_refused_row() {
     assert!(fixture.by_label(WHY).is_none(), "the refusal ends with the host's word");
 }
 
+/// A row asked for before the dialog opens is where it opens, in place of its first field; a key no shown row has leaves
+/// the first field. A row asked for later than the opening still takes the focus.
+#[trial]
+fn a_row_asked_for_before_the_dialog_opens_wins_over_the_initial_focus() {
+    let rows = || vec![Param::number("copies", "Copies", 1.0, 1.0, 0), Param::number("scale", "Scale", 100.0, 1.0, 0)];
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+    for (key, opens_on) in [("scale", "Scale"), ("copies", "Copies"), ("missing", "Copies")] {
+        let sections = vec![PrintSection::new("General", rows())];
+        let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections);
+        dialog.focus_field(key);
+        let (mut fixture, host) = hosted_dialog(dialog);
+        assert_eq!(focused(&fixture).as_deref(), Some(opens_on), "asked for {key}");
+        // The request is spent, whether or not a row took it.
+        let other = if opens_on == "Scale" { "Copies" } else { "Scale" };
+        let row = fixture.by_label(other).expect("the other row");
+        fixture.click(&row).settle();
+        assert_eq!(focused(&fixture).as_deref(), Some(other), "after {key}");
+        on_print(&host, |print| print.focus_field("copies"));
+        fixture.settle();
+        assert_eq!(focused(&fixture).as_deref(), Some("Copies"), "asked again after {key}");
+    }
+}
+
 /// The dialog opens on its first field, or on the printer list when the host asks for it.
 #[trial]
 fn the_dialog_opens_on_the_printer_list_when_asked() {
