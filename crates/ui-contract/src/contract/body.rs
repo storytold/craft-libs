@@ -165,6 +165,8 @@ pub(super) struct BodyHooks<'b> {
     view: Option<Rect>,
     /// The scroll taker and reset room from the parts step, registered after sensing settles the clip.
     scroll_wheel: Option<(WheelTaker<Id>, WheelRoom)>,
+    /// The viewport that read this body's scroll position in the real pass.
+    scroll_reader: Option<egui::ViewportId>,
     save: Option<SaveKey>,
     layer: bool,
     /// How open the body is: 0 to 1, animating when the container's `Collapse` does.
@@ -301,6 +303,7 @@ impl<'b> BodyHooks<'b> {
             lane_overflows: None,
             view: None,
             scroll_wheel: None,
+            scroll_reader: None,
             save: None,
             layer: false,
             presence: Presence { t: 1.0, visible: true, exiting: false },
