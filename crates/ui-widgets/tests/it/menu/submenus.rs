@@ -2,11 +2,42 @@
 //! and an open submenu stays open while the pointer heads for it across other rows.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{MemoProps, MemoView, Role, Show as _, ShowContainer as _, Trigger};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::contract::{Entry, MemoProps, MemoView, Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::menu::{GroupItem, Menu, MenuItem, PanelMenu, PanelRow};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
 use std::cell::Cell;
 use std::rc::Rc;
+
+#[trial]
+fn disabling_an_open_panel_submenu_releases_its_siblings_aim() {
+    let unavailable = Rc::new(Cell::new(false));
+    let disabled = Rc::clone(&unavailable);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Panel").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let files = ["Report.txt", "Notes.txt", "Plan.txt", "Budget.txt", "Draft.txt"];
+            let rows = files.into_iter().enumerate().map(|(index, file)| PanelRow::Item(Entry::new(GroupItem::MoveTo(index), file))).collect();
+            let recent = PanelRow::SubmenuEnabled("Recent".into(), !disabled.get(), rows);
+            let templates = PanelRow::Submenu("Templates".into(), vec![PanelRow::Item(Entry::new(GroupItem::ClosePanel, "Blank"))]);
+            PanelMenu::new(vec![recent, templates], Vec::new()).show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the panel menu opener");
+    fixture.click(&opener).settle();
+    let recent = fixture.by_label("Recent").expect("the first submenu row").center();
+    fixture.frame(vec![pointer::moved(recent)]).idle(1);
+    assert!(fixture.by_label("Report.txt").is_some(), "the first submenu is open");
+    let draft = fixture.by_label("Draft.txt").expect("the first submenu's last row").rect;
+    let templates = fixture.by_label("Templates").expect("the sibling submenu row").rect;
+    let crossing = egui::pos2(templates.max.x - 2.0, templates.center().y);
+    assert!(crossing.y < draft.max.y, "the old submenu reaches below the crossing point");
+
+    unavailable.set(true);
+    fixture.frame(vec![pointer::moved(crossing)]).idle(1);
+    assert!(fixture.by_label("Report.txt").is_none(), "the disabled row's submenu closes");
+    assert!(fixture.by_label("Blank").is_some(), "the sibling opens without waiting on the disabled row's aim");
+}
 
 /// A menu with two submenu rows, Recent and Templates, the first with a submenu taller than the rows below it.
 fn open_menu() -> Fixture {
