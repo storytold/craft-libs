@@ -463,6 +463,8 @@ fn add_custom_styles(styles: &mut Vec<Style>, custom: Vec<Style>) {
                 break;
             }
         }
+        // What Enter starts at the end of a paragraph is not inherited through `based_on`.
+        style.next = styles.iter().find(|s| Some(&s.id) == style.based_on.as_ref()).and_then(|s| s.next.clone());
         styles.push(style);
     }
 }

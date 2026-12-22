@@ -505,6 +505,20 @@ fn unrelated_rtf_style_names_do_not_activate_builtin_spacing() {
 }
 
 #[test]
+fn an_alias_style_is_followed_by_the_style_that_follows_its_built_in_one() {
+    // What Enter starts at the end of a heading, whichever source style made it a heading.
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s1 heading 1;}{\s2 Chapter;}}
+\pard\s1\contextualspace First\par
+\pard\s2\outlinelevel0 Second\par}";
+    let d = import(rtf).unwrap();
+    let [first, second] = doc_paras(&d)[..] else { panic!("two paragraphs") };
+    assert_ne!(first.props.style, second.props.style);
+    let next = |p: &Paragraph| p.props.style.as_deref().and_then(|id| d.styles.get(id)).and_then(|s| s.next.clone());
+    assert!(next(first).is_some());
+    assert_eq!(next(second), next(first));
+}
+
+#[test]
 fn default_font_is_deff_or_font_zero() {
     // Text that never selects a font is in the default font: \deff, else font 0.
     let d = import(br"{\rtf1\ansi{\fonttbl{\f0\fnil Times New Roman Cyr;}{\f1 Arial;}}\plain x\par}").unwrap();
