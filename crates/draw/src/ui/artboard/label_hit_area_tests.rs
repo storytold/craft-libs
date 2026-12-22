@@ -6,7 +6,7 @@
 
 use super::{ArtboardEvent, ArtboardItem, ArtboardOverlay};
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::{CanvasView, CursorIcon, EditEvent};
 use craft_ui::canvas::{Canvas, NavigationOptions};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -29,6 +29,11 @@ struct Rig {
 impl Rig {
     /// A board `width` wide at [`CORNER`], its corner 60, 100 from the canvas's at `zoom`, in the view `turn` makes of it.
     fn new(name: &str, width: f64, zoom: f64, turn: Turn) -> Self {
+        Self::shown(name, width, zoom, turn, false)
+    }
+
+    /// [`Self::new`], with the labels alone under `labels_only`, as an app's move tool shows the overlay.
+    fn shown(name: &str, width: f64, zoom: f64, turn: Turn, labels_only: bool) -> Self {
         let items = vec![ArtboardItem::new(name, Rect::from_origin_size(CORNER, (width, 400.0)))];
         let (seen, events) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(Vec::new())));
         let (view_out, log) = (Rc::clone(&seen), Rc::clone(&events));
@@ -41,7 +46,9 @@ impl Rig {
             let mut navigation = NavigationOptions::default();
             navigation.overscroll = true;
             Canvas::new("Document").document(SIZE).navigation(navigation).view(view).show(ui, |ui, body| {
-                let overlay = ArtboardOverlay::new("Artboards", &items, &[]).show_at(ui, body.rect);
+                let overlay = ArtboardOverlay::new("Artboards", &items, &[]);
+                let overlay = if labels_only { overlay.labels_only(CursorIcon::Move.into()) } else { overlay };
+                let overlay = overlay.show_at(ui, body.rect);
                 log.borrow_mut().extend(overlay.events);
             });
         });
@@ -162,5 +169,23 @@ fn in_a_turned_or_mirrored_view_only_the_name_is_the_label() {
         };
         assert!(picks(8.0), "{name}: the name");
         assert!(!picks(80.0), "{name}: beside the name");
+    }
+}
+
+/// With the labels alone, as an app's move tool shows the overlay, a label reaches as far as with the Artboard tool: the
+/// press that switches the tool goes on as a drag there.
+#[trial]
+fn with_labels_only_the_label_has_the_same_reach() {
+    let picks = |dx: f32, dy: f32| {
+        let mut rig = Rig::shown("Board1", 400.0, 1.0, |view| view, true);
+        let at = rig.at(dx, dy);
+        rig.press(at);
+        rig.reported(|event| matches!(event, ArtboardEvent::Select { indices, .. } if indices == &[0]))
+    };
+    for (dx, dy) in [(130.0, -2.0), (60.0, -20.0)] {
+        assert!(picks(dx, dy), "{dx}, {dy} from the corner is on the label");
+    }
+    for (dx, dy) in [(140.0, -2.0), (60.0, -24.0), (60.0, 2.0)] {
+        assert!(!picks(dx, dy), "{dx}, {dy} from the corner is not on the label");
     }
 }

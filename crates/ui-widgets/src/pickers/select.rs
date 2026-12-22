@@ -19,7 +19,7 @@ use crate::contract::{
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
-use crate::list::{List, ListRow, ThumbAspect};
+use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbTarget};
 use crate::menu::Menu;
 use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::Label;
@@ -683,6 +683,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let entries = self.entries;
         let owner_key = cx.resolved.automation_key.map(str::to_owned);
         let labels: Vec<Label> = entries.iter().map(|entry| cx.env.resolve(entry.label())).collect();
+        let shortcuts = super::rows::shortcuts(entries, |text| cx.env.resolve(text));
         let name = cx.label();
         let words = cx.words::<PickerWords>();
         let held = self.position(cx.value());
@@ -725,7 +726,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 });
             }
-            let rows = EntryRows::new(entries, &labels, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
+            let rows =
+                EntryRows::new(entries, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()
@@ -801,6 +803,13 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 }
                 CollectionEvent::Activate(at) => picked = Some(at),
+                // A Select's picture is part of the option, unlike a ListRow thumbnail
+                // that opens or edits a separate object.
+                CollectionEvent::Item(at, RowEvent::ThumbClicked { target: ThumbTarget::First, .. })
+                    if self.picture.is_some() && entries.get(at).is_some_and(|entry| entry.is_item() && entry.is_enabled()) =>
+                {
+                    picked = Some(at);
+                }
                 _ => {}
             }
         }
