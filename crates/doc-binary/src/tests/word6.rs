@@ -755,3 +755,11 @@ proptest! {
         let _ = read(&cfb_file(&[("WordDocument", &w[..n.min(w.len())])]));
     }
 }
+
+#[test]
+fn widow_control_and_no_hyphenation_are_read() {
+    let paras: &[(u32, u32, &[u8])] = &[(0, 2, &[0x33, 0x00]), (2, 4, &[0x2C, 0x01]), (4, 6, &[])];
+    let doc = read(&word6_file(&Doc6 { text: b"A\rB\rC\r", paras, ..Default::default() })).expect("opens");
+    let read: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).map(|p| (p.props.widow_control, p.props.suppress_hyphens)).collect();
+    assert_eq!(read, [(Some(false), None), (None, Some(true)), (None, None)]);
+}

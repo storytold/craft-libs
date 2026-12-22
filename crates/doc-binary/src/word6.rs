@@ -121,6 +121,10 @@ mod pap {
     /// Keep with the next paragraph (1 byte; on the heading styles H1-H6, which Word shows with
     /// keepNext; [MS-DOC]'s isprm table has sprmPFKeepFollow at 0x08).
     pub(super) const KEEP_NEXT: u8 = 0x08;
+    /// Left out of automatic hyphenation (1 byte).
+    pub(super) const NO_AUTO_HYPH: u8 = 0x2C;
+    /// Widow control (1 byte); a paragraph without it has it on, as in Word 97.
+    pub(super) const WIDOW: u8 = 0x33;
     /// Right indent in twips (signed, 2 bytes).
     pub(super) const RIGHT: u8 = 0x10;
     /// Left indent in twips.
@@ -155,6 +159,8 @@ mod w97 {
     pub(super) const C_FTC0: u16 = 0x4A4F;
     pub(super) const P_JC80: u16 = 0x2403;
     pub(super) const P_KEEP_FOLLOW: u16 = 0x2406;
+    pub(super) const P_NO_AUTO_HYPH: u16 = 0x242A;
+    pub(super) const P_WIDOW: u16 = 0x2431;
     pub(super) const P_DXA_RIGHT80: u16 = 0x840E;
     pub(super) const P_DXA_LEFT80: u16 = 0x840F;
     pub(super) const P_DXA_LEFT1_80: u16 = 0x8411;
@@ -585,6 +591,8 @@ fn translate_pap(grpprl: &[u8]) -> Vec<u8> {
             // Only 0-3 were seen: another value is left unread.
             pap::JC if matches!(v, [0..=3]) => prl(&mut out, w97::P_JC80, v),
             pap::KEEP_NEXT => prl(&mut out, w97::P_KEEP_FOLLOW, v),
+            pap::NO_AUTO_HYPH => prl(&mut out, w97::P_NO_AUTO_HYPH, v),
+            pap::WIDOW => prl(&mut out, w97::P_WIDOW, v),
             pap::RIGHT => prl(&mut out, w97::P_DXA_RIGHT80, v),
             pap::LEFT => prl(&mut out, w97::P_DXA_LEFT80, v),
             pap::FIRST => prl(&mut out, w97::P_DXA_LEFT1_80, v),
