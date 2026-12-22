@@ -282,9 +282,9 @@ fn slots(
         }
         slots.extend(dividers(at, recents, grouped, emoji, layout));
         let open = styles.is_none() && !listed_again(&row) && row.styles > 1 && expanded.contains(&row.family);
-        let (family, shown) = (row.family.clone(), row.shown.clone());
+        let styles_for = open.then(|| (row.family.clone(), row.shown.clone()));
         slots.push(Slot::Family { row, open });
-        if open {
+        if let Some((family, shown)) = styles_for {
             slots.extend(style_faces(catalog, &family).into_iter().map(|face| Slot::Style {
                 family: family.clone(),
                 shown: shown.clone(),
@@ -1261,7 +1261,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let words = cx.words::<FontPickerWords>();
     let (query, drafting, lead, highlight, expanded) = {
         let typing = cx.memory::<Typing>();
-        (typing.draft.clone().unwrap_or_default(), typing.draft.is_some(), typing.lead.clone(), typing.highlight.clone(), typing.expanded.clone())
+        (
+            typing.draft.clone().unwrap_or_default(),
+            typing.draft.is_some(),
+            typing.lead.clone(),
+            typing.highlight.clone(),
+            Arc::clone(&typing.expanded),
+        )
     };
     let mut hide_classes = cx.memory::<Typing>().hide_classes;
     let mut classes_room = cx.memory::<Typing>().classes_room;
@@ -1318,7 +1324,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
     let similar_view = has_filters && !chips && narrowing.similar.is_some();
-    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
+    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { expanded.as_slice() }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
@@ -1328,7 +1334,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
     let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
-    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, &expanded));
+    let list_size =
+        ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, expanded.as_slice()));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
@@ -1573,9 +1580,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             CollectionEvent::Open(change) => {
                 if let Some(Slot::Family { row, .. }) = slot_of(&slots, &change.key) {
                     let typing = cx.memory::<Typing>();
-                    typing.expanded.retain(|f| *f != row.family);
+                    let expanded = Arc::make_mut(&mut typing.expanded);
+                    expanded.retain(|f| *f != row.family);
                     if change.open {
-                        typing.expanded.push(row.family.clone());
+                        expanded.push(row.family.clone());
                     }
                 }
             }
