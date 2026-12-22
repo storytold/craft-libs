@@ -154,14 +154,16 @@ pub enum SliceCommand {
 
 impl SliceCommand {
     /// Whether the command is available: with `selected` the origin of the selected slice, `locked` for View › Lock
-    /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one).
+    /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one). A layer
+    /// slice follows its layer, so Divide is off for it.
     pub fn enabled(self, selected: Option<SliceOrigin>, locked: bool, has_document: bool) -> bool {
         if locked {
             return false;
         }
         match self {
             SliceCommand::Promote => matches!(selected, Some(SliceOrigin::Auto | SliceOrigin::Layer)),
-            SliceCommand::Divide | SliceCommand::Options => selected.is_some(),
+            SliceCommand::Divide => matches!(selected, Some(SliceOrigin::User | SliceOrigin::Auto)),
+            SliceCommand::Options => selected.is_some(),
             SliceCommand::Delete => selected.is_some_and(SliceOrigin::stored),
             SliceCommand::FromGuides => has_document,
         }

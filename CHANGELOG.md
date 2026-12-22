@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: Divide is off for a layer-based slice
+
+- `SliceCommand::enabled` answers no for Divide while the selected slice is a layer slice. Dividing one replaced it with
+  user slices that no longer followed the layer. User and auto slices, and the other commands, are as before.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
