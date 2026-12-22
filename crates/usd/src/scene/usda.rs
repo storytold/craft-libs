@@ -79,27 +79,24 @@ impl Lexer<'_> {
         Ok(body)
     }
 
+    /// A string whose opening quote was read: up to the next such quote on the line or, when it
+    /// opens with three of them, up to the next three.
     fn string(&mut self, quote: u8) -> Result<String> {
-        if self.at(0) == quote && self.at(1) == quote {
+        let long = self.at(0) == quote && self.at(1) == quote;
+        if long {
             self.pos += 2;
-            let body = self.delimited(&[quote; 3])?;
-            return Ok(String::from_utf8_lossy(body).into_owned());
         }
         let mut out = Vec::new();
         loop {
             match self.at(0) {
                 0 if self.pos >= self.s.len() => return Err(self.err("unterminated string")),
-                b'\n' => return Err(self.err("newline in a string")),
+                b'\n' if !long => return Err(self.err("newline in a string")),
                 b'\\' => {
-                    out.push(match self.at(1) {
-                        b'n' => b'\n',
-                        b't' => b'\t',
-                        c => c,
-                    });
-                    self.pos += 2;
-                }
-                c if c == quote => {
                     self.pos += 1;
+                    out.push(self.escape());
+                }
+                c if c == quote && (!long || (self.at(1) == quote && self.at(2) == quote)) => {
+                    self.pos += if long { 3 } else { 1 };
                     return Ok(String::from_utf8_lossy(&out).into_owned());
                 }
                 c => {
@@ -108,6 +105,39 @@ impl Lexer<'_> {
                 }
             }
         }
+    }
+
+    /// The byte an escape stands for, its backslash read: a control character's letter, `x` and up
+    /// to two hexadecimal digits, or up to three octal ones. Any other byte stands for itself.
+    fn escape(&mut self) -> u8 {
+        let c = self.at(0);
+        let (base, digits) = match c {
+            b'x' => (16, 2),
+            b'0'..=b'7' => (8, 3),
+            _ => {
+                self.pos += 1;
+                return match c {
+                    b'a' => 0x07,
+                    b'b' => 0x08,
+                    b'f' => 0x0c,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    b'v' => 0x0b,
+                    c => c,
+                };
+            }
+        };
+        if c == b'x' {
+            self.pos += 1;
+        }
+        let mut value = 0u32;
+        for _ in 0..digits {
+            let Some(d) = char::from(self.at(0)).to_digit(base) else { break };
+            value = value * base + d;
+            self.pos += 1;
+        }
+        value as u8
     }
 
     fn lex(&mut self) -> Result<Tok> {

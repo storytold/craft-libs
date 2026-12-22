@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-usd: escapes in `.usda` strings
+
+- A string in triple quotes has its escapes read, so `\"` gives `"`. A string that ended in an escaped quote made the reader refuse the whole layer.
+- `\r`, `\a`, `\b`, `\f`, `\v`, hexadecimal (`\x7f`) and octal (`\177`) escapes give their characters in every string.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
