@@ -1,6 +1,6 @@
 //! The spelling engine on small word lists and the bundled dictionary.
 
-use crate::spell::Dictionary;
+use crate::spell::{Dictionary, UserWords};
 use craft_ui::testing::trial;
 
 // "teh" suggests "the" first (a transposition), and nearer words come before more common ones.
@@ -21,3 +21,11 @@ fn suggestions_rank_by_distance_then_frequency() {
 
 // A word added with a curly apostrophe is accepted when the text uses either apostrophe, is stored
 // straight, and is found again by the curly spelling for removal.
+
+// Full-string lowercase semantics: Greek final sigma and titlecase letters.
+#[trial]
+fn user_words_match_final_sigma_and_titlecase() {
+    assert!(UserWords::from_words(["ΟΣ".to_string()]).contains("ΟΣ"));
+    assert!(UserWords::from_words(["ΟΣ".to_string()]).contains("ος"));
+    assert!(UserWords::from_words(["ǆuro".to_string()]).contains("ǅuro"));
+}

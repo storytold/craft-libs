@@ -107,7 +107,12 @@ impl UserWords {
     }
 
     fn contains_lower(&self, lower: &str) -> bool {
-        self.words.binary_search_by(|w| w.chars().flat_map(char::to_lowercase).cmp(lower.chars())).is_ok()
+        // Sorted by full-string lowercase; per-char differs only for final sigma.
+        self.words
+            .binary_search_by(|w| {
+                if w.contains('\u{03a3}') { w.to_lowercase().as_str().cmp(lower) } else { w.chars().flat_map(char::to_lowercase).cmp(lower.chars()) }
+            })
+            .is_ok()
     }
 
     /// The words, for the app's settings.
@@ -301,7 +306,16 @@ fn normalize(w: &str) -> Cow<'_, str> {
 }
 
 fn lower_cow(w: &str) -> Cow<'_, str> {
-    if w.chars().any(char::is_uppercase) { Cow::Owned(w.to_lowercase()) } else { Cow::Borrowed(w) }
+    // Borrow only when lowercasing changes nothing (titlecase still lowercases).
+    let unchanged = if w.is_ascii() {
+        !w.bytes().any(|b| b.is_ascii_uppercase())
+    } else {
+        w.chars().all(|c| {
+            let mut lower = c.to_lowercase();
+            lower.next() == Some(c) && lower.next().is_none()
+        })
+    };
+    if unchanged { Cow::Borrowed(w) } else { Cow::Owned(w.to_lowercase()) }
 }
 
 /// A normalised token without its trailing possessive `'s` and surrounding apostrophes.
