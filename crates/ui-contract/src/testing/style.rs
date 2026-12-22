@@ -181,6 +181,17 @@ pub fn os_activation_count(ctx: &Context) -> u64 {
     crate::runtime::env::system::activation_count(ctx)
 }
 
+/// Reports whether an X11 window's scale carries the OS's text scale on `ctx`, as GNOME's and Cinnamon's settings
+/// daemons put it there ([`craft_platform::appearance::SystemReader::text_in_window`]).
+pub fn report_os_text_in_window(ctx: &Context, carried: bool) {
+    crate::runtime::env::system::report_text_in_window(ctx, carried);
+}
+
+/// Reports `reduced` as the OS's reduced-motion preference on `ctx`, as a desktop source would.
+pub fn report_os_reduced_motion(ctx: &Context, reduced: bool) {
+    crate::runtime::env::system::report_reduced_motion(ctx, reduced);
+}
+
 /// Reports `dark` as the OS's colour scheme on `ctx` through the host's reader, as a desktop source would; the
 /// integration sends no `Event::SystemTheme` (Linux without the settings portal).
 pub fn report_os_theme(ctx: &Context, dark: bool) {

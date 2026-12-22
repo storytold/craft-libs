@@ -2217,9 +2217,11 @@ name = "craft-audio"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-keymap",
  "craft-media",
  "craft-media-testkit",
  "craft-theme",
+ "craft-timeline",
  "craft-ui",
  "craft-xml",
  "egui",
@@ -2968,11 +2970,13 @@ dependencies = [
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
+ "rustix 1.1.6",
  "skrifa 0.47.0",
  "thiserror 2.0.21",
  "unicode-bidi",
  "unicode-segmentation",
  "windows-registry",
+ "winx",
  "write-fonts 0.54.1",
  "yeslogic-fontconfig-sys",
 ]
@@ -5010,12 +5014,14 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-behavior",
  "craft-settings",
  "craft-theme",
  "craft-tracked",
- "craft-ui",
  "craft-ui-macros",
+ "craft-ui-widgets",
  "dirs",
+ "egui",
  "serde",
  "serde_json",
  "tempfile",
@@ -5049,6 +5055,7 @@ name = "craft-timeline"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-keymap",
  "craft-theme",
  "craft-time",

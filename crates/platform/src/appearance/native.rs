@@ -1,13 +1,13 @@
-//! Windows and macOS: the system's animation and caret-blink settings, read on a worker thread once a
-//! second.
+//! Windows and macOS: the system's contrast, animation, text size and caret-blink settings, read on a worker
+//! thread once a second.
 //!
 //! Neither system offers a change notification through a safe binding, and the workspace forbids
 //! `unsafe`, so the worker polls. The reads are safe calls that need no main thread:
-//! `UISettings` is a Windows Runtime object any thread may create, `NSWorkspace`'s
-//! accessibility query takes no `MainThreadMarker`, `NSUserDefaults` is thread-safe, and the rest are
-//! craft-win32's and craft-appkit's wrappers of plain functions.
+//! `UISettings` and `AccessibilitySettings` are Windows Runtime objects any thread may create,
+//! `NSWorkspace`'s accessibility queries take no `MainThreadMarker`, `NSUserDefaults` is thread-safe, and
+//! the rest are craft-win32's and craft-appkit's wrappers of plain functions.
 
-use super::{CaretBlink, Shared};
+use super::{CaretBlink, Contrast, Shared};
 use std::{
     sync::{Arc, mpsc},
     thread::JoinHandle,
@@ -27,23 +27,15 @@ pub(super) fn spawn(shared: Arc<Shared>) -> Option<(mpsc::Sender<()>, mpsc::Rece
     spawn_with(shared, REFRESH, read)
 }
 
-#[cfg(windows)]
-fn read() -> Settings {
-    Settings { reduced_motion: reduced_motion(), caret: caret() }
-}
-
-/// The worker has no autorelease pool of its own, so each read drains what the system's calls leave in one.
-#[cfg(target_os = "macos")]
-fn read() -> Settings {
-    objc2::rc::autoreleasepool(|_| Settings { reduced_motion: reduced_motion(), caret: caret() })
-}
-
-/// One read of the system. A read that fails is `None` and publishes nothing, so the last answer stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Settings {
-    reduced_motion: Option<bool>,
+/// One read of the system's settings; `None` where a setting could not be asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Settings {
+    pub(super) reduced_motion: Option<bool>,
+    pub(super) contrast: Option<Contrast>,
+    /// The text size factor; Windows only.
+    pub(super) text_scale: Option<f32>,
     /// `Some(None)`: the system answered, and the user has set no usable blink.
-    caret: Option<Option<CaretBlink>>,
+    pub(super) caret: Option<Option<CaretBlink>>,
 }
 
 fn spawn_with(
@@ -67,30 +59,53 @@ fn spawn_with(
     Some((stop, finished, thread))
 }
 
+/// A setting whose read fails publishes nothing, so its last answer stands. A text scale outside 0.5..=3.0 is no
+/// scaling, as on Linux.
 fn publish(shared: &Shared, settings: Settings) {
     if let Some(reduced) = settings.reduced_motion {
         shared.publish_motion(reduced);
+    }
+    if let Some(contrast) = settings.contrast {
+        shared.publish_contrast(contrast);
+    }
+    if let Some(scale) = settings.text_scale {
+        shared.publish_text_scale(Some(scale).filter(|scale| scale.is_finite() && (0.5..=3.0).contains(scale)));
     }
     if let Some(caret) = settings.caret {
         shared.publish_caret(caret);
     }
 }
 
-/// Whether Windows has animation effects off; `None` when the Windows Runtime can't be asked (some
-/// sessions have none).
+/// Windows' animation effects, contrast theme and text size, each `None` when the Windows Runtime can't be asked
+/// (some sessions have none), and its caret blink time.
 #[cfg(windows)]
-fn reduced_motion() -> Option<bool> {
-    windows::UI::ViewManagement::UISettings::new()
-        .and_then(|settings| settings.AnimationsEnabled())
-        .map(|enabled| !enabled)
-        .map_err(|e| log::debug!("system animation setting: {e}"))
-        .ok()
+fn read() -> Settings {
+    use windows::UI::ViewManagement::{AccessibilitySettings, UISettings};
+    let view = UISettings::new().map_err(|e| log::debug!("system view settings: {e}")).ok();
+    Settings {
+        reduced_motion: view.as_ref().and_then(|view| view.AnimationsEnabled().ok()).map(|enabled| !enabled),
+        contrast: AccessibilitySettings::new()
+            .and_then(|settings| settings.HighContrast())
+            .map(|high| if high { Contrast::High } else { Contrast::Standard })
+            .ok(),
+        text_scale: view.as_ref().and_then(|view| view.TextScaleFactor().ok()).map(|factor| factor as f32),
+        caret: caret(),
+    }
 }
 
-/// Whether macOS has Reduce motion on.
+/// macOS's Reduce motion, Increase contrast and caret blink; macOS has no text size for every app. The worker has no
+/// autorelease pool of its own, so each read drains what the system's calls leave in one.
 #[cfg(target_os = "macos")]
-fn reduced_motion() -> Option<bool> {
-    Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+fn read() -> Settings {
+    objc2::rc::autoreleasepool(|_| {
+        let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        Settings {
+            reduced_motion: Some(workspace.accessibilityDisplayShouldReduceMotion()),
+            contrast: Some(if workspace.accessibilityDisplayShouldIncreaseContrast() { Contrast::High } else { Contrast::Standard }),
+            text_scale: None,
+            caret: caret(),
+        }
+    })
 }
 
 /// Windows' caret blink time; `None` when the call fails, which it reports as 0.
@@ -128,7 +143,7 @@ fn caret_period(object: &objc2_foundation::NSObject) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{Settings, spawn_with};
-    use crate::appearance::{CaretBlink, Shared};
+    use crate::appearance::{CaretBlink, Contrast, Shared};
     use craft_testkit::deadline::with_deadline;
     use std::sync::{
         Arc, PoisonError,
@@ -183,7 +198,7 @@ mod tests {
         });
         let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_secs(3600), move || {
             asked_worker.fetch_add(1, Ordering::AcqRel);
-            Settings { reduced_motion: Some(false), caret: Some(caret) }
+            Settings { reduced_motion: Some(false), caret: Some(caret), ..Settings::default() }
         })
         .ok_or("worker creation failed")?;
 
@@ -213,24 +228,30 @@ mod tests {
             }),
         ));
         let (read_tx, read_rx) = mpsc::channel();
-        let mut answers = [Some(false), Some(true), None].into_iter();
+        // The second read also brings high contrast and a larger text size (Windows' TextScaleFactor), which the
+        // failed third read keeps.
+        let first = Settings { reduced_motion: Some(false), ..Settings::default() };
+        let second = Settings { reduced_motion: Some(true), contrast: Some(Contrast::High), text_scale: Some(1.5), caret: None };
+        let mut answers = [first, second, Settings::default()].into_iter();
         let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_millis(1), move || {
-            let answer = answers.next().unwrap_or(None);
+            let answer = answers.next().unwrap_or_default();
             let _ = read_tx.send(answer);
-            Settings { reduced_motion: answer, ..Settings::default() }
+            answer
         })
         .ok_or("worker creation failed")?;
 
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Some(false));
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Some(true));
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, None);
+        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, first);
+        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, second);
+        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Settings::default());
 
         let _ = stop.send(());
         finished.recv_timeout(Duration::from_secs(2))?;
         thread.join().map_err(|_| "worker panicked")?;
 
         assert_eq!(shared.motion.load(Ordering::Acquire), 2, "updated read should publish true and None should keep it");
-        assert_eq!(wakes.load(Ordering::Acquire), 2, "two distinct answers should wake twice");
+        assert_eq!(shared.contrast.load(Ordering::Acquire), 2, "the contrast theme is published and kept");
+        assert_eq!(f32::from_bits(shared.text_scale.load(Ordering::Acquire)), 1.5, "the text size is published and kept");
+        assert_eq!(wakes.load(Ordering::Acquire), 4, "each setting that changed wakes once");
         Ok(())
     }
 

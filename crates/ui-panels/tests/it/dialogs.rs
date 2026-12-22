@@ -2,6 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
+use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
@@ -12,7 +13,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
 use craft_ui::runtime::env::{Direction, Label};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
@@ -1253,6 +1254,31 @@ fn undo_with_nothing_to_undo(modal: bool) -> Vec<String> {
 fn an_undo_a_dialogs_field_leaves_runs_no_command_under_the_dialog() {
     assert_eq!(undo_with_nothing_to_undo(false), [EditCommands::Undo.id()], "in the window, the field's leftover Undo is the app's");
     assert!(undo_with_nothing_to_undo(true).is_empty(), "under the dialog it reaches no command");
+}
+
+/// A Select All with the focus in a modeless tool window reaches the instance inside the window that declares it (an
+/// editor window's own Select All), not the document behind the window.
+#[trial]
+fn a_modeless_windows_own_instance_takes_select_all_from_its_focus() {
+    let taken = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&taken);
+    let mut fixture = Fixture::new(move |ui| {
+        Dialog::new("Editor").modeless().show(ui, |ui, body| {
+            body.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, _)) = body.take_command::<EditCommands>() {
+                if matches!(command, EditCommands::SelectAll) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+            Button::new("Play").show(ui);
+        });
+    });
+    fixture.settle();
+    let play = fixture.by_label("Play").expect("the button shows");
+    fixture.click(&play).settle();
+    take_output(fixture.ctx());
+    fixture.key(egui::Key::A, Modifiers::COMMAND).settle();
+    assert_eq!(taken.get(), 1, "the window's own instance takes the Select All");
 }
 
 /// A prompt can carry an icon beside its message and a muted note under it: the message starts after the icon, the

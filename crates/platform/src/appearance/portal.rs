@@ -2,12 +2,14 @@
 //! and watching for changes.
 
 use super::caret::from_gtk;
+use super::desktop::{self, Schemas};
 use super::files::{GtkCaretFiles, kde_factor_reduces, reduced_motion_from_files};
 use super::{Contrast, Shared, Theme};
 use futures_lite::{StreamExt, future::zip};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
@@ -26,8 +28,8 @@ const MOTION_KEY: &str = "reduced-motion";
 const ANIMATIONS_KEY: &str = "enable-animations";
 const KDE: &str = "org.kde.kdeglobals.KDE";
 const KDE_MOTION_KEY: &str = "AnimationDurationFactor";
-// Read on GNOME-like sessions only (`Shared::gnome`): elsewhere the schema's key holds its default
-// or a GNOME session's value, not what this desktop applies to its own text.
+// Read from the desktop's own schema only (`Shared::schemas`): elsewhere the schema's key holds its
+// default or another session's value, not what this desktop applies to its own text.
 const TEXT_SCALE_KEY: &str = "text-scaling-factor";
 // The caret's keys, read on GNOME-like sessions only, as `TEXT_SCALE_KEY` is.
 const CARET_KEY: &str = "cursor-blink";
@@ -234,10 +236,10 @@ impl GnomeCaret {
         }
     }
 }
-/// The caret keys as `gsettings` has them.
+/// The caret keys as `gsettings` has them, on the host from a Flatpak.
 async fn gsettings_caret() -> Caret {
-    let path = std::env::var_os("PATH");
-    let get = async |key: &str| gsettings(path.as_deref(), GNOME, key).await;
+    let (path, sandboxed) = (std::env::var_os("PATH"), sandboxed());
+    let get = async |key: &str| gsettings(path.as_deref(), sandboxed, GNOME, key).await;
     Caret { blink: get(CARET_KEY).await.and_then(|text| text.parse().ok()), cycle: get(CARET_TIME_KEY).await.and_then(|text| text.parse().ok()) }
 }
 fn combined(standard: Option<Option<Theme>>, gnome: Option<Option<Theme>>) -> Option<Option<Theme>> {
@@ -292,8 +294,12 @@ pub(super) struct Fallbacks {
     icons_used: bool,
     motion_used: bool,
     text_scale_used: bool,
+    desktop_used: bool,
     path: Option<std::ffi::OsString>,
     config_home: Option<PathBuf>,
+    /// A Flatpak (it names itself in `/.flatpak-info`): `gsettings` runs on the host, where the desktop's settings
+    /// are; the portal is asked from inside, as it is meant to be.
+    sandboxed: bool,
 }
 /// `$XDG_CONFIG_HOME`, or `~/.config` when that is empty or unset.
 fn config_home() -> Option<PathBuf> {
@@ -310,8 +316,25 @@ impl Fallbacks {
             icons_used: false,
             motion_used: false,
             text_scale_used: false,
+            desktop_used: false,
             path: std::env::var_os("PATH"),
             config_home: config_home(),
+            sandboxed: sandboxed(),
+        }
+    }
+    /// The desktop's own contrast and motion answers (Cinnamon's and GNOME's schemas), where the portal asks for no
+    /// more contrast or has no motion answer of GNOME's.
+    async fn desktop(&mut self, schemas: Schemas, answers: &mut Answers<'_>) {
+        if std::mem::replace(&mut self.desktop_used, true) || schemas == Schemas::Other {
+            return;
+        }
+        if answers.portal_contrast != Some(Contrast::High) {
+            answers.desktop_contrast = desktop::high_contrast(schemas, |schema, key| self.get(schema, key))
+                .await
+                .map(|high| if high { Contrast::High } else { Contrast::Standard });
+        }
+        if schemas == Schemas::Cinnamon || answers.gnome_motion.is_none() {
+            answers.desktop_motion = desktop::reduced_motion(schemas, |schema, key| self.get(schema, key)).await;
         }
     }
     /// The settings files' motion answer, for a session with no bus or a portal that knows none
@@ -325,7 +348,7 @@ impl Fallbacks {
         }
     }
     async fn get(&self, schema: &str, key: &str) -> Option<String> {
-        gsettings(self.path.as_deref(), schema, key).await
+        gsettings(self.path.as_deref(), self.sandboxed, schema, key).await
     }
     async fn theme(&mut self, shared: &Shared) {
         if std::mem::replace(&mut self.theme_used, true) {
@@ -357,15 +380,12 @@ impl Fallbacks {
             shared.publish_layout(answer);
         }
     }
-    async fn text_scale(&mut self, shared: &Shared) {
-        if std::mem::replace(&mut self.text_scale_used, true) || !shared.gnome {
-            return;
+    /// The text size from the desktop's own schema, where the portal passed on none.
+    async fn text_scale(&mut self, schemas: Schemas) -> Option<Option<f32>> {
+        if std::mem::replace(&mut self.text_scale_used, true) {
+            return None;
         }
-        if let Some(text) = self.get(GNOME, TEXT_SCALE_KEY).await
-            && let Some(answer) = gsettings_text_scale(&text)
-        {
-            shared.publish_text_scale(answer);
-        }
+        gsettings_text_scale(&self.get(schemas.text_scale_schema()?, TEXT_SCALE_KEY).await?)
     }
 }
 pub(super) async fn watch(shared: Arc<Shared>) {
@@ -417,14 +437,21 @@ async fn watch_portal(shared: &Shared, gnome_caret: &GnomeCaret) {
     }
 }
 // Keep Nix/profile PATH entries, but never execute a helper from a relative search folder.
-fn gsettings_exe(path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+fn tool_exe(path: Option<&std::ffi::OsStr>, name: &str) -> Option<std::path::PathBuf> {
     let dirs = path.map(std::env::split_paths).into_iter().flatten().filter(|p| p.is_absolute());
-    dirs.chain(["/usr/bin", "/bin", "/usr/local/bin"].map(std::path::PathBuf::from)).map(|p| p.join("gsettings")).find(|p| p.is_file())
+    dirs.chain(["/usr/bin", "/bin", "/usr/local/bin"].map(std::path::PathBuf::from)).map(|p| p.join(name)).find(|p| p.is_file())
 }
-/// What `gsettings get` prints for `key`, without its quotes; `None` without the tool or the key.
-async fn gsettings(path: Option<&std::ffi::OsStr>, schema: &str, key: &str) -> Option<String> {
-    let exe = gsettings_exe(path)?;
-    let text = crate::process::capture(&exe, &["get", schema, key], TIMEOUT).await?;
+/// Whether this is a Flatpak, which names itself in `/.flatpak-info`.
+fn sandboxed() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+/// What `gsettings get` prints for `key`, without its quotes; `None` without the tool or the key. It runs on the host
+/// from a Flatpak (`sandboxed`).
+async fn gsettings(path: Option<&std::ffi::OsStr>, sandboxed: bool, schema: &str, key: &str) -> Option<String> {
+    let words = desktop::gsettings_get(sandboxed, schema, key);
+    let (program, args) = words.split_first()?;
+    let exe = tool_exe(path, program)?;
+    let text = crate::process::capture(&exe, args, TIMEOUT).await?;
     Some(text.trim().trim_matches('\'').to_string())
 }
 async fn session(shared: &Shared, gnome_caret: &GnomeCaret, fallbacks: &mut Fallbacks, connected: &mut bool) -> Option<()> {
@@ -433,12 +460,14 @@ async fn session(shared: &Shared, gnome_caret: &GnomeCaret, fallbacks: &mut Fall
         Err(_) => None,
     };
     let Some(connection) = connection else {
-        // Motion first: it is a file read, and `wait_first` settles with the theme.
-        fallbacks.motion(shared);
+        // Contrast, motion and text size first: `wait_first` settles with the theme.
+        let mut answers = Answers::default();
+        fallbacks.desktop(shared.schemas, &mut answers).await;
+        let text_scale = fallbacks.text_scale(shared.schemas).await;
+        publish_first_reads(shared, fallbacks, &answers, text_scale);
         fallbacks.theme(shared).await;
         fallbacks.layout(shared).await;
         fallbacks.icons(shared).await;
-        fallbacks.text_scale(shared).await;
         return None;
     };
     watch_connection(shared, gnome_caret, fallbacks, connected, connection).await
@@ -448,20 +477,31 @@ enum Event {
     Owner(zbus::Result<zbus::Message>),
 }
 /// The latest valid answer from each source of a setting that combines several namespaces.
+#[derive(Default)]
 struct Answers<'a> {
     standard: Option<Option<Theme>>,
     gnome: Option<Option<Theme>>,
     motion: Option<bool>,
     gnome_motion: Option<bool>,
     kde_motion: Option<bool>,
-    gnome_caret: &'a GnomeCaret,
+    /// The desktop's own schemas, read once (`Fallbacks::desktop`).
+    desktop_motion: Option<bool>,
+    portal_contrast: Option<Contrast>,
+    /// The desktop's own schemas, read once where the portal asked for no more contrast.
+    desktop_contrast: Option<Contrast>,
+    /// Where changes of GNOME's caret keys go; `None` ignores them.
+    gnome_caret: Option<&'a GnomeCaret>,
 }
 impl Answers<'_> {
-    /// The three motion keys as one: any asking for reduced motion wins, then any answering at
+    /// The motion keys as one: any asking for reduced motion wins, then any answering at
     /// all; `None` when none answers.
     fn reduced_motion(&self) -> Option<bool> {
-        let answers = [self.motion, self.gnome_motion, self.kde_motion];
+        let answers = [self.motion, self.gnome_motion, self.kde_motion, self.desktop_motion];
         if answers.contains(&Some(true)) { Some(true) } else { answers.into_iter().flatten().next() }
+    }
+    /// The portal asking for more contrast wins; otherwise the desktop's own answer, then the portal's.
+    fn contrast(&self) -> Option<Contrast> {
+        if self.portal_contrast == Some(Contrast::High) { self.portal_contrast } else { self.desktop_contrast.or(self.portal_contrast) }
     }
     fn publish_motion(&self, shared: &Shared) {
         if let Some(reduced) = self.reduced_motion() {
@@ -488,15 +528,22 @@ impl Answers<'_> {
             }
             (STANDARD, CONTRAST_KEY) => {
                 if let Some(contrast) = decode_contrast(namespace, value) {
-                    shared.publish_contrast(contrast);
+                    self.portal_contrast = Some(contrast);
+                    if let Some(contrast) = self.contrast() {
+                        shared.publish_contrast(contrast);
+                    }
                 }
             }
-            (GNOME, TEXT_SCALE_KEY) if shared.gnome => {
+            (_, TEXT_SCALE_KEY) if shared.schemas.text_scale_schema() == Some(namespace) => {
                 if let Some(scale) = decode_text_scale(value) {
                     shared.publish_text_scale(scale);
                 }
             }
-            (GNOME, CARET_KEY | CARET_TIME_KEY) if shared.gnome => self.gnome_caret.changed(shared, key, value),
+            (GNOME, CARET_KEY | CARET_TIME_KEY) if shared.gnome => {
+                if let Some(gnome_caret) = self.gnome_caret {
+                    gnome_caret.changed(shared, key, value);
+                }
+            }
             (STANDARD, MOTION_KEY) | (GNOME, ANIMATIONS_KEY) | (KDE, KDE_MOTION_KEY) => {
                 let Some(reduced) = decode_motion(namespace, value) else { return };
                 match namespace {
@@ -551,9 +598,20 @@ async fn next_event(settings: &mut [zbus::MessageStream], owners: &mut zbus::Mes
     });
     futures_lite::future::race(setting, async { owners.next().await.map(Event::Owner) }).await
 }
-/// GNOME's text scale, read on GNOME-like sessions only (`TEXT_SCALE_KEY`).
-async fn read_text_scale(connection: &zbus::Connection, gnome: bool) -> Option<Option<f32>> {
-    if gnome { read_with(connection, GNOME, TEXT_SCALE_KEY, text_scale_reply).await } else { None }
+/// The text size as the portal passes it on, from the desktop's own schema only (`TEXT_SCALE_KEY`), then GNOME's
+/// key, which a Cinnamon portal may pass on in place of its own.
+async fn read_text_scale(connection: &zbus::Connection, schemas: Schemas) -> (Option<Option<f32>>, Option<Option<f32>>) {
+    match schemas {
+        Schemas::Gnome => (read_with(connection, GNOME, TEXT_SCALE_KEY, text_scale_reply).await, None),
+        Schemas::Cinnamon => {
+            zip(
+                read_with(connection, desktop::CINNAMON_INTERFACE, TEXT_SCALE_KEY, text_scale_reply),
+                read_with(connection, GNOME, TEXT_SCALE_KEY, text_scale_reply),
+            )
+            .await
+        }
+        Schemas::Other => (None, None),
+    }
 }
 /// GNOME's caret keys, read on GNOME-like sessions only (`CARET_KEY`).
 async fn read_caret(connection: &zbus::Connection, gnome: bool) -> Caret {
@@ -564,15 +622,9 @@ async fn read_caret(connection: &zbus::Connection, gnome: bool) -> Caret {
     let (blink, cycle) = zip(read(CARET_KEY), read(CARET_TIME_KEY)).await;
     Caret { blink: blink.and_then(|caret| caret.blink), cycle: cycle.and_then(|caret| caret.cycle) }
 }
-/// Publishes the contrast, motion and text scale of the first concurrent read.
-fn publish_first_reads(
-    shared: &Shared,
-    fallbacks: &mut Fallbacks,
-    contrast: Option<Contrast>,
-    answers: &Answers<'_>,
-    text_scale: Option<Option<f32>>,
-) {
-    if let Some(contrast) = contrast {
+/// Publishes the contrast, motion and text scale of the first reads.
+fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, answers: &Answers<'_>, text_scale: Option<Option<f32>>) {
+    if let Some(contrast) = answers.contrast() {
         shared.publish_contrast(contrast);
     }
     match answers.reduced_motion() {
@@ -585,7 +637,10 @@ fn publish_first_reads(
     }
 }
 /// Runs both futures until `first` is done. Gives its output, and a future for the output of `second`.
-async fn first_of_two<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, impl Future<Output = B>) {
+async fn first_of_two<'a, A, B: 'a>(
+    first: impl Future<Output = A>,
+    second: impl Future<Output = B> + 'a,
+) -> (A, Pin<Box<dyn Future<Output = B> + 'a>>) {
     let mut second = Box::pin(second);
     let mut early = None;
     let first = futures_lite::future::or(first, async {
@@ -599,7 +654,8 @@ async fn first_of_two<A, B>(first: impl Future<Output = A>, second: impl Future<
             None => second.await,
         }
     };
-    (first, rest)
+    // Boxed as `dyn`, which leaves out what `first` borrowed.
+    (first, Box::pin(rest))
 }
 async fn watch_connection(
     shared: &Shared,
@@ -629,15 +685,26 @@ async fn watch_connection(
             zip(read(&connection, STANDARD, shared.gnome), read(&connection, GNOME, shared.gnome)),
             zip(read_with(&connection, STANDARD, CONTRAST_KEY, contrast_reply), read_motion(&connection)),
         ),
-        read_text_scale(&connection, shared.gnome),
+        read_text_scale(&connection, shared.schemas),
     );
     // The caret is asked for at the same time, so a portal slow to start answers both or neither, but
     // the theme never waits for it.
-    let ((((standard, gnome), (contrast, (motion, gnome_motion, kde_motion))), text_scale), caret) =
+    let ((((standard, gnome), (portal_contrast, (motion, gnome_motion, kde_motion))), (text_scale, gnome_text_scale)), caret) =
         first_of_two(reads, read_caret(&connection, shared.gnome)).await;
-    let mut answers = Answers { standard, gnome, motion, gnome_motion, kde_motion, gnome_caret };
-    publish_first_reads(shared, fallbacks, contrast, &answers, text_scale);
-    let caret = read_rest(shared, fallbacks, &connection, combined(standard, gnome), text_scale.is_none(), caret).await?;
+    let mut answers =
+        Answers { standard, gnome, motion, gnome_motion, kde_motion, portal_contrast, gnome_caret: Some(gnome_caret), ..Answers::default() };
+    // The desktop's own schemas answer before the theme settles `wait_first`, so the first frame has them too. The
+    // caret's reads go on beside them.
+    let schemas = async {
+        fallbacks.desktop(shared.schemas, &mut answers).await;
+        match text_scale {
+            Some(scale) => Some(scale),
+            None => fallbacks.text_scale(shared.schemas).await.or(gnome_text_scale),
+        }
+    };
+    let (text_scale, caret) = first_of_two(schemas, caret).await;
+    publish_first_reads(shared, fallbacks, &answers, text_scale);
+    let caret = read_rest(shared, fallbacks, &connection, combined(standard, gnome), caret).await?;
     *connected = true;
     if shared.gnome {
         gnome_caret.answered(shared, caret, gsettings_caret).await;
@@ -652,12 +719,11 @@ async fn read_rest(
     fallbacks: &mut Fallbacks,
     connection: &zbus::Connection,
     theme: Option<Option<Theme>>,
-    scale_missing: bool,
     caret: impl Future<Output = Caret>,
 ) -> Option<Caret> {
     if let Some(theme) = theme {
         shared.publish(theme);
-        return Some(zip(read_after_theme(shared, fallbacks, connection, scale_missing), caret).await.1);
+        return Some(zip(read_after_theme(shared, fallbacks, connection), caret).await.1);
     }
     let settle = async {
         fallbacks.theme(shared).await;
@@ -666,19 +732,15 @@ async fn read_rest(
     };
     let caret = zip(settle, caret).await.1;
     if caret.answered() {
-        read_after_theme(shared, fallbacks, connection, scale_missing).await;
+        read_after_theme(shared, fallbacks, connection).await;
         return Some(caret);
     }
     fallbacks.layout(shared).await;
     fallbacks.icons(shared).await;
-    if scale_missing {
-        fallbacks.text_scale(shared).await;
-    }
     None
 }
 /// Reads the settings `wait_first` never waits for, once it is settled: the window layout and the icon theme.
-/// `scale_missing`: the portal gave no text scale, so its fallback is read too.
-async fn read_after_theme(shared: &Shared, fallbacks: &mut Fallbacks, connection: &zbus::Connection, scale_missing: bool) {
+async fn read_after_theme(shared: &Shared, fallbacks: &mut Fallbacks, connection: &zbus::Connection) {
     match read_with(connection, WM, LAYOUT_KEY, layout_reply).await {
         Some(layout) => shared.publish_layout(layout),
         None => fallbacks.layout(shared).await,
@@ -686,10 +748,6 @@ async fn read_after_theme(shared: &Shared, fallbacks: &mut Fallbacks, connection
     match read_with(connection, GNOME, ICONS_KEY, icons_reply).await {
         Some(icons) => shared.publish_icons(icons),
         None => fallbacks.icons(shared).await,
-    }
-    // A portal without GNOME's keys answered nothing for the text scale either.
-    if scale_missing {
-        fallbacks.text_scale(shared).await;
     }
 }
 /// Follows the settings after the first read until the portal's owner goes away or a stream ends.
@@ -728,7 +786,7 @@ async fn follow(
 #[cfg(test)]
 mod tests {
     use super::{
-        ANIMATIONS_KEY, Answers, CARET_KEY, CARET_TIME_KEY, Caret, GNOME, GnomeCaret, KDE, KDE_MOTION_KEY, MOTION_KEY, STANDARD, decode,
+        ANIMATIONS_KEY, Answers, CARET_KEY, CARET_TIME_KEY, Caret, GNOME, GnomeCaret, KDE, KDE_MOTION_KEY, MOTION_KEY, STANDARD, Schemas, decode,
         decode_motion,
     };
     use crate::appearance::is_gnome_session;
@@ -740,13 +798,22 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use std::time::Duration;
+    // Production LoopCraft read the portal's contrast only when it asked for more (c4e01b3): its "no preference" leaves
+    // the answer to the desktop's own schemas (Cinnamon's theme, GNOME's switch), which answer only through `gsettings`.
+    #[test]
+    fn the_portal_asking_for_more_contrast_wins_and_otherwise_the_desktop_answers() {
+        use crate::appearance::Contrast::{High, Standard};
+        let of = |portal_contrast, desktop_contrast| Answers { portal_contrast, desktop_contrast, ..Answers::default() }.contrast();
+        assert_eq!(of(Some(High), Some(Standard)), Some(High));
+        assert_eq!(of(Some(Standard), Some(High)), Some(High));
+        assert_eq!(of(None, Some(High)), Some(High));
+        assert_eq!(of(Some(Standard), None), Some(Standard));
+        assert_eq!(of(None, None), None);
+    }
     // A hang guard only: each wait under it ends at a message the worker sends, so a run that works
     // never reaches the limit.
     const HANG_GUARD: Duration = Duration::from_secs(60);
     use zbus::zvariant::Value;
-    fn no_answers(gnome_caret: &GnomeCaret) -> Answers<'_> {
-        Answers { standard: None, gnome: None, motion: None, gnome_motion: None, kde_motion: None, gnome_caret }
-    }
     fn caret(shared: &Shared) -> Option<CaretBlink> {
         CaretBlink::from_code(shared.caret.load(Ordering::Acquire))
     }
@@ -756,7 +823,7 @@ mod tests {
     fn gnome_caret_keys_make_one_blink() {
         let mut shared = Shared::new(false, Box::new(|| {}));
         let gnome_caret = GnomeCaret::default();
-        let mut answers = no_answers(&gnome_caret);
+        let mut answers = Answers { gnome_caret: Some(&gnome_caret), ..Answers::default() };
         shared.gnome = false;
         answers.apply(&shared, GNOME, CARET_KEY, &Value::Bool(false));
         assert_eq!(caret(&shared), None, "not a GNOME session");
@@ -972,6 +1039,7 @@ mod tests {
                 }),
             );
             shared.gnome = gnome;
+            shared.schemas = if gnome { Schemas::Gnome } else { Schemas::Other };
             let portal = Portal { connection: portal?, has, holds_caret: Cell::new(holds_caret), held: Default::default(), shared, wakes };
             // The fallbacks count as used, so the test never runs this system's `gsettings`.
             let mut fallbacks = super::Fallbacks {
@@ -980,8 +1048,10 @@ mod tests {
                 icons_used: true,
                 motion_used: true,
                 text_scale_used: true,
+                desktop_used: true,
                 path: None,
                 config_home: None,
+                sandboxed: false,
             };
             let gnome_caret = GnomeCaret::default();
             let mut connected = false;
@@ -1131,8 +1201,7 @@ mod tests {
         )
         .ok_or("worker creation failed")?;
         let shared = with_deadline(HANG_GUARD, "the source's shared state", move || sent.recv())?;
-        let gnome_caret = GnomeCaret::default();
-        let mut answers = no_answers(&gnome_caret);
+        let mut answers = Answers::default();
         answers.apply(&shared, KDE, "SingleClick", &Value::F64(0.0));
         answers.apply(&shared, KDE, KDE_MOTION_KEY, &Value::from("fast"));
         assert_eq!(watcher.reduced_motion(), None, "no key answered, so nothing is published");

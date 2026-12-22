@@ -83,7 +83,13 @@ impl BodyHooks<'_> {
         };
         // A unit of a row given its width, counted in no room (`mount_room`).
         let counted = crate::layout::counts_in_no_room(scoped, props.fit_rank.is_some());
+        // The row whose counting sweep runs the container as a unit: a ranked row in its body hands that row its units.
+        let unit_of = match scoped.shrink {
+            Some(crate::layout::Shrink::Count(row)) => Some(row),
+            _ => None,
+        };
         scoped.start_room();
+        scoped.shrink_unit_of = unit_of;
         // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
         if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
             view.no_room_x = true;

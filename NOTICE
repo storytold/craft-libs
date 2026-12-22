@@ -19,6 +19,13 @@ Windows oracle process cleanup
 for Windows Job Objects. It is licensed under Apache-2.0 OR MIT and is available from
 https://github.com/watchexec/process-wrap and crates.io.
 
+Open font file paths
+
+`craft-font-catalog` uses the unmodified `rustix` 1.1.6 (Unix) and `winx` 0.36.4 (Windows)
+dependencies by Dan Gohman and Jakub Konka. `rustix` is licensed under Apache-2.0 WITH
+LLVM-exception OR Apache-2.0 OR MIT (https://github.com/bytecodealliance/rustix), and `winx`
+under Apache-2.0 WITH LLVM-exception (https://github.com/sunfishcode/winx).
+
 Optional DWG bridge
 
 `craft-dwg` uses `acadrust` 0.6.9 as a separate dependency for DWG reading and writing. It is
