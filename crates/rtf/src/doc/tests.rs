@@ -1704,6 +1704,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
+        extra_styles: crate::write::Interned::new(),
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
@@ -1736,6 +1737,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
+        extra_styles: crate::write::Interned::new(),
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
@@ -3536,4 +3538,48 @@ fn zero_at_least_line_spacing_round_trips_on_normal_paragraph() {
     let paras = doc_paras(&back);
     assert_eq!(paras[0].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
     assert_ne!(paras[1].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
+}
+
+#[test]
+fn distinct_contextual_styles_keep_distinct_rtf_style_ids() {
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    {
+        let styles = Arc::make_mut(&mut d.styles);
+        for id in ["Alpha", "Beta"] {
+            styles.styles.push(Style {
+                id: id.into(),
+                name: id.into(),
+                kind: StyleKind::Paragraph,
+                based_on: Some("Normal".into()),
+                para: ParaProps { space_after: Some(8.0), contextual_spacing: Some(true), ..Default::default() },
+                ..Default::default()
+            });
+        }
+    }
+    let p1 = Paragraph::with_text("first-alpha", CharProps::default()).styled("Alpha");
+    let p2 = Paragraph::with_text("second-alpha", CharProps::default()).styled("Alpha");
+    let p3 = Paragraph::with_text("beta-para", CharProps::default()).styled("Beta");
+    let mut p4 = Paragraph::with_text("normal-ctx", CharProps::default());
+    p4.props.contextual_spacing = Some(true);
+    d.body = vec![para_block(p1), para_block(p2), para_block(p3), para_block(p4)];
+
+    let rtf = export(&d);
+    let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(rtf.contains("{\\s10\\sbasedon0\\snext10 Alpha;}"), "{rtf}");
+    assert!(rtf.contains("{\\s11\\sbasedon0\\snext11 Beta;}"), "{rtf}");
+    assert!(line("first-alpha").contains("\\s10") && line("first-alpha").contains("\\contextualspace"), "{rtf}");
+    assert!(line("second-alpha").contains("\\s10") && line("second-alpha").contains("\\contextualspace"), "{rtf}");
+    assert!(line("beta-para").contains("\\s11") && line("beta-para").contains("\\contextualspace"), "{rtf}");
+    let norm = line("normal-ctx");
+    assert!(!norm.contains("\\s10") && !norm.contains("\\s11") && norm.contains("\\contextualspace"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras.len(), 4);
+    for p in &paras {
+        assert_eq!(p.props.contextual_spacing, Some(true));
+    }
 }

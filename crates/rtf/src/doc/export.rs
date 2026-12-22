@@ -65,6 +65,9 @@ pub(super) struct Writer {
     pub(super) lists: Vec<[bool; 9]>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
     pub(super) authors: Option<Interned<String, String>>,
+    /// Non-canonical paragraph styles that carry `\contextualspace`, mapped to `\s10+` so an RTF
+    /// reader does not treat distinct source styles as `Normal` and suppress gaps between them.
+    pub(super) extra_styles: Interned<(String, Kind), String>,
     /// The character formatting the current paragraph's style gives its runs (heading bold and
     /// size, code font…): what a run's formatting without a direct value resolves to.
     pub(super) base: Fmt,
@@ -739,6 +742,22 @@ impl Writer {
         out
     }
 
+    /// RTF stylesheet index for `p`, assigning `\s10+` to non-canonical styles with
+    /// `\contextualspace` so distinct source styles stay distinct to RTF readers.
+    fn para_style_num(&mut self, p: &Para) -> Option<u32> {
+        if let Some(x) = p.extra.as_deref()
+            && x.contextual_spacing == Some(true)
+            && let Some(id) = x.style.as_deref()
+        {
+            let i = match self.extra_styles.get(id) {
+                Some(i) => i,
+                None => self.extra_styles.insert(id.to_string(), || (id.to_string(), p.kind)),
+            };
+            return Some(10 + i as u32);
+        }
+        style_num(p.kind)
+    }
+
     fn paragraph_borders(&mut self, p: &Para, out: &mut String) {
         if p.kind != Kind::Rule
             && let Some(b) = &p.borders
@@ -757,7 +776,7 @@ impl Writer {
         if intbl {
             out.push_str("\\intbl");
         }
-        if let Some(s) = style_num(p.kind) {
+        if let Some(s) = self.para_style_num(p) {
             out.push_str(&format!("\\s{s}"));
         }
         if let Kind::Heading(n) = p.kind {
@@ -1039,6 +1058,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         t: Tables::new(base_font),
         lists: Vec::new(),
         authors: None,
+        extra_styles: Interned::new(),
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
@@ -1076,9 +1096,16 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
         let sz = HEAD_SIZES.get(n as usize - 1).copied().unwrap_or(12.0);
         out.push_str(&format!("{{\\s{n}\\sbasedon0\\snext0\\outlinelevel{}\\keepn\\b\\fs{} heading {n};}}", n - 1, (sz * 2.0) as i32));
     }
-    out.push_str(
-        "{\\s7\\sbasedon0\\snext0\\fs56 Title;}{\\s8\\sbasedon0\\snext0\\li720\\ri720\\i Quote;}{\\s9\\sbasedon0\\snext9\\sa0\\fs20 Code;}}\n",
-    );
+    out.push_str("{\\s7\\sbasedon0\\snext0\\fs56 Title;}{\\s8\\sbasedon0\\snext0\\li720\\ri720\\i Quote;}{\\s9\\sbasedon0\\snext9\\sa0\\fs20 Code;}");
+    for (i, (id, kind)) in w.extra_styles.items.iter().enumerate() {
+        let s = 10 + i;
+        let based = style_num(*kind).unwrap_or(0);
+        let raw_name = w.styles.get(id).map(|st| st.name.as_str()).unwrap_or(id);
+        let clean: String = raw_name.chars().filter(|c| !c.is_control()).take(model::MAX_FONT_NAME).collect();
+        let name = esc(&clean.replace(';', ","));
+        out.push_str(&format!("{{\\s{s}\\sbasedon{based}\\snext{s} {name};}}"));
+    }
+    out.push_str("}\n");
     if !w.lists.is_empty() {
         out.push_str("{\\*\\listtable");
         for (i, kinds) in w.lists.iter().enumerate() {

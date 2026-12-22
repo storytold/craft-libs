@@ -804,14 +804,34 @@ fn para_rtl(doc: &Document, p: &Paragraph, table: TableCtx<'_>, opts: FlowOpts) 
 
 /// Carries resolved contextual spacing when `opts.spacing` is set, keeping an explicit off or a
 /// list item that resolves off as `Some(false)` so reopening as `ListParagraph` does not flip it.
+/// Also preserves non-canonical source style IDs when contextual spacing is on so RTF readers do
+/// not collapse distinct styles onto `Normal` and falsely suppress gaps between them.
 fn apply_contextual_spacing(doc: &Document, p: &Paragraph, table: TableCtx<'_>, opts: FlowOpts, out: &mut Para) {
     if !opts.spacing {
         return;
     }
     if doc.styles.resolve_para_in(&p.props, table.para).contextual_spacing {
-        out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(true);
+        let x = out.extra.get_or_insert_with(Default::default);
+        x.contextual_spacing = Some(true);
+        if x.style.is_none()
+            && let Some(id) = p.props.style.as_deref()
+            && !is_canonical_rtf_style(id, out.kind)
+            && doc.styles.get(id).is_some_and(|s| s.kind == craft_wordmodel::styles::StyleKind::Paragraph)
+        {
+            x.style = Some(id.to_string());
+        }
     } else if p.props.contextual_spacing == Some(false) || out.list.is_some() {
         out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(false);
+    }
+}
+
+fn is_canonical_rtf_style(id: &str, kind: Kind) -> bool {
+    match kind {
+        Kind::Normal | Kind::Rule => id == "Normal",
+        Kind::Heading(n) => id.strip_prefix("Heading").and_then(|s| s.parse::<u8>().ok()) == Some(n.clamp(1, 6)),
+        Kind::Title => id == "Title",
+        Kind::Quote => id == "Quote",
+        Kind::Code => id == super::types::CODE_STYLE,
     }
 }
 
