@@ -516,6 +516,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// A percent field that reads with a codec of its own (`codec`) still lays its number out against its sign, as one
+    /// without a codec does, instead of in the middle of its room. Off by default: a codec decides the field's look.
+    /// The decimals stay the codec's.
+    #[prop(flag)]
+    percent_layout: bool,
     /// Where the field can show fine steps, Shift+Up and Shift+Down step finely like Alt,
     /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps.
     /// Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
@@ -821,6 +826,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate_typed: false,
             truncate_scrubbed: false,
             step_keeps_decimals: false,
+            percent_layout: false,
             shift_fine_arrows: false,
             proportional_wheel: false,
             dialog_step_keys: false,
@@ -1063,8 +1069,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
         // run starts at the field's start, the plain run ends at its end.
         let centred = self.look == NumberLook::Centred;
-        self.options.centred = centred && !self.is_percent();
-        self.options.end_aligned = (centred && self.is_percent()) || self.look == NumberLook::Plain;
+        let against_sign = self.is_percent() || (self.percent_layout && self.shown_kind() == Some(UnitKind::Percent));
+        self.options.centred = centred && !against_sign;
+        self.options.end_aligned = (centred && against_sign) || self.look == NumberLook::Plain;
         self.options.mono = centred;
         if !centred {
             self.options.role = self.value_role();

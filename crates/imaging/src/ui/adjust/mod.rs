@@ -49,5 +49,5 @@ pub use mixers::{
 };
 pub use panel::{AdjustmentsPanel, AdjustmentsPanelOutput};
 pub use session::AdjustSession;
-pub use sliders::{AdjustField, AdjustSliders, AdjustTrack};
+pub use sliders::{AdjustField, AdjustSliders, AdjustSlidersOutput, AdjustTrack};
 pub use tone::{TonePick, TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput};

@@ -10,6 +10,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::text::RangeAlert;
 use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
@@ -25,6 +26,12 @@ const COLOR_KEY: &str = "photoFilter.color";
 
 /// Density's default.
 const DENSITY_DEFAULT: f64 = 25.0;
+
+/// Density's range in the Image › Adjustments dialog.
+const DENSITY_DIALOG: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+
+/// Density's range for a Photo Filter layer in the Properties panel: it starts at 1.
+const DENSITY_LAYER: std::ops::RangeInclusive<f64> = 1.0..=100.0;
 
 /// Photo Filter's presets, in Photoshop's menu order, with their colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -200,6 +207,9 @@ pub struct PhotoFilterOutput {
     /// The user clicked the Color swatch: open the colour picker with this request (key `"photoFilter.color"`, title
     /// "Filter Color") and write the answer into the value's `color`.
     pub pick_color: Option<ColorRequest>,
+    /// In the Properties panel: a Density typed outside 1..100 or with a fraction, held to the range and rounded, in
+    /// the pass it committed. The host shows the range alert. Never in the dialog, or for a slider drag or a step.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for PhotoFilterOutput {
@@ -231,7 +241,11 @@ impl std::ops::Deref for PhotoFilterOutput {
 /// - The preset select lists [`PhotoFilterPreset::ALL`], with "Custom" first while the colour is no preset; picking
 ///   one is a `Set` of its colour.
 /// - The swatch asks for a colour through [`PhotoFilterOutput::pick_color`].
-/// - Density 0..100 %, default 25 on a reset; Preserve Luminosity a `Set`.
+/// - Density 0..100 % in the dialog, default 25 on a reset; Preserve Luminosity a `Set`.
+/// - In the Properties panel ([`AdjustContext::properties`]) Density runs 1..100 % and its field takes whole numbers:
+///   a value typed outside the range or with a fraction is held to it, rounded, and reported in
+///   [`PhotoFilterOutput::out_of_range`]; typed text keeps its leading number ("3abc" is 3), a leading `+` is the
+///   number's sign ("+9" is 9), and Up/Down add 1 and Shift+Up/Down 10 to the value as it is.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 pub struct PhotoFilterEditor<'a> {
@@ -258,7 +272,14 @@ impl<'a> PhotoFilterEditor<'a> {
         let words = words(ui);
         let mut out = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
-            let now = read(&mut value, cx).unwrap_or_default();
+            let stored = read(&mut value, cx).unwrap_or_default();
+            // The editor works from the Density its row shows: inside the row's range, and for a layer a whole number.
+            // A layer stored with 0 edits as 1, so a preset or Preserve Luminosity does not write the 0 back, and one
+            // stored with a fraction steps from the whole number shown. The stored value stays the one an edit names as
+            // the value before it and the one a cancelled gesture goes back to.
+            let density = density_field(&words, context);
+            let held = density.clamp(stored.density);
+            let now = PhotoFilter { density: if context.is_dialog() { held } else { density.round(held) }, ..stored };
             let preset = PhotoFilterPreset::of(now.color);
             let use_color = cx.memory::<FilterMemory>().use_color.unwrap_or(preset.is_none());
             let mut preset_edit = None;
@@ -291,20 +312,29 @@ impl<'a> PhotoFilterEditor<'a> {
                 });
             });
             let mode = group.output.value().copied();
-            let mut run = Run::start(&mut value, context, now, cx.memory::<FilterMemory>().began);
+            let mut run = Run::start(&mut value, context, now, cx.memory::<FilterMemory>().began).stored(stored);
             if let Some(&entry) = preset_edit.as_ref().and_then(|picked| picked.value()).filter(|&&entry| entry != preset) {
                 run.set(cx, &words.filter, PhotoFilter { color: entry.map_or(now.color, PhotoFilterPreset::color), ..now });
             }
-            let density = AdjustField::new("density", words.density.clone(), 0.0..=100.0, DENSITY_DEFAULT).unit_kind(UnitKind::Percent);
             run.slider_row(ui, cx, &density, now.density, |now, density| PhotoFilter { density, ..*now });
+            let out_of_range = run.take_out_of_range().filter(|_| !context.is_dialog());
             let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(words.preserve_luminosity.clone()).show(ui);
             run.push(cx, preserve, |now, on| PhotoFilter { preserve_luminosity: *on, ..*now });
             let memory = cx.memory::<FilterMemory>();
             memory.began = run.began();
             memory.use_color = Some(mode.unwrap_or(use_color));
-            out = Some((run.finish(), pick_color));
+            out = Some((run.finish(), pick_color, out_of_range));
         });
-        let (edit, pick_color) = out.map_or((None, None), |(edit, pick_color)| (Some(edit), pick_color));
-        PhotoFilterOutput { edit: lifted(edit, shown.output), pick_color }
+        let (edit, pick_color, out_of_range) =
+            out.map_or((None, None, None), |(edit, pick_color, out_of_range)| (Some(edit), pick_color, out_of_range));
+        PhotoFilterOutput { edit: lifted(edit, shown.output), pick_color, out_of_range }
     }
+}
+
+/// The Density row: the dialog's 0..100 %, or a layer's 1..100 % whose field reads typed text as the Properties panel
+/// does.
+fn density_field(words: &AdjustWords, context: AdjustContext) -> AdjustField {
+    let range = if context.is_dialog() { DENSITY_DIALOG } else { DENSITY_LAYER };
+    let field = AdjustField::new("density", words.density.clone(), range, DENSITY_DEFAULT).unit_kind(UnitKind::Percent);
+    if context.is_dialog() { field } else { field.whole_only().reads_leading_number().reads_plus_as_sign().steps_from_value() }
 }
