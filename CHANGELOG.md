@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: a tool bar can keep its scroll bar in view
+
+- `Bar::bar_at_rest` shows the overlay scroll bar of a bar too narrow for its members also while the pointer is away, as
+  `ToolRail::bar_at_rest` does for a rail. The default is unchanged.
+
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
