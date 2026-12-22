@@ -511,11 +511,13 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
-/// The native data-device worker can take both types from one selection. The X11 and
-/// data-control readers do not have that guarantee.
+/// Reads both types from the native data device when it is the established Wayland backend. Returns no marked flavor
+/// for X11, data-control, and an unprobed Wayland backend so the caller can fall back to an ordinary read.
 pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     #[cfg(target_os = "linux")]
-    if let Some(wl) = state.wayland_clipboard() {
+    if (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none())
+        && let Some(wl) = state.wayland_clipboard()
+    {
         state.begin_read();
         let read = wl.read_marked(mime, marker, limit, state.read_deadline());
         state.end_read();
