@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::hash::Hash;
 
 use craft_behavior::{Codec as _, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Selection, Value};
+use craft_theme::variant::Tone;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, BodyCx, EditResponse, MemoProps, MemoView, Outbox, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, TooltipSpec,
@@ -23,6 +24,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::keys;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::text::RangeAlert;
+use craft_ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge};
 use craft_ui::value_drag::SliderScale;
 use egui::{Pos2, Response, Ui, Vec2};
 
@@ -677,7 +679,12 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                             Some(tool) => {
                                 let named = words.recent_entry.fill(&[("name", &row.label), ("tool", &tool.name)]);
                                 row.tooltip = Some(named.clone());
-                                row.badge = Some((tool.icon.clone(), tool.name.clone()));
+                                row.badges.push(TileBadge::new(
+                                    BadgeSlot::EndTop,
+                                    BadgeKind::Glyph(tool.icon.clone()),
+                                    Tone::Neutral,
+                                    Some(Label::from(tool.name.clone())),
+                                ));
                                 named
                             }
                             None => row.label.clone(),
@@ -758,7 +765,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 picker = picker.face_thumb(paint);
             }
             if let Some((at, open)) = opened_at.as_mut() {
-                picker = picker.open_at(*at, open.reborrowed());
+                picker = picker.at(*at).opened(open.reborrowed());
             }
             let mut out = picker.show(ui);
             let mut picks = tool_picks.take();

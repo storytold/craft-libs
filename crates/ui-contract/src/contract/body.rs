@@ -20,6 +20,7 @@ mod placement;
 mod presses;
 mod regions;
 mod reorder;
+
 pub(crate) mod scroll;
 mod size;
 pub(crate) use size::EnvFacts;
@@ -28,7 +29,7 @@ mod window;
 
 pub(crate) use open::unshown;
 pub(crate) use pane::holds_pane_grip;
-pub(crate) use placement::shown_placement;
+pub(crate) use placement::{forget_drop, saved_layer_size, shown_placement};
 #[doc(hidden)]
 pub(crate) use regions::PartSlots;
 pub use regions::pad_of;
@@ -49,6 +50,10 @@ pub(super) struct BodyHooks<'b> {
     pub(super) body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>),
     /// The container's props, cloned once for the run: every hook and the measuring run read this copy.
     props: Arc<ContainerProps>,
+    /// The container's axis keeps its left-to-right order (`Props::ltr_axis`), read before step 1 takes its `Common`.
+    ltr_axis: bool,
+    /// The container's header, body and end region stand right to left (`BodyHooks::read_direction`).
+    frame_rtl: bool,
     /// The body's size from this pass's measuring run; `None` inside the measuring run itself.
     measured_body: Option<Vec2>,
     /// The header's size from this pass's measuring run; `None` without a header or inside the measuring run.
@@ -152,6 +157,8 @@ pub(super) struct BodyHooks<'b> {
     end_fit: Option<f32>,
     end_unfit: Option<f32>,
     extent: Option<Vec2>,
+    /// Where the keyed children started in this run, when it laid the scrolled content out; recorded with `extent`.
+    child_starts: Option<scroll::ChildStarts>,
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
@@ -162,6 +169,8 @@ pub(super) struct BodyHooks<'b> {
     view: Option<Rect>,
     /// The scroll taker and reset room from the parts step, registered after sensing settles the clip.
     scroll_wheel: Option<(WheelTaker<Id>, WheelRoom)>,
+    /// The viewport that read this body's scroll position in the real pass.
+    scroll_reader: Option<egui::ViewportId>,
     save: Option<SaveKey>,
     layer: bool,
     /// How open the body is: 0 to 1, animating when the container's `Collapse` does.
@@ -176,6 +185,10 @@ pub(super) struct BodyHooks<'b> {
     reports: Vec<PlacementChange>,
     /// The host gives the container a rect of its own size: a full window, an OS viewport or a layer the user sized.
     fixed: bool,
+    /// The container shows in an OS window of its own that takes its size from the container's content
+    /// (`mount::window_sized_by_content`). In the window it fills the window (`fixed`); its measuring runs size it from
+    /// its content in the room its fallback layer would have, so the size they find never follows the window's.
+    window_from_content: bool,
     /// The axes (horizontal, vertical) the container is given: it fills them, and its own container was given them
     /// too or it is shown at a rect. Along the others it sizes from its content.
     given: (bool, bool),
@@ -227,13 +240,16 @@ impl<'b> BodyHooks<'b> {
     /// The hooks of `comp`'s run, over its props as they are now. They live on the heap: the run holds them while its
     /// children run.
     pub(super) fn of<C: super::Container>(comp: &C, body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>)) -> Box<Self> {
-        Box::new(Self::new(body, Arc::new(comp.props(super::Internal::new()).clone())))
+        let ltr_axis = comp.common(super::Internal::new()).ltr_axis;
+        Box::new(Self::new(body, Arc::new(comp.props(super::Internal::new()).clone()), ltr_axis))
     }
 
-    pub(super) fn new(body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>), props: Arc<ContainerProps>) -> Self {
+    pub(super) fn new(body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>), props: Arc<ContainerProps>, ltr_axis: bool) -> Self {
         BodyHooks {
             body,
             props,
+            ltr_axis,
+            frame_rtl: false,
             measured_body: None,
             measured_header: None,
             measured_footer: Vec2::ZERO,
@@ -289,10 +305,12 @@ impl<'b> BodyHooks<'b> {
             end_fit: None,
             end_unfit: None,
             extent: None,
+            child_starts: None,
             view_moves: None,
             lane_overflows: None,
             view: None,
             scroll_wheel: None,
+            scroll_reader: None,
             save: None,
             layer: false,
             presence: Presence { t: 1.0, visible: true, exiting: false },
@@ -301,6 +319,7 @@ impl<'b> BodyHooks<'b> {
             pane_grip: None,
             reports: Vec::new(),
             fixed: false,
+            window_from_content: false,
             given: (false, false),
             takes_room: false,
             fixed_shortcut: false,

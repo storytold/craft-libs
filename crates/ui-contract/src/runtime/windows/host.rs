@@ -261,8 +261,8 @@ impl WindowHost {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }
 
-    /// Queues one AccessKit action request (click, focus or context menu) on `node` as one injected step behind
-    /// earlier injected input.
+    /// Queues one AccessKit action request (click, focus, context menu or scroll into view) on `node` as one injected
+    /// step behind earlier injected input.
     pub fn inject_access(&self, viewport: ViewportId, node: NodeKey, action: Declared) {
         injected::inject_access(&self.ctx, viewport, node, action);
     }
@@ -398,17 +398,20 @@ impl WindowHost {
         super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
-    /// Moves the system pointer to `to` in desktop points; false where the platform cannot.
-    pub fn warp_pointer(&self, to: Pos2) -> bool {
-        let system = shared(&self.ctx, |shared| shared.system.clone());
-        system.is_some_and(|system| system.warp_pointer([to.x, to.y]))
-    }
-
     /// `viewport`'s window facts, once it has reported its inner rect.
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         let info = window_info(&self.ctx, viewport, &base_shell(&self.ctx));
         Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
+    }
+
+    /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet
+    /// counts as focused.
+    pub fn any_focused(&self) -> bool {
+        // The open windows come from the input: a record may not exist yet for a window that has run no pass.
+        viewports::reported(&self.ctx).iter().any(|(viewport, _)| {
+            PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts).flatten().is_none_or(|facts| facts.focused)
+        })
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform
@@ -624,16 +627,35 @@ impl WindowHost {
 
     /// The native pointer in this window's coordinates, using the window's scale when the system gave pixels.
     pub(crate) fn system_pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
-        let pixels = shared(&self.ctx, |shared| shared.system_pointer_pixels);
-        let desktop = match pixels {
-            Some(pixels) => {
-                let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
-                let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
-                pixels / (desktop_scale_of(&self.ctx, &facts) * zoom)
-            }
+        let desktop = match shared(&self.ctx, |shared| shared.system_pointer_pixels) {
+            Some(pixels) => pixels / self.pixels_per_point_of(viewport)?.0,
             None => system_pointer(&self.ctx)?,
         };
         self.desktop_in(viewport, desktop)
+    }
+
+    /// The desktop pixels of one point of `viewport`'s window, and the interface zoom of its rects. The zoom comes
+    /// from the window's facts, or the current interface zoom if the facts give none. `None` before the window reports
+    /// its facts.
+    pub(crate) fn pixels_per_point_of(&self, viewport: ViewportId) -> Option<(f32, f32)> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
+        Some((desktop_scale_of(&self.ctx, &facts) * zoom, zoom))
+    }
+
+    /// The native pointer in the desktop coordinates of a window at the given scale and interface zoom, wherever
+    /// the pointer is. Physical pixels are divided by `pixels_per_point`, and system points are divided by `zoom`.
+    pub(crate) fn system_pointer_at(&self, pixels_per_point: f32, zoom: f32) -> Option<Pos2> {
+        let (pixels, points, input_zoom) = shared(&self.ctx, |shared| (shared.system_pointer_pixels, shared.system_pointer, shared.input_zoom));
+        match pixels {
+            Some(pixels) => Some(pixels / pixels_per_point),
+            None => points.map(|points| points * (input_zoom.unwrap_or_else(|| self.ctx.zoom_factor()) / zoom)),
+        }
+    }
+
+    /// Whether the system reported the primary button up as the pass began.
+    pub(crate) fn system_primary_up(&self) -> bool {
+        shared(&self.ctx, |shared| shared.system_buttons.is_some_and(|held| !held.contains(HeldButtons::PRIMARY)))
     }
 
     /// Whether the system sampled the pointer, including when only its physical pixels are available.

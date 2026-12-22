@@ -1,31 +1,130 @@
 //! The platform's font service through fontique: CoreText's available fonts on macOS (fonts that
 //! Adobe Fonts, RightFont and other managers activate from their own folders included),
 //! DirectWrite's system font collection on Windows (per-user fonts and font-service fonts
-//! included, with the files of fonts GDI has loaded that the collection leaves out), and fontconfig on Linux and FreeBSD (Flatpak's host fonts included).
+//! included, with the files of fonts GDI has loaded that the collection leaves out), and
+//! fontconfig on Linux and FreeBSD (Flatpak's host fonts included).
 //!
 //! One fontique collection serves the whole process: the catalog lists its files, and the UI's
-//! font fallback ([`collection`]) queries the same collection, so the system's fonts are
-//! enumerated once.
+//! font fallback ([`collection`]) queries the same collection. On Linux and FreeBSD each build
+//! loads fontconfig's fonts twice, once through fontique and once to list the files directly.
+//! Fontique lists files one family at a time, and each family costs a sort of every installed
+//! font. The shared collection and file list are kept until a refresh.
 
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
 mod imp {
-    use std::path::PathBuf;
+    use std::collections::HashSet;
+    use std::panic::AssertUnwindSafe;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, PoisonError};
 
     use fontique::{Collection, CollectionOptions, GenericFamily, SourceKind};
 
+    use crate::{FontEnv, font_store_dir};
+
     struct Shared {
         generation: u64,
+        /// The system's fonts, whose files the catalog lists.
         collection: Collection,
+        /// `collection` with the font store's fonts, made on the first call of [`collection`].
+        with_store: Option<Collection>,
+        /// The font files listed when `collection` was built.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        files: Vec<PathBuf>,
     }
 
     static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
     /// A new collection of the system's fonts. `None` when fontique panics (its DirectWrite
-    /// backend unwraps a failed factory). The font store is not loaded: the catalog's scan walks
-    /// it directly.
+    /// backend unwraps a failed factory).
     fn build() -> Option<Collection> {
         std::panic::catch_unwind(|| Collection::new(CollectionOptions { shared: false, system_fonts: true })).ok()
+    }
+
+    /// `system` with the font store's fonts added; `system` alone when there is no store or fontique
+    /// panics on it. A catalog scan doesn't need this: it walks the store itself.
+    fn with_store(system: &Collection) -> Collection {
+        let Some(dir) = font_store_dir(&FontEnv::from_process()).filter(|d| d.is_dir()) else { return system.clone() };
+        let mut collection = system.clone();
+        std::panic::catch_unwind(AssertUnwindSafe(move || {
+            load_store(&mut collection, &dir);
+            collection
+        }))
+        .unwrap_or_else(|_| system.clone())
+    }
+
+    /// Adds the font store `dir`'s fonts ([`store_files`]) to `collection`, one file at a time:
+    /// fontique 0.11 adds every font gathered in one `load_fonts_from_paths` call to its family
+    /// again for each face it registers, so one call over the whole store repeats its fonts
+    /// quadratically in the number of files.
+    fn load_store(collection: &mut Collection, dir: &Path) {
+        for file in store_files(dir) {
+            collection.load_fonts_from_paths([file]);
+        }
+    }
+
+    /// Most faces a font-store collection may have to be handed to fontique. fontique 0.11
+    /// registers a collection file once for every face in it, each time scanning all its faces
+    /// again and rebuilding the family's font list, so the work grows with the fourth power of
+    /// the face count. Larger collections are left to the catalog's own scan, which reads each
+    /// face once.
+    const MAX_COLLECTION_FACES: u32 = 64;
+    /// Most font-store files handed to fontique.
+    const MAX_STORE_FILES: usize = 20_000;
+    /// Most font-store folder entries looked at, as the catalog's scan bounds its own walk.
+    const MAX_STORE_ENTRIES: usize = 200_000;
+    /// How deep the store's folders are walked: fontique's own depth for a folder it is given.
+    const MAX_STORE_DEPTH: u32 = 16;
+
+    /// The regular files under the font store `dir` that fontique may import, in the order
+    /// fontique walks a folder: at most [`MAX_STORE_FILES`] of the first [`MAX_STORE_ENTRIES`]
+    /// entries, no deeper than [`MAX_STORE_DEPTH`], without collections of more than
+    /// [`MAX_COLLECTION_FACES`] faces and without pipes, devices or other special files. Links
+    /// are followed, as fontique and the catalog's scan follow them; a folder reached again
+    /// through a link is walked once.
+    fn store_files(dir: &Path) -> Vec<PathBuf> {
+        let mut walk = StoreWalk { files: Vec::new(), entries: 0, seen_dirs: HashSet::new() };
+        walk.dir(dir, 0);
+        walk.files
+    }
+
+    struct StoreWalk {
+        files: Vec<PathBuf>,
+        entries: usize,
+        seen_dirs: HashSet<PathBuf>,
+    }
+
+    impl StoreWalk {
+        fn dir(&mut self, dir: &Path, depth: u32) {
+            if !self.seen_dirs.insert(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for entry in rd.flatten() {
+                self.entries += 1;
+                if self.entries > MAX_STORE_ENTRIES || self.files.len() >= MAX_STORE_FILES {
+                    return;
+                }
+                let path = entry.path();
+                let Ok(meta) = std::fs::metadata(&path) else { continue };
+                if meta.is_dir() {
+                    if depth < MAX_STORE_DEPTH {
+                        self.dir(&path, depth + 1);
+                    }
+                } else if meta.is_file() && collection_faces(&path) <= MAX_COLLECTION_FACES {
+                    self.files.push(path);
+                }
+            }
+        }
+    }
+
+    /// The face count a collection's header declares; 1 for any other file.
+    fn collection_faces(path: &Path) -> u32 {
+        use std::io::Read;
+        let mut head = [0u8; 12];
+        match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)) {
+            Ok(()) if head.starts_with(b"ttcf") => u32::from_be_bytes([head[8], head[9], head[10], head[11]]),
+            _ => 1,
+        }
     }
 
     fn with<R>(refresh: bool, f: impl FnOnce(&mut Shared) -> R) -> R {
@@ -35,14 +134,25 @@ mod imp {
             Some(shared) if !refresh => shared,
             slot => {
                 let collection = build().unwrap_or_else(|| Collection::new(CollectionOptions { shared: false, system_fonts: false }));
-                slot.insert(Shared { generation: generation + 1, collection })
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                let mut collection = collection;
+                // Without fontconfig, the files of the collection's fonts.
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                let files = craft_font_os_fontconfig::font_files().unwrap_or_else(|| family_files(&mut collection));
+                slot.insert(Shared {
+                    generation: generation + 1,
+                    collection,
+                    with_store: None,
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    files,
+                })
             }
         };
         f(shared)
     }
 
     pub fn collection() -> Collection {
-        with(false, |s| s.collection.clone())
+        with(false, |s| s.with_store.get_or_insert_with(|| with_store(&s.collection)).clone())
     }
 
     pub fn generation() -> u64 {
@@ -54,23 +164,7 @@ mod imp {
     }
 
     pub fn font_files(refresh: bool) -> Vec<PathBuf> {
-        let mut files = with(refresh, |s| {
-            let names: Vec<String> = s.collection.family_names().map(str::to_owned).collect();
-            names
-                .iter()
-                .filter_map(|name| s.collection.family_by_name(name))
-                .flat_map(|family| {
-                    family
-                        .fonts()
-                        .iter()
-                        .filter_map(|font| match font.source().kind() {
-                            SourceKind::Path(path) => Some(path.to_path_buf()),
-                            SourceKind::Memory(_) => None,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<PathBuf>>()
-        });
+        let mut files = service_files(refresh);
         // Fonts a font service loads with GDI from its own folders, which DirectWrite's collection
         // doesn't always hold. Read after the shared collection's lock is released.
         #[cfg(windows)]
@@ -78,6 +172,43 @@ mod imp {
         files.sort();
         files.dedup();
         files
+    }
+
+    /// The files of the shared collection's fonts.
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn service_files(refresh: bool) -> Vec<PathBuf> {
+        with(refresh, |s| family_files(&mut s.collection))
+    }
+
+    /// The files of fontconfig's fonts, listed once for each build of the
+    /// shared collection. Without fontconfig, the files of the shared collection's fonts.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn service_files(refresh: bool) -> Vec<PathBuf> {
+        with(refresh, |s| s.files.clone())
+    }
+
+    /// The files of the collection's fonts, looked up one family at a time. With fontconfig each
+    /// lookup of a system family sorts all the installed fonts, so the time grows with the families
+    /// times the fonts.
+    fn family_files(collection: &mut Collection) -> Vec<PathBuf> {
+        let names: Vec<String> = collection.family_names().map(str::to_owned).collect();
+        let mut files = Vec::new();
+        for name in &names {
+            #[cfg(test)]
+            FAMILY_LOOKUPS.set(FAMILY_LOOKUPS.get() + 1);
+            let Some(family) = collection.family_by_name(name) else { continue };
+            files.extend(family.fonts().iter().filter_map(|font| match font.source().kind() {
+                SourceKind::Path(path) => Some(path.to_path_buf()),
+                SourceKind::Memory(_) => None,
+            }));
+        }
+        files
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// How many families [`family_files`] looked up on this thread.
+        static FAMILY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     pub fn generic_family_names(generic: crate::Generic) -> Vec<String> {
@@ -95,10 +226,7 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
-        #[cfg(windows)]
         use super::*;
-        #[cfg(windows)]
-        use std::path::Path;
 
         /// DirectWrite lists the installed fonts, by their files' full paths.
         #[cfg(windows)]
@@ -110,6 +238,143 @@ mod imp {
             assert!(files.iter().any(|f| f.to_string_lossy().to_lowercase().starts_with(&fonts)), "{} files, {:?}", files.len(), files.first());
         }
 
+        /// The Ubuntu test font with `name` (six letters) in place of `Ubuntu` in all its names.
+        #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+        fn test_font(name: &str) -> Vec<u8> {
+            assert_eq!(name.len(), "Ubuntu".len());
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+            let mut data = std::fs::read(source).unwrap();
+            let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+            for (from, to) in [(utf16("Ubuntu"), utf16(name)), (b"Ubuntu".to_vec(), name.as_bytes().to_vec())] {
+                let mut i = 0;
+                while let Some(at) = data[i..].windows(from.len()).position(|w| w == from) {
+                    data[i + at..i + at + to.len()].copy_from_slice(&to);
+                    i += at + to.len();
+                }
+            }
+            data
+        }
+
+        /// A folder for a test of fontconfig's fonts. A process reads its fontconfig configuration
+        /// from its environment, so the test called `name` runs again in a process of its own, with
+        /// `fonts` in the folder as the only font folder, `fonts/rejected` rejected and `store` as
+        /// the font store. The child gets the folder. The parent returns `None` after the child
+        /// passes or when fontconfig's library is missing.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        fn fontconfig_process(name: &str) -> Option<PathBuf> {
+            const ROOT: &str = "CRAFT_FONT_CATALOG_FONTCONFIG_TEST";
+            if let Some(root) = std::env::var_os(ROOT) {
+                return Some(PathBuf::from(root));
+            }
+            if fontconfig_sys::statics::LIB_RESULT.is_err() {
+                eprintln!("Skipping {name}: fontconfig's library is missing.");
+                return None;
+            }
+            let root = std::env::temp_dir().join(format!("craft-font-catalog-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let config = root.join("fonts.conf");
+            let dir = root.display().to_string().replace('&', "&amp;").replace('<', "&lt;");
+            let text = format!(
+                "<?xml version=\"1.0\"?><fontconfig><dir>{dir}/fonts</dir><cachedir>{dir}/cache</cachedir>\
+                 <selectfont><rejectfont><glob>{dir}/fonts/rejected/*</glob></rejectfont></selectfont></fontconfig>"
+            );
+            std::fs::write(&config, text).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("system::imp::tests::{name}"), "--nocapture"])
+                .env(ROOT, &root)
+                .env("FONTCONFIG_FILE", &config)
+                .env_remove("FONTCONFIG_SYSROOT")
+                .env("CRAFT_FONT_STORE", root.join("store"))
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&output.stderr));
+            None
+        }
+
+        /// A refresh lists the fonts installed and leaves out the fonts the configuration rejects
+        /// since the last list, a new file of a listed family and a path that is not UTF-8
+        /// included. Without a refresh the last list stays.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[test]
+        fn a_refresh_lists_fontconfigs_fonts_anew() {
+            use std::os::unix::ffi::OsStrExt;
+            let Some(root) = fontconfig_process("a_refresh_lists_fontconfigs_fonts_anew") else { return };
+            let fonts = root.join("fonts");
+            std::fs::create_dir_all(&fonts).unwrap();
+            let (one, two) = (fonts.join("FamOne"), fonts.join("FamTwo"));
+            std::fs::write(&one, test_font("FamOne")).unwrap();
+            collection();
+            std::fs::write(&two, test_font("FamTwo")).unwrap();
+            assert_eq!(font_files(false), std::slice::from_ref(&one));
+            assert_eq!(font_files(true), [one.clone(), two.clone()]);
+
+            let deep = fonts.join("deep");
+            let added = deep.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+            std::fs::create_dir_all(&deep).unwrap();
+            std::fs::write(&added, test_font("FamOne")).unwrap();
+            let config = root.join("fonts.conf");
+            let text = std::fs::read_to_string(&config).unwrap().replace("/fonts/rejected/*", "/fonts/FamTwo");
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(font_files(false), [one.clone(), two]);
+            assert_eq!(font_files(true), [one, added]);
+        }
+
+        /// Listing fontconfig's fonts looks up no family, and gives the files the families' own
+        /// fonts have: fonts without an extension and in subfolders included, fonts the
+        /// configuration rejects left out. The store's fonts are in [`collection`], not in the list.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[test]
+        fn fontconfigs_fonts_are_listed_without_family_lookups() {
+            let Some(root) = fontconfig_process("fontconfigs_fonts_are_listed_without_family_lookups") else { return };
+            let mut expected = Vec::new();
+            for i in 0..12 {
+                expected.push((format!("fonts/Family{i:02}.ttf"), format!("Fam{i:03}")));
+            }
+            expected.push(("fonts/deep/er/29458".into(), "NoExtn".into()));
+            let rejected = ("fonts/rejected/29459".to_string(), "Reject".to_string());
+            let stored = ("store/family/30112".to_string(), "Stored".to_string());
+            for (file, name) in expected.iter().chain([&rejected, &stored]) {
+                let file = root.join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, test_font(name)).unwrap();
+            }
+            std::fs::write(root.join("fonts/README"), "not a font").unwrap();
+            let mut paths: Vec<PathBuf> = expected.iter().map(|(file, _)| root.join(file)).collect();
+            paths.sort();
+
+            assert_eq!(font_files(true), paths);
+            assert_eq!(FAMILY_LOOKUPS.get(), 0);
+            let mut by_family = family_files(&mut build().unwrap());
+            by_family.sort();
+            by_family.dedup();
+            assert_eq!(by_family, paths);
+            assert!(collection().family_by_name("Stored").is_some());
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[test]
+        fn a_font_header_is_told_from_other_files() {
+            use crate::scan::has_font_header;
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-header-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("file");
+            for (start, font) in [(b"OTTO rest".as_slice(), true), (b"ttcf rest", true), (b"OFL text", false), (b"OT", false)] {
+                std::fs::write(&file, start).unwrap();
+                assert_eq!(has_font_header(&file), font, "{start:?}");
+            }
+            std::fs::remove_file(&file).unwrap();
+            assert!(!has_font_header(&file));
+            // Opening a pipe the usual way would wait for a writer.
+            let pipe = dir.join("pipe");
+            assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+            assert!(!has_font_header(&pipe));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// A font only GDI has loaded, from a file without an extension outside the font folders,
         /// is in the catalog's families after a scan with the font service.
         #[cfg(windows)]
@@ -118,18 +383,8 @@ mod imp {
             let dir = std::env::temp_dir().join(format!("craft-font-catalog-gdi-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
-            let mut data = std::fs::read(source).unwrap();
-            let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
-            for (from, to) in [(utf16("Ubuntu"), utf16("GdiCat")), (b"Ubuntu".to_vec(), b"GdiCat".to_vec())] {
-                let mut i = 0;
-                while let Some(at) = data[i..].windows(from.len()).position(|w| w == from) {
-                    data[i + at..i + at + to.len()].copy_from_slice(&to);
-                    i += at + to.len();
-                }
-            }
             let file = dir.join("29458");
-            std::fs::write(&file, data).unwrap();
+            std::fs::write(&file, test_font("GdiCat")).unwrap();
             let font = craft_font_os_windows::PrivateFont::load(&file).unwrap();
             let catalog = crate::Catalog::new(crate::FontEnv::from_process()).with_font_service(true).with_registry(false);
             catalog.rescan();
@@ -137,6 +392,74 @@ mod imp {
             let families = catalog.families();
             let _ = std::fs::remove_dir_all(&dir);
             assert!(families.iter().any(|f| f == "GdiCat"), "GdiCat not in {} families", families.len());
+        }
+
+        #[test]
+        fn store_files_leave_out_large_collections_and_deep_folders_and_follow_links() {
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-store-files-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let family = dir.join("source/family");
+            std::fs::create_dir_all(&family).unwrap();
+            let deepest = (0..MAX_STORE_DEPTH).fold(dir.clone(), |d, i| d.join(i.to_string()));
+            std::fs::create_dir_all(deepest.join("too-deep")).unwrap();
+            let ttc = |faces: u32| [b"ttcf".as_slice(), &0x0001_0000u32.to_be_bytes(), &faces.to_be_bytes()].concat();
+            std::fs::write(family.join("Face.ttf"), b"\0\x01\0\0 a font").unwrap();
+            std::fs::write(family.join("Small.ttc"), ttc(4)).unwrap();
+            std::fs::write(family.join("Limit.ttc"), ttc(MAX_COLLECTION_FACES)).unwrap();
+            std::fs::write(family.join("Huge.ttc"), ttc(100_000)).unwrap();
+            std::fs::write(family.join("tiny"), b"x").unwrap();
+            std::fs::write(deepest.join("Deepest.ttf"), b"font").unwrap();
+            std::fs::write(deepest.join("too-deep/Deep.ttf"), b"font").unwrap();
+            let mut expected =
+                vec![family.join("Face.ttf"), family.join("Small.ttc"), family.join("Limit.ttc"), family.join("tiny"), deepest.join("Deepest.ttf")];
+            #[cfg(unix)]
+            {
+                let other = dir.with_extension("elsewhere");
+                let _ = std::fs::remove_dir_all(&other);
+                std::fs::create_dir_all(&other).unwrap();
+                std::fs::write(other.join("Linked.ttf"), b"font").unwrap();
+                std::os::unix::fs::symlink(other.join("Linked.ttf"), family.join("Link.ttf")).unwrap();
+                std::os::unix::fs::symlink(&other, dir.join("linked-folder")).unwrap();
+                std::os::unix::fs::symlink(other.join("Missing.ttf"), family.join("Dangling.ttf")).unwrap();
+                std::os::unix::fs::symlink(&dir, family.join("loop")).unwrap();
+                expected.extend([family.join("Link.ttf"), dir.join("linked-folder/Linked.ttf")]);
+            }
+            let mut files = store_files(&dir);
+            files.sort();
+            expected.sort();
+            assert_eq!(files, expected);
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(dir.with_extension("elsewhere"));
+        }
+
+        #[test]
+        fn store_fonts_join_their_family_once() {
+            use write_fonts::FontBuilder;
+            use write_fonts::tables::cmap::Cmap;
+            use write_fonts::tables::name::{Name, NameRecord};
+            use write_fonts::tables::os2::Os2;
+            use write_fonts::types::{GlyphId, NameId};
+            let font = |style: &str, weight: u16| {
+                let records = [(1, "Craft Store Sans".to_string()), (2, style.to_string()), (6, format!("CraftStoreSans-{style}"))]
+                    .map(|(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.into()));
+                let mut builder = FontBuilder::new();
+                builder.add_table(&Name::new(records.into())).unwrap();
+                builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, ..Default::default() }).unwrap();
+                builder.add_table(&Cmap::from_mappings([('a', GlyphId::new(1))]).unwrap()).unwrap();
+                builder.build()
+            };
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-load-store-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let family = dir.join("source/store-sans");
+            std::fs::create_dir_all(&family).unwrap();
+            for (style, weight) in [("Regular", 400), ("Bold", 700), ("Light", 300)] {
+                std::fs::write(family.join(format!("StoreSans-{style}.ttf")), font(style, weight)).unwrap();
+            }
+            let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
+            load_store(&mut collection, &dir);
+            let fonts = collection.family_by_name("Craft Store Sans").unwrap().fonts().len();
+            assert_eq!(fonts, 3);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
@@ -155,7 +478,7 @@ mod imp {
 }
 
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
-/// The process's fontique collection of the system's fonts, built on the
+/// The process's fontique collection of the system's fonts and the font store's, built on the
 /// first call (which waits for the enumeration; later calls are cheap clones that share it).
 /// Clones taken before a rescan keep the fonts as they were: compare [`generation`] to know when
 /// to take a new one.
