@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns, craft-draw: the Brushes panel's outline stays on the loaded brush
+
+- `PresetBrowser` with `view_selection` and a single selection keeps its selection on a primary click that picks no preset:
+  on a group's row, or with Shift or the command key held. In the Brushes panel such a click removed the loaded brush's
+  outline or moved it to a brush that was not loaded.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

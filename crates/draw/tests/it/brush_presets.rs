@@ -181,6 +181,46 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
     }
 }
 
+/// The outline marks the loaded brush until a menu's click moves it. A primary click that loads no brush, on a group's
+/// title or with Shift or the command key held, leaves it there.
+#[trial]
+fn a_click_in_the_brushes_panel_that_loads_no_brush_leaves_the_outline() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let mut state = PresetState::new();
+        state.view = view;
+        let mut diameter = 12.0;
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let seen_picks = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(true, PresetFns::new(panel_rows));
+            let out = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+            seen_picks.borrow_mut().extend(out.picks);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        let click = |fixture: &mut Fixture, label: &str, modifiers: Modifiers| {
+            let at = fixture.by_label(label).expect("the row shows").center();
+            fixture.hold(modifiers).click_at(at).settle();
+            fixture.hold(Modifiers::NONE).settle();
+        };
+        for modifiers in [Modifiers::COMMAND, Modifiers::SHIFT] {
+            click(&mut fixture, "Soft Round", modifiers);
+            assert!(brush_is_outlined(&fixture, "Hard Round"), "{view:?}: a click with {modifiers:?} leaves the outline");
+        }
+        // A click on a group's title in the grid closes the group and the next one, too late for a double
+        // click, opens it. In the list a click only takes the title.
+        for _ in 0..2 {
+            click(&mut fixture, "General Brushes", Modifiers::NONE);
+            fixture.advance(1.0).settle();
+        }
+        assert!(brush_is_outlined(&fixture, "Hard Round"), "{view:?}: a click on a group's title leaves the outline");
+        assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_))), "{view:?}: none of them loads a brush");
+
+        click(&mut fixture, "Soft Round", Modifiers::NONE);
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: a plain click moves the outline");
+        assert!(picks.borrow().contains(&BrushPick::Select(1)), "{view:?}: and loads the brush");
+    }
+}
+
 struct Host {
     current: Option<u32>,
     state: BrushPickerState<u32>,

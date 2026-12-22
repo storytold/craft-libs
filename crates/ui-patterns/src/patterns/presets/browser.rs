@@ -458,6 +458,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     group_search: bool,
     /// Keep selection in the view. Seed it from the host when its selection changes or the selected rows are removed.
     /// Editing the search clears the view and reports the change without writing to the host binding.
+    /// With [`SelectMode::Single`] a primary click that picks no preset (on a group's row, or with Shift or the command
+    /// key held) leaves the selection.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -1212,6 +1214,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 zoom: local.zoom,
                 selection: held.clone(),
                 select,
+                view_selection,
                 select_groups,
                 reveal: reveal.clone(),
                 menu_target,
@@ -1394,6 +1397,8 @@ struct ListProps<'p, 'a, K: 'static> {
     zoom: f64,
     selection: Selection<K>,
     select: SelectMode,
+    /// The selection is the view's own, seeded from the host's.
+    view_selection: bool,
     select_groups: bool,
     reveal: Option<K>,
     menu_target: Option<K>,
@@ -1883,6 +1888,10 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 events.push(PresetEvent::Action(at));
             }
         };
+        // The view's own single selection stands for the host's preset until a menu's click moves it. A primary click
+        // that picks no preset, on a group's row or with Shift or the command key held, leaves it there.
+        let clicked = (frame.press.is_some() || released) && !secondary;
+        let keeps = props.view_selection && select == SelectMode::Single && clicked;
         for event in pass.seen {
             match event {
                 Seen::Toggle(edit) => {
@@ -1896,6 +1905,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 }
                 Seen::Selection(change) => {
                     let selectable = |key: &K| row_of(key).is_some_and(|at| select_groups || !rows[at].is_group());
+                    let picks_none = mods.shift
+                        || mods.cmd
+                        || matches!(&change, SelectionChange::Set(keys) if !keys.iter().filter_map(BrowserKey::app).any(|key| selectable(&key)));
+                    if keeps && picks_none {
+                        continue;
+                    }
                     if let Some(change) = app_change(change, selectable) {
                         held.apply(change.clone());
                         events.push(PresetEvent::Selection(change));
