@@ -1,5 +1,6 @@
 //! Original synthetic controls for information-preserving supplementary field handling.
-//! Coverage follows the presence of ffData, not a field-code name. No external documents/fonts.
+//! In literal text fields, coverage follows the presence of ffData, not the field code. No external
+//! documents/fonts.
 use std::io::{Cursor, Read};
 
 use craft_wordmodel::para::OBJ;

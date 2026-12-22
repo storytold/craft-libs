@@ -5,8 +5,12 @@ use std::io::Read;
 use craft_wordmodel::{InlineObject, Path, StoryRef};
 
 fn read_result(result: &str) -> craft_wordmodel::Document {
+    read_field("QUOTE x", result)
+}
+
+fn read_field(code: &str, result: &str) -> craft_wordmodel::Document {
     let xml = format!(
-        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:fldSimple w:instr="QUOTE x"><w:r>{result}</w:r></w:fldSimple></w:p><w:p><w:r><w:t>Outside.</w:t></w:r></w:p></w:body></w:document>"#
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:fldSimple w:instr="{code}"><w:r>{result}</w:r></w:fldSimple></w:p><w:p><w:r><w:t>Outside.</w:t></w:r></w:p></w:body></w:document>"#
     );
     craft_docx::read(&super::fixtures::zip(&[("word/document.xml", xml.as_bytes())])).unwrap()
 }
@@ -94,6 +98,29 @@ fn cached_field_mixed_symbol_and_ordinary_text_keep_their_own_fonts_through_edit
                 let a_at = p.text.find('a').unwrap_or_else(|| panic!("{case}: {}", p.text));
                 assert_eq!(p.props_of_char(sym_at).sym_font.as_deref(), Some("Synthetic Symbols"), "{case}");
                 assert_eq!(p.props_of_char(a_at).sym_font, None, "{case}");
+            }
+        }
+    }
+}
+
+/// Only literal text is kept as runs. Another field shows something else than its stored result:
+/// a page number and a reference are worked out anew, `SET` shows nothing. As runs, the stored
+/// result would show, so the field stays whole, and its ordinary text isn't saved as symbols.
+#[test]
+fn a_field_that_is_not_literal_text_stays_whole_with_a_symbol_in_its_result() {
+    for code in ["PAGE", r"REF target \h", "SET name"] {
+        for symbol_first in [true, false] {
+            let case = format!("{code}, symbol first: {symbol_first}");
+            let text = "<w:t>ab</w:t>";
+            let mut doc = read_field(code, &if symbol_first { format!("{SYMBOL}{text}") } else { format!("{text}{SYMBOL}") });
+            for _ in 0..2 {
+                doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().insert_text(0, "Edit. ", &Default::default()).unwrap();
+                let bytes = craft_docx::write(&doc).unwrap();
+                let xml = document_xml(&bytes);
+                assert!(!xml.contains(r#"w:char="0061""#), "{case}: {xml}");
+                doc = craft_docx::read(&bytes).unwrap();
+                let objects = &doc.body[0].as_para().unwrap().objects;
+                assert!(matches!(objects.as_slice(), [InlineObject::Field { .. }]), "{case}: {objects:?}");
             }
         }
     }

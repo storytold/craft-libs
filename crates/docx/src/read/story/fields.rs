@@ -29,7 +29,7 @@ fn is_range_instr(instr: &str) -> bool {
 /// One run's text can't hold both: written with the symbol's font, the text and an ordinary
 /// `w:noBreakHyphen` or `w:softHyphen` next to it go out as symbols in that font; written with the
 /// text's, the symbol goes out as plain text (#3890).
-/// Form-bearing results are handled separately by the caller.
+/// It matters only for literal text ([`crate::is_literal_text`]), which the caller checks.
 fn symbols_mixed(buf: &[(Item, CharProps)], props: &CharProps) -> bool {
     fn symbol_font(p: &CharProps) -> Option<&str> {
         p.sym_font.as_deref().filter(|f| !f.trim().is_empty())
@@ -142,13 +142,11 @@ impl Reader<'_> {
         // A tracked insertion or deletion inside the result (one the field itself isn't wrapped
         // in) keeps the field a range too: a cached text result has one revision at most, so
         // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037).
-        // So does a symbol next to ordinary text ([`symbols_mixed`]): each piece keeps its own font.
+        // So does a symbol next to ordinary text ([`symbols_mixed`]) in literal text: each piece
+        // keeps its own font.
         let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
         let framed = f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some()));
-        // FieldStart cannot retain ffData. Limit the added mixed-symbol fallback to fields
-        // without a form definition, rather than trading that information for glyph formatting.
-        // Tracked and framed content keep the range behaviour already present on the public head.
-        let mixed_symbols = f.form.is_empty() && symbols_mixed(&f.buf, &props);
+        let mixed_symbols = crate::is_literal_text(&f.instr, &f.form) && symbols_mixed(&f.buf, &props);
         if !nested_in_instr && (tracked_inside || framed || mixed_symbols) {
             self.emit_obj(sc, pb, InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
             for (it, p) in f.buf {
