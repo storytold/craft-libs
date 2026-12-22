@@ -7,7 +7,7 @@
 //! | Kind | Direction | Fields |
 //! |---|---|---|
 //! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
-//! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs), `export?` (`true`: it saves copies separately) |
+//! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs), `export?` (`true`: it saves copies separately), `pick?` (`true`: it answers `pick`) |
 //! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
 //! | `fonts` | host → app | `indexes`: 1 to [`MAX_FONT_INDEXES`] entries, each `{bytes}` or `{url, sha256}` (see [`FontIndex`]) |
@@ -17,6 +17,18 @@
 //! | `failed` | app → host | `error`, `id?` |
 //! | `handoff` | app → host | `name`, and `bytes` or `file` + `size` |
 //! | `handoff-done` | host → app | `name`, `app` |
+//! | `pick` | app → host | `id`, `purpose`, `accept`, `multiple` |
+//! | `picked` | host → app | `id`, and `files` (each `{name, bytes}`), or `cancelled: true`, or `open: true` |
+//!
+//! `pick` asks a host that advertised `pick: true` for the files of an Open (File › Open, Insert › Picture, an
+//! import), so a host that keeps the user's files in its own storage offers them instead of the browser's picker,
+//! which shows only the user's disk. `purpose` is the app's name for what the files are for (`"document"`,
+//! `"image"`), `accept` the file types as the browser's `accept` names them (`[".docx"]`; empty: any file), and
+//! `multiple` whether the app takes more than one. The host answers each `id` once with `picked`: the files it
+//! chose, `cancelled` when the user chose none, or `open` when it opened the document itself and sends its own
+//! `open`. A `picked` reaches the bridge, not the app's message handler: the app sees the files as the answer of
+//! its pick, under its usual size and count limits. Without `pick: true` the app opens the browser's picker, as
+//! before.
 //!
 //! `fonts` hands the app font indexes in craft-font-index format (RFC-0034, storytold/craft-libs#2331).
 //! The host is trusted (RFC-0034 section 7). Its message is plain data, as structured clone gives in
@@ -223,6 +235,8 @@ pub enum Outgoing {
     Failed,
     /// The app hands a file off to another app through the host.
     Handoff,
+    /// The app asks the host for the files of an Open.
+    Pick,
 }
 
 /// What a host sends to an app.
@@ -240,6 +254,8 @@ pub enum Incoming {
     Saved,
     /// The host confirms a hand-off is complete.
     HandoffDone,
+    /// The host answers a `pick`.
+    Picked,
 }
 
 impl Outgoing {
@@ -251,13 +267,14 @@ impl Outgoing {
             Self::Dirty => "dirty",
             Self::Failed => "failed",
             Self::Handoff => "handoff",
+            Self::Pick => "pick",
         }
     }
 }
 
 impl Incoming {
     /// Every incoming kind.
-    pub const ALL: [Self; 6] = [Self::Host, Self::Open, Self::AttachPdf, Self::Fonts, Self::Saved, Self::HandoffDone];
+    pub const ALL: [Self; 7] = [Self::Host, Self::Open, Self::AttachPdf, Self::Fonts, Self::Saved, Self::HandoffDone, Self::Picked];
 
     /// The message kind, the part of the `type` field after `<app>:`.
     pub const fn kind(self) -> &'static str {
@@ -268,6 +285,7 @@ impl Incoming {
             Self::Fonts => "fonts",
             Self::Saved => "saved",
             Self::HandoffDone => "handoff-done",
+            Self::Picked => "picked",
         }
     }
 

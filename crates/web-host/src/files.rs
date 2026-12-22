@@ -1,11 +1,12 @@
-//! The file service of a web build: a deprecated wrapper over the platform browser service. Save and Save As go to the host page; a copy goes there only if the host advertised export, and otherwise downloads.
+//! The file service of a web build: a deprecated wrapper over the platform browser service. Save and Save As go to the host page; a copy goes there only if the host advertised export, and otherwise downloads. An Open goes to the host page when it advertised `pick` ([`page_pick`]), and to the browser's picker otherwise.
 
 use std::path::{Path, PathBuf};
 
 use craft_host::{FileError, Files, PendingPick, PickId, PickRequest, Picked, Wake, WriteIntent};
-use craft_platform::browser_files::{BrowserFiles as PlatformFiles, PickLimits};
+use craft_platform::browser_files::{BrowserFiles as PlatformFiles, PageAnswer, PagePick, PickLimits};
 
 use crate::SaveKind;
+use crate::web::PickReply;
 
 /// The hosting page's save, for [`PlatformFiles::page_saves`]: posts `bytes` to the page `Host::connect` connected
 /// (`None` when no page hosts the app). `craft_platform::browser_files::BrowserFiles::new(wake).page_saves(page_save)`
@@ -22,6 +23,38 @@ pub fn page_save(name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), S
 pub fn page_save_for(name: &str, bytes: &[u8], intent: WriteIntent) -> Option<Result<(), String>> {
     let kind = save_kind(intent);
     crate::web::connected().filter(|host| kind.deliverable(host.supports_export())).map(|host| host.post_save_kind(name, bytes, None, kind))
+}
+
+/// The hosting page's pick, for [`PlatformFiles::page_picks`]: when the page `Host::connect` connected advertised
+/// `pick`, the Open goes to it as a `pick` message and its `picked` answers it; otherwise the pick comes back (`Err`)
+/// and the browser's picker opens. `craft_platform::browser_files::BrowserFiles::new(wake).page_picks(page_pick)` is
+/// a web build whose File › Open and Insert › Picture choose from the page's storage when it offers it.
+pub fn page_pick(pick: PagePick) -> Result<(), PagePick> {
+    let Some(host) = crate::web::connected().filter(crate::web::Host::supports_picks) else { return Err(pick) };
+    let (purpose, accept, many, max) = (pick.request().purpose.clone(), pick.accept(), pick.many(), pick.max_file_bytes());
+    let answer = pick.answer();
+    // A pick that cannot be posted is answered `Refused` at once, through `reply`.
+    let _ = host.post_pick(&purpose, &accept, many, move |reply| take_reply(answer, reply, max));
+    Ok(())
+}
+
+/// Answers a pick with the host's `picked`: each file copied up to `max` bytes.
+fn take_reply(answer: PageAnswer, reply: PickReply, max: usize) {
+    match reply {
+        PickReply::Files(files) => {
+            let mut taken = Vec::with_capacity(files.len());
+            for (at, (name, data)) in files.into_iter().enumerate() {
+                let name = name.unwrap_or_else(|| format!("file {}", at + 1));
+                match data.bytes(max) {
+                    Ok(bytes) => taken.push((name, bytes)),
+                    Err(refused) => return answer.failed(format!("{name}: {refused:?}")),
+                }
+            }
+            answer.files(taken);
+        }
+        PickReply::Cancelled | PickReply::Opened => answer.cancelled(),
+        PickReply::Refused(error) => answer.failed(error),
+    }
 }
 
 /// The message kind a write intent goes out as.
@@ -50,7 +83,7 @@ impl BrowserFiles {
     /// waiting to be taken stay under `max_read` bytes.
     pub fn new(wake: Wake, max_read: u64) -> Self {
         let limits = PickLimits { pending_bytes: usize::try_from(max_read).unwrap_or(usize::MAX), ..PickLimits::DEFAULT };
-        let inner = PlatformFiles::new(move || wake.wake()).limits(limits).page_saves_for(page_save_for);
+        let inner = PlatformFiles::new(move || wake.wake()).limits(limits).page_saves_for(page_save_for).page_picks(page_pick);
         Self { inner }
     }
 }

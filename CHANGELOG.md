@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-web-host, craft-platform: a host page can answer an Open from its own storage
+
+- A host that advertises `pick: true` in its `host` message gets a `pick` message (`id`, `purpose`, `accept`,
+  `multiple`) for each Open the app makes, and answers it with `picked`: the files it chose, `cancelled`, or `open`
+  when it opened the document itself. Before, File › Open, Insert › Picture and imports always opened the browser's
+  picker, which shows only the user's disk, even for a host that keeps the user's files elsewhere. A host without
+  `pick: true` sees no change. `Host::supports_picks` and `Host::post_pick` are the bridge's side; a `picked` never
+  reaches the app's message handler. `Incoming::ALL` gains `Picked`, and `Outgoing` gains `Pick`.
+- craft-platform's `BrowserFiles::page_picks` offers each Open (not a pick by reference) to a hook first
+  (`PagePick`, answered once through `PageAnswer`); `craft_web_host::files::page_pick` is that hook for the connected
+  host, and the deprecated `files::BrowserFiles` installs it. The answer keeps the pick's limits: one file for an Open
+  of one, the service's file count, the read limit per file and the bytes held at once.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left

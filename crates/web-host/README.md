@@ -13,7 +13,7 @@ The crate has three parts:
 | Kind | Direction | Fields | Meaning |
 |---|---|---|---|
 | `ready` | app → host | `version`, `appVersion?`, `file?` | the app can take a document; `file: true` means it reads a `File`/`Blob` in slices |
-| `host` | host → app | `version`, `handoff?`, `export?` | `handoff: true` means the host routes hand-offs. `export: true` means it stores copies separately |
+| `host` | host → app | `version`, `handoff?`, `export?`, `pick?` | `handoff: true` means the host routes hand-offs. `export: true` means it stores copies separately. `pick: true` means it answers `pick` |
 | `open` | host → app | `name?`, and `bytes` or `file` + `size` | open a document as File › Open would |
 | `fonts` | host → app | `indexes` | font indexes the host supplies: each `{bytes}` or `{url, sha256}` |
 | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?`, `export?` | Save, Save As or a copy: the host stores the file (see below) |
@@ -22,6 +22,10 @@ The crate has three parts:
 | `failed` | app → host | `error`, `id?` | a document or a save could not be taken, or a `fonts` list was refused (no `id`; `error` starts `fonts:`) |
 | `handoff` | app → host | `name`, and `bytes` or `file` + `size` | this file belongs to another app |
 | `handoff-done` | host → app | `name`, `app` | the host gave it to the app that edits it |
+| `pick` | app → host | `id`, `purpose`, `accept`, `multiple` | the files of an Open (File › Open, Insert › Picture, an import), from the host's storage |
+| `picked` | host → app | `id`, and `files` (each `{name, bytes}`), or `cancelled: true`, or `open: true` | the answer to that `pick`: the files, none, or "the host opened the document itself and sends `open`" |
+
+A host that keeps the user's files in its own storage advertises `pick: true`, and the app's Open then asks it with `pick` instead of opening the browser's picker, which shows only the user's disk. `purpose` is the app's name for what the files are for (`"document"`, `"image"`), `accept` the file types as the browser's `accept` names them (`[".docx"]`, empty for any file) and `multiple` whether the app takes more than one. The host answers each `id` once; a second answer, or one for an id never asked, is ignored. The bridge, not the app's message handler, takes `picked`: the files arrive as the answer of the app's pick, under its count and size limits (more than one file for an Open of one, or a file over the limit, fails the pick). A pick by reference, which hands files over unread, still uses the browser's picker. In an app's file service, install `craft_web_host::files::page_pick` with `BrowserFiles::page_picks`; the deprecated `files::BrowserFiles` installs it already.
 
 `saveAs` and `export` say which file the document keeps. Every `save` the bridge posts carries both as booleans, as GridCraft's does; a host that predates `export` reads it as absent.
 
