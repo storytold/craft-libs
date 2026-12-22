@@ -1373,8 +1373,9 @@ fn fit_in_chunks<T: Sync, R: Send>(items: &[T], chunk: usize, fit: impl Fn(&T) -
     true
 }
 
-/// `f` of each of `items`, in order, spread over the available cores.
-pub(crate) fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// Apply `f` to each item and return the results in input order.
+/// Native callers can use available cores. Calls inside a worker and web calls run serially.
+pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     parallel_map_at_most(usize::MAX, items, f)
 }
 
