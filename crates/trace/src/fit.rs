@@ -1,5 +1,7 @@
 //! Loop → Bézier curves, and the pieces of that which centre lines use too.
 
+use std::borrow::Cow;
+
 use craft_geom::{Anchor, AnchorKind, Point, SubPath};
 use kurbo::ParamCurveArea;
 
@@ -133,21 +135,24 @@ pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     let n = pts.len();
     let area2: f64 = (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum();
     let flip = area2 < 0.0;
-    let mut pts = pts.to_vec();
+    let mut canonical = Cow::Borrowed(pts);
     if flip {
-        pts.reverse();
+        canonical.to_mut().reverse();
     }
-    let start = (0..n).min_by(|&i, &j| before(pts[i], pts[j])).unwrap_or(0);
-    pts.rotate_left(start);
+    let start = (0..n).min_by(|&i, &j| before(canonical[i], canonical[j])).unwrap_or(0);
+    if start != 0 {
+        canonical.to_mut().rotate_left(start);
+    }
+    let pts = canonical.as_ref();
     let mut stats = Stats::default();
-    let mut segs = fit_outline(&pts, style, &mut stats)?;
+    let mut segs = fit_outline(pts, style, &mut stats)?;
     // A fit that strayed was replaced by a plain one that nothing has checked: one that strays too
     // (a wild handle on a tiny or ragged loop) gives way to the outline's own points.
     if stats.reverted > 0 {
         let followed =
-            resample_closed(&pts, 0.5).map_or_else(|| pts.clone(), |(p, step)| if style.contour { smooth_closed(&p, style.sigma / step) } else { p });
+            resample_closed(pts, 0.5).map_or_else(|| pts.to_vec(), |(p, step)| if style.contour { smooth_closed(&p, style.sigma / step) } else { p });
         if !all_within(&sample_cubics(&segs, 0.25), &followed, 1.5) {
-            segs = polygon(&pts, style.tol);
+            segs = polygon(pts, style.tol);
         }
     }
     // A coarse fit of a tiny loop can be a single cubic. A closed editable
@@ -157,7 +162,7 @@ pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     if segs.len() < 2 {
         // Try the fewest segments that keep the loop first (see `collapsed_loop`): the whole
         // positioned outline made a looser Paths give more segments than a tighter one.
-        segs = collapsed_loop(&pts, style).unwrap_or_else(|| polygon(&pts, 0.0));
+        segs = collapsed_loop(pts, style).unwrap_or_else(|| polygon(pts, 0.0));
     }
     if style.upright {
         snap_upright(&mut segs, true, false);
@@ -175,7 +180,7 @@ pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
         })
         .sum();
     if area2.abs() > 1e-8 && fitted_area.abs() < 1e-8 {
-        segs = polygon(&pts, 0.0);
+        segs = polygon(pts, 0.0);
     }
     Some(if flip { reversed(segs) } else { segs })
 }
