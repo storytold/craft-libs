@@ -127,6 +127,8 @@ pub(super) trait ContainerPass<'a> {
     fn owner(&self, gap: f32) -> BodyOwner<'a>;
     /// Whether the container's role is a node of a tree.
     fn is_node(&self) -> bool;
+    /// Whether the container is a menu.
+    fn is_menu(&self) -> bool;
     /// The shown value when it is a `bool`.
     fn shown_bool(&self) -> Option<bool>;
     /// The binding holds a mixed value.
@@ -184,6 +186,10 @@ impl<'a, C: Container> ContainerPass<'a> for PassOf<'_, 'a, C> {
 
     fn is_node(&self) -> bool {
         matches!(C::ROLE, Role::Node(_))
+    }
+
+    fn is_menu(&self) -> bool {
+        C::ROLE == Role::MENU
     }
 
     fn shown_bool(&self) -> Option<bool> {

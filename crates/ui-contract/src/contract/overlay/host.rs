@@ -336,7 +336,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
             access::report_modal(ctx, layer.id);
         }
         if real {
-            if overlay.focus.kind == ScopeKind::Menu {
+            // The rows of a layer that plays its exit or is passive take no focus, and neither does its menu.
+            if overlay.focus.kind == ScopeKind::Menu && !layer.exiting && !overlay.passive_input {
                 focus::register_menu(ctx);
             }
             focus::pop_scope(ctx);

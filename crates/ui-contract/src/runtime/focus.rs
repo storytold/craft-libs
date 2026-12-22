@@ -303,6 +303,9 @@ pub(crate) struct State {
     pub(super) body_from: FastMap<Id, (usize, Id)>,
     /// Where the body of the container that marked a scope's body ends in `stops`: its end region and footer follow.
     pub(super) body_end: FastMap<Id, usize>,
+    /// The menu each menu layer of the pass shows and the roving group of its rows, by the layer's scope (`name_menu`):
+    /// the innermost menu container, whatever wraps it, and the first to end its body where there are several.
+    pub(super) menus: FastMap<Id, (Id, Id)>,
     pub(crate) groups: FastMap<Id, Group>,
     pub(crate) last_groups: FastMap<Id, Group>,
     /// The member each row of a roving group with `Roving::row_stops` last held the focus at, by (group, row), and a
@@ -1453,20 +1456,28 @@ pub(crate) fn held_by_root(ctx: &Context, root: Id) -> bool {
             || with(ctx, |state| state.last_stops.iter().any(|rec| rec.stop.menu && rec.stop.id == root)))
 }
 
-/// Registers the menu in the innermost open scope, a menu layer's whose body has run, as a stop when that body registered
-/// none: every row is disabled, or there is none. It stands in for the first row: the scope's opening focuses it, so
-/// Escape and the other keys are the menu's, and the focus returns from it as from a row. It stays a stop while it has
-/// the focus, also once a row can take it.
+/// Names the component `menu`, a menu container whose body has just run and whose rows are the roving group `group`, as
+/// the menu of the layer it is shown in (`State::menus`). It does nothing outside a menu's layer: an inline menu in a
+/// page, a dialog or a popover holds no keys of that layer.
+pub(crate) fn name_menu(ctx: &Context, menu: Id, group: Id) {
+    if let Some(layer) = with(ctx, |state| state.open_menu_layer()) {
+        name_menu_of(ctx, layer, menu, group);
+    }
+}
+
+fn name_menu_of(ctx: &Context, layer: Id, menu: Id, group: Id) {
+    crate::runtime::replay::journal(ctx, || (layer, menu, group), |ctx, &(layer, menu, group)| name_menu_of(ctx, layer, menu, group));
+    with(ctx, |state| {
+        state.menus.entry(layer).or_insert((menu, group));
+    });
+}
+
+/// Registers the menu of the innermost open scope, a menu's layer whose body has run, as a stop in place of its rows when
+/// none of them can take the focus (`State::register_menu`).
 pub(crate) fn register_menu(ctx: &Context) {
     take_app_widgets(ctx, None);
-    let focused = focused_stop(ctx);
-    let acts = with(ctx, |state| {
-        let Some((scope, first)) = state.open.last().copied() else { return Vec::new() };
-        let held = state.last_stops.iter().find(|rec| rec.stop.menu && rec.scope == Some(scope) && focused == Some(rec.stop.key()));
-        let body = || state.body_from.get(&scope).map(|(_, menu)| *menu).filter(|_| state.stops.len() == first);
-        let Some(menu) = held.map(|rec| rec.stop.id).or_else(body) else { return Vec::new() };
-        state.push_stop(Stop::new(menu, KeyUse::of(craft_behavior::Input::Pointer).with_moves()).menu())
-    });
+    let focused = egui_focus::focused(ctx);
+    let acts = with(ctx, |state| state.register_menu(focused));
     apply(ctx, acts);
 }
 

@@ -1,7 +1,7 @@
 //! Focus movement: Tab and F6, roving groups, initial focus, restore, programmatic requests and focus after
 //! removal. Every movement reads last pass's registrations and returns the egui changes to apply.
 
-use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedFocus, PickedIn, State, Stop, StopKey, StopRec, TabReach};
+use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, KeyUse, PickedFocus, PickedIn, State, Stop, StopKey, StopRec, TabReach};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
 use craft_behavior::nav::step;
@@ -282,6 +282,7 @@ impl State {
         self.open.clear();
         self.body_from.clear();
         self.body_end.clear();
+        self.menus.clear();
         self.slots.clear();
         // A window the last pass's cycle brought forward is its owner's to take in that pass only.
         self.brought = None;
@@ -1078,6 +1079,10 @@ impl State {
     pub(super) fn focused_menu_level(&self) -> Option<Id> {
         let rec = self.stop_of_focus()?;
         self.menu_scope(rec.scope)?;
+        // A menu that is the stop in place of its rows is the level itself; no replay registers its group again.
+        if rec.stop.menu {
+            return Some(rec.stop.id);
+        }
         let body = rec.stop.body?;
         self.groups.get(&body).or_else(|| self.last_groups.get(&body)).and_then(|group| group.owner)
     }
@@ -1126,6 +1131,50 @@ impl State {
             }
             crossed.push(menu);
         }
+    }
+
+    /// The layer whose content the scope `from` is part of, `from` included: the scopes a layer's content opens, such as
+    /// panes, are passed over.
+    fn layer_around(&self, from: Option<Id>) -> Option<Id> {
+        let mut at = from;
+        while let Some(id) = at {
+            let scope = self.scopes.get(&id).or_else(|| self.last_scopes.get(&id))?;
+            if scope.entering.is_some() {
+                return Some(id);
+            }
+            at = scope.parent;
+        }
+        None
+    }
+
+    /// The layer the running code shows its content in, when it is a menu's.
+    pub(super) fn open_menu_layer(&self) -> Option<Id> {
+        let layer = self.layer_around(self.open.last().map(|(scope, _)| *scope))?;
+        self.scopes.get(&layer).filter(|scope| scope.policy.kind == ScopeKind::Menu).map(|_| layer)
+    }
+
+    /// Registers the menu of the innermost open scope (`menus`) as a stop when the layer registered none: every row is
+    /// disabled with no reason to read, or there is none. It stands in for the first row: the scope's opening focuses it,
+    /// so Escape and the other keys are the menu's, and the focus returns from it as from a row. It stays a stop while it has the focus, also once a row can take it. A
+    /// layer that shows no menu container gets no stop. `focused` is the widget that holds egui focus.
+    pub(super) fn register_menu(&mut self, focused: Option<Id>) -> Vec<Act> {
+        if self.passive_stops > 0 {
+            return Vec::new();
+        }
+        let Some((layer, first)) = self.open.last().copied() else { return Vec::new() };
+        let Some((menu, group)) = self.menus.get(&layer).copied() else { return Vec::new() };
+        // The stop of this layer that has the focus, or had it as the pass began: egui takes the focus from a widget it
+        // draws disabled.
+        let was = match focused {
+            Some(root) => Some(self.focused.get(&root).copied().unwrap_or((root, None))),
+            None => self.focused.values().next().copied(),
+        };
+        let was = was.and_then(|key| self.last_stops.iter().find(|rec| rec.stop.key() == key && self.layer_around(rec.scope) == Some(layer)));
+        let held = focused.is_some() && was.is_some_and(|rec| rec.stop.key() == (menu, None));
+        if self.stops.len() != first && !held {
+            return Vec::new();
+        }
+        self.push_stop(Stop::new(menu, KeyUse::of(craft_behavior::Input::Pointer).with_moves()).in_body(Some(group)).menu())
     }
 
     /// The stop focus returns to when the scope `scope` closes. A scope opened while nothing held focus records its own
