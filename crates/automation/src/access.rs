@@ -254,8 +254,9 @@ impl Target {
             return false;
         }
         let Some(within) = self.within.as_deref() else { return true };
+        let mut climbed = HashSet::new();
         let mut above = tree.parent_of_key(key);
-        while let Some(ancestor) = above {
+        while let Some(ancestor) = above.filter(|ancestor| climbed.insert(*ancestor)) {
             if named(ancestor, within) {
                 return true;
             }
@@ -284,8 +285,14 @@ impl Target {
     pub fn find(&self, tree: &AccessTree) -> Result<NodeKey, String> {
         let reported: HashSet<NodeKey> = tree.keys().into_iter().collect();
         let mut matches = Vec::new();
+        // The tree comes from the app: `walked` keeps a malformed one that lists a node twice from matching it twice,
+        // and one with a loop from never ending.
+        let mut walked = HashSet::new();
         let mut pending: Vec<NodeKey> = tree.root_key().into_iter().collect();
         while let Some(key) = pending.pop() {
+            if !walked.insert(key) {
+                continue;
+            }
             if reported.contains(&key) && self.accepts(tree, key) {
                 matches.push(key);
             }

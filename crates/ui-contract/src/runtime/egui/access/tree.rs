@@ -456,13 +456,15 @@ impl AccessTree {
     /// [`AccessTree::parent_of`] for a node by key.
     pub fn parent_of_key(&self, key: NodeKey) -> Option<NodeKey> {
         let mut at = NodeId(key.0);
-        loop {
+        // A climb of more steps than the tree has nodes goes round a loop: a malformed tree, with no such ancestor.
+        for _ in 0..self.update().nodes.len() {
             let (parent, _) = self.update().nodes.iter().find(|(_, node)| node.children().contains(&at))?;
             if self.lookup(*parent)?.role() != NodeRole::GenericContainer {
                 return Some(NodeKey(parent.0));
             }
             at = *parent;
         }
+        None
     }
 }
 

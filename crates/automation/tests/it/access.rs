@@ -18,7 +18,7 @@ use craft_ui::runtime::windows::WindowHost;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
-use egui::{Pos2, ViewportId};
+use egui::{Id, Pos2, ViewportId};
 use serde_json::{Value, json};
 
 /// Two buttons and a text field named "Name", with the clicks each button got and where the pointer was.
@@ -77,6 +77,25 @@ impl Rig {
     fn counts(&self) -> [u32; 2] {
         [self.clicks[0].get(), self.clicks[1].get()]
     }
+}
+
+/// A tree the app got wrong, with a control listed twice and a loop of nodes, still answers `ui.find`: the control
+/// counts once, and the search ends.
+#[trial]
+fn a_malformed_tree_is_searched_once() {
+    let mut fx = Fixture::new(|ui| {
+        let save = Button::new("Save").show(ui).response.id;
+        let (outer, inner) = (Id::unique("outer"), Id::unique("inner"));
+        for (parent, child) in [(ui.unique_id(), save), (ui.unique_id(), outer), (outer, inner), (inner, outer), (inner, save)] {
+            ui.ctx().accesskit_node_builder(parent, |node| node.push_child(child.accesskit_id()));
+        }
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_trees();
+    fx.idle(2);
+    let find = |params: Value| access_method("ui.find", &params, &host, ViewportId::ROOT).expect("an access method");
+    assert_eq!(find(json!({"name": "Save"})).expect("one control")["name"], json!("Save"));
+    assert!(find(json!({"name": "Save", "within": "Nowhere"})).is_err_and(|error| error.starts_with(NO_CONTROL)));
 }
 
 /// A click `{control: {name}}` presses that button and no other, also for a text field named by its label, and

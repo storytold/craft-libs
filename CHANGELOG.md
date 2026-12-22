@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-automation: a malformed accessibility tree can't hang `ui.find`
+
+- `ui.find`, and input aimed at a control, visit each node of the accessibility tree once, as `ui.inspect` does. A tree that lists a control twice no longer counts it as two matches, and one with a loop no longer keeps the search running.
+- craft-ui: `AccessTree::parent_of_key` ends on a tree with a loop, with no parent.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
