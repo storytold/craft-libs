@@ -13,6 +13,9 @@ fn numbers() {
     assert_eq!(num(f64::NAN), "0");
     assert_eq!(num(f64::INFINITY), "0");
     assert_eq!(num(123456.5), "123456.5");
+    for large in [1e300, -1e300, f64::MAX] {
+        assert_eq!(num(large).parse(), Ok(large), "a finite number stays one");
+    }
     assert_eq!(point_str(1.5, -2.0), "1.5 -2");
     assert_eq!(nums(" 1 2.5\t-3 x "), [1.0, 2.5, -3.0]);
     assert_eq!(nums("1 NaN 3"), Vec::<f64>::new(), "one bad number drops the list, not just itself");
