@@ -2771,3 +2771,31 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// A list item's second `<p>` was joined to the first with a line break, and text after a sublist
+/// became an item of its own. Our own export writes both, so they didn't survive a round trip.
+#[test]
+fn a_list_items_further_paragraphs_stay_in_it() {
+    let read = |html: &str| -> Vec<(String, Option<u8>, Option<u8>)> {
+        let paras = parse(html).blocks.into_iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None });
+        paras.map(|p| (p.text(), p.list.map(|l| l.level), p.item)).collect()
+    };
+    let html = "<ol><li><p>a</p><p>b</p><ul><li>c</li><li><p>d</p>\n<p>e</p></li></ul>f</li><li>g</li></ol>";
+    let expected = [
+        ("a", Some(0), None),
+        ("b", None, Some(0)),
+        ("c", Some(1), None),
+        ("d", Some(1), None),
+        ("e", None, Some(1)),
+        ("f", None, Some(0)),
+        ("g", Some(0), None),
+    ]
+    .map(|(text, list, item)| (text.to_string(), list, item));
+    assert_eq!(read(html), expected);
+    // And again from what the export writes of it.
+    let written = export(&import(html));
+    assert_eq!(read(&written), expected, "{written}");
+    // Text around another block is still one paragraph with it, and so is code.
+    assert_eq!(read("<ul><li>a<div>b</div>c</li></ul>"), [("a\nb\nc".to_string(), Some(0), None)]);
+    assert_eq!(read("<ul><li><p>a</p><p>b</p><pre>x\ny</pre></li></ul>"), [("a".to_string(), Some(0), None), ("b\nx\ny".to_string(), None, Some(0))]);
+}

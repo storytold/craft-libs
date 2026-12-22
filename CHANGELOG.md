@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-html: a list item's further paragraphs stay paragraphs of it
+
+- Import: a second `<p>` in a list item was joined to the first with a line break. It is now an unnumbered paragraph of that item, as from OpenDocument and Markdown.
+- Text after a sublist became a new item with its own bullet or number. It is now a paragraph of the item the sublist is in.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

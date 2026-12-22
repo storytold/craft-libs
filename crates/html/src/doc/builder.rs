@@ -180,6 +180,8 @@ pub(super) struct Builder<'r> {
     para: Option<Para>,
     /// The current paragraph continues a list item (joins the previous paragraph).
     para_cont: bool,
+    /// The open paragraph is a `<p>`, not text straight in another block.
+    para_own: bool,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
     /// Whether the current paragraph's first / last text was read with preserved white space
@@ -590,6 +592,7 @@ impl<'r> Builder<'r> {
             stack: Vec::new(),
             para: None,
             para_cont: false,
+            para_own: false,
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
@@ -689,6 +692,7 @@ impl<'r> Builder<'r> {
             if self.page && !spaced {
                 p.spacing.line = Some(LineSpacing::Multiple(1.0));
             }
+            self.para_own = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline).is_some_and(|e| e.name == "p");
             if let (Some((o, _)), Some(li)) = (list_level, li_at) {
                 p.list = Some(ListInfo { ordered: o, level: lists.saturating_sub(1).min(8) as u8, start: 1, ..Default::default() });
                 self.para_cont = self.stack.get(li).is_some_and(|e| e.used);
@@ -752,13 +756,26 @@ impl<'r> Builder<'r> {
             // Whitespace-only text between blocks.
             return;
         }
-        let cont = std::mem::take(&mut self.para_cont);
-        let level = p.list.map(|l| l.level);
+        // A later paragraph of a list item has no number of its own.
+        let level = p.list.filter(|_| std::mem::take(&mut self.para_cont)).map(|l| l.level);
+        let own = self.para_own;
         let c = self.container();
-        if cont
-            && let Some(FBlock::Para(prev)) = c.last_mut()
-            && prev.list.is_some()
-            && prev.list.map(|l| l.level) == level
+        let prev = match c.last_mut() {
+            Some(FBlock::Para(prev)) => Some(prev),
+            _ => None,
+        };
+        // A `<p>` stays a paragraph of the item, and so does text after another such paragraph or
+        // a sublist. The writers have no way to put the other kinds in an item.
+        if let Some(level) = level
+            && p.kind == Kind::Normal
+            && (own || !prev.as_ref().is_some_and(|prev| prev.list.is_some_and(|l| l.level == level)))
+        {
+            p.list = None;
+            p.item = Some(level);
+            p.spacing.left = Some(p.spacing.left.unwrap_or(0.0) + (f32::from(level) + 1.0) * 36.0);
+            p.spacing.first.get_or_insert(0.0);
+        } else if let Some(level) = level
+            && let Some(prev) = prev.filter(|prev| prev.list.map(|l| l.level).or(prev.item).is_some_and(|l| l >= level))
         {
             let prev_bg = prev.extra.as_ref().and_then(|x| x.shading);
             let cont_bg = p.extra.as_ref().and_then(|x| x.shading);
