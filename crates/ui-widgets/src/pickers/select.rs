@@ -176,7 +176,7 @@ impl<'a> ListActions<'a> {
 /// value, Enter or a click picks, and Escape, Alt+Up or a press outside close it and put the value back. Closed, the
 /// arrow keys, Home and End step the pick through the stepped entries ([`Entry::stepped`]), and so does the wheel over
 /// the field, open or closed, one entry a notch; from a value that is none of them, forward lands on the first and back
-/// on the last; with [`no_wheel_when_focused`](Select::no_wheel_when_focused) the wheel steps it only while the select
+/// on the last, or on the neighbours [`unlisted_between`](Select::unlisted_between) names; with [`no_wheel_when_focused`](Select::no_wheel_when_focused) the wheel steps it only while the select
 /// has no focus and its list is closed, and [`no_wheel_picking`](Select::no_wheel_picking) disables wheel picks and
 /// previews on the face whether the list is open or closed. The open list still scrolls normally. The field is as wide
 /// as its widest entry, placeholder or mixed word, at least a
@@ -316,7 +316,12 @@ pub struct Select<'a, T: Value + 'static> {
     /// The notches the wheel turned over the open list this pass, as a count and whether forward; the list steps them
     /// over the entries its search query leaves shown and leads with the entry they reach.
     wheeled: Option<(usize, bool)>,
+    /// The entries a step back and a step forward land on from a value that is none of the entries.
+    unlisted_steps: Option<Neighbours>,
 }
+
+/// The positions of the entries a step back and a step forward land on; `None` holds the value.
+type Neighbours = (Option<usize>, Option<usize>);
 
 impl<'a, T: Value + 'static> Select<'a, T> {
     /// A select named `label` over `value`, choosing among `entries`.
@@ -353,8 +358,26 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             named_by: None,
             described_by: None,
             wheeled: None,
+            unlisted_steps: None,
         }
         .label(label)
+    }
+
+    /// A value that is none of the entries sits between two of them (a zoom between a zoom list's steps): from it a
+    /// step back (the Up key, a wheel notch back) lands on the entry at `back` and a step forward on the entry at
+    /// `forward`, both positions in the entries; `None`, or an entry that is not stepped, leaves the value where it
+    /// is. Home and End still reach the first and the last stop. Without this, forward lands on the first stop and
+    /// back on the last.
+    #[must_use]
+    pub fn unlisted_between(mut self, back: Option<usize>, forward: Option<usize>) -> Self {
+        self.unlisted_steps = Some((back, forward));
+        self
+    }
+
+    /// The neighbours `value` steps to: those of [`unlisted_between`](Select::unlisted_between) while it is set and
+    /// none of the entries.
+    fn neighbours(&self, value: Option<&T>) -> Option<Neighbours> {
+        self.unlisted_steps.filter(|_| value.is_some() && self.position(value).is_none())
     }
 
     fn position(&self, value: Option<&T>) -> Option<usize> {
@@ -443,7 +466,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             if cx.in_wheel_run() {
                 cx.commit();
             }
-            if let Some(to) = step(stops, self.position(cx.value()), mv) {
+            if let Some(to) = step(stops, self.position(cx.value()), self.neighbours(cx.value()), mv) {
                 self.pick(cx, to);
             }
         }
@@ -478,22 +501,38 @@ fn label_box(cx: &StyleCx<'_>) -> SurfaceLook {
 }
 
 /// The stop a move over the closed field reaches: `stops` are the positions of the stepped entries and `from` the
-/// position of the current value.
-fn step(stops: &[usize], from: Option<usize>, mv: NavMove) -> Option<usize> {
+/// position of the current value, which steps to `unlisted` while it has no position.
+fn step(stops: &[usize], from: Option<usize>, unlisted: Option<Neighbours>, mv: NavMove) -> Option<usize> {
     match mv {
-        NavMove::Up | NavMove::Back => step_stop(stops, from, false),
-        NavMove::Down | NavMove::Forward => step_stop(stops, from, true),
+        NavMove::Up | NavMove::Back => one_step(stops, from, unlisted, false),
+        NavMove::Down | NavMove::Forward => one_step(stops, from, unlisted, true),
         NavMove::Start => stops.first().copied(),
         NavMove::End => stops.last().copied(),
         _ => None,
     }
 }
 
-/// The stop the wheel's `notches` (a count and whether forward) reach from the entry at `from`, stepping only over the
-/// stops `shown` keeps; none when that is a stop `shown` drops (the start, hidden, with nowhere to step to).
-fn wheel_target(stops: &[usize], from: Option<usize>, (count, forward): (usize, bool), shown: impl Fn(usize) -> bool) -> Option<usize> {
+/// The stop one step from the entry at `from`, toward the end when `forward`. A value with no position steps to its
+/// `unlisted` neighbour where it has them, holding where that is none or no stop; else as [`step_stop`] steps it.
+fn one_step(stops: &[usize], from: Option<usize>, unlisted: Option<Neighbours>, forward: bool) -> Option<usize> {
+    match (from, unlisted) {
+        (None, Some((back, ahead))) => (if forward { ahead } else { back }).filter(|at| stops.contains(at)),
+        _ => step_stop(stops, from, forward),
+    }
+}
+
+/// The stop the wheel's `notches` (a count and whether forward) reach from the entry at `from`, or from between the
+/// `unlisted` neighbours, stepping only over the stops `shown` keeps; none when that is a stop `shown` drops (the
+/// start, hidden, with nowhere to step to).
+fn wheel_target(
+    stops: &[usize],
+    from: Option<usize>,
+    unlisted: Option<Neighbours>,
+    (count, forward): (usize, bool),
+    shown: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let stops: Vec<usize> = stops.iter().copied().filter(|&at| Some(at) == from || shown(at)).collect();
-    (0..count).fold(from, |to, _| step_stop(&stops, to, forward)).filter(|&at| shown(at))
+    (0..count).fold(from, |to, _| one_step(&stops, to, unlisted, forward)).filter(|&at| shown(at))
 }
 
 impl<T: Value + 'static> Component for Select<'_, T> {
@@ -619,7 +658,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     // The list steps them once it knows which entries its search query leaves shown.
                     self.wheeled = Some(notches);
                 } else {
-                    let to = wheel_target(&stops, self.position(cx.value()), notches, |_| true);
+                    let to = wheel_target(&stops, self.position(cx.value()), self.neighbours(cx.value()), notches, |_| true);
                     if let Some(value) = to.and_then(|to| self.entries[to].value()) {
                         cx.wheel_run(wheel.phase, Some(value.clone()));
                     }
@@ -693,6 +732,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let name = cx.label();
         let words = cx.words::<PickerWords>();
         let held = self.position(cx.value());
+        let unlisted = self.neighbours(cx.value());
         let notches = self.wheeled.take();
         let stops = step_stops(entries);
         let (searchable, dress, picture) =
@@ -750,7 +790,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };
             // The wheel steps over the entries the search query leaves shown, so each notch reaches a row to lead with.
             let wheeled = notches.and_then(|notches| {
-                wheel_target(&stops, held, notches, |at| query.trim().is_empty() || kept(at) || matcher.score(labels[at].as_str()).is_some())
+                wheel_target(&stops, held, unlisted, notches, |at| {
+                    query.trim().is_empty() || kept(at) || matcher.score(labels[at].as_str()).is_some()
+                })
             });
             // The reveal is a one-shot request: made on the opening pass and on a wheel step only, it does not fight
             // the keys after; the wheel's entry leads, so Enter picks it, also on the pass that opens the list.
@@ -786,7 +828,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         });
         let (events, state) = events.unzip();
         // A list that did not show this pass has no query to hide the entry.
-        let (lead, wheeled) = state.unwrap_or_else(|| (None, notches.and_then(|notches| wheel_target(&stops, held, notches, |_| true))));
+        let (lead, wheeled) = state.unwrap_or_else(|| (None, notches.and_then(|notches| wheel_target(&stops, held, unlisted, notches, |_| true))));
         if acted {
             popup.close(cx);
         }

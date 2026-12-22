@@ -1,14 +1,15 @@
 //! The panes of Save for Web: the view tabs, the animation row, the zoom row and the preview panes with their captions.
 
 use super::{
-    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
-    download_seconds, four_up_variants,
+    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_MENU_RULES_AFTER,
+    ZOOM_RANGE, ZOOM_STEPS, ZoomWords, download_seconds, four_up_variants,
 };
 use crate::buttons::Button;
 use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
-use crate::display::{Shade, Text};
+use crate::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, Trigger, clicked};
+use crate::display::{Divider, Shade, Text};
 use crate::layout_components::{Row, Stack};
+use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{PreviewPane, PreviewState, PreviewView, PreviewZoom};
 use crate::pickers::Select;
 use crate::primitives::{ContentPainterCx, StrokeWidth, TextRun};
@@ -81,10 +82,35 @@ pub(super) struct SliceClick {
 struct Reported {
     moved: Option<PreviewView>,
     shown: Option<PreviewView>,
+    /// Whether the pane that gave `shown` has a picture, so a fitting `shown` carries the fitted zoom.
+    pictured: bool,
     clicked: Option<WebPane>,
     variant: Option<VariantChoice>,
     refit: bool,
     slice: Option<SliceClick>,
+    /// A zoom picked in a pane's menu.
+    zoom: Option<ZoomPick>,
+}
+
+/// A zoom the zoom list or a pane's zoom menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZoomPick {
+    /// One of the steps, in percent.
+    Percent(u16),
+    /// The picture's pixels at one point each.
+    Actual,
+    /// The whole picture in the panes.
+    FitInView,
+    /// The whole picture in the panes; the list only.
+    FitOnScreen,
+    /// A zoom that is none of the steps, as its bits: the list's face shows it. Two such zooms differ, so a change from
+    /// one to another reads as a change of the list's value.
+    Unlisted(u32),
+    /// A fit a pane has laid out, as the bits of its zoom: the list's face shows the zoom. It is no step, even at a
+    /// step's zoom, so a pick of that step leaves the fit for the fixed zoom, and neither is the other's value.
+    Fitted(u32),
+    /// A fit with no picture laid out, which has no zoom yet: the list's face shows Fit in View.
+    Fitting,
 }
 
 pub(super) struct VariantChoice {
@@ -107,7 +133,112 @@ pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut 
     }
     play_row(ui, panes, live);
     zoom_row(ui, panes, live, browser);
-    pane_grid(ui, panes, live, slice)
+    let variant = pane_grid(ui, panes, live, slice);
+    zoom_list(ui, panes, live);
+    variant
+}
+
+/// The zoom `percent` as the zoom list and menu show it.
+fn percent_label(words: &ZoomWords, units: &Units, percent: f64) -> Label {
+    Label::from(words.zoom_percent.fill(&[("n", units.number(percent, 0..=1).as_str())]))
+}
+
+/// The view the panes share after `pick`, or none for a pick that names no zoom.
+fn zoomed(shared: &PreviewView, pick: ZoomPick) -> Option<PreviewView> {
+    match pick {
+        ZoomPick::Percent(percent) => Some(shared.zoomed_to(step_zoom(percent))),
+        ZoomPick::Actual => Some(PreviewView::new(CanvasTransform::new(1.0, Vec2::ZERO)).zoom_range(ZOOM_RANGE)),
+        // Fit on Screen is not measured apart from Fit in View in this dialog: both fit the panes.
+        ZoomPick::FitInView | ZoomPick::FitOnScreen => Some(PreviewView::fitting().zoom_range(ZOOM_RANGE)),
+        ZoomPick::Unlisted(_) | ZoomPick::Fitted(_) | ZoomPick::Fitting => None,
+    }
+}
+
+/// The zoom a pick of the step `percent` sets.
+fn step_zoom(percent: u16) -> f32 {
+    f32::from(percent) / 100.0
+}
+
+/// How far from a step, in percentage points, a zoom still steps as that step does.
+const STEP_REACH: f32 = 0.01;
+
+/// The step the panes' zoom is, `Unlisted` for any other zoom, `Fitted` for the zoom of a fit, or `Fitting` while the
+/// panes have no zoom. Only the zoom a pick of a step sets is that step: a zoom beside it is another value, so a zoom
+/// set there during a wheel run from the step reads as a change of the list's value and ends the run.
+fn current_pick(zoom: Option<f32>, fit: bool) -> ZoomPick {
+    let Some(zoom) = zoom else { return ZoomPick::Fitting };
+    if fit {
+        return ZoomPick::Fitted(zoom.to_bits());
+    }
+    ZOOM_STEPS.iter().copied().find(|step| step_zoom(*step).to_bits() == zoom.to_bits()).map_or(ZoomPick::Unlisted(zoom.to_bits()), ZoomPick::Percent)
+}
+
+/// The positions among the steps of the step below `zoom` and the step above it, where there is one. A zoom within
+/// `STEP_REACH` of a step shows as that step, so it moves to the steps beside that one.
+fn steps_around(zoom: f32) -> (Option<usize>, Option<usize>) {
+    let percent = zoom * 100.0;
+    let above = ZOOM_STEPS.iter().position(|step| f32::from(*step) > percent + STEP_REACH);
+    let below = ZOOM_STEPS.iter().rposition(|step| f32::from(*step) < percent - STEP_REACH);
+    (below, above)
+}
+
+/// The zoom list at the foot of the panes: the steps, a rule, Actual Pixels, Fit in View and Fit on Screen. A pick
+/// zooms every pane, as they share one view.
+fn zoom_list(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live) {
+    let words = &Env::of(ui).words::<ZoomWords>();
+    let mut entries: Vec<Entry<ZoomPick>> =
+        ZOOM_STEPS.iter().map(|step| Entry::new(ZoomPick::Percent(*step), percent_label(words, panes.units, f64::from(*step)))).collect();
+    entries.push(Entry::separator());
+    entries.push(Entry::new(ZoomPick::Actual, words.actual_pixels.clone()));
+    entries.push(Entry::new(ZoomPick::FitInView, words.fit_in_view.clone()));
+    entries.push(Entry::new(ZoomPick::FitOnScreen, words.fit_on_screen.clone()));
+    let current = current_pick(live.zoom(), live.shared.fit);
+    let (unlisted, (below, above)) = match live.zoom() {
+        // The steps lead the entries, so a step's position among them is its entry's. A zoom between two steps moves
+        // to the nearer step on each side, not to an end of the list.
+        // The percent is the product the title shows, so the two round alike.
+        Some(zoom) => (percent_label(words, panes.units, f64::from(zoom) * 100.0), steps_around(zoom)),
+        None => (words.fit_in_view.clone(), (None, None)),
+    };
+    Row::new().id_salt("zoom-list").show(ui, |ui, _| {
+        // Only a pick applies: the rows the keys pass in the open list are proposals, which Escape takes back.
+        if let Some(pick) = Select::new(words.zoom_level.clone(), Bind::given(current), &entries)
+            .unlisted_label(unlisted.clone())
+            .unlisted_between(below, above)
+            .lists_every_option()
+            .id_salt("zoom-list")
+            .show(ui)
+            .events
+            .committed()
+            .copied()
+            && let Some(view) = zoomed(&live.shared, pick)
+        {
+            live.view_to(view);
+        }
+    });
+}
+
+/// The zoom menu a context request on a pane opens: the steps with rules after 66 % and 100 %, a rule, Actual
+/// Pixels and Fit in View. Returns the pick.
+fn pane_menu(ui: &mut Ui, words: &ZoomWords, units: &Units, pane: &egui::Response) -> Option<ZoomPick> {
+    let mut picked = None;
+    let _ = Menu::new(words.zoom_menu.clone()).opened_by(pane, Trigger::Context).show(ui, |ui, _| {
+        for step in ZOOM_STEPS {
+            if MenuItem::new(percent_label(words, units, f64::from(step))).show(ui).ran {
+                picked = Some(ZoomPick::Percent(step));
+            }
+            if ZOOM_MENU_RULES_AFTER.contains(&step) {
+                Divider::horizontal().show(ui);
+            }
+        }
+        Divider::horizontal().show(ui);
+        for (label, pick) in [(&words.actual_pixels, ZoomPick::Actual), (&words.fit_in_view, ZoomPick::FitInView)] {
+            if MenuItem::new(label.clone()).show(ui).ran {
+                picked = Some(pick);
+            }
+        }
+    });
+    picked
 }
 
 /// Play or Pause and the frame readout, for an animation of two frames or more.
@@ -135,7 +266,7 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
     let words = panes.words;
     Row::new().wrap(true).id_salt("zoom").show(ui, |ui, _| {
         if clicked(&Button::new(words.fit.clone()).id_salt("fit").show(ui)) {
-            live.shared = PreviewView::fitting().zoom_range(ZOOM_RANGE);
+            live.view_to(PreviewView::fitting().zoom_range(ZOOM_RANGE));
         }
         if let Some(view) = PreviewZoom::new(&live.shared).show(ui).view {
             live.shared = view;
@@ -189,9 +320,15 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     }
     // In a measuring run the panes are not at their size, so what they fitted to it is not what they show.
     if !crate::runtime::measure::active(ui.ctx())
-        && let Some(view) = reported.moved.or(reported.shown)
+        && let Some(view) = reported.moved.clone().or(reported.shown)
     {
         live.shared = view;
+        // A view a gesture returned to fit is laid out in the next pass.
+        live.fit_laid_out = reported.moved.is_none() && reported.pictured;
+    }
+    // A zoom picked in a pane's menu applies over the view the panes showed.
+    if let Some(view) = reported.zoom.and_then(|pick| zoomed(&live.shared, pick)) {
+        live.view_to(view);
     }
     if reported.refit {
         live.pending_variant = None;
@@ -223,6 +360,9 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
             });
         }
         let shown = preview.show(ui);
+        if let Some(pick) = pane_menu(ui, &Env::of(ui).words::<ZoomWords>(), panes.units, &shown.response) {
+            reported.zoom = Some(pick);
+        }
         reported.refit |= shown.double_clicked;
         let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
         let add = mods.shift;
@@ -244,8 +384,11 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         if reported.moved.is_none() {
             reported.moved = shown.view;
         }
-        if shown.response.rect.is_positive() {
-            reported.shown.get_or_insert(shown.shown);
+        // The first pane with a picture gives the view; one that still waits gives it only while no pane has a picture.
+        let pictured = matches!(state, PreviewState::Ready(_));
+        if shown.response.rect.is_positive() && (reported.shown.is_none() || (pictured && !reported.pictured)) {
+            reported.shown = Some(shown.shown);
+            reported.pictured = pictured;
         }
         Stack::new().gap(Gap::Tight).id_salt("caption").show(ui, |ui, _| {
             Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);

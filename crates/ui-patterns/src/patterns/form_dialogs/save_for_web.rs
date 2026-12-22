@@ -95,6 +95,15 @@ const LONGEST_WAIT: f64 = 1.0;
 /// The widest percent the Percent row and the Percent unit allow.
 const MAX_PERCENT: f64 = 1000.0;
 
+/// The zoom list's steps, in percent: the list at the foot of the panes and a pane's menu offer them in this order.
+const ZOOM_STEPS: [u16; 14] = [6, 12, 25, 33, 50, 66, 100, 200, 300, 400, 600, 1000, 1200, 1600];
+
+/// The steps a pane's zoom menu puts a rule after.
+const ZOOM_MENU_RULES_AFTER: [u16; 2] = [66, 100];
+
+/// The salt of the slot that holds the zoom the title shows, under the dialog's id.
+const ZOOM_SLOT: &str = "save-for-web-zoom";
+
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 
@@ -103,6 +112,24 @@ const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
 
 /// The least size the user can resize the dialog to, in points: two panes beside the settings column.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
+
+// Keep the zoom words separate so existing exhaustive SaveForWebWords literals remain valid.
+craft_ui::words! {
+    /// The words of the zoom list, a pane's zoom menu and the zoom in the title.
+    struct ZoomWords {
+        /// The zoom list at the foot of the panes.
+        zoom_level: "saveForWeb.zoomLevel" = "Zoom Level";
+        /// The zoom menu a context request on a pane opens.
+        zoom_menu: "saveForWeb.zoomMenu" = "Zoom";
+        /// `{n}`: a zoom in percent.
+        zoom_percent: template "saveForWeb.zoomPercent" = "{n}%";
+        actual_pixels: "saveForWeb.actualPixels" = "Actual Pixels";
+        fit_in_view: "saveForWeb.fitInView" = "Fit in View";
+        fit_on_screen: "saveForWeb.fitOnScreen" = "Fit on Screen";
+        /// The window title with the panes' zoom; `{zoom}`: the zoom in percent.
+        title_zoom: template "saveForWeb.titleZoom" = "Save for Web ({zoom}%)";
+    }
+}
 
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
@@ -330,6 +357,9 @@ struct Live {
     link: LinkedSize,
     view: WebView,
     shared: PreviewView,
+    /// Whether a pane laid a picture out in the fitting `shared`, so its zoom is the fitted one; a fitting view no pane
+    /// has shown a picture in carries a zoom that stands for none.
+    fit_laid_out: bool,
     selected: WebPane,
     frame: u32,
     playing: bool,
@@ -374,6 +404,7 @@ impl Default for Live {
             link: LinkedSize::new(PixelSize::new(1, 1)),
             view: WebView::default(),
             shared: PreviewView::fitting().zoom_range(ZOOM_RANGE),
+            fit_laid_out: false,
             selected: WebPane::Encoded(0),
             frame: 0,
             playing: false,
@@ -397,6 +428,17 @@ impl Live {
     /// The state of a dialog that opens now: the document `size` and, when saved, the last view.
     fn open(size: PixelSize, saved: Option<&Last>) -> Self {
         Live { started: true, link: LinkedSize::new(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
+    }
+
+    /// Sets the view the panes share from outside them: a fitting one has no zoom until a pane lays a picture out in it.
+    fn view_to(&mut self, view: PreviewView) {
+        self.shared = view;
+        self.fit_laid_out = false;
+    }
+
+    /// The zoom the panes show, or none while they fit a picture none of them has laid out yet.
+    fn zoom(&self) -> Option<f32> {
+        (!self.shared.fit || self.fit_laid_out).then_some(self.shared.transform.scale)
     }
 
     /// Puts back the size from when the dialog opened and asks for new encodes.
@@ -426,7 +468,7 @@ impl Live {
         for input in inputs {
             match input {
                 WebInput::Speed(kbps) => self.speed = *kbps,
-                WebInput::Zoom(None) => self.shared = PreviewView::fitting().zoom_range(ZOOM_RANGE),
+                WebInput::Zoom(None) => self.view_to(PreviewView::fitting().zoom_range(ZOOM_RANGE)),
                 WebInput::Zoom(Some(scale)) => self.shared = self.shared.zoomed_to(*scale),
                 WebInput::Selection(colors) => {
                     let cells: Vec<usize> = palette
@@ -552,6 +594,8 @@ impl WebPictures {
 /// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, and a double click fits. A plain click
 ///   on a ready 4-Up alternative adopts its settings unless it hits an explicit slice. Other slice clicks select the
 ///   slice, and Shift adds or removes it. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
+///   The Zoom Level list below the panes and a pane's context menu offer the zoom steps, Actual Pixels and Fit in View
+///   (the list also Fit on Screen), and the title carries the zoom: "Save for Web (100%)".
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
@@ -716,10 +760,19 @@ impl<'a> SaveForWebDialog<'a> {
         let units = env.units();
         let hint = zoom_hint(&env, &words);
 
+        // The title carries the zoom the panes showed in the last pass; the panes report it only after the title is set.
+        // The slot is keyed by the id this dialog takes, so two dialogs shown from one scope each have their own. The
+        // read names no owner: it leaves the slot with the owner the write below gave it.
+        let zoom_key = super::form::next_dialog_id(ui).with(ZOOM_SLOT);
+        let shown_zoom = with_shown(ui.ctx(), zoom_key, zoom_key, |zoom: &mut Option<f32>| *zoom);
+        let title = shown_zoom.map_or_else(
+            || words.title.clone(),
+            |scale| Label::from(env.words::<ZoomWords>().title_zoom.fill(&[("zoom", units.number(f64::from(scale) * 100.0, 0..=1).as_str())])),
+        );
         // PLAN: `FormDialog::enter_confirms` is fixed before the body runs, so it cannot follow the Optimize rows' state,
         // which lives in the body's memory slot; the body's validity gives the same result: while the rows are open the
         // dialog cannot be accepted and Enter is the rows' OK.
-        let mut form = FormDialog::new(words.title.clone(), options)
+        let mut form = FormDialog::new(title, options)
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
@@ -983,6 +1036,18 @@ impl<'a> SaveForWebDialog<'a> {
             None
         };
         let result = finish.map(|(accepted, path)| result_of(accepted, path, pixels, live.view, remember));
+        // A fitting view with no picture laid out has no zoom to show: the title keeps the one it has.
+        let zoom_now = if live.started && !crate::runtime::measure::active(ui.ctx()) { live.zoom() } else { None };
+        let ended = shown.closed.is_some() || result.is_some();
+        // The slot is the dialog's, so it goes with the dialog when a host stops showing it without a close or a result.
+        let zoom_changed = with_shown(ui.ctx(), shown.response.id, shown.response.id.with(ZOOM_SLOT), |zoom: &mut Option<f32>| {
+            let next = if ended { None } else { zoom_now.or(*zoom) };
+            std::mem::replace(zoom, next) != next
+        });
+        if zoom_changed && !ended {
+            // The title reads the zoom in the next pass, so a change needs that pass.
+            crate::runtime::frame::request_repaint(ui.ctx());
+        }
         let palette = palette_of(&pictures, live.selected);
         SaveForWebOutput {
             response: shown.response,
