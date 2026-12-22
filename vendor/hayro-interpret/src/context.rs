@@ -445,7 +445,7 @@ impl<'a> Context<'a> {
             Some(true)
         });
         if entered == Some(false) {
-            warn!("form XObject or tiling pattern draws itself; the inner drawing is skipped");
+            warn!("form XObject draws itself; the inner drawing is skipped");
             return false;
         }
         true

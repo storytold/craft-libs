@@ -391,17 +391,20 @@ fn a_type3_font_draws_with_the_font_list_it_was_found_in() {
 
 #[test]
 fn a_tiling_pattern_that_paints_itself_leaves_the_rest_of_the_page() {
-    // The cell fills with its own pattern twice. Nested to the depth limit that spends the page's
-    // nested paints, and the form inside the form drawn after it is lost.
+    // The cell fills with its own pattern: nested to the depth limit two fills spend the page's
+    // nested paints, and so do as many skipped fills as it has, if they count. The form inside
+    // the form drawn after it is then lost.
     let own = "<< /Pattern << /P 5 0 R >> >>";
-    let twice = "/Pattern cs /P scn 0 0 10 10 re f 0 0 10 10 re f";
-    let pdf = pdf(
-        "<< /Pattern << /P 5 0 R >> /XObject << /F 6 0 R /Inner 7 0 R >> >>",
-        "/Pattern cs /P scn 0 0 10 10 re f /F Do",
-        &[tiling(own, twice), form("/Inner Do"), form(SQUARE)],
-    );
-    let (drawn, _) = draw(&pdf, false);
-    assert_eq!(drawn.paths, 2);
+    for fills in [2, crate::context::MAX_NESTED_PAINTS as usize] {
+        let cell = format!("/Pattern cs /P scn {}", "0 0 10 10 re f ".repeat(fills));
+        let pdf = pdf(
+            "<< /Pattern << /P 5 0 R >> /XObject << /F 6 0 R /Inner 7 0 R >> >>",
+            "/Pattern cs /P scn 0 0 10 10 re f /F Do",
+            &[tiling(own, &cell), form("/Inner Do"), form(SQUARE)],
+        );
+        let (drawn, _) = draw(&pdf, false);
+        assert_eq!(drawn.paths, 2, "{fills} fills");
+    }
 }
 
 #[test]

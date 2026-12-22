@@ -311,6 +311,13 @@ impl<'a> TilingPattern<'a> {
         initial_transform: Affine,
         is_stroke: bool,
     ) -> Option<()> {
+        // Craft patch (shared resources): a cell whose resources name its own pattern reaches it
+        // again; it is skipped there, as a form inside itself is, before it counts as a paint.
+        let id = self.stream.obj_id();
+        if self.forms_drawing.contains(&id) {
+            warn!("tiling pattern paints itself; the inner painting is skipped");
+            return None;
+        }
         // PdfCraft patch: a tiling pattern can paint itself (directly, or through resources it
         // inherits when its own are missing), which recursed until the stack overflowed. Bound
         // the nesting like XObjects do, tighter because every level rasterizes a tile.
@@ -332,14 +339,9 @@ impl<'a> TilingPattern<'a> {
             self.nesting_depth,
         );
 
-        // Craft patch (shared resources): a cell whose resources name its own pattern reaches it
-        // again; it is skipped there, as a form inside itself is.
-        let id = Some(self.stream.obj_id());
-        if !context.enter_form(id) {
-            return None;
-        }
+        context.enter_form(Some(id));
         let drawn = self.interpret_cell_once(&mut context, device, initial_transform, is_stroke);
-        context.leave_form(id);
+        context.leave_form(Some(id));
         drawn
     }
 
