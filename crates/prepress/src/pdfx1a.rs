@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::flatten::pdf::ReadOptions;
 use crate::flatten::{
-    FlattenDocumentError, FlattenDocumentOptions, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenTotals, flatten_document,
-    flatten_pages,
+    FlatRegion, FlattenDocumentError, FlattenDocumentOptions, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenTotals, RegionKind,
+    flatten_document, flatten_pages,
 };
 use craft_pdf::syntax::content::UntypedIter;
 use craft_pdf::syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
@@ -78,8 +78,8 @@ pub struct X1aFile {
 
 /// [`flatten_x1a`] with the flattener's settings, for the pages `opts` lists. The PDF version and
 /// the PDF/X keys of `opts` are ignored: they are PDF/X-1a's. `graphics` names each page of
-/// `pdf`, by its index, and its graphics for errors. `progress(done, total)` is called after each
-/// page.
+/// `pdf`, by its index, and its graphics for errors. Also fails when art has to become a picture
+/// and the settings give no usable resolution. `progress(done, total)` is called after each page.
 pub fn flatten_x1a_pages(
     pdf: &[u8],
     opts: &FlattenPagesOptions,
@@ -88,6 +88,11 @@ pub fn flatten_x1a_pages(
 ) -> Result<X1aFile, String> {
     let opts = FlattenPagesOptions { version: PdfVersion::Pdf14, pdfx_version: Some(VERSION.into()), pdfx_conformance: None, ..opts.clone() };
     let flattened = flatten_pages(pdf, &opts, progress).map_err(flatten_failed)?;
+    let missing = |r: &FlatRegion| matches!(&r.kind, RegionKind::Raster(picture) if picture.ppi <= 0.0);
+    if let Some((page, _)) = flattened.1.regions.iter().find(|(_, page)| page.regions.iter().any(missing)) {
+        let label = graphics.get(*page).map_or_else(|| page.saturating_add(1).to_string(), |g| g.label.clone());
+        return Err(format!("PDF/X-1a: art on page {label} has to become a picture, and the settings give no usable resolution for it"));
+    }
     let mut file = finalize(flattened, graphics)?;
     let dropped = FlattenTotals { dropped_inks: file.report.totals.dropped_inks, ..FlattenTotals::default() };
     file.warnings.splice(0..0, flatten_warnings(&dropped, 0.0));

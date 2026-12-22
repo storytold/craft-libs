@@ -160,7 +160,8 @@ pub struct PageRegions {
     /// The list has every other overprinting shape that touches converted art, or any art when it converts
     /// itself, except for solid colors that name only process inks, each at 100%, such as black
     /// text: those print right. In the last case it has every overprinting shape that touches the
-    /// picture. Boxes are compared, with a point to spare, so it can name art that prints right.
+    /// picture. Boxes are compared, with a point to spare, so it can name art that prints right. On
+    /// a page with too much art to compare it has all overprinting art.
     pub overprints: Vec<ConvertedOverprint>,
 }
 
@@ -287,8 +288,9 @@ fn mask_fades(mask: &Mask, notes: &PageNotes) -> bool {
             Item::Group(g) => g.mask.as_deref().is_some_and(|m| mask_fades(m, notes)) || g.children.iter().any(|c| changes(c, luminosity, notes)),
         }
     }
-    let flat = mask.transfer.as_ref().is_some_and(|t| t.iter().all(|v| Some(v) == t.first()));
-    !flat && mask.group.children.iter().any(|c| changes(c, mask.kind == MaskKind::Luminosity, notes))
+    // A transfer function that leaves two values makes steps of any change.
+    let steps = mask.transfer.as_ref().is_some_and(|t| t.iter().collect::<BTreeSet<_>>().len() <= 2);
+    !steps && mask.group.children.iter().any(|c| changes(c, mask.kind == MaskKind::Luminosity, notes))
 }
 
 impl Leaf {
@@ -474,13 +476,35 @@ pub(super) struct Picture {
 /// anti-aliasing, a hairline and the rounding of a file's coordinates add to them.
 const TOUCHES: f64 = 1.0;
 
+/// Comparisons of two boxes [`overprints`] makes on a page.
+const MAX_BOX_TESTS: usize = 500_000_000;
+
 /// The overprinting art of the page that isn't sure to print the right amounts
 /// ([`PageRegions::overprints`]).
-fn overprints(list: &DisplayList, spots: &Spots<'_>, flat: &Flattened, trace: &Trace) -> Vec<ConvertedOverprint> {
-    let mut found = Vec::new();
+fn overprints(list: &DisplayList, spots: &Spots<'_>, flat: &Flattened, trace: &Trace, tests: usize) -> Vec<ConvertedOverprint> {
     if !spots.may_convert() {
-        return found;
+        return Vec::new();
     }
+    compared_overprints(list, spots, flat, trace, tests).unwrap_or_else(|| {
+        // More art than can be compared: all that overprints.
+        let mut all = Vec::new();
+        for item in &list.items {
+            shapes_of(item, list.page, true, &mut |shape, area, _| {
+                all.extend(shown_box(shape, area).filter(|_| process::overprints(shape)).map(|rect| ConvertedOverprint { rect }));
+            });
+        }
+        all
+    })
+}
+
+/// [`overprints`] by comparing boxes; `None` when that takes more than `tests` comparisons.
+fn compared_overprints(list: &DisplayList, spots: &Spots<'_>, flat: &Flattened, trace: &Trace, tests: usize) -> Option<Vec<ConvertedOverprint>> {
+    let mut found = Vec::new();
+    let mut left = Some(tests);
+    let mut touch = |under: &[Rect], rect: Rect| {
+        left = left.and_then(|n| n.checked_sub(under.len()));
+        left.is_some() && under.iter().any(|b| touches(*b, rect))
+    };
     let past_limit = list.inks.iter().filter(|(id, _)| process::is_spot(*id)).count() > MAX_SPOT_INKS;
     // The boxes of the art so far, from the bottom up, and of what converts or may.
     let (mut art, mut converted) = (Vec::new(), Vec::new());
@@ -514,7 +538,7 @@ fn overprints(list: &DisplayList, spots: &Spots<'_>, flat: &Flattened, trace: &T
                 } else {
                     &converted[..]
                 };
-                if under.iter().any(|b| touches(*b, rect)) {
+                if touch(under, rect) {
                     found.push(ConvertedOverprint { rect });
                 }
             }
@@ -531,13 +555,13 @@ fn overprints(list: &DisplayList, spots: &Spots<'_>, flat: &Flattened, trace: &T
         for item in painted.iter().filter_map(|&i| list.items.get(i)) {
             shapes_of(item, list.page, true, &mut |shape, area, _| {
                 let Some(rect) = shown_box(shape, area).filter(|r| process::overprints(shape) && !kept.contains(&bits(*r))) else { return };
-                if pictures.iter().any(|b| touches(*b, rect)) {
+                if touch(&pictures, rect) {
                     found.push(ConvertedOverprint { rect });
                 }
             });
         }
     }
-    found
+    left.map(|_| found)
 }
 
 /// The box of what `shape` can show in `area`. A shape without an area can still paint a hairline.
@@ -580,7 +604,7 @@ pub(super) fn prepare(
     let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
     let mut trace = cut.trace;
     let asked = |t: &RegionTrace| if t.piece.leaf.is_smooth() { gradient_dpi } else { line_dpi };
-    let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };
+    let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, &asked) };
     // Difference and Exclusion can put ink on plates that no paint in the region has ink of. A
     // picture has the process plates and those of the spots its items name; in the page group these
     // modes act as Normal on spots.
@@ -596,7 +620,7 @@ pub(super) fn prepare(
         }
     }
     let mut spots = Spots::new(&list.inks, cms, max_colorants(version), settings);
-    let overprints = overprints(list, &spots, &flat, &trace);
+    let overprints = overprints(list, &spots, &flat, &trace, MAX_BOX_TESTS);
     if settings.outline_text && flat.report.flattened > 0 {
         flat.items.iter_mut().for_each(outline_text);
     }
@@ -795,10 +819,10 @@ fn shown_in(parts: &[Part], rect: Rect, at: usize, step: usize) -> Piece {
 /// Makes the complex regions rectangles that show everything painted in them up to their place in
 /// the painting order, and leaves out what they then cover: fills, kept items and earlier regions
 /// wholly inside. Returns which of the remaining regions became rectangles: not those off the
-/// page, nor any when `dpi` can't make a picture.
-fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &mut Trace, dpi: f32) -> Vec<bool> {
-    if flat.complex.is_empty() || !(dpi.is_finite() && dpi > 0.0) {
-        return vec![false; flat.complex.len()];
+/// page, nor those `dpi` gives no resolution for a picture.
+fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &mut Trace, dpi: &dyn Fn(&RegionTrace) -> f32) -> Vec<bool> {
+    if flat.complex.is_empty() {
+        return Vec::new();
     }
     let mut shapes = Vec::new();
     for (i, item) in list.items.iter().enumerate() {
@@ -815,6 +839,12 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
             rects.push(None);
             continue;
         };
+        let widened = RegionTrace { step: from.step, piece: shown_in(&parts, rect, region.at, from.step) };
+        let ppi = dpi(&widened);
+        if !(ppi.is_finite() && ppi > 0.0) {
+            rects.push(None);
+            continue;
+        }
         let mut items = BTreeSet::new();
         for (i, bounds) in &shapes {
             let before = trace.list.get(*i).is_some_and(|t| t.step < from.step || (t.step == from.step && t.cut));
@@ -822,7 +852,7 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
                 items.insert(*i);
             }
         }
-        from.piece = shown_in(&parts, rect, region.at, from.step);
+        *from = widened;
         for (covered, bounds) in covered.iter_mut().zip(&bounds).take(region.at) {
             *covered |= bounds.is_some_and(|b| inside(b, rect));
         }
@@ -878,4 +908,47 @@ fn keep<T>(list: &mut Vec<T>, which: &mut dyn Iterator<Item = bool>) {
 /// The settings of page `page` in `per_page`, else `settings`.
 pub(super) fn settings_of<'s>(page: usize, settings: &'s FlattenSettings, per_page: &'s BTreeMap<usize, FlattenSettings>) -> &'s FlattenSettings {
     per_page.get(&page).unwrap_or(settings)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::flatten::FillItem;
+    use crate::ink::{Alternate, CmsConversion, Ink, Spot};
+
+    #[test]
+    fn a_page_with_too_much_art_to_compare_lists_all_that_overprints() {
+        let mut inks = InkSet::new();
+        let spot = inks.add(Ink::Spot(Spot { name: "Gold".into(), alternate: Alternate::Cmyk([0.0, 0.2, 0.8, 0.1]), solidity: None })).unwrap();
+        let fill = |rect: Rect, id, tint, overprint| {
+            let paint = Paint::Solid(InkColor::Tints(vec![(id, tint)]));
+            Item::Fill(FillItem {
+                path: rect.to_path(0.1),
+                rule: FillRule::NonZero,
+                paint,
+                overprint: Overprint { fill: overprint, stroke: overprint, nonzero: false },
+            })
+        };
+        let art = Rect::new(10.0, 10.0, 50.0, 50.0);
+        let veil = GroupItem {
+            opacity: 0.5,
+            children: vec![fill(art, InkId::process(Process::Cyan), 1.0, false)],
+            ..crate::flatten::pdf::plain_group(None)
+        };
+        let items = vec![
+            fill(art, spot, 1.0, false),
+            Item::Group(veil),
+            fill(Rect::new(20.0, 20.0, 30.0, 30.0), spot, 0.2, true),
+            fill(Rect::new(70.0, 70.0, 80.0, 80.0), spot, 0.2, true),
+        ];
+        let list = DisplayList { page: Rect::new(0.0, 0.0, 100.0, 100.0), inks, items };
+        let (notes, cms) = (PageNotes::default(), CmsConversion::fogra39());
+        let settings = FlattenSettings { spot_overlaps: SpotOverlaps::ToProcess, ..FlattenSettings::default() };
+        let mut cut = Cut { spots_apart: true, ..Cut::new(FlattenSweepLimits::default(), &notes) };
+        let flat = flatten_cut(&list, &settings.cut, &mut cut).unwrap();
+        let spots = Spots::new(&list.inks, &cms, 32, &settings);
+        let listed = |tests| overprints(&list, &spots, &flat, &cut.trace, tests).len();
+        assert_eq!((listed(MAX_BOX_TESTS), listed(0)), (1, 2));
+    }
 }
