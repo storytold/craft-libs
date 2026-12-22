@@ -17,6 +17,9 @@ use std::rc::Rc;
 const SIZE: Size = Size::new(2000.0, 1000.0);
 const CORNER: Point = Point::new(300.0, 200.0);
 
+/// What a test makes of the plain view.
+type Turn = fn(CanvasView) -> CanvasView;
+
 struct Rig {
     fixture: Fixture,
     view: Rc<RefCell<Option<CanvasView>>>,
@@ -25,7 +28,7 @@ struct Rig {
 
 impl Rig {
     /// A board `width` wide at [`CORNER`], its corner 60, 100 from the canvas's at `zoom`, in the view `turn` makes of it.
-    fn new(name: &str, width: f64, zoom: f64, turn: fn(CanvasView) -> CanvasView) -> Self {
+    fn new(name: &str, width: f64, zoom: f64, turn: Turn) -> Self {
         let items = vec![ArtboardItem::new(name, Rect::from_origin_size(CORNER, (width, 400.0)))];
         let (seen, events) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(Vec::new())));
         let (view_out, log) = (Rc::clone(&seen), Rc::clone(&events));
@@ -62,6 +65,11 @@ impl Rig {
         self.fixture.frame(vec![pointer::release(at)]);
         self.fixture.frame(Vec::new());
     }
+
+    /// Whether the overlay has reported an event that `is` one of those looked for.
+    fn reported(&self, is: impl Fn(&ArtboardEvent) -> bool) -> bool {
+        self.events.borrow().iter().any(is)
+    }
 }
 
 /// Whether a press `dx` right of and `dy` below the top-left corner of a board `width` wide at `zoom` picks the board.
@@ -70,8 +78,7 @@ fn picks(width: f64, zoom: f64, dx: f32, dy: f32) -> bool {
     let at = rig.at(dx, dy);
     rig.press(at);
     rig.release(at);
-    let picked = rig.events.borrow().iter().any(|event| matches!(event, ArtboardEvent::Select { indices, .. } if indices == &[0]));
-    picked
+    rig.reported(|event| matches!(event, ArtboardEvent::Select { indices, .. } if indices == &[0]))
 }
 
 /// Along the board: a third of its width at 100 % and at other zooms, about 100 points on a narrow board, and the whole
@@ -114,8 +121,7 @@ fn moves_after_a_click(first: (f32, f32), then: (f32, f32)) -> bool {
     let to = from + Vec2::new(40.0, 30.0);
     rig.fixture.frame(vec![pointer::moved(to)]);
     rig.release(to);
-    let moved = rig.events.borrow().iter().any(|event| matches!(event, ArtboardEvent::Move { event: EditEvent::Commit { .. }, .. }));
-    moved
+    rig.reported(|event| matches!(event, ArtboardEvent::Move { event: EditEvent::Commit { .. }, .. }))
 }
 
 /// Only the name itself can be renamed by a double click, so a drag right after a click still moves the board when it
@@ -133,7 +139,7 @@ fn a_drag_right_after_a_click_moves_the_board_except_from_the_name() {
 /// however small the turn is.
 #[trial]
 fn in_a_turned_or_mirrored_view_only_the_name_is_the_label() {
-    let turns: [(&str, fn(CanvasView) -> CanvasView); 3] = [
+    let turns: [(&str, Turn); 3] = [
         ("turned", |mut view| {
             view.rotation = -45.0;
             view
@@ -152,8 +158,7 @@ fn in_a_turned_or_mirrored_view_only_the_name_is_the_label() {
             let mut rig = Rig::new("Board1", 400.0, 1.0, turn);
             let at = rig.at(dx, -10.0);
             rig.press(at);
-            let picked = !rig.events.borrow().is_empty();
-            picked
+            rig.reported(|_| true)
         };
         assert!(picks(8.0), "{name}: the name");
         assert!(!picks(80.0), "{name}: beside the name");
