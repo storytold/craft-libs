@@ -1006,6 +1006,25 @@ fn spots_a_picture_does_not_show_are_not_past_its_limit() {
 }
 
 #[test]
+fn the_limit_keeps_the_ink_a_blend_puts_on_plates_no_paint_names() {
+    let inks = inks(1);
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    let source = drawn(
+        &inks,
+        &[BlendMode::Difference, BlendMode::Exclusion].map(|blend| {
+            let Item::Group(g) = group(1.0, false, vec![fill(all(), gradient(&inks, 1), false)]) else { panic!("not a group") };
+            vec![fill(all(), solid(&inks, 0, 1.0), false), Item::Group(GroupItem { blend, ..g })]
+        }),
+    );
+    let (plain, limit) = (flattened(&source, settings()).0, flattened(&source, limited()).0);
+    for page in 0..2 {
+        let [want] = values(&plain, page, &inks, [(50, 50)]);
+        assert!(want[2] > 200, "no paint names yellow: {want:?}");
+        assert_eq!(values(&limit, page, &inks, [(50, 50)]), [want], "page {page}");
+    }
+}
+
+#[test]
 fn an_item_past_the_ink_limit_converts_outside_the_flattened_art_too() {
     let inks = inks(6);
     let all: Vec<(usize, f32)> = (0..10).map(|i| (i, 0.2)).collect();

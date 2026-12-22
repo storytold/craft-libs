@@ -16,8 +16,8 @@ use super::process::{self, Spots};
 use super::raster::picture_ppi;
 use super::write::max_colorants;
 use super::{
-    ComplexReason, ComplexRegion, DisplayList, FillRule, FlattenError, FlattenOptions, FlattenSweepLimits, Flattened, GroupItem, ImageItem,
-    ImageSpace, Item, Mask, MaskKind, Paint,
+    BlendMode, ComplexReason, ComplexRegion, DisplayList, FillRule, FlattenError, FlattenOptions, FlattenSweepLimits, Flattened, GroupItem,
+    ImageItem, ImageSpace, Item, Mask, MaskKind, Paint,
 };
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 use crate::plates::{Blending, MAX_SPOT_INKS};
@@ -580,6 +580,12 @@ pub(super) fn prepare(
     let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
     let mut trace = cut.trace;
     let asked = |t: &RegionTrace| if t.piece.leaf.is_smooth() { gradient_dpi } else { line_dpi };
+    // Difference and Exclusion can put ink on plates that no paint names.
+    for (region, from) in flat.complex.iter().zip(&mut trace.complex) {
+        if region.items.iter().filter_map(|&i| list.items.get(i)).any(inks_every_plate) {
+            from.piece.leaf.inks.extend(list.inks.iter().map(|(id, _)| id));
+        }
+    }
     let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };
     let mut spots = Spots::new(&list.inks, cms, max_colorants(version), settings);
     let overprints = overprints(list, &spots, &flat, &trace);
@@ -627,6 +633,14 @@ pub(super) fn prepare(
         }
     }
     Ok(Prepared { flat, pictures, regions: PageRegions { regions, spots: spots.report, overprints } })
+}
+
+/// Whether something in `item` blends with a mode that makes ink where neither side has any.
+fn inks_every_plate(item: &Item) -> bool {
+    match item {
+        Item::Group(g) => matches!(g.blend, BlendMode::Difference | BlendMode::Exclusion) || g.children.iter().any(inks_every_plate),
+        _ => false,
+    }
 }
 
 /// The part of `rect` on the page, if it has an area.
