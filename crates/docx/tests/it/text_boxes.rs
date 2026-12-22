@@ -287,7 +287,7 @@ fn box_in_a_note_and_a_comment() -> (Document, u32) {
     let mut d = Document::from_text("Text");
     let note = d.add_part(PartKind::Footnote, Vec::new());
     let shape = text_box_holding(&mut d, "Boxed", note_ref(note, ""));
-    d.parts.get_mut(&note).unwrap().blocks = story("", &[shape.clone()]);
+    d.parts.get_mut(&note).unwrap().blocks = story("", std::slice::from_ref(&shape));
     let part = d.add_part(PartKind::Comment, story("", &[shape]));
     d.comments.insert(0, craft_wordmodel::Comment { part, ..Default::default() });
     (d, note)
