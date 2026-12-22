@@ -7,28 +7,37 @@ use craft_wordmodel::props::{
     TextColor, ThemeFont, ThemeRef, VAlign, VMerge, VertAlign,
 };
 
+use crate::read::PropCtx;
 use crate::units::{n, twips};
-use crate::xml::W;
+use crate::xml::{El, W};
 
 thread_local! {
-    /// The theme's (major, minor) Latin fonts of the document being saved, for [`latin_slot`].
-    static THEME_FONTS: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+    /// The theme of the document being saved, as the reader takes it: what the theme fonts and
+    /// colours written give once the file is read again ([`latin_slot`], [`held`]).
+    static SAVED_THEME: std::cell::RefCell<PropCtx> = std::cell::RefCell::new(PropCtx::default());
 }
 
-/// Holds the document's theme fonts while a package is written; restores the previous ones on
-/// drop (a nested write, as for an embedded document, gets its own).
-pub(crate) struct ThemeFontsGuard(Option<(String, String)>);
+/// Holds the document's theme while a package is written; restores the previous one on drop (a
+/// nested write, as for an embedded document, gets its own).
+pub(crate) struct ThemeGuard(PropCtx);
 
-impl ThemeFontsGuard {
-    pub(crate) fn set(major: &str, minor: &str) -> ThemeFontsGuard {
-        ThemeFontsGuard(THEME_FONTS.with(|t| t.replace(Some((major.to_string(), minor.to_string())))))
+impl ThemeGuard {
+    pub(crate) fn set(settings: &craft_wordmodel::Settings) -> ThemeGuard {
+        let theme = PropCtx {
+            major_font: settings.major_font.clone(),
+            minor_font: settings.minor_font.clone(),
+            theme_colors: settings.theme_colors.clone(),
+            color_map: settings.theme_color_map,
+            ..PropCtx::default()
+        };
+        ThemeGuard(SAVED_THEME.with(|t| t.replace(theme)))
     }
 }
 
-impl Drop for ThemeFontsGuard {
+impl Drop for ThemeGuard {
     fn drop(&mut self) {
-        let prev = self.0.take();
-        THEME_FONTS.with(|t| *t.borrow_mut() = prev);
+        let prev = std::mem::take(&mut self.0);
+        SAVED_THEME.with(|t| *t.borrow_mut() = prev);
     }
 }
 
@@ -60,15 +69,37 @@ fn themes_written() -> bool {
     THEME_COLORS.with(std::cell::Cell::get)
 }
 
-/// `source`, when theme colours are written and it still stands for its colour, now `now`
-/// ([`craft_wordmodel::props::held`]).
+/// `source`, when theme colours are written, it still stands for its colour, now `now`
+/// ([`craft_wordmodel::props::held`]), and its theme colour gives that colour in the theme being
+/// saved. Otherwise (the colour was changed, or the theme was, or the content comes from a
+/// document with another theme) it is left out, so the file keeps the colour shown.
 pub(crate) fn held(source: Option<&ColorSource>, now: Option<TextColor>) -> Option<&ColorSource> {
-    craft_wordmodel::props::held(source, now).filter(|_| themes_written())
+    let s = craft_wordmodel::props::held(source, now).filter(|_| themes_written())?;
+    let given = SAVED_THEME.with_borrow(|t| s.theme.resolve(&t.theme_colors, t.color_map.as_ref()));
+    (given.map(TextColor::Rgb) == now).then_some(s)
 }
 
-/// [`held`] for a shading.
-pub(crate) fn held_shading(source: Option<&ShadingSource>, now: Option<Rgb>) -> Option<&ShadingSource> {
-    craft_wordmodel::props::held_shading(source, now).filter(|_| themes_written())
+/// [`held`] for a shading: the attributes of its `w:shd` as its record gives them (the pattern,
+/// both colours and their theme colours, a colour the pattern doesn't show included), while the
+/// reader takes them for the shading `now` in the theme being saved ([`PropCtx::shd_fill`]).
+fn held_shading(source: Option<&ShadingSource>, now: Option<Rgb>) -> Option<Vec<(&'static str, String)>> {
+    let s = craft_wordmodel::props::held_shading(source, now).filter(|_| themes_written())?;
+    let pattern = s.pattern.as_deref().filter(|p| SHADING_PATTERNS.contains(p)).unwrap_or("clear");
+    let mut a = vec![("w:val", pattern.to_string())];
+    if let Some(c) = s.color {
+        a.push(("w:color", hex_color(c)));
+    }
+    if let Some(r) = &s.color_theme {
+        theme_attrs(&mut a, r, THEME_COLOR);
+    }
+    if let Some(f) = s.fill {
+        a.push(("w:fill", hex_color(f)));
+    }
+    if let Some(r) = &s.fill_theme {
+        theme_attrs(&mut a, r, THEME_FILL);
+    }
+    let shd = El { name: "w:shd".into(), attrs: a.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(), ..El::default() };
+    SAVED_THEME.with_borrow(|t| t.shd_fill(&shd) == now).then_some(a)
 }
 
 /// A Latin theme slot worth writing: it names `font` in the theme being saved. Otherwise (the
@@ -76,11 +107,11 @@ pub(crate) fn held_shading(source: Option<&ShadingSource>, now: Option<Rgb>) -> 
 /// `font` as WordCraft does.
 fn latin_slot(slot: Option<ThemeFont>, font: Option<&String>) -> Option<&'static str> {
     let (slot, font) = (slot?, font?);
-    let names = |(major, minor): &(String, String)| {
-        let named = if slot.is_major() { major } else { minor };
+    let names = |theme: &PropCtx| {
+        let named = if slot.is_major() { &theme.major_font } else { &theme.minor_font };
         !named.is_empty() && named.eq_ignore_ascii_case(font)
     };
-    THEME_FONTS.with(|t| t.borrow().as_ref().is_some_and(names)).then_some(slot.as_str())
+    SAVED_THEME.with_borrow(names).then_some(slot.as_str())
 }
 
 /// The attributes of a colour's theme colour (`w:themeColor`, `w:themeTint`, `w:themeShade`).
@@ -122,31 +153,14 @@ fn refs<'a>(a: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
 }
 
 /// `w:shd` for a shading shown as `shown`: as its theme colour record `source` gives it while the
-/// shading is still the one it was shown as (pattern, both colours and their theme colours, a
-/// colour the pattern doesn't show included), else a clear pattern over the fill. A record that
+/// file then shows the same ([`held_shading`]), else a clear pattern over the fill. A record that
 /// holds sets the shading even where theme colours aren't written (Word 2003 XML): one that
 /// paints nothing is then a clear pattern over an automatic fill, which still replaces the
 /// inherited shading, and a `nil` one stays `nil`, which doesn't on a run or a paragraph.
 pub(crate) fn shading(w: &mut W, shown: Option<Rgb>, source: Option<&ShadingSource>) {
     let nothing = craft_wordmodel::props::held_shading(source, shown).map(|s| if s.is_nil() { "nil" } else { "clear" });
     match held_shading(source, shown) {
-        Some(s) => {
-            let pattern = s.pattern.as_deref().filter(|p| SHADING_PATTERNS.contains(p)).unwrap_or("clear");
-            let mut a: Vec<(&str, String)> = vec![("w:val", pattern.to_string())];
-            if let Some(c) = s.color {
-                a.push(("w:color", hex_color(c)));
-            }
-            if let Some(r) = &s.color_theme {
-                theme_attrs(&mut a, r, THEME_COLOR);
-            }
-            if let Some(f) = s.fill {
-                a.push(("w:fill", hex_color(f)));
-            }
-            if let Some(r) = &s.fill_theme {
-                theme_attrs(&mut a, r, THEME_FILL);
-            }
-            w.empty("w:shd", &refs(&a));
-        }
+        Some(a) => w.empty("w:shd", &refs(&a)),
         None => match (shown, nothing) {
             (Some(fill), _) => w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &fill.hex())]),
             (None, Some(pattern)) => w.empty("w:shd", &[("w:val", pattern), ("w:color", "auto"), ("w:fill", "auto")]),

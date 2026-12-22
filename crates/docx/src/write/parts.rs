@@ -17,8 +17,9 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     if doc.has_radio_controls() && !options.flatten_radio_controls {
         return Err(DocxError::RadioControls);
     }
-    // Theme font slots are written while they name the run's font in this theme.
-    let _theme_fonts = super::props::ThemeFontsGuard::set(&doc.settings.major_font, &doc.settings.minor_font);
+    // Theme font slots and theme colours are written while they give the font or colour shown in
+    // this theme.
+    let _theme = super::props::ThemeGuard::set(&doc.settings);
     // A range field must be whole in the file: drop markers that lost their partner in editing.
     let balanced;
     let doc = if doc.has_unbalanced_field_ranges() {

@@ -19,6 +19,11 @@
 //! holds no colour, and still sets the property, to none. Only a `nil` shading on a run or a
 //! paragraph doesn't ([`ShadingSource::is_nil`]). A paragraph can also state that it has no
 //! shading (`ParaProps::shading_auto`): then only a record that gives the same counts.
+//!
+//! A reference names a colour of the theme it was read under. Content brought into a document with
+//! another theme ([`crate::Document::adopt_with`], a pasted fragment) keeps its records with the
+//! colours it shows, so the writer also asks what a reference gives in the theme it saves, and
+//! saves the colour shown where that is another one.
 
 use super::color::{Rgb, TextColor};
 use super::{Deserialize, Serialize};

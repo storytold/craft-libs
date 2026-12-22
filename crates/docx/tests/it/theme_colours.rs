@@ -490,6 +490,41 @@ fn a_nested_document_compares_its_theme_with_the_outer_documents_at_every_depth(
     }
 }
 
+/// Content of a document with another theme, adopted (`Document::adopt_with`) or pasted, is saved
+/// in the colours it shows: a theme colour that this document's theme gives another colour is
+/// saved as the colour shown, and one that it gives the same colour is saved as read.
+#[test]
+fn content_from_under_another_theme_is_saved_in_the_colours_it_shows() {
+    use craft_wordmodel::Pos;
+
+    let theirs = craft_docx::read(&package(BODY, STYLES, true)).unwrap();
+    // The page borders stay behind with their section.
+    let brought = |name: &str| name != "page bottom border";
+    let colours = |d: &Document| shown(d).into_iter().filter(|(name, _)| brought(name)).collect::<Vec<_>>();
+    let mut one_differs = theirs.settings.theme_colors.clone();
+    one_differs[4] = Rgb(0x99, 0x33, 0x66);
+    // The names of the theme colours that differ start with the string beside each palette.
+    for (palette, differs) in [(one_differs, "accent1"), (craft_wordmodel::THEME_COLORS.to_vec(), "accent")] {
+        for adopted in [true, false] {
+            let mut ours = craft_docx::read(&package("<w:p/>", STYLES, true)).unwrap();
+            ours.settings.theme_colors.clone_from(&palette);
+            let fragment = if adopted { ours.adopt_with(theirs.clone(), true) } else { theirs.body_fragment() };
+            ours.insert_fragment(&Pos::body(0, 0), &fragment).unwrap();
+            let case = format!("adopted: {adopted}, another {differs}");
+            assert_eq!(colours(&ours), colours(&theirs), "brought in, {case}");
+            let out = craft_docx::write(&ours).unwrap();
+            assert_eq!(colours(&craft_docx::read(&out).unwrap()), colours(&theirs), "saved and read again, {case}");
+            for ((name, read), (_, saved)) in input_owners().into_iter().zip(owners(&out)).filter(|((name, _), _)| brought(name)) {
+                if read.values().any(|v| v.starts_with(differs)) {
+                    assert!(!saved.keys().any(|k| k.starts_with("w:theme")), "{name}: saved without its theme colour, {case}");
+                } else {
+                    assert_eq!(saved, read, "{name}: saved as read, {case}");
+                }
+            }
+        }
+    }
+}
+
 /// A character style with a shading, and three runs of it: one whose own shading, a clear pattern
 /// over an automatic fill in a theme colour, paints nothing; one with a shading in a theme colour;
 /// and one with no shading of its own.
