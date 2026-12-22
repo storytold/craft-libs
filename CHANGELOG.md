@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ical: a time zone's rule may name a weekday among days of the month
+
+- `TimeZones` reads `BYDAY=FR;BYMONTHDAY=23,24,25,26,27,28,29` in a `VTIMEZONE`, the form calendars use for Israel. The rule was dropped, so summer time held only up to the first autumn in the definition.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

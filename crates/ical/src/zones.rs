@@ -36,6 +36,8 @@ pub const MAX_TZID: usize = 128;
 enum Yearly {
     /// The `nth` (1–5, or negative from the end) `weekday` of `month`.
     Nth { month: u32, nth: i8, weekday: Weekday },
+    /// The first `weekday` of `month` that falls on one of `days` (bit 1 is the 1st).
+    Among { month: u32, days: u32, weekday: Weekday },
     /// Day `day` of `month`.
     Day { month: u32, day: u32 },
 }
@@ -59,6 +61,9 @@ impl Yearly {
         match self {
             Yearly::Day { month, day } => NaiveDate::from_ymd_opt(year, month, day),
             Yearly::Nth { month, nth, weekday } => nth_weekday(year, month, weekday, nth),
+            Yearly::Among { month, days, weekday } => {
+                (1..=5).filter_map(|nth| nth_weekday(year, month, weekday, nth)).find(|date| days & (1 << date.day()) != 0)
+            }
         }
     }
 }
@@ -216,9 +221,10 @@ pub fn format_utc_offset(seconds: i32) -> String {
 }
 
 /// The rule of a part: `FREQ=YEARLY;BYMONTH=3;BYDAY=2SU`, with the day of the month or the
-/// part's own day when no weekday is named. `None` for a rule that isn't yearly.
+/// part's own day when no weekday is named, or a weekday among days of the month
+/// (`BYDAY=FR;BYMONTHDAY=23,24,25,26,27,28,29`). `None` for a rule that isn't yearly.
 fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Option<u32>)> {
-    let (mut yearly, mut month, mut by_day, mut month_day) = (false, None, None, None);
+    let (mut yearly, mut month, mut by_day, mut month_day, mut days) = (false, None, None, None, 0u32);
     let (mut until, mut count) = (None, None);
     for part in prefix(rule, 512).split(';').take(16) {
         let Some((key, value)) = part.split_once('=') else { continue };
@@ -227,13 +233,17 @@ fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Opti
             "FREQ" => yearly = value.eq_ignore_ascii_case("YEARLY"),
             "INTERVAL" if value != "1" => return None,
             "BYMONTH" => month = value.parse::<u32>().ok().filter(|m| (1..=12).contains(m)),
-            "BYMONTHDAY" => month_day = value.parse::<u32>().ok().filter(|d| (1..=31).contains(d)),
+            "BYMONTHDAY" => {
+                let listed = || value.split(',').take(31).filter_map(|day| day.trim().parse::<u32>().ok()).filter(|d| (1..=31).contains(d));
+                month_day = listed().next();
+                days = listed().fold(0, |days, day| days | 1 << day);
+            }
             "BYDAY" => {
                 let split = value.len().checked_sub(2)?;
                 let weekday = weekday_of_code(value.get(split..)?)?;
                 let nth = match value.get(..split)? {
-                    "" => return None,
-                    nth => nth.parse::<i8>().ok().filter(|n| (1..=5).contains(n) || (-5..=-1).contains(n))?,
+                    "" => None,
+                    nth => Some(nth.parse::<i8>().ok().filter(|n| (1..=5).contains(n) || (-5..=-1).contains(n))?),
                 };
                 by_day = Some((nth, weekday));
             }
@@ -247,7 +257,10 @@ fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Opti
     }
     let month = month.unwrap_or(start.month());
     let rule = match (by_day, month_day) {
-        (Some((nth, weekday)), _) => Yearly::Nth { month, nth, weekday },
+        (Some((Some(nth), weekday)), _) => Yearly::Nth { month, nth, weekday },
+        // "The Friday from the 23rd to the 29th". Every such weekday of the month is no change of clocks.
+        (Some((None, weekday)), Some(_)) => Yearly::Among { month, days, weekday },
+        (Some((None, _)), None) => return None,
         (None, day) => Yearly::Day { month, day: day.unwrap_or(start.day()) },
     };
     Some((rule, until, count))
