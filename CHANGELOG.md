@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: only the primary button opens or closes a popup from a toggling part
+
+- A right click on a part that opens a popup now leaves the popup as it was. A right click on a collapsed panel icon or
+  its name used to open the panel along with the icon's menu, and could close or switch a panel that was already open.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
