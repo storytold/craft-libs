@@ -22,6 +22,9 @@ The code moved here from [LightCraft #2787](https://github.com/storytold/lightcr
 
 The two layouts the SDK writes: RGGB at 14 bits and GBRG at 12 bits. Any other `CFAPattern`, a lowpass precision
 above 16 bits, and a prescale table that changes within the stream are reported as unsupported.
+So is an IFD that declares another raster than the codec makes: several samples per pixel, no CFA, floating-point or
+under 12-bit samples, or interleaved rows or columns. `RawImage::bits` is the codec's depth, not `BitsPerSample` (16 in
+GoPro's files).
 
 ## Checks on real files
 

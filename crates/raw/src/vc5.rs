@@ -81,7 +81,8 @@ impl Layout {
         }
     }
 
-    fn bits(self) -> u32 {
+    /// Bits per sample of the mosaic [`decode`] makes.
+    pub(crate) fn bits(self) -> u32 {
         match self {
             Layout::Rggb14 => 14,
             Layout::Gbrg12 => 12,
