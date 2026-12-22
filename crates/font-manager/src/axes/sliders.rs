@@ -200,6 +200,7 @@ impl<'a> AxisSliders<'a> {
                     && let Some(chosen) = picked.and_then(|at| instances.get(at))
                 {
                     let mut after = held.clone();
+                    after.retain(|(tag, _)| !mixed.contains(tag));
                     for &(tag, value) in &chosen.coordinates {
                         set_value(&mut after, tag, value);
                     }
@@ -225,6 +226,7 @@ impl<'a> AxisSliders<'a> {
                     let clamp = |v: f64| (v as f32).clamp(axis.min, axis.max);
                     let event = event.map(|v| {
                         let mut all = held.clone();
+                        all.retain(|(tag, _)| *tag == axis.tag || !mixed.contains(tag));
                         set_value(&mut all, axis.tag, clamp(v));
                         all
                     });

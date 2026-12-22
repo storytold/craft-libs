@@ -82,20 +82,27 @@ fn changing_the_edit_target_drops_an_unfinished_axis_value() {
     }
 }
 
-/// An axis the selection mixes shows no number, instead of the first run's weight or the font's default; the other axes
-/// keep theirs.
+/// An axis the selection mixes shows no number, instead of the first run's weight or the font's default, and an edit of
+/// another axis does not carry its held value along.
 #[trial]
-fn a_mixed_axis_shows_no_number() {
-    let mut fixture = Fixture::new(|ui| {
+fn a_mixed_axis_shows_no_number_and_stays_out_of_other_edits() {
+    let values = Rc::new(RefCell::new(vec![(WGHT, 400.0), (WDTH, 90.0)]));
+    let shown_values = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
         let axes = axes();
-        let mut held: AxisValues = vec![(WDTH, 90.0)];
+        let mut held = shown_values.borrow().clone();
         let mixed = [WGHT];
         let _ = AxisSliders::new("Axes", &axes, Bind::bound(&mut held)).mixed(&mixed[..]).show(ui);
+        *shown_values.borrow_mut() = held;
     });
     fixture.room(vec2(400.0, 600.0)).settle();
-    let shown = |text: &str| fixture.texts().iter().any(|painted| painted.text == text);
-    assert!(!shown("400"), "the mixed weight shows no number");
-    assert!(shown("90"), "the width keeps its value");
+    let weight = field(&fixture, "Weight");
+    assert_eq!(fixture.tree().numeric_of(weight.node).and_then(|n| n.value), None, "the mixed weight shows no number");
+
+    let width = field(&fixture, "Width");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("80").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().clone(), vec![(WDTH, 80.0)], "the edit holds no value for the mixed weight");
 }
 
 /// The axes button passes its optical size choice to the sliders it opens: with [`OpticalSize::Slider`] the `opsz`
