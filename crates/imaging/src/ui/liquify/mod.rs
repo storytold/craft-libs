@@ -816,17 +816,15 @@ impl FullWindowWorkspace for LiquifyWorkspace {
         Some(fields)
     }
 
-    /// A settings key, `preview`, or an action: `stroke` (a [`LiquifyStroke`]), `reconstruct` (the amount),
-    /// `maskAll`, `maskNone`, `invertMask`, `restoreAll`, `undo`, `redo` (each `true`). An action runs the way the
+    /// A settings key, `preview`, or an action: `stroke` (a [`LiquifyStroke`], its numbers clamped to
+    /// the brush's ranges; one the canvas could not make is refused), `reconstruct` (the amount), `maskAll`, `maskNone`, `invertMask`, `restoreAll`, `undo`, `redo` (each `true`). An action runs the way the
     /// canvas and the panel run it; its events come out of the next pass.
     fn set_json_field(&mut self, ctx: &Context, _source: &Self::Source, field: &str, value: serde_json::Value) -> Result<(), String> {
         let rejects = |value: &serde_json::Value| FieldRefusal::Rejects(value).message(field);
         match field {
             "stroke" => {
-                let stroke = serde_json::from_value::<LiquifyStroke>(value.clone()).map_err(|_| rejects(&value))?;
-                if stroke.points.is_empty() {
-                    return Err(rejects(&value));
-                }
+                let stroke = serde_json::from_value::<LiquifyStroke>(value.clone()).ok().and_then(LiquifyStroke::bounded);
+                let stroke = stroke.ok_or_else(|| rejects(&value))?;
                 self.perform(LiquifyStep::Stroke(stroke));
             }
             "reconstruct" => {
