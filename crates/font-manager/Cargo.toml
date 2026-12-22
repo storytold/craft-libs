@@ -25,7 +25,7 @@ suite = ["screen-testing", "subset", "craft-ui/suite", "dep:tempfile"]
 default = []
 # `FontsPanel`: the whole interface as one egui panel (it builds for the web too), with the picker, the Glyphs panel, the axis sliders and the
 # Missing Fonts dialog.
-ui = ["dep:skrifa", "dep:craft-behavior", "dep:craft-theme", "dep:egui", "dep:craft-ui", "dep:craft-host", "dep:serde", "dep:log"]
+ui = ["dep:skrifa", "dep:craft-font-cmap", "dep:craft-behavior", "dep:craft-theme", "dep:egui", "dep:craft-ui", "dep:craft-host", "dep:serde", "dep:log"]
 # Faces whose files are larger than 8 MiB are drawn from a cut of the face for the sample, made with craft-font-subset (HarfBuzz,
 # compiled from C++; native only). Without it such a face is drawn whole up to 48 MiB and not drawn above that.
 subset = ["ui", "dep:craft-font-subset"]
@@ -54,6 +54,7 @@ craft-theme = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 log = { version = "0.4", optional = true }
 # Glyph mapping and outlines in the picker and other UI.
+craft-font-cmap = { workspace = true, optional = true }
 skrifa = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
