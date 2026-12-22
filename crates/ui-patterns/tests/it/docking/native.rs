@@ -39,6 +39,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The root window and the palette overlap; the palette is the larger.
 const ROOT_AT: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(300.0, 300.0) };
@@ -330,6 +331,8 @@ struct NativeDock {
     palette_tree: Option<AccessTree>,
     /// The shapes the palette window's pass painted in the last frame.
     palette_shapes: Vec<Shape>,
+    /// How soon the main window's pass of the last frame asked for the next frame; `Duration::MAX` when it asked for none.
+    next_frame: Duration,
     /// Whether Auto-Collapse Iconic Panels is on in the frames of a collapsed palette.
     auto_collapse: bool,
     /// The panel the next frame asks the dock to raise (`DockArea::raise`).
@@ -380,6 +383,7 @@ impl NativeDock {
             palette: None,
             palette_tree: None,
             palette_shapes: Vec::new(),
+            next_frame: Duration::MAX,
             auto_collapse: false,
             raise: None,
             cells,
@@ -420,6 +424,7 @@ impl NativeDock {
             self.palette = out.builders.iter().map(|(viewport, _)| *viewport).find(|viewport| *viewport != ViewportId::ROOT);
         }
         let palette = self.palette;
+        self.next_frame = out.root_repaint;
         self.palette_tree = out.trees.into_iter().find(|(viewport, _)| Some(*viewport) == palette).map(|(_, tree)| tree);
         self.palette_shapes = out.shapes.into_iter().find(|(viewport, _)| Some(*viewport) == palette).map(|(_, shapes)| shapes).unwrap_or_default();
         for (_, builder) in out.builders.into_iter().filter(|(viewport, _)| Some(*viewport) == palette) {
@@ -2631,6 +2636,11 @@ fn ruled_palette(main: f32, own: Option<f32>) -> (NativeDock, Rect) {
 /// The size of the window of a [`ruled_palette`] and the nodes in it.
 fn ruled_strip(main: f32, own: Option<f32>) -> (Vec2, Laid) {
     let (dock, at) = ruled_palette(main, own);
+    laid(&dock, at)
+}
+
+/// The size of the palette's window `at` and the nodes of its last pass.
+fn laid(dock: &NativeDock, at: Rect) -> (Vec2, Laid) {
     let tree = dock.palette_tree.as_ref().expect("the palette ran a pass");
     let mut shown: Laid = tree
         .keys()
@@ -2665,6 +2675,29 @@ fn a_minimized_collapsed_palette_keeps_its_size_limits_beside_a_main_window_at_a
             .filter(|command| matches!(command, ViewportCommand::MinInnerSize(_) | ViewportCommand::MaxInnerSize(_)))
             .collect();
         assert_eq!(limits, vec![], "the palette at {own}x beside a main window at {main}x");
+    }
+}
+
+/// A collapsed palette whose window comes to a monitor at another scale is laid out for it with no input. The window's
+/// own pass is the first to read the new scale, after the dock sized the strip, and the main window's input lists the
+/// window as its last pass saw it, as eframe's does. So the passes at the old size ask for the next one, until the strip
+/// is as in a window that opened there.
+#[trial]
+fn a_collapsed_native_palette_settles_at_the_scale_of_the_monitor_its_window_comes_to_with_no_input() {
+    for (from, to) in [(1.0, 2.0), (2.0, 1.0)] {
+        let (mut dock, mut at) = ruled_palette(1.0, Some(from));
+        let mut seen = scaled(true, at, from);
+        let mut frames = 0;
+        while frames == 0 || dock.next_frame < Duration::MAX {
+            assert!(frames < 10, "the palette settles");
+            dock.windows.child_listed(Some(seen));
+            seen = scaled(true, at, to);
+            dock.windows.child_info(seen.clone());
+            let commands = dock.frame(vec![]).1;
+            at = placed_by(&commands, at);
+            frames += 1;
+        }
+        assert_eq!(laid(&dock, at), ruled_strip(1.0, Some(to)), "the palette came from {from}x to {to}x");
     }
 }
 

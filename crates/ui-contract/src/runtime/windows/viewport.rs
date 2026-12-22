@@ -1,6 +1,6 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
-use super::host::{monitors, scale_of};
+use super::host::{WindowHost, monitors, scale_of};
 use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
@@ -205,6 +205,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         owner: (spec.kind == WindowKind::Dialog).then_some(owner),
         modal: open.app_modal,
     };
+    let host = WindowHost::of(ctx);
+    let laid_out_at = host.native_scale(viewport);
     let ran = viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
         let facts = viewports::current(&ctx);
@@ -257,6 +259,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
     if yields_to_root_layers(ctx, viewport) != yields {
+        ctx.request_repaint();
+    }
+    // The pass read the window's scale too, after its opener laid it out at the one known before: at another scale it is
+    // laid out again in the next frame. egui runs a new window's second pass by itself.
+    if laid_out_at.is_some() && host.native_scale(viewport) != laid_out_at {
         ctx.request_repaint();
     }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
