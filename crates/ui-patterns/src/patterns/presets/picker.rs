@@ -347,7 +347,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     #[prop]
     reset_part: Option<bool>,
     /// The size a resizable popover opens with while no size is saved, and the popover hangs centred under its field
-    /// instead of from the field's start edge.
+    /// instead of from the field's start edge. Its end edge resizes it too: the start edge stays put while the user
+    /// resizes, and the next opening centres it again at the new size.
     #[prop(quantity = "points")]
     centered_size: Option<Vec2>,
     /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
@@ -643,16 +644,30 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             // toolbar, a band, the footer) take that share, the share gives way to them and a row of presets, so a
             // rename or a reveal has its row to show and focus.
             let floor = session.floor;
+            // The most a resize may keep the popover from shrinking to: the room the layer room leaves on the roomier side
+            // of its field, where the popover hangs.
+            let field_room = face_edit.as_ref().map(|edit| {
+                let (screen, field) = (crate::contract::overlay::layer_room(ui.ctx()), edit.response.rect);
+                (screen.bottom() - field.bottom()).max(field.top() - screen.top()).max(0.0)
+            });
             let popover = match (&face_edit, at) {
                 (Some(edit), _) => popover.opened_by(&edit.response).overlay(|overlay| {
                     let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
                     let overlay = match (centered_size, overlay.place.clone()) {
-                        (Some(size), Place::Anchored { anchor, .. }) => {
-                            overlay.place(Place::anchored(anchor, Side::Below, Align::Center)).opening_size(size)
-                        }
+                        (Some(size), Place::Anchored { anchor, .. }) => overlay
+                            .place(Place::anchored(anchor, Side::Below, Align::Center))
+                            .opening_size(size)
+                            .resize_from_start(resizable.is_some()),
                         _ => overlay,
                     };
                     match floor {
+                        // A resize keeps that row in view too: the user cannot drag the popover shorter than the floor,
+                        // where the window has room for it.
+                        Some(floor) if resizable.is_some() => {
+                            let least = overlay.size_limits.min;
+                            let floor = field_room.map_or(floor, |room| floor.min(room));
+                            overlay.cap_floor(floor).min_size(Vec2::new(least.x, least.y.max(floor)))
+                        }
                         Some(floor) => overlay.cap_floor(floor),
                         None => overlay,
                     }

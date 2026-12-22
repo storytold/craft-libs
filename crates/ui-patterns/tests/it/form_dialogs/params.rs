@@ -3191,3 +3191,231 @@ fn whole_popup_length_fallback_keeps_integer_storage() {
     fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(values.borrow().get("depth"), Some(&FieldValue::Int(3)));
 }
+
+// These fixtures use only our own synthetic rows and geometry.
+fn exercise_independent_range_numbers(layout: craft_ui::form::SliderFieldLayout, popup: bool) {
+    let basic = Param::new("offset", "Offset", ParamKind::range(-10.0, 10.0, 0.0, SliderScale::Linear)).step(0.25);
+    let mut ordinary = DialogFields::new();
+    assert!(set_param_field(std::slice::from_ref(&basic), &mut ordinary, "offset", json!(25.5)).is_err(), "default automation keeps track bounds");
+
+    let param = basic.numeric_range(-100.0..=100.0);
+    let param = if popup { param.popup_slider() } else { param };
+    let params = vec![param];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("offset", FieldValue::Number(25.12345));
+    let shown = values.clone();
+    let shown_params = params.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Independent range", &shown_params, Bind::bound(&mut *shown.borrow_mut())).sliders(layout).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(values.borrow().number("offset"), Some(25.12345), "opening does not rewrite stored precision outside the track");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("25.5").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("offset"), Some(25.5), "the actual field accepts a value outside the physical track");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("offset"), Some(25.75), "number-field arrows continue beyond the track");
+
+    set_param_field(&params, &mut values.borrow_mut(), "offset", json!(-45.5)).expect("automation shares numeric bounds");
+    assert_eq!(
+        ParamDialog::remembered(&params, &values.borrow()).number("offset"),
+        Some(-45.5),
+        "remembering keeps an accepted value outside the track"
+    );
+    assert!(set_param_field(&params, &mut values.borrow_mut(), "offset", json!(101.0)).is_err(), "automation still rejects outside numeric bounds");
+    assert_eq!(values.borrow().number("offset"), Some(-45.5), "a rejected write leaves the value intact");
+    fixture.settle();
+    if popup {
+        let arrow = fixture.by_label("Slider").expect("popup arrow");
+        fixture.click(&arrow).settle();
+    }
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("physical slider");
+    fixture.click_at(slider.center()).settle();
+    let landed = values.borrow().number("offset").expect("track click lands");
+    assert!((-10.0..=10.0).contains(&landed), "physical track keeps its own bounds: {landed}");
+}
+
+#[trial]
+fn an_inline_range_accepts_numeric_values_outside_its_track() {
+    exercise_independent_range_numbers(craft_ui::form::SliderFieldLayout::Inline, false);
+}
+
+#[trial]
+fn a_stacked_range_accepts_numeric_values_outside_its_track() {
+    exercise_independent_range_numbers(craft_ui::form::SliderFieldLayout::Stacked, false);
+}
+
+#[trial]
+fn a_popup_range_accepts_numeric_values_outside_its_track() {
+    exercise_independent_range_numbers(craft_ui::form::SliderFieldLayout::Inline, true);
+}
+
+// Arrow-only steps retain typed precision; their storage bounds must agree with the numeric editor too.
+#[trial]
+fn arrow_step_ranges_keep_extended_numeric_edits_in_both_slider_forms() {
+    for popup in [false, true] {
+        for extended in [false, true] {
+            let param = Param::new("offset", "Offset", ParamKind::range(-10.0, 10.0, 0.0, SliderScale::Linear)).arrow_step(0.25).decimals(2);
+            let param = if extended { param.numeric_range(-100.0..=100.0) } else { param };
+            let param = if popup { param.popup_slider() } else { param };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![param], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("25.57").key(Key::Enter, Modifiers::NONE).settle();
+            let landed = values.borrow().number("offset").expect("the edit commits");
+            if extended {
+                assert_eq!(landed, 25.57, "arrow-step storage preserves the accepted typed value, popup={popup}");
+            } else {
+                assert!((-10.0..=10.0).contains(&landed), "ordinary arrow-step storage keeps its old bounds");
+            }
+        }
+    }
+}
+
+#[trial]
+fn an_extended_range_keeps_fractional_physical_slider_endpoints() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(0.25, 1.75, 1.0, SliderScale::Linear))
+            .arrow_step(1.0)
+            .decimals(0)
+            .numeric_range(-10.0..=10.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.drag(&slider, Vec2::new(slider.rect.width() * 2.0, 0.0)).settle();
+        assert_eq!(values.borrow().number("offset"), Some(1.75), "the actual slider reaches its exact fractional endpoint, popup={popup}");
+    }
+}
+
+/// A whole row stores an `Int` only where an `i64` holds the value: typing past that keeps the number, as automation does.
+#[trial]
+fn a_whole_extended_range_keeps_numbers_past_the_integer_storage() {
+    for popup in [false, true] {
+        for (limit, typed, stored) in [
+            (1e21, "100000000000000000000", FieldValue::Number(1e20)),
+            (1e21, "-100000000000000000000", FieldValue::Number(-1e20)),
+            (9_223_372_036_854_775_808.0, "9223372036854775808", FieldValue::Number(9_223_372_036_854_775_808.0)),
+            (9_223_372_036_854_775_808.0, "-9223372036854775808", FieldValue::Int(i64::MIN)),
+            (1e21, "1000000", FieldValue::Int(1_000_000)),
+        ] {
+            let row = Param::new("count", "Count", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear))
+                .arrow_step(1.0)
+                .decimals(0)
+                .numeric_range(-limit..=limit);
+            let row = if popup { row.popup_slider() } else { row };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![row], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().get("count"), Some(&stored), "typed {typed}, limit={limit}, popup={popup}");
+        }
+    }
+}
+
+/// Scaling a number by its decimals can pass the largest `f64`: the number is kept, not moved to the numeric bound.
+#[trial]
+fn an_extended_range_keeps_numbers_too_large_to_round() {
+    for (default, places, stored) in
+        [(1e307, 2, 1e307), (-1e307, 2, -1e307), (0.5, 400, 0.5), (2.345_6, 1 << 31, 2.345_6), (2.345_6, u32::MAX, 2.345_6), (2.345_6, 2, 2.35)]
+    {
+        let row =
+            Param::new("offset", "Offset", ParamKind::range(0.0, 10.0, default, SliderScale::Linear)).decimals(places).numeric_range(-1e308..=1e308);
+        let mut fields = DialogFields::new();
+        open_fields(std::slice::from_ref(&row), &mut fields);
+        assert_eq!(fields.number("offset"), Some(stored), "default {default:e} at {places} decimals");
+    }
+}
+
+/// A decimal count too high to give a step leaves the row the step its track implies, so typing keeps hundredths.
+#[trial]
+fn a_range_with_a_huge_decimal_count_takes_typed_fractions() {
+    for popup in [false, true] {
+        for places in [400, 1 << 31, u32::MAX] {
+            let row = Param::new("offset", "Offset", ParamKind::range(-1.0, 1.0, 0.0, SliderScale::Linear)).decimals(places);
+            let row = if popup { row.popup_slider() } else { row };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![row], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().number("offset"), Some(0.25), "{places} decimals, popup={popup}");
+        }
+    }
+}
+
+/// Wider numeric bounds leave a short track's own hundredth step: typing, arrow keys and the slider keep fractions.
+#[trial]
+fn an_extended_range_keeps_its_tracks_default_step() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(-1.0, 1.0, 0.0, SliderScale::Linear)).numeric_range(-100.0..=100.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(0.25), "typing keeps hundredths, popup={popup}");
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(0.26), "an arrow key moves by a hundredth, popup={popup}");
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.75, 0.0)).settle();
+        let landed = values.borrow().number("offset").expect("the track click lands");
+        assert!(landed > 0.3 && landed < 0.7, "the slider lands between whole numbers, popup={popup}: {landed}");
+    }
+}
+
+/// A track that runs high to low is as long as one that runs low to high, so a long one steps by whole numbers.
+#[trial]
+fn an_extended_range_over_a_long_descending_track_steps_by_one() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(50.0, -50.0, 0.0, SliderScale::Linear)).numeric_range(-100.0..=100.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("60").key(Key::Enter, Modifiers::NONE).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(61.0), "popup={popup}");
+    }
+}
+
+#[trial]
+fn an_extended_range_does_not_round_a_clamped_number_past_its_numeric_bound() {
+    for popup in [false, true] {
+        let limits = -100.0..=123.005;
+        let row = Param::new("offset", "Offset", ParamKind::range(-10.0, 10.0, 0.0, SliderScale::Linear)).decimals(2).numeric_range(limits.clone());
+        let row = if popup { row.popup_slider() } else { row };
+        let params = vec![row];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(params.clone(), &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1000").key(Key::Enter, Modifiers::NONE).settle();
+        let landed = values.borrow().number("offset").expect("the out-of-range edit commits within its limits");
+        assert!(landed > 10.0 && limits.contains(&landed), "the number is capped by its own bounds, not the physical track, popup={popup}: {landed}");
+        assert_eq!(
+            ParamDialog::remembered(&params, &values.borrow()).number("offset"),
+            Some(landed),
+            "the editor's accepted boundary survives remembering"
+        );
+    }
+}

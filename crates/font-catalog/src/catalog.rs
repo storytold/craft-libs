@@ -547,8 +547,9 @@ type FamilyLoad = Arc<OnceLock<Arc<[LoadedFace]>>>;
 /// The installed fonts: the platform's font folders, the files its font service knows, the font
 /// store and the app's own folders, plus faces added from files or bytes.
 ///
-/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`]);
-/// lookups wait for it. Lookups read an immutable snapshot, so they never wait for a rescan.
+/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`];
+/// on this thread where threads are unsupported); lookups wait for it. Lookups read an immutable
+/// snapshot, so they never wait for a rescan.
 /// Each family's files load once ([`Catalog::load_family`]): other threads asking for the same
 /// family wait for that load, other families load at the same time.
 pub struct Catalog {
@@ -557,7 +558,8 @@ pub struct Catalog {
     config: RwLock<Config>,
     index: RwLock<Arc<Index>>,
     ready: OnceLock<()>,
-    /// The first scan was started on a background thread.
+    /// The first scan was started by [`Catalog::scan_in_background`] (on a background thread, or on
+    /// this thread where threads are unsupported).
     scanning: AtomicBool,
     scan: Mutex<ScanState>,
     /// The faces the last scan found, by path: what an added face is indexed with, read without waiting for a
@@ -933,24 +935,45 @@ impl Catalog {
     }
 
     /// Start the first scan on a background thread, so the first lookup doesn't wait for all of
-    /// it. Does nothing once it has started or run, or when no thread can be started (the first
-    /// lookup then scans).
+    /// it. Does nothing once it has started or run. On a target without threads (wasm32) it scans
+    /// on this thread instead, so the catalog becomes ready: there are no font folders there, so
+    /// that scan finds only the added faces. When a thread could not be started for another
+    /// reason, the next call tries again (or the first lookup scans).
+    ///
+    /// A scan that panics on this thread (no threads) unwinds into the caller instead of ending a
+    /// scan thread. The catalog is left as after a failed scan thread: not scanning, the
+    /// `notify_scan_failure` waiters run, and the next call or lookup scans again.
     pub fn scan_in_background(self: &Arc<Self>) {
         drop(self.start_background_scan());
     }
 
     /// [`Catalog::scan_in_background`], returning the thread it started, if it started one.
     pub(crate) fn start_background_scan(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        self.start_scan_with(|scan| std::thread::Builder::new().name("font-catalog-scan".into()).spawn(scan))
+    }
+
+    /// [`Catalog::start_background_scan`] with `spawn` starting the scan's thread.
+    pub(crate) fn start_scan_with(
+        self: &Arc<Self>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> Option<std::thread::JoinHandle<()>> {
         if self.ready.get().is_some() || self.scanning.swap(true, Ordering::AcqRel) {
             return None;
         }
         let me = Arc::clone(self);
-        let thread = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan());
-        if thread.is_err() {
-            self.scanning.store(false, Ordering::Release);
-            self.drain_on_scan_failure();
+        match spawn(Box::new(move || me.background_scan())) {
+            Ok(thread) => Some(thread),
+            // No thread will ever start here, so waiting for one would leave the catalog unready for good.
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                self.background_scan();
+                None
+            }
+            Err(_) => {
+                self.scanning.store(false, Ordering::Release);
+                self.drain_on_scan_failure();
+                None
+            }
         }
-        thread.ok()
     }
 
     /// Runs `f` once the initial background scan is ready (immediately if already ready).
@@ -1431,11 +1454,22 @@ impl Catalog {
     /// `source`. Returns the faces added. Doesn't wait for or start the first scan: the installed
     /// faces join them when a lookup scans.
     pub fn add_bytes(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        self.add_bytes_impl(bytes, source, limits, false)
+    }
+
+    /// Like [`Catalog::add_bytes`], also include faces with color bitmap strikes (`sbix` or
+    /// `CBDT`/`CBLC`). Apps that render color bitmap glyphs may opt in for session fonts. Glyph
+    /// rendering remains the caller's responsibility.
+    pub fn add_bytes_with_color_bitmaps(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        self.add_bytes_impl(bytes, source, limits, true)
+    }
+
+    fn add_bytes_impl(&self, bytes: Vec<u8>, source: Source, limits: &Limits, color_bitmaps: bool) -> Result<Vec<FaceInfo>, FontFileError> {
         let size = bytes.len() as u64;
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
-        let mut faces = scan::data_faces(&bytes, limits.max_faces_per_file, None, source);
+        let mut faces = scan::data_faces_with_color_bitmaps(&bytes, limits.max_faces_per_file, None, source, color_bitmaps);
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
         }
@@ -1594,6 +1628,7 @@ impl Catalog {
             seen_dirs: HashSet::new(),
             seen_files: HashSet::new(),
             named_files: HashSet::new(),
+            explicitly_named_files: HashSet::new(),
             named_dirs: HashSet::new(),
             named_roots: Vec::new(),
             entries: 0,
@@ -1635,7 +1670,7 @@ impl Catalog {
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
-        for (path, key, source, by_name, first) in walked {
+        for (path, key, source, first) in walked {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             // Only regular files: opening a FIFO named like a font blocks until something writes to it.
             if !meta.is_file() {
@@ -1653,7 +1688,7 @@ impl Catalog {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
                     c.faces
                 }
-                None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
+                None if walk.explicitly_named_files.contains(&key) || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
                     let mut faces = scan::file_faces(&path, MAX_SCAN_READ, source);
                     stamp.record_parse(&path, &mut faces);
                     faces
@@ -1718,15 +1753,17 @@ struct Walk {
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
     /// the folder walk found first.
     named_files: HashSet<PathBuf>,
+    /// Files named directly by a lister, whose names need not end in a font extension.
+    explicitly_named_files: HashSet<PathBuf>,
     /// The keys of the folders listed as part of a folder a lister or the font service named.
     named_dirs: HashSet<PathBuf>,
     /// The keys of the folders a lister or the font service named.
     named_roots: Vec<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
-    /// Each file with its key, where it was found, whether a lister named it and whether it is in one of the `first`
+    /// Each file with its key, where it was found and whether it is in one of the `first`
     /// folders.
-    files: Vec<(PathBuf, PathBuf, Source, bool, bool)>,
+    files: Vec<(PathBuf, PathBuf, Source, bool)>,
 }
 
 impl Walk {
@@ -1793,8 +1830,11 @@ impl Walk {
         if by_name || named {
             self.named_files.insert(key.clone());
         }
+        if by_name {
+            self.explicitly_named_files.insert(key.clone());
+        }
         if self.seen_files.insert(key.clone()) {
-            self.files.push((path, key, source, by_name, first));
+            self.files.push((path, key, source, first));
         }
     }
 

@@ -199,6 +199,19 @@ impl crate::runtime::env::EnvValue for NumberKeys {
     }
 }
 
+/// How ordinary number fields in a host's scope land on a wheel step. The host sets it in
+/// `Overrides::values`; it affects the wheel alone, with typed precision and key steps unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum NumberWheelSteps {
+    /// Add the wheel step to the current value using the field's existing offset precision.
+    #[default]
+    Offset,
+    /// Land on the next multiple of the step in the wheel's direction, as the ordinary arrow key does.
+    /// Custom steppers and fields that explicitly keep offsets or exact stored precision retain their behavior.
+    Grid,
+}
+
 /// The placeholder of a mixed field.
 const BLANK: &str = "\u{2014}";
 
@@ -445,6 +458,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// shows typed values finer than its step. A label scrub keeps its Alt tenth.
     #[prop(flag)]
     whole_steps: bool,
+    whole_scalar_values: bool,
     /// An Up or Down key pressed over a typed draft steps from the typed number, also on a field with presets or a
     /// popup slider: the draft applies first, as on a plain field, while typed numbers still apply as they are typed
     /// (unlike `commit_typed`). A blank draft steps from blank; a draft that is no number is dropped and the step
@@ -456,6 +470,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
+    /// Decimal places for text input, independent of step and scrub precision. The readout uses them up to twelve
+    /// places unless a codec or fixed display supplies its format. Whole-only input still rounds to whole numbers,
+    /// including at a fractional range end.
+    #[prop]
+    typing_decimals: Option<usize>,
     /// The precision used for wheel offsets and scrubs.
     offset_precision: OffsetPrecision,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
@@ -679,12 +698,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step_keeps_decimals: false,
             dialog_step_keys: false,
             whole_steps: false,
+            whole_scalar_values: false,
             step_from_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
             derived_word: None,
             commit_decimals: None,
+            typing_decimals: None,
             offset_precision: OffsetPrecision::Shown,
             whole_only: false,
             refuse_typed_decimal: false,
@@ -791,6 +812,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// Identifies the target of this field's edit, for a control reused across drawings or selections.
     /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
     /// two bound values are equal. Late composition commits cannot enter the new target's draft.
+    /// An open popup slider closes, and the rest of its held press cannot edit either target.
     /// The field keeps its identity and focus.
     #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
@@ -813,6 +835,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub(super) fn zero_and_negative_clamp(mut self) -> Self {
         self.positive_only = false;
+        self.commit_outside_range()
+    }
+
+    /// Keep out-of-range typed numbers as draft text until commit, when the value is clamped
+    /// to the field's range. Typing an in-range number continues to apply as usual.
+    #[must_use]
+    pub fn commit_outside_range(mut self) -> Self {
         self.outside_waits = true;
         self
     }
@@ -1026,6 +1055,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if self.round_trip_f32 { self.to_stored(shown) } else { Rule::new(self.range.as_ref(), None).store_shown(shown, self.scale) }
     }
 
+    /// Quantize an explicit accessibility value to a whole number before applying the range.
+    pub fn whole_scalar_values(mut self) -> Self {
+        self.whole_scalar_values = true;
+        self
+    }
+
     /// `stored` kept in the range.
     fn settle_stored(&self, stored: f64) -> f64 {
         if self.round_trip_f32 {
@@ -1048,6 +1083,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The decimals a committed value is rounded to: none for a field that takes whole numbers only.
     fn commit_places(&self) -> Option<usize> {
         if self.whole_only { Some(0) } else { self.commit_decimals }
+    }
+
+    /// Text input can keep a precision of its own; whole-only input retains its stronger rule.
+    fn typed_places(&self) -> Option<usize> {
+        if self.whole_only { Some(0) } else { self.typing_decimals.or(self.commit_decimals) }
     }
 
     /// Whether the field counts percent: it shows its sign right after the number.
@@ -1105,7 +1145,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 (Some(lengths), None) => units.length_reader(lengths),
                 _ => units.reader(self.shown_kind()),
             };
-            let max_decimals = self.display_max_decimals.or(self.max_decimals);
+            let max_decimals = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
             let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
             if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
                 codec.fixed()
@@ -1170,9 +1210,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: None,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
-            exact_ends: matches!(self.offset_precision, OffsetPrecision::Stored(_)),
+            exact_ends: match self.typing_decimals {
+                Some(_) => !self.whole_only,
+                None => matches!(self.offset_precision, OffsetPrecision::Stored(_)),
+            },
             truncate: self.truncate_typed,
-            decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
@@ -1354,6 +1397,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         next.is_some()
     }
 
+    /// A field's explicit whole-step mode wins. A host may otherwise opt ordinary fields into grid landing
+    /// without changing the precise offset policies or custom steppers already chosen by their callers.
+    fn wheel_steps_on_grid(&self, cx: &Cx<'_, Self>) -> bool {
+        self.whole_steps
+            || (cx.env.get::<NumberWheelSteps>() == NumberWheelSteps::Grid
+                && !self.step_keeps_decimals
+                && !self.round_trip_f32
+                && matches!(self.offset_precision, OffsetPrecision::Shown))
+    }
+
     fn wheel_move(&mut self, cx: &mut Cx<'_, Self>, rule: &Rule, fine_shows: bool, refused: bool) {
         // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
         // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
@@ -1410,10 +1463,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                         Some((raw, checked))
                     })
                 }),
-                None if self.whole_steps => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
+                None if self.wheel_steps_on_grid(cx) => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
                     .and_then(|turn| {
                         let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
-                        let scale = turn.scale.max(1.0);
+                        let scale = if self.whole_steps { turn.scale.max(1.0) } else { turn.scale };
                         let next = if whole_popup {
                             self.whole_popup_step(rule, from, notches, scale, false)?
                         } else {
@@ -1588,14 +1641,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// value, in shown units too.
     fn range_alert(&self, typed: f64, kept: Option<f64>) -> RangeAlert {
         let rule = self.rule();
-        let decimals = self.shown_decimals(self.display_max_decimals.or(self.max_decimals));
+        let decimals = self.shown_decimals(self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals));
         RangeAlert {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
             // A whole number is asked for only when the field neither keeps nor shows a fraction: a display cap of
             // its own (`display_max_decimals`) changes what the field shows, not the values it takes.
-            whole: self.commit_places() == Some(0) || (self.decimals() == 0 && *decimals.end() == 0),
+            whole: self.typed_places() == Some(0) || (self.typing_decimals.is_none() && self.decimals() == 0 && *decimals.end() == 0),
             unit: self.custom_unit().cloned(),
             unit_kind: self.shown_kind(),
             decimals,
@@ -1969,6 +2022,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             if cx.in_wheel_run() {
                 cx.commit();
             }
+            let next = if self.whole_scalar_values { next.round() } else { next };
             let next = self.store_landing(rule.settle(next));
             if let Some(next) = self.write_number(next) {
                 cx.set(V::of_number(next));

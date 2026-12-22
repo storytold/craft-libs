@@ -4,6 +4,42 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: a decode pays for the encoded bytes it reads
+
+- `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods
+  charge each decode of a filtered stream at least the length of its encoded data, on success and on failure, a
+  decode stopped by its own limit included. A long stream that decodes to little or nothing (whitespace under
+  `/ASCIIHexDecode`, say) referenced thousands of times from one page's `/Contents` used to be scanned each time for
+  free. Unfiltered streams, and decodes that make at least their encoded size (as Flate and LZW usually do), are
+  charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
+  nothing. `decode_stages_within` is unchanged.
+- What those methods return has a capacity of at most twice its length.
+
+### craft-pathops: a point inside a thin curved wall
+
+- `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
+  a wall of 1. It returned `None`, so Live Paint gave the wall no sources and `FaceMerger` fell back to uniting the
+  faces.
+- `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
+  the shape.
+
+### craft-pathops: gap bridges between closed contours that touch elsewhere
+
+- `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed
+  contours that touch somewhere else, when the space between them widens past the gap on both sides of the approach
+  before they touch. Two contours that touched anywhere got no bridge at all, so after a Shape Builder merge left an
+  outline touching its neighbors at one point, the pockets it closed off ran together into one region.
+- A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
+  bridge, nor does a channel that an open path already runs across.
+
+### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
+
+- On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
+  family up by name, and fontconfig sorted every installed font for each lookup, so a first scan took minutes with tens
+  of thousands of fonts.
+- New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
+  of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
+
 ### craft-layers: a panel without the effects badge and disclosure
 
 - `LayersPanel::effects_parts(false)` leaves out the `fx` badge and the effects disclosure of a layer with effects, and
@@ -12,6 +48,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-ui-canvas: edge autoscroll moves at a deep zoom
+
+- `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
+  points instead of document units. A view zoomed in past about 2,000x scrolls during a slow edge drag, where it stood
+  still.
+- Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
+  screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
 
 ### craft-ui-contract: a live room in a memoized view
 

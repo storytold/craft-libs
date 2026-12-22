@@ -187,8 +187,9 @@ const WIDTH_SLACK: f32 = 0.5;
 /// A document a panel shows (a composition in a Timeline): a tab of the panel's group after the group's panel tabs,
 /// whichever panel the group shows. Picking the tab shows the panel and reports
 /// [`DockEvent::DocumentPicked`](super::DockEvent::DocumentPicked); its close button and a middle click report
-/// [`DockEvent::DocumentClosed`](super::DockEvent::DocumentClosed). The host opens, shows and closes documents by editing
-/// the panel's spec; the dock never changes them. A document tab is not dragged and takes no tab drop.
+/// [`DockEvent::DocumentClosed`](super::DockEvent::DocumentClosed); dragging it among the panel's other documents reports
+/// [`DockEvent::DocumentMoved`](super::DockEvent::DocumentMoved). The host opens, shows, orders and closes documents by
+/// editing the panel's spec; the dock never changes them. A document tab is not torn off and takes no panel tab drop.
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct PanelDocument {
@@ -276,6 +277,13 @@ pub struct PanelSpec {
     /// What an OS window holding the panel is for. A window holding any `WindowKind::Document` panel is a document
     /// window; the rest are tool windows.
     pub window_kind: WindowKind,
+    /// A floating window that holds only such panels shows a compact title band: Close and the column's arrow on one
+    /// line with no rule under it, and before them the grip mark while the band has room for it. The band moves the
+    /// window and opens its menu as a title row does. A tool rail (a panel with a [`grid`](Self::grid)) that is the only
+    /// group of such a window, in a column with steps (`Column::steps`), which the window fits to the rail's rows, shows
+    /// no grip strip of its own while the band shows the grip mark: the window is then the band and the rail's rows. In a
+    /// band too narrow for the mark, the rail keeps its grip strip, which moves the window.
+    pub compact_window: bool,
     /// The panel is a document canvas: its group shows it without the tab and side drops of a panel group, and the
     /// host draws it with `DockPanels::group_view`.
     pub canvas: bool,
@@ -337,6 +345,7 @@ impl PanelSpec {
             allow_native: true,
             allow_float_resize: true,
             window_kind: WindowKind::Tool,
+            compact_window: false,
             canvas: false,
             grid: None,
             command: None,
@@ -497,6 +506,13 @@ impl PanelSpec {
     #[must_use]
     pub fn window_kind(mut self, kind: WindowKind) -> Self {
         self.window_kind = kind;
+        self
+    }
+
+    /// A floating window holding only such panels shows a compact title band ([`compact_window`](Self::compact_window)).
+    #[must_use]
+    pub fn compact_window(mut self) -> Self {
+        self.compact_window = true;
         self
     }
 

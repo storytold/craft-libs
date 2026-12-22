@@ -434,6 +434,12 @@ pub(super) fn read_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<
     }
 }
 
+/// Read only the Windows DIB formats, using the same bounded decoder as the bitmap read.
+#[cfg(windows)]
+pub(super) fn read_dib_image(limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    platform::read_dib_image(limit)
+}
+
 /// The copied files, read in one opening of the clipboard with the list counted in its block before any name is
 /// copied: `TooManyFiles` past `limit` files and `TooLarge` for a block of more than `MAX_FILE_LIST_BYTES` (64 MiB)
 /// (Windows). `None`

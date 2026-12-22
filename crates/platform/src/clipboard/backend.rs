@@ -397,6 +397,14 @@ const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 impl SystemClipboard {
+    /// Read a Windows DIB bitmap without retrying an already rejected registered PNG.
+    /// `limit` bounds the decoded RGBA pixels, as in `read_image`.
+    #[cfg(windows)]
+    pub fn read_dib_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.open()?;
+        offer::read_dib_image(limit)
+    }
+
     /// A clipboard that connects to the system clipboard on first use.
     pub fn new() -> Self {
         Self {

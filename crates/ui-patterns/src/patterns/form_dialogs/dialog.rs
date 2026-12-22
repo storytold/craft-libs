@@ -20,7 +20,8 @@ use crate::contract::{
 };
 
 use crate::dialog::{
-    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id,
+    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk,
+    StackDialog, dialog_id,
 };
 
 use crate::display::{Shade, Text};
@@ -266,9 +267,10 @@ struct Live {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ParamDialogOutput {
-    scope: Option<egui::Id>,
+    pub(super) scope: Option<egui::Id>,
     accepted_tab: usize,
     accepting_button: Option<String>,
+    pub(super) footer_action: Option<String>,
     /// The dialog's response.
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
@@ -514,6 +516,14 @@ pub struct ParamDialog<'a> {
     /// The colours the colour rows show in place of their values in this pass, by row key.
     #[prop(vis = "pub(crate)")]
     preview_colors: Vec<(String, Srgba)>,
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
+    /// nearest printable one); `None`, the default, draws each row's own color, or its previewed color while a preview
+    /// lasts. Display only: the values, the color requests and the accessible values keep the rows' own colors
+    /// ([`ParamRows::drawn_colors`]).
+    /// A custom row draws it only for the colors it passes to
+    /// [`CustomContext::drawn_color`](super::CustomContext::drawn_color).
+    #[prop(optional)]
+    drawn_colors: Option<DrawnColors>,
     /// OK files the values in `held` and the dialog stays open; a refusal shows until the values change.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<DialogFields>>,
@@ -619,6 +629,7 @@ impl<'a> ParamDialog<'a> {
             values_opened: None,
             centre: None,
             preview_colors: Vec::new(),
+            drawn_colors: None,
             held: None,
             host_notes: Vec::new(),
             host_note_keys: Vec::new(),
@@ -773,6 +784,7 @@ impl<'a> ParamDialog<'a> {
             values_opened,
             centre,
             preview_colors,
+            drawn_colors,
             held,
             host_notes,
             host_note_keys,
@@ -893,6 +905,7 @@ impl<'a> ParamDialog<'a> {
             place: shared_rows,
             patterns: patterns.as_ref(),
             preview_colors: &preview_colors,
+            drawn_colors: drawn_colors.as_ref(),
             field_refusals: &field_refusals,
             sliders: layout.sliders(),
             // A tabbed document dialog (Document Properties) is an aligned form: no colons, one caption column, the
@@ -923,14 +936,7 @@ impl<'a> ParamDialog<'a> {
                 }
             }
             // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
-            if !footer_rows.is_empty()
-                && !crate::runtime::measure::active(ui.ctx())
-                && let Some(flip) = footer_flips(ui.ctx(), |flips| flips.ready.remove(&footer_owner))
-                && footer_rows.iter().any(|param| param.key == flip && param.enabled(values))
-            {
-                let on = values.bool(&flip).unwrap_or(false);
-                values.set(flip, FieldValue::Bool(!on));
-            }
+            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
             if let Some(presets) = &presets {
                 show_presets(ui, &presets_label, presets, values, &mut preset_events);
             }
@@ -1002,13 +1008,7 @@ impl<'a> ParamDialog<'a> {
                 show_host_notes(ui, &host_notes, &host_note_keys);
             }
             *cx.memory::<Live>() = live.clone();
-            *cx.memory::<FooterToggles>() = FooterToggles {
-                owner: Some(footer_owner),
-                buttons: footer_rows
-                    .iter()
-                    .map(|param| (param.key.clone(), footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values))))
-                    .collect(),
-            };
+            *cx.memory::<FooterToggles>() = FooterToggles::from_rows(footer_owner, &footer_rows, values);
             // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
             // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
             // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
@@ -1026,7 +1026,7 @@ impl<'a> ParamDialog<'a> {
         let pressed = extra.filter(|(_, button)| !button.closes()).map(|(id, _)| id.clone());
         // Footer and row buttons share one channel. The rows' own slot is emptied, so a host that absorbs the rows
         // files the press once.
-        let action = rows.as_mut().and_then(|rows: &mut ParamRowsOutput| rows.action.take()).or(pressed);
+        let action = rows.as_mut().and_then(|rows: &mut ParamRowsOutput| rows.action.take()).or_else(|| pressed.clone());
         let help_link = rows.as_ref().and_then(|rows| rows.help_link.clone());
         // A read-only dialog answers with no values, whichever way it closes.
         let mut result = if read_only {
@@ -1042,6 +1042,7 @@ impl<'a> ParamDialog<'a> {
             scope,
             accepted_tab,
             accepting_button,
+            footer_action: pressed,
             response: shown.response,
             closed: shown.closed,
             result,
@@ -1151,7 +1152,7 @@ struct Footing {
 
 /// The current labels and enablement of the generated footer buttons, from this dialog's body.
 #[derive(Clone, Default)]
-struct FooterToggles {
+pub(super) struct FooterToggles {
     owner: Option<Id>,
     buttons: Vec<(String, FooterButton)>,
 }
@@ -1185,7 +1186,35 @@ fn footer_flips<R>(ctx: &Context, f: impl FnOnce(&mut FooterFlips) -> R) -> R {
     )
 }
 
-fn footer_toggle(param: &Param, on: bool, enabled: bool) -> FooterButton {
+impl FooterToggles {
+    pub(super) fn apply(ctx: &Context, owner: egui::Id, rows: &[&Param], values: &mut DialogFields) {
+        if !rows.is_empty()
+            && !crate::runtime::measure::active(ctx)
+            && let Some(flip) = footer_flips(ctx, |flips| flips.ready.remove(&owner))
+            && let Some(param) = rows.iter().find(|param| param.key == flip && param.visible(values) && param.enabled(values))
+        {
+            let before = values.get(&flip).cloned();
+            let on = values.bool(&flip).unwrap_or(false);
+            values.set(flip, FieldValue::Bool(!on));
+            param.changed(before.as_ref(), values);
+        }
+    }
+
+    pub(super) fn from_rows(owner: egui::Id, rows: &[&Param], values: &DialogFields) -> Self {
+        Self {
+            owner: Some(owner),
+            buttons: rows
+                .iter()
+                .map(|param| {
+                    let toggle = footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values)).shown(param.visible(values));
+                    (param.key.clone(), toggle)
+                })
+                .collect(),
+        }
+    }
+}
+
+pub(super) fn footer_toggle(param: &Param, on: bool, enabled: bool) -> FooterButton {
     let label = param.footer_on().filter(|_| on).unwrap_or_else(|| param.label.clone());
     let tag = crate::runtime::memory::unique(("paramDialog.footer", &param.key));
     FooterButton::new(label, DialogRole::Other).tagged(tag).stays_open(true).enabled(enabled)
@@ -1313,7 +1342,10 @@ impl ResetFooter {
     /// while `changed`) or Cancel.
     pub fn buttons(&self, accept: FooterButton, changed: bool) -> [FooterButton; 2] {
         let second = if self.resetting {
-            FooterButton::new(self.reset.clone(), DialogRole::Other).stays_open(true).enabled(changed)
+            FooterButton::new(self.reset.clone(), DialogRole::Other)
+                .tagged(crate::runtime::memory::unique("dialog.reset-footer"))
+                .stays_open(true)
+                .enabled(changed)
         } else {
             FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel")
         };
@@ -1366,7 +1398,7 @@ impl ResetFooter {
                 }
             })
             .on_pick(move |button, cx| {
-                if pick.resetting() && button.role() == DialogRole::Other && *button.label() == pick.reset {
+                if pick.resetting() && button.tag() == Some(crate::runtime::memory::unique("dialog.reset-footer")) {
                     restore(cx);
                     crate::runtime::frame::request_repaint(cx.memory.ctx());
                 }
@@ -1413,6 +1445,8 @@ struct DialogRows<'p> {
     place: SharedRows,
     patterns: Option<&'p PresetSource<'p, String>>,
     preview_colors: &'p [(String, Srgba)],
+    /// The color the color rows draw in place of theirs ([`ParamDialog::drawn_colors`]).
+    drawn_colors: Option<&'p DrawnColors>,
     field_refusals: &'p [(String, Label)],
     sliders: SliderFieldLayout,
     /// The label scheme the layout sets for the rows.
@@ -1441,6 +1475,9 @@ impl DialogRows<'_> {
             .after_slider(AfterSlider::FocusNumber)
             .radios(self.radios)
             .read_only(self.read_only || read_only);
+        if let Some(drawn) = self.drawn_colors {
+            rows = rows.drawn_colors(drawn);
+        }
         if let Some(source) = self.patterns {
             rows = rows.patterns(source);
         }
@@ -1669,6 +1706,9 @@ pub struct HostedParamDialog {
     fields: DialogFields,
     build: Box<Build>,
     requests: HostRequests,
+    /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
+    /// host gives one.
+    drawn_colors: Option<Option<DrawnColors>>,
     /// The last range alert a row raised, with its title and the env the dialog showed in (which words it), until the
     /// host takes it.
     range_alert: Option<(Label, RangeAlert, Env)>,
@@ -1826,6 +1866,7 @@ impl HostedParamDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            drawn_colors: None,
             range_alert: None,
             previews,
             preview_on: true,
@@ -2431,6 +2472,9 @@ impl StackDialog for HostedParamDialog {
             .answers(answers)
             .preview_colors(self.requests.previewed_colors().to_vec())
             .field_refusals(self.field_refusals.clone());
+        if let Some(drawn) = &self.drawn_colors {
+            dialog = dialog.drawn_colors(drawn.clone());
+        }
         // A refusal the host keeps holds OK off with its reason whatever the values are.
         if let Some((reason, _)) = self.held.refusal().filter(|_| self.held.refusal_blocks()) {
             dialog = dialog.ok_enabled(false).ok_reason(reason.clone());
@@ -2657,5 +2701,10 @@ impl StackDialog for HostedParamDialog {
     /// Shows a child picker's live colour in the colour row `key`, as [`HostedParamDialog::preview_color`] does.
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
         self.requests.preview_color(key, color);
+    }
+
+    /// Draws the color rows in the host's color from the next pass on ([`ParamDialog::drawn_colors`]).
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.drawn_colors = Some(drawn);
     }
 }
