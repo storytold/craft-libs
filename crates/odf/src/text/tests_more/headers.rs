@@ -120,8 +120,8 @@ fn cm(v: f32) -> f32 {
 fn a_header_starts_at_the_page_margin_and_the_text_after_it() {
     // ODF puts the header at the page margin and the text below the header's band; Word measures
     // both from the page edge. Whether the band's height takes in its spacing the standard
-    // doesn't say: WordCraft adds it (a 2 cm header with 1 cm spacing puts the text 3 cm below
-    // the margin).
+    // doesn't say: it does in LibreOffice (a 2 cm header with 1 cm spacing puts the text 2 cm
+    // below the margin), and in what we write.
     let content = format!(
         r#"<office:document-content {}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#,
         crate::text::tests::NS_T
@@ -132,8 +132,8 @@ fn a_header_starts_at_the_page_margin_and_the_text_after_it() {
     );
     let near = |a: f32, b: f32| (a - b).abs() < 0.05;
     let s = import(&with).unwrap().last_section;
-    assert!(near(s.header, cm(2.0)) && near(s.margin_top, cm(2.75)), "{} {}", s.header, s.margin_top);
-    assert!(near(s.footer, cm(1.5)) && near(s.margin_bottom, cm(3.0)), "{} {}", s.footer, s.margin_bottom);
+    assert!(near(s.header, cm(2.0)) && near(s.margin_top, cm(2.5)), "{} {}", s.header, s.margin_top);
+    assert!(near(s.footer, cm(1.5)) && near(s.margin_bottom, cm(2.5)), "{} {}", s.footer, s.margin_bottom);
     // No header (or a hidden one): the page margins are the text's.
     let without =
         crate::text::tests::package(&content, Some(&styles_with_header(r#"<style:header style:display="false"><text:p>H</text:p></style:header>"#)));
@@ -163,6 +163,31 @@ fn a_headers_spacing_stays_below_content_taller_than_it() {
     let dynamic = styles_with_header(hf).replace(r#"fo:margin-bottom="0.25cm""#, r#"fo:margin-bottom="0.25cm" style:dynamic-spacing="true""#);
     let s = import(&crate::text::tests::package(&content, Some(&dynamic))).unwrap().last_section;
     assert_eq!((s.header_gap, near(s.footer_gap, cm(0.5))), (0.0, true));
+}
+
+/// The margins stay where they are however often a file is saved, though each save writes its page
+/// layout anew.
+#[test]
+fn saving_does_not_move_the_text_away_from_the_header() {
+    let content = format!(
+        r#"<office:document-content {}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#,
+        crate::text::tests::NS_T
+    );
+    let hf = "<style:header><text:p>H</text:p></style:header><style:footer><text:p>F</text:p></style:footer>";
+    let mut d = import(&crate::text::tests::package(&content, Some(&styles_with_header(hf)))).unwrap();
+    let (top, bottom) = (d.last_section.margin_top, d.last_section.margin_bottom);
+    for _ in 0..3 {
+        // A new left margin, so that the file's own page layout doesn't stand.
+        d.last_section.margin_left += 1.0;
+        d = import(&export(&d).unwrap()).unwrap();
+    }
+    let s = &d.last_section;
+    assert!(
+        (s.margin_top - top).abs() < 0.05 && (s.margin_bottom - bottom).abs() < 0.05,
+        "{top} {bottom} became {} {}",
+        s.margin_top,
+        s.margin_bottom
+    );
 }
 
 #[test]

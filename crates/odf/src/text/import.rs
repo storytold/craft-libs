@@ -1278,13 +1278,12 @@ struct Band {
 
 impl Band {
     /// Where the text starts below the band's start (the page margin), and the gap kept below
-    /// content taller than the band. What the standard leaves open: the spacing comes after the
-    /// height, an unstated height is none (as tall as its text), and unstated dynamic spacing is
-    /// off (on, with no height stated, it would always drop the spacing the file states).
+    /// content taller than the band. What the standard leaves open is as LibreOffice lays it out
+    /// (measured) and writes it: the height takes in the spacing, an unstated height is none (as
+    /// tall as its text and the spacing), and unstated dynamic spacing is off.
     fn room(&self) -> (f32, f32) {
-        let room = self.height.unwrap_or(0.0) + self.spacing;
         let gap = if self.dynamic.unwrap_or(false) { 0.0 } else { self.spacing };
-        (room, gap)
+        (self.height.unwrap_or(0.0).max(gap), gap)
     }
 }
 
@@ -1394,8 +1393,6 @@ fn read_pages(xml: &[u8], paper: (f32, f32)) -> Pages {
                     l.legacy_image = leg;
                 }
             }
-            // A band whose height isn't stated is LibreOffice's default, 0.5 cm (measured; see
-            // `Band::default`).
             "header-style" => in_footer = false,
             "footer-style" => in_footer = true,
             "header-footer-properties" => {

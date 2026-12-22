@@ -41,7 +41,7 @@ fn values_a_file_states_are_kept() {
     let d = import(&bytes).unwrap();
     let s = &d.last_section;
     assert!(near(s.header_gap, cm(0.5)), "the stated spacing, kept: {}", s.header_gap);
-    assert!(near(s.margin_top, cm(3.5)), "the stated height and spacing under the margin: {}", s.margin_top);
+    assert!(near(s.margin_top, cm(3.0)), "the stated height, with the spacing in it, under the margin: {}", s.margin_top);
     assert!(near(s.margin_left, cm(2.0)) && near(s.margin_bottom, cm(2.0)), "the stated margins");
     assert_eq!(s.columns.count, 2);
     assert!(near(s.columns.space, cm(1.0)), "{}", s.columns.space);

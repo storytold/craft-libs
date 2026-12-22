@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: the space between header and text in ODT files
+
+- The text of an ODT file with a header or footer starts where LibreOffice puts it. The gap between header and text was counted twice, and each save after a page setup change moved the text further away.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
