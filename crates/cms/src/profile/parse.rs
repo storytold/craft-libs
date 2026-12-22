@@ -133,9 +133,9 @@ pub(super) fn parse_profile(bytes: &[u8]) -> Result<Profile, CmsError> {
     let a2b = [lut(b"A2B0", true)?, lut(b"A2B1", true)?, lut(b"A2B2", true)?];
     let b2a = [lut(b"B2A0", false)?, lut(b"B2A1", false)?, lut(b"B2A2", false)?];
     // Every intent falls back to the first table before the tone curves: with it in both
-    // directions, the curves are never used.
+    // directions, the curves are never used. Nor are RGB ones without the matrix.
     let tables = a2b[0].is_some() && b2a[0].is_some();
-    let trc = usable_curves(trc, color_space == ColorSpace::Rgb && !tables)?;
+    let trc = usable_curves(trc, color_space == ColorSpace::Rgb && matrix.is_some() && !tables)?;
     let gray_trc = usable_curves(gray_trc, color_space == ColorSpace::Gray && !tables)?.map(|[k]| k);
     // ICC.1 stores `gamt` as lut8, lut16 or lutBToA only, mapping the PCS to one channel. The
     // header is checked before the table is decoded.
@@ -298,7 +298,8 @@ fn curves_end(d: &[u8], off: usize, n: usize) -> usize {
         };
         end = o.saturating_add(len.unwrap_or(1));
         match len {
-            Some(_) => o = end.checked_next_multiple_of(4).unwrap_or(usize::MAX),
+            // As `parse_curves_at` steps, also from an offset that isn't a multiple of 4.
+            Some(len) => o = o.saturating_add(len.saturating_add(3) & !3),
             None => break,
         }
     }
@@ -320,7 +321,7 @@ fn parse_curves_at(d: &[u8], off: usize, n: usize) -> Result<(Vec<Curve>, usize)
     Ok((out, end))
 }
 
-fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
+pub(crate) fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
     let r = Reader { b: d };
     let ty = r.slice(0, 4)?;
     match ty {
@@ -715,6 +716,20 @@ mod tests {
         assert!(parse_lut(&d, true).is_ok(), "they end where the table starts");
         d[152 + 11] = 12;
         assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+        // A table that starts in the header: the type's `B` is 66 points, and byte 18 the precision.
+        let mut d = b"mAB \0\0\0\0\x01\x03\0\0".to_vec();
+        d.extend([220, 256, 304, 2, 340].map(be).concat());
+        d.resize(220, 0);
+        d.extend(b"curv\0\0\0\0\0\0\0\0".repeat(3));
+        d.extend([1u32, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0].map(|v| be(v << 16)).concat());
+        d.extend(b"curv\0\0\0\0\0\0\0\0".repeat(4));
+        assert!(matches!(parse_lut(&d, false), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+    }
+
+    /// #10801: curves that aren't used, for want of a matrix, still say which bytes are theirs.
+    #[test]
+    fn a_lut_ab_table_that_overlaps_unused_curves_is_refused() {
+        reset_budgets();
         // M curves inside the samples, without a matrix.
         let mut d = four_channel_lut(false, 2);
         d[20..24].copy_from_slice(&be(208));
@@ -735,17 +750,27 @@ mod tests {
         CURVE_SAMPLES_LEFT.with(|left| left.set(0));
         assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
         reset_budgets();
+        // The second of two unused curves, at 125 and 141, runs into a table at 160.
+        let mut d = b"mAB \0\0\0\0\x02\x02\0\0".to_vec();
+        d.extend([100, 0, 124, 160, 64].map(be).concat());
+        d.resize(190, 0);
+        for at in [64, 76, 100, 112] {
+            d[at..at + 4].copy_from_slice(b"curv");
+        }
+        d[160..162].copy_from_slice(&[2, 2]);
+        d[176] = 1;
+        for (at, entries) in [(125, 1), (141, 3)] {
+            d[at..at + 4].copy_from_slice(b"curv");
+            d[at + 11] = entries;
+        }
+        d[20..24].copy_from_slice(&be(125));
+        assert!(parse_lut(&d, true).is_ok(), "the curves end at 159");
+        d[141 + 11] = 4;
+        assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+        let mut d = four_channel_lut(false, 2);
         // An offset past the end of any file is no overlap, and doesn't overflow.
         d[20..24].copy_from_slice(&[0xff; 4]);
         assert!(parse_lut(&d, true).is_ok());
-        // A table that starts in the header: the type's `B` is 66 points, and byte 18 the precision.
-        let mut d = b"mAB \0\0\0\0\x01\x03\0\0".to_vec();
-        d.extend([220, 256, 304, 2, 340].map(be).concat());
-        d.resize(220, 0);
-        d.extend(b"curv\0\0\0\0\0\0\0\0".repeat(3));
-        d.extend([1u32, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0].map(|v| be(v << 16)).concat());
-        d.extend(b"curv\0\0\0\0\0\0\0\0".repeat(4));
-        assert!(matches!(parse_lut(&d, false), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
     }
 
     /// #10801: one point along each channel, where ICC asks for two, gives every color the same.
@@ -841,6 +866,11 @@ mod tests {
         }
         let p = with_tables(true, true, 0).unwrap();
         assert!(p.trc.is_none() && p.a2b[0].is_some() && p.b2a[0].is_some());
+        // Nor does an RGB profile without a matrix use them: this one converts from its table.
+        let mut p = with_tables(true, true, 0).unwrap();
+        (p.matrix, p.b2a[0], p.trc) = (None, None, Some([flat(), flat(), flat()]));
+        let p = read(p).unwrap();
+        assert!(p.trc.is_none() && p.device_to_pcs(Intent::Perceptual).is_ok());
         // An RGB profile never uses a gray curve; a gray one does.
         let mut p = crate::Builtin::Srgb.profile().clone();
         p.gray_trc = Some(flat());
