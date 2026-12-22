@@ -191,9 +191,8 @@ pub struct PasteboardStyle {
     /// The same two inks moved to read on the surround.
     name_on_surround: StyleColor,
     name_active_on_surround: StyleColor,
-    /// A page name on a pasteboard colour the canvas sets, where `name_active` is too close to it.
-    name_white: StyleColor,
-    name_black: StyleColor,
+    /// A page name on a pasteboard colour the canvas sets, where `name_active` is too close to it: white and black.
+    name_extremes: [StyleColor; 2],
     /// The least contrast of a page name against the pasteboard.
     name_contrast: f64,
     /// Between a page's top edge and its name.
@@ -389,10 +388,9 @@ fn name_color(style: &PasteboardStyle, active: Option<bool>, fill: Option<DataCo
     } else if !active && reads(style.name_active) {
         // The muted ink fails alone: the active ink, so no other name is stronger than the active one.
         style.name_active
-    } else if contrast(style.name_white) >= contrast(style.name_black) {
-        style.name_white
     } else {
-        style.name_black
+        let [one, other] = style.name_extremes;
+        if contrast(one) >= contrast(other) { one } else { other }
     }
 }
 
@@ -453,7 +451,8 @@ impl Component for Pasteboard<'_> {
         let (ground, least) = (color.surface.canvas, craft_theme::text_contrast_min(cx.contrast()));
         // The active name goes all the way to white or black, so it stays stronger than the muted ones moved to the least.
         let active_reads = craft_theme::contrast_ratio(color.text.normal, ground) >= least;
-        let name_active = if active_reads { color.text.normal } else { craft_theme::extreme_ink([ground]) };
+        let extreme = craft_theme::extreme_ink([ground]);
+        let name_active = if active_reads { color.text.normal } else { extreme };
         let cast = cx.surface(SurfaceKind::Floating).shadow;
         let (ink, offset) =
             cast.map_or((Color32::TRANSPARENT, Vec2::ZERO), |cast| (cast.color, Vec2::new(f32::from(cast.offset[0]), f32::from(cast.offset[1]))));
@@ -470,8 +469,8 @@ impl Component for Pasteboard<'_> {
             name_active: cx.color(color.text.normal),
             name_on_surround: cx.color(craft_theme::ensure_contrast(color.text.muted, ground, least)),
             name_active_on_surround: cx.color(name_active),
-            name_white: cx.color(Rgba::WHITE),
-            name_black: cx.color(Rgba::BLACK),
+            // White and black: the ink that reads best on the one is the other.
+            name_extremes: [cx.color(extreme), cx.color(craft_theme::extreme_ink([extreme]))],
             name_contrast: least,
             name_gap: tokens.space.gap.inline,
         }
