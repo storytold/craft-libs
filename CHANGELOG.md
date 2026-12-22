@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-markdown: a table right under a line of text is read as a table
+
+- A pipe table needs no empty line above it, as on GitHub. Without one it came in as a paragraph of pipes and dashes.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

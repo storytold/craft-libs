@@ -978,3 +978,27 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+/// A table right under a line of text is a table, as in GitHub's Markdown. It came in as one
+/// paragraph of pipes and dashes unless an empty line stood before it.
+#[test]
+fn a_table_may_follow_a_line_of_text() {
+    let table = "| a | b |\n|---|:-:|\n| 1 | 2 |\n";
+    let shape = |md: &str| -> Vec<String> {
+        parse(md)
+            .blocks
+            .iter()
+            .map(|b| match b {
+                FBlock::Para(p) => format!("{:?} {}", p.kind, p.text()),
+                FBlock::Table(t) => format!("{}x{}", t.rows.len(), t.cols()),
+            })
+            .collect()
+    };
+    assert_eq!(shape(&format!("Two\nlines:\n{table}\nafter")), ["Normal Two lines:", "2x2", "Normal after"]);
+    assert_eq!(shape(&format!("> Results:\n> {}", table.replace('\n', "\n> "))), ["Quote Results:", "2x2"]);
+    assert_eq!(shape(&format!("- item\n\n  Results:\n  {}", table.replace('\n', "\n  "))), ["Normal item", "Normal Results:", "2x2"]);
+    // Text with a pipe over anything but a matching delimiter row stays text, and over `---` it
+    // stays part of the heading.
+    assert_eq!(shape("text\na | b\n--- | --- | ---"), ["Normal text a | b --- | --- | ---"]);
+    assert_eq!(shape("text\na |\n---"), ["Heading(2) text a |"]);
+}

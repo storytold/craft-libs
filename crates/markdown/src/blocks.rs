@@ -211,6 +211,15 @@ fn atx_heading(t: &str) -> Option<(u8, &str)> {
     Some((n as u8, body))
 }
 
+/// The level of the heading that `t`, the line under a paragraph, makes of it.
+fn setext_underline(t: &str) -> Option<u8> {
+    let u = t.trim_end();
+    match u.chars().next()? {
+        c @ ('=' | '-') if u.chars().all(|x| x == c) => Some(if c == '=' { 1 } else { 2 }),
+        _ => None,
+    }
+}
+
 pub(super) fn thematic_break(t: &str) -> bool {
     let mut ch = None;
     let mut n = 0;
@@ -434,19 +443,16 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
             continue;
         }
         let t = line.trim_start_matches([' ', '\t']);
-        // Setext heading underline.
-        if !para.is_empty() {
-            let u = t.trim_end();
-            if !u.is_empty() && (u.chars().all(|c| c == '=') || (u.chars().all(|c| c == '-'))) {
-                let lvl = if u.starts_with('=') { 1 } else { 2 };
-                let text = join_lines(&para);
-                para.clear();
-                let mut p = Para::new(Kind::Heading(lvl));
-                p.inlines = parse_inlines(&text, &Fmt::default(), depth, refs);
-                out.push(FBlock::Para(p));
-                i += 1;
-                continue;
-            }
+        if !para.is_empty()
+            && let Some(lvl) = setext_underline(t)
+        {
+            let text = join_lines(&para);
+            para.clear();
+            let mut p = Para::new(Kind::Heading(lvl));
+            p.inlines = parse_inlines(&text, &Fmt::default(), depth, refs);
+            out.push(FBlock::Para(p));
+            i += 1;
+            continue;
         }
         if let Some((n, body)) = atx_heading(t) {
             flush_para(&mut para, &mut out, depth, refs);
@@ -490,12 +496,17 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
             parse_quote(lines, &mut i, depth, level, refs, budget, &mut out);
             continue;
         }
-        if para.is_empty()
-            && t.contains('|')
-            && let Some((aligns, width)) = lines.get(i + 1).and_then(|l| delimiter_row(l, MAX_COLS))
+        // A table may follow a line of text directly, as in GFM. There, `---` under the row still
+        // makes a heading of the text and the row.
+        if t.contains('|')
+            && let Some((aligns, width)) = lines
+                .get(i + 1)
+                .filter(|l| para.is_empty() || setext_underline(l.trim_start_matches([' ', '\t'])).is_none())
+                .and_then(|l| delimiter_row(l, MAX_COLS))
         {
             let (head, head_width) = split_row(t, MAX_COLS);
             if head_width == width {
+                flush_para(&mut para, &mut out, depth, refs);
                 let mut table = FTable::default();
                 let cell = |s: &str, header: bool, a: Option<Align>| {
                     let p = Para { align: a, inlines: parse_inlines(s, &Fmt::default(), depth, refs), ..Default::default() };
