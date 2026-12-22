@@ -1,164 +1,208 @@
 //! The offer on Windows.
 //!
-//! arboard writes first and empties the clipboard; the formats it doesn't hold are added after
-//! it without emptying, each with `clipboard-win`, SVG markup among them, and the owner marker last.
+//! A write opens the clipboard once, empties it (`EmptyClipboard`), sets every format of every part
+//! ([`win_formats::formats`]), the file list as `CF_HDROP` among them, and last the owner marker. Nothing else writes
+//! to the clipboard in that opening.
 //!
 //! A read checks the size the clipboard gives for a block before copying it: an enhanced metafile's
 //! records, EPS, text and the file list. Text and the file list are read here rather than through
 //! arboard, so the check and the copy happen in one opening of the clipboard; the list's names are
 //! counted in its block before any is copied.
 
-use std::path::PathBuf;
-
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::{
-    MAX_FILE_LIST_BYTES, Plan, Primary, arboard_write, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text,
-    wrap_cf_html,
-};
-use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
-use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
+use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PDF_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT, app_format, app_mime};
+use super::{MAX_FILE_LIST_BYTES, Plan, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text};
+use crate::clipboard::dib::{Copied, Decoded, png_image, read_dibs, read_result};
+use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
-/// RTF's registered format.
-const RTF_FORMAT: &str = "Rich Text Format";
-/// HTML's registered format (CF_HTML).
-const HTML_FORMAT: &str = "HTML Format";
-/// The encoded picture's registered format.
-const PNG_FORMAT: &str = "PNG";
-/// SVG markup's registered format, named by its MIME type as browsers and drawing programs name it.
-const SVG_FORMAT: &str = SVG;
-/// The clipboard format names for MathML that Windows programs read (W3C MathML 3 §6.2.4; Office
-/// reads and writes both).
-const MATHML_FORMATS: [&str; 2] = ["MathML", "MathML Presentation"];
 /// The registered formats EPS is read from, the first one held first.
 const EPS_FORMATS: [&str; 2] = ["Encapsulated PostScript", EPS];
 /// Most formats looked at.
 const MAX_FORMATS: usize = 64;
 
-/// The owner marker is on the clipboard itself; only a write that couldn't add it is recorded.
-pub(super) struct State {
-    unmarked: bool,
-}
+/// Whether this process's last write, by any `SystemClipboard` of the process, couldn't add the owner marker. The
+/// marker is on the clipboard itself, so only that is recorded.
+static UNMARKED: AtomicBool = AtomicBool::new(false);
+
+/// The clipboard needs no state of its own: the clipboard and [`UNMARKED`] are the process's.
+pub(super) struct State;
 
 impl State {
     pub(super) fn new() -> Self {
-        Self { unmarked: false }
+        Self
     }
 
     /// Emptying the clipboard removes the marker with everything else.
     pub(super) fn forget(&mut self) {
-        self.unmarked = false;
+        UNMARKED.store(false, Ordering::Relaxed);
     }
 }
 
-fn open() -> Result<Clipboard, ClipboardError> {
-    Clipboard::new_attempts(10).map_err(|_| ClipboardError::Busy)
+thread_local! {
+    /// Whether a [`ClipboardSession`] holds the clipboard open on this thread.
+    static SESSION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The clipboard opened for one call, closed when it is dropped; `None` while a [`ClipboardSession`] holds the
+/// clipboard open on this thread, and the call uses that opening.
+fn open() -> Result<Option<Clipboard>, ClipboardError> {
+    if in_session() {
+        return Ok(None);
+    }
+    Clipboard::new_attempts(OPEN_ATTEMPTS).map(Some).map_err(|_| ClipboardError::Busy)
+}
+
+/// How many more times a read tries to open the clipboard while another app holds it; clipboard-win sleeps 5 ms
+/// between tries.
+const OPEN_ATTEMPTS: usize = 10;
+
+/// Whether a [`ClipboardSession`] holds the clipboard open on this thread.
+pub(in crate::clipboard) fn in_session() -> bool {
+    SESSION.get()
+}
+
+/// The clipboard held open on the thread that opened it, until the session is dropped (Windows).
+///
+/// While it is held, every read and write of a [`SystemClipboard`](crate::clipboard::SystemClipboard) on that
+/// thread uses this opening instead of opening and closing the clipboard itself, and other apps can't open the
+/// clipboard, so the reads made in one session see one clipboard: no other copy lands between them. The owner can
+/// still render a format it offered when that format is read, which advances the clipboard's sequence number. The
+/// clipboard's own calls (`GetClipboardData`, `EnumClipboardFormats`) work for the caller too while the session
+/// lasts. Reads and clears that go through arboard (HTML, clearing the clipboard) open the clipboard themselves and
+/// would end the session's opening, so they fail as `Busy` while a session is held.
+///
+/// Keep a session short: no other app can copy or paste while it lasts.
+pub struct ClipboardSession {
+    _open: Clipboard,
+    /// A session belongs to the thread that opened it.
+    _thread: PhantomData<*const ()>,
+}
+
+impl ClipboardSession {
+    /// Opens the clipboard on this thread, trying as often as a single read does. `Busy` when another app holds it
+    /// open, or when this thread already holds a session.
+    pub fn open() -> Result<Self, ClipboardError> {
+        Self::open_attempts(OPEN_ATTEMPTS)
+    }
+
+    /// As [`open`](Self::open), retrying at most `attempts` more times (5 ms apart) while another app holds the
+    /// clipboard; 0 tries once. A caller with its own time budget retries between its own deadline checks.
+    pub fn open_attempts(attempts: usize) -> Result<Self, ClipboardError> {
+        if in_session() {
+            return Err(ClipboardError::Busy);
+        }
+        let open = Clipboard::new_attempts(attempts).map_err(|_| ClipboardError::Busy)?;
+        SESSION.set(true);
+        Ok(Self { _open: open, _thread: PhantomData })
+    }
+}
+
+impl Drop for ClipboardSession {
+    fn drop(&mut self) {
+        // The clipboard closes after this, when `_open` drops.
+        SESSION.set(false);
+    }
 }
 
 fn register(name: &str) -> Option<u32> {
     raw::register_format(name).map(|format| format.get())
 }
 
-/// Adds `bytes` under the registered format `name` beside what is there. A format that can't be
-/// added is logged: what arboard wrote still carries the copy. Whether it was added.
+/// A format ready to be set: the format, its number and its bytes, or the metafile made from its bytes.
+enum Ready<'a> {
+    Bytes(Format<'a>, u32, &'a [u8]),
+    Metafile(craft_win32::EnhMetafile),
+}
+
+/// `bytes` under `format`, ready to be set: a registered format's number is looked up and a metafile is made.
+fn prepare<'a>(format: Format<'a>, bytes: &'a [u8]) -> Result<Ready<'a>, String> {
+    Ok(match format {
+        Format::Standard(id) => Ready::Bytes(format, id, bytes),
+        Format::Registered(name) => Ready::Bytes(format, register(name).ok_or_else(|| format!("couldn't register {name}"))?, bytes),
+        Format::EnhMetafile => Ready::Metafile(craft_win32::EnhMetafile::from_bytes(bytes).map_err(|error| format!("{format:?}: {error}"))?),
+    })
+}
+
+/// Sets a prepared format beside what the open clipboard holds.
+fn set(ready: Ready<'_>) -> Result<(), String> {
+    match ready {
+        Ready::Bytes(format, id, bytes) => raw::set_without_clear(id, bytes).map_err(|error| format!("{format:?}: {error}")),
+        Ready::Metafile(metafile) => metafile.set_clipboard().map_err(|error| format!("{:?}: {error}", Format::EnhMetafile)),
+    }
+}
+
+/// Adds `bytes` under the registered format `name` beside what is there; one that can't be added is logged. Whether
+/// it was added.
 fn add(name: &str, bytes: &[u8]) -> bool {
-    let Some(format) = register(name) else {
-        log::warn!("clipboard: couldn't register {name}");
-        return false;
-    };
-    if let Err(error) = raw::set_without_clear(format, bytes) {
-        log::warn!("clipboard: {name}: {error}");
-        return false;
-    }
-    true
+    prepare(Format::Registered(name), bytes).and_then(set).inspect_err(|error| log::warn!("clipboard: {error}")).is_ok()
 }
 
-pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
-    // The bitmap over white is made before arboard publishes, so the clipboard is reopened as soon
-    // as arboard closes it. Only a write whose primary part is the picture adds it.
-    let opaque = match plan.primary() {
-        Some(Primary::Picture) => plan.picture.as_ref().and_then(|picture| opaque_bmp(&picture.pixels)),
-        _ => None,
-    };
-    let (index, primary) = arboard_write(handle, plan)?;
+pub(super) fn write(_state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
+    // Every format's bytes, number and metafile are made before the clipboard is opened, so it is held open only for
+    // the writes, and a write with nothing that can be set leaves the clipboard as it was.
+    let formats: Vec<_> = win_formats::plan_formats(plan);
+    let mut sets = Vec::new();
+    let mut ready = Vec::new();
+    for (index, format, bytes) in &formats {
+        match prepare(*format, bytes) {
+            Ok(format) => ready.push((*index, format)),
+            Err(error) => {
+                log::warn!("clipboard: {error}");
+                sets.push((*index, Err(error)));
+            }
+        }
+    }
+    if ready.is_empty() {
+        // Nothing was set: the error of the last format tried, or `NoFormat`.
+        return super::first_written(&sets);
+    }
+    let _open = open()?;
+    raw::empty().map_err(|error| ClipboardError::Other(error.to_string()))?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
-    state.unmarked = true;
-    let written = raw::seq_num();
-    let _open = match open() {
-        Ok(open) => open,
-        Err(error) => {
-            log::warn!("clipboard: couldn't open it to add formats beside arboard's: {error}");
-            return Ok(index);
+    UNMARKED.store(true, Ordering::Relaxed);
+    for (index, format) in ready {
+        let result = set(format);
+        if let Err(error) = &result {
+            log::warn!("clipboard: {error}");
         }
-    };
-    // Another app wrote between arboard's write and this one: its contents get none of ours.
-    if raw::seq_num() != written {
-        log::warn!("clipboard: changed by another app before the other formats were added");
-        return Ok(index);
+        sets.push((index, result));
     }
-    match primary {
-        Primary::Rich => {
-            if let Some(rtf) = &plan.rtf {
-                // NUL-terminated, as is usual.
-                let bytes: Vec<u8> = rtf.text.as_bytes().iter().copied().chain(std::iter::once(0)).collect();
-                add(RTF_FORMAT, &bytes);
-            }
-            if let Some(mathml) = &plan.mathml {
-                // UTF-16LE text with its terminating NUL, as Windows text formats have.
-                let bytes: Vec<u8> = mathml.text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
-                for name in MATHML_FORMATS {
-                    add(name, &bytes);
-                }
-            }
-        }
-        Primary::Picture => {
-            if let Some(picture) = &plan.picture {
-                if let Some(png) = picture.png {
-                    add(PNG_FORMAT, png);
-                }
-                // The bitmap over white as `CF_DIB` (the BMP without its 14-byte file header), for apps
-                // that read arboard's `CF_DIBV5` alpha as black.
-                if let Some(dib) = opaque.as_deref().and_then(|bmp| bmp.get(14..))
-                    && let Err(error) = raw::set_without_clear(cf::CF_DIB, dib)
-                {
-                    log::warn!("clipboard: CF_DIB: {error}");
-                }
-            }
-            if let Some(html) = &plan.html {
-                add(HTML_FORMAT, &wrap_cf_html(&html.text));
-            }
-        }
-        // arboard's file list is the whole copy.
-        Primary::Files => {}
-    }
-    // Windows has no standard PDF format, so a PDF is not added.
-    if primary != Primary::Files
-        && let Some(svg) = plan.encoded.iter().find(|encoded| encoded.mime == SVG)
-    {
-        add(SVG_FORMAT, svg.data);
-    }
-    state.unmarked = !add(OWNER_FORMAT, owner);
-    Ok(index)
+    let first = super::first_written(&sets)?;
+    UNMARKED.store(!add(OWNER_FORMAT, owner), Ordering::Relaxed);
+    Ok(first)
 }
 
-pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+pub(super) fn rtf(_state: &mut State, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     read_registered(RTF_FORMAT, limit)
 }
 
 /// A clipboard block can be larger than the bytes put in it, so the block is read as
 /// [`read_padded`] says.
-pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     let name = match mime {
         SVG => SVG_FORMAT,
         PNG => PNG_FORMAT,
         EMF => return read_enhmetafile(limit),
+        PDF => return read_padded(mime, limit, |padded| read_first_registered(&PDF_FORMATS, padded)),
         EPS => return read_padded(mime, limit, |padded| read_first_registered(&EPS_FORMATS, padded)),
         _ => return Ok(None),
     };
+    read_padded(mime, limit, |padded| read_registered(name, padded))
+}
+
+/// The bytes of the app type `mime` under its registered format ([`app_format`]), at most `limit` of them. The block
+/// can be larger than the bytes put in it, so it is read as [`read_padded`] says.
+pub(super) fn app(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let Some(name) = app_format(mime) else { return Ok(None) };
     read_padded(mime, limit, |padded| read_registered(name, padded))
 }
 
@@ -166,18 +210,31 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Opti
 /// Makes up to three attempts when the clipboard sequence changes, and is `Busy` when it changed
 /// during all three.
 pub(super) fn read_image(_state: &mut State, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    read_bitmap(limit, true)
+}
+
+pub(super) fn read_dib_image(limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    read_bitmap(limit, false)
+}
+
+fn read_bitmap(limit: u64, include_png: bool) -> Result<Option<ClipboardImage>, ClipboardError> {
     read_stable(|| {
         let sequence = raw::seq_num();
         let mut changed = false;
-        let read = read_image_once(limit, sequence, &mut changed);
+        let read = read_image_once(limit, sequence, &mut changed, include_png);
         (read, changed || raw::seq_num() != sequence)
     })
 }
 
-fn read_image_once(limit: u64, sequence: Option<NonZeroU32>, changed: &mut bool) -> Result<Option<ClipboardImage>, ClipboardError> {
+fn read_image_once(
+    limit: u64,
+    sequence: Option<NonZeroU32>,
+    changed: &mut bool,
+    include_png: bool,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
     let mut too_large = false;
     let mut present = false;
-    if let Some(format) = register(PNG_FORMAT) {
+    if include_png && let Some(format) = register(PNG_FORMAT) {
         // Encoded PNGs can use 16 bits per channel and include headers and padding.
         let clipboard = open()?;
         let png = copy_bitmap(format, limit.saturating_mul(3).saturating_add(65_536));
@@ -327,12 +384,13 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
         cf::CF_ENHMETAFILE => Some(EMF),
         _ => match name? {
             name if EPS_FORMATS.iter().any(|format| format.eq_ignore_ascii_case(name)) => Some(EPS),
+            name if PDF_FORMATS.iter().any(|format| format.eq_ignore_ascii_case(name)) => Some(PDF),
             HTML_FORMAT => Some(HTML),
             PNG_FORMAT => Some(PNG),
             SVG_FORMAT => Some(SVG),
             RTF_FORMAT => Some(RTF),
             name if MATHML_FORMATS.contains(&name) => Some(MATHML),
-            _ => None,
+            name => app_mime(name),
         },
     }
 }
@@ -364,14 +422,15 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
         RTF => RTF_FORMAT,
         EMF => return Some(raw::is_format_avail(cf::CF_ENHMETAFILE)),
         EPS => return Some(EPS_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
-        _ => return None,
+        PDF => return Some(PDF_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
+        mime => app_format(mime)?,
     };
     let Some(format) = register(name) else { return Some(false) };
     Some(raw::is_format_avail(format))
 }
 
-pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
-    if state.unmarked {
+pub(super) fn owns(_state: &mut State, owner: &[u8]) -> Option<bool> {
+    if UNMARKED.load(Ordering::Relaxed) {
         return None;
     }
     let format = register(OWNER_FORMAT)?;

@@ -42,6 +42,11 @@ wintab = { version = "=0.1.1", optional = true }
 wintab-sys = { version = "=0.1.0", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation"], optional = true }
 
+# The browser's pointer events (`web`, feature `web`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { version = "0.3", features = ["Document", "EventTarget", "HtmlCanvasElement", "Node", "PointerEvent"], optional = true }
+
 # Tests build real tablet `NSEvent`s from Quartz events and send them through the monitor on the main thread.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
@@ -54,10 +59,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # development files.
 wayland = ["dep:craft-wayland"]
 # One pen for an egui app on every platform (`egui::Tablet`): starts the reader that fits its window and adds the pen
-# to each frame's input.
-egui = ["dep:egui", "dep:log"]
+# to each frame's input. In a browser it reads the page's pointer events (`web`).
+egui = ["dep:egui", "dep:log", "web"]
 # The WinTab reader (`wintab`), for tablets whose driver has Windows Ink turned off.
 wintab = ["dep:wintab", "dep:wintab-sys", "dep:windows"]
+# The browser pen reader (`web::install`, wasm32 only): a pen's pressure from the page's pointer events.
+web = ["dep:wasm-bindgen", "dep:web-sys"]
 
 # The integration tests (the macOS monitor end to end) must run on the main thread, which a libtest harness never gives a
 # test.

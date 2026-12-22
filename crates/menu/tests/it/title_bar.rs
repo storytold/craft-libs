@@ -56,7 +56,7 @@ fn window(width: f32, pixels_per_point: f32) -> Fixture {
                         ui,
                         Title::new(DOCUMENT),
                         move |ui, _| {
-                            Picture::new("", 7, &brand).show(ui);
+                            Picture::new("", 7, brand).show(ui);
                             MenuBarUi::new(&bar).target(Target::Windows).mnemonics(&PREFERRED).help_search(true).show(ui);
                         },
                         |_, _| {},

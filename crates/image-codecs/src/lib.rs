@@ -17,6 +17,7 @@
 mod allocation;
 pub mod apng;
 pub mod bmp_probe;
+pub mod cache;
 pub mod cicp;
 mod codecs;
 #[cfg(feature = "cms")]
@@ -51,10 +52,11 @@ pub use crate::codecs::avif::{HDR_REFERENCE_WHITE_NITS, HdrTransfer, encode_avif
 #[cfg(feature = "exr")]
 pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, cryptomatte_preview_color};
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
-pub use crate::codecs::jpeg::validate_jpeg_rgba8;
+pub use crate::codecs::jpeg::{jpeg_photoshop_resources, validate_jpeg_rgba8};
 pub use crate::codecs::png::{
     PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
-    encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette, stereo as png_stereo,
+    encode_indexed_with_icc as encode_png_indexed_with_icc, encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette,
+    stereo as png_stereo,
 };
 pub use crate::codecs::tiff::{
     PhotoshopTags as TiffPhotoshopTags, TiffBands, encode_plain_rgba16 as encode_tiff_plain_rgba16, photoshop_tags as tiff_photoshop_tags,
@@ -72,8 +74,8 @@ pub use crate::image::{ChannelLayout, DecodeWarning, ExtraSample, Image, MAX_EXT
 pub use crate::image::{CryptomatteBuffer, CryptomatteLayer, DeepChannel, DeepImage, ExrChannelInfo, ExrPartInfo};
 pub use crate::inspection::{RasterColorType, RasterInspection, ToneClass, classify_tone, embedded_icc, inspect_raster};
 pub use crate::options::{
-    DdsCompression, DdsOptions, DecodeOptions, DpxBits, EncodeOptions, ExrCompression, JpegFormat, Limits, PngCompression, PngStereo,
-    TIFF_PYRAMID_MIN, TiffCompression,
+    DdsCompression, DdsOptions, DecodeOptions, DpxBits, EncodeOptions, ExrCompression, JpegFormat, JpegQuantisationTables, Limits, PngCompression,
+    PngStereo, TIFF_PYRAMID_MIN, TiffCompression,
 };
 pub use crate::orientation::{OrientSteps, exif_orientation, upright_exif, upright_xmp};
 pub use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
@@ -163,6 +165,17 @@ pub fn decode_as(format: Format, bytes: &[u8]) -> Result<Image, CodecError> {
     decode_as_with(format, bytes, &DecodeOptions::default())
 }
 
+/// Whether this is a browser build with the `web-lean` feature, which reads and writes only the
+/// common web formats (PNG, JPEG, WebP, GIF and BMP) to keep the page small: [`caps`] reports the
+/// others unreadable and unwritable, and decoding or encoding one is
+/// [`CodecError::Unsupported`]. Always `false` on other targets.
+pub const WEB_LEAN: bool = cfg!(all(target_arch = "wasm32", feature = "web-lean"));
+
+/// The refusal for a format [`WEB_LEAN`] leaves out.
+fn left_out(format: Format) -> CodecError {
+    CodecError::unsupported(format, "not available in the browser version; open it in the desktop app")
+}
+
 /// Decode as a specific format.
 pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Result<Image, CodecError> {
     // HEIF without the `heif` feature: its decoder stub says what is missing from this build.
@@ -173,8 +186,15 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
     let img = match format {
         Format::Png => png::decode(bytes, l),
         Format::Jpeg => jpeg::decode(bytes, l),
-        Format::Tiff => tiff::decode(bytes, l),
         Format::WebP => gated!("webp", format, webp::decode(bytes, l)),
+        Format::Bmp => via_image::decode(format, bytes, l).map(|mut img| {
+            img.meta.dpi = bmp::resolution(bytes);
+            img
+        }),
+        Format::Gif => via_image::decode(format, bytes, l),
+        // Every later arm is left out of a `web-lean` browser build.
+        _ if WEB_LEAN => Err(left_out(format)),
+        Format::Tiff => tiff::decode(bytes, l),
         Format::Pnm => gated!("pnm", format, pnm::decode(bytes, l)),
         Format::Pcx => pcx::decode(bytes, l),
         Format::Xpm => gated!("xpm", format, xpm::decode(bytes, l)),
@@ -204,11 +224,7 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
         Format::Avif => codecs::avif_decode::decode(bytes, l, opts.keep_orientation),
         #[cfg(not(all(feature = "avif-decode", not(target_arch = "wasm32"))))]
         Format::Avif => via_image::decode(format, bytes, l),
-        Format::Bmp => via_image::decode(format, bytes, l).map(|mut img| {
-            img.meta.dpi = bmp::resolution(bytes);
-            img
-        }),
-        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
+        Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
     }?;
     finish_format(format, bytes, img, opts)
 }
@@ -617,26 +633,21 @@ pub fn decode_deep_exr(bytes: &[u8], limits: &Limits) -> Result<DeepImage, Codec
 /// [`fidelity_warnings_with`] reports; fatal conditions (unsupported
 /// format, oversize image) return an error.
 pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
-    if !caps(format).write {
-        return Err(match format {
-            Format::Jxl if !cfg!(feature = "jxl-encode") => CodecError::feature_missing(format, "jxl-encode"),
-            _ => unavailable(format, "encoding is not available in this build"),
-        });
-    }
-    if image.width() == 0 || image.height() == 0 {
-        return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
-    }
-    if let Some((mw, mh)) = format.max_dimensions()
-        && (image.width() > mw || image.height() > mh)
-    {
-        return Err(CodecError::encode(format, format!("dimensions exceed {mw}x{mh}")));
-    }
-    let plan = fidelity::plan(image, format, opts);
+    let plan = encode_plan(image, format, opts)?;
     match format {
         Format::Png => png::encode(image, plan, opts),
         Format::Jpeg => jpeg::encode(image, plan, opts),
-        Format::Tiff => tiff::encode(image, plan, opts),
         Format::WebP => gated!("webp", format, webp::encode(image, plan, opts)),
+        // The `image` crate leaves a BMP's resolution fields 0; Photoshop fills them in. They are
+        // part of the header, not metadata, so they are written whatever `embed_metadata` says.
+        Format::Bmp => via_image::encode(format, image, plan, opts).map(|mut bytes| {
+            bmp::set_resolution(&mut bytes, image.meta.dpi);
+            bytes
+        }),
+        Format::Gif => via_image::encode(format, image, plan, opts),
+        // Every later arm is left out of a `web-lean` browser build.
+        _ if WEB_LEAN => Err(left_out(format)),
+        Format::Tiff => tiff::encode(image, plan, opts),
         Format::Pnm => gated!("pnm", format, pnm::encode(image, plan, opts)),
         Format::Pcx => Err(CodecError::unsupported(format, "PCX is import-only; save as PNG instead")),
         Format::Xpm => Err(CodecError::unsupported(format, "XPM is import-only; save as PNG instead")),
@@ -653,12 +664,117 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
         Format::Heif => Err(CodecError::unsupported(format, "encoding is not available in this build")),
         Format::Jp2 => Err(CodecError::unsupported(format, "JPEG 2000 is import-only; save as PNG or TIFF instead")),
         Format::Jxl => gated!("jxl-encode", format, jxl::encode(image, plan)),
-        // The `image` crate leaves a BMP's resolution fields 0; Photoshop fills them in. They are
-        // part of the header, not metadata, so they are written whatever `embed_metadata` says.
-        Format::Bmp => via_image::encode(format, image, plan, opts).map(|mut bytes| {
-            bmp::set_resolution(&mut bytes, image.meta.dpi);
-            bytes
-        }),
-        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
+        Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
+    }
+}
+
+fn encode_plan(image: &Image, format: Format, opts: &EncodeOptions) -> Result<fidelity::Plan, CodecError> {
+    if !caps(format).write {
+        return Err(match format {
+            Format::Jxl if !cfg!(feature = "jxl-encode") => CodecError::feature_missing(format, "jxl-encode"),
+            _ => unavailable(format, "encoding is not available in this build"),
+        });
+    }
+    if image.width() == 0 || image.height() == 0 {
+        return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
+    }
+    if let Some((mw, mh)) = format.max_dimensions()
+        && (image.width() > mw || image.height() > mh)
+    {
+        return Err(CodecError::encode(format, format!("dimensions exceed {mw}x{mh}")));
+    }
+    Ok(fidelity::plan(image, format, opts))
+}
+
+/// Encode into an open sink. PNG writes row bands directly. Other codecs use their existing
+/// buffered encoders when their format needs a seekable sink or has no streaming implementation.
+pub fn encode_to<W: std::io::Write + ?Sized>(out: &mut W, image: &Image, format: Format, opts: &EncodeOptions) -> Result<(), CodecError> {
+    if format == Format::Png {
+        return png::encode_to(out, image, encode_plan(image, format, opts)?, opts);
+    }
+    out.write_all(&encode(image, format, opts)?).map_err(|e| CodecError::encode(format, e))
+}
+
+/// A seekable file or cursor also lets OpenEXR backpatch offsets directly into the destination.
+pub fn encode_to_seekable(
+    out: &mut (impl std::io::Write + std::io::Seek),
+    image: &Image,
+    format: Format,
+    opts: &EncodeOptions,
+) -> Result<(), CodecError> {
+    #[cfg(feature = "exr")]
+    if format == Format::OpenExr {
+        return exr::encode_to(out, image, encode_plan(image, format, opts)?, opts);
+    }
+    encode_to(out, image, format, opts)
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+    use std::io::{self, Cursor, Write};
+    struct Refuse(usize);
+    impl Write for Refuse {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::Error::other("destination full"));
+            }
+            let n = self.0.min(b.len());
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn png_writer_preserves_samples_and_metadata_after_a_partial_sink_failure() {
+        let mut im = Image::from_raw(
+            257,
+            515,
+            ChannelLayout::Rgb,
+            SampleType::U16,
+            (0..257 * 515 * 3).flat_map(|i| (i as u16).wrapping_mul(193).to_ne_bytes()).collect(),
+        )
+        .unwrap();
+        im.meta.dpi = Some((150.0, 200.0));
+        im.meta.text.push(("Author".into(), "Test fixture".into()));
+        let opts = EncodeOptions::default();
+        assert!(encode_to(&mut Refuse(123), &im, Format::Png, &opts).is_err());
+        for interlaced in [false, true] {
+            let opts = EncodeOptions { png_interlaced: interlaced, ..Default::default() };
+            let mut output = Vec::new();
+            encode_to(&mut output, &im, Format::Png, &opts).unwrap();
+            let decoded = decode(&output).unwrap();
+            assert_eq!(decoded, decode(&encode(&im, Format::Png, &opts).unwrap()).unwrap());
+            assert_eq!(decoded.data(), im.data());
+        }
+    }
+    #[cfg(feature = "exr")]
+    #[test]
+    fn seekable_exr_preserves_float_planes_and_chromaticities() {
+        let image = Image::from_raw(
+            32,
+            17,
+            ChannelLayout::Rgb,
+            SampleType::F32,
+            (0..32 * 17 * 3).flat_map(|i| ((i as f32 - 100.0) / 5.5).to_ne_bytes()).collect(),
+        )
+        .unwrap();
+        let opts = EncodeOptions { exr_chromaticities: Some([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.3127, 0.3290]]), ..Default::default() };
+        let reference = encode(&image, Format::OpenExr, &opts).unwrap();
+        let mut short = vec![0; reference.len() / 2];
+        assert!(encode_to_seekable(&mut Cursor::new(short.as_mut_slice()), &image, Format::OpenExr, &opts).is_err());
+        let mut out = Cursor::new(Vec::new());
+        out.write_all(b"prefix").unwrap();
+        encode_to_seekable(&mut out, &image, Format::OpenExr, &opts).unwrap();
+        let end = out.position() as usize;
+        out.write_all(b"suffix").unwrap();
+        let bytes = out.into_inner();
+        assert!(bytes.starts_with(b"prefix"));
+        assert_eq!(&bytes[end..], b"suffix");
+        assert_eq!(decode(&bytes[6..end]).unwrap(), decode(&reference).unwrap());
+        assert_eq!(&bytes[6..14], &reference[..8]);
+        assert!(bytes[6..end].windows(b"chromaticities".len()).any(|v| v == b"chromaticities"));
     }
 }
