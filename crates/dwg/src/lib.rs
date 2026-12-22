@@ -165,7 +165,10 @@ mod native {
             table_style_xdata_to_dxf(&doc, &mut out)
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
-        if !out.exceeded {
+        if out.exceeded {
+            // Release the partial text DXF before allocating the binary output.
+            drop(out.buf);
+        } else {
             written.map_err(|e| format!("DWG→DXF: {e}"))?;
             if let Some(dxf) = add_header_vars(out.buf, &doc.header, limits.max_dxf_bytes) {
                 return Ok((add_purge_preventers(dxf, &doc, limits.max_dxf_bytes), notes));
