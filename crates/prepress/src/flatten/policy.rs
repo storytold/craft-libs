@@ -332,7 +332,7 @@ impl Leaf {
             ImageSpace::Cmyk => (Process::ALL.map(InkId::process).into(), Some(0)),
             ImageSpace::Inks(ids) => (ids.clone(), Some(0)),
         };
-        let used = empty.map_or_else(|| vec![true; named.len()], |empty| used_channels(&im.samples, named.len(), empty));
+        let used = empty.map_or_else(|| vec![true; named.len()], |empty| notes.used_channels(&im.samples, named.len(), empty));
         let (mut inks, mut clears) = (BTreeSet::new(), BTreeSet::new());
         for (id, used) in named.into_iter().zip(used).filter(|(id, _)| set.get(*id).is_some()) {
             if used {
@@ -364,18 +364,6 @@ impl Leaf {
     fn has_spot(&self) -> bool {
         self.inks.iter().any(|id| process::is_spot(*id))
     }
-}
-
-/// Which of the `channels` of interleaved `samples` have a value other than `empty`.
-fn used_channels(samples: &[u8], channels: usize, empty: u8) -> Vec<bool> {
-    let mut used = vec![false; channels];
-    for pixel in samples.chunks_exact(channels.max(1)) {
-        used.iter_mut().zip(pixel).for_each(|(used, v)| *used |= *v != empty);
-        if used.iter().all(|u| *u) {
-            break;
-        }
-    }
-    used
 }
 
 fn color_inks(color: &InkColor, set: &InkSet, out: &mut BTreeSet<InkId>) {
@@ -857,15 +845,19 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
     let mut overlapping: Vec<Rect> = Vec::new();
     let mut covered = vec![false; flat.items.len()];
     let mut rects: Vec<Option<Rect>> = Vec::with_capacity(flat.complex.len());
+    let mut usable = Vec::with_capacity(flat.complex.len());
     for (region, from) in flat.complex.iter_mut().zip(&mut trace.complex) {
         let Some(rect) = on_page(region.path.bounding_box(), list.page) else {
             rects.push(None);
+            usable.push(false);
             continue;
         };
         let widened = RegionTrace { step: from.step, piece: shown_in(&parts, rect, region.at, from.step) };
         let ppi = dpi(&widened);
         if !(ppi.is_finite() && ppi > 0.0) {
-            rects.push(None);
+            // No picture is made of it.
+            rects.push(Some(rect));
+            usable.push(false);
             continue;
         }
         let mut items = BTreeSet::new();
@@ -891,6 +883,16 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
             overlapping.push(rect);
         }
         rects.push(Some(rect));
+        usable.push(true);
+    }
+
+    // Another picture can show all of a region that has none of its own.
+    let filled: Vec<(usize, Rect)> =
+        trace.complex.iter().zip(&rects).zip(&usable).filter(|(_, u)| **u).filter_map(|((t, r), _)| Some((t.step, (*r)?))).collect();
+    for ((from, rect), _) in trace.complex.iter().zip(&mut rects).zip(&usable).filter(|(_, u)| !**u) {
+        if rect.is_some_and(|r| filled.iter().any(|(step, other)| *step >= from.step && inside(r, *other))) {
+            *rect = Some(Rect::ZERO);
+        }
     }
 
     // How many covered items come before each item.
@@ -914,9 +916,9 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
     keep(&mut trace.items, &mut covered.iter().map(|c| !c));
     keep(&mut flat.complex, &mut shown.iter().copied());
     keep(&mut trace.complex, &mut shown.iter().copied());
-    keep(&mut rects, &mut shown.iter().copied());
+    keep(&mut usable, &mut shown.iter().copied());
     flat.report.complex_regions = flat.complex.len();
-    rects.iter().map(Option::is_some).collect()
+    usable
 }
 
 fn inside(inner: Rect, outer: Rect) -> bool {

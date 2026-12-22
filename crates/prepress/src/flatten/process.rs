@@ -189,48 +189,76 @@ impl<'a> Spots<'a> {
         }
         match paint {
             Paint::Solid(color) => *color = self.process.resolve(color, self.cms),
-            Paint::Gradient { stops, .. } => *stops = self.converted_stops(stops),
+            Paint::Gradient { stops, .. } => {
+                *stops = refined_stops(stops, &self.process, self.cms);
+                stops.iter_mut().for_each(|(_, color)| *color = self.process.resolve(color, self.cms));
+            }
         }
         // Process inks the color has none of stay as they are under it.
         overprint.nonzero |= overprint.fill;
         true
     }
-
-    /// `stops` in process color. Tints change evenly between two stops, the process color they
-    /// make doesn't, so stops are added where the straight line between two would be off.
-    fn converted_stops(&self, stops: &[(f32, InkColor)]) -> Vec<(f32, InkColor)> {
-        let convert = |color: &InkColor| self.process.resolve(color, self.cms);
-        let mut out = Vec::with_capacity(stops.len());
-        for (i, (at, color)) in stops.iter().enumerate() {
-            let converted = convert(color);
-            if let Some((from_at, from)) = i.checked_sub(1).and_then(|i| stops.get(i))
-                && from_at < at
-            {
-                add_stops((*from_at, from), (*at, color), &convert, MAX_HALVINGS, &mut out);
-            }
-            out.push((*at, converted));
-        }
-        out
-    }
 }
 
-/// How often the space between two stops is halved for [`Spots::converted_stops`].
+/// How often the space between two stops is halved for [`refined_stops`].
 const MAX_HALVINGS: u32 = 6;
 /// How far a tint may be from the converted color between two stops: half a step of 8 bits.
 const STOP_TOLERANCE: f32 = 0.5 / 255.0;
 
+/// `stops` with more of them, for a gradient that is painted in the inks of `process`. Tints change
+/// evenly between two stops, the process color they make doesn't, so stops are added where the
+/// straight line between two would be off.
+fn refined_stops(stops: &[(f32, InkColor)], process: &InkSet, cms: &dyn CmykConversion) -> Vec<(f32, InkColor)> {
+    let convert = |color: &InkColor| process.resolve(color, cms).as_cmyk();
+    let mut out: Vec<(f32, InkColor)> = Vec::with_capacity(stops.len());
+    for (at, color) in stops {
+        if let Some((from_at, from)) = out.last().cloned()
+            && from_at < *at
+        {
+            add_stops((from_at, &from), (*at, color), &convert, MAX_HALVINGS, &mut out);
+        }
+        out.push((*at, color.clone()));
+    }
+    out
+}
+
 /// Adds the stops needed between two, which are left out, in order.
-fn add_stops(a: (f32, &InkColor), b: (f32, &InkColor), convert: &dyn Fn(&InkColor) -> InkColor, halvings: u32, out: &mut Vec<(f32, InkColor)>) {
+fn add_stops(
+    a: (f32, &InkColor),
+    b: (f32, &InkColor),
+    convert: &dyn Fn(&InkColor) -> Option<[f32; 4]>,
+    halvings: u32,
+    out: &mut Vec<(f32, InkColor)>,
+) {
     let Some(middle) = halvings.checked_sub(1).and_then(|_| between(a.1, b.1)) else { return };
-    let converted = convert(&middle);
-    let (Some(from), Some(to), Some(at)) = (convert(a.1).as_cmyk(), convert(b.1).as_cmyk(), converted.as_cmyk()) else { return };
-    if from.iter().zip(to).zip(at).all(|((from, to), at)| ((from + to) / 2.0 - at).abs() <= STOP_TOLERANCE) {
+    let (Some(from), Some(to)) = (convert(a.1), convert(b.1)) else { return };
+    // The quarters too: a curve can cross the line in the middle.
+    let on_line = [(between(a.1, &middle), 0.25), (Some(middle.clone()), 0.5), (between(&middle, b.1), 0.75)].iter().all(|(color, t)| {
+        color
+            .as_ref()
+            .and_then(convert)
+            .is_none_or(|at| at.iter().zip(from).zip(to).all(|((at, from), to)| (from + (to - from) * t - at).abs() <= STOP_TOLERANCE))
+    });
+    if on_line {
         return;
     }
     let half = (a.0 + b.0) / 2.0;
     add_stops(a, (half, &middle), convert, halvings - 1, out);
-    out.push((half, converted));
+    out.push((half, middle.clone()));
     add_stops((half, &middle), b, convert, halvings - 1, out);
+}
+
+/// `item` with [`refined_stops`] in its gradients.
+fn refine(item: &mut Item, process: &InkSet, cms: &dyn CmykConversion) {
+    let paint = match item {
+        Item::Fill(f) => &mut f.paint,
+        Item::Text(t) => &mut t.paint,
+        Item::Image(_) => return,
+        Item::Group(g) => return g.children.iter_mut().for_each(|c| refine(c, process, cms)),
+    };
+    if let Paint::Gradient { stops, .. } = paint {
+        *stops = refined_stops(stops, process, cms);
+    }
 }
 
 /// The color halfway between two; `None` for one that isn't tints.
@@ -378,7 +406,8 @@ pub(super) fn make_picture(
 ) -> Result<Option<ImageItem>, WriteError> {
     // The region painted with `inks`, for one whose items name more spot inks than are separated.
     let with = |raster: &mut Rasterizer<'_>, inks: InkSet| {
-        let items: Vec<Item> = region.items.iter().filter_map(|&i| list.items.get(i)).cloned().collect();
+        let mut items: Vec<Item> = region.items.iter().filter_map(|&i| list.items.get(i)).cloned().collect();
+        items.iter_mut().for_each(|item| refine(item, &inks, cms));
         let region = ComplexRegion { items: (0..items.len()).collect(), ..region.clone() };
         raster.region_of(&DisplayList { page: list.page, inks, items }, &region, how.dpi)
     };

@@ -603,6 +603,27 @@ fn a_converted_gradient_is_right_between_its_stops() {
     assert!(worst <= 8.0, "off by {worst} of 255");
 }
 
+/// The same in a picture of more spots than are separated, which is painted in process color.
+#[test]
+fn a_gradient_in_a_picture_painted_in_process_color_is_right_between_its_stops() {
+    let mut inks = InkSet::new();
+    let spots: Vec<InkId> = (0..36)
+        .map(|i| inks.add(Ink::Spot(Spot { name: format!("Cyan {i}"), alternate: Alternate::Cmyk([1.0, 0.0, 0.0, 0.0]), solidity: None })).unwrap())
+        .collect();
+    let color = |t: f32| InkColor::Tints(spots.iter().map(|id| (*id, t)).collect());
+    let geometry =
+        GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
+    let shade = Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.2))], geometry };
+    let source = drawn(&inks, &[vec![group(0.5, false, vec![fill(square(10.0, 10.0, 90.0, 90.0), shade, false)])]]);
+    let (out, _) = listed(&source, limited(), PdfVersion::Pdf14);
+    for x in [14, 18, 24, 32, 46, 68] {
+        let [got] = values(&out, 0, &inks, [(x, 50)]);
+        let tint = (f64::from(x) + 1.0 - 10.0) / 80.0 * 0.2;
+        let want = (1.0 - (1.0 - tint).powi(36)) / 2.0 * 255.0;
+        assert!((f64::from(got[0]) - want).abs() <= 5.0, "at {x}: {got:?}, expected {want}");
+    }
+}
+
 #[test]
 fn a_region_past_the_pixel_limit_reports_the_resolution_it_gets() {
     let inks = inks(0);
@@ -1218,4 +1239,12 @@ fn pdfx_1a_takes_the_same_settings() {
     let cut = FlattenOptions { raster_dpi: 0.0, ..FlattenOptions::default() };
     let opts = FlattenPagesOptions { settings: FlattenSettings { cut, ..FlattenSettings::default() }, ..FlattenPagesOptions::default() };
     assert!(flatten_x1a_pages(&source, &opts, &[], &mut |_, _| {}).unwrap_err().contains("resolution"));
+    // A picture with none is no loss where a later one fills the rectangle around it.
+    let photo = image(ImageSpace::Cmyk, &[0, 90, 0, 0], (50.0, 30.0), (20.0, 20.0));
+    let items = vec![group(0.5, false, vec![photo]), group(0.5, false, vec![fill(corner(), gradient(&inks, 0), false)])];
+    let cut = FlattenOptions { raster_dpi: 0.0, ..FlattenOptions::default() };
+    let settings = FlattenSettings { cut, gradient_dpi: Some(72.0), clip_regions: false, ..FlattenSettings::default() };
+    let file =
+        flatten_x1a_pages(&drawn(&inks, &[items]), &FlattenPagesOptions { settings, ..FlattenPagesOptions::default() }, &[], &mut |_, _| {}).unwrap();
+    assert!(values(&file.bytes, 0, &inks, [(60, 40)])[0][1] > 20, "the image shows");
 }

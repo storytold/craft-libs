@@ -404,12 +404,12 @@ fn flatten_group(
     Ok(())
 }
 
-/// Looks at a node in a region that [`shown_somewhere`] takes. Past it every shape counts.
-const MAX_SHOWN_WORK: usize = 20_000_000;
+/// Regions times shapes that [`shown_somewhere`] looks through. Past it every shape counts.
+const MAX_SHOWN_WORK: usize = 100_000_000;
 
 /// What shows of a group in at least one of its `regions`, for one picture of all of it.
 fn shown_somewhere(nodes: &[Node], b: &Builder<'_>, regions: &[geom::Region]) -> Piece {
-    if regions.len().saturating_mul(nodes.len()) > MAX_SHOWN_WORK {
+    if regions.len().saturating_mul(b.leaves.len()) > MAX_SHOWN_WORK {
         return Piece::of(&b.leaves);
     }
     let (mut shows, mut shown) = (vec![false; b.leaves.len()], Vec::new());
