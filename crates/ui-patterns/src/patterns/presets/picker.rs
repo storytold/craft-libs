@@ -18,7 +18,7 @@ use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
 use crate::buttons::IconButton;
-use crate::contract::overlay::{Anchor, Place};
+use crate::contract::overlay::{Anchor, OverlayFit, Place};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, MemoProps, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
@@ -318,6 +318,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// The most rows the popover's browser shows before it scrolls.
     #[prop]
     max_rows: Option<u16>,
+    /// While the user searches, the popover keeps the size it had before: it stays where it is as fewer presets match
+    /// (off by default, where it is as tall as the matches).
+    #[prop]
+    steady_search: bool,
     /// Whether the popover scrolls the current preset into view as it opens (on by default); off, it opens at the
     /// top of the presets, for a value that is a default the user rarely comes back to.
     #[prop]
@@ -369,6 +373,8 @@ struct Session {
     open: bool,
     was_open: bool,
     floor: Option<f32>,
+    /// The popover's size when it last showed its presets unsearched in this opening (`steady_search`).
+    unsearched: Option<Vec2>,
 }
 
 impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
@@ -416,6 +422,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable: self.resizable.clone(),
             caption_place: self.caption_place,
             max_rows: self.max_rows,
+            steady_search: self.steady_search,
             reveal_current: self.reveal_current,
             opened: self.opened.as_mut().map(|open| open.reborrowed()),
             at: self.at,
@@ -483,6 +490,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable: None,
             caption_place: None,
             max_rows: None,
+            steady_search: false,
             reveal_current: true,
             opened: None,
             at: None,
@@ -551,6 +559,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable,
             caption_place,
             max_rows,
+            steady_search,
             reveal_current,
             mut opened,
             at,
@@ -638,6 +647,13 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(held), fresh, Arc::clone(&name), None));
             }
             let reveal = current.clone().filter(|_| opening && reveal_current);
+            if opening {
+                session.unsearched = None;
+            }
+            let searched = |state: &mut Bind<'_, PresetState<K>>, cx: &mut _| {
+                matches!(state.reborrow().read(cx), Some(Mixed::Same(held)) if !held.filter.trim().is_empty())
+            };
+            let held_size = session.unsearched.filter(|_| steady_search && resizable.is_none() && searched(&mut state, cx));
             let popover = Popover::new(label.clone(), Bind::bound(&mut open));
             // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the dropdown's
             // share of the window, as a select's list, and it scrolls beyond. Where its fixed parts (a head, the
@@ -677,6 +693,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     popover.overlay(|overlay| overlay.place(place))
                 }
                 (None, None) => popover,
+            };
+            let popover = match held_size {
+                Some(size) => popover.overlay(|overlay| overlay.fit(OverlayFit::Resizable).opening_size(size)),
+                None => popover,
             };
             let popover = match width {
                 Some(width) => popover.overlay(|overlay| overlay.min_width(MinWidth::Points(width))),
@@ -786,6 +806,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), held, Arc::clone(&name), None));
             }
             let open_after = popup.output.open;
+            if steady_search && open_after && !searched(&mut state, cx) {
+                session.unsearched = Some(popup.output.response.rect.size());
+            }
             // The dropdown is as tall as it is less the room its presets' view had to spare around the row it keeps
             // (the one being renamed, else the lead): where its fixed parts leave the presets less than that row, the
             // cap gives way by what the row lacks; with room to spare the floor stays under the share. Presets left
