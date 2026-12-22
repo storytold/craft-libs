@@ -83,7 +83,7 @@ pub struct Params {
     /// The arrangement.
     pub style: Style,
     /// The edge the reader opens the result at. [`Binding::Right`] lists the cells of every spread
-    /// in reverse, so its first page is the rightmost.
+    /// in the reverse of their order with [`Binding::Left`].
     pub binding: Binding,
     /// Pages per signature, a multiple of 4 from 4 to [`MAX_SIGNATURE_SIZE`]. Only
     /// [`Style::PerfectBound`] reads it.

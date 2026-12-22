@@ -23,9 +23,15 @@ pub enum PosterError {
     SheetLimit,
 }
 
+/// The share of a step an artwork may pass a whole number of tiles by before it needs one more. Sizes that fit exactly
+/// can come out a rounding error too long.
+const EPS: f64 = 1e-6;
+
 impl PosterGrid {
     /// Cover an artwork of `extent` with sheets of printable size `tile`. If supplied,
     /// `origin` anchors the grid to a point on the artwork instead of its top-left corner.
+    /// An artwork that passes a whole number of tiles by less than a millionth of a step gets no
+    /// further tile.
     /// The limit applies to this poster, before any individual sheets are selected.
     pub fn new(extent: [f64; 2], tile: [f64; 2], overlap: f64, origin: Option<[f64; 2]>, limit: usize) -> Result<Self, PosterError> {
         if tile.iter().any(|v| !v.is_finite() || *v <= 0.0)
@@ -43,12 +49,11 @@ impl PosterGrid {
                 // Translating the grid by whole steps doesn't move any printable window.
                 // Reduce large ruler origins before computing indices to avoid cancellation.
                 let anchor = point[i].rem_euclid(step[i]);
-                const EPS: f64 = 1e-6;
                 let first = ((overlap - tile[i] - anchor) / step[i] + EPS).floor() + 1.0;
                 let last = ((extent[i] - overlap - anchor) / step[i] - EPS).ceil() - 1.0;
                 (anchor + first * step[i], last - first + 1.0)
             } else {
-                (0.0, ((extent[i] - overlap) / step[i]).ceil())
+                (0.0, ((extent[i] - overlap) / step[i] - EPS).ceil())
             };
             let count = count.max(1.0);
             if !first.is_finite() || !count.is_finite() || count >= usize::MAX as f64 {
@@ -66,7 +71,8 @@ impl PosterGrid {
 
     /// Cover an artwork as [`PosterGrid::new`] does from its top-left corner, with the same number of
     /// tiles but with their overlap lengthened so that the last column and row end at the artwork's
-    /// right and bottom edges. `overlap` is the least overlap. Each direction gets its own: the
+    /// right and bottom edges. `overlap` is the least overlap, to within a millionth of a step. Each
+    /// direction gets its own: the
     /// tile's side less the distance between two neighbours' offsets. A direction with one tile
     /// keeps it at the artwork's edge.
     pub fn justified(extent: [f64; 2], tile: [f64; 2], overlap: f64, limit: usize) -> Result<Self, PosterError> {
@@ -101,6 +107,29 @@ pub(crate) mod tests {
             assert_eq!(grid.offset(0, 0), [-45.0, 0.0]);
             assert_eq!(grid.offset(3, 1), [225.0, 90.0]);
         }
+    }
+
+    #[trial]
+    fn an_artwork_that_fits_a_number_of_tiles_exactly_gets_no_more() {
+        for tile in [595.276, 841.89, 612.0] {
+            for overlap in [0.0, 28.35, 36.0] {
+                for count in 1..=12 {
+                    let extent = count as f64 * (tile - overlap) + overlap;
+                    // The same size worked out another way, and a rounding error either side.
+                    for extent in [extent, extent / 100.0 * 100.0, extent.next_up(), extent.next_down()] {
+                        let grid = |g: Result<PosterGrid, _>| g.map(|g| (g.columns, g.rows));
+                        assert_eq!(
+                            grid(PosterGrid::new([extent, tile], [tile; 2], overlap, None, 1024)),
+                            Ok((count, 1)),
+                            "{extent} {tile} {overlap}"
+                        );
+                        assert_eq!(grid(PosterGrid::justified([extent, tile], [tile; 2], overlap, 1024)), Ok((count, 1)));
+                    }
+                }
+            }
+        }
+        // A size that needs one more tile still gets it.
+        assert_eq!(PosterGrid::new([612.01, 612.0], [612.0; 2], 0.0, None, 1024).unwrap().columns, 2);
     }
 
     #[trial]
