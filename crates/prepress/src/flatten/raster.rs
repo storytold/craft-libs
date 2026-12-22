@@ -122,7 +122,7 @@ impl<'a> Rasterizer<'a> {
 
         let items: Vec<Item> =
             region.items.iter().filter_map(|&i| self.list.items.get(i)).map(|i| self.alpha_masks(i, &grid)).collect::<Result<_, _>>()?;
-        let planes = self.separate(&items, &grid, true)?;
+        let planes = self.separate(&items, &grid, true, self.blending)?;
 
         let mut ids = Vec::new();
         let mut used = Vec::new();
@@ -201,7 +201,8 @@ impl<'a> Rasterizer<'a> {
             Item::Fill(FillItem { path: r.to_path(0.1), rule: FillRule::NonZero, paint: Paint::Solid(backdrop), overprint: Overprint::default() }),
             self.alpha_masks(&Item::Group(m.group.clone()), grid)?,
         ];
-        let planes = self.separate(&content, grid, false)?;
+        // Soft masks blend as on the plates of a live page: with the paper.
+        let planes = self.separate(&content, grid, false, Blending::OnPaper)?;
         let weights: Vec<[f32; 4]> = self
             .list
             .inks
@@ -257,7 +258,7 @@ impl<'a> Rasterizer<'a> {
 
     /// `items` separated over `grid`, tile by tile: per ink of the list, its plane, `None` for
     /// inks the items don't print.
-    fn separate(&self, items: &[Item], grid: &Grid, overprint: bool) -> Result<Vec<Option<Vec<u8>>>, WriteError> {
+    fn separate(&self, items: &[Item], grid: &Grid, overprint: bool, blending: Blending) -> Result<Vec<Option<Vec<u8>>>, WriteError> {
         let (w, h) = (grid.width() as usize, grid.height() as usize);
         let mut planes: Vec<Option<Vec<u8>>> = vec![None; self.list.inks.len()];
         let dpi = (grid.scale * 72.0) as f32;
@@ -277,7 +278,7 @@ impl<'a> Rasterizer<'a> {
                 let tile = Rect::new(x0, y0, x0 + rw as f64 / grid.scale + extra, y0 + rh as f64 / grid.scale + extra);
                 let sub = DisplayList { page: tile, inks: self.list.inks.clone(), items: items.to_vec() };
                 let pdf = page_pdf(&sub, self.settings.clone(), self.cms)?;
-                let p = plates_with(&pdf, 0, dpi, &Options { overprint, fallback: self.printing.clone() }, self.blending)
+                let p = plates_with(&pdf, 0, dpi, &Options { overprint, fallback: self.printing.clone() }, blending)
                     .map_err(|e| WriteError::Region(format!("separating a complex region: {e}")))?;
                 if !p.unseparated.is_empty() {
                     let spots = p.inks.iter().filter(|(_, ink)| matches!(ink, Ink::Spot(_))).count();
