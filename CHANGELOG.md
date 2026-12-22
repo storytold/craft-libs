@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-csv: a line break in a SYLK cell
+
+- The SYLK reader reads the escape for a line break (`ESC`, a space and a colon) as a line break. The cell's text held the
+  three characters instead.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

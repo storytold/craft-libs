@@ -172,3 +172,14 @@ fn decodes_excels_character_escapes_in_text() {
     // ASCII), so they stay a space with the combining mark.
     assert_eq!(value("A9"), text("´|¯|˘|˙|¨|˚|¸|˝|˛|ˇ| \u{300}| \u{302}"));
 }
+
+/// A record is one line, so a line break in a cell is an escape: LibreOffice writes `ESC`, a space and a colon.
+#[test]
+fn a_line_break_in_a_cell_is_decoded() {
+    let file = "ID;PCALCOOO32\nC;X1;Y1;K\"first\u{1b} :second\u{1b} :\"\nC;X2;Y1;K\"\u{1b}NH\u{1b} :a :b \u{1b} x\"\nE\n";
+    let sheet = read(file.as_bytes()).unwrap();
+    let value = |a: &str| sheet.cells[&at(a)].value.clone();
+    assert_eq!(value("A1"), Value::Text("first\nsecond\n".into()));
+    // An escape without its letter, a colon after a plain space and any other escape stay as written.
+    assert_eq!(value("B1"), Value::Text("\u{1b}NH\na :b \u{1b} x".into()));
+}

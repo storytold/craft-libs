@@ -350,10 +350,11 @@ const ISO6937_SPACING: [(u8, char); 71] = [
     (0xFE, 'ŋ'),
 ];
 
-/// Text with Excel's SYLK character escapes decoded. Excel writes a character outside ASCII as
+/// Text with Excel's SYLK character escapes decoded. A line break in the text is `ESC`, a space and
+/// a colon, since a record is one line. Excel writes a character outside ASCII as
 /// `ESC N` and one byte, the character's ISO 6937 code less 0x80. A diacritic's code is followed
 /// by the letter it goes on (`ESC N H o` is `ö`, `ESC N {` is `ß`). A code ISO 6937 doesn't define,
-/// or an `ESC` that isn't followed by `N` and a code, is kept as written.
+/// or any other `ESC`, is kept as written.
 fn decode_escapes(text: &str) -> String {
     if !text.contains('\u{1b}') {
         return text.to_string();
@@ -361,6 +362,13 @@ fn decode_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
+        if c == '\u{1b}'
+            && let Some(rest) = chars.as_str().strip_prefix(" :")
+        {
+            out.push('\n');
+            chars = rest.chars();
+            continue;
+        }
         let mut ahead = chars.clone();
         let code = (c == '\u{1b}' && ahead.next() == Some('N'))
             .then(|| ahead.next())
