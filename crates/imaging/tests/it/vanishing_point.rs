@@ -416,7 +416,24 @@ fn a_refused_ok_says_why_until_the_next_ok() {
     fixture.idle(4);
     assert!(app.borrow().closed.is_none(), "a refused OK keeps the workspace open");
     assert!(fixture.by_label(REASON).is_some(), "the reason shows");
-    assert_eq!(fixture.by_role(Role::ALERT).len(), 1, "and is announced as an alert");
+    let first_alerts = fixture.by_role(Role::ALERT);
+    assert_eq!(first_alerts.len(), 1, "and is announced as an alert");
+    let first_alert = first_alerts[0].node;
+
+    // A second OK refused immediately with the same reason replaces the alert node so screen readers announce it again.
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.frame(vec![pointer::moved(ok.center())]);
+    fixture.frame(vec![pointer::press(ok.center())]);
+    fixture.frame(vec![pointer::release(ok.center())]);
+    assert!(app.borrow_mut().host.get_mut::<Hosted>().and_then(Hosted::take_ok).is_some(), "the second OK files on release");
+    if let Some(hosted) = app.borrow_mut().host.get_mut::<Hosted>() {
+        hosted.answer_ok(Err(REASON.into()));
+    }
+    fixture.idle(4);
+    let second_alerts = fixture.by_role(Role::ALERT);
+    assert_eq!(second_alerts.len(), 1, "a repeated refusal keeps one alert");
+    assert_ne!(second_alerts[0].node, first_alert, "a repeated refusal gets a new alert node to announce again");
+    assert!(fixture.by_label(REASON).is_some(), "with the same reason shown");
 
     let ok = fixture.by_label("OK").expect("the OK button");
     fixture.click(&ok).idle(4);

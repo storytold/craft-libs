@@ -54,7 +54,7 @@ use craft_host::target::WindowChrome;
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::canvas::{HandTool, NavigationOptions, PickStep, RasterSource, ToolHost, ViewCommands, ZoomTool, tool_pick};
-use craft_ui::contract::{Bind, Job, Pending, Politeness, Remember as _, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, Job, Pending, Politeness, Props as _, Remember as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
@@ -248,8 +248,10 @@ pub struct VanishingPointWorkspace {
     new_plane: NewPlaneState,
     /// The zoom on screen at the end of the last pass, for the title.
     zoom_percent: f64,
-    /// Why the app refused the last held OK, shown in the side column until the next OK.
-    failed: Option<Label>,
+    /// Why the app refused the last held OK, and which refusal it is, shown in the side column until the next OK.
+    failed: Option<(u64, Label)>,
+    /// Counts refusals in this workspace so a repeated refusal with the same reason still announces.
+    refusals: u64,
 }
 
 impl VanishingPointWorkspace {
@@ -274,6 +276,7 @@ impl VanishingPointWorkspace {
             new_plane: NewPlaneState::default(),
             zoom_percent: 100.0,
             failed: None,
+            refusals: 0,
         }
     }
 
@@ -409,8 +412,12 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
             })
             .sides(|ui, _| {
                 FullWindowSide::new(words.planes.clone()).headerless().show(ui, |ui, _| {
-                    if let Some(reason) = &this.borrow().failed {
-                        Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).announce(Politeness::Assertive).show(ui);
+                    if let Some((refusal, reason)) = &this.borrow().failed {
+                        Notice::new(Tone::Bad, reason.clone())
+                            .id_salt(("vanishing-point.failed", *refusal))
+                            .layout(NoticeLayout::Inline)
+                            .announce(Politeness::Assertive)
+                            .show(ui);
                     }
                     if let Some(status) = status.borrow().as_ref() {
                         FullWindowStatus::of(status).show(ui);
@@ -646,7 +653,8 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
 
     /// The app refused the held OK: the workspace stays open and shows why.
     fn ok_failed(&mut self, reason: Label) {
-        self.failed = Some(reason);
+        self.refusals = self.refusals.wrapping_add(1);
+        self.failed = Some((self.refusals, reason));
     }
 }
 
