@@ -1,8 +1,8 @@
 use std::ops::Range;
 
-use super::{CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx};
+use super::{Block, Blocks, CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, MAX_TABLE_DEPTH, PB, Phase, Reader, StoryCtx};
 use craft_wordmodel::link::hyperlink_target;
-use craft_wordmodel::{Paragraph, Pos, Run, StoryRef};
+use craft_wordmodel::{Paragraph, Path, Pos, Run, StoryRef};
 
 /// Enclosed characters (`eq \o\ac(○,字)`), with their style from the code's font sizes: Word
 /// enlarges the symbol (bigger than the text, which keeps the field's size) or shrinks the text
@@ -114,6 +114,29 @@ fn control_markers_like_their_neighbours(p: &mut Paragraph) {
     restyle(p, &spans);
 }
 
+/// The path of every paragraph in `blocks`, in document order, in tables as deep as the reader
+/// builds them. `Document::para_paths` stops at 16, and the end of a field begun deeper would then
+/// close another field.
+fn all_para_paths(blocks: &Blocks, prefix: &mut Vec<u32>, out: &mut Vec<Path>, depth: usize) {
+    for (i, b) in blocks.iter().enumerate() {
+        prefix.push(i as u32);
+        match &**b {
+            Block::Para(_) => out.push(Path(prefix.clone())),
+            Block::Table(t) if depth < MAX_TABLE_DEPTH => {
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.cells.iter().enumerate() {
+                        prefix.extend([r as u32, c as u32]);
+                        all_para_paths(&cell.blocks, prefix, out, depth + 1);
+                        prefix.truncate(prefix.len() - 2);
+                    }
+                }
+            }
+            Block::Table(_) => {}
+        }
+        prefix.pop();
+    }
+}
+
 struct FieldLink {
     start: Pos,
     end: Pos,
@@ -124,11 +147,11 @@ impl Reader<'_> {
     /// Pair in story order, as `end_field` does, before the model pairs each cell separately.
     /// Otherwise an end outside its start's cell can close an enclosing field instead, or the
     /// start can take that field's end. Discard both misplaced markers, not the result.
-    fn field_links(&self, story: StoryRef, discard: &mut Vec<Pos>) -> Vec<FieldLink> {
+    fn field_links(&self, story: StoryRef, paths: &[Path], discard: &mut Vec<Pos>) -> Vec<FieldLink> {
         let mut open = Vec::new();
         let mut links = Vec::new();
-        for path in self.doc.para_paths(story) {
-            let Some(p) = self.doc.para(story, &path) else { continue };
+        for path in paths {
+            let Some(p) = self.doc.para(story, path) else { continue };
             for (off, obj) in p.objects_with_offsets() {
                 match obj {
                     InlineObject::FieldStart { instr, .. } => open.push((Pos::new(story, path.clone(), off), instr)),
@@ -158,11 +181,17 @@ impl Reader<'_> {
     /// within one paragraph. Only a field with both ends becomes a link: a field left open at the
     /// end of its story makes no field (ECMA-376 Part 1 §17.16.18).
     pub(in crate::read) fn finish_field_links(&mut self, story: StoryRef) {
+        let mut paths = Vec::new();
+        if let Some(blocks) = self.doc.story(story) {
+            all_para_paths(blocks, &mut Vec::new(), &mut paths, 0);
+        }
         let (mut markers, mut touched) = (Vec::new(), Vec::new());
         // An inner hyperlink closes first and owns its text before an outer link fills gaps.
-        for field in self.field_links(story, &mut markers) {
+        for field in self.field_links(story, &paths, &mut markers) {
             // Empty ranges must keep their code (including the empty-link case in #3287).
-            let paths = self.doc.paths_between(&field.start, &field.end);
+            let from = paths.partition_point(|path| *path < field.start.path);
+            let to = paths.partition_point(|path| *path <= field.end.path);
+            let paths = paths.get(from..to).unwrap_or_default().to_vec();
             let nonempty = paths.iter().any(|path| {
                 self.doc.para(story, path).is_some_and(|p| {
                     let from = if *path == field.start.path { field.start.off + craft_wordmodel::para::OBJ.len_utf8() } else { 0 };

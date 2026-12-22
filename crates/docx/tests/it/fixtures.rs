@@ -1620,6 +1620,52 @@ mod field_paragraphs {
         let again = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
         assert_eq!(doc.body, again.body);
     }
+
+    /// `content` in the innermost of the deepest nested tables the reader builds.
+    fn in_nested_tables(content: &str) -> String {
+        format!("{}{content}{}", "<w:tbl><w:tr><w:tc>".repeat(24), "</w:tc></w:tr></w:tbl><w:p/>".repeat(24))
+    }
+
+    /// The body's text that carries a link, in tables of any depth.
+    fn linked_text(doc: &craft_wordmodel::Document) -> String {
+        let mut text = String::new();
+        for b in &doc.body {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+                let linked = p.text.char_indices().filter(|(at, c)| *c != craft_wordmodel::para::OBJ && p.props_of_char(*at).link.is_some());
+                text.extend(linked.map(|(_, c)| c));
+            });
+        }
+        text
+    }
+
+    #[test]
+    fn a_field_from_a_deeply_nested_cell_cannot_close_the_link_around_the_tables() {
+        // The first end belongs to the innermost cell's QUOTE. Only a second end can close the
+        // link, which then links its whole result.
+        for (end, linked) in [("", ""), (END, "ABCD")] {
+            let body = format!(
+                r#"<w:p>{}<w:r><w:t>A</w:t></w:r></w:p>{}<w:p><w:r><w:t>C</w:t></w:r>{END}<w:r><w:t>D</w:t></w:r>{end}<w:r><w:t>After</w:t></w:r></w:p>"#,
+                start(r#"HYPERLINK \l "outer""#),
+                in_nested_tables(&format!("<w:p>{}<w:r><w:t>B</w:t></w:r></w:p>", start("QUOTE hidden")))
+            );
+            let mut doc = read_body(&body);
+            for cycle in 0..2 {
+                assert_eq!(linked_text(&doc), linked, "save {cycle}");
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_drops_an_unclosed_fields_start_from_a_deeply_nested_cell() {
+        let doc = read_body(&in_nested_tables(&format!("<w:p>{}<w:r><w:t>B</w:t></w:r></w:p>", start("QUOTE open"))));
+        let saved = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        let mut markers = Vec::new();
+        for b in &saved.body {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| markers.extend(p.objects.iter().cloned()));
+        }
+        assert!(markers.is_empty(), "{markers:?}");
+    }
 }
 
 #[test]
