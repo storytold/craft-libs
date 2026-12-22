@@ -410,14 +410,27 @@ impl TrackDecoder {
                 // A failed frame leaves the decoder as it was, so the frames before it in the
                 // packet must too: their audio is replaced by the packet's concealment.
                 let before = (units.len() > 1).then(|| dec.clone());
-                let decoded = units.into_iter().try_for_each(|unit| append(&mut out, dec.decode(unit)?));
+                let (mut now, mut layout) = (*order, self.layout);
+                let decoded = units.into_iter().try_for_each(|unit| {
+                    let frame = dec.decode(unit)?;
+                    // A program config element in the frame can reorder the elements and keep their number.
+                    let cfg = aac::speaker_config(dec.config());
+                    let speakers = aac_layout(cfg, dec.channels());
+                    let wav = speakers.is_ordered().then(|| aac::wav_order(cfg)).flatten();
+                    if wav != now {
+                        (now, layout) = (wav, speakers);
+                    }
+                    append(&mut out, reorder(frame, now))
+                });
                 if let Err(e) = decoded {
                     if let Some(before) = before {
                         *dec = before;
                     }
                     return Err(e);
                 }
-                reorder(out, *order)
+                *order = now;
+                self.layout = layout;
+                out
             }
             #[cfg(feature = "alac-decode")]
             Inner::Alac { dec, order, scale } => {
@@ -1358,6 +1371,28 @@ mod tests {
         // Still three channels: SCE and CPE with no program config of their own.
         let plain = adts_of(&au_of(None, &[(0, 0), (1, 0)]), 0);
         assert_eq!(dec.decode(&plain).unwrap().channels.len(), 3);
+    }
+
+    /// A program config element that reorders the front elements and keeps their number changes the
+    /// speakers with them, and one that puts them back restores the layout. A packet that fails
+    /// after such a change leaves the layout as it was.
+    #[cfg(feature = "aac-decode")]
+    #[test]
+    fn a_program_config_that_reorders_the_elements_changes_the_layout() {
+        let centre_first = aac::ProgramConfig { front: vec![(false, 0), (true, 0)], ..Default::default() };
+        let pair_first = aac::ProgramConfig { front: vec![(true, 0), (false, 0)], ..Default::default() };
+        let first = adts_of(&au_of(Some(&centre_first), &[(0, 0), (1, 0)]), 0);
+        let swapped = adts_of(&au_of(Some(&pair_first), &[(1, 0), (0, 0)]), 0);
+        let bad = adts_of(&au_of(None, &[(2, 0)]), 0); // ID_CCE, unsupported
+        let mut dec = TrackDecoder::new(&aac_params(), &[&first]).unwrap();
+        let ordered = dec.layout();
+        assert!(ordered.is_ordered());
+        assert!(dec.decode(&[swapped.clone(), bad].concat()).is_err());
+        assert_eq!(dec.layout(), ordered, "a failed packet changes nothing");
+        assert_eq!(dec.decode(&swapped).unwrap().channels.len(), 3);
+        assert!(!dec.layout().is_ordered(), "the pair comes first: no longer the order of configuration 3");
+        assert_eq!(dec.decode(&first).unwrap().channels.len(), 3);
+        assert_eq!(dec.layout(), ordered);
     }
 
     /// Whole frames before a damaged or truncated end of a packet still decode.
