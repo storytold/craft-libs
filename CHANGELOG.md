@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-math: an accent over several letters stays over all of them
+
+- The linear form of an accent over more than one letter, such as `\widehat{abc}` or the vector AB, has brackets round the letters. Without them it read back with the accent over the last letter only.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
