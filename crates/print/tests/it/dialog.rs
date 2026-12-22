@@ -1435,7 +1435,12 @@ fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
                     .expect("the actual accessible leaf");
                 assert_eq!(fixture.tree().is_disabled_key(target.node), !enabled, "the child retains its enabled state");
                 let description = fixture.tree().description_of(target.node);
-                let expected = if role == Role::COMBO_BOX { format!("{expected}. Inches") } else { expected.to_owned() };
+                let expected = if role == Role::COMBO_BOX {
+                    // Without reporting the Select describes its chosen value, not its enclosing Field.
+                    if reporting { format!("{expected}. Inches") } else { "Inches".to_owned() }
+                } else {
+                    expected.to_owned()
+                };
                 assert_eq!(
                     description,
                     Some(expected.as_str()),
