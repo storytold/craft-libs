@@ -428,10 +428,11 @@ impl<'b> BodyHooks<'b> {
         } else if let Some(scroll) = scroll_of(props) {
             // The measured body includes its horizontal bar. The extent does not: reserve the lane too before
             // capping growth, or the real view will take that height away from otherwise-fitting content.
-            let extent = Vec2::new(self.last_extent.0, self.last_extent.1);
+            let (width, height) = self.last_extent;
             let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-            let lane = overflow_inset(scroll, extent, measured, scroll_bar_thickness(tokens)).y;
-            content.max(extent.y + lane)
+            // At that height the content fits along y: the vertical bar's lane is gone and causes no overflow along x.
+            let lane = overflow_inset(scroll, Vec2::new(width, 0.0), measured, scroll_bar_thickness(tokens)).y;
+            content.max(height + lane)
         } else {
             content
         };
