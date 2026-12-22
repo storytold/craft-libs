@@ -145,8 +145,8 @@ fn stretch(c: &CubicBez) -> Option<(Point, Point, f64)> {
 /// The point of the segment `a`–`b` nearest `p`.
 fn point_on_segment(p: Point, a: Point, b: Point) -> Point {
     let ab = b - a;
-    let len2 = ab.hypot2();
-    let t = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let len = ab.hypot();
+    let t = if len > 0.0 { ((p - a).dot(ab / len) / len).clamp(0.0, 1.0) } else { 0.0 };
     a + ab * t
 }
 
@@ -174,11 +174,22 @@ fn segment_closest((a0, a1): (Point, Point), (b0, b1): (Point, Point)) -> (Point
 /// less how far they stray from them; and, when both have a stretch, the nearest points of the
 /// stretches.
 fn bound(a: &CubicBez, b: &CubicBez) -> (f64, Option<(Point, Point)>) {
-    let boxes = box_gap(control_box(a), control_box(b));
+    let (ra, rb) = (control_box(a), control_box(b));
+    let boxes = box_gap(ra, rb);
     match (stretch(a), stretch(b)) {
         (Some((a0, a1, fa)), Some((b0, b1, fb))) => {
+            // The segment intersection uses products of coordinate differences.
+            // Keep its result out of the bound when those products can overflow.
+            let bounds = ra.union(rb);
+            let scale = bounds.x0.abs().max(bounds.x1.abs()).max(bounds.y0.abs()).max(bounds.y1.abs());
+            if scale > f64::MAX.sqrt() / 8.0 {
+                return (boxes, None);
+            }
             let (p, q) = segment_closest((a0, a1), (b0, b1));
-            (boxes.max(p.distance(q) - fa - fb), Some((p, q)))
+            // Subtract a roundoff allowance for the stretch calculation. Even finite
+            // projections can lose the entire small gap when their coordinates are huge.
+            let rounding = scale * (32.0 * f64::EPSILON);
+            (boxes.max(p.distance(q) - fa - fb - rounding), Some((p, q)))
         }
         _ => (boxes, None),
     }
@@ -192,20 +203,30 @@ struct Best {
     b: (usize, f64),
 }
 
+/// A bound rules out a materially shorter gap only if it also rules out a change
+/// from a positive gap to touching.
+fn can_prune(lower: f64, best: f64) -> bool {
+    lower >= best - SLACK && !might_touch(lower, best)
+}
+
+fn might_touch(lower: f64, best: f64) -> bool {
+    lower < TOUCHING && best >= TOUCHING
+}
+
 /// Look into pieces `ka` of `a` and `kb` of `b` for a pair of points nearer than `best`, halving
 /// whichever piece is larger while they could hold one. Each pair of pieces looked into starts
 /// pairs of points at their middles and at the nearest points of their straight stretches, and
 /// moves each point in turn to the other segment's point nearest it. A pair is pruned when its
 /// lower bound certifies the best gap within [`SLACK`]. `None` when `steps`
 /// runs out, or when a pair of pieces that could hold a shorter gap is halved [`MAX_DEPTH`] times
-/// and is still wider than [`SMALL`].
+/// or cannot be halved further, and the size or touching classification is still unresolved.
 fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best, steps: &mut usize) -> Option<()> {
     let mut stack = vec![(0.0, 1.0, 0.0, 1.0, 0u32)];
     while let Some((a0, a1, b0, b1, depth)) = stack.pop() {
         *steps = steps.checked_sub(1)?;
         let (pa, pb) = (a.subsegment(a0..a1), b.subsegment(b0..b1));
         let (lower, stretches) = bound(&pa, &pb);
-        if lower >= best.distance - SLACK {
+        if can_prune(lower, best.distance) {
             continue;
         }
         let mid = ((a0 + a1) / 2.0, (b0 + b1) / 2.0);
@@ -222,16 +243,17 @@ fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best,
                 }
             }
         }
-        if lower >= best.distance - SLACK {
+        if can_prune(lower, best.distance) {
             continue;
         }
         let (ta, tb) = mid;
         let (ra, rb) = (control_box(&pa), control_box(&pb));
         let (wa, wb) = (ra.width().max(ra.height()), rb.width().max(rb.height()));
-        if wa.max(wb) <= SMALL {
+        if wa.max(wb) <= SMALL && !might_touch(lower, best.distance) {
             continue;
         }
-        if depth >= MAX_DEPTH {
+        let can_halve = if wa >= wb { a0 < ta && ta < a1 } else { b0 < tb && tb < b1 };
+        if depth >= MAX_DEPTH || !can_halve {
             return None;
         }
         if wa >= wb {
@@ -288,7 +310,7 @@ fn search_bounds(
     let mut stack = vec![roots];
     while let Some((left, right)) = stack.pop() {
         *steps = steps.checked_sub(1)?;
-        if box_gap(left.bounds, right.bounds) >= best.distance - SLACK {
+        if can_prune(box_gap(left.bounds, right.bounds), best.distance) {
             continue;
         }
         match (&left.children, &right.children) {
@@ -323,7 +345,8 @@ fn search_bounds(
 /// `TOUCHING` (1e-6 pt), are 0 apart, with `from` and `to` at one point of `a` where they meet. Of several
 /// gaps of the same length, which one is found is left open. The subdivision stops when both
 /// control boxes are at most `1e-7` pt wide and tall or the lower bound is within `1e-9` pt of
-/// the best gap. A search that exceeds its work limit returns [`GapError::Unresolved`].
+/// the best gap, provided the bound also settles whether the outlines touch. A search that
+/// exceeds its work limit returns [`GapError::Unresolved`].
 pub fn closest_points(a: &PathData, b: &PathData) -> Result<Gap, GapError> {
     let pa = pieces(a, MAX_GAP_SEGMENTS)?;
     let pb = pieces(b, MAX_GAP_SEGMENTS - pa.len())?;
@@ -400,6 +423,27 @@ mod tests {
 
     fn close(a: Point, b: Point) -> bool {
         a.distance(b) < 1e-9
+    }
+
+    #[test]
+    fn a_large_stretch_does_not_overstate_the_curve_gap() {
+        let c = CubicBez::new((0.0, 0.0), (-1e154, 0.0), (1e154, 0.0), (1.0, 0.0));
+        let p = Point::new(1e153, 1.0);
+        let projected = point_on_segment(p, Point::new(0.0, 0.0), Point::new(2e154, 0.0));
+        assert!((projected.x / p.x - 1.0).abs() < 1e-15 && projected.y.abs() < 1e-15, "{projected:?}");
+        let (lower, _) = bound(&c, &CubicBez::new(p, p, p, p));
+        assert!(lower > 0.999 && lower <= 1.0, "{lower}");
+    }
+
+    #[test]
+    fn a_gap_within_slack_still_finds_the_touching_pair() {
+        let points = |[first, second]: [f64; 2]| {
+            PathData::new(vec![SubPath::polyline(&[Point::new(0.0, first)], false), SubPath::polyline(&[Point::new(10.0, second)], false)])
+        };
+        let a = points([0.0, 0.0]);
+        let b = points([TOUCHING + SLACK * 0.4, TOUCHING - SLACK * 0.4]);
+        let gap = closest_points(&a, &b).unwrap();
+        assert!(gap.distance.abs() < 1e-15 && close(gap.from, Point::new(10.0, 0.0)), "{gap:?}");
     }
 
     /// Two rectangles side by side are as far apart as the space between their facing sides, and
