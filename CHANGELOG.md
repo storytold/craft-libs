@@ -326,6 +326,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
 
+### craft-ui-patterns: a remembered, preset or automation-set range number is stored as an edit stores it
+
+- A range row with `Param::decimals` stores a remembered value, a preset's value and a value from `set_param_field` at
+  the decimals an edit of the row stores. A fraction saved before a row took whole numbers used to stay unrounded: a
+  field with a unit showed "7 px" while OK sent 6.687. Automation that sets 6.687 on such a row now stores 7, as typing
+  it does. A whole-only length popup keeps the digits its shown unit needs, and a row with `truncated_range_display`,
+  an exact arrow-step endpoint and values an app binds before opening keep their numbers.
+
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
 - `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen

@@ -691,7 +691,8 @@ impl<'a> ParamDialog<'a> {
     /// The part of `fields` a remembering dialog saves: numbers, angles, choices, check boxes, colours, blend modes and
     /// patterns of the remembered rows and their unit choices; a free-text row opts in with [`Param::remember_text`].
     /// Grids, points, channels, other free text, files and custom rows start from their defaults. A colour row whose
-    /// default follows the document opts out with [`Param::not_remembered`].
+    /// default follows the document opts out with [`Param::not_remembered`]. A range row's number is kept at its
+    /// [`decimals`](Param::decimals), as an edit stores it.
     pub fn remembered(params: &[Param], fields: &DialogFields) -> DialogFields {
         let kept = |param: &Param| {
             param.is_remembered()
@@ -726,6 +727,12 @@ impl<'a> ParamDialog<'a> {
             }
         }
         values.retain_fitting(&keys, |key, value| params.iter().any(|param| param.accepts_remembered(key, value)));
+        // A number remembered before its row took fewer decimals opens as the row shows it.
+        for param in params {
+            if let Some(value) = values.get(&param.key).cloned() {
+                values.set(param.key.as_str(), param.stored_as_edited(value));
+            }
+        }
         values
     }
 
@@ -958,7 +965,7 @@ impl<'a> ParamDialog<'a> {
             FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
             if let Some(presets) = &presets {
                 let rename_clash = &mut cx.memory::<PresetRenameClash>().0;
-                show_presets(ui, &presets_label, presets, values, &mut preset_events, rename_clash);
+                show_presets(ui, &every, &presets_label, presets, values, &mut preset_events, rename_clash);
             }
             if let Some(canvas) = canvas {
                 cx.keep_view_open(canvas);
@@ -1097,13 +1104,14 @@ struct PresetRenameClash(bool);
 /// renamed or deleted come back in `events` for the host to store.
 fn show_presets(
     ui: &mut Ui,
+    params: &[Param],
     label: &Label,
     presets: &ParamPresets<'_>,
     values: &mut DialogFields,
     events: &mut Vec<NamedPresetEvent<String>>,
     rename_clash: &mut bool,
 ) {
-    let current = presets.values.iter().find(|(_, preset)| preset_applies(preset, values)).map(|(name, _)| name.clone());
+    let current = presets.values.iter().find(|(_, preset)| preset_applies(params, preset, values)).map(|(name, _)| name.clone());
     #[derive(crate::contract::MemoProps)]
     struct Listed<'a> {
         rows: &'a [PresetRow<String>],
@@ -1135,7 +1143,7 @@ fn show_presets(
         match event {
             NamedPresetEvent::Apply(name) => {
                 if let Some((_, preset)) = presets.values.iter().find(|(preset, _)| *preset == name) {
-                    apply_preset(preset, values);
+                    apply_preset(params, preset, values);
                 }
             }
             event @ (NamedPresetEvent::Create { .. } | NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => events.push(event),
@@ -1168,15 +1176,27 @@ fn show_presets(
 }
 
 /// Whether `values` hold every value `preset` sets.
-fn preset_applies(preset: &DialogFields, values: &DialogFields) -> bool {
-    preset.iter().all(|(key, value)| values.get(key) == Some(value))
+fn preset_applies(params: &[Param], preset: &DialogFields, values: &DialogFields) -> bool {
+    let held = |key: &str| values.get(key).map(|value| stored_value(params, key, value));
+    preset_values(params, preset).all(|(key, value)| held(key) == Some(value))
 }
 
 /// Writes the values of `preset` over `values`.
-fn apply_preset(preset: &DialogFields, values: &mut DialogFields) {
-    for (key, value) in preset.iter() {
-        values.set(key, value.clone());
+fn apply_preset(params: &[Param], preset: &DialogFields, values: &mut DialogFields) {
+    for (key, value) in preset_values(params, preset) {
+        values.set(key, value);
     }
+}
+
+/// The values of `preset` as `params` store them: a number saved before its row took fewer decimals is rounded.
+fn preset_values<'p>(params: &'p [Param], preset: &'p DialogFields) -> impl Iterator<Item = (&'p str, FieldValue)> {
+    preset.iter().map(|(key, value)| (key, stored_value(params, key, value)))
+}
+
+/// `value` under `key` as the row of `params` with that key stores it; a key no row has keeps its value.
+fn stored_value(params: &[Param], key: &str, value: &FieldValue) -> FieldValue {
+    let row = params.iter().find(|param| param.key == key);
+    row.map_or_else(|| value.clone(), |row| row.stored_as_edited(value.clone()))
 }
 
 /// The values `ctx` remembers under `key` for `lifetime`: the saved tier for `Saved`, the session tier for `Run`.
@@ -1915,6 +1935,16 @@ impl HostRows {
 }
 
 impl HostedParamDialog {
+    /// The rows the user sees, the host's labels and shown states over every tab's rows, and whether the dialog is
+    /// read-only.
+    fn shown_rows(&self) -> (Vec<Param>, bool) {
+        let mut fields = self.fields.clone();
+        let mut dialog = (self.build)(&mut fields);
+        self.rows.apply(&mut dialog);
+        let ParamDialog { params, tabs, read_only, .. } = dialog;
+        (every_param(params, &tabs).into_owned(), read_only)
+    }
+
     /// Holds OK for the host and withdraws a successful answer instead of closing.
     #[must_use]
     pub fn accept_stays_open(mut self) -> Self {
@@ -2402,7 +2432,8 @@ impl HostedParamDialog {
 /// says why the row refused (`FieldRefusal`). The field is a row's key, its unit key or a custom row's companion key
 /// ([`Param::companions`]); a Files row takes a `{files, folder, useFolder}` object and sets its two companion keys with
 /// it. A custom row with a set-time rule ([`Param::on_set`]) writes its key and companions through that rule instead.
-/// Every dialog built on `Param`s sets its fields through this one rule.
+/// A range number is stored at the decimals an edit stores, except on a row whose readout is truncated, which keeps
+/// recorded exact values. Every dialog built on `Param`s sets its fields through this one rule.
 pub fn set_param_field(params: &[Param], fields: &mut DialogFields, field: &str, value: Value) -> Result<(), String> {
     let companion = |param: &Param| matches!(&param.kind, ParamKind::Custom(row) if row.has_companion(field));
     let Some(param) = params.iter().find(|param| param.owns_field(field)) else {
@@ -2437,7 +2468,7 @@ fn write_param_field(param: &Param, fields: &mut DialogFields, field: &str, valu
     } else if matches!(param.kind, ParamKind::Files { .. }) {
         read_files(param, &value)
     } else {
-        read_value(&param.kind, value.clone()).map(|read| vec![(field.to_owned(), Some(read))])
+        read_value(&param.kind, value.clone()).map(|read| vec![(field.to_owned(), Some(param.stored_as_edited(read)))])
     };
     // `Param::accepts` checks every key a value sets, the Files row's companions included; `None` clears a key.
     let writes = writes.filter(|writes| writes.iter().all(|(key, read)| read.as_ref().is_none_or(|read| param.accepts(key, read))));
@@ -2676,12 +2707,7 @@ impl StackDialog for HostedParamDialog {
     /// Sets the fields on a clone of the values and commits the clone only when every field is accepted. The rows are
     /// those the user sees: the host's labels and shown states over every tab's rows; a read-only dialog refuses all.
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let (params, read_only) = {
-            let mut dialog = (self.build)(&mut self.fields);
-            self.rows.apply(&mut dialog);
-            let ParamDialog { params, tabs, read_only, .. } = dialog;
-            (every_param(params, &tabs).into_owned(), read_only)
-        };
+        let (params, read_only) = self.shown_rows();
         let mut staged = self.fields.clone();
         let mut preview = self.preview_on;
         for (field, value) in fields {
@@ -2695,7 +2721,7 @@ impl StackDialog for HostedParamDialog {
                 ("preset", Some(presets)) => {
                     let preset = value.as_str().and_then(|name| presets.values.iter().find(|(preset, _)| preset == name));
                     let (_, preset) = preset.ok_or_else(|| FieldRefusal::Rejects(value).message(field))?;
-                    apply_preset(preset, &mut staged);
+                    apply_preset(&params, preset, &mut staged);
                 }
                 _ => set_param_field(&params, &mut staged, field, value.clone())?,
             }
@@ -2774,7 +2800,8 @@ impl StackDialog for HostedParamDialog {
                 map.insert("preview".to_owned(), Value::Bool(self.preview_on));
             }
             if let Some(presets) = &self.presets {
-                let current = presets.values.iter().find(|(_, preset)| preset_applies(preset, &self.fields));
+                let (params, _) = self.shown_rows();
+                let current = presets.values.iter().find(|(_, preset)| preset_applies(&params, preset, &self.fields));
                 map.insert("preset".to_owned(), current.map_or(Value::Null, |(name, _)| Value::String(name.clone())));
             }
         }

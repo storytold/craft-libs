@@ -2168,6 +2168,30 @@ impl Param {
         self.range_value_at(value, self.options.as_deref().and_then(RowOptions::range_places))
     }
 
+    /// `value` stored at the decimals an edit of the row stores, so it opens and is sent as its field shows it. Only a
+    /// number with more digits changes; a value the row refuses, or whose rounding it refuses, stays as it is, and so
+    /// does any value of a truncated readout.
+    pub(crate) fn stored_as_edited(&self, value: FieldValue) -> FieldValue {
+        let FieldValue::Number(number) = value else { return value };
+        let Some(places) = self.places_to_store(&value) else { return value };
+        let rounded = self.range_value_at(number, Some(places));
+        let has_more_digits = super::rows::number_of(rounded.clone()) != Some(number);
+        if has_more_digits && self.accepts(&self.key, &rounded) { rounded } else { value }
+    }
+
+    /// The decimals [`stored_as_edited`](Self::stored_as_edited) rounds an accepted range value to. Without the
+    /// interface's units it takes a length row as converting, which keeps more digits rather than fewer.
+    fn places_to_store(&self, value: &FieldValue) -> Option<u32> {
+        let options = self.options.as_deref()?;
+        let is_range = matches!(self.kind, ParamKind::Range { .. });
+        // A truncated readout shows fewer digits than the row keeps, so its exact values are deliberate (HDR Toning).
+        let keeps_exact_values = options.truncated_range_display.is_some();
+        if !is_range || keeps_exact_values || !self.accepts(&self.key, value) {
+            return None;
+        }
+        options.edit_places(true)
+    }
+
     /// [`range_value`](Self::range_value) at `places` instead of the row's decimals (`None` keeps every digit).
     pub(crate) fn range_value_at(&self, value: f64, places: Option<u32>) -> FieldValue {
         let track_bounds = match self.kind {
@@ -2349,6 +2373,14 @@ impl RowOptions {
     /// The decimals a range row stores, or `None` for as typed.
     pub(crate) fn range_places(&self) -> Option<u32> {
         self.range_decimals
+    }
+
+    /// The decimals an edit of a range row stores. A whole-only popup length row that converts to another shown unit
+    /// keeps every digit instead, so a whole shown value survives (one point is 1/72 inch).
+    pub(crate) fn edit_places(&self, converts_length: bool) -> Option<u32> {
+        let shows_another_unit = self.length.is_some_and(|lengths| lengths.stored != lengths.shown);
+        let keeps_shown_whole = self.popup_slider && self.whole_only && converts_length && shows_another_unit;
+        if keeps_shown_whole { None } else { self.range_places() }
     }
 
     /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
