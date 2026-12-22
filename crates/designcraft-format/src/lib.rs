@@ -100,6 +100,8 @@ pub enum Feature {
     CrossReferenceStyle,
     /// A nested or line style list that repeats.
     RepeatedNestedStyle,
+    /// First baselines placed by the metrics of early versions, for the whole document.
+    LegacyFirstBaseline,
 }
 
 impl Feature {
@@ -116,6 +118,7 @@ impl Feature {
         Feature::BookEndnotes,
         Feature::CrossReferenceStyle,
         Feature::RepeatedNestedStyle,
+        Feature::LegacyFirstBaseline,
     ];
 
     /// The name stored in the file.
@@ -133,6 +136,7 @@ impl Feature {
             Feature::BookEndnotes => "bookEndnotes",
             Feature::CrossReferenceStyle => "crossReferenceStyle",
             Feature::RepeatedNestedStyle => "repeatedNestedStyle",
+            Feature::LegacyFirstBaseline => "legacyFirstBaseline",
         }
     }
 }
@@ -254,6 +258,9 @@ pub fn required_features(document: &Value) -> Vec<Feature> {
     let numbering = document.pointer("/endnoteOptions/numbering").and_then(Value::as_str);
     if filled("endnoteFramesByStory") || numbering.is_some_and(|mode| mode != "continuous") {
         found.insert(Feature::EndnotesByStory);
+    }
+    if document.pointer("/settings/legacyFirstBaseline").and_then(Value::as_bool) == Some(true) {
+        found.insert(Feature::LegacyFirstBaseline);
     }
     let formats = document.get("xrefFormats").and_then(Value::as_array).into_iter().flatten();
     for format in formats {

@@ -236,6 +236,7 @@ fn feature_documents() -> Vec<(Feature, Value)> {
         (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"<cs name=\"Emphasis\"><pageNum /></cs>"}]})),
         (Feature::RepeatedNestedStyle, json!({"styles":{"paragraph":[{"para":{"nestedStyles":[{"style":"Bold"},{"repeat":true,"count":1}]}}]}})),
         (Feature::RepeatedNestedStyle, json!({"styles":{"paragraph":[{"para":{"nestedLineStyles":[{"style":"Bold"},{"repeat":true,"lines":1}]}}]}})),
+        (Feature::LegacyFirstBaseline, json!({"settings":{"legacyFirstBaseline":true}})),
     ]
 }
 
@@ -275,7 +276,7 @@ fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
         json!({"hyperlinks":[{"source":{"kind":"text","story":4}}],"xml":{"elements":{"3":{"tag":"P","content":{"kind":"story","story":4}}}}}),
         json!({"mixedInkGroups":[],"endnoteFramesByStory":{},"bookEndnotes":null,"endnoteOptions":{"numbering":"continuous"}}),
         json!({"xrefFormats":[{"definition":"<pageNum />","characterStyle":""}],"endnotes":[{"id":1,"fixedNumber":null}]}),
-        json!({"nestedStyles":[{"style":"Bold","repeat":false}]}),
+        json!({"nestedStyles":[{"style":"Bold","repeat":false}],"settings":{"legacyFirstBaseline":false}}),
     ];
     for document in plain {
         assert_eq!(required_version(&document, &[]), 2, "{document}");
