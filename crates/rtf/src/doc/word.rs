@@ -1,4 +1,4 @@
-use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, St};
+use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, ListOverride, MAX_OLD_WORDS, RevSt, St};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
@@ -482,6 +482,34 @@ impl Reader {
         true
     }
 
+    fn list_override_word(&mut self, word: &str, value: i32) {
+        let over = &mut self.ov_cur;
+        match word {
+            "listoverride" => {
+                *over = ListOverride { list: over.list, ..Default::default() };
+                self.ov_ls = None;
+            }
+            "listid" => over.list = value,
+            "lfolevel" => (over.levels, over.restarts) = (over.levels.saturating_add(1), false),
+            "listoverridestartat" => over.restarts = true,
+            "levelstartat" => {
+                if over.restarts
+                    && let Some(start) = over.starts.get_mut(usize::from(over.levels).wrapping_sub(1))
+                {
+                    *start = Some(value.clamp(0, 32_767) as u32);
+                }
+            }
+            "ls" => self.ov_ls = Some(value),
+            _ => return,
+        }
+        // `\ls` comes after the levels in Word's files, and may come before them.
+        if let Some(ls) = self.ov_ls
+            && self.overrides.len() < 4096
+        {
+            self.overrides.insert(ls, self.ov_cur);
+        }
+    }
+
     fn destination_word(&mut self, word: &str, param: Option<i32>, on: bool, value: i32) -> bool {
         match self.st.dest {
             Dest::Skip | Dest::InfoRoot | Dest::Created => true,
@@ -528,16 +556,7 @@ impl Reader {
                 true
             }
             Dest::ListOverride => {
-                match word {
-                    "listid" => self.ov_list = value,
-                    "ls" => {
-                        self.ov_ls = value;
-                        if self.overrides.len() < 4096 {
-                            self.overrides.insert(value, self.ov_list);
-                        }
-                    }
-                    _ => {}
-                }
+                self.list_override_word(word, value);
                 true
             }
             Dest::RevTbl if !matches!(word, "u" | "uc") => true,

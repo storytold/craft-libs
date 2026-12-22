@@ -2605,8 +2605,8 @@ fn a_list_level_without_level_text_or_start_keeps_its_old_reading() {
     assert_eq!(
         got,
         [
-            ("numbered".to_owned(), ListInfo { ordered: true, level: 0, start: 1, ..Default::default() }),
-            ("bulleted".to_owned(), ListInfo { ordered: false, level: 1, start: 1, ..Default::default() }),
+            ("numbered".to_owned(), ListInfo { ordered: true, level: 0, start: 1, list: 1, ..Default::default() }),
+            ("bulleted".to_owned(), ListInfo { ordered: false, level: 1, start: 1, list: 1, ..Default::default() }),
             ("unknown list".to_owned(), ListInfo { ordered: false, level: 0, start: 1, ..Default::default() }),
         ]
     );
@@ -3233,4 +3233,48 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
     assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
+}
+
+/// A numbered list goes on after other text, and an override that starts it again is a list of
+/// its own from there. Every run of items started at 1, or went on from an override's list.
+#[test]
+fn a_list_goes_on_after_other_text_until_an_override_restarts_it() {
+    let rtf = br#"{\rtf1\ansi
+{\*\listtable{\list{\listlevel\levelnfc0\levelstartat1{\leveltext\'02\'00.;}}{\listlevel\levelnfc4\levelstartat1{\leveltext\'02\'01);}}\listid7}
+{\list{\listlevel\levelnfc0\levelstartat1{\leveltext\'02\'00.;}}\listid8}}
+{\*\listoverridetable{\listoverride\listid7\listoverridecount0\ls1}{\listoverride\listid7\listoverridecount1{\lfolevel\listoverridestartat\levelstartat4}\ls2}
+{\listoverride\listid7\listoverridecount0\ls3}{\listoverride\listid8\listoverridecount0\ls4}}
+\pard\ls1\ilvl0 one\par
+\pard\ls1\ilvl1 inner\par
+\pard\plain text\par
+\pard\ls1\ilvl1 inner two\par
+\pard\ls1\ilvl0 two\par
+\pard\ls4\ilvl0 other\par
+\pard\ls3\ilvl0 three\par
+\pard\ls2\ilvl0 restarted\par
+\pard\plain text\par
+\pard\ls2\ilvl0 restarted two\par
+}"#;
+    let doc = import(rtf).unwrap();
+    let mut counters = craft_wordmodel::numbering::Counters::default();
+    let labels: Vec<(String, String)> = doc
+        .body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .filter_map(|p| {
+            let at = p.props.numbering?;
+            Some((p.plain_text(), counters.next_label(&doc.numbering, at.num, at.level)?.0))
+        })
+        .collect();
+    let expected = [
+        ("one", "1."),
+        ("inner", "a)"),
+        ("inner two", "b)"),
+        ("two", "2."),
+        ("other", "1."),
+        ("three", "3."),
+        ("restarted", "4."),
+        ("restarted two", "5."),
+    ];
+    assert_eq!(labels, expected.map(|(text, label)| (text.to_string(), label.to_string())));
 }

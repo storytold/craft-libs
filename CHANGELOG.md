@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-rtf: a list goes on after other text, and restarts where the file says
+
+- Import: the items of a numbered list after a normal paragraph started at 1 again. They now go on counting.
+- Import: a list Word starts again (`\listoverridestartat`) does so, from the number given. It went on from the list before it.
+- Import: two lists with nothing between them are two lists.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

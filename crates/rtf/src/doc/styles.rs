@@ -100,14 +100,17 @@ impl Reader {
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
-            let list = self.overrides.get(&ls).and_then(|id| self.lists.get(id));
+            let over = self.overrides.get(&ls);
+            let list = over.and_then(|o| self.lists.get(&o.list));
             let lv = st.ilvl.min(8);
             let level = list.and_then(|l| l.get(lv as usize));
             let ordered = level.is_some_and(|l| l.ordered);
             // The level's start number and label (#2085); a level without level text keeps none.
-            let start = level.map_or(1, |l| l.start);
+            let start = over.and_then(|o| o.starts.get(usize::from(lv)).copied().flatten()).unwrap_or_else(|| level.map_or(1, |l| l.start));
             let label = level.and_then(ListLevel::label);
-            p.list = Some(ListInfo { ordered, level: lv, start, label, ..Default::default() });
+            // Its list goes on after other text (a list the file doesn't define has no number).
+            let number = over.map_or(0, |o| o.list_number(ls));
+            p.list = Some(ListInfo { ordered, level: lv, start, label, list: number, ..Default::default() });
         }
         p
     }

@@ -3,6 +3,26 @@ use super::{Align, Cell, FBlock, Fmt, Para, Rgb, VAlign};
 /// Most characters kept of one list level's `\leveltext` (a length, then up to 255 characters).
 pub(super) const MAX_LEVEL_TEXT: usize = 256;
 
+/// An RTF list override (`\listoverride`): the list it is of and the levels it starts again, with
+/// their numbers.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ListOverride {
+    pub(super) list: i32,
+    /// The levels met so far (`\lfolevel`), and whether the last starts again.
+    pub(super) levels: u8,
+    pub(super) restarts: bool,
+    pub(super) starts: [Option<u32>; 9],
+}
+
+impl ListOverride {
+    /// The number of the list its paragraphs are in ([`ListInfo::list`]), when it is `\ls` `ls`:
+    /// the overrides of one list count on together, but one that starts again is its own list.
+    pub(super) fn list_number(&self, ls: i32) -> u32 {
+        const OWN: u32 = 1 << 31;
+        if self.starts == [None; 9] { (self.list as u32 & !OWN).max(1) } else { ls as u32 | OWN }
+    }
+}
+
 /// One level of an RTF list table (`\listlevel`): whether it is numbered, its number format
 /// (`\levelnfc`), the number of its first item (`\levelstartat`) and its level text as read.
 #[derive(Clone, Debug)]

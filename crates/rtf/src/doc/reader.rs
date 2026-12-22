@@ -1,7 +1,7 @@
 use super::parse::column_grid;
 use super::state::{
-    CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS,
-    MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
+    CellDef, CommentData, Dest, HeaderFooter, ListLevel, ListOverride, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES,
+    MAX_REV_AUTHORS, MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
 };
 use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
@@ -58,9 +58,9 @@ pub(super) struct Reader {
     pub(super) lists: HashMap<i32, Vec<ListLevel>>,
     pub(super) list_cur: Vec<ListLevel>,
     pub(super) list_cur_id: i32,
-    pub(super) overrides: HashMap<i32, i32>,
-    pub(super) ov_list: i32,
-    pub(super) ov_ls: i32,
+    pub(super) overrides: HashMap<i32, ListOverride>,
+    pub(super) ov_cur: ListOverride,
+    pub(super) ov_ls: Option<i32>,
     pub(super) fields: Vec<String>,
     /// The fields being read in the text, innermost last (`import` only).
     pub(super) open_fields: Vec<super::field::OpenField>,
