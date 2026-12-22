@@ -1195,6 +1195,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         let strip = ui
             .scope_builder(builder, |ui| {
                 ui.spacing_mut().item_spacing.x = gap; // design: allow[style-mutation](the header lays its title cells with an egui layout and sets that layout's gap)
+                // Take the borrow for this run only. The header may measure before the real run.
+                let mut extra = extra.as_mut();
                 // Each member's title is its tab, the shown panel's first, as production's title bars were: a click on
                 // one brings its panel forward, and the host's tab key names it. A centered heading shows after the
                 // host's items, over the whole group.
@@ -1211,10 +1213,10 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         let stop = if at == 0 { TitleStop::Shown { take_focus: self.take_focus } } else { TitleStop::Behind };
                         title_tab(member, stop, SetPosition::new(at).of(members.len()), &heading_keys, &heading_words)
                     };
-                    // A capped end region reserves its share of a crowded header for tools. Cut the title cells
+                    // A capped region reserves its share of a crowded header for tools. Cut the title cells
                     // inside the remaining band, keeping their full tab names and hints, and leave short titles alone.
                     let mut crowded = false;
-                    if let HeaderPlace::End { share, when: HeaderShare::Always } = self.place
+                    if let HeaderPlace::End { share, when: HeaderShare::Always } | HeaderPlace::StartCapped { share } = self.place
                         && extra.is_some()
                     {
                         let limit = band.width() * (1.0 - share.clamp(0.0, 1.0));
@@ -1227,9 +1229,35 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                                 + count
                                 + others().map(|(at, other)| gap + tab(other, at + 1).elide().measure_in(ui, proposal).x).sum::<f32>()
                         };
-                        if width(Proposal::Ideal) > limit {
-                            band = craft_behavior::Flow::new(band, rtl).take_start(limit.max(width(Proposal::Min))).0;
-                            crowded = true;
+                        let ideal = width(Proposal::Ideal);
+                        crowded = ideal > limit;
+                        let kept = if crowded { limit.max(width(Proposal::Min)) } else { ideal };
+                        let flow = craft_behavior::Flow::new(band, rtl);
+                        if matches!(self.place, HeaderPlace::StartCapped { .. })
+                            && band.width().is_finite()
+                            && let Some(hook) = extra.take()
+                        {
+                            // Mirror the capped title and tool regions, leaving Close at the trailing edge. Run the
+                            // tools first so keyboard traversal follows the header and the hook runs only once.
+                            let close = if self.closable && panel.closable {
+                                gap + Self::close_face(panel, &heading_words).measure_in(ui, Proposal::Ideal).x
+                            } else {
+                                0.0
+                            };
+                            let (titles, before) = flow.take_end(close).1.take_end(kept);
+                            band = titles;
+                            let room = before.take_end(gap).1.rect();
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                                Row::new()
+                                    .fill_width()
+                                    .least_height(LeastHeight::Points(line))
+                                    .wrap(true)
+                                    .wrap_width(WrapWidth::Room)
+                                    .gap(Gap::Item)
+                                    .show(ui, |ui, _| hook.run(ui, cx));
+                            });
+                        } else if crowded {
+                            band = flow.take_start(kept).0;
                         }
                     }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(band).layout(layout), |ui| {

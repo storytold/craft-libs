@@ -208,6 +208,13 @@ pub enum HeaderPlace {
     /// Before the tab strip.
     #[default]
     Start,
+    /// Before a titled group's row of titles, reserving room for the tools when the titles need to elide.
+    /// An ordinary tab strip or a centered heading treats this as [`Start`](Self::Start).
+    #[non_exhaustive]
+    StartCapped {
+        /// The share to leave for the items in a crowded header, between 0 and 1.
+        share: f32,
+    },
     /// After the tab strip and before the panel-menu button, at their own widths where the tabs at their ideal widths
     /// leave the room, else in at most `share` of the header's line.
     #[non_exhaustive]
@@ -231,6 +238,12 @@ pub enum HeaderShare {
 }
 
 impl HeaderPlace {
+    /// Places the items before a titled group's titles. The titles keep the same room as with
+    /// [`end_capped`](Self::end_capped), down to their readable least. Other headers use [`Start`](Self::Start).
+    pub const fn start_capped(share: f32) -> Self {
+        Self::StartCapped { share }
+    }
+
     /// Places the host's items after the tabs, within `share` of a crowded header.
     pub const fn end(share: f32) -> Self {
         Self::End { share, when: HeaderShare::WhenNeeded }

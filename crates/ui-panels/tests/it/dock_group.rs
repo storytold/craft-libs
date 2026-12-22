@@ -651,6 +651,43 @@ fn a_capped_end_placed_header_keeps_to_its_share_with_few_tabs() {
     assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
 }
 
+// The tools may precede a row of titled tabs. Moving them leaves both title targets and the panel menu in reach.
+#[trial]
+fn a_capped_start_keeps_both_title_targets_beside_the_tools() {
+    use craft_ui::docking::HeaderPlace;
+    let placed = |place| {
+        let [first, second] = ["The first long document title", "A second long document title"];
+        let panels = tabs_of(&[1, 2], &[first, second]);
+        let picked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let group =
+                DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().menu(panel_rows).header_place(place).extra(
+                    |ui, _| {
+                        Button::new("Draw").show(ui);
+                    },
+                );
+            let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(480.0, 200.0)), |_, _| ());
+            if out.output.picked == Some(panels[1].key) {
+                seen.set(true);
+            }
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let Some(draw) = fixture.by_label("Draw") else { panic!("the tool shows for {place:?}") };
+        let Some(active) = title_tab(&fixture, first) else { panic!("the active title keeps its name") };
+        let Some(other) = title_tab(&fixture, second) else { panic!("the other title keeps its name") };
+        let Some(menu) = fixture.by_label("Panel Menu") else { panic!("the panel menu shows") };
+        fixture.click(&other).settle();
+        assert!(picked.get(), "the other title still picks its panel");
+        (draw.rect, active.rect, other.rect, menu.rect)
+    };
+    let (_, before, behind, _) = placed(HeaderPlace::end_capped(0.6));
+    let (draw, active, other, menu) = placed(HeaderPlace::start_capped(0.6));
+    assert!(draw.is_positive() && draw.right() <= active.left() && active.right() <= other.left() && other.right() <= menu.left());
+    assert!(draw.y_range().contains(active.center().y), "the titles stay beside the tools");
+    assert!(active.width() >= before.width() - 0.5 && other.width() >= behind.width() - 0.5, "both titles keep their room");
+}
+
 // A narrow group whose end items want more than the line: the tabs shrink before any overflows, the items giving up the
 // part of their share the shrunk tabs need, so both tabs show (LoopCraft's tiled column, the playlist's tools after its
 // tabs).
