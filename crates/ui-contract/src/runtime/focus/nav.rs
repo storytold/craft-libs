@@ -739,11 +739,12 @@ impl State {
         }
     }
 
-    /// A roving move of the group of `from`: focus moves to the member the navigation core picks. A one-line text
-    /// stop in the body of a group that moves with Up and Down only, which it did not join, hands the group those
-    /// keys: they enter the group at its first or last member. A move a nested group does not take passes to its
-    /// parent, which steps from the nested group as one member and enters a nested group at its arrival member. A
-    /// spatial move also weighs the members of the children of a scroll area beside the one `from` is in that did not
+    /// A roving move of the group of `from`: focus moves to the member the navigation core picks. A one-line text stop
+    /// in the body of a group that moves with Up and Down only, which it did not join, hands the group those keys: they
+    /// enter the group at its first or last member. A menu that is the stop in place of its rows hands the group of its
+    /// rows every move, so a row that can take the focus by now is reached. A move a nested group does not take passes
+    /// to its parent, which steps from the nested group as one member and enters a nested group at its arrival member.
+    /// A spatial move also weighs the members of the children of a scroll area beside the one `from` is in that did not
     /// run (`beside`), as that child's members stand moved to their place; one it picks runs and takes the focus at
     /// that member's place (`awaited_child`).
     fn roving_move(
@@ -759,10 +760,11 @@ impl State {
             None => (self.group(current.stop.body?)?, false),
         };
         let hands_on = || {
-            current.stop.text
-                && !current.stop.role.value
-                && matches!(group.roving.arrows, Arrows::Vertical)
-                && matches!(mv, NavMove::Up | NavMove::Down)
+            current.stop.menu
+                || (current.stop.text
+                    && !current.stop.role.value
+                    && matches!(group.roving.arrows, Arrows::Vertical)
+                    && matches!(mv, NavMove::Up | NavMove::Down))
         };
         if !member && !hands_on() {
             return None;

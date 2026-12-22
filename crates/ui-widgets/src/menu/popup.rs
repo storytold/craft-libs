@@ -239,7 +239,7 @@ pub(crate) fn pick_values_from<T: Value + 'static>(ui: &mut Ui, label: impl Into
 ///   from its row ([`submenu`](Menu::submenu)), whose `MenuItemOutput::submenu_open` says when it shows.
 /// - Focus: the menu opens with the focus on its first row that can take it, or on its checked entry in a value menu.
 ///   When none can (every row is disabled with no reason to read, or there is none) the menu has the focus in their
-///   place, and its keys and the focus's return are those of any menu.
+///   place, also when the focused row was the last that could, and its keys and the focus's return are those of any menu.
 /// - Every row of the body registers with the menu's level: the level gives each its mnemonic and runs the row a
 ///   typed letter names, with or without a focused row.
 /// - The body is one column group: the rows directly in it share the widest lead column (marks and icons), so their
@@ -563,7 +563,7 @@ impl<'a> Menu<'a> {
     }
 
     /// The moves and the Enter routed to the menu itself, from a field that drives it or while it has the focus in place of
-    /// its rows.
+    /// its rows. With the focus on the menu, the moves that go to a row have moved the focus there already, as from a row.
     fn take_keys(cx: &mut Cx<'_, Self>, level: &MenuLevel) {
         let focused = cx.is_focused();
         let (mut back, mut forward) = (false, false);
@@ -571,12 +571,7 @@ impl<'a> Menu<'a> {
             match mv {
                 NavMove::Back if focused => back = true,
                 NavMove::Forward if focused => forward = true,
-                _ if level.step_active(mv) => {
-                    if focused && let Some(row) = level.active() {
-                        crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
-                    }
-                    frame::request_repaint(&cx.core.ctx);
-                }
+                _ if !focused && level.step_active(mv) => frame::request_repaint(&cx.core.ctx),
                 _ => {}
             }
         }
@@ -639,8 +634,8 @@ impl Component for Menu<'_> {
     /// row, and Enter, which runs the active row, or else the first enabled one; the focus stays in the field.
     ///
     /// A menu with no row to focus has the focus in their place: Left and Right leave the level as they do from a row, and
-    /// Enter closes the menu as in one with no row lit, a submenu with the menus before it. Once a row can run, the first
-    /// other move enters at an end.
+    /// Enter closes the menu as in one with no row lit, a submenu with the menus before it. Once a row can take the focus,
+    /// the first other move goes to it.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let level = MenuLevel::of(cx.memory::<LevelMemory>());
         // A menu in a layer opens when its layer shows first; an inline menu never closes.
