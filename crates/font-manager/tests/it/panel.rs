@@ -1247,7 +1247,8 @@ fn the_hosts_selected_text_is_the_sample() {
     select(&mut rig, Some(&"é".repeat(300)));
     assert!(rig.present(&"é".repeat(200)));
 
-    for none in [Some(" \n "), None] {
+    let beyond_scan_limit = format!("{}Selected words", " ".repeat(4_096));
+    for none in [Some(" \n "), Some(beyond_scan_limit.as_str()), None] {
         select(&mut rig, none);
         assert!(rig.present("Own words"), "{none:?} shows the user's text");
         assert!(rig.fx.by_label("Selected text").is_none());

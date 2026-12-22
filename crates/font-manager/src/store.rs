@@ -472,6 +472,9 @@ impl Installer for SuiteStore {
         let files: Vec<&FontFile> = family.files.iter().collect();
         let mut report = |done: u64| progress(Progress { done, total });
         let bytes = unless_canceled(self.store.download_files(index, family, &files, cancel, &mut report))?;
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let named = |bytes: Vec<Vec<u8>>| family.files.iter().zip(bytes).map(|(file, bytes)| Downloaded { path: file.path.clone(), bytes }).collect();
         Ok(bytes.map(named))
     }

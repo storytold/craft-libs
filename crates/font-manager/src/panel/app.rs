@@ -57,6 +57,7 @@ const COLUMN_PANEL: f32 = 560.0;
 
 /// The most characters of the selected text the samples show.
 const SELECTED_TEXT_CHARS: usize = 200;
+const SELECTED_TEXT_SCAN_CHARS: usize = 4_096;
 
 /// Preview downloads: at most this much per file, and this many faces in a session.
 const PREVIEW_LIMITS: Limits = Limits { max_file_bytes: 64 << 20, max_faces_per_file: 512, max_added_faces: 20_000 };
@@ -603,14 +604,14 @@ impl FontsPanel {
     /// Uses the host's selected document text for samples. Preview requests never derive codepoints from the
     /// selection. Installed and whole-font previews use the selection. Subset previews use it when a stock subset
     /// covers it, or show the typed sample or preset. Passing `None` restores the typed sample or preset for all faces.
-    /// Runs of whitespace show as single spaces, only the first 200 characters show, and whitespace alone counts as
-    /// `None`. A host calls this before each pass.
+    /// Scans at most the first 4,096 characters and shows up to 200 characters with whitespace runs collapsed to
+    /// single spaces. Whitespace alone counts as `None`. A host calls this before each pass.
     pub fn set_selected_text(&mut self, text: Option<&str>) {
         self.selected_text = text.and_then(|text| {
             let mut shown = String::new();
             let mut left = SELECTED_TEXT_CHARS;
             let mut space = false;
-            for c in text.chars() {
+            for c in text.chars().take(SELECTED_TEXT_SCAN_CHARS) {
                 if c.is_whitespace() {
                     space = !shown.is_empty();
                     continue;
@@ -624,6 +625,9 @@ impl FontsPanel {
                 }
                 shown.push(c);
                 left -= takes;
+                if left == 0 {
+                    break;
+                }
             }
             (!shown.is_empty()).then_some(shown)
         });

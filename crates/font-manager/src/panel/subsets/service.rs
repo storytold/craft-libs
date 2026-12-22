@@ -443,12 +443,12 @@ impl Subsets {
     }
 
     fn selection_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, selected: Option<&str>) -> Option<PreviewKey> {
-        stock_key(index, family, file, instance, selected?, &self.sample_missing, true)
+        stock_key(index, family, file, instance, selected?, |key| self.sample_missing.contains(key) || self.failed.contains_key(key), true)
     }
 
     /// Only the ordinary sample can supply codepoints for a request.
     fn ordinary_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
-        stock_key(index, family, file, instance, ordinary, &self.sample_missing, false)
+        stock_key(index, family, file, instance, ordinary, |key| self.sample_missing.contains(key), false)
             .or_else(|| key_of(family, file, instance, Subset::Codepoints(Codepoints::from_text(ordinary))))
     }
 
@@ -531,14 +531,14 @@ fn stock_key(
     file: &FontFile,
     instance: Instance,
     text: &str,
-    missing: &HashSet<PreviewKey>,
+    sample_unavailable: impl FnOnce(&PreviewKey) -> bool,
     selected: bool,
 ) -> Option<PreviewKey> {
     let sample = index.sample_text(family, file);
     let in_sample = |c: char| (!selected && c == ' ') || sample.is_some_and(|s| s.contains(c)) || family.family.contains(c);
     if sample == Some(text) || (sample.is_some() && text.chars().all(in_sample)) {
         let key = sample_subset(index, family, file, instance)?;
-        if !missing.contains(&key) {
+        if !sample_unavailable(&key) {
             return Some(key);
         }
         if !selected && let Some(fallback) = sample_fallback(index, family, file, instance) {
