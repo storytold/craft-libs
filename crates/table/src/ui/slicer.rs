@@ -352,13 +352,13 @@ impl Component for SlicerTile {
 
     fn style(cx: &StyleCx<'_>, _: SlicerTileStyleKey) -> SlicerTileStyle {
         let colors = &cx.tokens.color;
-        let (hover, solid): (StyleColor, StyleColor) = (cx.color(colors.state.hover), cx.color(colors.accent.solid));
-        let (muted, on_accent): (StyleColor, StyleColor) = (cx.color(colors.text.muted), cx.color(colors.text.on_accent));
+        let (hover, fill): (StyleColor, StyleColor) = (cx.color(colors.state.hover), cx.color(colors.accent.fill));
+        let (muted, on_fill): (StyleColor, StyleColor) = (cx.color(colors.text.muted), cx.color(colors.text.on_accent_fill));
         SlicerTileStyle {
-            surface: SurfaceLook::new(Stateful::new(hover).when(Flags::CHECKED, solid)).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
+            surface: SurfaceLook::new(Stateful::new(hover).when(Flags::CHECKED, fill)).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
             metrics: Metrics::new().min_size(Vec2::new(0.0, cx.control().height)),
             focus: cx.focus_look(),
-            text: TextLook::new(TypeRole::Body, Stateful::new(muted).when(Flags::CHECKED, on_accent)),
+            text: TextLook::new(TypeRole::Body, Stateful::new(muted).when(Flags::CHECKED, on_fill)),
             inset: cx.tokens.space.gap.tight,
         }
     }

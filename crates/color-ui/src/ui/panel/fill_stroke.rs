@@ -4,7 +4,7 @@
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_theme::{ModelValues, Srgba};
-use craft_ui::choice::{Swatch, SwatchSpacing};
+use craft_ui::choice::{Swatch, SwatchFill, SwatchSpacing};
 use craft_ui::contract::{Bind, Gap, LabelScheme, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
@@ -96,15 +96,15 @@ impl Body<'_> {
         self.tint = events.into_iter().last().map(|event| event.map(|value| value as f32));
     }
 
-    /// The None, Black and White wells and the hex field. Alt on a well sets the colour not edited.
+    /// The None, Black and White wells and the hex field. The None well shows the No Color face (the sunken well with
+    /// the diagonal), not a transparent colour. Alt on a well sets the colour not edited.
     fn quick_wells(&mut self, ui: &mut Ui) {
         let (words, enabled) = (self.words, self.enabled());
-        let wells =
-            [(&words.none, Srgba::new(0.0, 0.0, 0.0, 0.0)), (&words.black, Srgba::rgb(0.0, 0.0, 0.0)), (&words.white, Srgba::rgb(1.0, 1.0, 1.0))];
+        let wells = [(&words.none, None), (&words.black, Some(Srgba::rgb(0.0, 0.0, 0.0))), (&words.white, Some(Srgba::rgb(1.0, 1.0, 1.0)))];
         let mut hit = None;
         Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
             for (at, (label, color)) in wells.iter().enumerate() {
-                let out = Swatch::new((*label).clone(), *color).well().show(ui);
+                let out = Swatch::with_fill((*label).clone(), SwatchFill::optional(Mixed::Same(*color))).well().show(ui);
                 if out.clicked {
                     hit = Some((at, out.activation.is_some_and(|activation| activation.mods.alt)));
                 }
@@ -114,7 +114,7 @@ impl Body<'_> {
         if let Some((at, other)) = hit {
             let target = if other { self.target.other() } else { self.target };
             match wells.get(at) {
-                Some((_, color)) if at > 0 => self.set_color(target, *color),
+                Some((_, Some(color))) => self.set_color(target, *color),
                 _ => self.none = Some(target),
             }
         }
@@ -176,13 +176,18 @@ impl Body<'_> {
             .enumerate()
             .map(|(at, color)| (labels.get(at).cloned().flatten().unwrap_or_else(|| Label::from(color.to_hex())), *color))
             .collect();
+        let drawn = self.inputs.recent_drawn;
         let mut current = self.color();
         // Small cells that wrap under the panel's controls: each applied color adds a cell, not panel width.
         let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)
             .spacing(SwatchSpacing::Spaced)
             .wells(false)
             .follow_width(true)
-            .room_for(room);
+            .room_for(room)
+            .drawn(move |cell| match cell {
+                PaletteCell::Swatch(at) => drawn.get(at).copied(),
+                PaletteCell::Recent(_) => None,
+            });
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }

@@ -113,7 +113,9 @@ pub enum BalloonPlace {
 ///   a page's foot push the next page's cards down instead of lying over them; a card with free room at its anchor
 ///   keeps its place, even beside pages set side by side.
 /// - A comment card's message is cut to ten rows, so a long body never pushes the next card out of view.
-/// - The selected card shows Reply, Resolve or Reopen, and Delete; a click on a card selects it. A card selected
+/// - The selected card shows Reply, Resolve or Reopen, and Delete; a click on a card selects it. With
+///   [`reply_to_resolved(false)`](Self::reply_to_resolved), a resolved card shows no Reply, reply field or Post,
+///   only Reopen and Delete. A card selected
 ///   again keeps its own edit draft (one the app could not write back), and an edit takes the keyboard in the pass
 ///   it opens, so one click on a balloon whose edit the app opens is enough to type.
 /// - A dashed leader runs on the page to the page's edge, a solid one on to the card.
@@ -129,6 +131,7 @@ pub struct CommentBalloons<'a> {
     now: Option<i64>,
     highlighted: Option<ThreadId>,
     read_only: bool,
+    reply_to_resolved: bool,
 }
 
 impl<'a> CommentBalloons<'a> {
@@ -144,6 +147,7 @@ impl<'a> CommentBalloons<'a> {
             now: None,
             highlighted: None,
             read_only: false,
+            reply_to_resolved: true,
         }
     }
 
@@ -158,6 +162,12 @@ impl<'a> CommentBalloons<'a> {
     /// taking no typing, as the comments panel's rows do while comments cannot change.
     pub fn read_only(mut self, on: bool) -> Self {
         self.read_only = on;
+        self
+    }
+
+    /// Whether resolved threads still offer reply controls (on by default). Reopen, editing and deletion stay available.
+    pub fn reply_to_resolved(mut self, on: bool) -> Self {
+        self.reply_to_resolved = on;
         self
     }
 
@@ -190,7 +200,7 @@ impl<'a> CommentBalloons<'a> {
 
     /// Shows the balloons within `room` (for callers that already consumed `ui`'s flow, such as after `PageView`).
     pub fn show_at(self, ui: &mut Ui, room: Rect) -> CommentBalloonsOutput {
-        let CommentBalloons { label, pages, items, state, place, width, now, highlighted, read_only } = self;
+        let CommentBalloons { label, pages, items, state, place, width, now, highlighted, read_only, reply_to_resolved } = self;
         let env = Env::of(ui);
         let words = env.words::<CommentsWords>();
         let rtl = env.direction.is_rtl();
@@ -246,7 +256,7 @@ impl<'a> CommentBalloons<'a> {
                     Some((placed_page, bottom)) if placed_page == page.page => anchor.y.max(bottom + gap),
                     _ => anchor.y,
                 };
-                let (mut row, thread) = card(item, &words, &*state, now, highlighted, read_only);
+                let (mut row, thread) = card(item, &words, &*state, now, highlighted, read_only, reply_to_resolved);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 while let Some(bottom) = placed
                     .iter()
@@ -315,6 +325,7 @@ fn card<'r, 't: 'r>(
     now: i64,
     highlighted: Option<ThreadId>,
     read_only: bool,
+    reply_to_resolved: bool,
 ) -> (CommentRow<'r>, Option<&'t CommentThread>) {
     match item {
         BalloonItem::Thread { thread, .. } => {
@@ -328,6 +339,7 @@ fn card<'r, 't: 'r>(
                 .checkmark(false)
                 .body_rows(BODY_ROWS)
                 .state(selected, !read_only && !thread.locked, now)
+                .can_reply(reply_to_resolved || !thread.resolved)
                 .lead(lead)
                 .drafts(editing, if lead { state.reply.as_str() } else { "" });
             (row, Some(thread))

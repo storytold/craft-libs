@@ -985,11 +985,29 @@ pub fn polar_grid(r: Rect, (concentric, c_skew): (u32, f64), (radial, r_skew): (
             None => out.push(e),
         }
     }
+    // Solve in unit-circle coordinates so the same rays stay well conditioned for thin ellipses.
+    // The outer ellipse uses this exact four-cubic geometry, scaled independently on each axis.
+    let unit = ellipse(Rect::new(-1.0, -1.0, 1.0, 1.0));
+    let outer = &unit.subpaths[0];
     // No dividers at 0 (the loop never divides by it).
     for i in 0..radial {
         // The turn runs clockwise on screen: clockwise of the top is toward its start.
         let a = -PI / 2.0 + TAU * skewed(i as f64 / radial as f64, -r_skew);
-        out.push(line(c, Point::new(c.x + r.width() / 2.0 * a.cos(), c.y + r.height() / 2.0 * a.sin())));
+        let direction = Vec2::new(a.cos(), a.sin());
+        let segment = ((a + PI).rem_euclid(TAU) / (PI / 2.0)) as usize;
+        let curve = outer.segment(segment.min(3));
+        use kurbo::ParamCurve as _;
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..48 {
+            let mid = (lo + hi) / 2.0;
+            if direction.cross(curve.eval(mid).to_vec2()) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let tip = curve.eval((lo + hi) / 2.0);
+        out.push(line(c, Point::new(c.x + r.width() / 2.0 * tip.x, c.y + r.height() / 2.0 * tip.y)));
     }
     out
 }

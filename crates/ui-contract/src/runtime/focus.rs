@@ -167,6 +167,9 @@ pub(crate) struct BeginIn {
     /// Where a dialog with the default first focus puts it on open (`RootEnv::dialog_focus`).
     pub(crate) dialog_focus: DialogFocus,
     pub(crate) frame: u64,
+    /// The egui roots of the last pass's stops whose layer lies behind egui's modal layer: an app's own modal area
+    /// (`egui::Modal`) set it, or a runtime modal did. Empty while no modal layer is set, and in a pass with no Tab move.
+    pub(crate) behind_modal: IdSet,
 }
 
 /// The row groups of one collection's visible rows in a pass: every one is a flat roving group of the same owner
@@ -237,6 +240,9 @@ pub(crate) struct State {
     /// Last pass's `docs`: a focus request made between passes resolves against the components that last showed.
     pub(super) last_docs: FastMap<DocKey, Id>,
     pub(super) revealed: Option<StopKey>,
+    /// The egui roots of the last pass's stops that lie behind egui's modal layer (`BeginIn::behind_modal`), as the
+    /// running pass's begin hook found them.
+    pub(super) behind_modal: IdSet,
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
     pub(super) awaited: Option<StopKey>,
@@ -283,6 +289,12 @@ pub(crate) struct State {
     /// A commit of the focused draft asked for outside a pass or before this pass's focus stage (`commit_focused`);
     /// the next `begin` applies it once, after `PressState::rotate` cleared the last pass's.
     commit_requested: bool,
+    /// A release of the keyboard asked for before the pass (`release_keyboard`); the next `begin` turns it into
+    /// `release_at_end` for that pass.
+    release_requested: bool,
+    /// The widget that held the keyboard when the release applied: the running pass lets it go at its end, after it has
+    /// taken its keys and committed, unless the pass moved the focus elsewhere (a command that focuses its view).
+    release_at_end: Option<Id>,
     /// The focused text parts that ended their run holding typed text not yet committed: in the running pass, or in the
     /// last one between passes.
     drafts: Vec<Id>,
@@ -1150,6 +1162,27 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
     (out, took)
 }
 
+/// The stops one run of a region registered in the running pass ([`stops_in`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RegionStops {
+    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
+    /// into the region. `None` when the region registered no such stop (a disabled control).
+    pub first: Option<FocusTarget>,
+    /// Focus is on one of the region's stops.
+    pub focused: bool,
+}
+
+/// Runs `content` and reports the stops it registered in the running pass: the first one a request reaches, and
+/// whether focus is on one of them. A host that moves the focus into one of several regions by key (a form row's access
+/// key) shows each region through it and requests the chosen region's `first`.
+pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStops) {
+    let from = stop_count(ctx);
+    let out = content();
+    let to = stop_count(ctx);
+    (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
+}
+
 /// Runs `content` and returns its result and the focus ring state. The state is `Some(ring)` if focus is on a stop
 /// `content` registered in this pass, with `ring` true when the ring shows. Otherwise, it is `None`.
 pub fn focus_in_run<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, Option<bool>) {
@@ -1192,6 +1225,12 @@ pub fn has_any(ctx: &Context) -> bool {
 /// the stop focus is on. An app asks it of a component it shows, such as whether its document canvas has focus.
 pub fn has(ctx: &Context, id: Id) -> bool {
     focused_rec(ctx).is_some_and(|rec| rec.stop.id == id)
+}
+
+/// Whether the focused stop is a document canvas (`KeyUse::chrome_key`) and not a document editor part: where the
+/// app's shortcuts run. Unlike [`has`], it is false while the canvas's editor part holds focus.
+pub fn document_focused(ctx: &Context) -> bool {
+    focused_rec(ctx).is_some_and(|rec| rec.stop.keys.chrome_key && !rec.stop.keys.is_document_editor())
 }
 
 /// Applies `target` now, for an AccessKit `Focus` action, which moves focus in the pass that carries it.
@@ -1289,6 +1328,12 @@ pub(crate) fn is_row_child(ctx: &Context, stop: &Stop) -> bool {
     with(ctx, |state| stop.group.and_then(|group| state.group(group)).is_some_and(|group| group.row))
 }
 
+/// The collection whose row's roving group holds the stop `stop`; `None` when `stop` is no child or part of a
+/// collection row. Focus stays where it is.
+pub(crate) fn row_collection(ctx: &Context, stop: &Stop) -> Option<Id> {
+    with(ctx, |state| stop.group.and_then(|group| state.group(group)).filter(|group| group.row).and_then(|group| group.owner))
+}
+
 /// Whether the focus stop is the component `id`: the focused member or item of its arena, or a root that
 /// holds focus while none of its members is the stop. A root's own focused part counts as the root.
 pub fn is_focused(ctx: &Context, id: Id) -> bool {
@@ -1384,6 +1429,26 @@ pub(crate) fn commit_focused_in(ctx: &Context, viewport: ViewportId) {
             state.commit_requested = true;
         }
     });
+}
+
+/// Releases the keyboard in the running viewport for one pass: the focused component takes that pass's keys as usual,
+/// a text part being edited commits its draft as on any focus loss, and at the pass's end nothing holds the keyboard.
+/// An app calls it at the raw-input stage (eframe's `App::raw_input_hook`) when it routes a press elsewhere to a
+/// command of its own (a click bound to a command on a canvas view), so a field's edit ends before the command runs and
+/// the keys after it reach no field; it applies to the next pass. Called during a pass, it applies to that pass. A focus
+/// the pass gives elsewhere (the command focusing its view) stays.
+pub fn release_keyboard(ctx: &Context) {
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        if state.in_pass {
+            commit_focused_stop(state);
+            state.release_at_end = focused;
+        } else {
+            state.commit_requested = true;
+            state.release_requested = true;
+        }
+    });
+    crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
 }
 
 /// Whether this pass's `commit_now` was asked for by a close, a chord or a drop rather than by the press.
@@ -1505,14 +1570,18 @@ pub(crate) fn take_reveal(ctx: &Context) -> Option<StopKey> {
 
 /// The begin hook: applies a pending request and this pass's Tab and F6 moves, then classifies the press.
 pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach, dialog_focus: DialogFocus) {
+    let nav = crate::runtime::keys::take_nav(ctx);
+    // Only a Tab move reads which stops lie behind egui's modal layer.
+    let behind_modal = if nav.tabs.is_empty() { IdSet::default() } else { stops_behind_modal(ctx) };
     let input = BeginIn {
         focused: egui_focus::focused(ctx),
         press: press::press_at(ctx),
-        nav: crate::runtime::keys::take_nav(ctx),
+        nav,
         tab_all_controls,
         dialog_tab,
         dialog_focus,
         frame: crate::runtime::egui::pass::frame_nr(ctx, viewport(ctx)),
+        behind_modal,
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
@@ -1526,6 +1595,8 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         if std::mem::take(&mut state.commit_requested) {
             commit_focused_stop(state);
         }
+        let release = std::mem::take(&mut state.release_requested);
+        state.release_at_end = focused.filter(|_| release);
         (acts, announcements, host_focus)
     });
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
@@ -1538,6 +1609,19 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
     for text in announcements {
         crate::runtime::frame::announce(ctx, text);
     }
+}
+
+/// The egui roots of the last pass's stops (still the running ones: the begin hook rotates them) whose layer lies
+/// behind egui's modal layer, which egui keeps from the last pass until the running one sets it again.
+fn stops_behind_modal(ctx: &Context) -> IdSet {
+    if !crate::runtime::egui::areas::modal_layer_set(ctx) {
+        return IdSet::default();
+    }
+    let roots: Vec<Id> = with(ctx, |state| state.stops.iter().map(|rec| rec.stop.root).collect());
+    roots
+        .into_iter()
+        .filter(|root| ctx.read_response(*root).is_some_and(|response| crate::runtime::egui::areas::layer_behind_modal(ctx, response.layer_id)))
+        .collect()
 }
 
 /// Takes the focus `focused` off egui's press rule while it is on the app's document canvas, as the last pass declared
@@ -1636,6 +1720,9 @@ pub(crate) fn end(ctx: &Context) {
         } else {
             egui_focus::surrender(ctx, widget);
         }
+    }
+    if let Some(widget) = with(ctx, |state| state.release_at_end.take()) {
+        egui_focus::surrender(ctx, widget);
     }
     let app_widget = |id: Id| {
         let made = crate::runtime::pointer::made_by_component(ctx, viewport, id);
@@ -1738,6 +1825,13 @@ pub(crate) fn escape_reaches_dialog(ctx: &Context) -> bool {
 /// (`FocusPolicy::escape_keeps_typing`): the field then commits its draft instead of cancelling it.
 pub(crate) fn escape_keeps_typing(ctx: &Context) -> bool {
     escaping_dialog(ctx, true).is_some_and(|policy| policy.escape_keeps_typing)
+}
+
+/// Whether the dialog that [`escape_reaches_dialog`] finds, modal or modeless, has its text fields take Escape to
+/// leave the field first (`FocusPolicy::escape_leaves_fields`): the field reverts its typing and gives up the focus,
+/// and the dialog stays open for the next Escape.
+pub(crate) fn escape_leaves_dialog_fields(ctx: &Context) -> bool {
+    escaping_dialog(ctx, false).is_some_and(|policy| policy.escape_leaves_fields)
 }
 
 /// The policy of the dialog on top whose Escape closes it and which holds the focused stop, when `modal` only a modal

@@ -14,7 +14,9 @@ pub(crate) mod pair;
 pub(crate) mod panel_flyout;
 pub(crate) mod panels;
 pub(crate) mod picker;
+pub(crate) mod popover;
 pub(crate) mod profile_prompts;
+pub(crate) mod sampler_marks;
 pub(crate) mod sampling;
 #[cfg(feature = "drawingml")]
 pub(crate) mod theme_menu;

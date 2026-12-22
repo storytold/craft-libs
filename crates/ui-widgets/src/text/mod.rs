@@ -4,6 +4,7 @@ mod adorn;
 pub(crate) mod alt_text;
 pub(crate) mod chips;
 mod completions;
+pub(crate) mod detail_text;
 pub(crate) mod hex;
 pub(crate) mod linked;
 pub(crate) mod number;
@@ -16,11 +17,12 @@ pub(crate) mod zoom_field;
 pub use adorn::{Adornment, Placed, place, reserve};
 pub use alt_text::{AltText, AltTextField, AltTextFieldStyle, AltTextWords};
 pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords, PartialChips};
+pub use detail_text::{DetailText, DetailTextStyle};
 pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberEnter, NumberField, NumberFit, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle,
-    NumberValue, PopupSliderEscape, PresetClick, RangeAlert, StepArrows, UnitPlacement,
+    NamedOr, NumberEnter, NumberField, NumberFit, NumberKeys, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper,
+    NumberStyle, NumberValue, NumberWheelSteps, PopupSliderEscape, PopupSliderPlace, PresetClick, RangeAlert, StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
@@ -142,9 +144,13 @@ impl FieldStyle {
     /// [`chars_width`](Self::chars_width) with the `0` set in the face of `role`: `TypeRole::Mono` for a field that
     /// draws its text in the monospace face.
     pub(crate) fn chars_width_in(cx: &StyleCx<'_>, role: crate::style::TypeRole, chars: u16) -> f32 {
+        f32::from(chars) * Self::digit_in(cx, role) + 2.0 * cx.control().pad_x
+    }
+
+    /// The width of a `0` in the face of `role`; zero where it cannot be measured.
+    pub(crate) fn digit_in(cx: &StyleCx<'_>, role: crate::style::TypeRole) -> f32 {
         let digit = cx.text_width(role, "0");
-        let digit = if digit.is_finite() && digit > 0.0 { digit } else { 0.0 };
-        f32::from(chars) * digit + 2.0 * cx.control().pad_x
+        if digit.is_finite() && digit > 0.0 { digit } else { 0.0 }
     }
 
     /// The field's padding, gap and minimum size.

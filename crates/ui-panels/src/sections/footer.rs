@@ -1,7 +1,7 @@
 //! `FooterBar` (16.4): the container that fills a container's footer region.
 
 use super::words::SectionWords;
-use crate::buttons::{Button, IconButton, PopupMark};
+use crate::buttons::{Button, DefaultRing, IconButton, PopupMark};
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, DropTarget, LeastWidth, NoValue, Outcome,
     Pad, PaintUi, Pointer as _, PopupKind, Props as _, Role, RowAlign, Show as _, ShowContainer as _, Sizing, TooltipSpec, WordSetCx as _,
@@ -61,7 +61,9 @@ pub struct FooterBar {
     #[style_key]
     spaced: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
-    /// default button (the first enabled `Accept` one) like a click on it.
+    /// default button (the first enabled `Accept` one) like a click on it. The default button shows the default ring
+    /// (`DefaultRing::Always`) while the focused part leaves Enter to it, so a theme that sets `line.default_edge` shows
+    /// which button Enter presses.
     #[prop(name = "enter_activates")]
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
@@ -544,6 +546,7 @@ pub struct FooterButton {
     letter: Option<char>,
     chord: Option<Chord>,
     enabled: bool,
+    shown: bool,
     disabled_reason: Option<Label>,
     tooltip: Option<Label>,
     stays_open: bool,
@@ -595,6 +598,7 @@ impl FooterButton {
             letter: None,
             chord: None,
             enabled: true,
+            shown: true,
             disabled_reason: None,
             tooltip: None,
             stays_open: false,
@@ -663,6 +667,18 @@ impl FooterButton {
     #[doc(hidden)]
     pub const fn tag(&self) -> Option<Id> {
         self.tag
+    }
+
+    /// Sets whether a generated dialog button appears after the body settles the footer.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn shown(mut self, shown: bool) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    pub(crate) const fn is_shown(&self) -> bool {
+        self.shown
     }
 
     /// The letter that activates the button while its dialog holds focus and no text part owns the keys. On Windows
@@ -764,6 +780,13 @@ fn enter_reaches_footer(ctx: &Context) -> bool {
     })
 }
 
+/// Whether the focused stop sits inside the focus scope the footer being shown sits in and takes Enter itself
+/// (`KeyUse::takes_enter`: a push button, a field that submits), so Enter presses no default button of the footer.
+fn enter_taken_by_focus(ctx: &Context) -> bool {
+    focus::open_scope(ctx).is_some_and(|scope| focus::focus_in_scope(ctx, scope) == Some(true))
+        && focus::focused_rec(ctx).is_some_and(|rec| rec.stop.keys.takes_enter())
+}
+
 /// The seconds the enclosing footer has been shown in the focused window, which its buttons read to know whether they
 /// are armed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
@@ -814,15 +837,16 @@ enum Content {
 /// rank of the roles, whatever the fixed places.
 fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool, look: DialogFooterLook) -> Vec<usize> {
     let mut order = display_order(roles, windows, column);
+    order.retain(|&at| buttons[at].shown);
     if !column && matches!(look, DialogFooterLook::Start | DialogFooterLook::End) {
-        if buttons.iter().all(|button| button.start_place.is_some()) {
+        if order.iter().all(|&at| buttons[at].start_place.is_some()) {
             order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.start_place));
         } else {
             order.sort_by_key(|&at| roles[at].start_rank());
         }
         return order;
     }
-    if !column && buttons.iter().all(|button| button.fixed_place.is_some()) {
+    if !column && order.iter().all(|&at| buttons[at].fixed_place.is_some()) {
         order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.fixed_place));
     }
     order
@@ -831,9 +855,13 @@ fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, c
 /// The button Enter activates, the first live `Accept` one, and the button initial focus lands on: a live button marked
 /// `focus_without_enter`, else the Enter one. A footer with a button so marked has no Enter button.
 fn enter_and_focus(buttons: &[FooterButton], armed_for: f64) -> (Option<usize>, Option<usize>) {
-    let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
-    let enter_at = if holds_enter { None } else { buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for)) };
-    let focus_at = buttons.iter().position(|button| button.focus_without_enter && button.live(armed_for)).or(enter_at);
+    let holds_enter = buttons.iter().any(|button| button.shown && button.focus_without_enter);
+    let enter_at = if holds_enter {
+        None
+    } else {
+        buttons.iter().position(|button| button.shown && button.role == DialogRole::Accept && button.live(armed_for))
+    };
+    let focus_at = buttons.iter().position(|button| button.shown && button.focus_without_enter && button.live(armed_for)).or(enter_at);
     (enter_at, focus_at)
 }
 
@@ -942,7 +970,7 @@ impl FooterBar {
     /// the bar continue on a new line. Show it with `show_footer`.
     pub fn buttons(buttons: impl IntoIterator<Item = FooterButton>) -> Self {
         let buttons: Vec<FooterButton> = buttons.into_iter().collect();
-        let arms = buttons.iter().filter_map(|button| button.armed_after).collect();
+        let arms = buttons.iter().filter(|button| button.shown).filter_map(|button| button.armed_after).collect();
         FooterBar { content: Content::Buttons(buttons), arms, ..FooterBar::body() }
     }
 
@@ -996,7 +1024,7 @@ impl FooterBar {
         let mut led = None;
         let probed = match &content {
             Content::Actions(actions) => start < actions.len() && (leading.is_some() || start > 0),
-            Content::Buttons(buttons) => leading.is_some() && !buttons.is_empty(),
+            Content::Buttons(buttons) => leading.is_some() && buttons.iter().any(|button| button.shown),
             Content::Body => false,
         };
         let mut body = |ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>| match &content {
@@ -1039,7 +1067,8 @@ impl FooterBar {
                 // button takes the focus without Enter (Cancel of the revert question): then Enter activates none.
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
                 let (default_at, focus_at) = enter_and_focus(buttons, armed_for);
-                let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
+                let holds_enter = buttons.iter().any(|button| button.shown && button.focus_without_enter);
+                let taken = enter_taken_by_focus(&ctx);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
                 let footer_look = Env::of(ui).get::<DialogFooterLook>();
@@ -1091,6 +1120,15 @@ impl FooterBar {
                         if focus_at == Some(at) {
                             widget = widget.default_stop();
                         }
+                        // The ring marks the button Enter presses now: a focused button that takes Enter shows it itself.
+                        let ring = if holds_enter {
+                            DefaultRing::Never
+                        } else if enter && default_at == Some(at) && !taken {
+                            DefaultRing::Always
+                        } else {
+                            DefaultRing::WhileFocused
+                        };
+                        widget = widget.default_ring(ring);
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }
