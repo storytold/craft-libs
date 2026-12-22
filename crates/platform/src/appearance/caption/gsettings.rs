@@ -142,7 +142,7 @@ mod tests {
     use crate::appearance::{Shared, Watcher, fake_bus::eventually};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const SCHEMA: &str = "org.cinnamon.desktop.wm.preferences";
 
@@ -305,27 +305,28 @@ mod tests {
         assert!(!futures_lite::future::block_on(changed(&mut output)), "and all of it: what follows is the monitor's end");
     }
 
-    // A monitor that ends at once is started again, after a wait that doubles each time, so a helper that can't
-    // monitor (a schema that is not installed) is not restarted in a loop. The waits here start at 100 ms; the gaps
-    // are only bounded below, as a slow machine makes them longer. Linux only, for GNU `date`'s nanoseconds (`%N`).
-    #[cfg(target_os = "linux")]
+    // A monitor that ends is started again, after a wait that doubles each time, so a helper that can't monitor (a
+    // schema that is not installed) is not restarted in a loop. The waits here start at 100 ms and are only bounded
+    // below, as a slow machine makes them longer: each monitor runs until its pid file is removed, and the test takes
+    // the time before it removes it.
     #[test]
     fn an_ending_monitor_is_started_again_after_ever_longer_waits() -> Result<(), Box<dyn std::error::Error>> {
         let ending = crate::temp::TempDir::new("craft-caption-gsettings-ending")?;
-        let exe = stand_in(ending.path(), "echo \"'close:'\"", "date +%s%N >> \"$dir/starts\"; exit 1")?;
+        let exe = stand_in(ending.path(), "echo \"'close:'\"", "while [ -e \"$dir/monitor.pid\" ]; do sleep 0.01; done; exit 1")?;
         let watcher = Watcher::spawn_shared(Shared::new(false, Box::new(|| {})), move |shared| async move {
             follow(&shared, &exe, SCHEMA, LayoutSource::DesktopService, Duration::from_millis(100)).await;
         })
         .ok_or("worker creation failed")?;
-        let starts = || -> Vec<u128> {
-            std::fs::read_to_string(ending.path().join("starts")).unwrap_or_default().lines().filter_map(|line| line.trim().parse().ok()).collect()
-        };
-        assert!(eventually(|| starts().len() >= 4), "started again: {:?}", starts());
-        drop(watcher);
-        let starts = starts();
-        for (gap, wait) in starts.windows(2).map(|pair| pair[1].saturating_sub(pair[0])).zip([100_000_000, 200_000_000, 400_000_000]) {
-            assert!(gap >= wait, "a restart came {gap} ns after the last, before its wait of {wait} ns: {starts:?}");
+        let running = ending.path().join("monitor.pid");
+        assert!(eventually(|| running.exists()), "started");
+        for wait in [100, 200, 400].map(Duration::from_millis) {
+            let ended = Instant::now();
+            std::fs::remove_file(&running)?;
+            assert!(eventually(|| running.exists()), "started again");
+            let gap = ended.elapsed();
+            assert!(gap >= wait, "a restart came {gap:?} after the last monitor's end, before its wait of {wait:?}");
         }
+        drop(watcher);
         Ok(())
     }
 }
