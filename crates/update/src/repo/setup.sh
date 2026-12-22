@@ -52,12 +52,19 @@ artcraft_rpm() {
     else
         return 0
     fi
-    artcraft_mentions 'getartcraft\.com/rpm' "$dir"/*.repo && return 0
-    [ -e "$dir/artcraft.repo" ] || artcraft_put "$dir/artcraft.repo" "$ARTCRAFT_RPM_REPO" || return 1
-    # dnf5 checks repository metadata against its own keyring, not rpm's: without this one
-    # refresh, the first update from a software centre or `dnf upgrade` asks about the key.
-    if [ "$dir" = /etc/yum.repos.d ] && command -v dnf >/dev/null 2>&1; then
-        timeout 120 dnf -y -q makecache --repo artcraft >/dev/null 2>&1 || true
+    if ! artcraft_mentions 'getartcraft\.com/rpm' "$dir"/*.repo; then
+        [ -e "$dir/artcraft.repo" ] || artcraft_put "$dir/artcraft.repo" "$ARTCRAFT_RPM_REPO" || return 1
+    fi
+    # dnf checks repository metadata against a keyring of its own, not rpm's: until one refresh
+    # has trusted the key, every refresh asks about it, and without an answer it skips the
+    # repository silently. That refresh needs the network, so each update tries it again until
+    # it has worked, and gives up after 30 seconds so a blocked network can't hold the update.
+    trusted=
+    for keyring in /var/cache/libdnf5/artcraft-*/pubring /var/cache/dnf/artcraft-*/pubring; do
+        [ -e "$keyring" ] && trusted=yes
+    done
+    if [ "$dir" = /etc/yum.repos.d ] && [ -e "$dir/artcraft.repo" ] && [ -z "$trusted" ] && command -v dnf >/dev/null 2>&1; then
+        timeout 30 dnf -y -q makecache --repo artcraft >/dev/null 2>&1 || true
     fi
 }
 
