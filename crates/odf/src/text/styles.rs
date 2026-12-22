@@ -594,7 +594,8 @@ pub(super) fn style_id(odt: &str) -> String {
 }
 
 /// An ODF border (`0.5pt solid #000000`, `none`; ODF 1.3 §20.183): width, style and colour in any
-/// order. `none` and `hidden` are an explicit no line; `None` when nothing in it reads.
+/// order. A double line's width is made that of one of its lines, as the document has it (see
+/// [`super::writer::DOUBLE_LINES`]). `none` and `hidden` are an explicit no line; `None` when nothing in it reads.
 pub(super) fn parse_border(v: &str) -> Option<Border> {
     let mut b = Border { style: BorderStyle::Single, width: 0.75, color: None, space: 0.0 };
     let mut any = false;
@@ -615,7 +616,7 @@ pub(super) fn parse_border(v: &str) -> Option<Border> {
                 if let Some(c) = model::parse_color(&t) {
                     b.color = Some(c);
                 } else if let Some(w) = length(&t).filter(|w| w.is_finite()) {
-                    b.width = w.clamp(0.0, 12.0);
+                    b.width = w;
                 } else {
                     continue;
                 }
@@ -623,6 +624,10 @@ pub(super) fn parse_border(v: &str) -> Option<Border> {
         }
         any = true;
     }
+    if b.style == BorderStyle::Double {
+        b.width /= super::writer::DOUBLE_LINES;
+    }
+    b.width = b.width.clamp(0.0, 12.0);
     // ODF follows XSL/CSS here: no line at no width, whatever style it names. Without this a
     // `0pt solid` side would read as a width-0 border, which is a line Word draws
     // (storytold/wordcraft#5065).

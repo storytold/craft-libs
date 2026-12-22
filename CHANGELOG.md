@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: the width of double borders in ODT files
+
+- Double borders of paragraphs, tables, pages and text have the right thickness after opening or saving an ODT file. ODF gives the width of the whole border and Word that of each line: they came out a third as thick when saved, and three times as thick when opened.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
