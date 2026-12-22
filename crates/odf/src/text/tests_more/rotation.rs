@@ -138,6 +138,41 @@ fn an_edited_pictures_unmirrored_state_outlives_a_mirroring_graphics_style() {
     assert_eq!(flips(&import(&saved).unwrap()), [(false, false); 2]);
 }
 
+/// A picture whose style leaves `style:mirror` unsaid inherits `<style:default-style
+/// style:family="graphic">` across forced regeneration, while a sibling with `style:mirror="none"`
+/// keeps its unmirrored orientation.
+#[test]
+fn graphic_default_style_mirror_is_inherited_and_can_be_cancelled_across_regeneration() {
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 64]].concat();
+    let frame = |style: &str, at: &str| {
+        format!(
+            r#"<draw:frame draw:style-name="{style}" {at} svg:width="2in" svg:height="1in"><draw:image xlink:href="Pictures/a.png"/></draw:frame>"#
+        )
+    };
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="plain" style:family="graphic"/><style:style style:name="undone" style:family="graphic"><style:graphic-properties style:mirror="none"/></style:style></office:automatic-styles><office:body><office:text><text:p>text{}{}</text:p></office:text></office:body></office:document-content>"#,
+        frame("plain", r#"text:anchor-type="as-char""#),
+        frame("undone", r#"text:anchor-type="paragraph" svg:x="1in" svg:y="1in""#),
+    );
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:default-style style:family="graphic"><style:graphic-properties style:mirror="horizontal"/></style:default-style></office:styles></office:document-styles>"#
+    );
+    let mut d = import(&zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Pictures/a.png", &png)])).unwrap();
+    let flips = |d: &Document| placed(d).into_iter().map(|(_, _, flips, _)| flips).collect::<Vec<_>>();
+    assert_eq!(flips(&d), [(true, false), (false, false)]);
+
+    // Force regeneration of the paragraph and its picture styles.
+    d.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+    let saved = export(&d).unwrap();
+    assert!(!content_of(&saved).contains(r#"draw:style-name="plain""#), "written from the model");
+    assert!(!content_of(&saved).contains(r#"draw:style-name="undone""#), "written from the model");
+
+    let reopened = import(&saved).unwrap();
+    assert_eq!(flips(&reopened), [(true, false), (false, false)]);
+    let reexported = export(&reopened).unwrap();
+    assert_eq!(flips(&import(&reexported).unwrap()), [(true, false), (false, false)]);
+}
+
 #[test]
 fn hostile_transforms_do_not_panic() {
     for t in [

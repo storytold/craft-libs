@@ -1631,7 +1631,7 @@ impl Body<'_> {
                 let h = get(a, "svg:height").and_then(length);
                 self.frame = Some((w, h, None, String::new(), None, None, None));
                 self.frame_unread = None;
-                let g = get(a, "draw:style-name").map(|s| self.styles.graphic(s)).unwrap_or_default();
+                let g = self.styles.shape_graphic(get(a, "draw:style-name"));
                 self.frame_float = Some(super::frames::place(a, w.unwrap_or(0.0), h.unwrap_or(0.0), &g, self.text_size()));
                 self.member_start(a, w.unwrap_or(0.0), h.unwrap_or(0.0), None);
                 // Without a height, a text box in it grows to its text (`fo:min-height` below).
