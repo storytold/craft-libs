@@ -16,11 +16,12 @@ const BOARD_1: Rect = Rect::new(50.0, 50.0, 450.0, 450.0);
 const BOARD_2: Rect = Rect::new(550.0, 50.0, 950.0, 450.0);
 const CONTENT: Rect = Rect::new(100.0, 100.0, 200.0, 200.0);
 
-/// Presses at `at` (from the first board's top-left corner on screen) with that board selected, moves by `by` and
-/// releases: what the overlay reported.
-fn gesture(at: Vec2, by: Vec2) -> Vec<ArtboardEvent> {
+/// Presses at `at` (from the first board's top-left corner on screen) with that board selected, and `locked` or not,
+/// moves by `by` and releases: what the overlay reported.
+fn gesture(locked: bool, at: Vec2, by: Vec2) -> Vec<ArtboardEvent> {
     let mut first = ArtboardItem::new("Board1", BOARD_1);
     first.content = vec![CONTENT];
+    first.locked = locked;
     let items = vec![first, ArtboardItem::new("Board2", BOARD_2)];
     let (view, events) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(Vec::new())));
     let (seen, log) = (Rc::clone(&view), Rc::clone(&events));
@@ -51,13 +52,15 @@ const LABEL: Vec2 = Vec2::new(8.0, -10.0);
 
 #[trial]
 fn a_click_on_a_selected_boards_label_reports_the_board() {
-    let events = gesture(LABEL, Vec2::ZERO);
-    assert!(matches!(events.as_slice(), [ArtboardEvent::Select { indices, .. }] if indices == &[0]), "{events:?}");
+    for (locked, by) in [(false, Vec2::ZERO), (true, Vec2::ZERO), (true, Vec2::new(40.0, 30.0))] {
+        let events = gesture(locked, LABEL, by);
+        assert!(matches!(events.as_slice(), [ArtboardEvent::Select { indices, .. }] if indices == &[0]), "locked {locked}, by {by:?}: {events:?}");
+    }
 }
 
 #[trial]
 fn a_drag_of_a_selected_boards_label_only_moves_it() {
-    let events = gesture(LABEL, Vec2::new(40.0, 30.0));
+    let events = gesture(false, LABEL, Vec2::new(40.0, 30.0));
     assert!(events.iter().any(|event| matches!(event, ArtboardEvent::Move { event: EditEvent::Commit { .. }, .. })), "{events:?}");
     assert!(events.iter().all(|event| matches!(event, ArtboardEvent::Move { .. })), "{events:?}");
 }
@@ -65,6 +68,6 @@ fn a_drag_of_a_selected_boards_label_only_moves_it() {
 /// The content's press keeps the layer the app has selected.
 #[trial]
 fn a_click_on_a_selected_boards_content_reports_nothing() {
-    let events = gesture(Vec2::new(50.0, 50.0), Vec2::ZERO);
+    let events = gesture(false, Vec2::new(50.0, 50.0), Vec2::ZERO);
     assert!(events.is_empty(), "{events:?}");
 }

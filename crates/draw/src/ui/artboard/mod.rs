@@ -23,10 +23,11 @@ pub(crate) mod properties;
 pub(crate) mod smart_guides_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-#[cfg(test)]
-pub(crate) mod label_click_tests;
 mod tool;
 mod words;
+
+#[cfg(test)]
+pub(crate) mod label_click_tests;
 
 pub use bar::{ArtboardBar, ArtboardBarOutput, ArtboardBarTarget, ArtboardCommand};
 pub use overlay::{ArtboardOverlay, ArtboardOverlayOutput};
