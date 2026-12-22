@@ -220,12 +220,14 @@ fn collapsed_loop(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
         }
     }
     let mut halves = vec![];
-    for half in [pts.get(..=far)?.to_vec(), pts.get(far..)?.iter().copied().chain(std::iter::once(first)).collect::<Vec<_>>()] {
+    let first_half = pts.get(..=far)?;
+    let second_half: Vec<_> = pts.get(far..)?.iter().copied().chain(std::iter::once(first)).collect();
+    for half in [first_half, second_half.as_slice()] {
         if half.len() < 2 {
             return None;
         }
         let k = (half.len() / 4).max(1);
-        halves.extend(fit_cubics(&half, tangent(&half, 0, k, 1), tangent(&half, half.len() - 1, k, -1), f64::INFINITY));
+        halves.extend(fit_cubics(half, tangent(half, 0, k, 1), tangent(half, half.len() - 1, k, -1), f64::INFINITY));
     }
     if keeps_loop(&halves, pts, reach) {
         return Some(halves);
@@ -252,18 +254,16 @@ pub(crate) fn fit_piece(pts: &[Point], style: &Style, fixed_ends: bool) -> Vec<C
         std::cmp::Ordering::Equal => n > 3 && before(pts[1], pts[n - 2]).is_gt(),
         order => order.is_gt(),
     };
-    let mut pts = pts.to_vec();
-    if flip {
-        pts.reverse();
-    }
-    let mut segs = fit_open(&pts, style, &mut Stats::default());
+    let reversed_pts = flip.then(|| pts.iter().rev().copied().collect::<Vec<_>>());
+    let pts = reversed_pts.as_deref().unwrap_or(pts);
+    let mut segs = fit_open(pts, style, &mut Stats::default());
     // Nothing else checks this fit: one that strays from the points it follows (the contour of a
     // smooth area follows them smoothed) gives way to the piece's own points.
-    let followed =
-        resample_open(&pts, 0.5).map_or_else(|| pts.clone(), |(p, step)| if style.contour { smooth_pinned(&p, style.sigma / step) } else { p });
-    if !all_within(&sample_cubics(&segs, 0.25), &followed, 1.5) {
+    let resampled = resample_open(pts, 0.5).map(|(p, step)| if style.contour { smooth_pinned(&p, style.sigma / step) } else { p });
+    let followed = resampled.as_deref().unwrap_or(pts);
+    if !all_within(&sample_cubics(&segs, 0.25), followed, 1.5) {
         let mut keep = vec![false; n];
-        rdp(&pts, 0, n - 1, style.tol, &mut keep);
+        rdp(pts, 0, n - 1, style.tol, &mut keep);
         keep[0] = true;
         keep[n - 1] = true;
         let kept: Vec<Point> = (0..n).filter(|&i| keep[i]).map(|i| pts[i]).collect();
@@ -286,8 +286,8 @@ pub(crate) fn fit_piece(pts: &[Point], style: &Style, fixed_ends: bool) -> Vec<C
             let mut found = None;
             for _ in 0..3 {
                 t /= 1.5;
-                let c = fit_open(&pts, &tighter(style, t), &mut Stats::default());
-                if keeps_loop(&c, &pts, reach) {
+                let c = fit_open(pts, &tighter(style, t), &mut Stats::default());
+                if keeps_loop(&c, pts, reach) {
                     found = Some(c);
                     break;
                 }
