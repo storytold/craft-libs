@@ -118,6 +118,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Observable: `DocError::FormatVersion`'s `expected` is now the newest version (3) and its message reads "this build
   reads versions 2 to 3". Builds that still pin an older craft-libs refuse a version 3 file with their own message.
 
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a dock column dragged well past its least width closes on release
+
+- `Permissions::drag_closes` (off by default, `Permissions::ALL` included) lets a dock column's inner edge close the
+  column. Where every panel of a docked column has it, and every panel closes or every panel collapses to icons, a drag
+  of the edge 49 points past the column's least width leaves the column at its least width under the theme's scrim,
+  with "Let go to close the panel" on a status card in its middle; it is announced, and the edge's accessibility node
+  describes it. Letting go there closes the column's panels, or collapses the column to icons when its panels collapse;
+  a click on the edge does the same. Dragged back out, a drag that ends without a release (Escape, the window losing
+  focus) and the keys that move the edge leave it open. Other columns are unchanged.
+- `DockColumn::edge_snap` (`EdgeSnap::Off`, `Close` or `Collapse`) turns the gesture on for a column shown on its own,
+  and `DockColumnOutput::closed_by_edge` reports the release or click that closes it.
+
 ### craft-objects: the Craft-to-Craft clipboard payload, version 1.0
 
 - A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with

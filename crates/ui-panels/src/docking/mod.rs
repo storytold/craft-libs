@@ -60,7 +60,7 @@ mod flyout;
 pub(crate) mod iconic;
 
 pub use dock_column::{
-    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, fit_widths, group_heights,
+    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, EdgeSnap, GroupSize, GroupView, column_cells, fit_widths, group_heights,
     group_rects, scale_widths, stacked, stacked_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
