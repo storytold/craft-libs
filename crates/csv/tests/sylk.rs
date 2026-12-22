@@ -50,6 +50,30 @@ fn reads_values_formulas_formats_and_widths() {
 }
 
 #[test]
+fn a_number_format_applies_to_the_cell_row_column_or_sheet_its_record_names() {
+    // Handwritten records for storytold/gridcraft#4482: a sheet default (`D`), column C, row 3, and
+    // D4 with a format of its own. C5 sets General itself.
+    let head = "ID;P\nP;PGeneral\nP;P\"BASE-\"0\nP;P\"COL-\"0\nP;P\"ROW-\"0\nP;P\"CELL-\"0\nF;P1;DG0G8;M300\n";
+    let (column, row) = ("F;P2;FI0G;C3\n", "F;P3;FI0G;R3\n");
+    let cells = "C;Y1;X1;K10\nC;Y2;X2;K11\nC;X3;K12\nC;Y3;X1;K13\nC;X3;K14\nF;P4;FI0G;Y4;X4\nC;K17\nF;P0;FG0G;Y5;X3\nC;K18\nE\n";
+    for scopes in [[column, row], [row, column]] {
+        let sheet = read(format!("{head}{}{cells}", scopes.concat()).as_bytes()).unwrap();
+        let format = |address| sheet.cells[&at(address)].format.as_deref();
+        assert_eq!(format("A1"), Some("\"BASE-\"0"));
+        assert_eq!(format("B2"), Some("\"BASE-\"0"));
+        assert_eq!(format("C2"), Some("\"COL-\"0"));
+        assert_eq!(format("A3"), Some("\"ROW-\"0"));
+        assert_eq!(format("C3"), Some("\"ROW-\"0"), "a row's format goes over a column's");
+        assert_eq!(format("D4"), Some("\"CELL-\"0"));
+        assert_eq!(format("C5"), None, "a cell set to General doesn't take its column's format");
+        assert_eq!(sheet.cells.len(), 7, "a format for a row, a column or the sheet adds no cells");
+    }
+    // A column off the sheet is no column, and not the current cell either.
+    let sheet = read(b"ID;P\nP;P0.00\nC;Y1;X1;K1\nF;P0;C16385\nF;P0;R0\nE\n").unwrap();
+    assert_eq!(sheet.cells[&(0, 0)].format, None);
+}
+
+#[test]
 fn reads_decimal_comma_values_without_converting_quoted_text() {
     // Handwritten SYLK records for storytold/gridcraft#4483.
     let file = b"ID;P\nP;P0%\nF;P0;Y2;X2\nC;Y2;X2;K0,125\n\

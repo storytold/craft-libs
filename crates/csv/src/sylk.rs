@@ -6,7 +6,8 @@
 //!   current row or column. `K` is a number, `"text"`, `TRUE`/`FALSE` or an error; `E` is a
 //!   formula in R1C1 notation; `S;R<row>;C<col>` shares the formula of another cell.
 //! - `P;P<code>` adds a number format to the file's list; `F;P<n>;Y<row>;X<col>` gives a cell the
-//!   n-th format (0-based), and `F;W<first> <last> <width>` sets column widths in characters.
+//!   n-th format (0-based), `F;P<n>;R<row>` and `F;P<n>;C<col>` a whole row or column, and
+//!   `F;P<n>;D…` the sheet; `F;W<first> <last> <width>` sets column widths in characters.
 //!
 //! Other records (fonts, options, window settings) are skipped. Formulas are converted to A1 with
 //! the same relative and absolute references, as Excel does when it opens the file.
@@ -51,7 +52,8 @@ pub struct Cell {
     /// The formula in A1 notation, without a leading `=`. It is the file's text with its
     /// references rewritten, not checked for syntax.
     pub formula: Option<String>,
-    /// The cell's number format code, when the file gives it one other than `General`.
+    /// The cell's number format code, when it is other than `General`: the cell's own, else its
+    /// row's, its column's or the sheet's.
     pub format: Option<String>,
 }
 
@@ -95,8 +97,11 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
     }
     let mut sheet = Sheet::default();
     let mut formats: Vec<String> = Vec::new();
-    // Cells' number formats by index into `formats`, applied once every format is known.
-    let mut cell_formats: Vec<((u32, u32), usize)> = Vec::new();
+    // Number formats by index into `formats`, applied once every format is known.
+    let mut cell_formats: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut row_formats: HashMap<u32, usize> = HashMap::new();
+    let mut col_formats: HashMap<u32, usize> = HashMap::new();
+    let mut sheet_format = None;
     // Each formula cell's R1C1 text, for the cells that share it.
     let mut formulas: HashMap<(u32, u32), String> = HashMap::new();
     let (mut row, mut col) = (0u32, 0u32);
@@ -107,11 +112,16 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
             "C" => cell_record(rest, &mut sheet, &mut formulas, &mut row, &mut col),
             "F" => {
                 let mut format = None;
+                // The row, column or sheet the record is for; without one it is for a cell.
+                let (mut whole_row, mut whole_col, mut whole_sheet) = (None, None, false);
                 for f in rest {
                     let (tag, arg) = tagged(f);
                     match tag {
                         "Y" => row = position(arg, MAX_ROWS).unwrap_or(row),
                         "X" => col = position(arg, MAX_COLS).unwrap_or(col),
+                        "R" => whole_row = Some(position(arg, MAX_ROWS)),
+                        "C" => whole_col = Some(position(arg, MAX_COLS)),
+                        "D" => whole_sheet = true,
                         "P" => format = arg.parse::<usize>().ok(),
                         "W" => {
                             let mut parts = arg.split_whitespace();
@@ -131,7 +141,18 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
                     }
                 }
                 if let Some(format) = format {
-                    cell_formats.push(((row, col), format));
+                    if let Some(Some(r)) = whole_row {
+                        row_formats.insert(r, format);
+                    }
+                    if let Some(Some(c)) = whole_col {
+                        col_formats.insert(c, format);
+                    }
+                    if whole_sheet {
+                        sheet_format = Some(format);
+                    }
+                    if whole_row.is_none() && whole_col.is_none() && !whole_sheet {
+                        cell_formats.insert((row, col), format);
+                    }
                 }
             }
             // Number formats only: `P;F…` and `P;E…` are fonts.
@@ -144,9 +165,15 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
             _ => {}
         }
     }
-    for (at, index) in cell_formats {
-        let Some(code) = formats.get(index).filter(|code| !code.is_empty() && *code != "General") else { continue };
-        sheet.cells.entry(at).or_default().format = Some(code.clone());
+    let code = |index: usize| formats.get(index).filter(|code| !code.is_empty() && *code != "General");
+    for (&at, &index) in &cell_formats {
+        if code(index).is_some() {
+            sheet.cells.entry(at).or_default();
+        }
+    }
+    for (at, cell) in &mut sheet.cells {
+        let index = cell_formats.get(at).or_else(|| row_formats.get(&at.0)).or_else(|| col_formats.get(&at.1)).copied().or(sheet_format);
+        cell.format = index.and_then(code).cloned();
     }
     Ok(sheet)
 }
