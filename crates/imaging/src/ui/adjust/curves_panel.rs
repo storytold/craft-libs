@@ -36,6 +36,7 @@ craft_ui::words! {
     struct CurvesDisplayWords {
         amount: "adjust.curveAmount" = "Show amount of:";
         light: "adjust.curveLight" = "Light (0-255)";
+        light_scale: template "adjust.curveLightScale" = "Light (0-{max})";
         ink: "adjust.curveInk" = "Pigment/Ink %";
     }
 }
@@ -569,11 +570,16 @@ impl<'a> CurvesPanel<'a> {
             });
 
             if context.is_dialog() {
-                let units = Env::of(ui).words::<CurvesDisplayWords>();
+                let env = Env::of(ui);
+                let units = env.words::<CurvesDisplayWords>();
+                let light = match field_levels {
+                    Some(top) if top != 255 => Label::from(units.light_scale.fill(&[("max", env.format().integer(top.max(1)).as_str())])),
+                    _ => units.light.clone(),
+                };
                 let amount = RadioGroup::new(units.amount.clone(), Bind::given(ink)).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         Text::new(units.amount.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
-                        Radio::new(false).label(units.light.clone()).show(ui);
+                        Radio::new(false).label(light.clone()).show(ui);
                         Radio::new(true).label(units.ink.clone()).show(ui);
                     });
                 });

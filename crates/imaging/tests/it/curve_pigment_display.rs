@@ -22,6 +22,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_field_levels(None)
+    }
+
+    fn with_field_levels(field_levels: Option<u32>) -> Self {
         let channels = ToneChannels::of(ToneSpace::Cmyk, false);
         let mut curves = ToneCurves::identity(&channels);
         curves.curves[0] = Curve::smooth(vec![[0.0, 0.0], [125.0, 126.0], [255.0, 255.0]]);
@@ -33,7 +37,11 @@ impl Rig {
         let histograms = [bins];
         let mut fixture = Fixture::new(move |ui| {
             let mut curves = bound.borrow_mut();
-            let out = CurvesPanel::new("Curves", Bind::bound(&mut *curves), channels.clone()).histograms(&histograms).show(ui);
+            let mut panel = CurvesPanel::new("Curves", Bind::bound(&mut *curves), channels.clone()).histograms(&histograms);
+            if let Some(top) = field_levels {
+                panel = panel.field_levels(top);
+            }
+            let out = panel.show(ui);
             reported.set(reported.get() + out.edit.iter().count());
         });
         fixture.room(vec2(720.0, 720.0)).settle();
@@ -90,6 +98,27 @@ fn switching_ink_units_with_the_keyboard_keeps_the_underlying_curve() {
     assert_eq!((rig.field_value("Input"), rig.field_value("Output")), (125.0, 126.0));
     assert_eq!(*rig.curves.borrow(), opening);
     assert_eq!(rig.edits.get(), 0, "display units do not publish a preview edit or undo event");
+}
+
+#[trial]
+fn light_label_matches_the_host_field_scale() {
+    let mut rig = Rig::with_field_levels(Some(32768));
+    let opening = rig.curves.borrow().clone();
+    let deep_light = "Light (0-32,768)";
+    assert!(rig.checked(deep_light));
+    rig.click(POINT);
+    let fields = |rig: &Rig| (rig.field_value("Input"), rig.field_value("Output"));
+    let deep_fields = ((125.0_f64 * 32768.0 / 255.0).round(), (126.0_f64 * 32768.0 / 255.0).round());
+    assert_eq!(fields(&rig), deep_fields);
+
+    rig.click(INK);
+    assert!(rig.checked(INK));
+    assert_eq!(fields(&rig), (49.0, 49.0));
+    rig.click(deep_light);
+    assert!(rig.checked(deep_light));
+    assert_eq!(fields(&rig), deep_fields);
+    assert_eq!(*rig.curves.borrow(), opening);
+    assert_eq!(rig.edits.get(), 0, "changing display units emits no curve edit");
 }
 
 #[trial]
