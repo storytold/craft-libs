@@ -511,21 +511,36 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
-/// Reads a payload and its marker from the same native data-device offer. Returns no marked flavor
-/// for data-control or an unprobed Wayland backend. X11 uses one MULTIPLE request.
+/// Read a payload and marker from one Wayland offer or one X11 MULTIPLE request.
 pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    #[cfg(target_os = "linux")]
+    {
+        let data_control = wayland && state.data_control != Some(false);
+        let native = if data_control { None } else { state.wayland_clipboard() };
+        if data_control || native.is_some() {
+            state.begin_read();
+            let end = state.read_deadline();
+            let read = if let Some(wl) = native {
+                wl.read_marked(mime, marker, limit, end)
+            } else {
+                craft_wayland::clipboard::read_data_control_marked(mime, marker, limit, end)
+            };
+            state.end_read();
+            // An offer invalidated before receive cannot authorize a data-control read.
+            return match read {
+                Ok(bytes) => Ok(bytes),
+                Err(WaylandReadError::Failed(reason)) if data_control => {
+                    log::debug!("Wayland marked clipboard read unavailable: {reason}");
+                    Ok(None)
+                }
+                Err(error) => Err(wayland_read_error(error, limit)),
+            };
+        }
+    }
     #[cfg(not(target_os = "linux"))]
     let _ = state;
-    #[cfg(target_os = "linux")]
-    if (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none())
-        && let Some(wl) = state.wayland_clipboard()
-    {
-        state.begin_read();
-        let read = wl.read_marked(mime, marker, limit, state.read_deadline());
-        state.end_read();
-        return read.map_err(|error| wayland_read_error(error, limit));
-    }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    if wayland {
         return Ok(None);
     }
     x11::read_marked(mime, marker, limit, Instant::now() + x11::ANSWER_WAIT)
