@@ -10,13 +10,15 @@
 //!                      signed record and key list, each with its signature (index-pin.json.saved,
 //!                      index-keys.json.saved)
 //! previews/            preview subsets from the preview service (WOFF2), a cache of at most 50 MB
-//! <family dir>/        google/fonts' folder name, or <source>/<family>: the fonts and the licence
+//! <family dir>/        google/fonts' folder name, or <source>/<family>: the fonts and the licence;
+//!                      own-<app>-<family>-<hash> for a family an app made (`own`)
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
 //! .lock                held while the store changes
 //! ```
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -42,14 +44,16 @@ pub(crate) mod archive;
 use archive::{Archives, Wanted};
 mod follow;
 mod os_fonts;
+mod own;
 mod signed;
 mod sources;
 mod transaction;
 
 pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
+pub use own::{MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, OwnFontError, OwnInstallError, own_source};
 pub(crate) use transaction::Stage;
-use transaction::{Commit, merge_entry};
+use transaction::{Commit, Rename, TakenOut, merge_entry, staged_out};
 
 const SETTINGS: &str = "settings.json";
 const MANIFEST: &str = "manifest.json";
@@ -183,13 +187,13 @@ pub struct Progress {
 pub struct InstalledFile {
     /// The file's name in the family folder.
     pub name: String,
-    /// Its path in its source's repository.
+    /// Its path in its source's repository; its name for a font an app made.
     pub path: String,
     /// Bytes.
     pub size: u64,
     /// sha256, lowercase hex.
     pub sha256: String,
-    /// The commit of the index it was installed from.
+    /// The commit of the index it was installed from; empty for a font an app made.
     pub commit: String,
     /// Its PostScript names.
     #[serde(default)]
@@ -201,12 +205,12 @@ pub struct InstalledFile {
 pub struct InstalledFamily {
     /// The family name.
     pub family: String,
-    /// The ID of the source it was installed from.
+    /// The ID of the source it was installed from; [`own_source`] for a family an app made.
     #[serde(default = "google_fonts")]
     pub source: String,
     /// The folder in the store holding its files.
     pub dir: String,
-    /// `OFL`, `APACHE2` or `UFL`.
+    /// `OFL`, `APACHE2` or `UFL`; empty for a family an app made.
     pub license: String,
     /// The licence file's name in the folder.
     pub license_file: Option<String>,
@@ -658,89 +662,121 @@ impl FontStore {
     /// folder (as [`FontStore::withdraw`]), its files, its licence and its manifest entry. Its
     /// folder disappears at once and is deleted after. A family with copies in the OS folder is
     /// the user's to remove: an agent gets [`Error::NotAllowed`] and nothing changes. Copies this
-    /// build can't reach ([`FontStore::copies_out_of_reach`]) stay, listed in the ledger.
+    /// build can't reach ([`FontStore::copies_out_of_reach`]) stay, listed in the ledger. A family
+    /// an app made ([`FontStore::install_own_family`]) goes file by file, as
+    /// [`FontStore::remove_files`] takes them, and other files in its folder stay.
     pub fn remove_family(&self, source: &str, name: &str) -> Result<(), Error> {
-        let result = {
-            let _lock = self.lock()?;
-            let mut manifest = self.read_manifest();
-            let pos = manifest.families.iter().position(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
-            self.withdraw_for_removal(source, name, None)?;
-            let entry = manifest.families.remove(pos);
-            let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
-            let moved = stage.dir.join("removed");
-            let had_folder = folder.exists();
-            if had_folder {
-                std::fs::rename(&folder, &moved).map_err(io(format!("removing {}", entry.family)))?;
-            }
-            match self.write_manifest(&manifest) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    if had_folder {
-                        let _ = std::fs::rename(&moved, &folder);
-                    }
-                    Err(e)
-                }
-            }
-        };
+        if own::is_own_source(source) {
+            // Windows moves a file an app has mapped, but not the folder it is in.
+            return self.remove_files_with(source, name, None, &|from, to| std::fs::rename(from, to));
+        }
+        let result = self.take_folder_out(source, name);
         self.rescan();
         result
     }
 
+    fn take_folder_out(&self, source: &str, name: &str) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut manifest = self.read_manifest();
+        let Some(pos) = manifest.families.iter().position(|f| f.is(source, name)) else { return self.finish_removal(source, name, None) };
+        self.check_withdrawal(source, name, None)?;
+        let entry = manifest.families.remove(pos);
+        let folder = self.dir.join(&entry.dir);
+        let stage = Stage::new(&self.dir)?;
+        let taken = TakenOut::take(&[(folder, stage.dir.join("removed"))], &|from, to| std::fs::rename(from, to))?;
+        self.record_removal(&manifest, taken, source, name, None)
+    }
+
+    /// Writes `manifest`, which no longer lists the files in `taken`, then withdraws their copies
+    /// in the OS user font folder. When either fails, the files and the manifest go back.
+    fn record_removal(&self, manifest: &Manifest, taken: TakenOut, source: &str, name: &str, copies: Option<&[String]>) -> Result<(), Error> {
+        let before = self.read_manifest();
+        self.write_manifest(manifest)?;
+        let withdrawn = self.withdraw_for_removal(source, name, copies);
+        // A manifest that can't be put back lists the files as removed, so they stay out.
+        if withdrawn.is_ok() || self.write_manifest(&before).is_err() {
+            taken.keep();
+        }
+        withdrawn
+    }
+
+    /// Withdraws copies left by an interrupted removal of a family missing from the manifest.
+    fn finish_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
+        if self.available_to_all_supported() && self.check_withdrawal(source, name, files)? {
+            return self.withdraw_for_removal(source, name, files);
+        }
+        Err(Error::NotInstalled(name.to_string()))
+    }
+
     /// Removes some files of an installed family (one style, say), by their names in its folder,
     /// with their copies in the OS user font folder. Taking out the last one removes the family.
-    /// Names the family's manifest entry doesn't list are left alone. Files with copies in the OS
+    /// Names missing from the manifest can still have copies to withdraw. Files with copies in the OS
     /// folder are the user's to remove: an agent gets [`Error::NotAllowed`] and nothing changes.
-    /// Copies this build can't reach stay, as for [`FontStore::remove_family`].
+    /// Copies this build can't reach stay, as for [`FontStore::remove_family`]. When a file can't
+    /// be moved out or a copy can't be withdrawn, the files moved so far go back and the family
+    /// keeps them all.
     pub fn remove_files(&self, source: &str, name: &str, files: &[String]) -> Result<(), Error> {
-        let result = {
-            let _lock = self.lock()?;
-            let mut manifest = self.read_manifest();
-            let pos = manifest.families.iter().position(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
-            let Some(entry) = manifest.families.get_mut(pos) else { return Err(Error::NotInstalled(name.to_string())) };
-            // Only listed, safe names become paths, so a request can't reach outside the folder.
-            let removing: Vec<String> = entry.files.iter().map(|f| f.name.clone()).filter(|n| safe_file_name(n) && files.contains(n)).collect();
-            if removing.is_empty() {
-                return Ok(());
-            }
-            self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
-            entry.files.retain(|f| !removing.contains(&f.name));
-            let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
-            let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| (folder.join(f), stage.dir.join(f))).collect();
-            let last = entry.files.is_empty();
-            if last {
-                // The licence goes with the last style. Files the store didn't install stay, and
-                // keep the folder.
-                if let Some(licence) = entry.license_file.clone().filter(|n| safe_file_name(n) && !removing.contains(n)) {
-                    moving.push((folder.join(&licence), stage.dir.join(&licence)));
-                }
-                manifest.families.remove(pos);
-            }
-            let mut moved = Vec::new();
-            for (from, to) in &moving {
-                if from.exists() {
-                    std::fs::rename(from, to).map_err(io(format!("removing {}", from.display())))?;
-                    moved.push((from, to));
-                }
-            }
-            match self.write_manifest(&manifest) {
-                Ok(()) => {
-                    if last {
-                        let _ = std::fs::remove_dir(&folder);
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    for (from, to) in moved {
-                        let _ = std::fs::rename(to, from);
-                    }
-                    Err(e)
-                }
-            }
-        };
+        self.remove_files_with(source, name, Some(files), &|from, to| std::fs::rename(from, to))
+    }
+
+    /// [`FontStore::remove_files`], moving the files out with `rename`; every file without `files`.
+    fn remove_files_with(&self, source: &str, name: &str, files: Option<&[String]>, rename: Rename<'_>) -> Result<(), Error> {
+        let result = self.take_files_out(source, name, files, rename);
         self.rescan();
         result
+    }
+
+    fn take_files_out(&self, source: &str, name: &str, files: Option<&[String]>, rename: Rename<'_>) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut manifest = self.read_manifest();
+        let pos = manifest.families.iter().position(|f| f.is(source, name));
+        let Some((pos, entry)) = pos.and_then(|pos| Some((pos, manifest.families.get_mut(pos)?))) else {
+            return self.finish_removal(source, name, files);
+        };
+        // Only listed, safe names become paths, so a request can't reach outside the folder.
+        let asked = |n: &String| safe_file_name(n) && files.is_none_or(|f| f.contains(n));
+        let removing: Vec<String> = entry.files.iter().map(|f| f.name.clone()).filter(asked).collect();
+        if removing.is_empty() && files.is_some() {
+            return self.withdraw_for_removal(source, name, files);
+        }
+        let listed = entry.files.clone();
+        entry.files.retain(|f| !removing.contains(&f.name));
+        let last = entry.files.is_empty();
+        // Earlier builds of an app's styles go too, whose files have other names.
+        let own = own::is_own_source(source);
+        let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
+        // Names the manifest no longer lists can still have copies.
+        let mut copies = files.map_or_else(|| removing.clone(), <[String]>::to_vec);
+        if own {
+            let shared = self.shared_store_files(source, name)?;
+            copies.extend(shared.into_iter().filter(|n| earlier(n) && !listed.iter().any(|f| f.name == *n)));
+        }
+        let copies = (!last).then_some(copies.as_slice());
+        self.check_withdrawal(source, name, copies)?;
+        let folder = self.dir.join(&entry.dir);
+        let stage = Stage::new(&self.dir)?;
+        let taking = |n: &OsStr| (folder.join(n), staged_out(&stage, n));
+        let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| taking(f.as_ref())).collect();
+        if own {
+            let old = own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))?;
+            moving.extend(old.iter().filter(|n| n.to_str().is_some_and(earlier)).map(|n| taking(n)));
+        }
+        if last {
+            // The licence goes with the last style. Files the store didn't install stay, and
+            // keep the folder.
+            if let Some(licence) = entry.license_file.clone().filter(|n| safe_file_name(n) && !removing.contains(n)) {
+                moving.push(taking(licence.as_ref()));
+            }
+            manifest.families.remove(pos);
+        }
+        // A folder with a file's name isn't the store's.
+        moving.retain(|(from, _)| !from.is_dir());
+        let taken = TakenOut::take(&moving, rename)?;
+        self.record_removal(&manifest, taken, source, name, copies)?;
+        if last {
+            let _ = std::fs::remove_dir(&folder);
+        }
+        Ok(())
     }
 
     /// Checks every installed file against the manifest: present, the right size and sha256,

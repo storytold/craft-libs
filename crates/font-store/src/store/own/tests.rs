@@ -1,0 +1,638 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use craft_font_catalog::{Catalog, FontEnv, Os};
+use write_fonts::FontBuilder;
+use write_fonts::tables::cmap::Cmap;
+use write_fonts::tables::head::Head;
+use write_fonts::tables::hhea::Hhea;
+use write_fonts::tables::hmtx::{Hmtx, LongMetric};
+use write_fonts::tables::maxp::Maxp;
+use write_fonts::tables::name::{Name, NameRecord};
+use write_fonts::tables::os2::Os2;
+use write_fonts::tables::post::Post;
+use write_fonts::types::{GlyphId, NameId, Tag};
+
+use super::*;
+use crate::{Caller, OsFontFolder, OsFontLayout};
+
+const APP: &str = "drawing-app";
+const SOURCE: &str = "own:drawing-app";
+
+/// A font that passes `preflight_font`, whose three blank glyphs are `width` wide: another width
+/// is another build of the same face.
+fn font(family: &str, style: &str, width: u16) -> Vec<u8> {
+    let postscript = format!("{}-{style}", family.replace(' ', ""));
+    font_named(&[(1, family), (2, style), (4, &format!("{family} {style}")), (6, &postscript)], width)
+}
+
+fn font_named(names: &[(u16, &str)], width: u16) -> Vec<u8> {
+    let records = names.iter().map(|&(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.to_string().into())).collect();
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).unwrap();
+    builder.add_table(&Cmap::from_mappings([('A', GlyphId::new(1))]).unwrap()).unwrap();
+    builder.add_table(&Head { units_per_em: 1000, ..Head::default() }).unwrap();
+    builder.add_table(&Hhea { number_of_h_metrics: 3, ..Hhea::default() }).unwrap();
+    builder.add_table(&Hmtx::new(vec![LongMetric::new(width, 0); 3], Vec::new())).unwrap();
+    let maxp = Maxp {
+        num_glyphs: 3,
+        max_points: Some(0),
+        max_contours: Some(0),
+        max_composite_points: Some(0),
+        max_composite_contours: Some(0),
+        max_zones: Some(1),
+        max_twilight_points: Some(0),
+        max_storage: Some(0),
+        max_function_defs: Some(0),
+        max_instruction_defs: Some(0),
+        max_stack_elements: Some(0),
+        max_size_of_instructions: Some(0),
+        max_component_elements: Some(0),
+        max_component_depth: Some(0),
+    };
+    builder.add_table(&maxp).unwrap();
+    builder.add_table(&Os2 { ul_code_page_range_1: Some(1), ul_code_page_range_2: Some(0), ..Os2::default() }).unwrap();
+    builder.add_table(&Post::default()).unwrap();
+    builder.add_raw(Tag::new(b"glyf"), Vec::new());
+    builder.add_raw(Tag::new(b"loca"), vec![0; 8]);
+    builder.build()
+}
+
+/// `sfnt` in a WOFF 1.0 wrapper with no table compressed.
+fn woff(sfnt: &[u8]) -> Vec<u8> {
+    let u32_at = |at: usize| u32::from_be_bytes(sfnt[at..at + 4].try_into().unwrap());
+    let tables = usize::from(u16::from_be_bytes([sfnt[4], sfnt[5]]));
+    // The tables keep their order, after a longer header and directory.
+    let data = &sfnt[12 + 16 * tables..];
+    let mut directory = Vec::new();
+    for record in (0..tables).map(|i| 12 + 16 * i) {
+        let (checksum, offset, length) = (u32_at(record + 4), u32_at(record + 8), u32_at(record + 12));
+        directory.extend_from_slice(&sfnt[record..record + 4]);
+        for field in [offset + 32 + 4 * tables as u32, length, length, checksum] {
+            directory.extend_from_slice(&field.to_be_bytes());
+        }
+    }
+    let mut out = b"wOFF".to_vec();
+    out.extend_from_slice(&sfnt[..4]);
+    out.extend_from_slice(&((44 + directory.len() + data.len()) as u32).to_be_bytes());
+    out.extend_from_slice(&(tables as u16).to_be_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out.extend_from_slice(&(sfnt.len() as u32).to_be_bytes());
+    out.extend_from_slice(&[0; 24]);
+    out.extend(directory);
+    out.extend(data);
+    out
+}
+
+/// A store in a folder of its own, deleted when dropped.
+struct Fixture {
+    root: PathBuf,
+    store: FontStore,
+    catalog: Arc<Catalog>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!("craft-font-store-own-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("store");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = FontEnv { os: Os::Unix, root: root.join("system"), font_store: Some(dir.clone()), ..Default::default() };
+        let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+        catalog.rescan();
+        let store = FontStore::new(dir, Caller::User).with_catalog(catalog.clone()).with_os_fonts(Self::os_fonts(&root));
+        Self { root, store, catalog }
+    }
+
+    fn os_fonts(root: &Path) -> OsFontFolder {
+        OsFontFolder::at(root.join("os-fonts"), OsFontLayout::Folders)
+    }
+
+    /// An agent's store on the same folders.
+    fn agent(&self) -> FontStore {
+        FontStore::new(self.store.dir.clone(), Caller::Agent).with_os_fonts(Self::os_fonts(&self.root))
+    }
+
+    fn install(&self, files: &[&[u8]]) -> InstalledFamily {
+        self.store.install_own_family(APP, files).unwrap()
+    }
+
+    fn folder(&self, family: &InstalledFamily) -> PathBuf {
+        self.store.dir.join(&family.dir)
+    }
+
+    /// The manifest lists `family` whole, and its folder holds its files and `others`.
+    fn assert_holds(&self, family: &InstalledFamily, others: &[&str]) {
+        assert_eq!(self.store.installed_family(&family.source, &family.family).as_ref(), Some(family));
+        assert_eq!(self.store.verify(), []);
+        let mut want: Vec<String> = names(family).into_iter().chain(others.iter().map(|n| n.to_string())).collect();
+        want.sort();
+        assert_eq!(entries(&self.folder(family)), want);
+        assert!(entries(&self.store.dir.join(super::super::STAGING)).is_empty());
+    }
+
+    /// The file the catalog lists for the face `postscript`, the only version of it.
+    fn listed(&self, postscript: &str) -> Option<PathBuf> {
+        let face = self.catalog.by_postscript_name(postscript)?;
+        assert_eq!(self.catalog.versions(&face).len(), 1, "{postscript} is listed once");
+        face.path
+    }
+
+    /// Records a family of `source` with one file, as an index install does.
+    fn add_indexed(&self, source: &str, family: &str) -> (PathBuf, Vec<u8>) {
+        let bytes = font(family, "Regular", 500);
+        let folder = self.store.dir.join("indexed");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Indexed.ttf"), &bytes).unwrap();
+        let mut manifest = self.store.read_manifest();
+        manifest.families.push(InstalledFamily {
+            family: family.into(),
+            source: source.into(),
+            dir: "indexed".into(),
+            files: vec![InstalledFile {
+                name: "Indexed.ttf".into(),
+                path: "indexed/Indexed.ttf".into(),
+                size: bytes.len() as u64,
+                sha256: sha256_hex(&bytes),
+                commit: String::new(),
+                postscript: Vec::new(),
+            }],
+            ..InstalledFamily::empty()
+        });
+        self.store.write_manifest(&manifest).unwrap();
+        (folder.join("Indexed.ttf"), bytes)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn names(family: &InstalledFamily) -> Vec<String> {
+    family.files.iter().map(|f| f.name.clone()).collect()
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+fn in_use(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::PermissionDenied.into())
+}
+
+fn refusal(result: Result<InstalledFamily, OwnInstallError>) -> OwnFontError {
+    match result {
+        Err(OwnInstallError::Refused(e)) => e,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_family_is_installed_updated_and_removed_with_the_network_off() {
+    let f = Fixture::new();
+    let (regular, bold) = (font("My Sans", "Regular", 500), font("My Sans", "Bold", 600));
+    let first = f.install(&[&regular, &bold]);
+    assert_eq!((first.family.as_str(), first.source.as_str(), first.files.len()), ("My Sans", SOURCE, 2));
+    assert!(!first.dir.contains('/'), "copies of a family in one folder level stay side by side on macOS");
+    f.assert_holds(&first, &[]);
+    assert_eq!(f.listed("MySans-Bold").unwrap(), f.folder(&first).join(&first.files[0].name));
+
+    // The user's choice stays, the changed style is replaced and the other keeps its file.
+    f.store.set_available_to_all_choice(SOURCE, "My Sans", false).unwrap();
+    let second = f.install(&[&font("My Sans", "Bold", 700), &regular]);
+    assert_eq!((second.dir.as_str(), second.available_to_all), (first.dir.as_str(), Some(false)));
+    assert_ne!(second.files[0], first.files[0]);
+    assert_eq!(second.files[1], first.files[1]);
+    f.assert_holds(&second, &[]);
+    assert_eq!(f.listed("MySans-Bold").unwrap(), f.folder(&second).join(&second.files[0].name));
+
+    // A style the new build leaves out goes.
+    let third = f.install(&[&regular]);
+    f.assert_holds(&third, &[]);
+    assert_eq!(f.listed("MySans-Bold"), None);
+
+    f.store.remove_family(SOURCE, "my sans").unwrap();
+    assert!(!f.folder(&third).exists());
+    assert_eq!(f.listed("MySans-Regular"), None);
+    assert!(matches!(f.store.remove_family(SOURCE, "My Sans"), Err(Error::NotInstalled(_))));
+}
+
+#[test]
+fn installing_the_same_build_changes_nothing_unless_a_file_is_damaged() {
+    let f = Fixture::new();
+    let regular = font("My Sans", "Regular", 500);
+    let first = f.install(&[&regular]);
+    // The same manifest on one line: writing it again would lay it out.
+    let manifest = f.store.dir.join(super::super::MANIFEST);
+    let compact = serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&std::fs::read(&manifest).unwrap()).unwrap()).unwrap();
+    std::fs::write(&manifest, &compact).unwrap();
+    assert_eq!(f.install(&[&regular]), first);
+    assert_eq!(std::fs::read(&manifest).unwrap(), compact);
+
+    std::fs::write(f.folder(&first).join(&first.files[0].name), b"damaged").unwrap();
+    assert_eq!(f.install(&[&regular]), first);
+    f.assert_holds(&first, &[]);
+}
+
+#[test]
+fn files_that_are_not_one_family_of_whole_fonts_are_refused() {
+    let f = Fixture::new();
+    let regular = font("My Sans", "Regular", 500);
+    let before = f.install(&[&regular]);
+    let try_with = |files: &[&[u8]]| refusal(f.store.install_own_family(APP, files));
+
+    let mut flipped = font("My Sans", "Regular", 600);
+    let middle = flipped.len() / 2;
+    flipped[middle] ^= 0xff;
+    for damaged in [&flipped[..], &regular[..regular.len() / 2], b"not a font", b""] {
+        assert!(matches!(try_with(&[&regular, damaged]), OwnFontError::Font { file: 1, .. }), "{} bytes", damaged.len());
+    }
+    assert_eq!(try_with(&[&woff(&regular)]), OwnFontError::WebFont { file: 0 });
+    assert_eq!(try_with(&[]), OwnFontError::NoFiles);
+    assert_eq!(try_with(&vec![&regular[..]; MAX_OWN_FILES + 1]), OwnFontError::TooLarge);
+    let third = vec![0; MAX_OWN_FAMILY_BYTES as usize / 3 + 1];
+    assert_eq!(try_with(&[&third[..]; 3]), OwnFontError::TooLarge);
+    let long = vec![0; MAX_FILE_BYTES as usize + 1];
+    assert_eq!(try_with(&[&long]), OwnFontError::Font { file: 0, error: FontPreflightError::TooLarge });
+    assert_eq!(try_with(&[&font_named(&[(1, "My Sans\n")], 500)]), OwnFontError::FamilyName { file: 0 });
+    assert_eq!(try_with(&[&font_named(&[(2, "Regular")], 500)]), OwnFontError::FamilyName { file: 0 });
+    assert_eq!(try_with(&[&font_named(&[(1, "My\u{202e}Sans")], 500)]), OwnFontError::FamilyName { file: 0 });
+    let families = OwnFontError::Families { first: "My Sans".into(), other: "Other".into() };
+    assert_eq!(try_with(&[&regular, &font("Other", "Bold", 500)]), families);
+    assert_eq!(try_with(&[&regular, &font("My Sans", "Regular", 600)]), OwnFontError::SameFace { first: 0, second: 1 });
+    // Without PostScript names, the style tells two faces apart.
+    let unnamed = |style, width| font_named(&[(1, "My Sans"), (2, style)], width);
+    assert_eq!(try_with(&[&unnamed("Bold", 500), &unnamed("Bold", 600)]), OwnFontError::SameFace { first: 0, second: 1 });
+    f.assert_holds(&before, &[]);
+
+    assert_eq!(f.install(&[&unnamed("Regular", 500), &unnamed("Bold", 500)]).files.len(), 2);
+}
+
+#[test]
+fn an_app_name_that_is_no_folder_name_is_refused() {
+    let f = Fixture::new();
+    for app in ["", "Drawing", "a/b", "..", "a b", "own:a", &"a".repeat(33)] {
+        assert!(matches!(refusal(f.store.install_own_family(app, &[&font("My Sans", "Regular", 500)])), OwnFontError::App(_)), "{app:?}");
+    }
+    assert!(f.store.installed().is_empty());
+    assert_eq!(own_source(APP).unwrap(), SOURCE);
+}
+
+#[test]
+fn a_family_name_of_another_source_is_refused_and_left_alone() {
+    let f = Fixture::new();
+    let (path, bytes) = f.add_indexed("google/fonts", "Taken Sans");
+    let in_use = refusal(f.store.install_own_family(APP, &[&font("TAKEN sans", "Regular", 600)]));
+    assert_eq!(in_use, OwnFontError::NameInUse { family: "Taken Sans".into(), installed_from: "google/fonts".into() });
+
+    // Another app's family too, both ways, while this app's own keeps working beside them.
+    let mine = f.install(&[&font("My Sans", "Regular", 500)]);
+    let other = f.store.install_own_family("other-app", &[&font("Other Sans", "Regular", 500)]).unwrap();
+    for (app, family) in [("other-app", "My Sans"), (APP, "Other Sans")] {
+        assert!(matches!(refusal(f.store.install_own_family(app, &[&font(family, "Regular", 600)])), OwnFontError::NameInUse { .. }));
+    }
+    let mine = f.install(&[&font(&mine.family, "Regular", 700)]);
+    f.assert_holds(&mine, &[]);
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    f.assert_holds(&other, &[]);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert!(f.store.installed_family("google/fonts", "Taken Sans").is_some());
+}
+
+#[test]
+fn family_names_with_one_slug_have_folders_of_their_own() {
+    let f = Fixture::new();
+    let spaced = f.install(&[&font("My Sans", "Regular", 500)]);
+    let hyphen = f.install(&[&font("My-Sans", "Bold", 500)]);
+    assert_ne!(spaced.dir, hyphen.dir);
+    f.assert_holds(&spaced, &[]);
+    f.assert_holds(&hyphen, &[]);
+    // The longest names still make a folder the manifest accepts.
+    let long = f.store.install_own_family(&"a".repeat(MAX_APP), &[&font(&"Long ".repeat(12), "Regular", 500)]).unwrap();
+    f.assert_holds(&long, &[]);
+}
+
+#[test]
+fn a_crash_between_the_steps_leaves_a_whole_build_and_the_next_install_cleans_up() {
+    let f = Fixture::new();
+    let (old_bytes, new_bytes) = (font("My Sans", "Regular", 500), font("My Sans", "Regular", 600));
+    let old = f.install(&[&old_bytes]);
+    let manifest = std::fs::read(f.store.dir.join(super::super::MANIFEST)).unwrap();
+    let new = f.install(&[&new_bytes]);
+    let (old_name, new_name) = (old.files[0].name.as_str(), new.files[0].name.as_str());
+    let folder = f.folder(&new);
+
+    // Before the old file is out: the manifest lists the new build.
+    std::fs::write(folder.join(old_name), &old_bytes).unwrap();
+    f.assert_holds(&new, &[old_name]);
+    assert_eq!(f.install(&[&new_bytes]), new);
+    f.assert_holds(&new, &[]);
+
+    // Before the manifest is written: it lists the old build, with the new file beside it.
+    std::fs::write(folder.join(old_name), &old_bytes).unwrap();
+    std::fs::write(f.store.dir.join(super::super::MANIFEST), manifest).unwrap();
+    f.assert_holds(&old, &[new_name]);
+    let third = f.install(&[&font("My Sans", "Regular", 700)]);
+    f.assert_holds(&third, &[]);
+
+    // A removal takes such a file with it, whole or style by style.
+    std::fs::write(folder.join(old_name), &old_bytes).unwrap();
+    f.store.remove_files(SOURCE, "My Sans", &names(&third)).unwrap();
+    assert!(!folder.exists());
+    f.install(&[&new_bytes]);
+    std::fs::write(folder.join(old_name), &old_bytes).unwrap();
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!folder.exists());
+}
+
+#[test]
+fn files_the_app_did_not_install_stay() {
+    let f = Fixture::new();
+    let old = f.install(&[&font("My Sans", "Regular", 500)]);
+    let folder = f.folder(&old);
+    // A font of the user's, and one named like an install whose bytes are others.
+    let lookalike = "MySans-Regular-0123456789abcdef.ttf";
+    for name in ["Mine.ttf", lookalike] {
+        std::fs::write(folder.join(name), font("Mine", "Regular", 500)).unwrap();
+    }
+    let new = f.install(&[&font("My Sans", "Regular", 600)]);
+    f.assert_holds(&new, &["Mine.ttf", lookalike]);
+    // An earlier build someone changed there isn't the store's to replace.
+    let edited = &old.files[0].name;
+    std::fs::write(folder.join(edited), b"edited").unwrap();
+    let refused = refusal(f.store.install_own_family(APP, &[&font("My Sans", "Regular", 500)]));
+    assert_eq!(refused, OwnFontError::InTheWay(folder.join(edited)));
+    f.assert_holds(&new, &["Mine.ttf", lookalike, edited]);
+    // A folder with a listed file's name isn't either.
+    let listed = folder.join(&new.files[0].name);
+    std::fs::remove_file(&listed).unwrap();
+    std::fs::create_dir(&listed).unwrap();
+    let newer = font("My Sans", "Regular", 600);
+    assert_eq!(refusal(f.store.install_own_family(APP, &[&newer])), OwnFontError::InTheWay(listed.clone()));
+    let newest = f.install(&[&font("My Sans", "Regular", 700)]);
+    assert!(listed.is_dir());
+    std::fs::remove_dir(&listed).unwrap();
+    let listed = folder.join(&newest.files[0].name);
+    std::fs::remove_file(&listed).unwrap();
+    std::fs::create_dir(&listed).unwrap();
+
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    let mut left = ["Mine.ttf", lookalike, edited.as_str(), newest.files[0].name.as_str()];
+    left.sort_unstable();
+    assert_eq!(entries(&folder), left);
+}
+
+#[test]
+fn an_old_file_in_use_is_cleaned_up_by_the_next_call() {
+    let f = Fixture::new();
+    let old = f.install(&[&font("My Sans", "Regular", 500)]);
+    let new_bytes = font("My Sans", "Regular", 600);
+    let new = f.store.install_own_with(APP, &[&new_bytes], &in_use).unwrap();
+    f.assert_holds(&new, &[&old.files[0].name]);
+    assert_eq!(f.install(&[&new_bytes]), new);
+    f.assert_holds(&new, &[]);
+    assert_eq!(f.listed("MySans-Regular").unwrap(), f.folder(&new).join(&new.files[0].name));
+}
+
+#[test]
+fn a_removal_that_cant_move_every_file_keeps_the_family_whole() {
+    let f = Fixture::new();
+    let old_bytes = font("My Sans", "Regular", 500);
+    let old = f.install(&[&old_bytes]);
+    let family = f.install(&[&font("My Sans", "Regular", 600), &font("My Sans", "Bold", 500)]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    let old_name = old.files[0].name.as_str();
+    std::fs::write(f.folder(&family).join(old_name), old_bytes).unwrap();
+    // The last listed file, or one an earlier build left.
+    for name in [family.files[1].name.as_str(), old_name] {
+        let held = f.folder(&family).join(name);
+        let rename = |from: &Path, to: &Path| if from == held { in_use(from, to) } else { std::fs::rename(from, to) };
+        assert!(matches!(f.store.remove_files_with(SOURCE, "My Sans", None, &rename), Err(Error::Io { .. })), "{name}");
+        f.assert_holds(&family, &[old_name]);
+        assert!(copies.iter().all(|p| p.is_file()));
+    }
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!f.folder(&family).exists() && !copies.iter().any(|p| p.exists()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_family_folder_that_cant_be_read_isnt_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    let set_mode = |mode| std::fs::set_permissions(f.folder(&family), std::fs::Permissions::from_mode(mode)).unwrap();
+    // A folder whose files can't be reached, then one whose files can't be listed.
+    for mode in [0o000, 0o333] {
+        set_mode(mode);
+        if std::fs::read_dir(f.folder(&family)).is_ok() {
+            set_mode(0o755);
+            return; // Modes don't hold root back.
+        }
+        let removed = f.store.remove_family(SOURCE, "My Sans");
+        set_mode(0o755);
+        assert!(matches!(removed, Err(Error::Io { .. })), "{mode:o}");
+        f.assert_holds(&family, &[]);
+    }
+}
+
+#[test]
+fn a_removal_that_cant_withdraw_a_copy_keeps_the_family() {
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    f.add_indexed("google/fonts", "Taken Sans");
+    let indexed = f.store.installed_family("google/fonts", "Taken Sans").unwrap();
+    for of in [&family, &indexed] {
+        let copy = f.store.make_available(&of.source, &of.family).unwrap().remove(0);
+        // A folder where the copy goes while it is deleted.
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        std::fs::create_dir_all(aside.join("in the way")).unwrap();
+        assert!(matches!(f.store.remove_family(&of.source, &of.family), Err(Error::Io { .. })));
+        assert_eq!(f.store.installed_family(&of.source, &of.family).as_ref(), Some(of));
+        assert_eq!(f.store.verify(), []);
+        assert!(copy.is_file());
+        std::fs::remove_dir_all(aside).unwrap();
+        f.store.remove_family(&of.source, &of.family).unwrap();
+        assert!(!copy.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removal_the_manifest_cant_record_puts_the_copies_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    f.add_indexed("google/fonts", "Taken Sans");
+    let indexed = f.store.installed_family("google/fonts", "Taken Sans").unwrap();
+    // The manifest is a link into a folder that can be made read-only: it reads, but a write fails.
+    let (manifest, elsewhere) = (f.store.dir.join(super::super::MANIFEST), f.root.join("elsewhere"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::rename(&manifest, elsewhere.join("manifest.json")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("manifest.json"), &manifest).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(mode)).unwrap();
+    for of in [&family, &indexed] {
+        let copies = f.store.make_available(&of.source, &of.family).unwrap();
+        set_mode(0o555);
+        if std::fs::write(elsewhere.join("probe"), b"").is_ok() {
+            set_mode(0o755);
+            return; // Modes don't hold root back.
+        }
+        let removed = f.store.remove_family(&of.source, &of.family);
+        set_mode(0o755);
+        assert!(matches!(removed, Err(Error::Io { .. })));
+        assert_eq!(f.store.installed_family(&of.source, &of.family).as_ref(), Some(of));
+        assert_eq!(f.store.verify(), []);
+        assert!(copies.iter().all(|p| p.is_file()));
+        f.store.remove_family(&of.source, &of.family).unwrap();
+        assert!(!copies.iter().any(|p| p.exists()));
+    }
+}
+
+#[test]
+fn a_manifest_that_cant_be_written_leaves_no_file_behind() {
+    let f = Fixture::new();
+    std::fs::create_dir(f.store.dir.join(super::super::MANIFEST)).unwrap();
+    assert!(matches!(f.store.install_own_family(APP, &[&font("My Sans", "Regular", 500)]), Err(OwnInstallError::Store(Error::Io { .. }))));
+    assert!(!entries(&f.store.dir).iter().any(|n| n.starts_with("own-")));
+    assert!(entries(&f.store.dir.join(super::super::STAGING)).is_empty());
+}
+
+#[test]
+fn copies_for_every_program_follow_the_users_update_and_wait_for_an_agents() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let first = f.store.make_available(SOURCE, "My Sans").unwrap();
+    let newer = font("My Sans", "Regular", 600);
+    f.install(&[&newer]);
+    let second = f.store.available_files(SOURCE, "My Sans");
+    assert_eq!(second.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>(), std::slice::from_ref(&newer));
+    assert!(!first[0].exists());
+    assert_eq!(f.store.pending_files(SOURCE, "My Sans"), [""; 0]);
+
+    // An agent installs without the network, but what the other programs have is the user's.
+    let agent = f.agent();
+    let third = agent.install_own_family(APP, &[&font("My Sans", "Regular", 700)]).unwrap();
+    f.assert_holds(&third, &[]);
+    assert_eq!(std::fs::read(&second[0]).unwrap(), newer);
+    assert_eq!(agent.pending_files(SOURCE, "My Sans"), names(&third));
+    assert!(matches!(agent.remove_family(SOURCE, "My Sans"), Err(Error::NotAllowed)));
+    f.assert_holds(&third, &[]);
+
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!second[0].exists() && f.store.available_files(SOURCE, "My Sans").is_empty());
+}
+
+#[test]
+fn a_blocked_copy_leaves_the_new_build_pending() {
+    let f = Fixture::new();
+    let old = font("My Sans", "Regular", 500);
+    f.install(&[&old]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    let newer = font("My Sans", "Regular", 600);
+    let (_, files) = read_family(&[&newer]).unwrap();
+    let blocked = copies[0].with_file_name(&files[0].entry.name);
+    std::fs::write(&blocked, b"occupied").unwrap();
+
+    let new = f.install(&[&newer]);
+    f.assert_holds(&new, &[]);
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), copies);
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), old);
+    assert_eq!(std::fs::read(blocked).unwrap(), b"occupied");
+    assert_eq!(f.store.pending_files(SOURCE, "My Sans"), names(&new));
+}
+
+#[test]
+fn removing_a_style_takes_its_earlier_builds_and_no_other_styles() {
+    for with_postscript in [true, false] {
+        let f = Fixture::new();
+        let build = |style, width| {
+            if with_postscript { font("My Sans", style, width) } else { font_named(&[(1, "My Sans"), (2, style)], width) }
+        };
+        let (regular, bold) = (build("Regular", 500), build("Bold", 500));
+        let old = f.install(&[&regular, &bold]);
+        if !with_postscript {
+            assert!(old.files.iter().all(|file| file.postscript.is_empty()));
+        }
+        let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), bold);
+        assert_eq!(std::fs::read(&copies[1]).unwrap(), regular);
+        let new = f.agent().install_own_family(APP, &[&build("Regular", 600), &build("Bold", 600)]).unwrap();
+        for (file, bytes) in old.files.iter().zip([&bold, &regular]) {
+            std::fs::write(f.folder(&new).join(&file.name), bytes).unwrap();
+        }
+        f.store.remove_files(SOURCE, "My Sans", &["Other.ttf".into()]).unwrap();
+        assert!(copies.iter().all(|p| p.is_file()));
+
+        f.store.remove_files(SOURCE, "My Sans", &[new.files[0].name.clone()]).unwrap();
+        let left = f.store.installed_family(SOURCE, "My Sans").unwrap();
+        assert_eq!(left.files, new.files[1..]);
+        f.assert_holds(&left, &[&old.files[1].name]);
+        assert_eq!(copies.iter().map(|p| p.is_file()).collect::<Vec<_>>(), [false, true]);
+    }
+}
+
+#[test]
+fn removing_again_withdraws_the_copies_an_interrupted_removal_left() {
+    for whole_family in [false, true] {
+        let f = Fixture::new();
+        let family = f.install(&[&font("My Sans", "Bold", 500), &font("My Sans", "Regular", 500)]);
+        let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+        let bold = &family.files[0].name;
+        let mut manifest = f.store.read_manifest();
+        if whole_family {
+            std::fs::remove_dir_all(f.folder(&family)).unwrap();
+            manifest.families.clear();
+        } else {
+            std::fs::remove_file(f.folder(&family).join(bold)).unwrap();
+            manifest.families[0].files.remove(0);
+        }
+        f.store.write_manifest(&manifest).unwrap();
+
+        let requested = std::slice::from_ref(bold);
+        assert!(matches!(f.agent().remove_files(SOURCE, "My Sans", requested), Err(Error::NotAllowed)));
+        assert!(copies.iter().all(|p| p.is_file()));
+        f.store.remove_files(SOURCE, "My Sans", requested).unwrap();
+        assert!(!copies[0].exists() && copies[1].is_file());
+        assert_eq!(f.store.available_files(SOURCE, "My Sans"), copies[1..]);
+        if whole_family {
+            assert!(matches!(f.store.remove_files(SOURCE, "My Sans", requested), Err(Error::NotInstalled(_))));
+            assert!(matches!(f.agent().remove_family(SOURCE, "My Sans"), Err(Error::NotAllowed)));
+        } else {
+            f.agent().remove_files(SOURCE, "My Sans", requested).unwrap();
+            f.assert_holds(&manifest.families[0], &[]);
+        }
+        f.store.remove_family(SOURCE, "My Sans").unwrap();
+        assert!(!copies[1].exists());
+        assert!(matches!(f.store.remove_family(SOURCE, "My Sans"), Err(Error::NotInstalled(_))));
+    }
+}
+
+#[test]
+fn a_removal_withdraws_a_left_copy_along_with_a_listed_style() {
+    let f = Fixture::new();
+    let family = f.install(&["Bold", "Italic", "Regular"].map(|s| font("My Sans", s, 500)).each_ref().map(|b| &b[..]));
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    std::fs::remove_file(f.folder(&family).join(&family.files[0].name)).unwrap();
+    let mut manifest = f.store.read_manifest();
+    manifest.families[0].files.remove(0);
+    f.store.write_manifest(&manifest).unwrap();
+    f.store.remove_files(SOURCE, "My Sans", &names(&family)[..2]).unwrap();
+    assert_eq!(copies.iter().map(|p| p.is_file()).collect::<Vec<_>>(), [false, false, true]);
+}
+
+#[test]
+fn a_file_name_that_differs_in_case_is_the_listed_file() {
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    let (folder, name) = (f.folder(&family), &family.files[0].name);
+    std::fs::rename(folder.join(name), folder.join(name.replace("MySans", "mysans"))).unwrap();
+    assert!(old_files(&folder, &family.files, &[]).unwrap().is_empty());
+    assert_eq!(old_files(&folder, &[], &[]).unwrap().len(), 1);
+}

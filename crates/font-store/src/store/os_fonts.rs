@@ -188,14 +188,14 @@ impl OsFontFolder {
         Some(format!("{name} ({})", if cff { "OpenType" } else { "TrueType" }))
     }
 
-    /// Registry values of `planned` that already hold another font: conflicts.
-    fn registry_conflicts(&self, planned: &[Planned]) -> Vec<Conflict> {
+    /// Registry values of `planned` that already hold a font other than the family's `earlier`
+    /// files: conflicts.
+    fn registry_conflicts(&self, planned: &[Planned], earlier: &[LedgerFile]) -> Vec<Conflict> {
         planned
             .iter()
             .filter_map(|p| {
                 let held = craft_font_os_windows::registered(p.registry.as_deref()?)?;
-                let same = held.to_string_lossy().to_lowercase() == p.path.to_string_lossy().to_lowercase();
-                (!same).then_some(Conflict { postscript: None, path: held })
+                (!is_ours(&held, &p.path, earlier)).then_some(Conflict { postscript: None, path: held })
             })
             .collect()
     }
@@ -242,6 +242,15 @@ impl OsFontFolder {
                 .status();
         });
     }
+}
+
+/// Whether the file `held` a registry value names (Windows ignores letter case) is where the copy
+/// goes, or the family's copy of an earlier build, whose name differs for a family an app made:
+/// unchanged, or gone.
+fn is_ours(held: &Path, path: &Path, earlier: &[LedgerFile]) -> bool {
+    let same = |p: &Path| p.to_string_lossy().to_lowercase() == held.to_string_lossy().to_lowercase();
+    let unchanged = |f: &LedgerFile| std::fs::symlink_metadata(&f.path).is_err() || file_sha256(&f.path).as_ref() == Some(&f.sha256);
+    same(path) || earlier.iter().any(|f| f.mechanism == Mechanism::Copy && same(&f.path) && unchanged(f))
 }
 
 /// Whether `/.flatpak-info` grants write access to `<data>/fonts`. Its `filesystems=` entries
@@ -568,21 +577,33 @@ impl FontStore {
         }
     }
 
-    /// While the store is locked, before the family (`files` only, by their store names, when
-    /// given) leaves the store: withdraws their copies. Refuses, before anything changes, when
-    /// copies would have to go but an agent asks ([`Error::NotAllowed`]) or the ledger can't be
-    /// used ([`Error::Ledger`]). Where this build can't change the OS folder, the copies stay
-    /// there and in the ledger ([`FontStore::copies_out_of_reach`]), so a build that can still
-    /// removes them, and a reinstall finds them the store's.
-    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
+    /// The names in the store of the family's files the ledger lists.
+    pub(super) fn shared_store_files(&self, source: &str, name: &str) -> Result<Vec<String>, Error> {
         let ledger = self.read_ledger()?;
-        let Some(family) = ledger.family(source, name) else { return Ok(()) };
+        Ok(ledger.family(source, name).map(|f| f.files.iter().map(|x| x.store_file.clone()).collect()).unwrap_or_default())
+    }
+
+    /// Whether [`FontStore::withdraw_for_removal`] has anything to withdraw. Refuses when copies
+    /// would have to go but an agent asks ([`Error::NotAllowed`]) or the ledger can't be used
+    /// ([`Error::Ledger`]).
+    pub(super) fn check_withdrawal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<bool, Error> {
+        let ledger = self.read_ledger()?;
+        let Some(family) = ledger.family(source, name) else { return Ok(false) };
         let touched = |f: &LedgerFile| files.is_none_or(|o| o.contains(&f.store_file));
-        if !family.files.iter().any(touched) {
-            return Ok(());
-        }
         if self.caller != Caller::User && family.copies().any(touched) {
             return Err(Error::NotAllowed);
+        }
+        Ok(family.files.iter().any(touched))
+    }
+
+    /// While the store is locked, as the family (`files` only, by their store names, when given)
+    /// leaves the store: withdraws their copies, once [`FontStore::check_withdrawal`] allows it.
+    /// Where this build can't change the OS folder, the copies stay there and in the ledger
+    /// ([`FontStore::copies_out_of_reach`]), so a build that can still removes them, and a
+    /// reinstall finds them the store's.
+    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
+        if !self.check_withdrawal(source, name, files)? {
+            return Ok(());
         }
         let Ok(folder) = self.os_fonts.as_ref() else { return Ok(()) };
         self.unshare_locked(folder, source, name, files)?;
@@ -612,7 +633,7 @@ impl FontStore {
                 .filter_map(|p| file_id(p))
                 .collect();
             let (mut conflicts, present) = self.system_conflicts(&planned, &ours);
-            conflicts.extend(folder.registry_conflicts(&planned));
+            conflicts.extend(folder.registry_conflicts(&planned, &earlier));
             for p in &planned {
                 for other in &others {
                     for ps in p.postscript.iter().filter(|ps| other.postscript.iter().any(|o| o.eq_ignore_ascii_case(ps))) {
@@ -958,5 +979,37 @@ fn prune_dirs<'a>(folder: &OsFontFolder, removed: impl Iterator<Item = &'a Path>
             }
             dir = d.parent();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_registry_value_naming_the_familys_earlier_copy_is_no_conflict() {
+        let file = |path: &str, mechanism| LedgerFile {
+            store_file: "Old.ttf".into(),
+            path: path.into(),
+            sha256: String::new(),
+            postscript: Vec::new(),
+            mechanism,
+            state: State::Active,
+            replacing: None,
+            registry: None,
+        };
+        let earlier = [file("fonts/Old.ttf", Mechanism::Copy), file("system/Same.ttf", Mechanism::Present)];
+        let ours = |held: &str| is_ours(Path::new(held), Path::new("fonts/New.ttf"), &earlier);
+        assert!(ours("Fonts/NEW.ttf") && ours("Fonts/OLD.ttf"));
+        assert!(!ours("system/Same.ttf") && !ours("fonts/Other.ttf"));
+
+        // An earlier copy whose bytes another program changed isn't the store's anymore.
+        let path = std::env::temp_dir().join(format!("craft-font-store-registry-{}.ttf", std::process::id()));
+        std::fs::write(&path, b"copy").unwrap();
+        let mut copy = file(&path.to_string_lossy(), Mechanism::Copy);
+        assert!(!is_ours(&path, Path::new("New.ttf"), std::slice::from_ref(&copy)));
+        copy.sha256 = crate::sha256_hex(b"copy");
+        assert!(is_ours(&path, Path::new("New.ttf"), &[copy]));
+        std::fs::remove_file(path).unwrap();
     }
 }

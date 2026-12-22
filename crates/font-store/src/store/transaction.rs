@@ -231,6 +231,54 @@ impl Drop for Stage {
     }
 }
 
+/// Moves a file: `std::fs::rename`, or a stand-in for it in tests.
+pub(super) type Rename<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
+
+/// Where the family's file `name` goes in `stage` as it is taken out: `<name>.old`, which no font
+/// scan picks up.
+pub(super) fn staged_out(stage: &Stage, name: impl AsRef<Path>) -> PathBuf {
+    let mut name = name.as_ref().as_os_str().to_os_string();
+    name.push(".old");
+    stage.dir.join(name)
+}
+
+/// Files moved out of a family folder, put back unless kept.
+pub(super) struct TakenOut {
+    /// Where each file was, and where it went.
+    moved: Vec<(PathBuf, PathBuf)>,
+    kept: bool,
+}
+
+impl TakenOut {
+    /// Moves each file from the first path to the second with `rename`; one that isn't there is
+    /// skipped. When one can't be moved, the ones moved before it go back.
+    pub(super) fn take(moving: &[(PathBuf, PathBuf)], rename: Rename<'_>) -> Result<Self, Error> {
+        let mut taken = Self { moved: Vec::new(), kept: false };
+        for (from, to) in moving {
+            if std::fs::symlink_metadata(from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                continue;
+            }
+            rename(from, to).map_err(io(format!("removing {}", from.display())))?;
+            taken.moved.push((from.clone(), to.clone()));
+        }
+        Ok(taken)
+    }
+
+    pub(super) fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for TakenOut {
+    fn drop(&mut self) {
+        if !self.kept {
+            for (from, to) in self.moved.iter().rev() {
+                let _ = std::fs::rename(to, from);
+            }
+        }
+    }
+}
+
 /// Staged files moved into a family folder, undone unless kept.
 pub(super) struct Commit {
     folder: PathBuf,
