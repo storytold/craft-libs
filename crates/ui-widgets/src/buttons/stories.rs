@@ -65,6 +65,19 @@ fn button_muted_ink(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A disabled button beside the same button with `Button::read_only_look`, which a lock elsewhere explains, and the
+/// enabled button it looks like.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "Read-only look")]
+fn button_read_only_look(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Row::new()
+        .show(ui, |ui, _| {
+            Button::new("Disabled").enabled(false).show(ui);
+            Button::new("Read-only").enabled(false).read_only_look().show(ui);
+            Button::new("Enabled").show(ui);
+        })
+        .into()
+}
+
 /// Drag-only source controls, including an unavailable source.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never)]
 fn icon_button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

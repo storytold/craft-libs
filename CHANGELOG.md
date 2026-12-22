@@ -366,6 +366,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+- `Button::read_only_look` keeps a disabled button's enabled look, for an action of something read-only that says so
+  itself. The button still reports disabled and takes no press; without the flag nothing changes.
 
 ### craft-text
 
