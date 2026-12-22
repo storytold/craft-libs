@@ -22,6 +22,8 @@ pub(crate) mod label_hit_area_tests;
 #[cfg(test)]
 pub(crate) mod label_selected_width_tests;
 pub(crate) mod overlay;
+#[cfg(test)]
+pub(crate) mod preset_list_tests;
 pub(crate) mod properties;
 #[cfg(test)]
 pub(crate) mod smart_guides_tests;
@@ -88,12 +90,85 @@ pub struct ArtboardPreset {
     pub name: String,
     /// In document pixels.
     pub size: Size,
+    /// The preset starts a group: the Size list draws a separator line before it ([`ArtboardPreset::separated`]).
+    pub separated: bool,
 }
 
 impl ArtboardPreset {
     /// A preset named `name` of `size`.
     pub fn new(name: impl Into<String>, size: Size) -> Self {
-        ArtboardPreset { name: name.into(), size }
+        ArtboardPreset { name: name.into(), size, separated: false }
+    }
+
+    /// The preset is the first of a group: the Size list draws a separator line before it (after Custom, for the
+    /// first preset).
+    #[must_use]
+    pub fn separated(mut self) -> Self {
+        self.separated = true;
+        self
+    }
+}
+
+/// The Size list's entries: Custom (`None`), then each preset as its index, with a separator before each preset that
+/// starts a group.
+pub(crate) fn preset_entries(custom: craft_ui::runtime::env::Label, presets: &[ArtboardPreset]) -> Vec<craft_ui::contract::Entry<Option<usize>>> {
+    let mut entries = vec![craft_ui::contract::Entry::new(None, custom)];
+    for (i, preset) in presets.iter().enumerate() {
+        if preset.separated {
+            entries.push(craft_ui::contract::Entry::separator());
+        }
+        entries.push(craft_ui::contract::Entry::new(Some(i), preset.name.clone()));
+    }
+    entries
+}
+
+/// The preset the Size list shows for `size`: the one named `name` (the target's stored preset) when it has that
+/// size, else the first preset of that size, else none (Custom). Two presets may share a size.
+pub(crate) fn current_preset(presets: &[ArtboardPreset], size: Size, name: Option<&str>) -> Option<usize> {
+    let named = name.and_then(|name| presets.iter().position(|preset| preset.name == name && preset.size == size));
+    named.or_else(|| presets.iter().position(|preset| preset.size == size))
+}
+
+/// The preset a Size pick committed this pass (a click, Enter, Tab, or the end of a wheel run over the closed field):
+/// a previewed row, which Escape may still cancel, is none, and neither is Custom.
+fn committed_preset(events: &craft_behavior::EditEvents<Option<usize>>, presets: &[ArtboardPreset]) -> Option<usize> {
+    events.committed().copied().flatten().filter(|&i| i < presets.len())
+}
+
+/// The preset a running Size pick previews (the keys or the wheel reached it, nothing is committed yet), kept under
+/// the Size field while the pick runs, with the name the target was stored under when the preview was made (listed
+/// or not).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PreviewedPreset(Option<(usize, Option<String>)>);
+
+impl PreviewedPreset {
+    /// The preset Size shows: the previewed one while it has the shown `size`, else [`current_preset`]. An app that
+    /// resizes on the preview has not stored its name yet, so without this the second preset of a size would read
+    /// back as the first, which the select takes as the app changing the value and ends the pick unreported. A
+    /// preview made while the target was stored under another name is not shown: the app changed the target under the
+    /// pick, and the select then sees that change and ends the pick instead of naming the new target.
+    pub(crate) fn shown(&self, presets: &[ArtboardPreset], size: Size, name: Option<&str>) -> Option<usize> {
+        let previewed = self.0.as_ref().filter(|(i, then)| then.as_deref() == name && presets.get(*i).is_some_and(|preset| preset.size == size));
+        previewed.map(|&(i, _)| i).or_else(|| current_preset(presets, size, name))
+    }
+
+    /// Follows the pass's Size events, made on the target stored as `name`: a proposal is the preview; a commit or a
+    /// cancel ends it. Returns the preset the pick committed this pass ([`committed_preset`]), none when its preview
+    /// was made on a target stored under another name: the new target may show the previewed row by its size alone,
+    /// which the select cannot tell from its own proposal, so the pick would otherwise name a target it never ran on.
+    pub(crate) fn follow(
+        &mut self,
+        events: &craft_behavior::EditEvents<Option<usize>>,
+        presets: &[ArtboardPreset],
+        name: Option<&str>,
+    ) -> Option<usize> {
+        let elsewhere = self.0.as_ref().is_some_and(|(_, then)| then.as_deref() != name);
+        if let Some(EditEvent::Update { value, .. }) = events.last() {
+            self.0 = value.map(|i| (i, name.map(str::to_owned)));
+        } else if events.ended().is_some() {
+            self.0 = None;
+        }
+        committed_preset(events, presets).filter(|_| !elsewhere)
     }
 }
 
