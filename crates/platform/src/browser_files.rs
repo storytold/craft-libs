@@ -125,6 +125,12 @@ impl PagePick {
         self.0.answer.max_file_bytes()
     }
 
+    /// The read limit the app asked with, if it gave one. As in the browser's picker, a file over it fails the whole
+    /// pick, checked before a file of several is left empty for not fitting the bytes held.
+    pub fn max_read_bytes(&self) -> Option<usize> {
+        self.0.answer.max_read
+    }
+
     /// The answer to give once the page has chosen.
     pub fn answer(self) -> PageAnswer {
         self.0.answer

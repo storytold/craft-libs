@@ -276,8 +276,8 @@ struct ExportState {
     waiting_picks: RefCell<Vec<WaitingPick>>,
     /// The last pick id given out to this host: one counter for all its connections, so no two picks share an id.
     last_pick: Cell<u64>,
-    /// Picks the host answered `open: true` after the app had given them up, most recent last: the `open` that names
-    /// one of them is dropped, so a document the app no longer asked for does not open.
+    /// Picks the host answered `open: true` after the app had given them up, most recent last: every `open` that
+    /// names one of them is dropped, by every listener, so a document the app no longer asked for does not open.
     given_up: RefCell<VecDeque<String>>,
     /// Whether a connection's `host` listener has registered and so applies the `host` messages to `advertised`; a
     /// failed registration does not take the role. Every listener hears every message, so if each applied it, a
@@ -449,7 +449,7 @@ impl Host {
             self.answer_pick(data);
             return None;
         }
-        if matches!(kind, Incoming::Open) && string(data, "pick").is_some_and(|pick| self.drop_given_up(&pick)) {
+        if matches!(kind, Incoming::Open) && string(data, "pick").is_some_and(|pick| self.gave_up(&pick)) {
             return None;
         }
         let message = read(kind, data)?;
@@ -480,13 +480,10 @@ impl Host {
         }
     }
 
-    /// Whether `pick` is a pick the app gave up before the host opened its document; it is forgotten either way, so
-    /// only one `open` is dropped for it.
-    fn drop_given_up(&self, pick: &str) -> bool {
-        let mut given_up = self.0.export.given_up.borrow_mut();
-        let Some(at) = given_up.iter().position(|id| id == pick) else { return false };
-        given_up.remove(at);
-        true
+    /// Whether `pick` is a pick the app gave up before the host opened its document. The id stays remembered:
+    /// every listener on the target hears the same `open`, and each must drop it.
+    fn gave_up(&self, pick: &str) -> bool {
+        self.0.export.given_up.borrow().iter().any(|id| id == pick)
     }
 
     /// Whether the hosting page has advertised, in its `host` message, that it answers `pick`: it shared, as
@@ -1470,14 +1467,17 @@ mod tests {
         use craft_host::{Files as _, PickRequest};
         forget_connection();
         let canvas = page_canvas();
-        let host = Host::connect("pick-open-test", &canvas).unwrap();
         let opened = Rc::new(Cell::new(0));
-        let count = opened.clone();
-        host.listen(move |message| {
-            if matches!(message, Message::Open { .. }) {
-                count.set(count.get() + 1);
-            }
-        });
+        // Two connections listen on the same canvas: each hears every `open`.
+        let listeners: Vec<Host> = (0..2).map(|_| Host::connect("pick-open-test", &canvas).unwrap()).collect();
+        for host in &listeners {
+            let count = opened.clone();
+            host.listen(move |message| {
+                if matches!(message, Message::Open { .. }) {
+                    count.set(count.get() + 1);
+                }
+            });
+        }
         let asked = pick_host(&canvas, "pick-open-test", |_| None);
         announce(&canvas, "pick-open-test", &[("pick", true.into())]);
         let files = craft_platform::browser_files::BrowserFiles::new(|| {}).page_picks(crate::files::page_pick);
@@ -1496,18 +1496,18 @@ mod tests {
         let id = pick_ids(&asked)[0].clone();
         answer_later(&canvas, "pick-open-test", &id, obj(&[("open", true.into())]));
         open(Some(&id));
-        assert_eq!(opened.get(), 0, "the document of a pick the app gave up does not open");
+        assert_eq!(opened.get(), 0, "no listener opens the document of a pick the app gave up");
         open(Some(&id));
-        assert_eq!(opened.get(), 1, "only the one open that followed is dropped");
+        assert_eq!(opened.get(), 0, "an open naming it again is dropped too");
 
         let wanted = files.pick(PickRequest::open("document"));
         let id = pick_ids(&asked)[1].clone();
         answer_later(&canvas, "pick-open-test", &id, obj(&[("open", true.into())]));
         open(Some(&id));
-        assert_eq!(opened.get(), 2, "the document of a pick the app still waits for opens");
+        assert_eq!(opened.get(), 2, "the document of a pick the app still waits for opens, for each listener");
         assert_eq!(files.take_answer(wanted), Some(craft_host::Picked::Cancelled), "the pick itself took no file");
         open(None);
-        assert_eq!(opened.get(), 3, "an open that names no pick is the host's own, as before");
+        assert_eq!(opened.get(), 4, "an open that names no pick is the host's own, as before");
         forget_connection();
     }
 
@@ -1530,6 +1530,25 @@ mod tests {
         assert_eq!(names, ["a.png", "b.png"], "no more files than the service takes");
         assert_eq!(taken[0].1, b"aa", "a file that fits is taken");
         assert!(taken[1].1.is_empty(), "a file past the bytes the app holds comes back empty, as from the browser");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_file_over_the_asked_read_limit_fails_the_pick_before_the_held_bytes_empty_it() {
+        use craft_host::{Files as _, PickRequest, Picked};
+        forget_connection();
+        let canvas = page_canvas();
+        let host = Host::connect("pick-limit-test", &canvas).unwrap();
+        host.listen(|_| {});
+        pick_host(&canvas, "pick-limit-test", |_| Some(picked_files(&[("a.png", b"aa"), ("b.png", b"bbb")])));
+        announce(&canvas, "pick-limit-test", &[("pick", true.into())]);
+        let files = craft_platform::browser_files::BrowserFiles::new(|| {})
+            .limits(craft_platform::browser_files::PickLimits { files: 2, pending_bytes: 4 })
+            .page_picks(crate::files::page_pick);
+
+        // b.png fits neither the bytes held nor the read limit: the browser's picker refuses the whole pick.
+        let id = files.pick_with_read_limit(PickRequest::open_many("image"), 2);
+        assert!(matches!(files.take_answer(id), Some(Picked::Failed(_))), "a file over the asked limit is not left empty");
         forget_connection();
     }
 

@@ -16,10 +16,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`PagePick`, answered once through `PageAnswer`); `craft_web_host::files::page_pick` is that hook for the connected
   host, and the deprecated `files::BrowserFiles` installs it. The answer keeps the pick's limits as the browser's
   picker does: one file for an Open of one, the service's file count, the read limit per file, and the bytes held at
-  once, where a file of several that does not fit comes back empty. The hook keeps the browser's picker on a page
-  connected to more than one host, since it cannot tell which canvas asked.
+  once, where a file of several that does not fit comes back empty and a file over the read limit the app asked with
+  (`PagePick::max_read_bytes`) fails the pick first. The hook keeps the browser's picker on a page connected to more
+  than one host, since it cannot tell which canvas asked.
 - A host that answers `open: true` sends its `open` after the `picked`, naming the pick as `pick`; the bridge drops
-  that `open` when the app gave the pick up meanwhile (`PageAnswer::wanted`). An `open` without `pick` is unchanged.
+  every `open` naming the pick, in every listener, when the app gave the pick up meanwhile (`PageAnswer::wanted`). An
+  `open` without `pick` is unchanged.
 
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 

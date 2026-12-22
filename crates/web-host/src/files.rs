@@ -33,18 +33,29 @@ pub fn page_save_for(name: &str, bytes: &[u8], intent: WriteIntent) -> Option<Re
 /// and Insert › Picture choose from the page's storage when it offers it.
 pub fn page_pick(pick: PagePick) -> Result<(), PagePick> {
     let Some(host) = crate::web::connected().filter(|host| host.supports_picks() && crate::web::one_host()) else { return Err(pick) };
-    let (purpose, accept, many, max) = (pick.request().purpose.clone(), pick.accept(), pick.many(), pick.max_file_bytes());
+    let (purpose, accept, many) = (pick.request().purpose.clone(), pick.accept(), pick.many());
+    let limits = ReadLimits { max: pick.max_file_bytes(), asked: pick.max_read_bytes() };
     let answer = pick.answer();
     // A pick that cannot be posted is answered `Refused` at once, through `reply`.
-    let _ = host.post_pick(&purpose, &accept, many, move |reply| take_reply(answer, reply, max, many));
+    let _ = host.post_pick(&purpose, &accept, many, move |reply| take_reply(answer, reply, limits, many));
     Ok(())
 }
 
-/// Answers a pick with the host's `picked`, as the browser's picker would: at most as many files as the pick takes,
-/// each copied up to `max` bytes. Of several files, one that does not fit the bytes the app still holds comes back
-/// empty, as the browser's picker gives it, and the others are taken; one file that does not fit fails the pick.
+/// The byte limits of one pick's files.
+#[derive(Clone, Copy)]
+struct ReadLimits {
+    /// The most bytes copied from one file ([`PagePick::max_file_bytes`]).
+    max: usize,
+    /// The read limit the app asked with ([`PagePick::max_read_bytes`]).
+    asked: Option<usize>,
+}
+
+/// Answers a pick with the host's `picked`, as the browser's picker would: at most as many files as the pick takes;
+/// a file over the read limit the app asked with fails the pick, checked first; each file is copied up to
+/// `limits.max` bytes. Of several files, one that does not fit the bytes the app still holds comes back empty, as the
+/// browser's picker gives it, and the others are taken; one file that does not fit fails the pick.
 /// Returns whether the app still wanted the answer.
-fn take_reply(answer: PageAnswer, reply: PickReply, max: usize, many: bool) -> bool {
+fn take_reply(answer: PageAnswer, reply: PickReply, limits: ReadLimits, many: bool) -> bool {
     let wanted = answer.wanted();
     match reply {
         PickReply::Files(files) => {
@@ -54,13 +65,23 @@ fn take_reply(answer: PageAnswer, reply: PickReply, max: usize, many: bool) -> b
                 answer.failed(format!("the host gave {} files for a pick that takes {most}", files.len()));
                 return wanted;
             }
-            let mut taken = Vec::with_capacity(files.len().min(most));
+            let files: Vec<_> = files
+                .into_iter()
+                .take(most)
+                .enumerate()
+                .map(|(at, (name, data))| (name.unwrap_or_else(|| format!("file {}", at + 1)), data))
+                .collect();
+            if let Some(limit) = limits.asked
+                && let Some((name, _)) = files.iter().find(|(_, data)| !within(0, data.size(), limit))
+            {
+                answer.failed(format!("{name} is larger than the {limit} bytes a picked file may have"));
+                return wanted;
+            }
+            let mut taken = Vec::with_capacity(files.len());
             let mut held = 0usize;
-            for (at, (name, data)) in files.into_iter().take(most).enumerate() {
-                let name = name.unwrap_or_else(|| format!("file {}", at + 1));
+            for (name, data) in files {
                 let size = data.size();
-                let fits = size.is_finite() && size >= 0.0 && held as f64 + size <= room as f64;
-                if !fits {
+                if !within(held, size, room) {
                     if !many {
                         answer.failed("the picked file is more than the app holds at once".into());
                         return wanted;
@@ -68,7 +89,7 @@ fn take_reply(answer: PageAnswer, reply: PickReply, max: usize, many: bool) -> b
                     taken.push((name, Vec::new()));
                     continue;
                 }
-                match data.bytes(max) {
+                match data.bytes(limits.max) {
                     Ok(bytes) => {
                         held = held.saturating_add(bytes.len());
                         taken.push((name, bytes));
@@ -85,6 +106,11 @@ fn take_reply(answer: PageAnswer, reply: PickReply, max: usize, many: bool) -> b
         PickReply::Refused(error) => answer.failed(error),
     }
     wanted
+}
+
+/// Whether a file of `size` bytes, as the page reports it, fits beside `held` bytes under `cap`.
+fn within(held: usize, size: f64, cap: usize) -> bool {
+    size.is_finite() && size >= 0.0 && size <= cap.saturating_sub(held) as f64
 }
 
 /// The message kind a write intent goes out as.
