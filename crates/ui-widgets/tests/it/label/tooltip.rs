@@ -10,13 +10,14 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{
     CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
 };
+use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::runtime::commands::CommandState;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::tile_grid::{CaptionPlace, Tile};
-use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
+use egui::{Color32, Id, Key, Modifiers, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -828,4 +829,93 @@ fn a_list_opened_with_the_keyboard_hides_its_selects_tooltip() {
     fixture.settle();
     assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "Space opens the list");
     assert!(!shows(&fixture), "the select's tooltip hides while its list is open");
+}
+
+/// The fixture after the pointer rested on the button `show` shows for the tooltip delay, and the button's rect.
+fn hovered(show: impl Fn(&mut Ui) -> Rect + 'static) -> (Fixture, Rect) {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut fixture = Fixture::new(move |ui| seen.set(show(ui)));
+    fixture.settle();
+    fixture.frame(vec![moved(at.get().center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    (fixture, at.get())
+}
+
+/// The one card behind all of the tooltip's `lines`: its fills, its borders and its rect.
+fn card_behind(lines: &[&str], show: impl Fn(&mut Ui) -> Rect + 'static) -> (Vec<Color32>, Vec<Stroke>, Rect) {
+    let (mut fixture, button) = hovered(show);
+    let mut text = Rect::NOTHING;
+    for line in lines {
+        let run = fixture.texts().iter().find(|run| run.text == *line && run.rect.top() >= button.bottom());
+        text |= run.expect("the tooltip shows the line").rect;
+    }
+    let (mut fills, mut strokes, mut card) = (Vec::new(), Vec::new(), Rect::NOTHING);
+    for shape in fixture.frame_shapes() {
+        // The card's shadow is blurred; its fill and its border are not.
+        if let Shape::Rect(rect) = shape
+            && rect.blur_width == 0.0
+            && rect.rect.contains_rect(text)
+            && !rect.rect.contains(button.center())
+        {
+            card = rect.rect;
+            fills.extend(Some(rect.fill).filter(|fill| fill.a() > 0));
+            strokes.extend(Some(rect.stroke).filter(|stroke| !stroke.is_empty()));
+        }
+    }
+    (fills, strokes, card)
+}
+
+/// Regression (#10639): content an app gives a tooltip stood on no card, straight over what was behind it.
+#[trial]
+fn a_tooltip_with_its_own_content_stands_on_the_card_of_a_plain_one() {
+    const LINE: &str = "Keeps the layer";
+    let (fills, strokes, plain) = card_behind(&[LINE], |ui| Button::new("Keep").tooltip(LINE).show(ui).rect);
+    assert!(!fills.is_empty() && !strokes.is_empty(), "a plain tooltip has a filled card with a border: {fills:?}, {strokes:?}");
+
+    let one = card_behind(&[LINE], |ui| Button::new("Keep").show_with_tip(ui, |ui| drop(Text::new(LINE).show(ui))).rect);
+    assert_eq!((&one.0, &one.1), (&fills, &strokes), "one line of an app's own stands on a card of the same look");
+    assert_eq!((one.2.min, one.2.height()), (plain.min, plain.height()), "and that card stands where the plain one does, as high");
+
+    let two = card_behind(&["Keep", LINE], |ui| {
+        let tip = |ui: &mut Ui| {
+            Text::new("Keep").show(ui);
+            Text::new(LINE).show(ui);
+        };
+        Button::new("Keep").show_with_tip(ui, tip).rect
+    });
+    assert_eq!((two.0, two.1), (fills, strokes), "one card of that look holds two lines");
+}
+
+/// A tooltip whose content shows nothing leaves no empty card.
+#[trial]
+fn a_tooltip_whose_content_shows_nothing_paints_no_card() {
+    let (mut fixture, button) = hovered(|ui| Button::new("Keep").show_with_tip(ui, |_| {}).rect);
+    let below = |shape: &Shape| {
+        let bounds = shape.visual_bounding_rect();
+        bounds.is_positive() && bounds.top() >= button.bottom()
+    };
+    assert!(!fixture.frame_shapes().iter().any(below), "nothing is painted under the button");
+}
+
+/// Content lower than a line stands in the middle of a card as high as that of a plain tooltip.
+#[trial]
+fn low_content_of_a_tooltip_stands_in_the_middle_of_a_card_of_the_usual_height() {
+    let usual = card_behind(&["Keep it"], |ui| Button::new("Keep").tooltip("Keep it").show(ui).rect).2.height();
+    let mark = Color32::from_rgb(1, 2, 3);
+    let tip = move |ui: &mut Ui| {
+        let (_, rect) = ui.allocate_space(Vec2::new(40.0, 6.0));
+        ui.painter().rect_filled(rect, 0.0, mark);
+    };
+    let (mut fixture, button) = hovered(move |ui| Button::new("Keep").show_with_tip(ui, tip).rect);
+    let shapes = fixture.frame_shapes();
+    let below = shapes.iter().filter_map(|shape| match shape {
+        Shape::Rect(rect) if rect.blur_width == 0.0 && rect.rect.top() >= button.bottom() => Some(rect),
+        _ => None,
+    });
+    let (content, card): (Vec<_>, Vec<_>) = below.partition(|rect| rect.fill == mark);
+    let (content, card) = (content[0].rect, card[0].rect);
+    assert_eq!(card.height(), usual);
+    assert!((content.center().y - card.center().y).abs() <= 0.5, "{content:?} in the middle of {card:?}");
 }
