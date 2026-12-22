@@ -165,37 +165,37 @@ mod native {
             table_style_xdata_to_dxf(&doc, &mut out)
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
-        if out.exceeded {
-            // A drawing whose ASCII DXF passes the limit (a site plan held in huge
-            // block definitions) is tried again as binary DXF, which holds the same data in far
-            // fewer bytes and which the DXF reader reads as well. Drawings under the limit never
-            // take this path, so they read exactly as before.
-            out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
-            let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)?;
-                table_style_xdata_to_binary_dxf(&doc, &mut out)
-            }))
-            .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
-            if !out.exceeded {
-                written.map_err(|e| format!("DWG→DXF: {e}"))?;
-                notes.push(format!(
-                    "DWG: read through binary DXF ({}), its text form being larger than the {} limit",
-                    mb(out.buf.len() as u64),
-                    mb(limits.max_dxf_bytes as u64)
-                ));
-                return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
+        if !out.exceeded {
+            written.map_err(|e| format!("DWG→DXF: {e}"))?;
+            if let Some(dxf) = add_header_vars(out.buf, &doc.header, limits.max_dxf_bytes) {
+                return Ok((add_purge_preventers(dxf, &doc, limits.max_dxf_bytes), notes));
             }
         }
-        if out.exceeded {
-            return Err(format!(
-                "DWG: converting this {} file produced more than {} of drawing data (the limit); \
-                 the file is probably damaged, or uses objects the DWG reader misreads",
-                mb(bytes.len() as u64),
-                mb(limits.max_dxf_bytes as u64)
-            ));
+        // If the full text DXF exceeds the limit, try binary DXF, which stores the same drawing
+        // in fewer bytes. The limit also applies to the supplemented binary header.
+        let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
+        let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)?;
+            table_style_xdata_to_binary_dxf(&doc, &mut out)
+        }))
+        .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
+        if !out.exceeded {
+            written.map_err(|e| format!("DWG→DXF: {e}"))?;
+            if let Some(dxf) = add_header_vars_binary(out.buf, &doc.header, limits.max_dxf_bytes) {
+                notes.push(format!(
+                    "DWG: read through binary DXF ({}), its text form being larger than the {} limit",
+                    mb(dxf.len() as u64),
+                    mb(limits.max_dxf_bytes as u64)
+                ));
+                return Ok((dxf, notes));
+            }
         }
-        written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_purge_preventers(add_header_vars(out.buf, &doc.header), &doc, limits.max_dxf_bytes), notes))
+        Err(format!(
+            "DWG: converting this {} file produced more than {} of drawing data (the limit); \
+             the file is probably damaged, or uses objects the DWG reader misreads",
+            mb(bytes.len() as u64),
+            mb(limits.max_dxf_bytes as u64)
+        ))
     }
 
     /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
@@ -1757,23 +1757,33 @@ mod native {
     /// Add the [`unwritten_header_vars`] to the HEADER section of acadrust's DXF text, before its
     /// ENDSEC; a variable the writer already wrote is left alone. Text of another layout than
     /// acadrust's (`  0\r\nSECTION\r\n  2\r\nHEADER\r\n` … `  0\r\nENDSEC\r\n`) is returned unchanged.
-    fn add_header_vars(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    /// Returns `None` if the additions cannot fit within `limit`.
+    fn add_header_vars(dxf: Vec<u8>, h: &acadrust::document::HeaderVariables, limit: usize) -> Option<Vec<u8>> {
         const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
         const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
         if !dxf.starts_with(START) {
-            return dxf;
+            return Some(dxf);
         }
-        let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return dxf };
+        let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return Some(dxf) };
         let section = dxf.get(..end).unwrap_or_default();
         let mut add = String::new();
         for (name, code, value) in unwritten_header_vars(h) {
-            let written = section.windows(name.len() + 2).any(|w| w.starts_with(name.as_bytes()) && w.ends_with(b"\r\n"));
+            let mut lines = section.split(|&byte| byte == b'\n');
+            let written = std::iter::from_fn(|| lines.next().zip(lines.next()))
+                .any(|(group, value)| group == b"  9\r" && value.strip_suffix(b"\r") == Some(name.as_bytes()));
             if !written && value.parse::<f64>().is_ok_and(f64::is_finite) {
                 let _ = write!(add, "  9\r\n{name}\r\n{code:>3}\r\n{value}\r\n");
             }
         }
-        dxf.splice(end..end, add.into_bytes());
-        dxf
+        insert_header_vars(dxf, end, add.into_bytes(), limit)
+    }
+
+    fn insert_header_vars(mut dxf: Vec<u8>, end: usize, add: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
+        if add.len() > limit.checked_sub(dxf.len())? {
+            return None;
+        }
+        dxf.splice(end..end, add);
+        Some(dxf)
     }
 
     /// Dynamic block purge preventers (`ACDB_DYNAMICBLOCKPURGEPREVENTER_VERSION`, in a dynamic
@@ -1940,13 +1950,13 @@ mod native {
     /// HEADER section's ENDSEC with two-byte group codes, values as 8-byte doubles (codes 40, 50)
     /// or 2-byte integers (codes 70 and 280), little-endian; a variable already written is left alone.
     /// Data of another layout (no sentinel, or a HEADER section not first) is returned unchanged.
-    fn add_header_vars_binary(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    fn add_header_vars_binary(dxf: Vec<u8>, h: &acadrust::document::HeaderVariables, limit: usize) -> Option<Vec<u8>> {
         const START: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0";
         const END: &[u8] = b"\0\0ENDSEC\0";
         if !dxf.starts_with(START) {
-            return dxf;
+            return Some(dxf);
         }
-        let Some(end) = dxf.windows(END.len()).position(|w| w == END) else { return dxf };
+        let Some(end) = dxf.windows(END.len()).position(|w| w == END) else { return Some(dxf) };
         let section = dxf.get(..end).unwrap_or_default();
         let mut add = Vec::new();
         for (name, code, value) in unwritten_header_vars(h) {
@@ -1965,8 +1975,7 @@ mod native {
             add.extend_from_slice(&code.to_le_bytes());
             add.extend_from_slice(&bytes);
         }
-        dxf.splice(end..end, add);
-        dxf
+        insert_header_vars(dxf, end, add, limit)
     }
 
     /// Collects the DXF text and fails the write once it would grow past `limit`.
@@ -3237,7 +3246,7 @@ mod native {
             let mut without = written.clone();
             without.drain(at..at + var.len());
             assert!(!without.windows(var.len()).any(|w| w == var.as_slice()));
-            let back = add_header_vars_binary(without, &doc.header);
+            let back = add_header_vars_binary(without, &doc.header, usize::MAX).unwrap();
             assert_eq!(back.windows(var.len()).filter(|w| *w == var.as_slice()).count(), 1, "added back once");
             let endsec = back.windows(9).position(|w| w == b"\0\0ENDSEC\0".as_slice()).unwrap();
             let added = back.windows(var.len()).position(|w| w == var.as_slice()).unwrap();
@@ -3247,10 +3256,10 @@ mod native {
             let dimassoc = [b"\x09\0$DIMASSOC\0".as_slice(), &280u16.to_le_bytes(), &1i16.to_le_bytes()].concat();
             assert_eq!(back[..endsec].windows(dimassoc.len()).filter(|w| *w == dimassoc.as_slice()).count(), 1);
             assert_eq!(back.len(), written.len() + dimassoc.len());
-            assert_eq!(add_header_vars_binary(back.clone(), &doc.header), back);
-            let with_dimassoc = add_header_vars_binary(written.clone(), &doc.header);
+            assert_eq!(add_header_vars_binary(back.clone(), &doc.header, usize::MAX).unwrap(), back);
+            let with_dimassoc = add_header_vars_binary(written.clone(), &doc.header, usize::MAX).unwrap();
             assert_eq!(with_dimassoc.len(), written.len() + dimassoc.len(), "only add the missing integer variable");
-            assert_eq!(add_header_vars_binary(with_dimassoc.clone(), &doc.header), with_dimassoc);
+            assert_eq!(add_header_vars_binary(with_dimassoc.clone(), &doc.header, usize::MAX).unwrap(), with_dimassoc);
 
             let read = acadrust::DxfReader::from_reader(std::io::Cursor::new(back)).and_then(acadrust::DxfReader::read).unwrap();
             assert_eq!(read.header.dimension_associativity, 1);
@@ -4716,11 +4725,19 @@ mod tests {
             let version = format!("{from} DXF to {version}");
             let (ascii, _) = dwg_to_dxf_noted(&dwg, Limits::DEFAULT).unwrap();
             check(&ascii, &format!("{version} ASCII"));
-            // Leave a margin for header variables appended after the ASCII serialization.
-            let limits = Limits { max_dxf_bytes: ascii.len() - 256, ..Limits::DEFAULT };
+            let limits = Limits { max_dxf_bytes: ascii.len() - 1, ..Limits::DEFAULT };
             let (binary, notes) = dwg_to_dxf_noted(&dwg, limits).unwrap();
             assert!(notes.iter().any(|n| n.contains("read through binary DXF")), "{version}: {notes:?}");
             check(&binary, &format!("{version} binary"));
+            let limits = Limits { max_dxf_bytes: binary.len(), ..Limits::DEFAULT };
+            let (at_limit, _) = dwg_to_dxf_noted(&dwg, limits).unwrap();
+            assert!(craft_dxf::is_binary(&at_limit));
+            assert_eq!(at_limit.len(), binary.len(), "{version}: binary output fits at the exact limit");
+            let limits = Limits { max_dxf_bytes: binary.len() - 1, ..Limits::DEFAULT };
+            match dwg_to_dxf_noted(&dwg, limits) {
+                Ok((dxf, _)) => panic!("{version}: returned {} bytes at a {}-byte limit", dxf.len(), limits.max_dxf_bytes),
+                Err(err) => assert!(err.contains("(the limit)"), "{version}: {err:?}"),
+            }
             // The strings take about 10 000 bytes of the binary DXF: without them it would fit.
             let limits = Limits { max_dxf_bytes: binary.len() - 5000, ..Limits::DEFAULT };
             let err = dwg_to_dxf_noted(&dwg, limits).err().unwrap_or_default();
@@ -4811,6 +4828,39 @@ mod tests {
                 .collect();
             assert_eq!(values, [("280", mode.to_string().as_str())], "DIMASSOC mode {mode}");
         }
+    }
+
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn dwg_dimension_associativity_ignores_the_same_text_in_another_header_value() {
+        let mut drawing = acadrust::CadDocument::new();
+        drawing.header.dimension_associativity = 1;
+        drawing.summary_info.last_saved_by = "draft $DIMASSOC".into();
+        let dwg = acadrust::DwgWriter::write_to_vec(&drawing).unwrap();
+        let dxf = dwg_to_dxf(&dwg).unwrap();
+        let read = acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf)).and_then(acadrust::DxfReader::read).unwrap();
+        assert_eq!(read.summary_info.last_saved_by, "draft $DIMASSOC");
+        assert_eq!(read.header.dimension_associativity, 1);
+    }
+
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn dwg_ascii_dxf_limit_includes_the_supplemented_header() {
+        let mut drawing = acadrust::CadDocument::new();
+        drawing.header.dimension_associativity = 1;
+        let dwg = acadrust::DwgWriter::write_to_vec(&drawing).unwrap();
+        let ascii = dwg_to_dxf(&dwg).unwrap();
+        let limits = Limits { max_dxf_bytes: ascii.len(), ..Limits::DEFAULT };
+        let at_limit = dwg_to_dxf_with(&dwg, limits).unwrap();
+        assert!(!craft_dxf::is_binary(&at_limit));
+        assert_eq!(at_limit.len(), ascii.len());
+
+        let limits = Limits { max_dxf_bytes: ascii.len() - 1, ..Limits::DEFAULT };
+        let shorter = dwg_to_dxf_with(&dwg, limits).unwrap();
+        assert!(craft_dxf::is_binary(&shorter), "the complete ASCII DXF is too large");
+        assert!(shorter.len() <= limits.max_dxf_bytes);
+        let read = acadrust::DxfReader::from_reader(std::io::Cursor::new(shorter)).and_then(acadrust::DxfReader::read).unwrap();
+        assert_eq!(read.header.dimension_associativity, 1);
     }
 
     /// A DXF with one DIMENSION per (text, group 70, subclass, points) row.
