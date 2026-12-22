@@ -455,16 +455,16 @@ impl Reader<'_> {
 
     /// The field whose cached result takes a bookmark, comment, editable range or content
     /// control read now, so it stays among the result's text: the innermost field that buffers
-    /// content, while it is in its result. None while any field is still collecting its code (a
-    /// field nested in a code is folded into that code, which holds no objects) or while a
-    /// legacy form field is open: there markers go straight into the paragraph, as before.
+    /// content, while it is in its result. A field still collecting its code (a field nested in
+    /// a code is folded into that code, which holds no objects) and a legacy form field take
+    /// none: a marker read inside one goes before that field, where the field itself will go.
+    /// That is the result around it or, with none (`None`), the paragraph, so the two ends of a
+    /// range stay in order.
     fn marker_field(fields: &[FieldState]) -> Option<usize> {
-        if fields.iter().any(|f| !f.form.is_empty() || (!f.spilled && !f.range && f.phase == Phase::Instr)) {
-            return None;
-        }
-        let i = fields.iter().rposition(|f| !f.range)?;
-        let f = fields.get(i)?;
-        (!f.spilled && f.phase == Phase::Result).then_some(i)
+        let closed = |f: &FieldState| !f.form.is_empty() || (!f.spilled && !f.range && f.phase == Phase::Instr);
+        let around = fields.iter().position(closed).unwrap_or(fields.len());
+        let i = fields.iter().take(around).rposition(|f| !f.range)?;
+        fields.get(i).is_some_and(|f| !f.spilled).then_some(i)
     }
 
     pub(super) fn emit_marker(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {

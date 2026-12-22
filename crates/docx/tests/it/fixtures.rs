@@ -5261,6 +5261,52 @@ mod field_markers {
         }
     }
 
+    /// A marker in a field's code, or in a legacy form field, goes before that field. When the
+    /// field is in another field's result, the marker waits there with it: straight in the
+    /// paragraph it would overtake what that result holds back, and a range that started there
+    /// would end before its start.
+    #[test]
+    fn a_range_between_a_result_and_a_nested_code_keeps_its_ends_in_order() {
+        let start = r#"<w:bookmarkStart w:id="2" w:name="part"/><w:commentRangeStart w:id="1"/><w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:bookmarkEnd w:id="2"/><w:commentRangeEnd w:id="1"/><w:permEnd w:id="3"/>"#;
+        let code = r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>NUMPAGES</w:instrText></w:r>"#;
+        let form =
+            r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput/></w:ffData></w:fldChar><w:instrText>FORMTEXT</w:instrText></w:r>"#;
+        let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+        let (a, b, c, seven) = (t("a"), t("b"), t("c"), t("7"));
+        let in_code = |mark: &str| format!("{code}{mark}{separate}{seven}{END}");
+        let in_form = |mark: &str| format!("{form}{separate}{mark}{seven}{END}");
+        for (starts_in, ends_in) in [(in_code(start), in_code(end)), (in_form(start), in_form(end))] {
+            for (result, from, to) in [(format!("{a}{start}{b}{ends_in}{c}"), "a", "ab"), (format!("{a}{starts_in}{b}{end}{c}"), "a", "a7b")] {
+                // In a link the ends keep their places. A range round part of a compact field's result follows the field.
+                for (instr, from, to) in [(r#"HYPERLINK \l "target""#, Some(from), Some(to)), ("QUOTE x", None, None)] {
+                    let mut doc = read_body(&format!("<w:p>{}{result}{END}</w:p>", complex(instr)));
+                    for cycle in 0..=2 {
+                        let p = doc.body[0].as_para().unwrap();
+                        let all = p.plain_text();
+                        let (from, to) = (from.unwrap_or(&all), to.unwrap_or(&all));
+                        assert_eq!(
+                            markers(p),
+                            [
+                                ("bookmark+", from),
+                                ("comment+", from),
+                                ("permission+", from),
+                                ("bookmark-", to),
+                                ("comment-", to),
+                                ("permission-", to)
+                            ]
+                            .map(|(kind, text)| (kind, text.to_string())),
+                            "{instr}: {result}, save {cycle}"
+                        );
+                        if cycle < 2 {
+                            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The range ending at the second field's leading edge covers the first field or
     /// nothing. A bookmark ending inside the second result cannot move that edge.
     #[test]
@@ -5512,12 +5558,16 @@ mod field_markers {
     fn a_control_ending_inside_a_field_result_holds_only_its_own_text() {
         let control = |content: &str| format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#);
         let quote = complex("QUOTE x");
+        let code = r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>NUMPAGES</w:instrText></w:r>"#;
+        let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
         // (body, the text each control holds, whether the field stays compact)
         for (body, held, compact) in [
             (format!("{}{}{END}", control(&format!("{quote}{}", t("In"))), t("Out")), vec!["In"], false),
             (format!("{}{}{END}", control(&quote), t("In")), vec![""], false),
             (format!("{}{}{END}", control(&control(&format!("{quote}{}", t("In")))), t("Out")), vec!["In", "In"], false),
             (format!("{}{END}{}", control(&format!("{quote}{}", t("In"))), t("Out")), vec!["In"], true),
+            // Begun in the result, ended in the code of a field in it: before that field.
+            (format!("{quote}{}{separate}{}{END}{END}", control(&format!("{}{code}", t("In"))), t("Out")), vec!["In"], false),
         ] {
             let mut doc = read_body(&format!("<w:p>{body}</w:p>"));
             let text = doc.body[0].as_para().unwrap().plain_text();
