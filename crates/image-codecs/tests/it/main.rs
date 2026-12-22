@@ -66,6 +66,7 @@ mod tiff_pyramid;
 mod tiff_regressions;
 #[cfg(feature = "tiff")]
 mod tiff_ycbcr;
+mod vicar;
 #[cfg(feature = "webp")]
 mod webp_frames;
 #[cfg(feature = "webp")]

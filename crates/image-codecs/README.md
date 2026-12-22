@@ -37,6 +37,29 @@ let out = encode(&img, Format::Tiff, &EncodeOptions::default())?;
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<commit>" }
 ```
 
+## Recover spacecraft measurements from JPL VICAR images
+
+Use `vicar::decode(&bytes, &Limits::default())` to read a camera image from a NASA archive
+even without a separate catalog file. VICAR, an image format from the Jet Propulsion Laboratory,
+stores instructions for reading the picture inside the file. For example, a Voyager image can
+have processing notes after the last row. The reader keeps those notes alongside the signed
+measurements.
+
+`vicar::matches(&bytes)` checks the opening label assignment. The `.IMG` extension alone is
+ambiguous. This dedicated reader returns `vicar::Samples::Byte` (unsigned 8-bit) or
+`vicar::Samples::Half` (signed 16-bit, including WORD) in row order. The general `Image`
+API has no signed integer type. Use `image.fields` for ordered label entries, `image.label` and
+`image.end_label` for the original bytes, and `image.binary_header` and `image.prefix(row)`
+for instrument data.
+
+The reader handles one uncompressed, band-sequential (BSQ) image band with fixed-length
+records. The opening label must describe the complete image layout. Additional metadata can
+follow the last row. The reader leaves calibration, missing-data decisions and display scaling to the caller.
+Some Galileo camera files have additional bytes after all declared records. For archive
+recovery, use `vicar::decode_prefix` to get both the image and the remaining bytes.
+Keep that remainder with the source. Its meaning is unknown and it may contain nonzero data.
+The strict `vicar::decode` still rejects trailing bytes. There is no VICAR writer.
+
 ## Capability matrix (default build)
 
 | Format | Read | Write | Depths (native) | Layouts (native) | Alpha | ICC | EXIF | XMP | DPI | Text | Lossy write | Backend |

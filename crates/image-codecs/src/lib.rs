@@ -43,6 +43,7 @@ pub mod resolution;
 pub mod resolution_probe;
 pub mod source_settings;
 pub mod tiff_probe;
+pub mod vicar;
 pub mod web;
 pub mod webp_probe;
 pub use crate::allocation::{probe_allocation_size, probe_stored_size};
