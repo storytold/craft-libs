@@ -91,7 +91,10 @@ fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
     let by_variant = |x: &str| {
         let read = d.normalize(x);
         let slip = (script.is_slip)(&read);
-        (script.variants)(&read).iter().any(|v| d.check_read(v)) || (script.variants)(x).iter().any(|v| in_user(v) || (!slip && d.check(v)))
+        // A listed variant whose same spelling in other characters is forbidden is no word.
+        let listed_read = |v: &str| d.check_read(v) && !(script.same_spelling)(v).iter().any(|s| d.is_forbidden(s));
+        let listed = |v: &str| d.check(v) && !forbids_spelling(script, d, v);
+        (script.variants)(&read).iter().any(|v| listed_read(v)) || (script.variants)(x).iter().any(|v| in_user(v) || (!slip && listed(v)))
     };
     let spelled = |x: &str| d.check(x) || in_user(x) || (variants && by_variant(x));
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))

@@ -170,6 +170,12 @@ mod tests {
         assert!(!is_correct_with(&d, "ज\u{200D}\u{093C}रा"));
         let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nइज्जत\nइ\u{095B}्ज\u{093C}त/F\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "इज\u{093C}्ज\u{093C}त"));
+        // The plain spelling is not accepted through one form of ज़रा when the other is forbidden,
+        // also when a conversion (y to र) applies.
+        let aff = "SET UTF-8\nFORBIDDENWORD F\nICONV 1\nICONV y र\n";
+        let d = AffixDict::from_hunspell(aff, "2\n\u{095B}रा\nज\u{093C}रा/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "जरा"));
+        assert!(!is_correct_with(&d, "जyा"));
         // A dictionary that lists a word in a mix of the two forms knows it without the nukta.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nइ\u{095B}्ज\u{093C}त\n", &[]).unwrap();
         assert!(is_correct_with(&d, "इज्जत"));
