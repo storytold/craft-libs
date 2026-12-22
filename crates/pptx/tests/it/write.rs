@@ -194,6 +194,74 @@ fn a_missing_picture_is_written_as_a_transparent_stand_in() {
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n") && png.ends_with(b"IEND\xAE\x42\x60\x82"), "{png:?}");
 }
 
+/// PowerPoint gives readers without Office Math a picture of an equation. It stays with the shape
+/// until the equation or its size changes; from then on the fallback is the equation's text.
+#[test]
+fn an_equations_fallback_picture_survives_saving_until_the_equation_changes() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe equation as drawn";
+    let math = |t: &str| {
+        let omml = format!(r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>{t}</m:t></m:r></m:oMath>"#);
+        let run = craft_pptx::Run { text: t.into(), kind: craft_pptx::text::RunKind::Math { omml }, props: Default::default() };
+        craft_pptx::TextBody { paragraphs: vec![craft_pptx::Paragraph { runs: vec![run], ..Default::default() }], ..Default::default() }
+    };
+    let xfrm = Some(craft_pptx::Xfrm { x: 72.0, y: 72.0, w: 144.0, h: 36.0, ..Default::default() });
+    let mut p = deck();
+    let media = MediaId(p.alloc_id().unwrap());
+    p.media.push(craft_pptx::MediaItem {
+        id: media,
+        name: "eq.png".into(),
+        content_type: "image/png".into(),
+        data: Arc::new(PNG.to_vec()),
+        link: None,
+    });
+    add(&mut p, Shape { name: "Equation".into(), xfrm, text: Some(math("a+b")), ..Default::default() });
+    let fill = craft_pptx::style::PictureFill { media, ..Default::default() };
+    add(&mut p, Shape { xfrm, kind: ShapeKind::Picture { fill }, ..Default::default() });
+
+    // Move the picture into the fallback, as PowerPoint writes it.
+    let bytes = common::rewrite(
+        &craft_pptx::export(&p, &Plain).unwrap(),
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let xml = std::str::from_utf8(data).unwrap();
+            let (from, to) = (xml.find("<p:pic>").unwrap(), xml.find("</p:pic>").unwrap());
+            let (fill, end) = (xml.find("<p:blipFill").unwrap(), xml.find("</p:blipFill>").unwrap());
+            let fill = format!("{}</a:blipFill>", xml[fill..end].replacen("p:blipFill", "a:blipFill", 1));
+            let slide = format!("{}{}", &xml[..from], &xml[to + "</p:pic>".len()..]);
+            let (choice, fallback) = slide.split_once("<mc:Fallback>").unwrap();
+            Some(format!("{choice}<mc:Fallback>{}", fallback.replacen("</a:prstGeom>", &format!("</a:prstGeom>{fill}"), 1)).into_bytes())
+        },
+        &[],
+    );
+
+    let fallback = |p: &Presentation| {
+        let bytes = craft_pptx::export(p, &Plain).unwrap();
+        common::assert_prefixes_bound("slide1", &bytes_of(&bytes, "ppt/slides/slide1.xml"));
+        let xml = part(&bytes, "ppt/slides/slide1.xml");
+        let package = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).unwrap();
+        let pictures = package.names().filter(|n| package.get(n) == Some(PNG)).count();
+        let (choice, fallback) = xml.split_once("<mc:Fallback>").unwrap();
+        assert!(choice.contains("oMath") && !choice.contains("a:blip"), "{choice}");
+        (fallback.contains("<a:blip "), fallback.contains("<a:t>a+"), pictures)
+    };
+    let read = craft_pptx::import(&bytes, &Plain).unwrap();
+    assert_eq!(fallback(&read), (true, false, 1), "untouched");
+    let again = round_trip(&read);
+    assert_eq!(fallback(&again), (true, false, 1), "saved twice");
+    assert_eq!(again.slides[0].shapes.len(), 1);
+
+    let edited = |change: &dyn Fn(&mut Shape)| {
+        let mut p = read.clone();
+        change(&mut Arc::make_mut(&mut p.slides[0]).shapes[0]);
+        fallback(&p)
+    };
+    assert_eq!(edited(&|s| s.xfrm.as_mut().unwrap().x += 10.0), (true, false, 1), "moved");
+    assert_eq!(edited(&|s| s.text = Some(math("a+c"))), (false, true, 0), "another equation");
+    assert_eq!(edited(&|s| s.xfrm.as_mut().unwrap().w *= 2.0), (false, true, 0), "resized");
+}
+
 /// The caller's name and text styles go into the file.
 #[test]
 fn the_callers_defaults_are_written() {

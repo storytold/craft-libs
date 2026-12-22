@@ -521,6 +521,19 @@ pub struct Shape {
     /// On a SmartArt group: the diagram's text outline, from which its shapes are regenerated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagram: Option<Diagram>,
+    /// On a shape with an equation: the picture a file held for readers without Office Math.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equation_picture: Option<Box<EquationPicture>>,
+}
+
+/// A picture of a shape's equation, and the text and size it was drawn from. It is written only
+/// while the shape still has both, so an edited equation is never shown as it was.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EquationPicture {
+    pub fill: style::PictureFill,
+    pub text: Option<TextBody>,
+    pub size: Option<[f64; 2]>,
 }
 
 impl Default for Shape {
@@ -549,11 +562,17 @@ impl Default for Shape {
             tags: vec![],
             raw_ext: None,
             diagram: None,
+            equation_picture: None,
         }
     }
 }
 
 impl Shape {
+    /// The picture of the shape's equation, if it still shows the shape's text at its size.
+    pub fn current_equation_picture(&self) -> Option<&style::PictureFill> {
+        self.equation_picture.as_deref().filter(|p| p.text == self.text && p.size == self.xfrm.map(|x| [x.w, x.h])).map(|p| &p.fill)
+    }
+
     /// A stand-in shape for laying out one table cell's `body`: a table, so the cell's text takes
     /// the master's other-text style as PowerPoint's does.
     pub fn table_cell(body: text::TextBody) -> Shape {
