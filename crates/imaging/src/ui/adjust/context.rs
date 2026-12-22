@@ -286,6 +286,19 @@ pub enum ToneChannelCommands {
     Channel5,
 }
 
+/// Alt+T in an adjustment dialog's Levels panel: presses the Options… button the panel shows after its own Auto
+/// ([`LevelsPanel::auto_options`](super::LevelsPanel::auto_options)). Only that button opens the scope, so in a panel
+/// without it (no Options…, Curves, Auto in the host's button column) the key goes on to the next binding of its chord;
+/// in a disabled panel the press changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
+#[command(prefix = "adjustAuto", scope = "adjustAuto")]
+#[non_exhaustive]
+pub enum ToneAutoCommands {
+    /// Options… after Auto.
+    #[command(modal = "in_dialogs", label = "Auto Options", default = "Alt+T")]
+    Options,
+}
+
 impl ToneChannelCommands {
     /// The commands in key order.
     const ALL: [ToneChannelCommands; 5] = [
