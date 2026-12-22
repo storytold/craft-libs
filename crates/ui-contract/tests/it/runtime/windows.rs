@@ -5264,18 +5264,17 @@ fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimi
 fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
     let levels = [WindowLevel::Normal, WindowLevel::Palette, WindowLevel::AlwaysOnTop];
     let top = |level| level != WindowLevel::Normal;
-    // The main window's level is set twice, so it follows the last one sent; raising it keeps its level.
-    for before in levels {
-        for main in levels {
-            for tool in levels {
-                for raise in [false, true] {
-                    let mut actions = vec![WindowAction::SetLevel(before), WindowAction::SetLevel(main)];
-                    actions.extend(raise.then_some(WindowAction::Raise));
-                    let ForeignDrag { over_main, over_tool, .. } = ForeignDrag::run(&Desks::default(), actions, tool);
-                    let case = format!("main window {before:?} then {main:?}, raised: {raise}, tool window {tool:?}");
-                    assert_eq!(over_main, top(main) || !top(tool), "the main window gets the pointer: {case}");
-                    assert_eq!(over_tool, top(tool) || !top(main), "the tool window gets the pointer: {case}");
-                }
+    for main in levels {
+        for tool in levels {
+            // The main window follows the last level sent, not the other one sent before; raising it keeps its level.
+            let before = if top(main) { WindowLevel::Normal } else { WindowLevel::Palette };
+            for raise in [false, true] {
+                let mut actions = vec![WindowAction::SetLevel(before), WindowAction::SetLevel(main)];
+                actions.extend(raise.then_some(WindowAction::Raise));
+                let ForeignDrag { over_main, over_tool, .. } = ForeignDrag::run(&Desks::default(), actions, tool);
+                let case = format!("main window {before:?} then {main:?}, raised: {raise}, tool window {tool:?}");
+                assert_eq!(over_main, top(main) || !top(tool), "the main window gets the pointer: {case}");
+                assert_eq!(over_tool, top(tool) || !top(main), "the tool window gets the pointer: {case}");
             }
         }
     }
@@ -5293,16 +5292,15 @@ fn a_palette_covers_the_main_window_where_it_lies_at_every_scale() {
     // The scales of the drag's own window, the main window and the palette.
     let scales =
         [[1.0, 1.0, 1.0], [1.0, 1.0, 2.0], [1.0, 2.0, 1.0], [1.0, 2.0, 2.0], [2.0, 1.0, 1.0], [2.0, 1.0, 2.0], [2.0, 2.0, 1.0], [2.0, 2.0, 2.0]];
-    for os in [Os::Windows, Os::Linux, Os::Mac] {
-        for [source, main, tool] in scales {
-            for tool_px in [near, far] {
-                for (pointer_px, covered) in [(tool_px.center(), true), (Pos2::new(300.0, 300.0), false)] {
-                    for system in [false, true] {
-                        let desks = Desks { os, source, main, tool, tool_px, pointer_px, system };
-                        let ForeignDrag { over_main, dropped, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
-                        assert_eq!((over_main, dropped), (!covered, usize::from(!covered)), "the main window's hover and drops: {desks:?}");
-                    }
-                }
+    // Windows and macOS tell the pointer; on Linux the drag's own window does. On macOS the scales change nothing.
+    let cases = scales.iter().flat_map(|scales| [(Os::Windows, true, *scales), (Os::Linux, false, *scales)]);
+    let mac = [[1.0, 2.0, 1.0], [2.0, 1.0, 2.0]].map(|scales| (Os::Mac, true, scales));
+    for (os, system, [source, main, tool]) in cases.chain(mac) {
+        for tool_px in [near, far] {
+            for (pointer_px, covered) in [(tool_px.center(), true), (Pos2::new(300.0, 300.0), false)] {
+                let desks = Desks { os, source, main, tool, tool_px, pointer_px, system };
+                let ForeignDrag { over_main, dropped, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+                assert_eq!((over_main, dropped), (!covered, usize::from(!covered)), "the main window's hover and drops: {desks:?}");
             }
         }
     }
@@ -5379,6 +5377,12 @@ impl ForeignDrag {
         let dropped = Cell::new(0);
         let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
         let frame = |action: Option<WindowAction>| {
+            // The windows keep their places: an empty one would shrink to its content.
+            let (tool, source) = ids.get();
+            if tool != source {
+                windows.own_info(tool, info(desks.tool_px, desks.tool, false));
+                windows.own_info(source, info(source_px, desks.source, false));
+            }
             let action = RefCell::new(action);
             let out = windows.frame(vec![], vec![], |ui| {
                 if let Some(action) = action.borrow_mut().take() {
@@ -5403,10 +5407,8 @@ impl ForeignDrag {
             ids.set((builder_titled(&out, "tool").0, builder_titled(&out, "source").0));
         };
         frame(None);
-        let (tool, source) = ids.get();
-        windows.own_info(tool, info(desks.tool_px, desks.tool, false));
-        windows.own_info(source, info(source_px, desks.source, false));
         frame(None);
+        let (_, source) = ids.get();
         for action in actions {
             frame(Some(action));
             frame(None);

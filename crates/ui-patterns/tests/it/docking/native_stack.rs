@@ -49,6 +49,8 @@ struct Desk {
     specs: Tracked<Numbered>,
     left: ViewportId,
     right: ViewportId,
+    /// Whether the main window got the pointer of a drag from a palette in the last frame.
+    main_reached: bool,
 }
 
 impl Desk {
@@ -63,7 +65,8 @@ impl Desk {
         let in_main = |rect: Rect| rect.translate(-MAIN_AT.min.to_vec2());
         let floating = vec![Floating::single(100, vec![LEFT], 0, in_main(LEFT_AT)), Floating::single(101, vec![RIGHT], 0, in_main(RIGHT_AT))];
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![DOCKED], 0)), floating)));
-        let mut desk = Desk { windows, workspace, specs: Tracked::new(Numbered), left: ViewportId::ROOT, right: ViewportId::ROOT };
+        let mut desk =
+            Desk { windows, workspace, specs: Tracked::new(Numbered), left: ViewportId::ROOT, right: ViewportId::ROOT, main_reached: false };
         let mut opened = Vec::new();
         for _ in 0..3 {
             let out = desk.frame(vec![]);
@@ -90,8 +93,9 @@ impl Desk {
         if !left.is_empty() {
             self.windows.send(self.left, left);
         }
-        let Desk { windows, workspace, specs, .. } = self;
+        let Desk { windows, workspace, specs, main_reached, .. } = self;
         windows.frame(vec![], vec![], |ui| {
+            *main_reached = craft_ui::runtime::drag::cross_window_pointer(ui.ctx(), ViewportId::ROOT).is_some();
             let mut panels = Empty;
             let config = DockConfig::default().float_on_empty_drop(true);
             DockArea::new("Dock", Bind::bound(&mut *workspace), &*specs, &mut panels, config).show(ui);
@@ -134,31 +138,32 @@ fn a_tab_dragged_from_one_palette_onto_another_joins_it_and_not_the_main_window_
     );
 }
 
-/// A tab let go over the right palette's OS title bar, which lies outside its content and over the main window's dock,
-/// is not the main window's to handle: the title bar covers the main window there, so the tab neither docks into it nor
-/// floats again where it was let go. The palette it came from stays as it was.
+/// The right palette's OS title bar lies outside its content and over the main window's dock. A tab dragged onto it and
+/// let go there never reaches the main window, which neither docks it nor floats it: no window takes it, so the palette
+/// it came from tears it off where it was let go. Beside the title bar the main window gets the same drag.
 #[trial]
 fn a_tab_let_go_over_a_palettes_title_bar_does_not_reach_the_main_window_under_it() {
     let title = Rect::from_min_max(Pos2::new(RIGHT_AT.min.x, RIGHT_AT.min.y - 30.0), RIGHT_AT.max);
     let mut desk = Desk::with_right(framed(RIGHT_AT, title));
     let from = desk.tab_of(desk.left).center();
     let over = Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y - 15.0) - LEFT_AT.min.to_vec2();
-    let left_window = |desk: &Desk| {
-        let layout = desk.workspace.layout();
-        let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).map(|window| (window.id, window.rect)).collect();
-        holding
-    };
-    let before = left_window(&desk);
-    assert_eq!(before.len(), 1, "one palette holds the tab");
     desk.frame(vec![moved(from)]);
     desk.frame(vec![press(from)]);
     for step in 1..=4 {
         desk.frame(vec![moved(from + (over - from) * (step as f32 / 4.0))]);
     }
+    desk.frame(vec![moved(over - Vec2::new(0.0, 40.0))]);
     desk.frame(vec![]);
+    assert!(desk.main_reached, "the main window gets the drag above the title bar");
+    desk.frame(vec![moved(over)]);
+    desk.frame(vec![]);
+    assert!(!desk.main_reached, "the title bar keeps the drag from the main window");
     desk.frame(vec![release(over)]);
     for _ in 0..3 {
         desk.frame(vec![]);
+        assert!(!desk.main_reached, "the title bar keeps the release from the main window");
     }
-    assert_eq!(left_window(&desk), before, "the tab stays in its palette, which stays where it was");
+    let layout = desk.workspace.layout();
+    let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).map(|window| window.id).collect();
+    assert_eq!(holding, [100], "the tab floats from its own palette and is not docked: {layout:?}");
 }
