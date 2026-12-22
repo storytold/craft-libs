@@ -588,6 +588,8 @@ struct GroupNode {
     blend: BlendMode,
     isolated: bool,
     knockout: bool,
+    /// A soft mask acts on the finished group.
+    masked: bool,
     /// [`is_plain`].
     plain: bool,
     /// The shapes of every leaf inside, which come in this range by construction.
@@ -744,6 +746,7 @@ impl<'a> Builder<'a> {
                         blend: g.blend,
                         isolated: g.isolated,
                         knockout: g.knockout,
+                        masked: g.mask.is_some(),
                         plain: is_plain(item),
                         shapes: start..self.shapes.len(),
                         children,
@@ -783,7 +786,7 @@ impl Composer<'_> {
 
     /// Adds what the shapes of `n` that show hold to `out`. Returns whether nothing under `n`
     /// shows. An opaque element hides the earlier ones of its own group whatever the group
-    /// composites like, and in a knockout group so does any element.
+    /// composites like and is masked by, and in a knockout group so does any element.
     fn shown<'l>(&self, n: &Node, leaves: &'l [Leaf], out: &mut Vec<&'l Leaf>) -> bool {
         if !self.covers(n) {
             return false;
@@ -793,9 +796,10 @@ impl Composer<'_> {
                 out.push(leaf);
                 leaf.hides
             }),
+            Node::Group(g) if g.opacity <= 0.0 => false,
             Node::Group(g) => {
                 let mut covering = g.children.iter().rev().filter(|c| self.covers(c)).take(if g.knockout { 1 } else { usize::MAX });
-                covering.any(|c| self.shown(c, leaves, out)) && g.opacity >= 1.0 && g.blend == BlendMode::Normal
+                covering.any(|c| self.shown(c, leaves, out)) && g.opacity >= 1.0 && g.blend == BlendMode::Normal && !g.masked
             }
         }
     }
