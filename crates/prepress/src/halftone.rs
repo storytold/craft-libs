@@ -14,17 +14,18 @@
 //! A cell has few pixels. Where cells line up with the pixel grid they would all ink the same
 //! ones, and a tint would round to the levels one cell can show. That happens at multiples of 90°
 //! when a cell is a whole number of pixels, and at 45° when it is a multiple of 1/√2 pixels. So
-//! each cell is moved by up to half a pixel along and across the screen angle, by amounts that
-//! depend only on its place in the screen, and tints average out over many cells. Rows of lines
-//! move as a whole, to keep the lines straight.
+//! each cell is moved along and across the screen angle by up to half the width a pixel has in
+//! that direction (half a pixel at 90°, 0.71 pixels at 45°), by amounts that depend only on its
+//! place in the screen, and tints average out over many cells. Rows of lines move as a whole, to
+//! keep the lines straight, and by up to half a pixel at any angle.
 //!
 //! Measured for tints from 10 to 90%, in points of ink:
 //!
 //! - 75 lpi at 600 dpi and 90° (8 pixels a cell), over 480 × 480 pixels: round and square dots are
 //!   within 0.1, against 10.7 and 16.6 if the cells stayed put. Lines are within 1.7, and within
 //!   0.2 over 2400 × 2400 pixels.
-//! - 45° with cells of 12/√2 pixels: round dots are within 0.7, square ones within 2.8, against
-//!   15.1 and 14.5. Some error stays however large the area.
+//! - 45° with cells of 12/√2 pixels, over 480 × 480 pixels: round and square dots are within 0.1,
+//!   against 15.1 and 14.5. Lines are within 0.7, and within 1.1 over 2400 × 2400 pixels.
 //! - Upright lines at 8 pixels a cell: strips 8 lines wide differ by up to 7.8 from each other, as
 //!   each line is a whole number of pixels thick.
 
@@ -85,15 +86,19 @@ impl DotShape {
         }
     }
 
-    /// (`u`, `v`), in cells, with its cell moved by up to half a pixel each way; `pixel` is the
-    /// size of a pixel in cells.
-    fn moved(self, u: f64, v: f64, pixel: f64) -> (f64, f64) {
+    /// (`u`, `v`), in cells, with its cell moved. `pixel` is the side of a pixel in cells, and
+    /// `width` how wide a pixel is along the screen's axes, which is its diagonal at 45°.
+    fn moved(self, u: f64, v: f64, pixel: f64, width: f64) -> (f64, f64) {
         let (i, j) = (u.floor(), v.floor());
         // A row or a column of cells that moved together would print as a streak. Lines move
         // whole, though, so that they stay straight.
-        let (along, across) = if self == Self::Line { (0.0, 0.0) } else { (j * ALONG_STEP, i * ACROSS_STEP) };
+        //
+        // Dots move over a pixel's width along the axes, because that is a whole number of the
+        // steps pixels make there at 0°, 45° and 90°, where cells can line up with them. The side
+        // of a pixel is 1.41 steps at 45°, and moving over that favours some tints for good.
+        let (along, across, range) = if self == Self::Line { (0.0, 0.0, pixel) } else { (j * ALONG_STEP, i * ACROSS_STEP, width) };
         // Squared, because multiples of the cell's own number fall into step with some cell sizes.
-        let by = |spread: f64| (spread - spread.floor() - 0.5) * pixel;
+        let by = |spread: f64| (spread - spread.floor() - 0.5) * range;
         (u + by(i * i * SQUARE_STEP + along), v + by(j * j * SQUARE_STEP + across))
     }
 
@@ -266,7 +271,7 @@ impl Screen {
             255 => true,
             _ => {
                 let (u, v) = (x * self.cos + y * self.sin, y * self.cos - x * self.sin);
-                let (u, v) = self.shape.moved(u, v, self.pixel);
+                let (u, v) = self.shape.moved(u, v, self.pixel, self.cos.abs() + self.sin.abs());
                 self.shape.threshold(u, v) < cuts[usize::from(tint)]
             }
         }
@@ -363,6 +368,16 @@ mod tests {
                 assert_eq!(share(screen(angle, shape), 20, 20, 0), 0.0, "{shape:?}: paper stays empty");
                 assert_eq!(share(screen(angle, shape), 20, 20, 255), 100.0, "{shape:?}: a solid stays solid");
             }
+        }
+    }
+
+    #[test]
+    fn square_dots_keep_their_tone_at_45_degrees_with_cells_on_the_pixel_grid() {
+        // Cells of 12/√2 pixels.
+        let screen = Screen::new(600.0, 50.0 * 2.0_f64.sqrt(), 45.0).unwrap().with_shape(DotShape::Square);
+        for tint in [26, 77, 128, 179, 230] {
+            let (got, wanted) = (share(screen, 160, 160, tint), 100.0 * f64::from(tint) / 255.0);
+            assert!((got - wanted).abs() <= 1.0, "{wanted:.1}% inks {got:.1}%");
         }
     }
 
