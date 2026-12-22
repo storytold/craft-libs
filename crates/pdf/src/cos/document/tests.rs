@@ -2576,6 +2576,47 @@ fn the_chain_row_limit_counts_rows_an_xref_stream_index_repeats() {
     assert!(detail.contains("more than 7 entries"), "{detail}");
 }
 
+/// Each section decodes 20 rows, twice over because of its two filters, but its `/Index` lists one,
+/// so the rows listed never reach the limit. The chain's decoded bytes are limited as well, in both
+/// readers.
+#[test]
+fn a_chain_whose_streams_decode_more_than_they_list_is_refused() {
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for body in ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"] {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).as_bytes());
+    }
+    let hex = |data: &[u8]| data.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut prev = String::new();
+    for (num, listed) in [(3, 1), (4, 2), (5, 3)] {
+        offsets.push(bytes.len());
+        let mut rows = vec![1u8];
+        rows.extend_from_slice(&u32::try_from(offsets[listed - 1]).unwrap().to_be_bytes());
+        rows.push(0);
+        rows.resize(20 * 6, 0);
+        let rows = hex(hex(&rows).as_bytes());
+        bytes.extend_from_slice(
+            format!(
+                "{num} 0 obj\n<< /Type /XRef /Size 6 /Root 1 0 R /W [1 4 1] /Index [{listed} 1]{prev} /Filter [/ASCIIHexDecode /ASCIIHexDecode] /Length {} >>\nstream\n{rows}\nendstream\nendobj\n",
+                rows.len()
+            )
+            .as_bytes(),
+        );
+        prev = format!(" /Prev {}", offsets[num - 1]);
+    }
+    bytes.extend_from_slice(format!("startxref\n{}\n%%EOF\n", offsets[4]).as_bytes());
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
+
+    let materialized = |rows| doc.read_xref_chain_materialized_with_limit(&mut Vec::new(), rows);
+    let compact = |rows| doc.read_compact_xref_chain(&mut Vec::new(), reader::ChainDecode::new(rows));
+    assert_eq!(materialized(100).unwrap().0.len(), 3);
+    assert!(matches!(compact(100), Ok(Some(_))));
+    assert!(matches!(materialized(10), Err(CosError::Syntax { .. } | CosError::Filter(_))));
+    assert!(!matches!(compact(10), Ok(Some(_))));
+}
+
 #[test]
 fn a_stream_whose_length_is_itself_and_never_ends_loads_quickly() {
     // From the nightly fuzz job: `6 0 obj << /Length 6 0 R >> stream` with no `endstream`

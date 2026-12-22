@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: a crafted cross-reference chain can't decode terabytes
+
+- The cross-reference streams of one PDF share one limit on what they decode, every filter stage counted. Each of up to 10,000 sections could decode about 200 MB while its `/Index` listed one entry. A file past the limit is rebuilt from its object headers, as one that lists too many entries already was.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
