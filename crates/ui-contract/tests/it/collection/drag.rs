@@ -7,12 +7,13 @@ use super::table::Table;
 use craft_behavior::{ItemSource, Selection, SelectionModel};
 use craft_ui::contract::{
     Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, PendingDrop, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _,
+    ShowCollection as _, ShowContainer as _, scroll_position,
 };
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, input, pointer, trial};
 use craft_ui_test_kit::body::Slab;
-use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
@@ -98,6 +99,16 @@ fn pull(frames: &mut Frames, from: Pos2, to: Pos2, show: &mut impl FnMut(&mut Ui
         frames.frame(vec![pointer::moved(from + (to - from) * (step as f32 / 3.0))], &mut *show);
     }
     frames.idle(2, &mut *show);
+}
+
+/// How far `body` has scrolled sideways, now and after each of `n` frames in which the pointer rests.
+fn resting(frames: &mut Frames, body: Id, n: usize, show: &mut impl FnMut(&mut Ui)) -> Vec<f64> {
+    let mut offsets = vec![scroll_position(&frames.ctx, body).x];
+    for _ in 0..n {
+        frames.idle(1, &mut *show);
+        offsets.push(scroll_position(&frames.ctx, body).x);
+    }
+    offsets
 }
 
 /// Releases at `at`, then a frame with no input.
@@ -300,6 +311,49 @@ fn a_drag_held_at_a_scroll_bodys_edge_scrolls_it_once_per_frame() {
     let moved = inner.scrolled() - before;
     assert!(held(moved), "the table scrolls its own rows {EDGE_STEP} a frame, not {moved} in {HELD} frames");
     assert!((lines[1].get() - rest.0).abs() < 0.5, "the panel around the table does not step too: {} -> {}", rest.0, lines[1].get());
+}
+
+/// A drag held at the side edge of a body that scrolls sideways brings in the content hidden past that edge: past the
+/// right one when the body flows left to right, by the interface or by an axis that keeps that order (`ltr_axis`), and
+/// past the left one when it flows right to left.
+#[trial]
+fn a_drag_held_at_the_side_edge_of_a_horizontal_body_scrolls_on_past_that_edge() {
+    for (direction, kept, edge_on_right) in [(Direction::Ltr, false, true), (Direction::Rtl, true, true), (Direction::Rtl, false, false)] {
+        let (scene, source) = (Scene::default(), Count(5));
+        let body = Id::unique("sideways body");
+        // Beside the table: the table scrolls its own rows for a drag held below them.
+        let panel = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), PANEL);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            show_table(ui, reorderable(), &source, &scene);
+            in_region(ui, panel, |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        let slab = Slab::new(ContainerProps::new().scroll(Scroll::horizontal())).id(body);
+                        let slab = if kept { slab.ltr_axis() } else { slab };
+                        slab.show(ui, |ui, _| {
+                            // Taller than half the panel, so the drag is held over the body's view.
+                            Block::new(Vec2::new(1000.0, 160.0)).show(ui);
+                        });
+                    },
+                );
+            });
+        };
+        frames.idle(3, &mut show);
+        let at = |x: f32| Pos2::new(x, panel.center().y);
+        let (on, back) =
+            if edge_on_right { (at(panel.right() - 5.0), at(panel.left() + 5.0)) } else { (at(panel.left() + 5.0), at(panel.right() - 5.0)) };
+        pull(&mut frames, scene.row(2).center(), on, &mut show);
+        let on_offsets = resting(&mut frames, body, HELD, &mut show);
+        assert!(on_offsets.is_sorted_by(|a, b| a < b), "{direction:?}, kept {kept}: a drag held at the edge scrolls on: {on_offsets:?}");
+        frames.frame(vec![pointer::moved(back)], &mut show);
+        let back_offsets = resting(&mut frames, body, HELD / 2, &mut show);
+        assert!(back_offsets.is_sorted_by(|a, b| a > b), "{direction:?}, kept {kept}: one held at the other edge scrolls back: {back_offsets:?}");
+        assert!(back_offsets.last() < on_offsets.last(), "{direction:?}, kept {kept}: the turn scrolls back: {on_offsets:?}, {back_offsets:?}");
+        let_go(&mut frames, back, &mut show);
+    }
 }
 
 /// A press-drag with the secondary or the middle button on a row moves nothing; the primary one reorders.

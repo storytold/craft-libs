@@ -576,6 +576,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let placed = known.placed.clone();
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
+        let height_key = layout.height_cache_key();
         // What this pass measured of the rows it builds, before any of them is built: (width and height, widths).
         // Section stops build no item row, so they take no place among the item keys.
         let hashes: Vec<Option<u64>> =
@@ -583,7 +584,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let fresh: Vec<(Option<Vec2>, Option<Vec2>)> = rows::measured_this_pass(&ctx, id, |fresh| {
             hashes
                 .iter()
-                .map(|hash| hash.map_or((None, None), |hash| (fresh(rows::measured_id(id, hash)), fresh(rows::measured_width_id(id, hash)))))
+                .map(|hash| {
+                    hash.map_or((None, None), |hash| (fresh(rows::measured_id(id, hash, height_key)), fresh(rows::measured_width_id(id, hash))))
+                })
                 .collect()
         });
         let mut row_groups = Vec::with_capacity(order.len());
@@ -773,11 +776,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         let size = item.measure_in(measure_ui, Proposal::Width(row.width()));
                         let measured = size.y;
                         #[cfg(feature = "testing")]
-                        crate::runtime::measure::count_row_measure(&ctx, rows::measured_id(id, item_hash));
+                        crate::runtime::measure::count_row_measure(&ctx, rows::measured_id(id, item_hash, height_key));
                         if detail.is_some() {
                             leaf_height = Some(measured);
                         } else {
-                            rows::record_measure(&ctx, id, rows::measured_id(id, item_hash), Vec2::new(row.width(), measured));
+                            rows::record_measure(&ctx, id, rows::measured_id(id, item_hash, height_key), Vec2::new(row.width(), measured));
                             if measured_size.is_some_and(|before| (before.y - measured).abs() > tolerance) {
                                 layout_memory::ask_discard(&ctx);
                             }
@@ -820,7 +823,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     body_ui.set_clip_rect(clip);
                     body(&mut body_ui);
                     let total = leaf.height() + body_ui.min_rect().height();
-                    rows::record_measure(&ctx, id, rows::measured_id(id, item_hash), Vec2::new(row.width(), total));
+                    rows::record_measure(&ctx, id, rows::measured_id(id, item_hash, height_key), Vec2::new(row.width(), total));
                     if (total - row.height()).abs() > tolerance {
                         Arc::make_mut(&mut layout).set_height(at, total);
                         // The rows after this one were placed by the old height: the frame's discard pass places them by the new one.
@@ -1950,6 +1953,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             layout.set_columns(&self.header.columns(width));
         }
         let ctx = ui.ctx();
+        let height_key = layout.height_cache_key();
         // The rows out of view are read without recording their keys: only the rows a pass builds take places.
         // The held keys are taken out of memory once for all the rows, and only the rows the layout asks for are hashed.
         let source = &*self.source;
@@ -1957,14 +1961,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && source.revision().is_some_and(|revision| {
                 layout.measured_indexed(&mut || {
                     rows::measured_heights(ctx, id, |height| {
-                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash)))
+                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash, height_key)))
                     })
                 })
             });
         super::members::with_item_hashes(ctx, id, |hash| {
             let hash = |at: usize| hash(&source.key(at));
             if !restored {
-                rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at)))));
+                rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at), height_key))));
             }
             rows::restore_fits(ctx, id, &mut layout, source.len(), hash);
             if layout.auto_widths() {
