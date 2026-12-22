@@ -594,12 +594,10 @@ fn sample_text_select(
     words: &FontPickerWords,
 ) {
     let Some(chosen) = chosen else { return };
-    let entries: Vec<Entry<String>> = texts.iter().map(|text| Entry::new(text.key.to_owned(), text.label.clone())).collect();
-    let mut picked = chosen.key.to_owned();
-    Select::new(words.sample_text.clone(), Bind::bound(&mut picked), &entries).show(ui);
-    if picked != chosen.key {
-        *key = Some(picked);
-    }
+    let entries: Vec<Entry<Option<String>>> = texts.iter().map(|text| Entry::new(Some(text.key.to_owned()), text.label.clone())).collect();
+    // Show the fallback when the stored key is absent or unavailable, without replacing it on open.
+    // Binding the actual key also commits an explicit pick of that fallback.
+    Select::new(words.sample_text.clone(), Bind::bound(key), &entries).unlisted_label(chosen.label.clone()).show(ui);
 }
 
 /// One Appearance choice: its name, then a dropdown of Any and each of `choices` named by it. Any clears `slot`.
