@@ -5,7 +5,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ## Unreleased
 
 ### craft-docx: a comment on a point keeps its place
-- A comment with a reference but no range around any text, as LibreOffice writes one, is read with an empty range at its reference. Before it had an end and no start, so ODT, RTF and other exports left it out.
+- A comment with a reference but no range around any text, as LibreOffice writes one, is read with an empty range at its reference. Before it had an end and no start, so saving as ODT left it out.
 
 ### craft-pathops: a point inside a thin curved wall
 
