@@ -163,20 +163,20 @@ fn a_container_that_fills_a_scrolled_stack_keeps_its_footer_inside_it_and_in_the
 }
 
 /// A `Stretch`'s ideal width, least width and height.
-const IDEAL: f32 = 300.0;
+pub(super) const IDEAL: f32 = 300.0;
 const LEAST: f32 = 40.0;
-const LINE: f32 = 20.0;
+pub(super) const LINE: f32 = 20.0;
 
 /// How many measures of each proposal a `Stretch` answered in measuring runs.
 #[derive(Default)]
-struct Asked {
+pub(super) struct Asked {
     ideal: Cell<usize>,
     min: Cell<usize>,
 }
 
 /// A leaf `IDEAL` wide that narrows to `LEAST`, whatever its room; it counts the measures it answers in measuring runs.
 #[derive(Component)]
-struct Stretch<'a> {
+pub(super) struct Stretch<'a> {
     #[common]
     common: Common,
     seen: &'a RefCell<Seen>,
@@ -185,7 +185,7 @@ struct Stretch<'a> {
 }
 
 impl<'a> Stretch<'a> {
-    fn new(seen: &'a RefCell<Seen>, asked: &'a Asked) -> Self {
+    pub(super) fn new(seen: &'a RefCell<Seen>, asked: &'a Asked) -> Self {
         Stretch { common: Common::new(), seen, asked, track_input: false }
     }
 }

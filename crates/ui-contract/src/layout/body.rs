@@ -1796,6 +1796,10 @@ fn measure_shrinking<R>(
     // A row that is the first control under a label holds every control the label's placement must leave room for.
     let labelled = scope::label_awaiting_min(&ctx);
     let mut rounds = 0_usize;
+    // The units of the first count, skipped ones included, and so the most rounds: each one counts at least one more
+    // unit that count skipped. Taken once, for a body that adds units as it is counted would raise it every round, and
+    // each round can also run the leasts' probe.
+    let mut most_rounds = None;
     let (inner, rect, leaves, fixed, fills, again, no_room) = loop {
         let (inner, rect, mut leaves, fixed, fills, probe, again, no_room, counted) = crate::contract::keeping_ids(&ctx, || {
             let mut first = laid_out_child(ui, layout);
@@ -1819,7 +1823,7 @@ fn measure_shrinking<R>(
             // Without a probe the step is settled here, so whether the row counts again further is known: a sweep it
             // counts again only for that gives its ids back for the next round's. One the round cap stops at is kept.
             let counted = (!probe).then(|| if scrolls { reach_of(&ctx, id, &leaves) } else { 0.0 });
-            let recounts = counted.is_some_and(|further| further > reach.get() && rounds < leaves.len());
+            let recounts = counted.is_some_and(|further| further > reach.get() && rounds < *most_rounds.get_or_insert(leaves.len()));
             ((inner, rect, leaves, fixed, fills, probe, again, no_room, counted), probe || again || no_room || recounts)
         });
         // An enclosing row's counting sweep also receives the report and will sweep its units at their assigned widths.
@@ -1848,12 +1852,12 @@ fn measure_shrinking<R>(
         if further <= reach.get() {
             break (inner, rect, leaves, fixed, fills, again, no_room);
         }
-        // Each round counts at least one more skipped unit, so there are no more rounds than units. The cap is for a
-        // row whose units report other widths each round: it shows the last round's widths, where an unbounded loop
-        // would hang the app.
+        // The cap is for a row whose units report other widths, or whose body adds units, each round: it shows the last
+        // round's widths, where an unbounded loop would hang the app.
         rounds += 1;
-        if rounds > leaves.len() {
-            debug_assert!(false, "the row {id:?} still counts further ({further} past its view) after {rounds} rounds of {} units", leaves.len());
+        let most = *most_rounds.get_or_insert(leaves.len());
+        if rounds > most {
+            debug_assert!(false, "the row {id:?} still counts further ({further} past its view) after {rounds} rounds of {most} units");
             break (inner, rect, leaves, fixed, fills, again, no_room);
         }
         reach.set(further);
