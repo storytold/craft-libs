@@ -281,9 +281,11 @@ impl Writer<'_> {
         let docpr = self.next_docpr();
         let link = Self::drawing_link(props, rels);
         let name = format!("Picture {docpr}");
-        // The effect extent leaves room for the shadow and glow, as a shape's does.
+        // The effect extent leaves room for the shadow and glow, as a shape's does, on the sides
+        // the picture's turn carries a shadow that turns with it to.
         let mut float = float.clone();
-        for (e, room) in float.effect.iter_mut().zip(fx.shape_effects().extent()) {
+        let room = fx.shape_effects().extent_turned(float.spin());
+        for (e, room) in float.effect.iter_mut().zip(room) {
             *e = craft_wordmodel::geom::finite(*e).max(room);
         }
         let float = &float;

@@ -5803,6 +5803,37 @@ fn a_picture_keeps_its_shadow_and_glow_and_their_room_through_a_save() {
     }
 }
 
+/// A turned or mirrored picture saves its shadow's room on the side of the page the shadow falls
+/// on: where the turn carries a shadow that turns with its shape (`rotWithShape`, on when absent,
+/// ECMA-376 Part 1 §20.1.8.45), and where it pointed for one that stays with the page.
+#[test]
+fn a_turned_picture_s_shadow_room_is_on_the_side_its_shadow_falls() {
+    // A square, so the turn itself needs no room, with a shadow cast to the shape's right.
+    let saved = |xfrm: &str, shadow: &str| {
+        let body = format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:effectLst><a:outerShdw dist="127000" dir="0" {shadow}><a:srgbClr val="203040"/></a:outerShdw></a:effectLst></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        );
+        let file = docx(&body, &[("rId1", "image", "media/marker.png")], &[("word/media/marker.png", "synthetic")]);
+        let xml = text(&unzip(&craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap()), "word/document.xml");
+        ["l", "t", "r", "b"].map(|side| {
+            let v = attr_values(&xml, "wp:effectExtent", side);
+            assert_eq!(v.len(), 1, "{xml}");
+            v[0].parse::<f32>().unwrap()
+        })
+    };
+    let only = |room: [f32; 4], side: usize, what: &str| {
+        for (i, r) in room.into_iter().enumerate() {
+            assert_eq!(r > 0.0, i == side, "{what}: {room:?}");
+        }
+    };
+    only(saved(r#"rot="5400000""#, ""), 3, "a quarter turn carries the shadow down");
+    only(saved(r#"rot="5400000""#, r#"rotWithShape="1""#), 3, "a quarter turn carries the shadow down");
+    only(saved(r#"rot="5400000""#, r#"rotWithShape="0""#), 2, "a shadow that does not turn stays right");
+    only(saved(r#"flipH="1""#, ""), 0, "a mirrored picture's shadow falls left");
+    only(saved(r#"flipH="1""#, r#"rotWithShape="0""#), 2, "a shadow that does not turn stays right");
+    only(saved("", ""), 2, "an unturned picture's shadow falls right");
+}
+
 /// An effect whose colour does not resolve (a placeholder colour outside a theme's style, an
 /// unknown preset) falls back to the default colour but keeps the transparency it states.
 #[test]
