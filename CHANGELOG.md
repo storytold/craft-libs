@@ -4,15 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: a user palette file for release builds
+### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
-- `craft_ui::style::palette_file` reads `$XDG_CONFIG_HOME/<app>/theme.json` (`$HOME/.config` when `XDG_CONFIG_HOME` is unset, empty or relative): token names
-  to `"#rrggbb"`, `"#rrggbbaa"` or numbers, applied over an app's preset tokens through the app's own
-  `PaletteTokens` impl. Unknown keys and invalid values are reported and ignored; `{}` or no file changes nothing.
-  `ContrastPair`s (4.5:1 text, 3:1 glyphs) refuse overrides that would make a pair unreadable.
-  `PaletteWatcher` polls the file's modification time once a second and returns freshly built tokens on a change; `reapply()` forces the next `update` after an app changes preset.
-  Native only. Additive: nothing in an app changes until it adopts it (storytold/craft-libs#599, points 1 to 4).
-  The format is in `docs/suite-themes.md`.
+- `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
+  footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
+  buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
+  was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
@@ -1416,6 +1413,16 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-ui-contract: a user palette file for release builds
+
+- `craft_ui::style::palette_file` reads `$XDG_CONFIG_HOME/<app>/theme.json` (`$HOME/.config` when `XDG_CONFIG_HOME` is unset, empty or relative): token names
+  to `"#rrggbb"`, `"#rrggbbaa"` or numbers, applied over an app's preset tokens through the app's own
+  `PaletteTokens` impl. Unknown keys and invalid values are reported and ignored; `{}` or no file changes nothing.
+  `ContrastPair`s (4.5:1 text, 3:1 glyphs) refuse overrides that would make a pair unreadable.
+  `PaletteWatcher` polls the file's modification time once a second and returns freshly built tokens on a change; `reapply()` forces the next `update` after an app changes preset.
+  Native only. Additive: nothing in an app changes until it adopts it (storytold/craft-libs#599, points 1 to 4).
+  The format is in `docs/suite-themes.md`.
 
 ## v0.1.0 — 2026-10-12
 
