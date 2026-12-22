@@ -173,6 +173,24 @@ fn graphic_default_style_mirror_is_inherited_and_can_be_cancelled_across_regener
     assert_eq!(flips(&import(&reexported).unwrap()), [(true, false), (false, false)]);
 }
 
+/// Picture mirroring resolves past the 16-style `Styles::chain` cap, while a nearer `none` wins.
+#[test]
+fn picture_mirror_resolves_past_16_style_ancestors() {
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 64]].concat();
+    let mut auto =
+        String::from(r#"<style:style style:name="s0" style:family="graphic"><style:graphic-properties style:mirror="horizontal"/></style:style>"#);
+    for i in 1..=20 {
+        auto.push_str(&format!(r#"<style:style style:name="s{i}" style:family="graphic" style:parent-style-name="s{}"/>"#, i - 1));
+    }
+    auto.push_str(r#"<style:style style:name="cancelled" style:family="graphic" style:parent-style-name="s20"><style:graphic-properties style:mirror="none"/></style:style>"#);
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text><text:p><draw:frame draw:style-name="s20" text:anchor-type="as-char" svg:width="2in" svg:height="1in"><draw:image xlink:href="Pictures/a.png"/></draw:frame><draw:frame draw:style-name="cancelled" text:anchor-type="as-char" svg:width="2in" svg:height="1in"><draw:image xlink:href="Pictures/a.png"/></draw:frame></text:p></office:body></office:document-content>"#
+    );
+    let d = import(&zip_of(&[("content.xml", content.as_bytes()), ("Pictures/a.png", &png)])).unwrap();
+    let flips: Vec<_> = placed(&d).into_iter().map(|(_, _, flips, _)| flips).collect();
+    assert_eq!(flips, [(true, false), (false, false)]);
+}
+
 #[test]
 fn hostile_transforms_do_not_panic() {
     for t in [

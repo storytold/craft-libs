@@ -1640,9 +1640,22 @@ impl Styles {
         self.chain(name).iter().filter_map(|(_, s)| s.graphic.as_ref()).fold(super::frames::Graphic::default(), |g, p| g.or(p))
     }
 
-    /// Mirroring from `<style:default-style style:family="graphic">`, if stated.
-    pub(super) fn default_graphic_mirror(&self) -> Option<(bool, bool)> {
-        self.default_graphic.mirror
+    /// A frame's mirroring (`style:mirror`) across its full graphic style chain (nearest explicit
+    /// value, including `none`), falling back to `<style:default-style style:family="graphic">`.
+    pub(super) fn frame_mirror(&self, name: Option<&str>) -> (bool, bool) {
+        let mut seen = std::collections::HashSet::new();
+        let mut cur = name;
+        while let Some(n) = cur {
+            if !seen.insert(n) {
+                break;
+            }
+            let Some(s) = self.map.get(n) else { break };
+            if let Some(m) = s.graphic.as_ref().and_then(|g| g.mirror) {
+                return m;
+            }
+            cur = s.parent.as_deref();
+        }
+        self.default_graphic.mirror.unwrap_or_default()
     }
 
     /// The graphic properties of drawing shape style `name` (none stated: the default style's),

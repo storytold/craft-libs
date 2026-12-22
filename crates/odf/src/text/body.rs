@@ -1638,7 +1638,7 @@ impl Body<'_> {
                 self.frame_look = g.look(h.is_none(), &self.styles.defs);
                 self.frame_name = get(a, "draw:name").map(|n| n.chars().take(256).collect());
                 self.frame_clip = g.clip;
-                self.frame_mirror = g.mirror.or_else(|| self.styles.default_graphic_mirror()).unwrap_or_default();
+                self.frame_mirror = self.styles.frame_mirror(get(a, "draw:style-name"));
             }
             "image" | "object" | "object-ole" | "desc" | "title" | "contour-polygon" => self.frame_part(q, a),
             // A columned section (ODF 1.3 §5.4) is a continuous section with its columns.
