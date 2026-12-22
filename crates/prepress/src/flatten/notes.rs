@@ -1,5 +1,5 @@
 //! What the page reader knows and a [`DisplayList`](super::DisplayList) doesn't say: which fills
-//! are outlined strokes, and which images are sampled shadings.
+//! are outlined strokes, which images are sampled shadings, and which images fade.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -27,12 +27,14 @@ pub(super) struct PageNotes {
     /// Samples of the images read from shadings, by address. Holding them keeps the addresses
     /// from being used again.
     shadings: HashMap<usize, Arc<[u8]>>,
+    /// Soft masks of images that fade ([`fades`]), by address, held likewise.
+    fading: HashMap<usize, Arc<[u8]>>,
 }
 
 impl PageNotes {
     /// Notes that take strokes when `strokes`.
     pub fn new(strokes: bool) -> Self {
-        Self { strokes: strokes.then(HashMap::new), shadings: HashMap::new() }
+        Self { strokes: strokes.then(HashMap::new), shadings: HashMap::new(), fading: HashMap::new() }
     }
 
     /// Notes that `outline` (page space) is `path` stroked with `style`. A stroke whose
@@ -64,6 +66,22 @@ impl PageNotes {
     pub fn is_shading(&self, samples: &Arc<[u8]>) -> bool {
         self.shadings.contains_key(&address(samples))
     }
+
+    /// Notes that an image's soft mask fades.
+    pub fn add_fading(&mut self, smask: &Arc<[u8]>) {
+        self.fading.insert(address(smask), smask.clone());
+    }
+
+    /// Whether an image's soft mask is noted as one that fades.
+    pub fn is_fading(&self, smask: &Arc<[u8]>) -> bool {
+        self.fading.contains_key(&address(smask))
+    }
+}
+
+/// Whether `alpha` changes from pixel to pixel by more than on and off: one opacity everywhere
+/// doesn't, nor does a shape cut out with hard edges.
+pub(super) fn fades(alpha: &[u8]) -> bool {
+    alpha.iter().any(|a| !matches!(a, 0 | 255)) && alpha.windows(2).any(|w| w[0] != w[1])
 }
 
 fn address(samples: &Arc<[u8]>) -> usize {

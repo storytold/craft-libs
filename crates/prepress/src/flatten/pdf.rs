@@ -54,7 +54,7 @@ use crate::cms::{ProfileError, srgb8_to_lab};
 use crate::ink::{Alternate, Ink, InkColor, InkId, InkSet, Overprint, Process, Spot};
 use crate::plates::{self, Conversion, Fallback};
 
-use super::notes::PageNotes;
+use super::notes::{PageNotes, fades};
 
 /// Curve flattening tolerance of outlined strokes, in points.
 const STROKE_TOLERANCE: f64 = 0.01;
@@ -839,6 +839,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         if matches!(im.space, InkSpace::Cmyk { converted: true }) {
             self.shared.report.converted_images += 1;
         }
+        let fading = im.alpha.as_ref().is_some_and(|a| fades(&a.data));
         let smask = im.alpha.map(|a| {
             if (a.width as usize, a.height as usize) == (w, h) {
                 a.data
@@ -847,7 +848,10 @@ impl<'s, 'a> Reader<'s, 'a> {
                 shade::resample(&a.data, (a.width as usize, a.height as usize), (w, h))
             }
         });
-        let smask = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(Arc::from);
+        let smask: Option<Arc<[u8]>> = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(Arc::from);
+        if let (true, Some(smask)) = (fading, &smask) {
+            self.shared.notes.add_fading(smask);
+        }
         let (sx, sy) = im.scale_factors;
         let transform = transform * Affine::scale_non_uniform(w as f64 * f64::from(sx), h as f64 * f64::from(sy));
         let (op, _, _) = self.overprint;

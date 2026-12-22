@@ -35,7 +35,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-prepress: flattener settings per page
 
 - `flatten::flatten_pages` flattens a list of pages, each with its own `FlattenSettings`:
-  - `gradient_dpi`: the resolution of pictures a gradient, mesh or function-based shading reaches;
+  - `gradient_dpi`: the resolution of pictures a gradient, mesh or function-based shading reaches, or a
+    soft mask fades (shadows, glows, feathered edges);
   - `keep_strokes`: a stroke no region cuts stays a stroke with its width, caps, joins and dashes;
   - `clip_regions: false`: a picture fills its region's rectangle and replaces the art under it;
   - `outline_text`: text on a page where something was flattened becomes outlines;
