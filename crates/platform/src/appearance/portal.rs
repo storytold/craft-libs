@@ -897,8 +897,6 @@ mod tests {
         /// Whether calls for the caret's keys wait in `held` instead of being answered.
         holds_caret: Cell<bool>,
         held: std::cell::RefCell<Vec<zbus::Message>>,
-        /// Whether the watcher gave up on `ReadOne` for a caret key and went on to `Read`.
-        caret_timed_out: Cell<bool>,
         shared: Shared,
         wakes: async_channel::Receiver<()>,
     }
@@ -920,8 +918,6 @@ mod tests {
                 }
                 let (_, key): (String, String) = call.body().deserialize()?;
                 if self.holds_caret.get() && [CARET_KEY, CARET_TIME_KEY].contains(&key.as_str()) {
-                    let legacy = call.header().member().is_some_and(|member| member.as_str() == "Read");
-                    self.caret_timed_out.set(self.caret_timed_out.get() || legacy);
                     self.held.borrow_mut().push(call);
                 } else {
                     self.answer(&call).await?;
@@ -969,15 +965,7 @@ mod tests {
                 }),
             );
             shared.gnome = gnome;
-            let portal = Portal {
-                connection: portal?,
-                has,
-                holds_caret: Cell::new(holds_caret),
-                held: Default::default(),
-                caret_timed_out: Cell::new(false),
-                shared,
-                wakes,
-            };
+            let portal = Portal { connection: portal?, has, holds_caret: Cell::new(holds_caret), held: Default::default(), shared, wakes };
             // The fallbacks count as used, so the test never runs this system's `gsettings`.
             let mut fallbacks = super::Fallbacks {
                 theme_used: true,
@@ -1028,19 +1016,20 @@ mod tests {
         assert!(connected, "a session that is followed counts as connected");
         Ok(())
     }
-    // A portal slow to answer for the caret doesn't hold the theme back, and the caret still comes.
+    // A portal slow to answer for the caret doesn't hold the theme back, and the caret still comes. A theme that waited
+    // for the caret would come only after the caret's calls were given up, and answering them then gives no caret.
     #[test]
     fn the_theme_does_not_wait_for_the_carets_keys() -> Result<(), Box<dyn std::error::Error>> {
-        let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(true)), (GNOME, CARET_TIME_KEY, Value::I32(1800))];
-        let ((timed_out, early), _) = with_portal(true, has, true, async |portal| {
+        // The unusual cycle avoids matching the host's gsettings fallback.
+        let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(true)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
+        let (early, _) = with_portal(true, has, true, async |portal| {
             portal.until(|shared| shared.get() == Some(Theme::Dark)).await;
-            let at_theme = (portal.caret_timed_out.get(), caret(&portal.shared));
+            let at_theme = caret(&portal.shared);
             portal.release_caret().await?;
-            portal.until(|shared| caret(shared) == CaretBlink::from_millis(900, 900)).await;
+            portal.until(|shared| caret(shared) == CaretBlink::from_millis(923, 923)).await;
             Ok(at_theme)
         })?;
-        assert!(!timed_out, "the theme is published while the caret's first call is still unanswered");
-        assert_eq!(early, None);
+        assert_eq!(early, None, "the theme comes while the caret's calls are unanswered");
         Ok(())
     }
     // With no color scheme, the session ends for the next attempt unless a GNOME desktop's portal has the caret's keys.
