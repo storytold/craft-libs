@@ -161,7 +161,8 @@ fn run_command(
             Err(e) => return stop(&mut child, output, &format!("zenity couldn't be waited for: {e}")),
         }
     };
-    let at_once = started.elapsed() < crate::portal::TOO_QUICK;
+    // Ending at once says that the box never showed. With a parent the crate saw it on screen, or answers for it below.
+    let at_once = parent.is_none() && started.elapsed() < crate::portal::TOO_QUICK;
     if owner.is_some() {
         // zenity ended before its box was the app window's own: whatever it answered wasn't asked as the app's.
         output.stop();
