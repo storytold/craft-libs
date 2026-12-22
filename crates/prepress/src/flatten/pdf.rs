@@ -350,7 +350,7 @@ struct Reader<'s, 'a> {
     run: Option<Run<'a>>,
 }
 
-fn plain_group(clip: Option<BezPath>) -> GroupItem {
+pub(super) fn plain_group(clip: Option<BezPath>) -> GroupItem {
     GroupItem {
         opacity: 1.0,
         blend: BlendMode::Normal,

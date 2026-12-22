@@ -8,10 +8,11 @@ use std::collections::BTreeSet;
 use craft_pdf::interpret::color::CmykConversion;
 use kurbo::{Affine, Rect, Shape as _};
 
+use super::pdf::plain_group;
 use super::policy::{FlattenSettings, OverLimit, Picture, SpotConversion, SpotOverlaps};
 use super::raster::Rasterizer;
 use super::write::WriteError;
-use super::{ComplexRegion, DisplayList, FillItem, ImageItem, ImageSpace, Item, Paint};
+use super::{ComplexRegion, DisplayList, FillItem, FillRule, GroupItem, ImageItem, ImageSpace, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 
 pub(super) fn is_spot(id: InkId) -> bool {
@@ -107,7 +108,9 @@ impl<'a> Spots<'a> {
     }
 
     fn kept(&mut self, item: &mut Item) -> bool {
-        match item {
+        // In spot inks an overprinting item replaces the ones it names. Process color leaves them.
+        let replaced = replaced_spots(item, self.max);
+        let converted = match item {
             Item::Fill(FillItem { paint, overprint, .. }) => self.paint(paint, overprint, false),
             Item::Text(t) => self.paint(&mut t.paint, &mut t.overprint, false),
             Item::Image(im) => {
@@ -121,7 +124,12 @@ impl<'a> Spots<'a> {
                 true
             }
             Item::Group(g) => g.children.iter_mut().fold(false, |any, c| self.kept(c) | any),
+        };
+        if converted && !replaced.is_empty() {
+            let children = replaced.into_iter().chain([item.clone()]).collect();
+            *item = Item::Group(GroupItem { children, ..plain_group(None) });
         }
+        converted
     }
 
     fn paint(&mut self, paint: &mut Paint, overprint: &mut Overprint, overlap: bool) -> bool {
@@ -146,6 +154,45 @@ impl<'a> Spots<'a> {
         // Process inks the color has none of stay as they are under it.
         overprint.nonzero |= overprint.fill;
         true
+    }
+}
+
+/// Fills of `item`'s shape that leave no ink of the spots it names, for an item that overprints:
+/// each names at most `max`.
+fn replaced_spots(item: &Item, max: usize) -> Vec<Item> {
+    let mut named = BTreeSet::new();
+    let (path, rule) = match item {
+        Item::Fill(FillItem { path, rule, paint, overprint }) if overprint.fill => {
+            named_inks(paint, &mut named);
+            (path.clone(), *rule)
+        }
+        Item::Text(t) if t.overprint.fill => {
+            named_inks(&t.paint, &mut named);
+            (t.outlines.clone(), FillRule::NonZero)
+        }
+        Item::Image(im) if im.overprint.fill => {
+            if let ImageSpace::Inks(ids) = &im.space {
+                named.extend(ids);
+            }
+            (im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero)
+        }
+        _ => return Vec::new(),
+    };
+    let spots: Vec<(InkId, f32)> = named.into_iter().filter(|id| is_spot(*id)).map(|id| (id, 0.0)).collect();
+    let overprint = Overprint { fill: true, stroke: true, nonzero: false };
+    let clear = |spots: &[(InkId, f32)]| FillItem { path: path.clone(), rule, paint: Paint::Solid(InkColor::Tints(spots.to_vec())), overprint };
+    spots.chunks(max.max(1)).map(|spots| Item::Fill(clear(spots))).collect()
+}
+
+fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
+    let mut add = |color: &InkColor| {
+        if let InkColor::Tints(tints) = color {
+            out.extend(tints.iter().map(|(id, _)| *id));
+        }
+    };
+    match paint {
+        Paint::Solid(color) => add(color),
+        Paint::Gradient { stops, .. } => stops.iter().for_each(|(_, color)| add(color)),
     }
 }
 
