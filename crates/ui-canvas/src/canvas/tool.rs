@@ -1279,9 +1279,9 @@ pub(crate) mod rotation_request_trials {
         let old: fn(&mut ToolContext<'static>, CanvasView, Option<(Point, Pos2)>) = ToolContext::ease_view;
         let mut cx = ToolContext::new(Rect::NOTHING, None);
         old(&mut cx, view, None);
-        let first = cx.take_requests().ease.map(|ease| ease.token);
+        let first = cx.take_requests().ease.map(|ease| ease.token).expect("`ease_view` asks for an ease");
         let second = cx.ease_view_token(view, None);
-        assert_ne!(first, Some(second), "each ease gets its own token, also one asked for with `ease_view`");
+        assert_ne!(first, second, "each ease gets its own token, also one asked for with `ease_view`");
         assert_eq!(cx.take_requests().ease.map(|ease| ease.token), Some(second));
     }
 
