@@ -50,6 +50,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
 
+### craft-automation: the agent link reads and writes its files off the UI thread
+
+- `AgentLink::sync` no longer reads or writes the token and connection files on the calling thread. A slow settings
+  folder used to stop the window for as long as each start, stop and check of the connection file took. The work runs
+  in order on one thread. The link asks the root window for a frame when a result changes something, and that frame's
+  sync returns `LinkUpdate::requests` or shows the problem. A stop still frees the port before `sync` returns.
+- Dropping the link finishes the file work that waits, so the connection file is gone when the app has closed. It waits
+  5 seconds at most for a folder that doesn't answer.
+- `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
+  A status line that changes while the page is open is announced to screen readers.
+- `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
