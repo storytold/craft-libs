@@ -34,7 +34,7 @@ pub(crate) struct Reveal {
     dock: bool,
     edges: [bool; 3],
     deadlines: [Option<f64>; 3],
-    shown: Vec<(RevealEdge, Rect)>,
+    shown: Vec<EdgePanel>,
     /// The popups opened from an edge the pointer just hid, for the shell to close.
     closing: Vec<Id>,
     /// The edges as the last [`track`](Self::track) left them: the ones the open popups were opened from. A request or
@@ -43,6 +43,16 @@ pub(crate) struct Reveal {
     /// The edge a reveal request pinned, with the pointer the pinning pass saw: the pin holds while the pointer stays
     /// the same.
     pinned: Option<(RevealEdge, Option<Option<Pos2>>)>,
+}
+
+/// A panel on an edge that showed in the last pass. The pointer over any of them holds the edge's reveal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EdgePanel {
+    pub(crate) edge: RevealEdge,
+    pub(crate) rect: Rect,
+    /// The panel hides when the edge does. A slot that stays on screen after Shift+Tab does not, and neither do the
+    /// popups opened from it.
+    pub(crate) hides: bool,
 }
 
 /// What the reveal depends on in this pass.
@@ -295,7 +305,7 @@ impl Reveal {
             let in_zone = starts && pointer.is_some_and(|point| strip(aim.window, edge, aim.rtl).contains(point));
             let over_slot = self.edges[index]
                 && pointer.is_some_and(|point| {
-                    self.shown.iter().any(|(shown, rect)| *shown == edge && rect.contains(point))
+                    self.shown.iter().any(|panel| panel.edge == edge && panel.rect.contains(point))
                         || aim.popups.iter().zip(&owners).any(|((_, _, rect), owner)| *owner == Some(edge) && rect.contains(point))
                 });
             let wanted = (edge != RevealEdge::Top || mode.only) && (in_zone || over_slot);
@@ -320,8 +330,8 @@ impl Reveal {
         }
     }
 
-    /// The edge, among those `edges` shows, each of `popups` was opened from: from a panel of it, or from a popup opened
-    /// from it; `None` for a popup opened from anywhere else.
+    /// The edge, among those `edges` shows, each of `popups` was opened from: from a panel of it that hides with it, or
+    /// from a popup opened from it; `None` for a popup opened from anywhere else.
     fn popup_edges(&self, popups: &[(Id, Rect, Rect)], edges: [bool; 3]) -> Vec<Option<RevealEdge>> {
         let mut owners: Vec<Option<RevealEdge>> = vec![None; popups.len()];
         loop {
@@ -331,8 +341,9 @@ impl Reveal {
                     continue;
                 }
                 let from = popups[index].1.center();
-                let panel =
-                    EDGES.into_iter().find(|edge| edges[at(*edge)] && self.shown.iter().any(|(shown, rect)| shown == edge && rect.contains(from)));
+                let panel = EDGES
+                    .into_iter()
+                    .find(|edge| edges[at(*edge)] && self.shown.iter().any(|panel| panel.hides && panel.edge == *edge && panel.rect.contains(from)));
                 let owner = panel.or_else(|| popups.iter().zip(&owners).find_map(|((_, _, rect), owner)| owner.filter(|_| rect.contains(from))));
                 if owner.is_some() {
                     owners[index] = owner;
@@ -388,7 +399,7 @@ impl Reveal {
 
     /// Records the rects of the shown slots and the revealed panels the body registered, by the edge they sit on, for
     /// the next pass's hit test.
-    pub(crate) fn record(&mut self, shown: Vec<(RevealEdge, Rect)>) {
+    pub(crate) fn record(&mut self, shown: Vec<EdgePanel>) {
         self.shown = shown;
     }
 }

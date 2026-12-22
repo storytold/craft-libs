@@ -10,7 +10,7 @@ pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
 use super::options_place::{FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
 use super::regions::{Claim, SlotSize, layout, layout_with_cover};
-use super::reveal::{Aim, Reveal, Tracking, clear_strips};
+use super::reveal::{Aim, EdgePanel, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
 use super::title_bar::PageBand;
 use super::words::ShellWords;
@@ -1013,6 +1013,10 @@ impl<'a, S> AppShell<'a, S> {
                 request_close_when_shown(&ctx, popup, CloseReason::Requested);
             }
 
+            // Whether a slot shows only while a reveal shows it. The screen bar and the drop-down slot show by the mode,
+            // and after Shift+Tab every slot stays.
+            let hides = |placed: &Placed<'a, S>| covers(&placed.slot, only || (bars && placed.bars)) && !placed.slot.drops_down();
+
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
             // cover the body; the screen bar takes its room from it.
             let plan = |is_dropped: bool| {
@@ -1138,7 +1142,7 @@ impl<'a, S> AppShell<'a, S> {
             };
             let bar_extent = slots.iter().find(|placed| placed.options).map(|placed| placed.extent(&tokens, &kept.measured));
             let mut landed = None;
-            let mut floated: Vec<(RevealEdge, Rect)> = Vec::new();
+            let mut floated: Vec<EdgePanel> = Vec::new();
 
             let rect_of = |key| regions.slots.iter().find(|(shown, _)| *shown == key).map_or(Rect::ZERO, |(_, rect)| *rect);
             // The room a content slot can grow into: from its outer edge to the far edge of what the slots before it
@@ -1201,7 +1205,7 @@ impl<'a, S> AppShell<'a, S> {
                         let layout = placed.layout.as_ref().and_then(|layout| layout(&*app));
                         let (rect, real) = shown_slot(ui, place, (version, layout), &mut placed.add, app);
                         if floats {
-                            floated.extend(placed.edge.reveal_edge().map(|edge| (edge, rect)));
+                            floated.extend(placed.edge.reveal_edge().map(|edge| EdgePanel { edge, rect, hides: hides(placed) }));
                             continue;
                         }
                         // The slot's extent along its edge is the pane's: its content's, with what the pane keeps around
@@ -1298,14 +1302,15 @@ impl<'a, S> AppShell<'a, S> {
             let body = if embedded { regions.body.intersect(region) } else { regions.body };
             ToastStack::show_at(ui, &window, body, toast_alignment);
 
-            let mut edges: Vec<(RevealEdge, Rect)> = regions
+            let mut edges: Vec<EdgePanel> = regions
                 .slots
                 .iter()
-                .filter_map(|(key, rect)| {
-                    slots.iter().find(|placed| placed.slot.key() == *key).and_then(|placed| placed.edge.reveal_edge()).map(|edge| (edge, *rect))
+                .filter_map(|&(key, rect)| {
+                    let placed = slots.iter().find(|placed| placed.slot.key() == key)?;
+                    placed.edge.reveal_edge().map(|edge| EdgePanel { edge, rect, hides: hides(placed) })
                 })
                 .collect();
-            edges.extend(scope.revealed_rects(ui.ctx()));
+            edges.extend(scope.revealed_rects(ui.ctx()).into_iter().map(|(edge, rect)| EdgePanel { edge, rect, hides: true }));
             edges.extend(floated);
             kept.reveal.record(edges);
             // The screen bar and the drop-down slot show by the mode, never by a reveal.
