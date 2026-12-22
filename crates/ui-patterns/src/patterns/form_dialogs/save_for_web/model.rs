@@ -366,6 +366,9 @@ pub struct SaveForWebOptions {
     pub format: WebFormat,
     /// 0 to 100 (JPEG, lossy WebP).
     pub quality: u8,
+    /// 0 to 2, two decimals: how much a JPEG is softened before it is encoded; 0 leaves it as it is.
+    #[serde(default)]
+    pub blur: f64,
     /// The palette method; used by indexed formats.
     pub color_table: ColorTable,
     /// 2 to 256 (GIF, PNG-8).
@@ -525,6 +528,7 @@ impl Default for SaveForWebOptions {
         Self {
             format: WebFormat::Jpeg,
             quality: 60,
+            blur: 0.0,
             color_table: ColorTable::Selective,
             colors: 128,
             dither: Dither::Diffusion,
