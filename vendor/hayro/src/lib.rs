@@ -316,6 +316,8 @@ pub fn render_into<'a>(
     });
     if !backdrop_inside {
         device.push_transparency_group(1.0, None, BlendMode::Normal);
+        // Craft patch (plate page group): the page group is isolated.
+        device.set_isolated();
     }
 
     interpret_page(page, &mut state, &mut device);
