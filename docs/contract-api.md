@@ -70,7 +70,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::DockSide`: re-export of `craft_behavior::dock::DockSide`.
 - `craft_behavior::DragModifier`: re-export of `craft_behavior::value_drag::DragModifier`.
 - `craft_behavior::DragModifiers`: re-export of `craft_behavior::value_drag::DragModifiers`.
-- `craft_behavior::DragWarp`: re-export of `craft_behavior::value_drag::DragWarp`.
+- `craft_behavior::DragSegments`: re-export of `craft_behavior::value_drag::DragSegments`.
 - `craft_behavior::DropOperation`: re-export of `craft_behavior::keys::DropOperation`.
 - `craft_behavior::EditCommand`: re-export of `craft_behavior::intent::EditCommand`.
 - `craft_behavior::EditEvent`: re-export of `craft_behavior::value::EditEvent`.
@@ -133,6 +133,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `fn has_children(&self, at: usize) -> bool`. Whether the position has children.
   - `fn allows_center_drop(&self, at: usize) -> bool`. Whether a pointer drop in the middle of the position may land inside it.
   - `fn open(&self, at: usize) -> bool`. Whether the position's children show.
+  - `fn is_part(&self, _at: usize) -> bool`. Whether the position is a part of the row above it that holds it (a layer's effects), not one of its children.
   - `fn is_section(&self, at: usize) -> bool`. Whether the position is a section header, which a move skips.
   - `fn enabled(&self, at: usize) -> bool`. Whether the position can take the lead.
   - `fn row_len(&self, _row: usize) -> Option<usize>`. `RaggedGrid`: the number of positions in `row`; rows hold consecutive positions. `None` past the last row.
@@ -141,9 +142,10 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `fn first_column(&self) -> Option<usize>`. `WrappedGrid`: the column of position 0 when the grid has blank cells before it (the leading days of a calendar month), `None` for a grid that fills from its first column.
   - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial`: where the position sits, in any one coordinate space.
   - `fn is_empty(&self) -> bool`. Whether there are no positions.
-- `craft_behavior::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, RaggedGrid, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
+- `craft_behavior::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
   - `pub const fn wrapped_grid(columns: usize) -> Self`. Equal-width cells that wrap at `columns`.
   - `pub const fn bounded_grid(columns: usize) -> Self`. Equal-width cells in `columns` columns whose Left and Right stop at the row ends.
+  - `pub const fn column_flow(rows: usize) -> Self`. Rows that flow down columns of `rows` rows.
 - `craft_behavior::NavState`: `pub struct NavState { pub lead: Option<usize>, pub anchor: Option<usize>, pub page: usize, pub wrap: bool, pub column: usize }`. Where a navigation stands between moves.
   - `pub const fn new() -> Self`. A state with no lead, a page of ten and no wrap.
   - `pub const fn at(lead: usize) -> Self`. A state at `lead`.
@@ -304,6 +306,7 @@ The nine points of a box, shared by the transform box rules and the reference po
 
 - `craft_behavior::arrangement::Arrangement`: `pub trait Arrangement`. A placement of keyed children measured by the caller.
   - `fn place(&self, room: Rect, sizes: &[Vec2], out: &mut Vec<Rect>) -> Vec2`. Fills `out` with one rect per entry of `sizes`, in order, inside `room`; returns the size the placement takes.
+  - `fn place_fitting(&self, room: Rect, sizes: &[Vec2], _fit: &mut dyn FnMut(usize, Vec2) -> Vec2, out: &mut Vec<Rect>) -> Vec2`. As [`place`], for a placement that offers a child less room than it measured: `fit(at, room)` is the size child `at` takes shown in `room`.
   - `fn mirrors(&self) -> bool`. False for a placement that must not mirror (a free-position board).
 
 ## `craft_behavior::canvas`
@@ -413,15 +416,21 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `fn caret_on_focus(&self, _text: &str) -> Caret`. Where the caret goes when the part takes focus with this text.
   - `fn sample(&self, current: &Self::Value) -> Cow<'_, str>`. The widest typical text, for the field's ideal width.
 - `craft_behavior::codec::NotAValue`: `pub struct NotAValue`. The text is not a value of the codec's type.
-- `craft_behavior::codec::NumberCodec`: `pub struct NumberCodec`. An optional number: empty text is `None`; anything else reads through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
+- `craft_behavior::codec::NumberCodec`: `pub struct NumberCodec`. An optional number: empty text is `None` (or the value set with [`NumberCodec::empty_as`]); anything else reads through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
   - `pub fn leading_plus_absolute(mut self, on: bool) -> Self`. Reads a leading `+` as an absolute sign without changing how positive values are written.
   - `pub fn new(reader: Reader, decimals: usize) -> Self`. A codec reading with `reader` and writing at most `decimals` decimal places.
   - `pub fn round_trip_f32(mut self, on: bool) -> Self`. Writes the shortest plain decimal that round trips a finite f32.
   - `pub fn explicit_plus(mut self) -> Self`. The same codec writing a positive value with its sign ("+2.50"), as an angle or an offset from a neutral value reads; a value that rounds to zero at the codec's decimals stays unsigned ("0.00").
   - `pub fn absolute_plus(mut self) -> Self`. A leading `+` is the number's sign: `+20` reads as 20 from any starting value.
   - `pub fn fixed(mut self) -> Self`. The same codec writing every decimal place, trailing zeros included ("1.00"), as a field of a quantity shown at a set precision does.
+  - `pub fn truncate_display(mut self, places: usize) -> Self`. Cuts the written value toward zero at `places`.
   - `pub fn numeric_only(mut self) -> Self`. Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
+  - `pub fn strict_decimal(mut self) -> Self`. The same codec reading the locale's decimal mark only ([`Reader::read_tagged_strict`]): in a dot or comma locale the other of the two marks is never a group mark.
+  - `pub const fn is_strict_decimal(&self) -> bool`. Whether the codec reads with [`strict_decimal`].
   - `pub const fn is_numeric_only(&self) -> bool`. Whether inserted characters use the numeric-only alphabet.
+  - `pub fn refuse_letters(mut self) -> Self`. Limits inserted text to supported decimal digits, the reader's decimal mark, minus and the arithmetic operators `+`, `*` and `/`, so letters are refused while typed arithmetic ("100/2", "10+5", "3*4") still reaches the parser.
+  - `pub const fn refuses_letters(&self) -> bool`. Whether inserted characters use the letter-refusing alphabet of [`refuse_letters`].
+  - `pub fn refuse_letters_but_units(mut self) -> Self`. [`refuse_letters`] for a field that reads unit text: the characters of the reader's unit spellings (`c`, `m` and `p`, `x` where `cm` and `px` are registered) and spaces are kept too, so "12 cm" still types, while a letter no unit spells (`q`) is refused.
   - `pub fn at_least(mut self, decimals: usize) -> Self`. The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included, and the places past them only where the number has them: "100" and "23.98" at none to two, "0.0" at one to three.
   - `pub fn least(&self) -> Option<usize>`. The fewest decimal places the codec writes when it sets them ([`at_least`]).
   - `pub fn zoom_typing(mut self) -> Self`. The same codec with the typing rules of a zoom field: digits, `/` and the decimal separator, `a/b` as the percentage `a ÷ b × 100`, and a second separator cutting the text.
@@ -431,15 +440,19 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `pub fn share_of_start(mut self) -> Self`. The same codec reading a lone percentage (`50%`, [`Reader::share`]) as that share of the value the edit started from, as a size field does: every pass of the edit reads the same value.
   - `pub fn at_most(mut self, decimals: usize) -> Self`. The same codec writing at most `decimals` decimal places.
   - `pub fn or_parse(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self`. The same codec with `parse` as a second reader: it runs when the reader rejects the text, so words of the field's context ("Auto") can stand for numbers.
+  - `pub fn empty_as(mut self, value: f64) -> Self`. The same codec reading empty (or blank) text as `value` instead of as no value, as a field does whose cleared text means a number ("0").
+  - `pub fn parse_unrounded(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue>`. Parse the input and its note before converting the result to `f32`.
   - `pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self`. The same codec with an authoritative reader for the complete, trimmed, non-empty input.
   - `pub fn filtered_decimal(self) -> Self`. Read only ASCII digits, minus signs and the reader's decimal separator.
   - `pub fn widest(&self, range: &RangeInclusive<f64>) -> String`. The widest text the codec writes for a number in `range`: the longest of each end and the number one place of the last decimal inside it ("100" and "99.9" over 0 to 100 at one decimal), so a field over the range is sized for any value it shows in it.
-  - `pub fn decimals(&self) -> usize`. The most decimal places the codec writes.
+  - `pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_`. The formatted candidates for sizing a range.
+  - `pub fn decimals(&self) -> usize`. The codec's normal precision, before any display-only truncation.
   - `pub fn reader(&self) -> &Reader`. The reader the codec parses with.
   - `pub fn writes_sign(&self) -> bool`. Whether the codec writes a positive value with its `+` ([`NumberCodec::explicit_plus`]): its own text then starts with a sign that is the number's, not a relative edit.
-- `craft_behavior::codec::ParseNote`: `pub struct ParseNote { pub unit: Option<u32>, pub held: Option<f64>, pub cut: bool }`. What a parse learned beside the value.
+- `craft_behavior::codec::ParseNote`: `pub struct ParseNote { pub unit: Option<u32>, pub held: Option<f64>, pub cut: bool, pub wrong_decimal: bool }`. What a parse learned beside the value.
 - `craft_behavior::codec::PlainText`: `pub struct PlainText`. Plain text: every draft is a value.
 - `craft_behavior::codec::decimals_for_step`: `pub fn decimals_for_step(step: f64) -> usize`. The decimal places a step needs to be written exactly: 2 for 0.25, 3 for 0.001, 0 for a whole step.
+- `craft_behavior::codec::zoom_display_decimals`: `pub fn zoom_display_decimals(value: f64, decimals: usize) -> usize`. Keep the configured zoom precision, adding places only when a positive fractional zoom would otherwise round to zero.
 
 ## `craft_behavior::columns`
 
@@ -489,7 +502,7 @@ Cursor requests as plain data and the rule that picks the winner (8.5).
   - `pub fn name(&self) -> &str`. The name.
 - `craft_behavior::cursor::OutlineWeight`: `pub enum OutlineWeight { Thin, Normal, Bold, ExtraBold }`. How thick a brush tip's ring is drawn, in hairlines (the theme's thin stroke) across: 1, 2, 2.5 and 3.
   - `pub const fn hairlines(self) -> f32`. The width of the ring in hairlines.
-- `craft_behavior::cursor::PaintedCursor`: `pub enum PaintedCursor { Crosshair, PreciseCrosshair, FourDots, Circle { radius: f32, weight: OutlineWeight, centre: bool, badge: Option<CursorBadge>, tone: RingTone }, Outline { rings: Vec<Vec<Pos2>>, weight: OutlineWeight, centre: bool, badge: Option<CursorBadge>, tone: RingTone }, SmallTip { rings: Vec<Vec<Pos2>>, extent: f32, weight: OutlineWeight, badge: Option<CursorBadge>, tone: RingTone }, Strokes { strokes: Vec<Vec<Pos2>> }, Hand, RotateView, Grabbing, Move, Resize { dir: Vec2 }, NotAllowed, Zoom { out: bool }, Tool { icon: IconId, hotspot: Vec2, badge: Option<CursorBadge> }, Badged { base: CursorIcon, badge: CursorBadge }, Turn { toward: Vec2 }, Distort { dir: Vec2 }, Skew { dir: Vec2 }, TypeOn { path: bool }, Locator, Arrow { hollow: bool, toward: Option<Vec2> }, BlackArrow, PathText { start: bool, end: bool }, PointerTool { pointer: PointerGlyph, icon: IconId, badge: Option<CursorBadge> }, Hidden, IBeam }`. A cursor the overlay host paints.
+- `craft_behavior::cursor::PaintedCursor`: `pub enum PaintedCursor { Crosshair, PreciseCrosshair, FourDots, Circle { radius: f32, weight: OutlineWeight, centre: bool, badge: Option<CursorBadge>, tone: RingTone }, Outline { rings: Vec<Vec<Pos2>>, weight: OutlineWeight, centre: bool, badge: Option<CursorBadge>, tone: RingTone }, SmallTip { rings: Vec<Vec<Pos2>>, extent: f32, weight: OutlineWeight, badge: Option<CursorBadge>, tone: RingTone }, Strokes { strokes: Vec<Vec<Pos2>> }, Hand, RotateView, Grabbing, Move, Resize { dir: Vec2 }, NotAllowed, Zoom { out: bool }, Tool { icon: IconId, hotspot: Vec2, badge: Option<CursorBadge> }, Badged { base: CursorIcon, badge: CursorBadge }, Turn { toward: Vec2 }, Distort { dir: Vec2 }, Skew { dir: Vec2 }, TypeOn { path: bool }, Locator, Arrow { hollow: bool, toward: Option<Vec2> }, AnchorSelection { selected: bool }, BlackArrow, PathText { start: bool, end: bool }, PointerTool { pointer: PointerGlyph, icon: IconId, badge: Option<CursorBadge> }, Hidden, IBeam }`. A cursor the overlay host paints.
   - `pub const CENTRE_ARM: f32`. The arm of the centre mark of a circle or an outline, in points.
   - `pub const SMALL_TIP: f32`. A brush tip narrower than this many points across shows as a [`SmallTip`](PaintedCursor::SmallTip).
   - `pub const SMALL_TIP_GAP: f32`. The clear gap between a small tip and its crosshair arms, in points.
@@ -510,6 +523,7 @@ Cursor requests as plain data and the rule that picks the winner (8.5).
   - `pub const fn resize(dir: Vec2) -> Self`. The resize pointer along screen direction `dir`.
   - `pub const fn type_on(path: bool) -> Self`. The type tool's pointer, over a path when `path`.
   - `pub const fn arrow(hollow: bool) -> Self`. An arrow with its tip on the hotspot, hollow when `hollow`.
+  - `pub const fn anchor_selection(selected: bool) -> Self`. A hollow arrow with a filled square for a selected anchor, or an outlined square otherwise.
   - `pub const fn arrow_toward(dir: Vec2) -> Self`. A solid arrow turned about its hotspot to point along `dir`.
   - `pub const fn path_text(start: bool, end: bool) -> Self`. An I-beam across the path with a triangle toward each grabbable side.
   - `pub const fn pointer_tool(pointer: PointerGlyph, icon: IconId) -> Self`. `pointer` with the tool's icon below and right of it.
@@ -587,9 +601,11 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn set_native(panel: P, placement: Option<Placement>) -> Self`. Builds [`Action::SetNative`].
   - `pub fn move_panel(panel: P, to: Target<P>) -> Self`. Builds [`Action::MovePanel`].
   - `pub fn restore(panel: P, location: Location<P>) -> Self`. Builds [`Action::Restore`].
+  - `pub fn translated(mut self, by: Vec2) -> Self`. The action with the rect of every floating window it names moved by `by`: a new window's (`Float`, a move to [`Target::Float`]), a moved one's (`MoveFloating`) and a restored panel's former window (`Restore`).
 - `craft_behavior::dock::Arrangement`: `pub enum Arrangement { TileAllVertically, TileAllHorizontally, TwoUpVertical, TwoUpHorizontal, ThreeUpVertical, ThreeUpHorizontal, ThreeUpStacked, FourUp, SixUp, ConsolidateAllToTabs, Cascade, Tile, FloatInWindow, FloatAllInWindows, NewWindowForDocument, MatchZoom, MatchLocation, MatchRotation, MatchAll }`. One Window › Arrange entry.
   - `pub fn group_count(self, documents: usize) -> Option<usize>`. How many document groups an n-up or tile arrangement wants, `None` for the window and view entries.
-  - `pub fn enabled(self, documents: usize, _groups: usize, floating: usize) -> bool`. Whether the entry is enabled with `documents` documents open, `groups` docked document groups and `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up and 6-up grey below four, Consolidate All to Tabs and Match Zoom, Location and All work from one document, Cascade needs a floating document window, Float in Window a docked one.
+  - `pub fn enabled(self, documents: usize, groups: usize, floating: usize) -> bool`. Whether the entry is enabled with `documents` documents open, `groups` docked document groups and `floating` floating document windows, with one document window per document.
+  - `pub fn enabled_with_windows(self, documents: usize, windows: usize, _groups: usize, floating: usize) -> bool`. Whether the entry is enabled with `documents` documents open in `windows` document windows (every tab of a docked group and of a floating window, so a second window of a document counts again), `groups` docked document groups and `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up needs four document windows and 6-up six, Consolidate All to Tabs and the Match entries work from one document, Cascade needs a floating document window, Float in Window a docked one.
 - `craft_behavior::dock::Column`: `pub struct Column<P> { pub groups: Vec<Group<P>>, pub width: Option<f32>, pub iconic: bool, pub iconic_width: Option<f32>, pub steps: Option<u16> }`. One column of groups from top to bottom: a column of a dock, or the whole of a floating window.
   - `pub fn new(groups: Vec<Group<P>>) -> Self`. A column of `groups`, expanded at the theme's column width until the user resizes it.
   - `pub fn with_width(mut self, width: f32) -> Self`. The column resized to `width` points.
@@ -613,13 +629,16 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn float_all(&mut self, area: Rect, size: Vec2, step: f32)`. Every document into its own floating window, cascaded from `area`'s top left.
   - `pub fn consolidate(&mut self, active: Option<&D>)`. Every document back into one docked group, the active one shown.
   - `pub fn consolidate_in_pane_order(&mut self, active: Option<&D>)`. Join whole panes with the active pane first.
+  - `pub fn split_out_from_end(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool`. Split one tab strip for an n-up `arrangement` as the reference application does.
   - `pub fn split_into(&mut self, n: usize)`. Split the docked documents into `n` groups for an n-up arrangement, in order.
+  - `pub fn split_into_in_pane_order(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool`. Keep whole panes where possible when regrouping for an n-up layout.
   - `pub fn new_window_for(&mut self, document: &D, rect: Rect) -> u64`. A second view of `document`: the same document id in a new window; the app keeps one view state per (document, window).
   - `pub fn close_window(&mut self, id: u64) -> bool`. Closes floating window `id`.
   - `pub fn add_document(&mut self, document: &D)`. Adds `document` to the first docked group, or to a new docked group when there is none.
   - `pub fn to_actions<P: Clone + Eq + Hash>(&self, layout: &Layout<P>, panel_of: impl Fn(u64) -> P) -> Vec<Action<P>>`. The dock actions that put `self` into `layout`, for the dock to draw the windows.
 - `craft_behavior::dock::Floating`: `pub struct Floating<P> { pub id: u64, pub column: Column<P>, pub rect: Rect, pub native: Option<Placement>, pub edge: Option<DockEdge> }`. A floating window: one column of groups, the same [`Column`] a dock holds.
   - `pub fn new(id: u64, column: Column<P>, rect: Rect) -> Self`. The window `id` holding `column`.
+  - `pub fn native_revision(&self) -> u64`. The revision of native placement actions applied to this window.
   - `pub fn single(id: u64, panels: Vec<P>, active: usize, rect: Rect) -> Self`. The window `id` with one group.
   - `pub fn with_id(mut self, id: u64) -> Self`. The window with `id` in place of its own.
   - `pub fn panels(&self) -> impl Iterator<Item = &P>`. Every panel in the window, top group first.
@@ -638,6 +657,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn new(root: Option<Node<P>>, floating: Vec<Floating<P>>) -> Self`. A layout with the docked tree `root` and the floating windows `floating`.
   - `pub fn fresh_window_id(&mut self) -> u64`. An id for a new floating window: above every window id the layout held when it was built or loaded and every id it has drawn since, so an id, and the OS window it names, is never given to another window while the layout lives.
   - `pub fn window_floor(&self) -> u64`. The least id above every id the layout holds or has held.
+  - `pub fn translate_floating(&mut self, by: Vec2)`. Moves every floating window's `rect` by `by`: between a dock's float area and the space its layout keeps rects in.
   - `pub fn validate(&self) -> Result<(), DockError>`. Check depth, allocation bounds, geometry, selection, globally unique panel ownership and that no frame, group, column or window is empty.
   - `pub fn panels(&self) -> Vec<&P>`. Iterate identities without recursion.
   - `pub fn contains(&self, panel: &P) -> bool`. Whether the layout holds `panel`, docked or floating.
@@ -695,6 +715,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn floated(&self) -> &[(P, Location<P>)]`. The floating panels, and the closed panels that were floating, with the docked location each one left.
   - `pub fn revision(&self) -> Revision`. The revision of this workspace value: it moves with every write, and no other value has it.
   - `pub fn generation(&self) -> u64`. The generation of this live workspace: it moves with every [`replace`] and nothing else.
+  - `pub fn install(current: &mut Arc<Self>, next: Arc<Self>)`. Installs an edited workspace, acknowledging native placement reports before a snapshot can restore it.
   - `pub fn raise_window_floor(&mut self, floor: u64)`. Keeps the ids of new floating windows at or above `floor`.
   - `pub fn forget_hidden(&mut self, forget: impl Fn(&P) -> bool)`. Drops the closed-panel records of the panels `forget` names, so reopening them does not restore their place.
   - `pub fn replace(&mut self, with: Workspace<P>)`. Replaces the arrangement with `with` and moves to the next generation.
@@ -728,7 +749,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn delete_live(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Delete a saved workspace.
   - `pub fn reset(&mut self, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Reset the current workspace: drop what it was left with and replace `live` with the layout saved over it (a built-in's override), else its stored layout (a built-in's code layout, or the layout it was saved with).
 - `craft_behavior::dock::ZoneSize`: `pub enum ZoneSize { Depth(f32), Fraction }`. How deep the side zones of a body are.
-- `craft_behavior::dock::arrange_rects`: `pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<Vec<Rect>>`. The cells of an n-up or Tile All arrangement inside `area`, in reading order. `Tile All Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two stacked on the right, 4-up and 6-up grids of 2×2 and 3×2.
+- `craft_behavior::dock::arrange_rects`: `pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<Vec<Rect>>`. The cells of an n-up, Tile All or Tile arrangement inside `area`, in reading order except Tile's. `Tile All Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two stacked on the right, 4-up and 6-up grids of 2×2 and 3×2.
 - `craft_behavior::dock::first_active`: `pub fn first_active<P>(root: &Node<P>) -> Option<&P>`. The shown panel of a tree's first group.
 - `craft_behavior::dock::node_at`: `pub fn node_at<'a, P>(mut node: &'a Node<P>, path: &[bool]) -> Option<&'a Node<P>>`. The node at `path` from `root`: false is a split's first child, true its second.
 - `craft_behavior::dock::tree_panels`: `pub fn tree_panels<P>(root: &Node<P>) -> Vec<&P>`. The panels of a tree in order, without recursion; at most [`MAX_PANELS`].
@@ -746,6 +767,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn step(&mut self, now: &mut T, step: Step) -> bool`. Steps `now` back or forward.
   - `pub fn take_back(&mut self) -> Option<T>`. Takes back the newest undo step without a redo entry, for an edit that was refused: `settled` returns to the value before the step, which is returned for the caller to apply, and the redo steps stay as they were. `None` when there is no step.
   - `pub fn can_undo(&self) -> bool`. An undo would change something.
+  - `pub fn undo_value(&self) -> Option<&T>`. The value an undo would restore: the value before the latest step.
   - `pub fn can_redo(&self) -> bool`. A redo would change something.
   - `pub fn redo_len(&self) -> usize`. How many steps a redo can go forward.
 - `craft_behavior::edit_history::Step`: `pub enum Step { Undo, Redo }`. Which way [`EditHistory::step`] goes.
@@ -754,10 +776,11 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
 
 `EditorInput`: the one ordered input stream the IME engine produces and an editor part reads (18.4).
 
-- `craft_behavior::editor::EditorInput`: `pub enum EditorInput { Text(Arc<str>), Move(NavMove, MoveMods), Delete { forward: bool, by: Granularity, shift: bool }, DeleteSurrounding { before: usize, after: usize, unit: SurroundingUnit }, Select { anchor: TextPos, focus: TextPos }, Preedit { text: Arc<str>, cursor: Option<Range<usize>> }, ImeCommit, Edit(EditCommand), Newline { shift: bool }, Tab, BackTab, Cancel }`. One input of an editor part.
+- `craft_behavior::editor::EditorInput`: `pub enum EditorInput { Text(Arc<str>), Move(NavMove, MoveMods), Delete { forward: bool, by: Granularity, shift: bool }, DeleteSurrounding { before: usize, after: usize, unit: SurroundingUnit }, Select { anchor: TextPos, focus: TextPos }, Preedit { text: Arc<str>, cursor: Option<Range<usize>> }, ImeCommit, Edit(EditCommand), Newline { shift: bool, keypad: bool }, Tab, BackTab, Cancel }`. One input of an editor part.
   - `pub const fn delete(forward: bool, by: Granularity) -> Self`. A `Delete` of `by`, without Shift.
   - `pub const fn delete_with_shift(forward: bool, by: Granularity, shift: bool) -> Self`. A `Delete` of `by` with Shift held when `shift`.
   - `pub const fn newline(shift: bool) -> Self`. A `Newline`, with Shift held when `shift`.
+  - `pub const fn newline_from_key(shift: bool, keypad: bool) -> Self`. A newline from a key press, keeping its physical keypad position when available.
   - `pub const fn delete_surrounding(before: usize, after: usize) -> Self`. A `DeleteSurrounding` of `before` and `after` characters.
   - `pub const fn delete_surrounding_bytes(before: usize, after: usize) -> Self`. A `DeleteSurrounding` of `before` and `after` bytes of UTF-8 text, as winit reports it.
   - `pub fn preedit(text: impl Into<Arc<str>>, cursor: Option<Range<usize>>) -> Self`. A `Preedit` of `text` with the IME's cursor.
@@ -1020,7 +1043,8 @@ Direction locking for ⇧ drags: [`Directions`], [`lock_direction`], [`round_to_
 The Ui-free rules of a marquee drag: [`MarqueeGesture`], the options bar's [`Constraint`], and the pixel rectangles a marquee selects.
 
 - `craft_behavior::geometry::marquee::Constraint`: `pub enum Constraint { Free, Ratio(f64, f64), Size(f64, f64) }`. The options bar's marquee style.
-  - `pub fn corners(self, start: Point, end: Point, square: bool, centre: bool) -> (Point, Point)`. The corners of the marquee dragged from `start` to `end`: the style applied, ⇧ (`square`) making it square when free, ⌥ (`centre`) drawing it from the centre.
+  - `pub fn corners(self, start: Point, end: Point, square: bool, centre: bool) -> (Point, Point)`. The corners of the box dragged from `start` to `end`: the style applied, ⇧ (`square`) making it a square of the drag's longer side when free, ⌥ (`centre`) drawing it from the centre.
+  - `pub fn marquee_corners(self, start: Point, end: Point, square: bool, centre: bool) -> (Point, Point)`. [`corners`] for the marquee: ⇧ makes a square of the drag's shorter side (from the centre, of the shorter half extent), as the reference's marquee does (photocraft#16790).
 - `craft_behavior::geometry::marquee::MarqueeGesture`: `pub struct MarqueeGesture`. The rules of a marquee drag: ⇧ and ⌥ counted only when pressed after the press (or released and pressed again), Space moving the whole marquee, and the options bar's [`Constraint`].
   - `pub fn press(screen: Pos2, at: Point, mods: Mods) -> Self`. A press at `screen` (screen points) and `at` (document units, snapped by the host) with `mods` held: they choose the selection mode, not square or centre.
   - `pub fn pointer(&self) -> Pos2`. The pointer on screen as last followed.
@@ -1312,6 +1336,7 @@ Item geometry: where each item of a collection sits for a scroll offset and view
   - `fn column_at(&self, _point: Pos2, _offset: ScrollPos) -> Option<usize>`. The position of the column under `point`.
   - `fn is_auto(&self, _at: usize) -> bool`. Whether item `at` is as tall as it measures itself.
   - `fn measured(&mut self, _heights: &dyn Fn(usize) -> Option<f32>)`. Takes the measured heights of the auto items: `heights(at)` is `None` before the item's first measure.
+  - `fn measured_indexed(&mut self, _heights: &mut dyn FnMut() -> Vec<(usize, f32)>) -> bool`. Restores the measured heights by position for a layout with an indexed, all-auto source.
   - `fn set_height(&mut self, _at: usize, _height: f32)`. An auto item measured `height` in this pass; the items after it move.
   - `fn auto_widths(&self) -> bool`. Whether the items are as wide as they measure themselves.
   - `fn set_width(&mut self, _at: usize, _ideal: f32, _min: f32)`. An auto-width item measured `ideal` and `min` width.
@@ -1339,6 +1364,9 @@ Item geometry: where each item of a collection sits for a scroll offset and view
   - `pub fn sized<K>(source: &dyn ItemSource<K>, width: f32, row_h: f32) -> Self`. Rows as tall as `source` says: `Height` and `Rect` are the app's, `Aspect` follows the width, and `Auto` rows take `row_h` until the item step feeds their measured height.
   - `pub fn columns(mut self, columns: Vec<(ColumnKey, f32)>) -> Self`. The columns with their widths, from the start edge.
   - `pub fn tree(mut self) -> Self`. Rows that expand and collapse.
+  - `pub fn flow(mut self, cell: f32, gap: f32, view_height: f32) -> Self`. Rows that flow into columns of cells `cell` wide and `gap` apart once the width holds two of them, in a view `view_height` high.
+  - `pub fn flow_rows(mut self, rows: usize) -> Self`. A flowing layout whose view shows at most `rows` rows, however high it is: its columns are as tall as the rows it shows, at the rows' own height.
+  - `pub fn wrap_under_heads(mut self, cell: f32, gap: f32, heads: Vec<bool>) -> Self`. Rows that wrap into lines of cells `cell` wide and `gap` apart once the width holds two of them: the rows fill a line from the start edge, then the next line down, and a row `heads` marks (a group's head) takes a whole line of its own, so the rows under it start a new line.
 - `craft_behavior::item_layout::TileLayout`: `pub struct TileLayout { pub tile: Vec2, pub gap: f32, pub count: usize, pub width: f32, pub fixed_columns: Option<usize>, pub room_for: usize }`. Equal tiles that wrap at the width: tile grids, preset grids, font cards and swatch grids.
   - `pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, tile: Vec2, gap: f32) -> Self`. One tile of `tile` per entry of `source`, `gap` apart, wrapping at `width`.
   - `pub fn room_for(mut self, tiles: usize) -> Self`. Keeps the content as tall as the rows of `tiles` tiles, so it does not grow while a shorter list fills up.
@@ -1373,6 +1401,7 @@ Where a collection's items come from: the data traits and the one way to show a 
   - `fn has_children(&self, _at: usize) -> bool`. Whether entry `at` has children.
   - `fn allows_center_drop(&self, at: usize) -> bool`. Whether a pointer drop in the middle of entry `at` may land inside it.
   - `fn open(&self, _at: usize) -> bool`. Whether the children of entry `at` show.
+  - `fn is_part(&self, _at: usize) -> bool`. Whether entry `at` is a part of the row above it that holds it (a layer's effects), not one of its children.
   - `fn is_section(&self, _at: usize) -> bool`. Whether entry `at` is a section header, which navigation skips.
   - `fn section_stop(&self, _at: usize) -> bool`. Whether section `at` is a stop of navigation: it holds the lead, takes Enter, the context-menu key and a press, and opens or closes with Forward and Back when it has children.
   - `fn selectable_section(&self, _at: usize) -> bool`. Whether a section stop also represents an item that keyboard selection can pick or extend over.
@@ -1383,6 +1412,7 @@ Where a collection's items come from: the data traits and the one way to show a 
   - `fn is_empty(&self) -> bool`. Whether there are no entries.
 - `craft_behavior::item_source::ItemSource`: `pub trait ItemSource<K>: DisplayOrder<K>`. A display order that also says how tall its entries want to be.
   - `fn size_hint(&self, _at: usize) -> SizeHint`. The size entry `at` wants.
+  - `fn indexed_auto_rows(&self) -> bool`. Every row is auto-height, every key is unique, and `index_of` looks up a key without scanning the source.
   - `fn toggled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` is on.
   - `fn toggle_enabled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` can be flipped: a locked field's cell shows its value and takes neither a press, a sweep nor the Space key.
   - `fn sub_row(&self, _at: usize) -> Option<usize>`. `Some(steps)` when entry `at` is a sub-row of an entry above it (a layer's effects): a compact row whose toggle cells sit in its content, `steps` indent steps from its start, instead of in their columns (`sub_row_cells`).
@@ -1400,6 +1430,7 @@ Where a collection's items come from: the data traits and the one way to show a 
 The key table (spec 9.2): the one place that maps a key press to an intent and modifiers to `MoveMods`.
 
 - `craft_behavior::keys::ALT_ARROW_KEYS`: `pub const ALT_ARROW_KEYS: [Chord; 4]`. The four Alt+arrow chords of `ReorderKeys::AltArrows`.
+- `craft_behavior::keys::COLLECTION_TOGGLE_CHORD`: `pub const COLLECTION_TOGGLE_CHORD: Chord`. The collection toggle uses the physical Control key.
 - `craft_behavior::keys::CopyKeys`: `pub enum CopyKeys { Alt, Platform }`. Which held key turns a drag into a copy over a target.
 - `craft_behavior::keys::DropOperation`: `pub enum DropOperation { Move, Copy, Link }`. What a drop of a dragged payload does with it.
 - `craft_behavior::keys::KeyRole`: `pub struct KeyRole { pub resettable: bool, pub space: bool, pub multi_select: bool, pub reorderable: Option<ReorderKeys>, pub reorder_axis: Axis, pub rename: bool, pub pages: bool, pub nudge: bool, pub document: bool, pub type_ahead: bool, pub digits: bool, pub value: bool, pub text: bool, pub moves: bool, pub deletes: bool, pub stacked: bool, pub owner_arrows: bool, pub home_row: usize }`. What the focused stop is, as far as the table's rows differ.
@@ -1410,7 +1441,7 @@ The key table (spec 9.2): the one place that maps a key press to an intent and m
   - `pub const fn reorderable(mut self, keys: Option<ReorderKeys>) -> Self`. The scheme's keys move the selected items; `None` when the stop does not reorder.
   - `pub const fn reorder_axis(mut self, axis: Axis) -> Self`. The axis the order is laid out along.
   - `pub const fn rename(mut self, on: bool) -> Self`. Rename has its key.
-  - `pub const fn pages(mut self, on: bool) -> Self`. Ctrl+Tab switches pages.
+  - `pub const fn pages(mut self, on: bool) -> Self`. The page-switch keys switch pages (see [`KeyRole::pages`](field@KeyRole::pages)).
   - `pub const fn nudge(mut self, on: bool) -> Self`. Arrows are nudges, not moves.
   - `pub const fn document(mut self, on: bool) -> Self`. A document canvas: Cmd (Ctrl off macOS) is the `lead` of the page moves, which turns them sideways, and of Home and End outside a text role, where Alt leaves them to the app.
   - `pub const fn type_ahead(mut self, on: bool) -> Self`. Typed letters are delivered as text.
@@ -1501,6 +1532,7 @@ The navigation core (spec 9.5): shapes, the key-free outline, stepping, roving g
   - `fn has_children(&self, at: usize) -> bool`. Whether the position has children.
   - `fn allows_center_drop(&self, at: usize) -> bool`. Whether a pointer drop in the middle of the position may land inside it.
   - `fn open(&self, at: usize) -> bool`. Whether the position's children show.
+  - `fn is_part(&self, _at: usize) -> bool`. Whether the position is a part of the row above it that holds it (a layer's effects), not one of its children.
   - `fn is_section(&self, at: usize) -> bool`. Whether the position is a section header, which a move skips.
   - `fn enabled(&self, at: usize) -> bool`. Whether the position can take the lead.
   - `fn row_len(&self, _row: usize) -> Option<usize>`. `RaggedGrid`: the number of positions in `row`; rows hold consecutive positions. `None` past the last row.
@@ -1509,9 +1541,10 @@ The navigation core (spec 9.5): shapes, the key-free outline, stepping, roving g
   - `fn first_column(&self) -> Option<usize>`. `WrappedGrid`: the column of position 0 when the grid has blank cells before it (the leading days of a calendar month), `None` for a grid that fills from its first column.
   - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial`: where the position sits, in any one coordinate space.
   - `fn is_empty(&self) -> bool`. Whether there are no positions.
-- `craft_behavior::nav::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, RaggedGrid, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
+- `craft_behavior::nav::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
   - `pub const fn wrapped_grid(columns: usize) -> Self`. Equal-width cells that wrap at `columns`.
   - `pub const fn bounded_grid(columns: usize) -> Self`. Equal-width cells in `columns` columns whose Left and Right stop at the row ends.
+  - `pub const fn column_flow(rows: usize) -> Self`. Rows that flow down columns of `rows` rows.
 - `craft_behavior::nav::NavState`: `pub struct NavState { pub lead: Option<usize>, pub anchor: Option<usize>, pub page: usize, pub wrap: bool, pub column: usize }`. Where a navigation stands between moves.
   - `pub const fn new() -> Self`. A state with no lead, a page of ten and no wrap.
   - `pub const fn at(lead: usize) -> Self`. A state at `lead`.
@@ -1587,6 +1620,7 @@ The one-press-per-pass rule: a pass carries at most one press, as its last point
 - `craft_behavior::overlay::Placement`: `pub struct Placement { pub rect: Rect, pub side: Side }`. Where `place` put the overlay.
 - `craft_behavior::overlay::Side`: `pub enum Side { Below, Above, Start, End }`. The side of the anchor an overlay prefers. `Start` and `End` follow the reading direction.
 - `craft_behavior::overlay::place`: `pub fn place(request: &PlaceRequest) -> Placement`. Places an overlay: the preferred side unless the other has more room and the content does not fit, shifted to stay inside the bounds, its height (or width, beside the anchor) capped to the room.
+- `craft_behavior::overlay::place_with_horizontal_fallback`: `pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_fallback: bool) -> Placement`. Places an overlay with an optional fallback when neither horizontal side fits its content width.
 
 ## `craft_behavior::part`
 
@@ -1639,8 +1673,9 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 - `craft_behavior::press::MULTI_TAP_TIME`: `pub const MULTI_TAP_TIME: f64`. The longest the fingers of a multi-finger tap may stay down, in seconds.
 - `craft_behavior::press::MultiTap`: `pub struct MultiTap { pub fingers: u8, pub at: Pos2 }`. Two or more fingers came down and all lifted within [`MULTI_TAP_TIME`] without moving past [`MULTI_TAP_SLOP`].
   - `pub const fn new(fingers: u8, at: Pos2) -> Self`. A tap of `fingers` around `at`.
-- `craft_behavior::press::MultiTouch`: `pub struct MultiTouch { pub translation: Vec2, pub zoom: f32, pub rotation: f32, pub center: Pos2 }`. A two-finger gesture.
+- `craft_behavior::press::MultiTouch`: `pub struct MultiTouch { pub translation: Vec2, pub zoom: f32, pub rotation: f32, pub center: Pos2, pub fingers: u8 }`. A two-finger gesture.
   - `pub const fn new(translation: Vec2, zoom: f32, rotation: f32, center: Pos2) -> Self`. A gesture around `center`.
+  - `pub const fn fingers(mut self, n: u8) -> Self`. The same gesture with `n` fingers.
 - `craft_behavior::press::PassInput`: `pub struct PassInput<'a> { pub events: &'a [PointerEvent], pub slop: f32, pub pos: Pos2, pub delta: Vec2, pub held: bool, pub cancel: Option<PressCancel> }`. What the machine reads of one pass.
   - `pub const fn new(events: &'a [PointerEvent], slop: f32, pos: Pos2, held: bool) -> Self`. A pass with these events, no movement and no cancel.
   - `pub const fn delta(mut self, delta: Vec2) -> Self`. The pointer movement of the pass.
@@ -1661,13 +1696,14 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 - `craft_behavior::press::PressCancel`: `pub enum PressCancel { Escape, FocusLost, Disabled, Removed, Host, Gesture }`. Why a captured press ended without a release.
 - `craft_behavior::press::PressMachine`: `pub struct PressMachine<T>`. The press lifecycle of one root: the press winner it picked, kept until release or cancel.
   - `pub const fn new() -> Self`. A machine with no press.
+  - `pub fn let_go(&mut self, at: Pos2)`. Ends the open press for its target with its button still down, as a release at `at` that is no click: the press goes on as another target's ([`take_over`]), and the target it leaves ends what it began as on the button's release.
   - `pub fn remove(&mut self)`. Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next [`step`], when the owner is shown again, reports its `Cancel` with [`PressCancel::Removed`] once, so the owner ends what the press began.
   - `pub fn removal_pending(&self) -> bool`. Whether a press [`remove`] ended still waits to report its `Cancel`.
   - `pub fn target(&self) -> Option<T>`. The target of the open press.
   - `pub fn button(&self) -> Option<PointerButton>`. The button of the open press.
   - `pub fn dragging(&self) -> bool`. Whether a drag holds the pointer.
   - `pub fn start(&self) -> Option<PressStart>`. The press the open press began as.
-  - `pub fn take_over(&mut self, target: T, sense: Sense, start: PressStart)`. Takes over a press whose button is down and went down elsewhere, as a drag of `target` from `start`: the next pass reports `DragStart`, and later ones the press's own `Drag`, `Release` or `Cancel` from their input, each with a start that says it was handed over ([`PressStart::handed`]).
+  - `pub fn take_over(&mut self, target: T, sense: Sense, start: PressStart)`. Takes over a press whose button is down and went down elsewhere, as a drag of `target` from `start`: the next pass reports `DragStart` (the pass after it when a [`let_go`] release is still to be reported), and later ones the press's own `Drag`, `Release` or `Cancel` from their input, each with a start that says it was handed over ([`PressStart::handed`]).
   - `pub fn release_held(&self) -> bool`. Whether the button went up and the release waits for a later pass, which the caller must ask for: no input may come to start it.
   - `pub fn step(&mut self, input: PassInput<'_>, mut pick: impl FnMut(Pos2, PointerButton) -> Option<PressPick<T>>) -> PressStep<T>`. Runs one pass. `pick` chooses the press winner and what it senses at a press position, for the button pressed there; it returns `None` when no shape of this root takes the press.
   - `pub fn hand_over(&mut self, target: T, sense: Sense) -> Option<PressStep<T>>`. Makes `target` the open press's target in the pass that reported `passes`, dragging from the same `PressStart`.
@@ -1711,6 +1747,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn unit_tagged(mut self, spelling: &str, factor: f64, tag: u32) -> Self`. Like [`Reader::unit`], with a `tag` that [`Reader::read_tagged`] returns when the text names this spelling.
   - `pub fn split_unit(mut self, spelling: &str, factor: f64, rest: f64, tag: u32) -> Self`. Like [`Reader::unit_tagged`], where a number written right after the spelling adds that many of `rest`: picas and points read as `2p6`, two picas and six points.
   - `pub fn decimal_separator(&self) -> char`. The decimal separator the reader reads and writes.
+  - `pub fn spells_unit_with(&self, c: char) -> bool`. Whether `c` is a character of one of the registered unit spellings, in either case, so typed text can name a unit ("12 cm" when `cm` is registered).
   - `pub fn read(&self, text: &str, start: Option<f64>) -> Result<f64, NotAValue>`. The value of `text`. `start` is the value relative input applies to.
   - `pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue>`. The value of `text` and the tag of the unit its last quantity named (`None` for a bare number or an untagged unit).
   - `pub fn read_tagged_strict(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), StrictReadError>`. Reads a quantity with the locale's decimal mark.
@@ -1949,10 +1986,7 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
 - `craft_behavior::value_drag::DragModifier`: `pub enum DragModifier { Alt, Shift, Control, Command }`. A modifier that changes continuous pointer-drag sensitivity.
 - `craft_behavior::value_drag::DragModifiers`: `pub struct DragModifiers`. The pointer-only fine/coarse bindings of a continuous drag.
   - `pub const fn new(fine: Option<DragModifier>, coarse: Option<DragModifier>) -> Self`. Selects the fine and coarse bindings; `None` disables that binding.
-- `craft_behavior::value_drag::DragWarp`: `pub struct DragWarp`. The pointer warps of one drag.
-  - `pub fn shift(&mut self, pos: Pos2) -> Vec2`. The total warp so far, given the pointer `pos` of this pass.
-  - `pub const fn pending(&self) -> bool`. Whether a warp waits for the pointer to show up at its new place: no second warp starts before it does.
-  - `pub fn sent(&mut self, from: Pos2, by: Vec2)`. Records that the pointer at `from` was warped by `by`.
+- `craft_behavior::value_drag::DragSegments`: `pub struct DragSegments`. The modifier segments of one drag ([`ValueDrag::value_segmented`]): a fine or coarse modifier pressed or released mid-drag scales only the travel after it.
 - `craft_behavior::value_drag::ValueDrag`: `pub struct ValueDrag`. Turns a press into a value.
   - `pub fn absolute(track: Range<f32>, range: RangeInclusive<f64>) -> Self`. The value follows the pointer on `track`: `range.start()` at `track.start`, `range.end()` at `track.end`.
   - `pub fn relative(rate: f64, range: RangeInclusive<f64>) -> Self`. The value changes by `rate` units per point of travel from the press.
@@ -1960,12 +1994,12 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub const fn fine(mut self, factor: f64) -> Self`. The factor Alt (Option) applies to travel.
   - `pub const fn coarse(mut self, factor: f64) -> Self`. The factor Shift applies to travel.
   - `pub const fn modifiers(mut self, modifiers: DragModifiers) -> Self`. Selects pointer fine/coarse bindings without changing keyboard or wheel behavior.
-  - `pub const fn warp(mut self, on: bool) -> Self`. Warps the pointer to the other side of the window when the drag reaches an edge, so the drag has no end ([`ValueDrag::warp_by`], [`DragWarp`]).
-  - `pub const fn hide_cursor(mut self, on: bool) -> Self`. Hides the pointer while the drag runs, as a scrub does that warps the pointer.
-  - `pub const fn warps(&self) -> bool`. Whether the pointer warps at a window edge.
-  - `pub fn warp_by(&self, pos: Pos2, bounds: Rect) -> Option<Vec2>`. How far to move the pointer when the drag at `pos` has reached an edge of `bounds` on the drag's axis: to the far side, inside the zone that warps. `None` away from the edges and for a drag that does not warp.
+  - `pub const fn holds_pointer(&self) -> bool`. Whether the drag holds the pointer while it runs.
   - `pub fn value(&self, start: f64, press: &PressState, rtl: bool) -> Option<f64>`. The value the press gives, `None` while it gives none: before a drag starts, and after a cancel. `start` is the value when the drag began.
-  - `pub fn value_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64>`. [`ValueDrag::value`] for a pointer that warped by `shift` in total ([`DragWarp::shift`]): the pointer counts as where it would be without the warps, so the value stays continuous across them.
+  - `pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments) -> Option<f64>`. [`ValueDrag::value`] where a fine or coarse modifier pressed or released mid-drag scales only the travel made after it: travel made before keeps the value it gave, so the value does not jump.
+  - `pub fn begin_segments(&self, start: f64, press: &PressState, rtl: bool) -> DragSegments`. The segments a drag begins with when it starts ([`PressPhase::DragStart`]): the travel up to there at the factor of the modifiers held then, so a modifier pressed on a later pass scales only the travel after it.
+  - `pub fn hold_segments(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments)`. Records a pass of a press still within slop ([`PressPhase::Held`]): the travel so far at the factor of the modifiers held now, so a fine or coarse modifier pressed or released before the drag starts scales only the travel made while it was down.
+  - `pub fn begin_held_segments(&self, start: f64, press: &PressState, rtl: bool, held: DragSegments) -> DragSegments`. [`ValueDrag::begin_segments`] for a press whose passes within slop went to [`ValueDrag::hold_segments`]: the travel made before the drag started keeps the factors held while it was made.
   - `pub fn at(&self, pos: Pos2, rtl: bool) -> Option<f64>`. The value at `pos` on an absolute drag's track, in the range: what a press there sets. `None` for a relative drag, whose value comes from travel, not from a place.
 - `craft_behavior::value_drag::wrap_value`: `pub fn wrap_value(value: f64, low: f64, period: f64) -> f64`. `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it.
 
@@ -1976,10 +2010,14 @@ Wheel gesture values, as craft-behavior's copy of egui's types so the wheel spli
 - `craft_behavior::wheel::GESTURE_GAP`: `pub const GESTURE_GAP: f64`. The seconds between wheel events that still belong to one gesture.
 - `craft_behavior::wheel::SidewaysWheel`: `pub enum SidewaysWheel { Plain, Command }`. The vertical wheel a sideways zone (`WheelTaker::sideways`) takes ahead of the scroll regions inside it.
   - `pub const fn of(mods: Mods) -> Self`. The sideways wheel `mods` hold: [`Command`] with Cmd or Ctrl, else [`Plain`].
-- `craft_behavior::wheel::Wheel`: `pub struct Wheel { pub scroll: Vec2, pub lines: Vec2, pub zoom: f32, pub zoom_lines: Vec2, pub zoom_fine: bool, pub zoom_gathered: Vec2, pub mods: Mods, pub unit: WheelUnit, pub phase: WheelPhase, pub source: WheelSource, pub at: Option<Pos2>, pub zooms: bool, pub touch_zoom: f32, pub rotation: f32, pub touch_rotation: f32, pub touch_pan: Vec2, pub gathered: Vec2, pub moved: bool, pub held: Mods, pub modal: bool, pub claimed: bool, pub claimed_gathered: Vec2, pub claimed_zoom_gathered: Vec2, pub claimed_spent: Vec2 }`. One wheel event, or the sum of one pass's, as a taker reads it with `take_wheel`.
+- `craft_behavior::wheel::Wheel`: `pub struct Wheel { pub scroll: Vec2, pub lines: Vec2, pub scroll_fine: bool, pub zoom: f32, pub pinch_zoom: bool, pub zoom_lines: Vec2, pub zoom_points: Vec2, pub zoom_fine: bool, pub zoom_gathered: Vec2, pub mods: Mods, pub unit: WheelUnit, pub phase: WheelPhase, pub source: WheelSource, pub at: Option<Pos2>, pub zooms: bool, pub touch_zoom: f32, pub rotation: f32, pub touch_rotation: f32, pub touch_pan: Vec2, pub touch_fingers: u8, pub gathered: Vec2, pub moved: bool, pub held: Mods, pub modal: bool, pub claimed: bool, pub claimed_gathered: Vec2, pub claimed_zoom_gathered: Vec2, pub claimed_spent: Vec2 }`. One wheel event, or the sum of one pass's, as a taker reads it with `take_wheel`.
   - `pub const fn new(scroll: Vec2, mods: Mods, unit: WheelUnit, phase: WheelPhase) -> Self`. A scroll of `scroll` points with no zoom.
+  - `pub const fn touch_fingers(mut self, n: u8) -> Self`. The same gesture with `n` touch fingers (`Wheel::touch_fingers`).
   - `pub const fn zoom(mut self, zoom: f32) -> Self`. The same gesture with zoom factor `zoom`.
+  - `pub const fn pinch_zoom(mut self, pinch: bool) -> Self`. Whether the pass included an explicit pinch zoom, independently of a zoom-modifier wheel factor.
   - `pub const fn zoom_lines(mut self, lines: Vec2) -> Self`. The same gesture with `lines` wheel lines of motion that zoom (`Wheel::zoom_lines`).
+  - `pub const fn zoom_points(mut self, points: Vec2) -> Self`. The same gesture with `points` of motion that zoom (`Wheel::zoom_points`).
+  - `pub const fn scroll_fine(mut self, fine: bool) -> Self`. The same gesture with the raw-scroll resolution recorded before summing events.
   - `pub const fn zoom_fine(mut self, fine: bool) -> Self`. The same gesture with whether a zoom-modifier wheel event was fine or folded into a pinch (`Wheel::zoom_fine`).
   - `pub const fn touch_zoom(mut self, zoom: f32) -> Self`. The same gesture with the two-finger touch zoom factor `zoom`.
   - `pub const fn rotation(mut self, radians: f32) -> Self`. The same gesture with rotation `radians`, clockwise on screen.
@@ -1992,8 +2030,9 @@ Wheel gesture values, as craft-behavior's copy of egui's types so the wheel spli
   - `pub fn cancel_axis(&mut self, x: bool, y: bool)`. Drops the owed motion on the axes marked.
   - `pub fn step(&mut self, now: f64) -> Vec2`. The step this pass pays at time `now`: `1 − 0.1^(dt/0.1)` of the owed motion, with `dt` since the last paid pass.
   - `pub fn owes(&self) -> bool`. Whether motion is still owed.
-- `craft_behavior::wheel::WheelFocus`: `pub struct WheelFocus<O> { pub taker: Option<O>, pub app_field: bool, pub by_position: bool }`. Who holds key focus, as the split reads it.
+- `craft_behavior::wheel::WheelFocus`: `pub struct WheelFocus<O> { pub taker: Option<O>, pub app_field: bool, pub by_position: bool, pub captured: Option<O> }`. Who holds key focus, as the split reads it.
   - `pub const fn new(taker: Option<O>) -> Self`. Focus on `taker`, or on nothing that takes the wheel.
+  - `pub fn captured(mut self, owner: Option<O>) -> Self`. The same focus, with a primary press captured by `owner` ([`captured`]).
   - `pub const fn app_field(mut self, on: bool) -> Self`. The same focus, in a text field the app drew itself when `on`.
   - `pub const fn by_position(mut self, on: bool) -> Self`. The same focus, with the pointer over a layer that takes the wheel by position when `on` ([`by_position`]).
 - `craft_behavior::wheel::WheelGesture`: `pub struct WheelGesture<O> { pub owner: Option<O>, pub last: f64 }`. A wheel gesture: events closer than [`GESTURE_GAP`] seconds, or inside one device phase. `owner` is `None` while no taker took it. [`split`] keeps it across events; its caller calls [`WheelGesture::end`] before each split.
@@ -2007,8 +2046,9 @@ Wheel gesture values, as craft-behavior's copy of egui's types so the wheel spli
   - `pub const fn new(positive: Vec2, negative: Vec2) -> Self`. A room of `positive` and `negative` points.
 - `craft_behavior::wheel::WheelSource`: `pub enum WheelSource { Unknown, Wheel, Trackpad, Momentum }`. The device a wheel event came from, where the system says (egui reports it on macOS only).
   - `pub const fn fingers(self) -> bool`. Whether fingers drive the scroll: a trackpad or its momentum.
-- `craft_behavior::wheel::WheelTaker`: `pub struct WheelTaker<O> { pub owner: O, pub rect: Rect, pub horizontal: bool, pub vertical: bool, pub zoom: bool, pub gated: bool, pub directional: bool, pub scrolls: bool, pub notch: WheelNotch, pub room: Option<WheelRoom>, pub zooms_view: bool, pub sideways: Option<SidewaysWheel>, pub field: bool, pub field_area: Option<Rect>, pub value: bool }`. A component that takes wheel input, as registered last pass.
+- `craft_behavior::wheel::WheelTaker`: `pub struct WheelTaker<O> { pub owner: O, pub rect: Rect, pub horizontal: bool, pub vertical: bool, pub zoom: bool, pub gated: bool, pub directional: bool, pub scrolls: bool, pub notch: WheelNotch, pub room: Option<WheelRoom>, pub zooms_view: bool, pub sideways: Option<SidewaysWheel>, pub field: bool, pub field_area: Option<Rect>, pub value: bool, pub held_only: bool }`. A component that takes wheel input, as registered last pass.
   - `pub const fn new(owner: O, rect: Rect) -> Self`. A taker over `rect` that takes no axis yet.
+  - `pub const fn held_only(mut self, on: bool) -> Self`. Whether it takes the wheel only while its press is captured (`WheelTaker::held_only`).
   - `pub fn for_sense(owner: O, rect: Rect, sense: Sense) -> Option<Self>`. The taker a shape with `sense` registers, `None` when `sense` has no wheel bit: `WHEEL` takes both scroll axes and zoom; `WHEEL_X`, `WHEEL_Y` and `WHEEL_ZOOM` take one share each and combine; `WHEEL_ZOOMS_VIEW` makes a zoom zone; `WHEEL_Y_FOCUSED` takes the vertical share and makes the taker gated, so every axis it takes waits for focus or arming; `WHEEL_SIDEWAYS` and `WHEEL_SIDEWAYS_CMD` make a sideways zone of the plain or the Cmd/Ctrl wheel.
   - `pub const fn sideways(mut self, wheel: Option<SidewaysWheel>) -> Self`. The vertical wheel under the pointer that goes to it as horizontal scroll (`WheelTaker::sideways`).
   - `pub const fn zooms_view(mut self, on: bool) -> Self`. Whether it is a zoom zone (`WheelTaker::zooms_view`).
@@ -2085,9 +2125,12 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn zooms(&self) -> bool`. Whether the collection takes the zoom share of the wheel (Ctrl or Cmd with the wheel): the items step reports it as `CollectionEvent::Zoom`.
   - `fn zoom_anchor(&self, _wheel: Option<Pos2>) -> Option<Pos2>`. The point whose row stays in place across a zoom step this collection takes in the current pass, in screen points. `wheel` is the point of the `CollectionEvent::Zoom` the items step reported in this pass, `None` when it reported none; a collection that also takes zoom keys answers the pointer it read with them.
   - `fn empty_height(&self, width: f32, ui: &Ui, cx: &StyleCx<'_>) -> f32`. The height of the empty state at `width`: a `Sizing::Content` collection with no rows is this tall.
+  - `fn empty_width(&self, ui: &Ui, cx: &StyleCx<'_>) -> f32`. The width the empty state asks for where the collection takes its width from its content.
   - `fn body_is_document(&self) -> bool`. Whether the `PartsCx::in_body` parts are document content, whose places are data (a graph's wires and notes, as a `FreeLayout`'s items are): they keep their places under a right-to-left interface, and their nodes say so, as the nodes of `Props::ltr_axis` content do.
   - `fn paint_body_under(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>)`. Paints in the rows' space under the rows, where the `PartsCx::in_body` parts that are not `over` lie: on a transformed collection, inside its body's layer, so the paint follows the rows through the transform.
   - `fn paint_body_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>)`. Paints in the rows' space over the rows, where the `over` body parts lie, as `paint_body_under` paints under them.
+  - `fn has_tail_body(&self) -> bool`. Whether the collection has a body below its last row ([`Collection::show_tail_body`]).
+  - `fn show_tail_body(&mut self, _ui: &mut Ui)`. Shows the body below the last row, or below the empty state, in the rows' space: it scrolls and clips with the rows, its stops follow theirs, and its keys are its own.
   - `fn empty(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>)`. The empty state at the rect the item step placed.
 - `craft_ui::contract::Component`: `pub trait Component: Meta + Sized`. The core trait: every UI type is a `Component`.
   - `const ROLE: Role`. The AccessKit role.
@@ -2133,6 +2176,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn update(&mut self, _cx: &mut Cx<'_, Self>)`. After sensing, before paint: value maths, memory, popup triggers.
   - `fn overlay(&mut self, _ui: &mut OverlayUi<'_>, _cx: &mut Cx<'_, Self>)`. Anchored popups.
   - `fn flags(&self) -> Flags`. Value-driven flags (checked, open, invalid, busy).
+  - `const SELECTION_ACTIVATION: Option<craft_behavior::PartKey>`. The selection part whose primary click activates the component after paint.
   - `fn activated(&self, cx: &Cx<'_, Self>) -> bool`. When a bound command fires; the default is a primary click or `Intent::Activate`.
   - `fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>)`. Content only; surface, state fill and focus ring are painted by the pipeline.
   - `fn paint_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>)`. Content above the body or items.
@@ -2235,9 +2279,12 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn is_exiting(&self) -> bool`. Whether the container has closed and its body only stays on screen while it fades out. `is_open` reads true then; a region that belongs to the open container (a companion layer) is not shown.
   - `pub fn field_message(&self) -> Option<(Message, craft_theme::variant::Tone)>`. The validity message of the first control in the container's label scope, recorded last frame, with the tone it shows in: a container whose footer declares `FooterRegion::status` shows it as its status text. `None` when the container has no label or no control reported one.
   - `pub fn moving(&self) -> bool`. Whether a drag of the container's move band (`DragBand::Move`) moves its layer in this pass, from the pass the drag starts to the one before its release: a grip in the body shows the move.
+  - `pub fn gliding(&self) -> bool`. Whether the container's own scroll area glides to a revealed `Lazy` child this pass (`Lazy::reveal`): from the pass that takes the reveal, before the glide has its aim, until the offset reaches it.
+  - `pub fn reveal_widget(&self, response: &egui::Response)`. Reveal a native egui widget within this body's scroll area.
   - `pub fn is_open(&self) -> bool`. Whether the body is open.
   - `pub fn open(&mut self) -> &mut bool`. The open state: a title row's disclosure binds to it, and step 15 writes a change to its owner.
   - `pub fn gate(&mut self) -> Option<&mut bool>`. The gate's shown copy, for a container whose value is a bool: a title row's check box binds to it, and step 15 applies a change.
+  - `pub fn open_and_gate(&mut self) -> (&mut bool, Option<&mut bool>)`. The open state and the gate's shown copy at once, for a title row that binds both ([`open`], [`gate`]).
   - `pub fn gate_is_mixed(&self) -> bool`. Whether the gate's value is mixed: `gate` then reads off, and a title row's check box shows the mixed face.
   - `pub fn request_close(&mut self)`. Asks the container to close, as `CloseReason::Requested`: step 15 closes it.
   - `pub fn request_close_as(&mut self, why: CloseReason)`. Asks the container to close and tells it why (an OK button is `Activated`, Enter is `Enter`): step 15 closes it and `Container::closed` gets `why`.
@@ -2247,7 +2294,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn gap(&self) -> Option<f32>`. The gap the body's layout puts between its children (`ContainerProps::body_gap`), for a body that places content of its own beside them. `None` for a body with no container: a popup's body or a collection's empty state.
   - `pub fn derived<K: crate::contract::MemoProps, V: Send + Sync + 'static>(&self, key: &K, build: impl FnOnce() -> V) -> std::sync::Arc<V>`. The value this body derives from `key`: kept while `key` is unchanged, else built by `build` ([`runtime::derived`](crate::runtime::derived::derived), under the body's id).
   - `pub fn take_cancel(&mut self) -> bool`. Takes the Escape of this pass that no component took: a field that clears on Escape passes it on once it is empty. `true` once per Escape; the enclosing scope (a dialog, a popover) then does not act on it.
-- `craft_ui::contract::BodyLayout`: `pub enum BodyLayout { Stack, Row { wrap: bool, align: RowAlign }, Grid { columns: Cow<'static, [ColumnWidth]>, fit: GridFit, cells: CellAlign } }`. How a body lays out its children, in reading order: mirrored under a right-to-left direction.
+- `craft_ui::contract::BodyLayout`: `pub enum BodyLayout { Stack, Row { wrap: bool, align: RowAlign }, TopRow, Grid { columns: Cow<'static, [ColumnWidth]>, fit: GridFit, cells: CellAlign } }`. How a body lays out its children, in reading order: mirrored under a right-to-left direction.
   - `pub const fn stack() -> Self`. Children one under another.
   - `pub const fn row() -> Self`. Children side by side from the start edge, with no wrap.
   - `pub fn grid(columns: impl Into<Cow<'static, [ColumnWidth]>>) -> Self`. Children row-major over `columns`: a `'static` slice, or columns built in the pass.
@@ -2273,7 +2320,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn initially_open(mut self, on: bool) -> Self`. Whether the body starts open.
   - `pub const fn animated(mut self, on: bool) -> Self`. Whether opening and closing animate.
 - `craft_ui::contract::CollectionEvent`: `pub enum CollectionEvent<K, E> { Selection { change: SelectionChange<K>, by: LeadSource, mods: craft_keymap::Mods }, Picked { key: K, mods: craft_keymap::Mods }, LeadMoved { key: K, by: LeadSource }, Activate(K), Refused(K), Rested(K), EmptyActivated { at: Pos2 }, EmptyContextMenu { at: Pos2 }, Preview(K), ContextMenu(ContextMenuRequest<K>), EdgePressed { above: K, below: K, mods: craft_keymap::Mods }, CommandClick { key: K, mods: craft_keymap::Mods }, MiddleClick(K), Delete(Vec<K>), Open(OpenChange<K>), Reorder(EditEvent<ReorderMove<K>>), DragStarted(K), Move(EditEvent<Vec2>), Dropped { at: DropAt<K>, op: DropOperation, payload: DropPayload }, Zoom { factor: f32, about: Pos2 }, BarZoom(BarZoom), Rename(EditEvent<Rename<K>>), Toggle(EditEvent<ToggleEdit<K>>), Column(ColumnEvent), Item(K, E) }`. What a collection reports, in drawing order.
-- `craft_ui::contract::CollectionProps`: `pub struct CollectionProps { pub select: SelectMode, pub reorder: Option<ReorderRule>, pub drag_selection: DragSelection, pub drag_scope: DragScope, pub keyboard_lead: Option<Arc<dyn Any + Send + Sync>>, pub rename: bool, pub rename_column: Option<ColumnKey>, pub slow_click_rename: bool, pub label_double_click_rename: bool, pub rename_on_name_only: bool, pub columns: Vec<ColumnSpec>, pub sort: Option<ColumnSort>, pub empty: Option<Label>, pub activate: ActivateOn, pub striped: bool, pub allow_empty: bool, pub lead_on_open: LeadOnOpen, pub hover_lead: HoverLead, pub arrows_select: bool, pub focus_on_press: bool, pub rows_stamp: Option<u64>, pub space: SpaceAction, pub type_ahead: bool, pub arrows_wrap: bool, pub header: bool, pub digit_keys: bool, pub menu_on_click: bool, pub item_keys: ItemKeys, pub marquee: bool, pub deletable: bool, pub hover_keys: HoverKeys, pub drag_payloads: Vec<DragPayload>, pub drag_count: Option<Counted>, pub drag_preview: RowPreview, pub natural_height: bool, pub min_rows: u16, pub max_rows: Option<u16>, pub row_height: RowHeight, pub command_click: bool, pub notch: Option<Notch>, pub middle_button: MiddleButton, pub primary_picks: bool, pub invert_middle: bool, pub overflow: Axis, pub pages: bool, pub current: Option<Arc<dyn Any + Send + Sync>>, pub picks_beside_current: bool, pub select_under_drag: bool, pub scroll_anchor: ScrollAnchor, pub content_align: ContentAlign, pub lead_room: bool, pub docked_bar: bool, pub bar_zooms: bool }`. What a collection reads from the app: plain data.
+- `craft_ui::contract::CollectionProps`: `pub struct CollectionProps { pub select: SelectMode, pub reorder: Option<ReorderRule>, pub drag_selection: DragSelection, pub drag_scope: DragScope, pub keyboard_lead: Option<Arc<dyn Any + Send + Sync>>, pub rename: bool, pub rename_column: Option<ColumnKey>, pub slow_click_rename: bool, pub rename_selects_name: bool, pub label_double_click_rename: bool, pub rename_on_name_only: bool, pub columns: Vec<ColumnSpec>, pub sort: Option<ColumnSort>, pub empty: Option<Label>, pub activate: ActivateOn, pub striped: bool, pub allow_empty: bool, pub lead_on_open: LeadOnOpen, pub hover_lead: HoverLead, pub arrows_select: bool, pub focus_on_press: bool, pub rows_stamp: Option<u64>, pub space: SpaceAction, pub type_ahead: bool, pub arrows_wrap: bool, pub header: bool, pub digit_keys: bool, pub menu_on_click: bool, pub item_keys: ItemKeys, pub marquee: bool, pub deletable: bool, pub hover_keys: HoverKeys, pub drag_payloads: Vec<DragPayload>, pub drag_count: Option<Counted>, pub drag_preview: RowPreview, pub natural_height: bool, pub min_rows: u16, pub max_rows: Option<u16>, pub row_height: RowHeight, pub command_click: bool, pub notch: Option<Notch>, pub middle_button: MiddleButton, pub primary_picks: bool, pub invert_middle: bool, pub overflow: Axis, pub pages: bool, pub current: Option<Arc<dyn Any + Send + Sync>>, pub picks_beside_current: bool, pub drag_picture: Option<DragPicture>, pub copy_rows: bool, pub select_all: bool, pub unwrapped_rows: bool, pub select_under_drag: bool, pub scroll_anchor: ScrollAnchor, pub content_align: ContentAlign, pub lead_room: bool, pub docked_bar: bool, pub bar_zooms: bool, pub reset_scroll_on_open: bool }`. What a collection reads from the app: plain data.
   - `pub const fn drag_selection(mut self, selection: DragSelection) -> Self`. Chooses whether an unselected grabbed row is selected on the initial drag start.
   - `pub const fn drag_scope(mut self, scope: DragScope) -> Self`. Chooses whether a drag carries the selection or just the grabbed row.
   - `pub fn keyboard_lead<K: Send + Sync + 'static>(mut self, lead: Option<K>) -> Self`. Supplies the host's keyboard lead for this pass; `None` explicitly clears it.
@@ -2294,6 +2341,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn rename(mut self, on: bool) -> Self`. Rename runs through the collection's editor.
   - `pub fn rename_column(mut self, column: ColumnKey) -> Self`. A double click on `column` of a renamable item (`rename`, `Collection::can_rename`) opens its rename editor; the double click elsewhere on the row activates it.
   - `pub const fn slow_click_rename(mut self, on: bool) -> Self`. A slow second click on the label of the only selected item opens its rename editor.
+  - `pub const fn rename_selects_name(mut self, on: bool) -> Self`. The rename editor selects the name without its extension: the text before its last dot.
   - `pub const fn label_double_click_rename(mut self, on: bool) -> Self`. A double click on the label of a renamable item (`rename`, `Collection::can_rename`) opens its rename editor; the double click elsewhere on the row activates it, on the release.
   - `pub const fn rename_on_name_only(mut self, on: bool) -> Self`. A double click on the `rename_column` renames only on the item's painted name; on the rest of the column it activates the item.
   - `pub fn columns(mut self, columns: Vec<ColumnSpec>) -> Self`. The columns.
@@ -2328,6 +2376,11 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn wheel_notch(&self, line: f32) -> craft_behavior::WheelNotch`. The wheel distance of one notch, with a text line `line` points high: the set notch, else the default.
   - `pub const fn overflow(mut self, axis: Axis) -> Self`. The axis the rows overflow along (see [`CollectionProps::overflow`]).
   - `pub fn current<K: Send + Sync + 'static>(mut self, key: Option<K>) -> Self`. The current item: `Some(key)` marks the item with that key, `None` marks none. `K` is the collection's key type; a key of another type marks nothing.
+  - `pub fn current_keys<K: Send + Sync + 'static>(mut self, keys: Vec<K>) -> Self`. Several current items through the same field as [`CollectionProps::current`]: every listed key shows the current mark and reports itself as current.
+  - `pub fn drag_picture(mut self, picture: DragPicture) -> Self`. The picture an item drag shows by the pointer, mapped from the row drag.
+  - `pub const fn copy_rows(mut self, on: bool) -> Self`. Copy on the focused collection puts the selected rows' text on the clipboard in display order, joined by newlines.
+  - `pub const fn select_all(mut self, on: bool) -> Self`. Whether Select All on the focused multi-select collection selects its rows ([`select_all`], on by default); off, it stays with the commands around the collection.
+  - `pub const fn unwrapped_rows(mut self, on: bool) -> Self`. Rows take the width of the widest row, and long rows scroll sideways.
   - `pub const fn picks_beside_current(mut self, on: bool) -> Self`. Keeps the selection a pick beside the current item (see [`CollectionProps::picks_beside_current`]).
   - `pub fn empty(mut self, text: impl Into<Label>) -> Self`. The empty-state text.
 - `craft_ui::contract::CollectionResponse`: `pub struct CollectionResponse<K, E> { pub response: Response, pub events: Vec<CollectionEvent<K, E>>, pub visible: Range<usize>, pub shown: Vec<ShownRow<K>>, pub select: SelectMode, pub rename: bool, pub reorder: bool, pub activation_clicks: u8, pub pending_drop: Option<PendingDrop<K>>, pub hovered: Option<K>, pub menu: Option<ContextMenuRequest<K>>, pub auto_scrolling: bool }`. The output of a collection.
@@ -2349,7 +2402,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn new(key: ColumnKey, descending: bool) -> Self`. Rows sorted by `key`, descending when `descending`.
   - `pub const fn ascending(key: ColumnKey) -> Self`. Rows sorted by `key`, ascending.
   - `pub const fn descending(key: ColumnKey) -> Self`. Rows sorted by `key`, descending.
-- `craft_ui::contract::ColumnSpec`: `pub struct ColumnSpec { pub key: ColumnKey, pub header: Label, pub width: ColumnWidth, pub resizable: bool, pub sortable: bool, pub movable: bool, pub frozen: bool, pub kind: ColumnKind, pub align: ColumnAlign, pub tabular: bool, pub first_descending: bool, pub icon: Option<craft_behavior::IconId>, pub tip: Option<Label>, pub max_share: Option<f32>, pub min_width: f32, pub hideable: bool, pub remove: Option<ColumnRemove>, pub automation_part: Option<&'static str> }`. One column of a collection.
+- `craft_ui::contract::ColumnSpec`: `pub struct ColumnSpec { pub key: ColumnKey, pub header: Label, pub width: ColumnWidth, pub resizable: bool, pub sortable: bool, pub movable: bool, pub frozen: bool, pub kind: ColumnKind, pub align: ColumnAlign, pub tabular: bool, pub elide: crate::primitives::Wrap, pub first_descending: bool, pub icon: Option<craft_behavior::IconId>, pub header_icon: Option<craft_behavior::IconId>, pub tip: Option<Label>, pub max_share: Option<f32>, pub min_width: f32, pub hideable: bool, pub remove: Option<ColumnRemove>, pub automation_part: Option<&'static str> }`. One column of a collection.
   - `pub fn removable(mut self, name: impl Into<Label>, enabled: bool) -> Self`. The column gets a remove control named `name` at its header's end, disabled unless `enabled`.
   - `pub fn new(key: ColumnKey, header: impl Into<Label>, width: ColumnWidth) -> Self`. A content column with a header and a width; the other settings off.
   - `pub fn automation_part(mut self, part: &'static str) -> Self`. The column whose header a keyed collection keys `<key>.header.<part>` and whose resize grip `<key>.resize.<part>`, an app's own id for them, instead of by the column's key.
@@ -2361,19 +2414,21 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn frozen(mut self) -> Self`. The column stays in view.
   - `pub fn kind(mut self, kind: ColumnKind) -> Self`. The column's cell kind.
   - `pub fn align(mut self, align: ColumnAlign) -> Self`. The cells' content sits at `align`.
+  - `pub fn elide(mut self, elide: crate::primitives::Wrap) -> Self`. How the column's text cells are cut where they are too long.
   - `pub fn numeric(mut self) -> Self`. A column of numbers: content at the end edge, tabular figures.
   - `pub fn hideable(mut self) -> Self`. The user can hide the column from the header menu.
   - `pub fn at_most(mut self, share: f32) -> Self`. A `Content` column takes at most `share` of the collection's width.
   - `pub fn at_least(mut self, width: f32) -> Self`. A `Content` column is at least `width` wide.
   - `pub fn tip(mut self, tip: impl Into<Label>) -> Self`. The header's tooltip.
   - `pub fn icon(mut self, icon: craft_behavior::IconId) -> Self`. The icon the column's cells show.
+  - `pub fn header_icon(mut self, icon: craft_behavior::IconId) -> Self`. The icon shown in place of this column's header text when the icon is available.
   - `pub fn first_descending(mut self) -> Self`. The first press on the header sorts descending.
 - `craft_ui::contract::CommandSet`: re-export of `craft_ui::runtime::commands::CommandSet`.
 - `craft_ui::contract::Commands`: re-export of `craft_ui::runtime::commands::Commands`.
 - `craft_ui::contract::Common`: `pub struct Common { pub label: Label, pub tooltip: Option<Tooltip>, pub description: Option<String>, pub selected: Option<bool> }`. What every component carries: the props the pipeline reads at step 1.
   - `pub const fn new() -> Common`. A `Common` with every prop unset, which the derive's constructors start from.
 - `craft_ui::contract::Component`: re-export of `craft_ui_macros::Component` (outside these crates).
-- `craft_ui::contract::ContainerProps`: `pub struct ContainerProps { pub mount: Mount, pub surface: Option<SurfaceKind>, pub pad: Pad, pub pad_edges: PadEdges, pub sizing: Sizing, pub content_in_bar: bool, pub room_height: Option<f32>, pub most_height: Option<MostHeight>, pub layout: BodyLayout, pub header: Option<HeaderRegion>, pub scroll: Option<Scroll>, pub footer: Option<FooterRegion>, pub end: Option<EndRegion>, pub help: Option<Label>, pub resize_name: Option<Label>, pub move_name: Option<Label>, pub window_keys: WindowKeys, pub position: Option<SetPosition>, pub focus: FocusPolicy, pub passes_body: bool, pub collapse: Option<Collapse>, pub body_gap: Gap, pub least_width: Option<LeastWidth>, pub most_width: Option<LeastWidth>, pub least_height: Option<LeastHeight>, pub wrap_width: Option<WrapWidth>, pub edge_rule: bool, pub child_size: Option<ControlSize>, pub child_glyphs: Option<GlyphRole>, pub arena: bool, pub scroll_owner: bool, pub fallback_collection: Option<egui::Id>, pub gates: bool, pub transform: Option<CanvasTransform>, pub theme: Option<ThemeScope>, pub command_scope: Option<CommandScope>, pub live: Option<Politeness>, pub label: Option<SideLabel>, pub roving: Option<Roving>, pub save: Option<SaveKey>, pub outer_edit: bool, pub collection_body: bool, pub label_column: bool, pub joins_labels: bool, pub lead: bool, pub fit_rank: Option<u8>, pub labels: Option<LabelScheme>, pub bracket: Option<Bracket> }`. What a container or collection adds to `Common`.
+- `craft_ui::contract::ContainerProps`: `pub struct ContainerProps { pub mount: Mount, pub surface: Option<SurfaceKind>, pub pad: Pad, pub pad_edges: PadEdges, pub sizing: Sizing, pub content_in_bar: bool, pub room_height: Option<f32>, pub most_height: Option<MostHeight>, pub layout: BodyLayout, pub header: Option<HeaderRegion>, pub scroll: Option<Scroll>, pub footer: Option<FooterRegion>, pub end: Option<EndRegion>, pub help: Option<Label>, pub resize_name: Option<Label>, pub move_name: Option<Label>, pub window_keys: WindowKeys, pub position: Option<SetPosition>, pub focus: FocusPolicy, pub passes_body: bool, pub collapse: Option<Collapse>, pub body_gap: Gap, pub least_width: Option<LeastWidth>, pub most_width: Option<LeastWidth>, pub least_points: f32, pub least_height: Option<LeastHeight>, pub wrap_width: Option<WrapWidth>, pub edge_rule: bool, pub child_size: Option<ControlSize>, pub child_glyphs: Option<GlyphRole>, pub arena: bool, pub scroll_owner: bool, pub fallback_collection: Option<egui::Id>, pub gates: bool, pub fixed_extent: bool, pub transform: Option<CanvasTransform>, pub theme: Option<ThemeScope>, pub command_scope: Option<CommandScope>, pub live: Option<Politeness>, pub label: Option<SideLabel>, pub roving: Option<Roving>, pub save: Option<SaveKey>, pub outer_edit: bool, pub collection_body: bool, pub label_column: bool, pub joins_labels: bool, pub lead: bool, pub fit_rank: Option<u8>, pub labels: Option<LabelScheme>, pub bracket: Option<Bracket> }`. What a container or collection adds to `Common`.
   - `pub const fn new() -> Self`. Props with every field at its default.
   - `pub fn mount(mut self, mount: Mount) -> Self`. Where the container lives.
   - `pub const fn surface(mut self, surface: SurfaceKind) -> Self`. The surface the container paints.
@@ -2401,6 +2456,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn collapse(mut self, collapse: Collapse) -> Self`. Collapse configuration.
   - `pub const fn body_gap(mut self, gap: Gap) -> Self`. The spacing between the children of the body.
   - `pub const fn least_width(mut self, least: LeastWidth) -> Self`. The least width of the content, from a size role.
+  - `pub const fn least_points(mut self, width: f32) -> Self`. The least width of the content in points ([`least_points`]).
   - `pub const fn least_height(mut self, least: LeastHeight) -> Self`. The least height of an unwrapped `Row` body's line ([`least_height`]).
   - `pub const fn wrap_width(mut self, wrap: WrapWidth) -> Self`. The line length of the body's paragraphs while the container takes its width from its content, from a size role.
   - `pub const fn edge_rule(mut self, on: bool) -> Self`. Draws a divider along the inner edge of a container mounted as an edge pane.
@@ -2426,16 +2482,20 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::ContextMenuRequest`: `pub struct ContextMenuRequest<K> { pub key: K, pub at: Pos2, pub column: Option<ColumnKey>, pub part: Option<PartRef>, pub pointer: Option<Pos2> }`. A request for the context menu of an item.
   - `pub fn new(key: K, at: Pos2) -> Self`. A request for the menu of `key` that opens at `at`, from the item itself: no column and no part.
 - `craft_ui::contract::Cx`: `pub struct Cx<'a, C: Component> { pub core: &'a mut CxCore<'a>, pub style: &'a C::Style, pub mixed: bool }`. What component code reads and calls.
+  - `pub fn show_on_look(&mut self)`. Draws this pass with the `on` look of its style: a component whose style gives its `on` and `off` looks apart for a state the flags do not reach (a greyed row under the pointer) calls it from `update`.
   - `pub fn reset_part(&self) -> Option<PartRef>`. The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its default.
   - `pub fn layout_doc(&self, text: &crate::primitives::DocText<'_>) -> TextLayout`. Lays document `text` out `text.wrap` wide: the call `ContentPainterCx::layout` and `MeasureCx::layout_doc` make, so `update` finds a character at a point in the galley that `paint` draws.
   - `pub fn link_activated(&self) -> bool`. Whether the control's link label was clicked in this pass.
   - `pub fn feather_reach(&self) -> f32`. How far in this component's layer points a shape's feathered edge spans when tessellated into [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh) (`0.0` when feathering is off).
   - `pub fn open_url(&mut self, url: &str, new_tab: bool)`. Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
   - `pub fn join_roving(&mut self)`. Makes this component a member of the roving group of the body it is shown in: its stop and its focusable parts join the group, and Tab visits the group once.
+  - `pub fn host_row_children(&mut self)`. Makes this component's stop the owner of one row group, as a collection row owns the children it shows: the stops of the children `paint` shows through `PaintUi` join it, so Tab passes over them, Escape in one that does not claim Escape returns focus to this stop (the key route's `leave_row`), and [`enter_row_children`] moves focus in.
+  - `pub fn enter_row_children(&mut self) -> bool`. Moves focus to the first stop of the row children, as the last pass registered them; `false` when they had none.
   - `pub fn request_focus(&mut self, request: crate::runtime::focus::FocusRequest)`. Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that decides in `update` from what it shows (a canvas whose document changed).
   - `pub fn focus_shape(&mut self, shape: focus::FocusShape)`. The shape the component's own focus ring takes this pass, as a part's `focus_shape` shapes the part's: the circle inside its rect, or a polygon of points on screen.
   - `pub fn fire(&mut self, command: impl Into<CommandRef>, source: FireSource) -> bool`. Runs `command` as this component's own activation would, for a command that is not the component's bound one: resolved against the instances above the component, and not fired when disabled. `source` is where the activation came from (`part_activated` gives it).
   - `pub fn part_activated(&self, part: impl Into<PartRef>) -> Option<FireSource>`. Where an activation of `part` came from this pass: `Key` for a keyboard activation while `part` is the active part, `Pointer` for a click on it, `Access` for an AccessKit click on its sub-node; `None` when `part` was not activated.
+  - `pub fn take_part_key_activation(&mut self, part: impl Into<PartRef>) -> Option<Activation>`. Takes a declared active part's keyboard activation so the component's own activation handlers do not use it.
   - `pub fn context_part(&self) -> Option<PartRef>`. The part this pass's context request was made at: the part under the pointer for a secondary click, the active part for the Menu key or Shift+F10; `None` without a request or when it was made at the component itself.
   - `pub fn part_context_menu(&mut self, part: impl Into<PartRef>) -> Option<(egui::Pos2, bool)>`. Where `part` was asked for its own context menu in this pass, for a component that opens one per part: a secondary click released on it (at the pointer, `true`), or the Menu key or Shift+F10 while it is the active part (for a value part, also while no part is active), or AccessKit's `ShowContextMenu` on its node, or on the root's for a value part (at its bottom start corner, `false`).
   - `pub fn context_requested(&self) -> bool`. Whether the component was asked for its context menu in this pass: a secondary click on it, the Menu key or Shift+F10 it did not take, or AccessKit's `ShowContextMenu`.
@@ -2445,10 +2505,11 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn focus_own(&mut self)`. Moves focus to the component's own stop (not a part), under the rule of `focus_part`; an AccessKit click on one of its parts this pass counts as its press, since it stands for a click there.
 - `craft_ui::contract::CxCore`: `pub struct CxCore<'a> { pub env: EnvView<'a>, pub resolved: &'a Resolved<'a>, pub id: Id, pub rect: Rect, pub content_rect: Rect, pub visible: Rect, pub flow: Flow, pub response: Response, pub command: Option<Arc<ResolvedCommand>>, pub intents: Intents, pub memory: &'a mut MemoryStage, pub ctx: Context, pub focus: crate::runtime::focus::Facts, pub toggles: Vec<Toggle> }`. The non-generic part of every `Cx`; the step functions take this.
 - `craft_ui::contract::DragBand`: `pub enum DragBand { None, Move, Reorder }`. What dragging the header does.
-- `craft_ui::contract::DragEnd`: `pub struct DragEnd<P> { pub op: Option<DropOperation>, pub at: Pos2, pub payload: P, pub refused: Option<Arc<dyn Any + Send + Sync>> }`. How a drag this component started ended, read in the pass the release is reported.
-  - `pub fn refused_by<R: 'static>(&self) -> Option<&R>`. The refusal, when it is an `R`.
+- `craft_ui::contract::DragEnd`: re-export of `craft_ui::runtime::drag::DragEnd`.
 - `craft_ui::contract::DragPayload`: `pub struct DragPayload`. A mapping from a row drag to the payload of type `P` that other drop targets take; the drag session carries it beside the `ListDrag`, so one drag and one ghost serve the collection's own reorder and the targets of `P`.
   - `pub fn new<K: 'static, P: Send + Sync + 'static>(map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self`. The payload `map` makes of a drag of the collection whose keys are `K`; `None` for a row that carries none.
+- `craft_ui::contract::DragPicture`: `pub struct DragPicture`. A mapping from a row drag to the picture an item drag shows by the pointer (`RowPreview::Item`); a row the map gives `None` for shows the name chip.
+  - `pub fn new<K: 'static>(map: impl Fn(&ListDrag<K>) -> Option<egui::TextureId> + Send + Sync + 'static) -> Self`. The picture `map` makes of a drag of the collection whose keys are `K`.
 - `craft_ui::contract::DragPreview`: re-export of `craft_ui::runtime::drag::DragPreview`.
 - `craft_ui::contract::DragScope`: `pub enum DragScope { Selection, Grabbed }`. Which rows a drag carries, without changing Delete or stacking targets.
 - `craft_ui::contract::DragSelection`: `pub enum DragSelection { ByLayout, Preserve, SelectUnselected }`. Whether dragging an unselected row selects it at the initial drag start.
@@ -2499,8 +2560,11 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn full_height(mut self, on: bool) -> Self`. Whether the region takes the full height under the header.
   - `pub const fn gap(mut self, gap: Gap) -> Self`. Sets the gap between the body and the region.
 - `craft_ui::contract::Entry`: `pub struct Entry<T>`. A row of entries: an item that reports its value when picked, a heading over a group of items, or a separator between groups of items.
+  - `pub fn hue(mut self, hue: impl Into<Hue>) -> Self`. The entry's word reads in `hue` in every chooser.
+  - `pub fn hue_of(&self) -> Option<Hue>`. The hue the entry's word reads in, for the widgets that show the entry.
   - `pub fn new(value: T, label: impl Into<Label>) -> Self`. An entry reporting `value` when picked, shown as `label`: enabled and unchecked, without an icon.
   - `pub fn separator() -> Self`. A rule between groups of entries.
+  - `pub fn emphasized_separator() -> Self`. A separator that a menu draws with the theme's non-text contrast minimum.
   - `pub fn heading(label: impl Into<Label>) -> Self`. A caption over the entries after it, up to the next heading or separator, that names their group for assistive technology too.
   - `pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self`. An icon before the label.
   - `pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self`. A stable key for the entry: the component that shows it names the entry's node `<owner key>.<key>`.
@@ -2511,7 +2575,11 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn enabled(mut self, on: bool) -> Self`. Whether the entry can be picked; a disabled entry shows dimmed and never takes the lead.
   - `pub fn disabled_reason(mut self, reason: impl Into<Label>) -> Self`. Disables the entry and says why: the row shows `reason` as its tooltip and its accessible description while the entry is disabled.
   - `pub fn stepped(mut self, on: bool) -> Self`. Whether a step over the closed control (an arrow, Home, End, the wheel, an AccessKit step) stops on the entry.
+  - `pub fn menu_only(mut self, on: bool) -> Self`. Whether the entry shows only in a menu of the entries: a strip that lays its entries out side by side (a `Segmented` row) leaves it out and gives it no room, and a strip that folds lists it in its folded menu only (a type that is not offered yet, after the types a narrow shelf folds away).
+  - `pub fn marked(mut self, on: bool) -> Self`. Marks the entry as modified (default off): a chooser that shows the mark puts a small dot in the entry's ink after its label and adds ", modified" to its accessible name.
   - `pub fn checked(mut self, on: bool) -> Self`. Whether the entry shows as the current choice.
+  - `pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Entry<U>`. The same entry reporting `f(value)`: its label, icon, states, reason and description carry over, and a heading or separator stays one.
+  - `pub fn relabel(mut self, label: impl Into<Label>) -> Self`. The same entry shown as `label`; everything else carries over.
   - `pub fn value(&self) -> Option<&T>`. The value a pick reports; `None` for a heading or a separator.
   - `pub fn label(&self) -> &Label`. The label: a heading's caption; empty for a separator.
   - `pub fn face_label(&self) -> &Label`. The text a closed control shows for the entry: its closed label, else its label.
@@ -2523,13 +2591,19 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn description(mut self, text: impl Into<Label>) -> Self`. An enabled entry's hover text and accessible description, beside the reason a disabled entry shows.
   - `pub fn description_text(&self) -> Option<&Label>`. The entry's description, when it has one, whether the entry is enabled or not: a disabled entry shows [`Entry::why_disabled`] first.
   - `pub fn why_disabled(&self) -> Option<&Label>`. Why the entry is disabled, while it is.
+  - `pub fn is_menu_only(&self) -> bool`. Whether the entry shows only in a menu of the entries ([`Entry::menu_only`]).
+  - `pub fn is_marked(&self) -> bool`. Whether the entry is marked as modified ([`Entry::marked`]).
   - `pub fn is_checked(&self) -> bool`. Whether the entry shows as the current choice.
   - `pub fn is_separator(&self) -> bool`. Whether the entry is a separator.
+  - `pub fn is_emphasized_separator(&self) -> bool`. Whether this separator requests stronger contrast when shown in a menu.
   - `pub fn is_heading(&self) -> bool`. Whether the entry is a heading.
   - `pub fn is_item(&self) -> bool`. Whether the entry is an item, which reports a value: neither a heading nor a separator.
 - `craft_ui::contract::FacesCx`: `pub trait FacesCx`. Where a document face is asked for: a component's context, its measure or a content painter.
   - `fn document_face<L>(&self, key: &str, job: impl FnOnce() -> L) -> FaceState where L: FnOnce() -> Option<FaceBytes> + Send + 'static`. The face registered under `key` as a family of its own, read from a font catalog. `job` is called only for a key the registry does not know (a ready face costs nothing) and makes the load, which runs as a background job, once while the face is kept; the face is ready from the pass after it ends.
+  - `fn retry_failed_document_face(&self, _key: &str)`. Forget a failed load after its source may have changed.
+  - `fn settle_failed_document_face(&self, _key: &str)`. Let a view that shows the failed face `key` replay: the caller retries it itself (with `retry_failed_document_face`) whenever its view runs, so the failure need not rerun the view in every pass.
   - `fn document_face_bytes(&self, key: &str) -> Option<FaceBytes>`. The bytes of the face `document_face` registered under `key`, once it is ready: for reading its tables without loading the file again.
+  - `fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R`. Runs `f` on the state of type `S` the context keeps for callers of `document_face` across passes, made on first use: what a caller remembers of the faces it drew, such as the last face ready for a sample.
 - `craft_ui::contract::FieldLabel`: `pub struct FieldLabel { pub id: Id, pub rect: Rect, pub press: PressState, pub hovered: bool, pub text: String, pub role: FieldLabelRole, pub detail: Option<String>, pub activated: bool, pub link: bool, pub status: bool, pub shown: bool }`. The label a container shows beside its body.
   - `pub fn new(id: Id, rect: Rect, text: impl Into<String>) -> Self`. A label of `text` at `rect`, the node `id`.
   - `pub fn shown(mut self, shown: bool) -> Self`. Whether the label shows as a node of its own.
@@ -2631,6 +2705,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn text(&self) -> Option<&Label>`. The glyph's text, resolved in the scope's language, for a text glyph.
   - `pub fn tooltip(&self) -> Option<&Tooltip>`. The label's tooltip, shown over the slot.
   - `pub fn scrubs(&self) -> bool`. A drag on the slot scrubs the control's value.
+  - `pub fn hue(&self) -> Option<Hue>`. The hue of an inside glyph, for the control that paints the slot.
 - `craft_ui::contract::InspectorLabelColumn`: `pub struct InspectorLabelColumn`. The least width of an inspector's shared label column ([`LabelScheme::Inspector`]), in points: the column is as wide as its widest shown label but no narrower than this, so the values keep one place whatever rows are shown (a section shut takes its labels out of the measure).
   - `pub const MEASURED: InspectorLabelColumn`. The column measured from its labels alone (the default).
   - `pub fn at_least(points: f32) -> Self`. A column at least `points` wide; a negative or non-finite width is none.
@@ -2659,8 +2734,10 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::LabelScheme`: `pub enum LabelScheme { Form, Inspector, Inline }`. How the labelled rows under a container show their labels: set once on the container (`ContainerProps::labels`), read by every label step under it until another container sets its own.
 - `craft_ui::contract::Lazy`: `pub struct Lazy`. A child of a scroll area that runs only while it is in view.
   - `pub fn new(key: impl Hash, estimate: f32) -> Lazy`. The child keyed `key` in its scroll area. `estimate` is how long it is along the axes the area scrolls, an app's guess from what it knows without running the child; the child's real extent replaces it once it ran.
+  - `pub fn measured(key: impl Hash) -> Lazy`. The child keyed `key` in its scroll area, with no guess from the app: it takes its last measured extent, and before its first run one panel header's height (`size.panel_header`), the least a section of a panel shows.
   - `pub fn reveal(mut self, reveal: bool) -> Lazy`. When `reveal` holds, the scroll area glides until the child starts at the view's start (as far as the content lets it), whether or not the child ran yet: a request of the pass that sets it, as an app's jump to an item is.
   - `pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> Option<R>`. Runs `add` in a child `Ui` placed in flow in `ui`, or takes the remembered extent there; `None` when it did not run.
+  - `pub fn mark(self, ui: &mut Ui)`. Marks where the next child in the flow of `ui` starts as this child, without showing one: it takes no room and no gap, and `reveal` glides the scroll area there.
 - `craft_ui::contract::LeadOnOpen`: `pub enum LeadOnOpen { Selected, First }`. Where the lead starts when the collection first shows rows.
 - `craft_ui::contract::LeadSource`: `pub enum LeadSource { Keys, Pointer }`. What moved the lead.
 - `craft_ui::contract::LeastHeight`: `pub enum LeastHeight { Points(f32), ViewPanels }`. A size that sets the least height of an unwrapped `Row` body's line: points, or a role from the theme's tokens, so the line follows the size set.
@@ -2672,6 +2749,11 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::ListDrag`: `pub struct ListDrag<K> { pub list: Id, pub keys: Vec<K>, pub grabbed: K }`. What a row drag carries through the drag session (8.4).
   - `pub fn new(list: Id, keys: Vec<K>, grabbed: K) -> Self`. A drag of `keys` from `list`, grabbed at `grabbed`.
 - `craft_ui::contract::Live`: `pub enum Live { Idle, Recording }`. Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
+- `craft_ui::contract::LiveRoom`: `pub struct LiveRoom`. A room in the flow of a memoized view ([`MemoView`](super::MemoView)) for content whose values change in nearly every pass while its size holds, as a status bar's frame-time readout.
+  - `pub fn new(id: impl Hash) -> LiveRoom`. The room `id`.
+  - `pub fn size(self, ctx: &Context) -> Vec2`. The size the content took in its last run in the window that runs, or in [`reserve`]'s measure before it ran; zero before both.
+  - `pub fn reserve<R>(self, ui: &mut Ui, content: impl FnMut(&mut Ui) -> R) -> Rect`. Takes the room in `ui`'s flow, as large as the content was in its last run, and leaves it to [`show`] later in the pass.
+  - `pub fn show<R>(self, ui: &mut Ui, mut content: impl FnMut(&mut Ui) -> R) -> Option<R>`. Runs `content` in the room a view left in this pass, by a run or a replay ([`reserve`]).
 - `craft_ui::contract::Looks`: `pub struct Looks`. Only apps write `Looks`: a replacement for one component type's style function, keyed by its `StyleKey`.
   - `pub const fn new() -> Self`. No replacements.
   - `pub fn style<C: Component>(&mut self, f: for<'a> fn(&StyleCx<'a>, C::StyleKey) -> C::Style) -> &mut Self`. Replaces the style function of `C` app-wide.
@@ -2686,6 +2768,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn picture_width(&self, least: f32, most: f32) -> f32`. The width a band picture sizes at (a plot, a strip), one whose height is its own whatever its width: it takes the room it is offered, up to `most`.
   - `pub fn picture_size(&self, least: f32, most: f32, height: impl FnOnce(f32) -> f32) -> Vec2`. The size of a picture whose height follows from its width (a square graph, a wheel, an image at its aspect):
   - `pub fn label(&self) -> Label`. The label as given.
+  - `pub fn field_label(&self) -> Option<crate::runtime::access::FieldLabel>`. The label of the enclosing field container, when the component sits in one: `Accessible::field_label` as the measure reads it, so a composite that names its parts by it measures them as it shows them.
   - `pub fn cell_width(&self, column: &craft_behavior::ColumnKey, width: f32)`. Reports, from the `Ideal` measure of a collection's item, the width its content in `column` takes unclipped, its padding included.
   - `pub fn layout(&self, run: &TextRun<'_>) -> TextLayout`. Lays `run` out in the content's room, as `Draw::text` will paint it.
   - `pub fn layout_at(&self, run: &TextRun<'_>, width: f32) -> TextLayout`. Lays `run` out `width` wide, for a text that paints in a band narrower than the room.
@@ -2693,6 +2776,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn field_text(&self, run: &TextRun<'_>) -> Vec2`. The room an editable text in a control sized by its text needs for `run`: the laid-out text and the caret the editor draws past its last letter, so the caret stays inside the control and the text never scrolls.
   - `pub fn layout_doc(&self, text: &crate::primitives::DocText<'_>) -> TextLayout`. Lays document `text` out `text.wrap` wide, as `ContentPainterCx::layout` will paint it: the galley a content painter's measure sizes its band by is the one its paint draws.
   - `pub fn child<D: Show>(&self, key: impl Hash + Debug, child: &mut D, proposal: Proposal) -> Vec2`. Measures a child under the composite's resolved `enabled` and `size`, as `PaintUi::child` will show it.
+  - `pub fn container<D: crate::contract::ShowContainer, R>(&self, key: impl Hash + Debug, container: &mut D, body: &mut dyn FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>) -> R, proposal: Proposal,) -> Vec2`. Measures a container child with its body under `key`, through the measure memo, as a leaf child is measured.
   - `pub fn labelled<D: Show>(&self, key: impl Hash + Debug, side: &crate::contract::SideLabel, child: &mut D, proposal: Proposal) -> Vec2`. Measures a child as `PaintUi::labelled` will show it with `side`: under the inside label `side` gives it (`FieldLayout::Inside`), and otherwise as `child` does.
   - `pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32`. The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows (`lead` 0) or `PaintUi::labelled_in_column_after` shows with `lead` points kept free before it: the label column of the group around the composite, which a measuring run reports the lead and the label to, or the lead and the label's own width where no column is shared.
   - `pub fn face<S: Show>(&self, mut face: S) -> Vec2`. The size `face` has when `PaintUi::face` shows it as the look of a part: steps 1, 2 and 4 of the face run under the composite's resolved `enabled`, `size` and sizing.
@@ -2744,7 +2828,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn unshown(response: Response) -> Option<Self> where Self: Sized,`. The output of a layer-like container that shows nothing this pass (closed, past its exit fade): `response` is its id's inert response.
   - `fn value_text(&self) -> Option<&str>`. The shown value as the component words it to assistive technology; `None` for a component that gives none.
   - `fn story_facts(&self) -> crate::testing::StoryOutput`. The facts a story reports about this output: its id, click, edit kinds, collection kinds and visible range.
-- `craft_ui::contract::Overlay`: `pub struct Overlay { pub place: Place, pub fit: OverlayFit, pub min_width: MinWidth, pub movable: bool, pub drag_bounds: DragBounds, pub resize: Resize, pub rank: Rank, pub keys: OwnerClass, pub focus: FocusPolicy, pub dismiss: Dismiss, pub motion: MotionSpec, pub opener: Option<Opener>, pub popup: PopupKind, pub size: Option<Vec2>, pub size_limits: SizeLimits, pub placed: Option<Rect>, pub placed_at: Option<Pos2>, pub bounds: Option<Rect>, pub clip_to_bounds: bool, pub opacity: f32, pub body_scroll: bool, pub pad: Pad, pub moves_window: bool, pub moved_by_app: bool, pub continue_move: Option<Vec2>, pub role: LayerRole, pub among_windows: bool, pub off_edge: bool, pub most_width: Option<crate::contract::LeastWidth>, pub cap_floor: Option<f32> }`. Data describing an egui layer.
+- `craft_ui::contract::Overlay`: `pub struct Overlay { pub place: Place, pub fit: OverlayFit, pub min_width: MinWidth, pub movable: bool, pub drag_bounds: DragBounds, pub resize: Resize, pub rank: Rank, pub keys: OwnerClass, pub focus: FocusPolicy, pub dismiss: Dismiss, pub motion: MotionSpec, pub opener: Option<Opener>, pub popup: PopupKind, pub size: Option<Vec2>, pub body_size: Option<Vec2>, pub size_limits: SizeLimits, pub placed: Option<Rect>, pub placed_at: Option<Pos2>, pub bounds: Option<Rect>, pub clip_to_bounds: bool, pub opacity: f32, pub body_scroll: bool, pub pad: Pad, pub moves_window: bool, pub moved_by_app: bool, pub window_from_content: bool, pub continue_move: Option<Vec2>, pub role: LayerRole, pub among_windows: bool, pub off_edge: bool, pub most_width: Option<crate::contract::LeastWidth>, pub cap_floor: Option<f32>, pub opens_at_size: bool, pub resize_from_start: bool }`. Data describing an egui layer.
   - `pub fn popover() -> Overlay`. A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window, taking focus in.
   - `pub fn dropdown() -> Overlay`. A dropdown list: from its content, at least as wide as its anchor and capped, focus stays on the anchor, and `space.pad.regular` off the window's edges ([`Overlay::off_edge`]).
   - `pub fn menu() -> Overlay`. A menu: a popup the arrow keys move through.
@@ -2760,14 +2844,19 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn floating() -> Overlay`. A floating panel or document window: a window-rank layer that is a pane of the app.
   - `pub fn resizable(mut self, on: bool) -> Overlay`. Whether edge grips resize the layer.
   - `pub fn resize_edges(mut self, edges: ResizeEdges) -> Overlay`. Grips on the given edges only; a placement that holds an edge keeps its grip away.
+  - `pub fn resize_corners_only(mut self) -> Overlay`. Only the corner grips of the resize edges stand ([`Resize::corners_only`]).
   - `pub fn sized_by_caller(mut self) -> Overlay`. The caller sizes the layer or OS window from the resizes its grips report ([`Resize::by_caller`]).
   - `pub fn modeless(mut self) -> Overlay`. Rank `Window` and no backdrop.
   - `pub fn place(mut self, place: Place) -> Overlay`. Sets where it sits.
   - `pub fn fit(mut self, fit: OverlayFit) -> Overlay`. Sets how it sizes.
   - `pub fn anchor(mut self, anchor: Anchor) -> Overlay`. Hangs the layer from `anchor` on the side and alignment its preset gave.
   - `pub fn size(mut self, size: Vec2) -> Overlay`. Sets the size a resizable layer has before the user resizes it.
+  - `pub fn body_size(mut self, size: Vec2) -> Overlay`. Sets the size a resizable layer's body has before the user resizes it (`body_size`).
+  - `pub fn opening_size(mut self, size: Vec2) -> Overlay`. Sets the size a resizable layer opens at while it has no saved size, and holds it to that size instead of the room its anchor leaves; the user's resize replaces it.
+  - `pub fn resize_from_start(mut self, on: bool) -> Overlay`. Sets whether a layer hung centred from its anchor (`Align::Center`) holds only its start edge across its side (the left one, the right one under right to left) against a resize, instead of both: the user resizes it by its end edge too, a resize keeps the start edge where it stands for the rest of that opening, and the next opening centres it on its anchor again at the new size.
   - `pub fn min_size(mut self, min_size: Vec2) -> Overlay`. Sets the least a resizable layer may be resized to.
   - `pub fn size_limits(mut self, limits: SizeLimits) -> Overlay`. Sets the least and the most a resizable layer may be resized to.
+  - `pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay`. Fits a remembered resizable layer to its current limits and room for this pass, preserving the saved size so the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops.
   - `pub fn placed(mut self, rect: Rect) -> Overlay`. Places the layer at `rect` in its parent's space.
   - `pub fn placed_at(mut self, pos: Pos2) -> Overlay`. Places the layer's top left at `pos` in its parent's space and sizes it from its content and size limits, so a layer whose content grows grows with it.
   - `pub fn bounds(mut self, bounds: Rect) -> Overlay`. Sets the rect the layer is kept inside: where it is placed, hung or floated, and through the user's moves and resizes.
@@ -2784,6 +2873,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn among_windows(mut self, on: bool) -> Overlay`. Sets whether the layer stands among the floating windows ([`Overlay::among_windows`]).
   - `pub fn moves_window(mut self, on: bool) -> Overlay`. Sets whether the move band moves the OS window the layer is shown in, in place of the layer.
   - `pub fn moved_by_app(mut self) -> Overlay`. The app moves the OS window from the move band ([`Overlay::moved_by_app`]).
+  - `pub fn window_from_content(mut self) -> Overlay`. The OS window of a viewport mount takes its size from the container's content ([`Overlay::window_from_content`]).
   - `pub fn continue_move(mut self, grab: Vec2) -> Overlay`. The move band takes over the held primary press in this pass, with the pointer at `grab` inside the layer ([`Overlay::continue_move`]).
   - `pub fn focus(mut self, focus: FocusPolicy) -> Overlay`. Sets the focus scope.
   - `pub fn list(mut self, list: Id) -> Overlay`. The collection in a dropdown that takes its opener's list keys (`FocusPolicy::list`).
@@ -2797,6 +2887,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn anchor_part(&self, part: impl Into<PartRef>) -> Anchor`. The anchor at the rect of the toggling part `part` of the owner.
   - `pub fn contain_popups_below(&mut self)`. Keeps the popups this component shows from here on, and every popup opened from them, below the component:
   - `pub fn show<R>(&mut self, popup: PopupHandle, overlay: Overlay, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Option<R>`. Shows the popup while its handle is open, on a popup surface, inside the overlay's `pad` (`POPUP_PAD` for a menu or a list, `POPOVER_PAD` for a popover); the content is a body closure. `None` while closed.
+  - `pub fn measure_remembered_body(&mut self, save: &SaveKey, widths: std::ops::RangeInclusive<f32>, padding: f32, body: impl FnOnce(&mut Ui),) -> Option<egui::Vec2>`. Measures the body content at the remembered popup's width, before restoring it.
+  - `pub fn show_remembered<R>(&mut self, popup: PopupHandle, overlay: Overlay, save: Option<SaveKey>, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,) -> Option<R>`. Shows the same anchored popup with its user-selected placement remembered under `save`.
   - `pub fn show_container<C: ShowContainer, R>(&mut self, popup: PopupHandle, container: C, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,) -> Option<Inner<C::Output, R>>`. Shows `container` as the layer of `popup`, through the container pipeline: its body step with the move band and grips, its `placement_changed` and its close.
 - `craft_ui::contract::Overlays`: `pub trait Overlays`. The `Cx` trait that registers popups.
   - `fn popup(&mut self, name: &'static str) -> PopupHandle`. Registers the popup `name` of this component for this pass and returns its handle.
@@ -2810,6 +2902,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn draw_part(&self, part: impl Into<PartRef>) -> Draw<'_>`. The content-paint API for painting `part`: as [`draw`], and when the part was declared [`inactive`](super::PartBuilder::inactive) its data colours use the theme's disabled fill.
   - `pub fn clipped<R>(&mut self, rect: Rect, paint: impl FnOnce(&mut Self) -> R) -> R`. Runs `paint` with this `PaintUi` cut to `rect` (inside the clip already in force), as `Draw::clipped` does for a `Draw`: content painted whole over one pane of the component, such as a sheet's merged cell under a frozen row.
   - `pub fn with_style<R>(&self, variant: Variant, f: impl FnOnce(&StyleCx<'_>) -> R) -> R`. Runs `f` with the style context of this component's env, so app hooks called from `paint` pick colours and sizes through tokens as `style` does.
+  - `pub fn children_rect(&self) -> Option<Rect>`. The bounds of the rects of the children shown so far, with their labels; `None` before the first.
   - `pub fn child<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, child: C) -> C::Output`. Shows a child component at a physical rect, with id `cx.key(key)`.
   - `pub fn inner<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, child: C) -> C::Output`. Shows `child` as the owner's own control, such as a picker the owner draws its field with.
   - `pub fn label_target(&mut self, key: impl Hash + Debug)`. Makes the child shown with `key` the one a click on the composite's label focuses, in place of the composite's first stop, such as the number field of a row whose slider comes first in Tab order.
@@ -2833,11 +2926,14 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn cursor(self, cursor: impl Into<Cursor>) -> Self`. The cursor while the pointer is over the part.
   - `pub fn drag_cursor(self, cursor: CursorIcon) -> Self`. The cursor while the part is dragged.
   - `pub fn focusable(self) -> Self`. The part is a focus stop.
+  - `pub fn button_keys(self) -> Self`. The part's focus stop takes keys as a button does: Enter and Space activate it, whatever keys its component takes.
+  - `pub fn key_role(self, role: KeyRole) -> Self`. Overrides the component's key role for this focus stop.
   - `pub fn inactive(self, inactive: bool) -> Self`. The part is inactive (a switched-off clip): it paints with the Disabled state, and a `Draw` from `PaintUi::draw_part` fills data colours with the theme's disabled fill.
   - `pub fn held(self, held: bool) -> Self`. The component holds a press on the part that the part does not sense itself (a collection's press on a row's toggle cell): the part paints pressed.
   - `pub fn selected(self) -> Self`. The part is the arrival of the component's part roving group: Tab and Shift+Tab into the group land here, not on the first member.
   - `pub fn nudges(self) -> Self`. The focused part takes the arrow keys, with any modifier, as nudges of its content (`Intents::take_nudge`), wherever it sits: in a collection item too.
   - `pub fn deletes(self) -> Self`. The focused part takes Delete and Backspace as deletion intents.
+  - `pub fn activates(self, keys: ActivateKeys) -> Self`. The keys that activate the part while it is the focused part, in place of its component's (`KeyUse::activate`): a component whose parts differ in what Enter does (a thumb row where only some thumbs open an editor) declares Enter on those parts only, so Enter on the others still reaches the host's default button.
   - `pub fn default_stop(self) -> Self`. The part's stop is its scope's default (`Initial::Default`); the scope focuses the first default stop in tab order.
   - `pub fn exclusive(self, hit: crate::runtime::windows::WindowHit) -> Self`. The part is what `hit` says for the OS window: its move area, one of its edge zones or a caption button.
   - `pub fn focus_shape(self, shape: FocusShape) -> Self`. The shape the focus ring takes around the part.
@@ -2871,6 +2967,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn roving(&mut self, roving: Roving)`. Declares a roving group over part and child keys.
   - `pub fn scroll(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan)`. Declares one axis's scroll bar: the track as part `key` and the thumb as part `key.at(THUMB)`, inside `rect`.
   - `pub fn scroll_view(&mut self, view: Rect, content: Rect)`. Notes a region the component scrolls itself: `view` shows it and cuts what lies outside, `content` is the whole of what scrolls through it, laid out where the scroll puts it.
+- `craft_ui::contract::PastEnd`: `pub enum PastEnd { None, Always, WhenScrolling }`. Room after a scrolling body's content.
 - `craft_ui::contract::Pattern`: re-export of `craft_ui_macros::Pattern` (outside these crates).
 - `craft_ui::contract::Pending`: re-export of `craft_ui::runtime::pending::Pending`.
 - `craft_ui::contract::PendingDrop`: `pub enum PendingDrop<K> { Reorder(ReorderMove<K>), Drop(DropAt<K>) }`. The drop a release would make on a collection now.
@@ -2929,23 +3026,25 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::ReorderMove`: `pub struct ReorderMove<K> { pub key: K, pub keys: Vec<K>, pub to: usize, pub copy: bool, pub parent: Option<K> }`. A reorder: the items `keys` move together, and the first of them lands at position `to`.
   - `pub fn new(key: K, keys: Vec<K>, to: usize, copy: bool) -> Self`. A move of `keys` (`key` among them) to position `to` at the top level.
   - `pub fn in_group(mut self, parent: Option<K>) -> Self`. The items land in the group `parent`, `None` for the top level.
-- `craft_ui::contract::ReorderRule`: `pub struct ReorderRule { pub copy: Option<CopyKeys>, pub into_groups: bool, pub keys: ReorderKeys, pub siblings_only: bool }`. How the user may reorder items.
+- `craft_ui::contract::ReorderRule`: `pub struct ReorderRule { pub copy: Option<CopyKeys>, pub into_groups: bool, pub keys: ReorderKeys, pub siblings_only: bool, pub below_rows_at_top_level: bool }`. How the user may reorder items.
   - `pub const fn siblings_only(mut self) -> Self`. Restricts drops to gaps between complete sibling subtrees of the grabbed row.
   - `pub const fn new() -> Self`. A rule that only moves.
   - `pub const fn keys(mut self, keys: ReorderKeys) -> Self`. The key scheme that reorders the items.
   - `pub const fn into_groups(mut self) -> Self`. Items may land inside the groups of a tree.
+  - `pub const fn below_rows_at_top_level(mut self) -> Self`. A drop in the empty space below the rows lands at the end of the top level (see `below_rows_at_top_level`).
   - `pub const fn copy_with(mut self, keys: CopyKeys) -> Self`. A drag with `keys` held copies: [`CopyKeys::Alt`] in a design app's layers, [`CopyKeys::Platform`] (Ctrl off macOS) in a file or page grid.
 - `craft_ui::contract::Resolved`: `pub struct Resolved<'p> { pub id: Id, pub label: &'p str, pub label_from_command: bool, pub enabled: bool, pub read_only: bool, pub size: ControlSize, pub variant: Variant, pub selected: Option<bool>, pub live: Live, pub description: Option<&'p str>, pub tooltip: Option<&'p Tooltip>, pub doc_key: Option<DocKey>, pub automation_key: Option<&'p str> }`. `Common` after step 1; it borrows locals of the pipeline frame, never the component.
   - `pub fn command_enabled(&self) -> bool`. Whether the bound command itself is enabled, independently of the component's other actions.
   - `pub fn sizing(&self) -> Option<Sizing>`. The sizing the host set on this component, if any: a leaf with `Sizing::Content` sizes to its content.
+  - `pub const fn access_key(&self) -> Option<char>`. The letter that activates the component from the keyboard (`Props::access_key`), if any.
   - `pub fn tooltip_text(&self, env: &crate::runtime::env::EnvView<'_>) -> Option<String>`. The text of the component's own tooltip as the tooltip shows it: its disabled text while the component is disabled. `None` when the component has no tooltip.
 - `craft_ui::contract::Revision`: re-export of `craft_tracked::Revision` (outside these crates).
 - `craft_ui::contract::Role`: re-export of `craft_ui::runtime::access::Role`.
-- `craft_ui::contract::RowAlign`: `pub enum RowAlign { Start, Center, End, SpaceBetween }`. Where a `Row` places its block of children along the row.
+- `craft_ui::contract::RowAlign`: `pub enum RowAlign { Start, Center, End, EndEachLine, SpaceBetween }`. Where a `Row` places its block of children along the row.
 - `craft_ui::contract::RowHeight`: `pub enum RowHeight { Control, Text, Tree }`. How tall a collection's rows are.
   - `pub fn of(self, cx: &StyleCx<'_>) -> f32`. The height of one row under `cx`.
 - `craft_ui::contract::RowPressed`: `pub enum RowPressed { Row, Cell(ColumnKey), Part { was_lead: bool } }`. Where the collection holds a primary press on a row, within slop, or the press a part of the row holds.
-- `craft_ui::contract::RowPreview`: `pub enum RowPreview { Badge, Named, None }`. What a row drag shows while it runs.
+- `craft_ui::contract::RowPreview`: `pub enum RowPreview { Badge, Named, None, Item }`. What a row drag shows while it runs.
 - `craft_ui::contract::RowState`: `pub struct RowState { pub selected: bool, pub lead: bool, pub drop_target: bool, pub dragging: bool, pub renaming: bool, pub emphasized: bool, pub current: bool, pub striped: bool, pub open: bool, pub hovered: bool, pub pointer_over: bool, pub pressed: Option<RowPressed>, pub menu_open: bool, pub sub_row: Option<usize>, pub continued: bool, pub last: bool, pub first: bool, pub activated_by_key: bool }`. What an item reads of its place in the collection; the item step joins it to the item's flags at step 12.
 - `craft_ui::contract::RunDirection`: re-export of `craft_ui::runtime::access::RunDirection`.
 - `craft_ui::contract::Sampler`: `pub trait Sampler: sealed::Host`. The canvas reach under a modal layer (15.5, 8.3): a control of a dialog keeps the canvas below it usable.
@@ -2953,7 +3052,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn keep_view_open(&mut self, canvas: Id)`. Keeps the view of `canvas` (the canvas component's id) usable under the modal layer: the wheel scrolls and zooms it, and a middle press pans it, as in Photoshop's Color Picker and Levels dialogs; Space held over the canvas adds the primary press for the pan.
 - `craft_ui::contract::Savable`: re-export of `craft_ui::runtime::memory::Savable`.
 - `craft_ui::contract::SaveKey`: re-export of `craft_ui::runtime::memory::SaveKey`.
-- `craft_ui::contract::Scroll`: `pub struct Scroll { pub axes: ScrollAxes, pub anchor: ScrollAnchor, pub notch: Notch, pub indicator: ScrollIndicator, pub at_rest: bool, pub clear: f32 }`. A scrolling body.
+- `craft_ui::contract::Scroll`: `pub struct Scroll { pub axes: ScrollAxes, pub anchor: ScrollAnchor, pub notch: Notch, pub indicator: ScrollIndicator, pub at_rest: bool, pub past_end: PastEnd, pub clear: f32 }`. A scrolling body.
+  - `pub const fn past_end(mut self, past_end: PastEnd) -> Scroll`. Leaves room after the content, so the last `Lazy` child can start at the view's start.
   - `pub const fn strips(mut self) -> Scroll`. Shows the overflow along y as scroll strips instead of a bar.
   - `pub const fn has_strips(&self) -> bool`. Whether the overflow along y shows as scroll strips.
   - `pub const fn overlay(mut self) -> Scroll`. Shows the overflow as a bar in the container's padding that takes no room from the content and shows only under the pointer ([`ScrollIndicator::Overlay`]).
@@ -2973,6 +3073,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::ScrollIndicator`: `pub enum ScrollIndicator { Bar, Strips, Overlay }`. How a scrolling body shows that its content overflows.
 - `craft_ui::contract::Scrub`: `pub struct Scrub<V>`. How a drag changes a control's value: the drag maths over the control's number, and the sources a drag starts on (`by_label`, `on_field`, `part`).
   - `pub fn new(drag: ValueDrag, read: impl Fn(&V) -> f64 + Send + Sync + 'static, write: impl Fn(f64) -> V + Send + Sync + 'static) -> Self`. A scrub by `drag`, reading the number a value holds with `read` and making a value of a number with `write`.
+  - `pub fn write_from_start(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self`. Makes a value of a number with `write`, which also gets the number the drag started from as its first argument, in place of the `write` given to `new`.
   - `pub fn by_label(mut self) -> Self`. A drag on the control's side label scrubs, with or without the focus in the control; the label senses the drag from the pass after the control first declared it.
   - `pub fn part(mut self, part: impl Into<PartRef>, drag: ValueDrag) -> Self`. A drag on the part `part` scrubs by `drag`, with or without the focus in the control: a scrub handle, or an opener whose drag moves the value as far as its popup's control would.
   - `pub fn on_field(mut self) -> Self`. A drag on the control's body scrubs while its text part does not take the pointer: a field that is not in edit.
@@ -2986,8 +3087,11 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn extent(mut self, extent: f32) -> Self`. The pane's size along its edge, exactly: the pane host shows it at this extent in every pass.
   - `pub const fn at(mut self, rect: Rect) -> Self`. The pane in `rect`, which the caller laid out for this pass.
 - `craft_ui::contract::ShownRow`: `pub struct ShownRow<K> { pub key: K, pub id: egui::Id, pub rect: egui::Rect, pub cells: Vec<(ColumnKey, egui::Rect)>, pub openers: Vec<(crate::contract::ItemOpener, Response)>, pub hovered: bool }`. The geometry of one row the collection showed this pass.
-- `craft_ui::contract::SideLabel`: `pub struct SideLabel { pub kind: LabelKind, pub layout: FieldLayout, pub role: FieldLabelRole, pub scrub: bool, pub reset_dot: bool, pub icon: Option<IconSpec<'static>>, pub detail: Option<Label>, pub tooltip: Option<Tooltip>, pub press: LabelPress }`. What `ContainerProps.label` holds: how the label is shown and what it does.
+- `craft_ui::contract::SideLabel`: `pub struct SideLabel { pub kind: LabelKind, pub layout: FieldLayout, pub role: FieldLabelRole, pub scrub: bool, pub reset_dot: bool, pub icon: Option<IconSpec<'static>>, pub detail: Option<Label>, pub tooltip: Option<Tooltip>, pub press: LabelPress, pub hue: Option<Hue>, pub info: Option<Tooltip>, pub level: u8, pub access_key: Option<(char, Option<usize>)> }`. What `ContainerProps.label` holds: how the label is shown and what it does.
   - `pub const fn new() -> Self`. A text label beside its control that names it.
+  - `pub const fn level(mut self, level: u8) -> Self`. Makes the row a child `level` levels under the row it belongs to: its label starts [`child_inset`] in from where its neighbours' labels start, and a label after its control (a check box row) moves the control in with it.
+  - `pub fn hue(mut self, hue: impl Into<Hue>) -> Self`. The name (and an inside glyph) reads in `hue`; disabled keeps `text.disabled`.
+  - `pub fn info(mut self, info: impl Into<Tooltip>) -> Self`. An info mark at the label's start; hover shows `info` under the row.
   - `pub fn kind(mut self, kind: LabelKind) -> Self`. How the label is shown.
   - `pub const fn layout(mut self, layout: FieldLayout) -> Self`. Where the label sits.
   - `pub const fn role(mut self, role: FieldLabelRole) -> Self`. Whether the label names or describes its control.
@@ -2997,6 +3101,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self`. Shows `icon` before the text.
   - `pub fn detail(mut self, detail: impl Into<Label>) -> Self`. Shows `detail` after the text, in the muted text colour, and adds it to the control's description.
   - `pub fn tooltip(mut self, tooltip: impl Into<Tooltip>) -> Self`. Shows `tooltip` over the label in place of its text, and adds it to the label's description.
+  - `pub const fn access_key(mut self, letter: char, at: Option<usize>) -> Self`. Underlines the access key `letter` while Alt is held, on the character `at` of the shown text or, without it, the first that types the letter ([`SideLabel::access_key`]).
 - `craft_ui::contract::SizeLimits`: `pub struct SizeLimits { pub min: Vec2, pub max: Option<Vec2> }`. Size limits, in points: the smallest size and, where there is one, the largest.
   - `pub const BOUND: f32`. The largest value a limit or a height may have: a value above it is invalid.
   - `pub const fn new(min: Vec2, max: Vec2) -> Self`. Limits between `min` and `max`.
@@ -3053,6 +3158,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn disabled_text(mut self, text: impl Into<Label>) -> Self`. The text shown while the control is disabled.
   - `pub const fn at(mut self, at: TooltipAt) -> Self`. Where it appears.
   - `pub const fn when(mut self, when: TooltipWhen) -> Self`. When it appears.
+  - `pub const fn independent_rich_content(mut self) -> Self`. Allows content from `show_with_tip` to appear even when the window disables tooltips.
 - `craft_ui::contract::TooltipWhen`: `pub enum TooltipWhen { Hover, Now }`. When a tooltip appears.
 - `craft_ui::contract::Tracked`: re-export of `craft_tracked::Tracked` (outside these crates).
 - `craft_ui::contract::Trigger`: `pub enum Trigger { Click, Press, Context, Hover, Hold, Manual }`. How a free-standing popup's trigger fires.
@@ -3071,7 +3177,9 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::announce`: `pub fn announce(ctx: &Context, text: impl Into<String>, politeness: Politeness)`. Announces `text`; for code without a context.
 - `craft_ui::contract::bind_tracked`: re-export of `craft_ui::bind_tracked` (defined outside these crates).
 - `craft_ui::contract::cancel_rename`: `pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id)`. Cancels the collection's rename and withdraws any start it has not taken yet.
+- `craft_ui::contract::child_inset`: `pub fn child_inset(tokens: &crate::style::UiTokens, level: u8) -> f32`. The inset of a child row `level` levels deep: one child inset (`space.gap.section`) per level.
 - `craft_ui::contract::clicked`: `pub fn clicked(response: &Response) -> bool`. Whether `response` reports a click, by pointer or by keyboard activation.
+- `craft_ui::contract::commit_rename`: `pub fn commit_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id)`. Ends the collection's open rename with the name typed in its field, as Enter does, at its next item step: before the step that ends a rename whose item is no longer shown without one.
 - `craft_ui::contract::drafts_parse`: `pub fn drafts_parse(ctx: &egui::Context, scope: egui::Id) -> bool`. Whether every currently registered text draft in `scope` (a dialog's) parses, including replayed components.
 - `craft_ui::contract::item_node`: `pub fn item_node<K: std::hash::Hash>(id: Id, key: &K) -> Id`. The access node of the item `key` of the members collection `id` (a tab strip, a swatch table): the sub-node of its item part, which [`focused_node`](crate::runtime::access::focused_node) reports while the item is the lead of the focused collection.
 - `craft_ui::contract::item_node_in`: `pub fn item_node_in<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id`. The access node of the item `key` of the members collection `id`, as [`item_node`].
@@ -3085,12 +3193,14 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::register_contract`: re-export of `craft_ui_macros::register_contract` (outside these crates).
 - `craft_ui::contract::rename_pending`: `pub fn rename_pending<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> bool`. Whether a rename asked of `collection` (`request_rename` with a key of type `K`) waits for the collection to take it: the collection's item step has not run since (one left no room shows nothing and runs none).
 - `craft_ui::contract::request_rename`: `pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K)`. Asks the collection `collection` (the id it is built with, `Props::id`) to start renaming the item `key`.
+- `craft_ui::contract::reset_scroll`: `pub fn reset_scroll(ctx: &Context, owner: Id)`. Clears a body's retained scroll position and pending moves.
 - `craft_ui::contract::response_of`: `pub fn response_of(ui: &Ui, id: Id) -> Option<Response>`. The `Response` of the component `id` in the running pass: its root's egui widget, or the response its arena gives a member of one (a component in a collection's rows or in an arena body, which registers no egui widget).
 - `craft_ui::contract::retire_drafts`: `pub fn retire_drafts(ctx: &egui::Context, scope: egui::Id, owners: Option<&[egui::Id]>)`. Retires the scope's drafts, or only drafts attributed to `owners`, without disturbing sibling scopes.
 - `craft_ui::contract::scroll_extent`: `pub fn scroll_extent(ctx: &Context, owner: Id) -> Vec2`. The extent of the scrolling body `owner`'s content as its measuring run took it, which its real run scrolls over:
 - `craft_ui::contract::scroll_position`: `pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos`. The scrolling body `owner`'s position, including a pending jump before its next layout pass.
 - `craft_ui::contract::scroll_step`: `pub fn scroll_step(ctx: &Context, owner: Id, view: Rect, units: &[Rect], right: bool) -> bool`. Steps the scrolling body `owner` by one of its units: toward the right of the screen (`right`) or the left. `view` is the rect the body shows this pass and `units` the rects of the units its content is made of (a ribbon's groups), in any order.
 - `craft_ui::contract::section_part`: `pub fn section_part<K: std::hash::Hash>(key: &K) -> craft_behavior::PartRef`. The part of a collection that stands for the section row `key` (`ItemSource::section_stop`): the item step builds no row for it, so the access node that AccessKit focus goes to while the section holds the lead, and the pointer part over it, are this part of the collection.
+- `craft_ui::contract::selection_click_of`: `pub fn selection_click_of(response: &egui::Response, part: impl Into<PartRef>) -> Option<crate::runtime::pointer::SelectionClick>`. Reads the selection part's primary click from its component's response in the running pass.
 - `craft_ui::contract::show_item`: `pub fn show_item<C>(ui: &mut Ui, rect: Rect, item: C, at: crate::runtime::access::SetPosition) -> C::Output where C: super::Component + super::Props + super::Show,`. Shows `item` in `rect` as the item at `at` of a set, with the item facts a collection installs.
 - `craft_ui::contract::show_item_in_flow`: `pub fn show_item_in_flow<C>(ui: &mut Ui, item: C, at: crate::runtime::access::SetPosition) -> C::Output where C: super::Component + super::Props + super::Show,`. Shows `item` in the flow of `ui` as the item at `at` of a set, taking the room the flow gives it.
 - `craft_ui::contract::spec`: re-export of the module `craft_ui::runtime::motion::spec`.
@@ -3102,21 +3212,25 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 
 The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that would take the payload (with the payload's name on a chip in it or beside it, for a drag that names it), and the painted pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes one.
 
+- `craft_ui::contract::ghost::ReadoutCorner`: `pub enum ReadoutCorner { Beside, TopLeft, TopRight, BottomLeft, BottomRight }`. Where a value readout sits from the pointer: beside it, toward the lower end side (the lower right, mirrored under right-to-left) at `size.pointer_tip`'s offset, or at one of its four corners on screen, `size.pointer_tip.corner` away across and up or down (Show Transformation Values' choice of corner).
 - `craft_ui::contract::ghost::paint`: `pub fn paint(ctx: &Context)`. The end hook's painter of the ghost layer: pass it to `InstallSpec::frame_layers`.
-- `craft_ui::contract::ghost::readout`: `pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)])`. Paints rows of a label and a value beside the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
+- `craft_ui::contract::ghost::readout`: `pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)])`. Paints rows of a label and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see [`readout_at`].
+- `craft_ui::contract::ghost::readout_at`: `pub fn readout_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)], corner: ReadoutCorner)`. Paints rows of a label and a value at `corner` of the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
 
 ## `craft_ui::contract::overlay`
 
 Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the overlay host.
 
-- `craft_ui::contract::overlay::Anchor`: `pub enum Anchor { Rect(Rect), Response, Point(Pos2), Pointer, Corner(Rect, Align2), Parent }`. Where an overlay hangs from.
-- `craft_ui::contract::overlay::Dismiss`: `pub struct Dismiss { pub outside: Outside, pub enter: bool, pub focus_left: bool, pub opener_escape: OpenerEscape, pub on_activate: bool, pub anchor_gone: bool, pub commands: bool, pub modal: bool, pub timeout: Option<f32> }`. When a layer closes by itself.
-  - `pub const fn new() -> Self`. An outside press or a command closes; nothing else does.
+- `craft_ui::contract::overlay::Anchor`: `pub enum Anchor { Rect(Rect), Response, Point(Pos2), Pointer, Corner(Rect, Align2), Parent, Panel }`. Where an overlay hangs from.
+- `craft_ui::contract::overlay::Dismiss`: `pub struct Dismiss { pub outside: Outside, pub enter: bool, pub focus_left: bool, pub opener_escape: OpenerEscape, pub unfocused_escape: UnfocusedEscape, pub on_activate: bool, pub anchor_gone: bool, pub opener_out_of_view: bool, pub commands: bool, pub modal: bool, pub timeout: Option<f32> }`. When a layer closes by itself.
+  - `pub const fn new() -> Self`. An outside press, a command, a modal opening above, a disabled opener, and an opener out of its view while the layer hangs from it close; nothing else does.
   - `pub const fn outside(mut self, outside: Outside) -> Self`. Sets what an outside press does.
   - `pub const fn enter(mut self, on: bool) -> Self`. Closes on an untaken Enter.
   - `pub const fn focus_left(mut self, on: bool) -> Self`. Closes when focus leaves the scope.
   - `pub const fn opener_escape(mut self, policy: OpenerEscape) -> Self`. Chooses what an untaken Escape at a popup's explicit registered opener does, independently of traversal and the usual restoration policy.
+  - `pub const fn unfocused_escape(mut self, escape: UnfocusedEscape) -> Self`. Chooses whose an Escape pressed while nothing has the focus is while the layer is on top: the window's (the default) or the layer's ([`UnfocusedEscape`]).
   - `pub const fn on_activate(mut self, on: bool) -> Self`. Closes when a component inside is activated, except an opener toggling its popup.
+  - `pub const fn opener_out_of_view(mut self, on: bool) -> Self`. With `anchor_gone`, closes when the opener lies outside its view while the layer hangs from it; off, of the opener's changes only a disabled opener closes it ([`Dismiss::opener_out_of_view`]).
   - `pub const fn commands(mut self, on: bool) -> Self`. Closes when a key, a native menu pick or the palette runs a command from outside it; off for a layer its host opens and closes, as a dock panel's flyout.
   - `pub const fn modal(mut self, on: bool) -> Self`. Closes when a modal layer opens above it; off, it stays open under the modal ([`Dismiss::modal`]).
   - `pub const fn timeout(mut self, seconds: Option<f32>) -> Self`. Closes after `seconds`.
@@ -3133,8 +3247,8 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
 - `craft_ui::contract::overlay::Opener`: `pub struct Opener { pub id: Id, pub rect: Rect, pub layer: areas::Layer, pub trigger: Trigger, pub enabled: bool, pub anchor: Option<Anchor>, pub others: Vec<Opener> }`. A component that opens a free-standing popup, and how.
   - `pub fn context_release_at(anchor: &Response) -> Option<Pos2>`. The device-independent screen position of this pass's secondary release that would open a context menu on `anchor`.
 - `craft_ui::contract::overlay::OpenerEscape`: `pub enum OpenerEscape { Default, Close, CloseAndBlur }`. What an untaken Escape at a popup's explicit registered opener does.
-- `craft_ui::contract::overlay::Outside`: `pub enum Outside { Close, Keep, Absorb }`. What a press outside the layer and its anchor does.
-- `craft_ui::contract::overlay::Overlay`: `pub struct Overlay { pub place: Place, pub fit: OverlayFit, pub min_width: MinWidth, pub movable: bool, pub drag_bounds: DragBounds, pub resize: Resize, pub rank: Rank, pub keys: OwnerClass, pub focus: FocusPolicy, pub dismiss: Dismiss, pub motion: MotionSpec, pub opener: Option<Opener>, pub popup: PopupKind, pub size: Option<Vec2>, pub size_limits: SizeLimits, pub placed: Option<Rect>, pub placed_at: Option<Pos2>, pub bounds: Option<Rect>, pub clip_to_bounds: bool, pub opacity: f32, pub body_scroll: bool, pub pad: Pad, pub moves_window: bool, pub moved_by_app: bool, pub continue_move: Option<Vec2>, pub role: LayerRole, pub among_windows: bool, pub off_edge: bool, pub most_width: Option<crate::contract::LeastWidth>, pub cap_floor: Option<f32> }`. Data describing an egui layer.
+- `craft_ui::contract::overlay::Outside`: `pub enum Outside { Close, Keep, Absorb, Ask }`. What a press outside the layer and its anchor does.
+- `craft_ui::contract::overlay::Overlay`: `pub struct Overlay { pub place: Place, pub fit: OverlayFit, pub min_width: MinWidth, pub movable: bool, pub drag_bounds: DragBounds, pub resize: Resize, pub rank: Rank, pub keys: OwnerClass, pub focus: FocusPolicy, pub dismiss: Dismiss, pub motion: MotionSpec, pub opener: Option<Opener>, pub popup: PopupKind, pub size: Option<Vec2>, pub body_size: Option<Vec2>, pub size_limits: SizeLimits, pub placed: Option<Rect>, pub placed_at: Option<Pos2>, pub bounds: Option<Rect>, pub clip_to_bounds: bool, pub opacity: f32, pub body_scroll: bool, pub pad: Pad, pub moves_window: bool, pub moved_by_app: bool, pub window_from_content: bool, pub continue_move: Option<Vec2>, pub role: LayerRole, pub among_windows: bool, pub off_edge: bool, pub most_width: Option<crate::contract::LeastWidth>, pub cap_floor: Option<f32>, pub opens_at_size: bool, pub resize_from_start: bool }`. Data describing an egui layer.
   - `pub fn popover() -> Overlay`. A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window, taking focus in.
   - `pub fn dropdown() -> Overlay`. A dropdown list: from its content, at least as wide as its anchor and capped, focus stays on the anchor, and `space.pad.regular` off the window's edges ([`Overlay::off_edge`]).
   - `pub fn menu() -> Overlay`. A menu: a popup the arrow keys move through.
@@ -3150,14 +3264,19 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn floating() -> Overlay`. A floating panel or document window: a window-rank layer that is a pane of the app.
   - `pub fn resizable(mut self, on: bool) -> Overlay`. Whether edge grips resize the layer.
   - `pub fn resize_edges(mut self, edges: ResizeEdges) -> Overlay`. Grips on the given edges only; a placement that holds an edge keeps its grip away.
+  - `pub fn resize_corners_only(mut self) -> Overlay`. Only the corner grips of the resize edges stand ([`Resize::corners_only`]).
   - `pub fn sized_by_caller(mut self) -> Overlay`. The caller sizes the layer or OS window from the resizes its grips report ([`Resize::by_caller`]).
   - `pub fn modeless(mut self) -> Overlay`. Rank `Window` and no backdrop.
   - `pub fn place(mut self, place: Place) -> Overlay`. Sets where it sits.
   - `pub fn fit(mut self, fit: OverlayFit) -> Overlay`. Sets how it sizes.
   - `pub fn anchor(mut self, anchor: Anchor) -> Overlay`. Hangs the layer from `anchor` on the side and alignment its preset gave.
   - `pub fn size(mut self, size: Vec2) -> Overlay`. Sets the size a resizable layer has before the user resizes it.
+  - `pub fn body_size(mut self, size: Vec2) -> Overlay`. Sets the size a resizable layer's body has before the user resizes it (`body_size`).
+  - `pub fn opening_size(mut self, size: Vec2) -> Overlay`. Sets the size a resizable layer opens at while it has no saved size, and holds it to that size instead of the room its anchor leaves; the user's resize replaces it.
+  - `pub fn resize_from_start(mut self, on: bool) -> Overlay`. Sets whether a layer hung centred from its anchor (`Align::Center`) holds only its start edge across its side (the left one, the right one under right to left) against a resize, instead of both: the user resizes it by its end edge too, a resize keeps the start edge where it stands for the rest of that opening, and the next opening centres it on its anchor again at the new size.
   - `pub fn min_size(mut self, min_size: Vec2) -> Overlay`. Sets the least a resizable layer may be resized to.
   - `pub fn size_limits(mut self, limits: SizeLimits) -> Overlay`. Sets the least and the most a resizable layer may be resized to.
+  - `pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay`. Fits a remembered resizable layer to its current limits and room for this pass, preserving the saved size so the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops.
   - `pub fn placed(mut self, rect: Rect) -> Overlay`. Places the layer at `rect` in its parent's space.
   - `pub fn placed_at(mut self, pos: Pos2) -> Overlay`. Places the layer's top left at `pos` in its parent's space and sizes it from its content and size limits, so a layer whose content grows grows with it.
   - `pub fn bounds(mut self, bounds: Rect) -> Overlay`. Sets the rect the layer is kept inside: where it is placed, hung or floated, and through the user's moves and resizes.
@@ -3174,6 +3293,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn among_windows(mut self, on: bool) -> Overlay`. Sets whether the layer stands among the floating windows ([`Overlay::among_windows`]).
   - `pub fn moves_window(mut self, on: bool) -> Overlay`. Sets whether the move band moves the OS window the layer is shown in, in place of the layer.
   - `pub fn moved_by_app(mut self) -> Overlay`. The app moves the OS window from the move band ([`Overlay::moved_by_app`]).
+  - `pub fn window_from_content(mut self) -> Overlay`. The OS window of a viewport mount takes its size from the container's content ([`Overlay::window_from_content`]).
   - `pub fn continue_move(mut self, grab: Vec2) -> Overlay`. The move band takes over the held primary press in this pass, with the pointer at `grab` inside the layer ([`Overlay::continue_move`]).
   - `pub fn focus(mut self, focus: FocusPolicy) -> Overlay`. Sets the focus scope.
   - `pub fn list(mut self, list: Id) -> Overlay`. The collection in a dropdown that takes its opener's list keys (`FocusPolicy::list`).
@@ -3188,13 +3308,15 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn anchor_part(&self, part: impl Into<PartRef>) -> Anchor`. The anchor at the rect of the toggling part `part` of the owner.
   - `pub fn contain_popups_below(&mut self)`. Keeps the popups this component shows from here on, and every popup opened from them, below the component:
   - `pub fn show<R>(&mut self, popup: PopupHandle, overlay: Overlay, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Option<R>`. Shows the popup while its handle is open, on a popup surface, inside the overlay's `pad` (`POPUP_PAD` for a menu or a list, `POPOVER_PAD` for a popover); the content is a body closure. `None` while closed.
+  - `pub fn measure_remembered_body(&mut self, save: &SaveKey, widths: std::ops::RangeInclusive<f32>, padding: f32, body: impl FnOnce(&mut Ui),) -> Option<egui::Vec2>`. Measures the body content at the remembered popup's width, before restoring it.
+  - `pub fn show_remembered<R>(&mut self, popup: PopupHandle, overlay: Overlay, save: Option<SaveKey>, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,) -> Option<R>`. Shows the same anchored popup with its user-selected placement remembered under `save`.
   - `pub fn show_container<C: ShowContainer, R>(&mut self, popup: PopupHandle, container: C, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,) -> Option<Inner<C::Output, R>>`. Shows `container` as the layer of `popup`, through the container pipeline: its body step with the move band and grips, its `placement_changed` and its close.
 - `craft_ui::contract::overlay::Overlays`: `pub trait Overlays`. The `Cx` trait that registers popups.
   - `fn popup(&mut self, name: &'static str) -> PopupHandle`. Registers the popup `name` of this component for this pass and returns its handle.
-- `craft_ui::contract::overlay::Place`: `pub enum Place { Anchored { anchor: Anchor, side: Side, align: Align, flips_across: bool, offset: egui::Vec2, clear: Option<egui::Rect>, covers: bool }, Float(FloatPlace) }`. Where an egui layer sits.
+- `craft_ui::contract::overlay::Place`: `pub enum Place { Anchored { anchor: Anchor, side: Side, align: Align, flips_across: bool, offset: Option<egui::Vec2>, clear: Option<egui::Rect>, covers: bool }, Float(FloatPlace) }`. Where an egui layer sits.
   - `pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self`. An anchored place.
   - `pub const fn flipping_across(self) -> Self`. The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
-  - `pub fn offset(mut self, by: egui::Vec2) -> Self`. The place shifted by `by` from where it would sit; no change off `Anchored`.
+  - `pub fn offset(mut self, by: egui::Vec2) -> Self`. The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero `by` too): it gives the offset a move leaves it at.
   - `pub fn covering_anchor(mut self) -> Self`. The place, below or above its anchor, sliding over the anchor when it fits on neither side; no change off `Anchored`.
   - `pub fn clear_of(mut self, rect: egui::Rect) -> Self`. The place keeping clear of `rect`; no change off `Anchored`.
 - `craft_ui::contract::overlay::PlacementChange`: `pub struct PlacementChange { pub rect: Rect, pub phase: GesturePhase, pub pointer: Option<Pos2>, pub kind: PlacementKind, pub continued: bool }`. A move or resize of a layer the user made, or of the OS window a viewport mount shows in, reported to `Container::placement_changed`.
@@ -3218,7 +3340,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn is_open<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether the popup is open in this pass: valid from step 8, with the changes queued so far applied.
 - `craft_ui::contract::overlay::PopupRegion`: `pub struct PopupRegion(pub Option<egui::Rect>)`. The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu bar stay below the bar. `None`, the root's, lets popups take the whole safe rect.
   - `pub fn new(region: Option<egui::Rect>) -> Self`. Popups contained in `region`; `None` lets them take the whole safe rect.
-- `craft_ui::contract::overlay::Resize`: `pub struct Resize { pub edges: ResizeEdges, pub by_caller: bool }`. How the user may resize a layer.
+- `craft_ui::contract::overlay::Resize`: `pub struct Resize { pub edges: ResizeEdges, pub by_caller: bool, pub corners_only: bool }`. How the user may resize a layer.
   - `pub const NONE: Resize`. The layer keeps its size.
   - `pub const GRIPS: Resize`. Grips on every free edge and corner.
   - `pub fn edges(edges: ResizeEdges) -> Resize`. Grips on the given edges only.
@@ -3240,6 +3362,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn clamp(self, size: Vec2) -> Vec2`. `size` within these limits; the minimum wins over a smaller maximum.
   - `pub fn valid(self) -> bool`. Whether every value is finite and non-negative, the maximum is no less than the minimum and no value is above [`Self::BOUND`].
 - `craft_ui::contract::overlay::Trigger`: `pub enum Trigger { Click, Press, Context, Hover, Hold, Manual }`. How a free-standing popup's trigger fires.
+- `craft_ui::contract::overlay::UnfocusedEscape`: `pub enum UnfocusedEscape { Window, Layer }`. Whose an Escape is that arrives while no component has the focus and a layer that takes keys is on top: the window's (its canvas session, the readers of its intents) or the layer's.
 - `craft_ui::contract::overlay::ViewportShare`: `pub struct ViewportShare { pub x: f32, pub y: f32 }`. A fraction of the viewport per axis.
   - `pub const fn new(x: f32, y: f32) -> Self`. A share of `x` of the width and `y` of the height.
 - `craft_ui::contract::overlay::any_open`: re-export of `craft_ui::runtime::overlay::any_open`.
@@ -3290,7 +3413,7 @@ The toast host (15.5): one layer per window root (its id derives from the scope 
 The layout services: `LabelColumn`, `ColumnGroup`, `SectionGroup`, the `Grid` cursor, `measure_slot` and `arrange`.
 
 - `craft_ui::layout::cell_fills`: `pub fn cell_fills(ui: &egui::Ui, role: crate::runtime::access::Role) -> bool`. Whether a control of `role` shown in `ui` stands in the body of a beside label whose control fills the width the label leaves: any control in an inspector's row, a select or a text field in a form's under `FormControls::Fill`.
-- `craft_ui::layout::BodyLayout`: `pub enum BodyLayout { Stack, Row { wrap: bool, align: RowAlign }, Grid { columns: Cow<'static, [ColumnWidth]>, fit: GridFit, cells: CellAlign } }`. How a body lays out its children, in reading order: mirrored under a right-to-left direction.
+- `craft_ui::layout::BodyLayout`: `pub enum BodyLayout { Stack, Row { wrap: bool, align: RowAlign }, TopRow, Grid { columns: Cow<'static, [ColumnWidth]>, fit: GridFit, cells: CellAlign } }`. How a body lays out its children, in reading order: mirrored under a right-to-left direction.
   - `pub const fn stack() -> Self`. Children one under another.
   - `pub const fn row() -> Self`. Children side by side from the start edge, with no wrap.
   - `pub fn grid(columns: impl Into<Cow<'static, [ColumnWidth]>>) -> Self`. Children row-major over `columns`: a `'static` slice, or columns built in the pass.
@@ -3311,8 +3434,11 @@ The layout services: `LabelColumn`, `ColumnGroup`, `SectionGroup`, the `Grid` cu
 - `craft_ui::layout::ParagraphSpan`: `pub enum ParagraphSpan { LineLength, Column }`. How a paragraph or a wrapping row lays its lines out in a content-sized column that other content made wider than the line length (`ContainerProps::wrap_width`).
 - `craft_ui::layout::Placed`: `pub struct Placed<'c>`. A keyed child for `arrange`; shown once, under the id derived from the key.
   - `pub fn new<C: Show + 'c>(key: impl Hash + Debug + 'c, child: C) -> Self`. A child shown under the id `key` derives from the arranging `Ui`.
+  - `pub fn with_output<C: Show + 'c>(key: impl Hash + Debug + 'c, child: C, out: &'c mut Option<C::Output>) -> Self`. A keyed child for `arrange` whose typed output the caller reads from `out` after `arrange` returns: the component's `Show::show_at` output.
+  - `pub fn container<C: ShowContainer + 'c>(key: impl Hash + Debug + 'c, container: C, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'c) -> Self`. A keyed container child for `arrange`, shown with `body`: a memoized view or a group of children placed as one.
+  - `pub fn container_with_output<C: ShowContainer + 'c, R: 'c>(key: impl Hash + Debug + 'c, container: C, body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> Option<R> + 'c, out: &'c mut Option<R>,) -> Self`. A keyed container child for `arrange` whose body's result the caller reads from `out` after `arrange` returns.
   - `pub fn response(&self) -> Option<&Response>`. The child's response after `arrange` showed it.
-- `craft_ui::layout::RowAlign`: `pub enum RowAlign { Start, Center, End, SpaceBetween }`. Where a `Row` places its block of children along the row.
+- `craft_ui::layout::RowAlign`: `pub enum RowAlign { Start, Center, End, EndEachLine, SpaceBetween }`. Where a `Row` places its block of children along the row.
 - `craft_ui::layout::RowUnitCount`: `pub enum RowUnitCount { Room, Asked }`. How a row given its width counts a unit that is a body (a column, a captioned field, a nested row) in its counting sweep, before its shrink step gives the unit its width.
 - `craft_ui::layout::SectionGroup`: `pub struct SectionGroup`. The tallest height per section key of one scope, measured through the same `LayoutMemory` rule as a `ColumnGroup`'s widths: a measuring run of the scope records the tallest height each section's blocks reported, and the real run's blocks read it.
   - `pub fn scope<R>(ui: &mut Ui, key: impl Hash + Debug, blocks: impl FnOnce(&mut Ui) -> R) -> R`. Runs `blocks` with a group named `key` under `ui`.
@@ -3322,7 +3448,7 @@ The layout services: `LabelColumn`, `ColumnGroup`, `SectionGroup`, the `Grid` cu
 - `craft_ui::layout::ShrinkOrder`: `pub enum ShrinkOrder { Even, FromEnd }`. Which units of a row too long for its room give way first.
 - `craft_ui::layout::ShrinkUnit`: `pub struct ShrinkUnit { pub ideal: f32, pub least: f32 }`. The widths of a unit of a row that shrinks to fit: the width it asks for and the least it narrows to.
   - `pub const fn new(ideal: f32, least: f32) -> Self`. A unit that asks for `ideal` and narrows to `least`.
-- `craft_ui::layout::arrange`: `pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>]) -> Rect`. Places `children` by `layout` in the rest of `ui` and shows each once.
+- `craft_ui::layout::arrange`: `pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>]) -> Rect`. Places `children` by `layout` in the rest of `ui` and shows each once, at its rect: a child the layout gives less room than it measured (`Arrangement::place_fitting`) shows in that room, so one that scrolls scrolls there.
 - `craft_ui::layout::control_baseline`: `pub fn control_baseline(ctx: &egui::Context, id: Id, size: ControlSize, label: Vec2, label_baseline: f32) -> Option<f32>`. The first baseline of the control of `size` of the row `id`, from its top, as `record_control_baseline` stored it last pass.
 - `craft_ui::layout::empty_cell`: `pub fn empty_cell(ui: &mut Ui)`. Leaves the next cell of the `Grid` body that encloses `ui` directly empty: the next child takes the cell after it.
 - `craft_ui::layout::fits_one_line`: `pub fn fits_one_line(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> bool`. Whether `show`'s content fits the width of the room `ui` offers when it takes the width it asks for in no room: a line of groups that keeps them side by side while they fit, and arranges them another way when they do not. `key` names the line and stays the same in every pass.
@@ -3343,6 +3469,8 @@ The layout components `Stack`, `Row` and `Grid`: containers with no surface, hea
 
 Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 
+- `craft_ui::primitives::AppIconNames`: `pub struct AppIconNames`. The names the registered app icon sets draw, sorted, with the revision of the registry's list: as props of a memoized view or the key of a derived value, it keys by that revision, so a set registered with new names (an app or a story may register one after the first pass) runs exactly the views that listed them.
+- `craft_ui::primitives::AppIconSlot`: `pub enum AppIconSlot { Master, Small(SmallSize) }`. Which drawing of an app icon a drawing is checked as: the master, or the drawing for one small size.
 - `craft_ui::primitives::AppIcons`: `pub struct AppIcons { pub name: &'static str, pub stroke_width: Option<f32>, pub icons: &'static [(&'static str, &'static [u8])], pub fills: &'static [(&'static str, &'static [u8], [u8; 4])] }`. An app's own icon set: SVG documents drawn beside the built-in catalog in every `IconSet`.
   - `pub const fn new(name: &'static str, stroke_width: Option<f32>, icons: &'static [(&'static str, &'static [u8])]) -> Self`. The set `name` of `icons`, each an icon name and its SVG document, drawn with `stroke_width` when it is `Some`.
   - `pub const fn with_fills(mut self, fills: &'static [(&'static str, &'static [u8], [u8; 4])]) -> Self`. The set with `fills`: for each icon name, an SVG drawn under the icon in a fixed sRGBA colour.
@@ -3353,6 +3481,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn uv(&self) -> Rect`. The picture's part of its page texture, in uv coordinates, to paint with `id`: the full rect for an unpacked texture.
   - `pub fn size_vec2(&self) -> Vec2`. `size` as a vector, for fitting: only the aspect matters to a cell.
   - `pub fn sized(&self) -> SizedTexture`. The texture with its size, the form `PreviewPane` and egui's image widgets take.
+- `craft_ui::primitives::CatalogDrawing`: `pub struct CatalogDrawing { pub svg: &'static str, pub stroke_width: Option<f32> }`. A drawing of the built-in catalog, as a set draws it: what an icon pack can hold to draw one icon as another.
 - `craft_ui::primitives::Checker`: `pub struct Checker { pub size: Option<f32>, pub light: Option<DataColor>, pub dark: Option<DataColor> }`. The cells of the transparency checkerboard: their side and the two colours.
   - `pub const fn new() -> Self`. The theme's checker.
   - `pub const fn size(mut self, size: f32) -> Self`. Cells of `size` points.
@@ -3374,10 +3503,12 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn mark(mut self, mark: impl Into<Label>) -> Self`. Sets the mark before the label.
   - `pub fn description(mut self, description: impl Into<Label>) -> Self`. Sets the description shown while the candidate is highlighted.
 - `craft_ui::primitives::ContentPainterCx`: `pub struct ContentPainterCx<'a> { pub painter: Painter }`. The raw painter of an allowlisted content painter, clipped to its rect.
+  - `pub fn mode(&self) -> craft_theme::Mode`. The light or dark mode of this painter's scope, including a container's theme override.
   - `pub fn with_draw<R>(&self, paint: impl FnOnce(&Draw<'_>) -> R) -> R`. Paints framework content with the scope's tokens, direction and surface ink.
   - `pub fn ink(&self) -> Color32`. The colour of text and glyphs on the surface being painted: the resolved content-text colour `Draw` paints text with.
   - `pub fn stroke_width(&self, width: StrokeWidth) -> f32`. The width in points of a named stroke width on this display, as `Draw::stroke` strokes it: a content painter that strokes with the raw painter takes its widths here, so a hairline stays one physical pixel.
   - `pub fn faded(&self, share: f32, paint: impl FnOnce(&ContentPainterCx<'_>))`. Runs `paint` with a `ContentPainterCx` whose painting is `share` as opaque as it would be: the fade `Draw::faded` applies (fades multiply; a value outside 0 to 1 is clamped and a non-finite one leaves the opacity as it was).
+  - `pub fn directed(&self, direction: Direction, paint: impl FnOnce(&ContentPainterCx<'_>))`. Runs `paint` with a `ContentPainterCx` that paints as under `direction`: a specimen of the other reading direction, such as an icon sheet's right-to-left samples, where the content cannot have its own scope.
   - `pub fn clipped(&self, rect: egui::Rect, paint: impl FnOnce(&ContentPainterCx<'_>))`. Runs `paint` with a `ContentPainterCx` whose painting is clipped to `rect` (inside the clip it already has).
   - `pub fn layout(&self, text: &DocText<'_>) -> TextLayout`. The one sanctioned text layout for content painters: document runs with their own font, size and colour, laid out by the call `TextRun::layout` uses.
   - `pub fn words<L: WordSet + Send + Sync + 'static>(&self) -> Arc<L>`. The word set `L` in the language of the scope the painter paints for.
@@ -3435,19 +3566,22 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn surface(&self, rect: Rect, kind: SurfaceKind, corners: Corners)`. Paints a surface of `kind` (tracks, plot wells).
   - `pub fn surface_edge(&self, rect: Rect, kind: SurfaceKind)`. Paints the edge alone of a surface of `kind` over `rect`, with no shadow or fill: a floating window draws its edge again over its content, which covers it where it reaches the window's sides.
   - `pub fn surface_styled(&self, rect: Rect, style: &SurfaceStyle)`. Paints a surface of an already resolved `style` (a kind's look with one field changed, as a knob's round radius).
-  - `pub fn surface_look(&self, rect: Rect, look: &crate::style::SurfaceLook, state: &crate::style::StateSet)`. Paints `look` over `rect` in `state`, as the paint step paints a component's surface: a part's own surface (an indicator's well) keeps the kind's edge and bevel.
+  - `pub fn surface_look(&self, rect: Rect, look: &crate::style::SurfaceLook, state: &crate::style::StateSet) -> Rect`. Paints `look` over `rect` in `state`, as the paint step paints a component's surface: a part's own surface (an indicator's well) keeps the kind's edge and bevel.
   - `pub fn fill(&self, shape: &PaintShape, color: StyleColor)`. Fills `shape`.
   - `pub fn stroke(&self, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Strokes `shape` at a theme width or a width from the document, in a theme colour or a colour from data (a chart series, a curve).
   - `pub fn stroke_path(&self, points: Vec<Pos2>, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Move an open path into the painter with the same theme and data stroke as an ordinary path.
   - `pub fn stroke_placed(&self, shape: &PaintShape, place: StrokePlace, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Strokes `shape` as [`stroke`] does, with the stroke `place`d against the shape's edge: an outline around a selected item that must not cover it strokes `Outside`.
   - `pub fn data_fill(&self, shape: &PaintShape, color: DataColor)`. Fills `shape` with a colour from data (a swatch well, a layer label dot, an avatar).
   - `pub fn data_fill_tiled(&self, pieces: &[Vec<Pos2>], color: DataColor)`. Fills the polygons `pieces`, which tile one area edge to edge, as one mesh with no feathered edges, in a colour from data as `data_fill` paints it.
+  - `pub fn fill_swept_disc(&self, points: &[Pos2], radius: f32, color: StyleColor)`. Fills the area a disc of `radius` swept along `points` covers (a brush stroke's footprint), with round joins and ends and each point painted once, so a translucent stroke shows no darker spots where its parts meet ([`fill_swept_disc`](super::kit::fill_swept_disc)).
   - `pub fn texture(&self, rect: Rect, texture: TextureId, uv: Rect)`. Paints the part `uv` of `texture` (from `TextureCache` or a `TextureStore`) into `rect`, untinted.
   - `pub fn texture_quad(&self, corners: [Pos2; 4], texture: TextureId, uv: Rect)`. Paints `uv` of `texture` onto the clockwise quad `corners` (from `uv`'s top left), untinted, as data: a disabled component paints it at `Opacity::DISABLED`, and for an inactive part the quad is filled with the theme's disabled fill.
   - `pub fn cached_texture<K: std::hash::Hash + 'static>(&self, key: K, image: impl FnOnce() -> egui::ColorImage) -> TextureId`. The texture for `key` from the `TextureCache` of the context this painter paints in, for [`texture`]:
   - `pub fn checker(&self, checker: &super::Checker, rect: Rect, radius: CornerRadius)`. Paints `checker` over `rect` with corners `radius`, a light cell at the rect's top left.
   - `pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>)`. Paints the well of a colour swatch over `well` with corners `radius`: the colour, over a checkerboard where it is translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for `Question`, a `status.bad` diagonal from the bottom start to the top end for `None`, and nothing for `Empty`.
+  - `pub fn swatch_disc_well(&self, well: Rect, fill: impl Into<WellFill>)`. [`Self::swatch_well`] over the circle that fills the square of `well`'s shorter side (a round label swatch): the same parts, the checkerboard cut to the circle and the `None` diagonal kept inside it.
   - `pub fn swatch_polygon_well(&self, corners: &[Pos2], fill: impl Into<WellFill>)`. [`Self::swatch_well`] over the convex polygon `corners` (a honeycomb cell): the same parts, the checkerboard and the marks cut to the polygon.
+  - `pub fn data_channel(&self, channel: crate::style::DataChannel) -> Color32`. The `tokens.color.data` colour of `channel` from the env's tokens, through the same data mode as a data colour (dimmed when disabled): for a body that paints a data colour where no style step runs.
   - `pub fn dashed(&self, path: &[Pos2], pattern: Dashes, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Strokes the open path `path` as dashes (copy marks, drag previews, reference lines), with the width and colour [`Self::stroke`] takes. `kit::dashed` is the one implementation; the kit painter's `dashed` calls it too.
   - `pub fn dashes(&self) -> Dashes`. The theme's dash pattern: `stroke.dash` dashes with `stroke.dash_gap` gaps.
   - `pub fn clip_rect(&self) -> Rect`. The rect painting is cut to: the part of the content in view.
@@ -3477,7 +3611,10 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn drawn_size(&self, ctx: &Context) -> f32`. The size the run is drawn at on `ctx`'s display: its own, within 1 point and [`largest_size`].
 - `craft_ui::primitives::FacesCx`: `pub trait FacesCx`. Where a document face is asked for: a component's context, its measure or a content painter.
   - `fn document_face<L>(&self, key: &str, job: impl FnOnce() -> L) -> FaceState where L: FnOnce() -> Option<FaceBytes> + Send + 'static`. The face registered under `key` as a family of its own, read from a font catalog. `job` is called only for a key the registry does not know (a ready face costs nothing) and makes the load, which runs as a background job, once while the face is kept; the face is ready from the pass after it ends.
+  - `fn retry_failed_document_face(&self, _key: &str)`. Forget a failed load after its source may have changed.
+  - `fn settle_failed_document_face(&self, _key: &str)`. Let a view that shows the failed face `key` replay: the caller retries it itself (with `retry_failed_document_face`) whenever its view runs, so the failure need not rerun the view in every pass.
   - `fn document_face_bytes(&self, key: &str) -> Option<FaceBytes>`. The bytes of the face `document_face` registered under `key`, once it is ready: for reading its tables without loading the file again.
+  - `fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R`. Runs `f` on the state of type `S` the context keeps for callers of `document_face` across passes, made on first use: what a caller remembers of the faces it drew, such as the last face ready for a sample.
 - `craft_ui::primitives::FakeThumbSource`: `pub struct FakeThumbSource<K>`. A [`ThumbSource`] for stories and tests in every crate: pictures made from the key and a revision the test sets, so every state shows without a document.
   - `pub fn new() -> Self`. Synchronous square pictures at revision 0.
   - `pub fn later(mut self, later: bool) -> Self`. Renders as `Later` jobs.
@@ -3526,7 +3663,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub const fn bar(color: DataColor) -> Self`. A bar of `color` with the default thickness.
   - `pub const fn weighted_bar(color: DataColor, weight: f32) -> Self`. A bar of `color` `weight` points thick.
 - `craft_ui::primitives::IconSet`: re-export of `craft_ui::primitives::icon::IconSet` (defined outside these crates).
-- `craft_ui::primitives::IconSource`: `pub enum IconSource<'a> { Svg(IconId), Glyph(&'a(dyn Glyph + 'static)), Swatch(Option<Srgba>), NoColorSwatch, Disc, Initial(char), Mark(craft_behavior::CursorBadge) }`. Where an icon's drawing comes from.
+- `craft_ui::primitives::IconSource`: `pub enum IconSource<'a> { Svg(IconId), Glyph(&'a(dyn Glyph + 'static)), Swatch(Option<Srgba>), NoColorSwatch, DiscSwatch(Option<Srgba>), NoColorDisc, Disc, Initial(char), Mark(craft_behavior::CursorBadge) }`. Where an icon's drawing comes from.
 - `craft_ui::primitives::IconSpec`: `pub struct IconSpec<'a> { pub source: IconSource<'a>, pub ink: Ink, pub color: Option<StyleColor>, pub mirror: Mirror, pub badge: Option<IconMark> }`. An icon to paint.
   - `pub fn svg(id: IconId) -> Self`. An icon of the SVG set or a tool icon, in the panel ink.
   - `pub fn mark(badge: craft_behavior::CursorBadge) -> IconSpec<'a>`. An icon whose glyph is the mark of the cursor `badge` (the plus or minus drawn at the cursor), painted by the one cursor-badge painter.
@@ -3534,6 +3671,8 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn swatch(color: Srgba) -> Self`. A swatch of `color`, painted as [`Draw::swatch_well`](super::Draw::swatch_well) paints a well.
   - `pub fn empty_swatch() -> Self`. The empty swatch of a colour the theme decides (a "Default" pasteboard colour): it keeps a swatch's place, so the labels after a column of swatches line up.
   - `pub fn no_color_swatch() -> Self`. A swatch crossed by a diagonal to show an explicit choice of no colour.
+  - `pub fn disc_swatch(color: Srgba) -> Self`. A round swatch of `color`: a circle as wide as the icon's square, its well painted as [`Draw::swatch_disc_well`](super::Draw::swatch_disc_well) paints one, with an edge in the panel ink.
+  - `pub fn no_color_disc() -> Self`. A round swatch crossed by a diagonal to show an explicit choice of no colour, the no-colour row beside [`disc_swatch`] rows.
   - `pub fn initial(name: &str) -> Self`. The first letter of `name` in capitals, in an outlined box, in the panel ink: the icon of something that has none.
   - `pub fn disc() -> Self`. A filled circle in the panel ink, or in the colour [`color`] or [`data_color`] sets (a status dot, a person's dot).
   - `pub fn ink(mut self, ink: Ink) -> Self`. Sets the ink.
@@ -3553,8 +3692,9 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn text<'a>(&'a self, words: &'a TextureWords) -> &'a str`. The failure tooltip in the words of the scope (`cx.words::<TextureWords>()`).
 - `craft_ui::primitives::LoadResult`: `pub type LoadResult = Result<LoadedPicture, LoadFailure>`. What a loader job returns: a `LoadedPicture`, or why there is none.
 - `craft_ui::primitives::LoadedPicture`: `pub enum LoadedPicture { Image(ColorImage), Blank }`. What a background job makes when it succeeds: a picture, or the answer that the key has none.
-- `craft_ui::primitives::LoaderOptions`: `pub struct LoaderOptions { pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>> }`. A loader's settings, read when it is created (`TextureLoader::in_context`).
+- `craft_ui::primitives::LoaderOptions`: `pub struct LoaderOptions { pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>>, pub ledger: Option<Arc<dyn TextureLedger>> }`. A loader's settings, read when it is created (`TextureLoader::in_context`).
   - `pub fn new() -> Self`. Thumbnail budgets, the machine's lanes, the host's jobs.
+  - `pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self`. Where the store reports its held bytes and hears a request to evict.
   - `pub fn store(mut self, store: TextureStoreOptions) -> Self`. Settings of the loader's store.
   - `pub fn lanes(mut self, lanes: usize) -> Self`. Jobs running at once.
   - `pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self`. Where the lanes run.
@@ -3575,7 +3715,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn data_fill(&mut self, shape: &PaintShape, color: DataColor)`. Fills `shape` with a color from data, as [`Draw::data_fill`] does.
   - `pub fn stroke(&mut self, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Strokes `shape`, as [`Draw::stroke`] does.
 - `craft_ui::primitives::Mirror`: `pub enum Mirror { Auto, Never }`. Whether a directional icon flips under right-to-left.
-- `craft_ui::primitives::MixedMark`: `pub enum MixedMark { Dash, Question }`. The mark a well shows for a mixed value: the dash, or a question mark.
+- `craft_ui::primitives::MixedMark`: `pub enum MixedMark { Dash, Question, QuestionOnWhite }`. The mark a well shows for a mixed value: the dash, or a question mark.
   - `pub const fn fill(self) -> WellFill`. The well of a mixed value with this mark.
   - `pub fn well(self, color: Option<Srgba>) -> WellFill`. The well of `color`, or of a mixed value with this mark for `None`.
 - `craft_ui::primitives::PaintShape`: `pub enum PaintShape { Rect(Rect, CornerRadius), Circle(Pos2, f32), Polygon(Vec<Pos2>), Path(Vec<Pos2>) }`. A shape `Draw::fill` and `Draw::stroke` paint.
@@ -3607,7 +3747,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn dotted(look: &RuleLook, from: Pos2, to: Pos2, gap: f32, pixels_per_point: f32) -> Vec<Shape>`. The dotted form of the line from `from` to `to`: square dots as wide as the line, `gap` points apart, the run of whole dots centred between the ends (a dotted guide or grid line).
   - `pub fn ticks(look: &RuleLook, from: Pos2, to: Pos2, gap: f32, across: f32, pixels_per_point: f32) -> Vec<Shape>`. The line from `from` to `to` as a run of ticks: marks as wide as the line along it and `across` points long across it, `gap` points apart, the run of whole marks centred between the ends (a grip's row of upright ticks).
   - `pub fn edge(look: &RuleLook, rect: Rect, side: RectSide, pixels_per_point: f32) -> Vec<Shape>`. The line along the `side` edge of `rect`, on the physical pixels just inside it: a row's bottom rule or a cell's gridline, which a line centred on the edge would put on the first pixel outside, under the next row's clip or the next cell's fill.
-- `craft_ui::primitives::RuleKind`: `pub enum RuleKind { Divider, Edge, Grid, DropMark }`. Which rule a look is for.
+- `craft_ui::primitives::RuleKind`: `pub enum RuleKind { Divider, EmphasizedDivider, Edge, Grid, DropMark }`. Which rule a look is for.
 - `craft_ui::primitives::RulerFace`: `pub enum RulerFace { Edge, Centred }`. How a ruler lays out its marks and numbers.
   - `pub const fn of(set: craft_theme::ComponentSet) -> Self`. The face the component set `set` shows: the creative set the edge face, the productivity set the centred one.
   - `pub fn bar(self, strip: Rect, edge: TickEdge) -> Rect`. Where the marks of a strip along `edge` sit: the whole strip for the edge face, the strip inset across its depth by `BAR_INSET` on each side for the centred face.
@@ -3653,7 +3793,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn row_lines(&self) -> Vec<(String, egui::Rect, Vec<LayoutRun>)>`. Every row as its text, its rect from the galley's origin and its bidi runs: the one per-row geometry, read by the AccessKit run nodes and by a component that hits parts of a wrapped run, such as a link in a sentence.
   - `pub fn size(&self) -> egui::Vec2`. The galley size.
   - `pub fn char_x(&self, chars: usize) -> f32`. Where a caret before character `chars` (counted from the start of the text) stands, from the layout's left edge:
-- `craft_ui::primitives::TextOptions`: `pub struct TextOptions { pub placeholder: Option<Label>, pub look: crate::style::FieldLook, pub lines: Option<usize>, pub max_lines: Option<usize>, pub wraps: bool, pub limit: Option<usize>, pub mask: bool, pub live: bool, pub edit_target: Option<egui::IdSalt>, pub keep_on_escape: bool, pub cancel_rejected_submit: bool, pub mono: bool, pub role: TypeRole, pub size: Option<f32>, pub top: bool, pub ink: Option<Ink>, pub tab: TabKey, pub caret: Option<usize>, pub complete: Option<Arc<dyn Completer>>, pub complete_on_enter: bool, pub replace_selection: Option<String>, pub commit_on: &'static [char], pub commit_before_step: bool, pub commit_before_arrow_step: bool, pub step_parts: &'static [PartKey], pub refuse_keys: bool, pub enabled: bool, pub steps_value: bool, pub select_on_focus: bool, pub pointer_caret_on_focus: bool, pub double_click_selects_all: bool, pub keep_caret_on_open: bool, pub open_at_start: bool, pub select_all: bool, pub submits: bool, pub enter_leaves: bool, pub keeps_rejected: bool, pub mixed: bool, pub centred: bool, pub end_aligned: bool, pub arrows_from_end: bool, pub unparsed: Option<Message>, pub own_menu: bool, pub holds_drafts: bool, pub holds_as_typed: bool, pub whole_paste: Option<Arc<WholePaste>>, pub submit_key: SubmitKey, pub inline: bool, pub tabular: bool, pub escape: craft_behavior::EscapeRule, pub resting: Option<String>, pub color_ranges: Option<Arc<ColorRanges>>, pub breaks: LineBreaks }`. How a text part behaves beyond its codec.
+- `craft_ui::primitives::TextOptions`: `pub struct TextOptions { pub placeholder: Option<Label>, pub look: crate::style::FieldLook, pub lines: Option<usize>, pub max_lines: Option<usize>, pub wraps: bool, pub limit: Option<usize>, pub max_utf16_units: Option<usize>, pub mask: bool, pub live: bool, pub edit_target: Option<egui::IdSalt>, pub keep_on_escape: bool, pub restore_on_escape: bool, pub cancel_rejected_submit: bool, pub mono: bool, pub role: TypeRole, pub size: Option<f32>, pub top: bool, pub ink: Option<Ink>, pub tab: TabKey, pub caret: Option<usize>, pub complete: Option<Arc<dyn Completer>>, pub complete_on_enter: bool, pub replace_selection: Option<String>, pub commit_on: &'static [char], pub commit_before_step: bool, pub commit_before_arrow_step: bool, pub step_parts: &'static [PartKey], pub refuse_keys: bool, pub enabled: bool, pub steps_value: bool, pub steps_draft: bool, pub select_on_focus: bool, pub select_name_on_focus: bool, pub pointer_caret_on_focus: bool, pub double_click_selects_all: bool, pub keep_caret_on_open: bool, pub open_at_start: bool, pub select_all: bool, pub submits: bool, pub enter_leaves: bool, pub keeps_rejected: bool, pub mixed: bool, pub centred: bool, pub end_aligned: bool, pub arrows_from_end: bool, pub unparsed: Option<Message>, pub own_menu: bool, pub holds_drafts: bool, pub holds_as_typed: bool, pub whole_paste: Option<Arc<WholePaste>>, pub submit_key: SubmitKey, pub inline: bool, pub tabular: bool, pub escape: craft_behavior::EscapeRule, pub resting: Option<String>, pub color_ranges: Option<Arc<ColorRanges>>, pub elide: Wrap, pub breaks: LineBreaks }`. How a text part behaves beyond its codec.
   - `pub fn new() -> Self`. Options with every default.
 - `craft_ui::primitives::TextOutcome`: `pub struct TextOutcome<V> { pub rect: Rect, pub draft: Option<String>, pub value: Option<V>, pub layout: Option<super::TextLayout>, pub origin: egui::Pos2, pub caret_visible: bool, pub invalid: bool, pub committed: Option<craft_behavior::ParseNote>, pub rejected: bool, pub composing: bool, pub completions: Vec<super::Completion>, pub clicked: bool }`. A text part's result this pass.
   - `pub const fn new(rect: Rect) -> Self`. An outcome over `rect` with no draft or value.
@@ -3677,9 +3817,12 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub const fn uploads(mut self, count: usize, bytes: usize) -> Self`. Other upload limits per frame.
 - `craft_ui::primitives::TextureCache`: re-export of `craft_ui::primitives::textures::TextureCache`.
 - `craft_ui::primitives::TextureKey`: `pub trait TextureKey: Clone + Eq + Hash + Send + Sync + 'static`. What can key a stored texture: a layer id, a path, a `(document, page)` pair.
+- `craft_ui::primitives::TextureLedger`: `pub trait TextureLedger: Send + Sync`. What a store reports its held bytes to, and what it asks of the app when memory is short: the app's own count of what its textures hold.
+  - `fn held(&self, bytes: usize)`. The store now holds `bytes` of texture data.
+  - `fn evict_requested(&self) -> bool`. Whether the app asks the store to drop what the frame did not show.
 - `craft_ui::primitives::TextureLoader`: `pub struct TextureLoader<K: TextureKey>`. A `TextureStore` whose pictures are made by background jobs: FilmCraft's frames, PdfCraft's pages and the thumbnails of a list.
   - `pub fn waited(&self, ctx: &Context, key: &K) -> Option<f64>`. Seconds `key` has waited for its picture since its job was queued, by the pass clock; `None` when no job of the key is queued or running.
-  - `pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: LoaderOptions) -> Self`. The loader of `ctx` under `salt`, made with `options` the first time; its store is `TextureStore::in_context` under the same salt.
+  - `pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: LoaderOptions) -> Self`. The loader of `ctx` under `salt`, made with `options` the first time; its store is `TextureStore::in_context` under the same salt and keeps the first ledger given.
   - `pub fn cache(&self) -> &TextureStore<K>`. The loader's store: `state`, `forget`, `retain` and `statistics` work on it as on any store.
   - `pub fn request<J>(&self, ctx: &Context, key: &K, revision: Revision, priority: Priority, job: impl FnOnce() -> J) -> TextureState where J: FnOnce(&Cancel) -> LoadResult + Send + 'static,`. What `key` shows for `revision`, queueing the job `job()` makes when the store has nothing for this revision and no job for it is queued or running: `ask`, then `submit`. `job` is called only when a job is queued.
   - `pub fn ask(&self, ctx: &Context, key: &K, revision: Revision, priority: Priority) -> Option<TextureState>`. What `key` shows for `revision` when that is known without a new job: `Some` of the store's `Ready`, `Empty` or `Failed`, or `Some(Loading { stand_in })` while a job for this revision is queued or running; `None` when a job is needed.
@@ -3733,8 +3876,9 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `fn revision_guard(&self, key: &K, request: &ThumbRequest) -> Option<Arc<dyn std::any::Any + Send + Sync>>`. Leases the identity returned by `revision` for these same inputs while requests, results, cache entries or stand-ins reference it.
   - `fn revision(&self, key: &K, request: &ThumbRequest) -> Revision`. The version of `key`'s picture.
   - `fn render(&self, key: &K, request: &ThumbRequest) -> ThumbRender`. Makes `key`'s picture, now or as a job.
-- `craft_ui::primitives::ThumbnailOptions`: `pub struct ThumbnailOptions { pub max_side: u32, pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>>, pub renders_per_pass: usize }`. A [`Thumbnails`]' settings, read when it is created.
+- `craft_ui::primitives::ThumbnailOptions`: `pub struct ThumbnailOptions { pub max_side: u32, pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>>, pub renders_per_pass: usize, pub ledger: Option<Arc<dyn TextureLedger>> }`. A [`Thumbnails`]' settings, read when it is created.
   - `pub fn new() -> Self`. Sides up to 512, thumbnail budgets, the machine's lanes, the host's jobs, 16 renders per pass.
+  - `pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self`. Where the store reports its held bytes and hears a request to evict.
   - `pub fn max_side(mut self, max_side: u32) -> Self`. The longest side any request is lowered to.
   - `pub fn store(mut self, store: TextureStoreOptions) -> Self`. Budgets of the texture store.
   - `pub fn lanes(mut self, lanes: usize) -> Self`. Lanes of the queue for `Later` renders.
@@ -3762,23 +3906,29 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn icon(&self) -> IconId`. The icon that draws the tool.
   - `pub fn id(&self) -> &str`. The tool's id as the apps' tool commands spell it (`tool.rectangularMarquee` without the `tool.` prefix), for automation and the keymap catalog; a custom tool's is its icon's name.
   - `pub fn from_id(id: &str) -> Option<ToolIcon>`. The built-in tool for an id, `None` for an unknown one and for a custom tool.
-- `craft_ui::primitives::WellFill`: `pub enum WellFill { Color(Srgba), Mixed, Question, None, Empty }`. What a swatch well shows.
+- `craft_ui::primitives::WellFill`: `pub enum WellFill { Color(Srgba), Mixed, Question, QuestionOnWhite, None, Empty }`. What a swatch well shows.
 - `craft_ui::primitives::Wrap`: `pub enum Wrap { Line, Wrap, Clip, Elide, ElideStart, ElideMiddle, ElidePath, Clamp(u8) }`. How a run fits its room.
   - `pub const fn cuts(self) -> bool`. Whether the run is one line cut to its room.
+- `craft_ui::primitives::app_icon_names`: `pub fn app_icon_names() -> AppIconNames`. The names the registered app icon sets draw, sorted; app sets registered later move its revision.
 - `craft_ui::primitives::cancel_press_of`: `pub fn cancel_press_of(ctx: &Context, owner: Id)`. Ends the press `owner` holds open the way Escape ends a captured press: the next lifecycle run of the arena it is open in reports `PressPhase::Cancel` with `PressCancel::Host`, and step 9 cancels the gesture the press carries (`CancelReason::HostChanged`).
-- `craft_ui::primitives::dashed`: `pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32) -> Vec<Shape>`. A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`.
+- `craft_ui::primitives::check_app_icon_drawing`: `pub fn check_app_icon_drawing(slot: AppIconSlot, bytes: &[u8]) -> Result<(), String>`. Whether `bytes` draw as an app icon's `slot` where the icon is shown: a PNG whose header gives a square image within the slot's largest side, or an SVG the bounded parser takes whose view box is square.
+- `craft_ui::primitives::check_icon_svg`: `pub fn check_icon_svg(svg: &str) -> Result<(), String>`. Whether `svg` is a drawing an icon pack can hold: the parse a pack gives each drawing at its first lookup.
+- `craft_ui::primitives::dashed`: `pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32, clip: Rect) -> Vec<Shape>`. A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`: the first dash starts `pattern.phase` along the path (a negative phase starts the pattern before the path).
 - `craft_ui::primitives::drop_mark`: `pub fn drop_mark(tokens: &UiTokens, from: Pos2, to: Pos2, pixels_per_point: f32) -> Vec<Shape>`. The insertion mark of a drop from `from` to `to`.
 - `craft_ui::primitives::ellipse`: `pub fn ellipse(center: Pos2, axes: [Vec2; 2]) -> Vec<Pos2>`. The points of the ellipse with centre `center` and conjugate half-axes `axes` (a rotated or skewed circle is a pair of axes), counter-clockwise from the first axis, with a count that keeps the chord error under a fraction of a point at any size.
 - `craft_ui::primitives::fill_polygon`: `pub fn fill_polygon(points: &[Pos2], color: Color32, feather: f32) -> Mesh`. The closed polygon through `points` (convex or not; its edges must not cross) filled with `color`, as one mesh:
+- `craft_ui::primitives::fill_swept_disc`: `pub fn fill_swept_disc(points: &[Pos2], radius: f32, color: Color32, feather: f32) -> Mesh`. The area a disc of `radius` swept along `points` covers (a brush stroke's footprint) filled with `color`, as one strip with round joins and round ends, its edge faded out over `feather` points as egui fades a fill.
 - `craft_ui::primitives::fit_image`: `pub fn fit_image(image: ColorImage, max_side: u32) -> ColorImage`. `image` reduced to at most `max_side` texels per side, or unchanged when it fits.
 - `craft_ui::primitives::fit_rect`: `pub fn fit_rect(cell: Rect, picture: Vec2) -> Rect`. The rect inside `cell` that shows a picture of `picture`'s aspect whole, as large as fits and centred; `cell` itself for a zero-sized picture.
 - `craft_ui::primitives::frame_surfaces`: `pub fn frame_surfaces(ui: &Ui, rect: Rect, radius: CornerRadius)`. Rounds the surfaces painted from here on in `ui`'s layer that meet a corner of `rect`: such a surface takes `radius` at that corner where its own is smaller.
-- `craft_ui::primitives::grid_lines`: `pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape>`. The lines of `grid` as `ink` draws them: minor lines first, then the major ones, each running across the grid's extent and mapped through its view.
-- `craft_ui::primitives::grid_lines_with`: `pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape>`. [`grid_lines`] from a look read earlier.
+- `craft_ui::primitives::grid_lines`: `pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape>`. The lines of `grid` as `ink` draws them: minor lines first, then the major ones, each running across the grid's extent and mapped through its view.
+- `craft_ui::primitives::grid_lines_with`: `pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape>`. [`grid_lines`] from a look read earlier.
+- `craft_ui::primitives::hand_over_press`: `pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2)`. Gives the held primary press to the part `part` of the root `owner`, as a drag from `origin`: the move band of a window floated from a torn-off group carries on the press that tore it off (`Overlay::continue_move`), and a canvas tool carries on the drag of a canvas control (`ToolHost::hand_over_press`).
 - `craft_ui::primitives::has_icon`: `pub fn has_icon(id: &IconId) -> bool`. Whether the built-in catalog or a registered app icon set has an icon named `id`.
 - `craft_ui::primitives::icon_names`: `pub fn icon_names() -> &'static [&'static str]`. The names of the built-in catalog's icons, sorted; app icon sets registered with [`register_app_icons`](super::register_app_icons) are not listed.
+- `craft_ui::primitives::is_directional`: `pub fn is_directional(id: &IconId) -> bool`. Whether the catalog marks `id` as directional: it flips under right-to-left, and so does a library pack's drawing of it.
 - `craft_ui::primitives::marching_ants`: `pub fn marching_ants(tokens: &UiTokens, points: &[Pos2], closed: bool, phase: f32, clip: Rect, pixels_per_point: f32) -> Vec<Shape>`. Marching ants along `points` (closed when `closed`) inside `clip`: bands of the marquee colour with dark dashes in the halo colour, shifted by `phase` points along the path.
-- `craft_ui::primitives::member_gesture_running`: `pub fn member_gesture_running(ctx: &Context, viewport: ViewportId, arena: Id) -> bool`. Whether a member of the arena root `arena` (a canvas control in a canvas, say) has a running gesture, in `viewport`: begun and not yet committed, cancelled or removed.
+- `craft_ui::primitives::member_gesture_running`: `pub fn member_gesture_running(ctx: &Context, viewport: ViewportId, arena: Id) -> bool`. Whether a member of the arena root `arena` (a canvas control in a canvas, say) has a running gesture, in `viewport`: a press it holds in the arena, or a value gesture begun and not yet committed, cancelled or removed.
 - `craft_ui::primitives::outline`: `pub fn outline(tokens: &UiTokens, shape: &PaintShape) -> Vec<Shape>`. The line that marks a shape on any image: a `thick` halo under a `medium` line, in the overlay colours.
 - `craft_ui::primitives::outline_with`: `pub fn outline_with(halo: Stroke, line: Stroke, shapes: &[PaintShape]) -> Vec<Shape>`. The outline of `shapes` with the strokes given: the halo under the line.
 - `craft_ui::primitives::paint_flag_mark`: `pub fn paint_flag_mark(painter: &egui::Painter, a: Pos2, b: Pos2, mark: FlagMark, ink: Color32, width: f32)`. Paints a flag mark as a segment or a wave with wavelength four times `width` and amplitude `width`.
@@ -3844,8 +3994,9 @@ Frosted backdrops: a bounded blurred composition of the layers under a surface, 
   - `pub fn text<'a>(&'a self, words: &'a TextureWords) -> &'a str`. The failure tooltip in the words of the scope (`cx.words::<TextureWords>()`).
 - `craft_ui::primitives::textures::LoadResult`: `pub type LoadResult = Result<LoadedPicture, LoadFailure>`. What a loader job returns: a `LoadedPicture`, or why there is none.
 - `craft_ui::primitives::textures::LoadedPicture`: `pub enum LoadedPicture { Image(ColorImage), Blank }`. What a background job makes when it succeeds: a picture, or the answer that the key has none.
-- `craft_ui::primitives::textures::LoaderOptions`: `pub struct LoaderOptions { pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>> }`. A loader's settings, read when it is created (`TextureLoader::in_context`).
+- `craft_ui::primitives::textures::LoaderOptions`: `pub struct LoaderOptions { pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>>, pub ledger: Option<Arc<dyn TextureLedger>> }`. A loader's settings, read when it is created (`TextureLoader::in_context`).
   - `pub fn new() -> Self`. Thumbnail budgets, the machine's lanes, the host's jobs.
+  - `pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self`. Where the store reports its held bytes and hears a request to evict.
   - `pub fn store(mut self, store: TextureStoreOptions) -> Self`. Settings of the loader's store.
   - `pub fn lanes(mut self, lanes: usize) -> Self`. Jobs running at once.
   - `pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self`. Where the lanes run.
@@ -3862,9 +4013,12 @@ Frosted backdrops: a bounded blurred composition of the layers under a surface, 
   - `pub const fn new(max_bytes: usize, max_entries: usize) -> Self`. Holds `max_bytes` and `max_entries`; a loader uploads 16 pictures and 16 MiB per frame.
   - `pub const fn uploads(mut self, count: usize, bytes: usize) -> Self`. Other upload limits per frame.
 - `craft_ui::primitives::textures::TextureKey`: `pub trait TextureKey: Clone + Eq + Hash + Send + Sync + 'static`. What can key a stored texture: a layer id, a path, a `(document, page)` pair.
+- `craft_ui::primitives::textures::TextureLedger`: `pub trait TextureLedger: Send + Sync`. What a store reports its held bytes to, and what it asks of the app when memory is short: the app's own count of what its textures hold.
+  - `fn held(&self, bytes: usize)`. The store now holds `bytes` of texture data.
+  - `fn evict_requested(&self) -> bool`. Whether the app asks the store to drop what the frame did not show.
 - `craft_ui::primitives::textures::TextureLoader`: `pub struct TextureLoader<K: TextureKey>`. A `TextureStore` whose pictures are made by background jobs: FilmCraft's frames, PdfCraft's pages and the thumbnails of a list.
   - `pub fn waited(&self, ctx: &Context, key: &K) -> Option<f64>`. Seconds `key` has waited for its picture since its job was queued, by the pass clock; `None` when no job of the key is queued or running.
-  - `pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: LoaderOptions) -> Self`. The loader of `ctx` under `salt`, made with `options` the first time; its store is `TextureStore::in_context` under the same salt.
+  - `pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: LoaderOptions) -> Self`. The loader of `ctx` under `salt`, made with `options` the first time; its store is `TextureStore::in_context` under the same salt and keeps the first ledger given.
   - `pub fn cache(&self) -> &TextureStore<K>`. The loader's store: `state`, `forget`, `retain` and `statistics` work on it as on any store.
   - `pub fn request<J>(&self, ctx: &Context, key: &K, revision: Revision, priority: Priority, job: impl FnOnce() -> J) -> TextureState where J: FnOnce(&Cancel) -> LoadResult + Send + 'static,`. What `key` shows for `revision`, queueing the job `job()` makes when the store has nothing for this revision and no job for it is queued or running: `ask`, then `submit`. `job` is called only when a job is queued.
   - `pub fn ask(&self, ctx: &Context, key: &K, revision: Revision, priority: Priority) -> Option<TextureState>`. What `key` shows for `revision` when that is known without a new job: `Some` of the store's `Ready`, `Empty` or `Failed`, or `Some(Loading { stand_in })` while a job for this revision is queued or running; `None` when a job is needed.
@@ -3918,8 +4072,9 @@ Frosted backdrops: a bounded blurred composition of the layers under a surface, 
   - `fn revision_guard(&self, key: &K, request: &ThumbRequest) -> Option<Arc<dyn std::any::Any + Send + Sync>>`. Leases the identity returned by `revision` for these same inputs while requests, results, cache entries or stand-ins reference it.
   - `fn revision(&self, key: &K, request: &ThumbRequest) -> Revision`. The version of `key`'s picture.
   - `fn render(&self, key: &K, request: &ThumbRequest) -> ThumbRender`. Makes `key`'s picture, now or as a job.
-- `craft_ui::primitives::textures::ThumbnailOptions`: `pub struct ThumbnailOptions { pub max_side: u32, pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>>, pub renders_per_pass: usize }`. A [`Thumbnails`]' settings, read when it is created.
+- `craft_ui::primitives::textures::ThumbnailOptions`: `pub struct ThumbnailOptions { pub max_side: u32, pub store: TextureStoreOptions, pub lanes: usize, pub jobs: Option<Arc<dyn Jobs>>, pub renders_per_pass: usize, pub ledger: Option<Arc<dyn TextureLedger>> }`. A [`Thumbnails`]' settings, read when it is created.
   - `pub fn new() -> Self`. Sides up to 512, thumbnail budgets, the machine's lanes, the host's jobs, 16 renders per pass.
+  - `pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self`. Where the store reports its held bytes and hears a request to evict.
   - `pub fn max_side(mut self, max_side: u32) -> Self`. The longest side any request is lowered to.
   - `pub fn store(mut self, store: TextureStoreOptions) -> Self`. Budgets of the texture store.
   - `pub fn lanes(mut self, lanes: usize) -> Self`. Lanes of the queue for `Later` renders.
@@ -3956,6 +4111,7 @@ Per-pass and per-frame services and the one egui adapter.
 - `craft_ui::runtime::Shift`: `pub trait Shift`. A value a record holds, at the place a replay adds the record (`RecordShift`): rects and points move with the record, clip rects (`Clip`) go through the replay's clip, and everything else stays.
   - `fn shifted(&self, by: &RecordShift) -> Self`. `self` at the place `by` names.
   - `fn snapped(&self, to: &Self, within: f32) -> Self`. `self` with each coordinate `shifted` moves, and each distance a hit shape holds (`reach`, `min_across`), taken from `to` where the two lie within `within` points; everything else, a bare float included, stays.
+- `craft_ui::runtime::Waker`: re-export of `craft_ui::runtime::egui::repaint::Waker`.
 - `craft_ui::runtime::install`: re-export of `craft_ui::runtime::install::install`.
 
 ## `craft_ui::runtime::access`
@@ -3964,7 +4120,7 @@ Per-pass and per-frame services and the one egui adapter.
 
 - `craft_ui::runtime::access::Access`: `pub struct Access`. The facts a component adds to its AccessKit node: what the pipeline cannot derive from the label, the flags and the parts.
   - `pub fn key_moved(&mut self) -> &mut Self`. The component's own node reports no automation key, because the component gave its key to one of its parts or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
-  - `pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self`. The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
+  - `pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self`. The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect (a canvas control showing a picture inside its canvas) or that draws what its node stands for at one spot of the area it is shown over (a canvas marker at a document point), as [`SubNode::bounds`] places a sub-node.
   - `pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self`. The axis along which the value increases.
   - `pub fn role(&mut self, role: Role) -> &mut Self`. The role of this instance, one of the component's `ALT_ROLES`.
   - `pub fn name(&mut self, name: Name) -> &mut Self`. How the node is named, when the label is not the name.
@@ -3984,6 +4140,8 @@ Per-pass and per-frame services and the one egui adapter.
   - `pub fn url(&mut self, url: impl Into<String>) -> &mut Self`. The target of a link.
   - `pub fn shortcut(&mut self, text: impl Into<String>) -> &mut Self`. The keyboard shortcut, over the bound command's.
   - `pub fn no_shortcut(&mut self) -> &mut Self`. The node lists no keyboard shortcut, though a command bound to the component has a chord.
+  - `pub fn keeps_name(&mut self) -> &mut Self`. The name given with [`name`](Access::name) stays this pass when a label scope (an enclosing field label) would name the node; the scope's label describes it, as for a component built with `keeps_name`.
+  - `pub fn untipped(&mut self) -> &mut Self`. The tooltip does not describe the node this pass: without a description of its own, a hint or a validity message, it has none.
   - `pub fn access_key(&mut self, key: char) -> &mut Self`. The mnemonic letter.
   - `pub fn labelled_by(&mut self, id: Id) -> &mut Self`. The node `id` names this one.
   - `pub fn described_by(&mut self, id: Id) -> &mut Self`. The node `id` describes this one.
@@ -4095,6 +4253,7 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
   - `pub fn hint_alone(mut self, alone: bool) -> Self`. Opt-in: on a control whose label shows whole and that has no tooltip of its own, the hint is the whole tooltip, with the chord after it, in place of the label and chord over the hint (the default).
   - `pub fn is_enabled(&self) -> bool`. Whether the command can fire, as [`enabled`] set it.
   - `pub fn is_checked(&self) -> Option<bool>`. The checked state [`checked`] set; `None` for a command that is not a toggle or radio.
+  - `pub fn title_ref(&self) -> Option<&Arc<str>>`. The title that replaces the command's label while the state is in force ("Undo Typing"), if any.
 - `craft_ui::runtime::commands::CommandStates`: `pub struct CommandStates`. The app-scope command states an app holds, in a [`Tracked`] it hands to [`CommandInput::states`] every frame.
   - `pub fn new() -> Self`. No states.
   - `pub fn set(&mut self, command: impl Into<CommandRef>, state: CommandState)`. Gives `command` `state`, in place of the state it had.
@@ -4131,11 +4290,14 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
   - `pub const fn toggle(self) -> ChromeToggle`. The toggle the command writes to the output.
 - `craft_ui::runtime::commands::ClipContent`: `pub struct ClipContent { pub text: Option<Arc<str>>, pub image: Option<Arc<ColorImage>> }`. What a paste delivers.
 - `craft_ui::runtime::commands::ClipError`: `pub struct ClipError(pub String)`. Why a paste has no content.
-- `craft_ui::runtime::commands::ClipItem`: `pub enum ClipItem { Text(Arc<str>), Html(Arc<str>), Image(Arc<ColorImage>), Rtf(Arc<str>), MathMl(Arc<str>), Custom { mime: Arc<str>, bytes: Arc<[u8]> } }`. One clipboard item.
+- `craft_ui::runtime::commands::ClipItem`: `pub enum ClipItem { Text(Arc<str>), Html(Arc<str>), Image(Arc<ColorImage>), Rtf(Arc<str>), MathMl(Arc<str>), Custom { mime: Arc<str>, bytes: Arc<[u8]> }, Later { mime: Arc<str>, render: Render } }`. One clipboard item.
   - `pub fn custom(mime: impl Into<Arc<str>>, bytes: impl Into<Arc<[u8]>>) -> ClipItem`. An item of an app-defined type: `bytes` under the MIME type `mime`.
+  - `pub fn later(mime: impl Into<Arc<str>>, render: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static) -> ClipItem`. An item of type `mime` that `render` makes when the copy is written.
 - `craft_ui::runtime::commands::ClipboardHandle`: `pub struct ClipboardHandle`. The component's paste slot over the installed clipboard (the host's, else egui's).
   - `pub fn of(ctx: &Context) -> ClipboardHandle`. The clipboard handle of `ctx`, over the installed clipboard, for code outside a component; its paste slot stays loading, as no component takes the paste.
-  - `pub fn offer(&self, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Offers `items` in the caller's order, as one offer, and says which flavour the clipboard kept.
+  - `pub fn offer(&self, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Offers `items` in the caller's order, as one offer: a [`copy`] with no snapshot.
+  - `pub fn copy(&self, local: Option<Arc<dyn Any + Send + Sync>>, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Copies `items` in the caller's order, as one offer, with `local`, the app's own snapshot of what was copied, which [`own_copy`] gives back while the clipboard holds this copy.
+  - `pub fn own_copy<T: Any + Send + Sync>(&self) -> Option<Arc<T>>`. The snapshot of this process's last [`copy`] while the clipboard still holds it, if it is a `T` ([`Clipboard::own_copy`](craft_platform::clipboard::Clipboard::own_copy)); none over egui's own clipboard, which can't be read back to tell the copy is still there.
   - `pub fn read(&self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError>`. The first of `mimes` the installed clipboard holds.
   - `pub fn read_text(&self) -> Result<Option<String>, ClipboardError>`. The clipboard's text.
   - `pub fn read_image(&self) -> Result<Option<ClipboardImage>, ClipboardError>`. The clipboard's image as straight-alpha RGBA8 pixels; `ColorImage::from_rgba_unmultiplied` turns them back.
@@ -4168,6 +4330,7 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
 - `craft_ui::runtime::commands::WindowCommand`: `pub enum WindowCommand { Move, Size }`. The `window` commands (16.3): a floating container moves and resizes from the keyboard. macOS binds no chord to them (9.2): the title-row menu offers both.
 - `craft_ui::runtime::commands::keymap`: `pub fn keymap(ctx: &Context) -> Option<Arc<Keymap>>`. The window's own keymap: the registry scopes, the app catalog, the window shortcuts and the app's overrides, as the board resolves keys with it; none before the first frame builds one.
 - `craft_ui::runtime::commands::take_key_fired`: `pub fn take_key_fired(ctx: &Context) -> Vec<Fired>`. Takes the app-scope commands fired by key events in the running viewport's pass, leaving non-key commands, other viewports' or passes' commands, `QuitCommand` and `ToolWindowCommand` in the frame output, which acts on them.
+- `craft_ui::runtime::commands::take_leading_key_fired`: `pub fn take_leading_key_fired(ctx: &Context) -> Vec<Fired>`. Takes the app-scope commands fired by key events in the running viewport's pass, as [`take_key_fired`] does, but only from the front of the frame output's pending commands, which hold every viewport's and every pass's commands since the last `frame::take_output`.
 
 ## `craft_ui::runtime::cursor`
 
@@ -4192,7 +4355,10 @@ Derived values: data a component computes from its inputs and keeps across passe
 
 The drag session (8.4): one per context.
 
-- `craft_ui::runtime::drag::DragPreview`: `pub enum DragPreview { None, Badge(Label), Named(Label), Frame { size: Vec2, label: Option<Label> } }`. What the ghost layer paints beside the pointer during a drag.
+- `craft_ui::runtime::drag::DragEnd`: `pub struct DragEnd<P> { pub op: Option<DropOperation>, pub at: Pos2, pub payload: P, pub refused: Option<Arc<dyn Any + Send + Sync>> }`. How a drag ended, read in the pass the release is reported: by the component that started it (`Pointer::drag_ended`) or by any code that knows its payload type ([`ended_with`]).
+  - `pub fn refused_by<R: 'static>(&self) -> Option<&R>`. The refusal, when it is an `R`.
+- `craft_ui::runtime::drag::DragPreview`: `pub enum DragPreview { None, Badge(Label), Named(Label), Frame { size: Vec2, label: Option<Label> }, Item { picture: Option<egui::TextureId>, label: Label } }`. What the ghost layer paints beside the pointer during a drag.
+  - `pub fn item(picture: Option<egui::TextureId>, label: Label) -> Self`. The item ghost for `picture` and `label`.
   - `pub fn frame(size: Vec2, label: Option<Label>) -> Self`. A frame of `size` with an optional `label`.
 - `craft_ui::runtime::drag::DropMark`: `pub enum DropMark { Line { from: Pos2, to: Pos2 }, Into(Rect), Region { area: Rect, line: Option<[Pos2; 2]> } }`. Where a drop would land, as geometry in the target's egui layer space.
   - `pub const fn line(from: Pos2, to: Pos2) -> Self`. An insertion line from `from` to `to`.
@@ -4224,8 +4390,10 @@ The drag session (8.4): one per context.
 - `craft_ui::runtime::drag::amend`: `pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnce(&mut P)) -> bool`. Changes the running session's payload of type `P` (or its further payload of that type) with `change`, in the frame the session started only: a host completes what a drag its component started carries with what only the host knows (a dock measures the panel a tab drag floats).
 - `craft_ui::runtime::drag::cancel`: `pub fn cancel(ctx: &Context, reason: CancelReason)`. Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody gets a drop.
 - `craft_ui::runtime::drag::cancel_from`: `pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool`. Ends the running session without a drop as [`cancel`] does, when `source` started it, and asks for the end of every captured press of the running pass's viewport as [`cancel`] does.
+- `craft_ui::runtime::drag::dragging`: `pub fn dragging<P: Send + Sync + 'static>(ctx: &Context) -> Option<(Arc<P>, Pos2)>`. The typed payload of the running drag with the session pointer, which is right across windows and for OS drags, where egui's pointer is not.
 - `craft_ui::runtime::drag::drop_modifiers`: `pub fn drop_modifiers(ctx: &Context) -> Mods`. The release's modifiers for a drop being delivered; on a running drag, the current pick modifiers.
 - `craft_ui::runtime::drag::end_detached`: `pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool`. Ends the session `source` started as the session counted `started` by [`started`], without a drop, for a host whose press already ended while the session ran on.
+- `craft_ui::runtime::drag::ended_with`: `pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<DragEnd<P>>`. How the drag that carried a payload of type `P` ended at a release in the previous frame, whatever component started it: the drop's operation (`None` when no target took it), the release point in the space of `layer`, the payload and what the topmost target under a release no target took refused, as [`Cx::drag_ended`](crate::contract::Pointer::drag_ended) reads them. `None` after a cancel, and in another window when the release point cannot be placed in it.
 - `craft_ui::runtime::drag::mark`: `pub fn mark(ctx: &Context) -> Option<DropMark>`. The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload, and once the release was seen and the drop only waits to be delivered.
 - `craft_ui::runtime::drag::start`: `pub fn start(ctx: &Context, source: Id, env: &EnvView<'_>, payload: Arc<dyn Any + Send + Sync>, also: Vec<Arc<dyn Any + Send + Sync>>, preview: DragPreview,)`. Starts the context's drag session for `source` with `payload`, which also carries the payloads `also`, one per type; `env` is the source's, which `preview` paints with beside the pointer.
 - `craft_ui::runtime::drag::started`: `pub fn started(ctx: &Context) -> u64`. How many sessions have started on this context: the count a host records to end its own session later with [`end_detached`].
@@ -4276,6 +4444,7 @@ AccessKit node building, `register_accesskit_parent` and `set_accesskit_focus`: 
   - `pub fn labelled_by_key(&self, key: NodeKey) -> Vec<NodeKey>`. [`AccessTree::labelled_by`] for a node by key.
   - `pub fn described_by(&self, id: Id) -> Vec<NodeKey>`. The nodes that describe the node of `id`.
   - `pub fn position(&self, id: Id) -> Option<(usize, usize)>`. The place of the node of `id` in its set: its zero-based index and the size of the set.
+  - `pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)>`. [`AccessTree::position`] for a node by key.
   - `pub fn grid_of(&self, key: NodeKey) -> GridPlace`. The row and column indexes and counts of a node by key.
   - `pub fn sort_of(&self, key: NodeKey) -> Option<bool>`. The sort order a column header node by key shows: `true` descending.
   - `pub fn declares_sort(&self, key: NodeKey) -> bool`. Whether a column header node declares a sort direction: it sorts when activated, sorted now or not.
@@ -4346,9 +4515,17 @@ Injected input: pointer moves, clicks, keys and text an automation client asks f
 
 Raw input in the input hook, key events converted to craft-keymap's key types, `InputOptions`.
 
-- `craft_ui::runtime::egui::input::INPUT_TEXT_LIMIT`: `pub const INPUT_TEXT_LIMIT: usize`. The most characters one text, paste or IME event carries into a component.
+- `craft_ui::runtime::egui::input::INPUT_TEXT_LIMIT`: `pub const INPUT_TEXT_LIMIT: usize`. The most characters one text input or accessibility replacement carries into a component.
 - `craft_ui::runtime::egui::input::alt_code_digits_taken`: `pub fn alt_code_digits_taken(ctx: &Context, viewport: ViewportId)`. For a host that composes Alt codes itself and takes the digits typed with Alt held out of `viewport`'s input before egui reads it: tells the raw-input step that the Alt hold under way had digits typed in it.
 - `craft_ui::runtime::egui::input::RawInput`: re-export of `egui::RawInput` (outside these crates).
+
+## `craft_ui::runtime::egui::input_filter`
+
+The input filter: the one owner of edits to the raw input a viewport's pass reads.
+
+- `craft_ui::runtime::egui::input_filter::RecordedClick`: `pub struct RecordedClick { pub button: Button, pub mods: Mods, pub held: Vec<Key>, pub passed_on: bool }`. A button press the input filter took out of the window's input for a component that records clicks ([`record_clicks`]).
+- `craft_ui::runtime::egui::input_filter::record_clicks`: `pub fn record_clicks(ctx: &Context, owner: Id, plain_passes: bool)`. Asks for the button presses of the current viewport's next input to come to `owner` instead of the window: the filter takes each press, and later its release, out of the input (a pointer move to the same place stays), so no control under the pointer sees it, and [`take_recorded_clicks`] hands it to `owner`.
+- `craft_ui::runtime::egui::input_filter::take_recorded_clicks`: `pub fn take_recorded_clicks(ctx: &Context, owner: Id) -> Vec<RecordedClick>`. The presses the current viewport's latest input held for `owner` ([`record_clicks`]), in the order they came; each press is handed over once.
 
 ## `craft_ui::runtime::egui::plugin`
 
@@ -4361,6 +4538,9 @@ The plugin impl, its registration and hook order, and the plugin lock.
 `request_repaint_after`, the one timed wake, and the immediate repaint request every other caller goes through.
 
 - `craft_ui::runtime::egui::repaint::NEXT_FRAME`: `pub const NEXT_FRAME: std::time::Duration`. The wait `request_next_frame` asks for: the shortest wait egui takes as a timed request. eframe schedules it as it does an immediate request, for the next frame.
+- `craft_ui::runtime::egui::repaint::Waker`: `pub struct Waker`. Asks for a pass of one viewport from code that runs outside a pass: a worker when its job ends, a tool whose result arrives later.
+  - `pub fn of_pass(ctx: &Context) -> Self`. A waker of the viewport the running pass belongs to.
+  - `pub fn wake(&self)`. Asks for a pass of the waker's viewport at once.
 
 ## `craft_ui::runtime::egui::screenshot`
 
@@ -4404,6 +4584,7 @@ The theme styles' `right_to_left` and font coverage transfer function.
 - `craft_ui::runtime::env::LayerSize`: `pub enum LayerSize { Opener, Root }`. The control size a layer's content starts at (a menu, a pick list, a popover or a dialog).
 - `craft_ui::runtime::env::Scoped`: `pub struct Scoped { pub ink: Ink, pub key: EnvKey, pub size: ControlSize, pub glyphs: GlyphRole, pub enabled: bool, pub read_only: bool, pub wheel: WheelScope, pub wheel_area: Option<egui::Rect>, pub direction: Direction, pub text_direction: Direction, pub ids_stable: bool, pub arena: Option<ArenaId> }`. The values of an env.
   - `pub fn hit_reach(&self) -> f32`. How far from a handle, point or edge a press still takes it, in screen points: the theme's `size.hit.target`.
+  - `pub fn in_vertical_scroll(&self) -> bool`. Whether a scroll owner encloses the scope and the scope's room is unbounded along y, or the innermost scroll owner shows the scope through a view of its own.
   - `pub fn layer_direction(&self) -> Direction`. The direction of a layer opened from this scope: the interface's (`text_direction`), which an axis that keeps its left-to-right order (`Props::ltr_axis`) leaves alone.
 - `craft_ui::runtime::env::AgeStyle`: re-export of `craft_i18n::AgeStyle` (outside these crates).
 - `craft_ui::runtime::env::AltCodeKeys`: `pub enum AltCodeKeys { AllDigits, Keypad }`. The digits that start an Alt code on Windows and Linux when typed with Alt held.
@@ -4434,9 +4615,13 @@ The theme styles' `right_to_left` and font coverage transfer function.
   - `pub fn motion(&self) -> MotionPolicy`. The motion mode in effect.
   - `pub fn canvas_pattern(&self) -> bool`. Whether the canvas surround shows the theme's pattern (`RootEnv::canvas_pattern`).
   - `pub fn scale(&self) -> Scale`. The pixels per point.
+  - `pub fn os(&self) -> Os`. The operating system of the scope (`EnvKey` covers it without subscribing to `Input::Shell`).
+  - `pub fn runtime(&self) -> Runtime`. The target runtime (`Native` or `Web`), fixed for the session without subscribing to `Input::Shell`.
   - `pub fn shell(&self) -> &'a ShellInfo`. The platform and the running viewport's window facts: the OS, the capabilities and the window's kind, chrome, state, insets and focus.
   - `pub fn keyboard_layout(&self) -> &'a craft_keymap::Layout`. The keyboard layout: which character each key position types, for text that names a key.
   - `pub fn host(&self) -> Option<&'a Arc<Host>>`. The app's `Host`, from `FrameInput.host`.
+  - `pub fn app_icon(&self) -> Option<Arc<AppIconArt>>`. The running app's icon: the entry for the host's app ([`AppInfo::id`](craft_host::AppInfo::id)) in the app-icon set the scope's theme names, else the icon the app ships ([`Host::app_icon`]); `None` when it has neither.
+  - `pub fn app_icon_of(&self, app: &str) -> Option<Arc<AppIconArt>>`. The entry for the app `app` (its `AppInfo::id`) in the app-icon set the scope's theme names; `None` when the theme names no loaded set or the set has no entry for `app`, and that app shows its shipped icon.
   - `pub fn get<T: EnvValue>(&self) -> T`. A clone of the innermost app value, else `T::root()`.
   - `pub fn words<L: WordSet + Send + Sync + 'static>(&self) -> Arc<L>`. The word set `L` in the scope's language, built once per `Words`.
   - `pub fn format(&self) -> &'a Format`. How the scope writes numbers: locale digits, separators and grouping.
@@ -4479,6 +4664,13 @@ The theme styles' `right_to_left` and font coverage transfer function.
   - `pub fn set_theme(&mut self, theme: ThemeId)`. Sets the theme in place.
   - `pub fn theme_id(&self) -> &ThemeId`. The theme the tokens resolve from.
   - `pub fn library_theme(mut self, def: Arc<ThemeDef>) -> Self`. Sets a library theme: `def` is the theme and its id the root's theme.
+  - `pub fn set_library_theme(&mut self, def: Arc<ThemeDef>)`. Sets a library theme in place: `def` is the theme and its id the root's theme.
+  - `pub fn icon_packs(mut self, packs: Arc<IconPacks>) -> Self`. Sets the library icon packs a theme may name ([`IconPacks::follow`] builds them from what the host loaded).
+  - `pub fn set_icon_packs(&mut self, packs: &Arc<IconPacks>)`. Sets the library icon packs in place.
+  - `pub fn loaded_icon_packs(&self) -> &Arc<IconPacks>`. The library icon packs a theme may name.
+  - `pub fn app_icon_sets(mut self, sets: Arc<AppIconSets>) -> Self`. Sets the library app-icon sets a theme may name ([`AppIconSets::follow`] builds them from what the host loaded).
+  - `pub fn set_app_icon_sets(&mut self, sets: &Arc<AppIconSets>)`. Sets the library app-icon sets in place.
+  - `pub fn loaded_app_icon_sets(&self) -> &Arc<AppIconSets>`. The library app-icon sets a theme may name.
   - `pub fn accent(self, seed: Option<craft_theme::Rgba>) -> Self`. Overrides `seeds.accent` of whichever theme resolves, built-in or library, in both modes; the accent ramp derives from the seed, and the theme's fixed accent colours give way to it ([`ThemeDef::with_accent`]). `None` keeps the theme's own.
   - `pub fn accents(mut self, seeds: Option<craft_theme::AccentSeeds>) -> Self`. Overrides the accent of whichever theme resolves with one seed per mode: an accent family with a deeper shade for light panels and a brighter one for dark ones ([`ThemeDef::with_accents`]). `None` keeps the theme's own.
   - `pub fn resolved(&self, ctx: &Context) -> ResolvedRoot`. What the choices resolve to on `ctx`'s pass: the one place `System` is replaced by the OS's answer, as [`system_appearance`](super::system_appearance) reads it.
@@ -4555,7 +4747,7 @@ The theme styles' `right_to_left` and font coverage transfer function.
   - `pub fn to_pixels(self, value: f64, extent: f64, pixels_per_inch: f64, points_per_inch: f64) -> Option<f64>`. A value in this unit as pixels; the inverse of [`from_pixels`].
 - `craft_ui::runtime::env::UnitWords`: re-export of `craft_ui::runtime::env::units::UnitWords` (defined outside these crates).
 - `craft_ui::runtime::env::Units`: `pub struct Units`. Reads and writes numbers with their unit in the user's language and digits.
-  - `pub fn zoom_codec(&self) -> NumberCodec`. The codec of a zoom field in percent: the percent reader, up to two decimals (the zoom ladder has rungs such as 66.67 %), with zoom typing (`a/b` as a ratio, a second separator cutting the text), so every zoom field reads typed text by the same rules.
+  - `pub fn zoom_codec(&self) -> NumberCodec`. The codec of a zoom field in percent: the percent reader, normally up to two decimals (the zoom ladder has rungs such as 66.67 %), with zoom typing (`a/b` as a ratio, a second separator cutting the text), so every zoom field reads typed text by the same rules.
   - `pub fn points_per_inch(&self) -> f64`. How many points make an inch in the scope: the app's point-size preference.
   - `pub fn name(&self, kind: UnitKind) -> Label`. The unit's name in the user's language, as a list of units shows it: Pixels, Pixels/Inch.
   - `pub fn symbol(&self, kind: UnitKind) -> String`. The unit's spelling in the user's language without the number: `mm`, `px`.
@@ -4574,8 +4766,9 @@ The theme styles' `right_to_left` and font coverage transfer function.
   - `pub fn number_ungrouped(&self, n: f64, decimals: RangeInclusive<usize>) -> String`. `n` with between the least and most digits of `decimals` after the decimal mark, in the user's language and digits, with no digit groups and no unit.
   - `pub fn reader(&self, kind: Option<UnitKind>) -> Reader`. A reader for numbers of `kind` (plain numbers when `None`): the locale's decimal and group separators and the unit spellings that convert to `kind`, in the user's language and in English.
   - `pub fn reader_with_points(&self, kind: Option<UnitKind>, points_per_inch: f64) -> Reader`. Like [`reader`](Units::reader), with Points and Picas of `points_per_inch` to the inch, so a typed `12pt` is the length a dialog's own point size converts.
-  - `pub fn length_scale(&self, lengths: LengthUnits) -> Option<f64>`. How many `lengths.shown` make one `lengths.stored`; `None` when either is not a pixel or length unit or the resolution is not a positive number.
+  - `pub fn length_scale(&self, lengths: LengthUnits) -> Option<f64>`. How many `lengths.shown` make one `lengths.stored`.
   - `pub fn length_reader(&self, lengths: LengthUnits) -> Reader`. A reader for lengths shown in `lengths.shown`: the spellings of every length unit and of pixels convert to it, and a bare number is in it, or in `lengths.bare` when set.
+  - `pub fn with_columns(&self, mut reader: Reader) -> Reader`. `reader` that also reads a count of columns: the spellings of Columns (`2 col`) read the count as written, tagged as Columns, since no unit factor converts columns to a length.
   - `pub fn document_reader(&self, ruler: UnitKind, extent: f64, pixels_per_inch: f64, points_per_inch: f64) -> Reader`. A reader for the numbers of a document measured in `ruler`: the unit spellings of every pixel and length unit (px, %, in, cm, mm, pt, pica) convert to `ruler` through the document's numbers, percent of `extent` pixels and lengths at `pixels_per_inch`, with points of `points_per_inch` to the inch (`UnitKind::to_pixels` clamps them).
 - `craft_ui::runtime::env::WheelScope`: `pub enum WheelScope { Plain, Free, Gated, Directional, Bar, Scroll }`. How the wheel takers of a scope take the wheel.
 - `craft_ui::runtime::env::WheelSpeed`: `pub struct WheelSpeed { pub line: f32, pub point: f32 }`. The user's wheel multipliers: `line` for notches, `point` for touchpad deltas.
@@ -4602,13 +4795,18 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
 
 - `craft_ui::runtime::focus::FocusMove`: `pub enum FocusMove { Keys, Other }`. What moved the key focus.
 - `craft_ui::runtime::focus::FocusShape`: `pub enum FocusShape { Rect, Circle, Polygon(Vec<egui::Pos2>) }`. The shape the focus ring takes around a part.
+- `craft_ui::runtime::focus::RegionStops`: `pub struct RegionStops { pub first: Option<FocusTarget>, pub focused: bool }`. The stops one run of a region registered in the running pass ([`stops_in`]).
+- `craft_ui::runtime::focus::document_focused`: `pub fn document_focused(ctx: &Context) -> bool`. Whether the focused stop is a document canvas (`KeyUse::chrome_key`) and not a document editor part: where the app's shortcuts run.
 - `craft_ui::runtime::focus::focus_came_with_open`: `pub fn focus_came_with_open(ctx: &Context) -> bool`. Whether the focused stop took the focus when its scope opened (a menu's first row as the menu showed) and has kept it since: no key, press or request (an AccessKit `Focus`, the app's [`request`]) has moved it.
+- `craft_ui::runtime::focus::focus_in_run`: `pub fn focus_in_run<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, Option<bool>)`. Runs `content` and returns its result and the focus ring state.
 - `craft_ui::runtime::focus::has`: `pub fn has(ctx: &Context, id: Id) -> bool`. Whether focus is on the component `id` or on one of its parts (a canvas's editor part), from the focus record of the stop focus is on.
 - `craft_ui::runtime::focus::has_any`: `pub fn has_any(ctx: &Context) -> bool`. Whether anything holds keyboard focus in the current viewport, including framework components, their hosted parts and foreign egui widgets.
 - `craft_ui::runtime::focus::host_canvas`: `pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse)`. Registers the app's own egui widget `id`, drawn in the running pass, as its window's document canvas: its focus stop takes `keys` and is marked as the canvas (`KeyUse::chrome_key`), in place of the stop it has as one of the app's focusable egui widgets, at the same place in Tab order.
 - `craft_ui::runtime::focus::is_focused`: `pub fn is_focused(ctx: &Context, id: Id) -> bool`. Whether the focus stop is the component `id`: the focused member or item of its arena, or a root that holds focus while none of its members is the stop.
+- `craft_ui::runtime::focus::release_keyboard`: `pub fn release_keyboard(ctx: &Context)`. Releases the keyboard in the running viewport for one pass: the focused component takes that pass's keys as usual, a text part being edited commits its draft as on any focus loss, and at the pass's end nothing holds the keyboard.
 - `craft_ui::runtime::focus::request`: `pub fn request(ctx: &Context, target: FocusTarget) -> bool`. Moves focus to `target`, leaves modality unchanged and asks the enclosing scroll owner to reveal it.
 - `craft_ui::runtime::focus::request_first_in`: `pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bool)`. Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running pass that Tab and a request reach and that is not a text entry: the region's default stop (`Props::default_stop`, the stop a region names as where its keys go, such as a timeline's track area under its toolbar), else the first such stop.
+- `craft_ui::runtime::focus::stops_in`: `pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStops)`. Runs `content` and reports the stops it registered in the running pass: the first one a request reaches, and whether focus is on one of them.
 - `craft_ui::runtime::focus::take_own_arrival`: `pub fn take_own_arrival(ctx: &Context, id: Id) -> bool`. Consumes one keyboard, request or opening arrival at the focused own stop.
 - `craft_ui::runtime::focus::takes_letters`: `pub fn takes_letters(keys: &KeyUse) -> bool`. Whether a stop with these keys takes typed letters: a text field or a shortcut recorder.
 - `craft_ui::runtime::focus::ActivateKeys`: `pub enum ActivateKeys { Neither, Enter, Space, Both }`. The keys that activate a component.
@@ -4623,7 +4821,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
   - `pub const fn contains(self, command: EditCommand) -> bool`. Whether the set has `command`.
 - `craft_ui::runtime::focus::EndKey`: `pub enum EndKey { LastItem, EndMode }`. What a bare End means for a focused component.
 - `craft_ui::runtime::focus::EnterRule`: `pub enum EnterRule { Pass, Submit }`. What Enter does in a scope after the focused component declined it.
-- `craft_ui::runtime::focus::FocusPolicy`: `pub struct FocusPolicy { pub kind: ScopeKind, pub trap: bool, pub restore: bool, pub initial: Initial, pub enter: EnterRule, pub cancel: CancelRule, pub pages: bool, pub list_enter: bool, pub list: Option<Id>, pub escape_keeps_typing: bool, pub holds_edits: bool }`. A focus scope's rules.
+- `craft_ui::runtime::focus::FocusPolicy`: `pub struct FocusPolicy { pub kind: ScopeKind, pub trap: bool, pub restore: bool, pub initial: Initial, pub enter: EnterRule, pub cancel: CancelRule, pub pages: bool, pub list_enter: bool, pub list: Option<Id>, pub escape_keeps_typing: bool, pub escape_leaves_fields: bool, pub holds_edits: bool }`. A focus scope's rules.
   - `pub const NONE: FocusPolicy`. A scope that changes nothing.
   - `pub const PANE: FocusPolicy`. A pane: an F6 stop.
   - `pub const DIALOG: FocusPolicy`. A dialog: Tab stays inside, Enter submits, Escape closes.
@@ -4637,11 +4835,12 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
   - `pub const fn list_enter(mut self, on: bool) -> Self`. Whether Enter on a text opener activates the layer's list.
   - `pub const fn list(mut self, list: Id) -> Self`. The collection in the layer that takes the opener's list keys.
   - `pub const fn escape_keeps_typing(mut self, on: bool) -> Self`. Whether Escape in this dialog keeps the focused field's typing ([`FocusPolicy::escape_keeps_typing`]).
+  - `pub const fn escape_leaves_fields(mut self, on: bool) -> Self`. Whether Escape in this dialog's text fields leaves the field first ([`FocusPolicy::escape_leaves_fields`]).
   - `pub const fn holds_edits(mut self, on: bool) -> Self`. Whether this dialog holds its rows' values until OK, so one Escape cancels the typing with it even when it is modeless ([`FocusPolicy::holds_edits`]).
   - `pub const fn pages(mut self, on: bool) -> Self`. Whether Ctrl+Tab cycles pages.
 - `craft_ui::runtime::focus::FocusRequest`: `pub enum FocusRequest { Take, WhenNone }`. A one-shot request for focus on a component's stop (`Props::request_focus`), for what opens without a layer of its own (an inline editor, a view's search field): a layer names its stop with `Initial` instead.
 - `craft_ui::runtime::focus::FocusTarget`: `pub enum FocusTarget { Id(Id), Part(Id, PartRef), Doc(DocKey) }`. What `runtime::focus::request` focuses.
-- `craft_ui::runtime::focus::Initial`: `pub enum Initial { Keep, First, FirstField, Field, Control, Default, Key(&'static str), KeepAnchor }`. Where focus goes the first time a scope is pushed.
+- `craft_ui::runtime::focus::Initial`: `pub enum Initial { Keep, First, FirstUnlessPointed, FirstField, Field, Control, Default, Key(&'static str), KeepAnchor }`. Where focus goes the first time a scope is pushed.
 - `craft_ui::runtime::focus::Intents`: `pub struct Intents`. An owned copy of the intents routed to one id this pass; read through `cx.intents()`.
   - `pub fn restore_activation(&mut self)`. Makes the first activation consumed by the component pipeline available in arrival order again.
   - `pub fn take_digit(&mut self) -> Option<u8>`. Takes the next typed digit.
@@ -4665,7 +4864,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
   - `pub fn untaken(&self, intent: &Intent) -> bool`. Whether an intent of the kind of `intent` is routed and not taken.
   - `pub fn take_access(&mut self) -> Option<AccessRequest>`. Takes the next `Intent::Access` request.
 - `craft_ui::runtime::focus::KeepKeys`: `pub enum KeepKeys { None, Tab, InlineArrows, BlockArrows }`. The keys a focused component keeps from the key stage.
-- `craft_ui::runtime::focus::KeyUse`: `pub struct KeyUse { pub keep: KeepKeys, pub activate: ActivateKeys, pub claims: &'static [Chord], pub edits: EditSet, pub inactive: EditSet, pub owner: OwnerClass, pub value: bool, pub moves: bool, pub chrome_key: bool, pub nudge: bool, pub nudge_mods: NudgeMods, pub deletes: bool, pub submits: bool, pub end: EndKey, pub session: bool, pub type_ahead: bool, pub holds_drafts: bool, pub command_keys: bool, pub shift_tab_leaves: bool }`. A component's declared keys.
+- `craft_ui::runtime::focus::KeyUse`: `pub struct KeyUse { pub keep: KeepKeys, pub activate: ActivateKeys, pub claims: &'static [Chord], pub edits: EditSet, pub inactive: EditSet, pub owner: OwnerClass, pub value: bool, pub moves: bool, pub chrome_key: bool, pub nudge: bool, pub nudge_mods: NudgeMods, pub deletes: bool, pub submits: bool, pub end: EndKey, pub session: bool, pub type_ahead: bool, pub holds_drafts: bool, pub quiet_alt: bool, pub command_keys: bool, pub shift_tab_leaves: bool }`. A component's declared keys.
   - `pub const TEXT_MULTILINE: KeyUse`. A multi-line text field: Up and Down move the caret.
   - `pub const CODE: KeyUse`. A code editor: Tab inserts.
   - `pub const CANVAS: KeyUse`. A document canvas: all arrows, no activation, and the key that marks its window as showing a document.
@@ -4674,6 +4873,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
   - `pub const fn of(input: Input) -> KeyUse`. The default key use of a component that takes `input`.
   - `pub const fn with_shift_tab_leaves(mut self) -> Self`. The same use letting Shift+Tab move the focus out while it keeps plain Tab (`shift_tab_leaves`).
   - `pub const fn with_holds_drafts(mut self) -> Self`. The same use declaring that a press that would apply the focused draft leaves it unapplied (`holds_drafts`).
+  - `pub const fn with_quiet_alt(mut self) -> Self`. The same use letting a lone Alt do nothing where its held draft would make it alert (`quiet_alt`).
   - `pub const fn with_command_keys(mut self) -> Self`. The same use letting command chords and function keys run the app's commands while it types (`command_keys`).
   - `pub const fn with_type_ahead(mut self) -> Self`. The same use taking typed letters as `Intent::Text`.
   - `pub const fn with_claims(mut self, claims: &'static [Chord]) -> Self`. The same use claiming `claims`.
@@ -4685,6 +4885,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
   - `pub const fn with_deletes(mut self) -> Self`. The same use declaring that the component acts on Delete and Backspace.
   - `pub const fn with_session(mut self) -> Self`. The same use declaring that the component holds its arena's edit session (`session`).
   - `pub const fn with_submits(mut self) -> Self`. The same use declaring that the component acts on Enter and takes `Intent::Submit`.
+  - `pub const fn takes_enter(&self) -> bool`. Whether the focused component takes a plain Enter itself, as the key stage routes it: Enter activates it, or it takes the `Submit` intent.
   - `pub const fn with_end(mut self, end: EndKey) -> Self`. The same use with `end` as the meaning of a bare End.
   - `pub const fn with_keep(mut self, keep: KeepKeys) -> Self`. The same use with `keep` as the keys it keeps from the key stage.
   - `pub const fn with_chrome_key(mut self, chrome_key: bool) -> Self`. The same use with `chrome_key` as whether the component marks its window as showing a document: a canvas control that is no document sets it to `false`.
@@ -4721,20 +4922,22 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
 The frame plugin: the per-pass and per-frame steps, with the inputs the app sets and the outputs it drains.
 
 - `craft_ui::runtime::frame::ChromeToggle`: `pub enum ChromeToggle { Panels, PanelsKeepTools, ShowPanels, Reveal(Option<super::env::RevealEdge>) }`. Which panels a window's chrome toggle hides (spec 1.8): the `window.toggle_panels` and `window.toggle_panels_keep_tools` commands.
-- `craft_ui::runtime::frame::FrameInput`: `pub struct FrameInput { pub root: RootEnv, pub commands: CommandInput, pub host: Option<Arc<Host>>, pub latched: Mods, pub app_modal: Option<ViewportId>, pub external_modal: bool, pub window_input: WindowInput }`. What the app sets before each frame.
+- `craft_ui::runtime::frame::FrameInput`: `pub struct FrameInput { pub root: RootEnv, pub commands: CommandInput, pub host: Option<Arc<Host>>, pub latched: Mods, pub app_modal: Option<ViewportId>, pub external_modal: bool, pub window_input: WindowInput, pub claimed_extensions: Vec<&'static str> }`. What the app sets before each frame.
   - `pub fn new(root: RootEnv) -> Self`. A frame with `root` and no host.
+  - `pub fn claim_files(&mut self, extensions: &[&'static str])`. Adds `extensions` to the file drops the host takes itself ([`FrameInput::claimed_extensions`]).
   - `pub fn window_input(mut self, window_input: WindowInput) -> Self`. Sets whether the window system's input reaches the hosted windows.
   - `pub fn commands(mut self, commands: CommandInput) -> Self`. Sets the command input.
   - `pub fn latched(mut self, mods: Mods) -> Self`. Sets the modifiers latched beyond the window's input.
   - `pub fn app_modal(mut self, viewport: Option<ViewportId>) -> Self`. Sets the window in which the app's own egui code shows a modal ([`FrameInput::app_modal`]).
   - `pub fn external_modal(mut self, open: bool) -> Self`. Reports whether a native dialog outside the app is holding input this frame.
   - `pub fn host(mut self, host: Arc<Host>) -> Self`. Sets the host: the same `Arc<Host>` every frame, a new one to switch (see [`FrameInput::host`]).
-- `craft_ui::runtime::frame::FrameOutput`: `pub struct FrameOutput { pub fired: Vec<Fired>, pub delivered: Vec<Fired>, pub dimmed: Vec<Fired>, pub declined: Vec<Fired>, pub announcements: Vec<String>, pub chrome_toggles: Vec<(ViewportId, ChromeToggle)>, pub removed_gestures: Vec<GestureId>, pub outer_edits: Vec<OuterEdit>, pub refused: bool, pub ended_previews: Vec<egui::Id>, pub opened: Vec<crate::runtime::open::OpenRequest>, pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)> }`. What the runtime accumulated since the last `take_output`, across passes and discarded passes.
+- `craft_ui::runtime::frame::FrameOutput`: `pub struct FrameOutput { pub fired: Vec<Fired>, pub delivered: Vec<Fired>, pub dimmed: Vec<Fired>, pub declined: Vec<Fired>, pub announcements: Vec<String>, pub chrome_toggles: Vec<(ViewportId, ChromeToggle)>, pub removed_gestures: Vec<GestureId>, pub outer_edits: Vec<OuterEdit>, pub refused: bool, pub ended_previews: Vec<egui::Id>, pub opened: Vec<crate::runtime::open::OpenRequest>, pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)>, pub claimed_files: Vec<(ViewportId, crate::runtime::drag::OsFile)> }`. What the runtime accumulated since the last `take_output`, across passes and discarded passes.
 - `craft_ui::runtime::frame::OuterEdit`: `pub enum OuterEdit { Begin { id: GestureId, label: Arc<str>, doc_key: Option<DocKey> }, Commit { id: GestureId }, Cancel { id: GestureId } }`. A step of the outer gesture of a container whose `ContainerProps::outer_edit` is on: one undo step over the edits of its body's fields, from open to close.
 - `craft_ui::runtime::frame::WindowInput`: `pub enum WindowInput { Live, Dropped }`. Whether the window system's input reaches the OS windows the runtime hosts beside the root (a panel floated into its own window). eframe gives the host only the root's raw input (`App::raw_input_hook`), so the host applies its policy to the root there and gives it here for the rest.
 - `craft_ui::runtime::frame::clock`: `pub fn clock(ctx: &Context) -> f64`. The running pass's time in seconds, the same on every pass of a frame: for app code that times a wait.
 - `craft_ui::runtime::frame::discard_pass`: `pub fn discard_pass(ctx: &Context, reason: &'static str)`. Discards the running pass, so nothing of it paints, and runs it again, when [`discardable`]: for a host that learns only after a part ran that the part showed what it must not.
 - `craft_ui::runtime::frame::discardable`: `pub fn discardable(ctx: &Context) -> bool`. Whether the running pass can still be discarded: egui runs a bounded number of passes a frame, and a discard asked in the last one is ignored, so what that pass shows paints.
+- `craft_ui::runtime::frame::pass_elapsed`: `pub fn pass_elapsed(ctx: &Context) -> f64`. Seconds since this viewport's previous pass ([`PassFacts::elapsed`]): 0 in a frame's later passes, in a viewport's first pass and outside every pass.
 - `craft_ui::runtime::frame::refuse`: `pub fn refuse(ctx: &Context)`. Records that the running pass refused its input (the text part refusing a Tab); the next `take_output` reports it in `FrameOutput::refused`.
 - `craft_ui::runtime::frame::request_chrome_toggle`: `pub fn request_chrome_toggle(ctx: &Context, viewport: ViewportId, toggle: ChromeToggle)`. Adds a chrome toggle of `viewport` to the next `FrameOutput` and aims it at the window of the viewport that holds focus, or at the first shell that asks when none does.
 - `craft_ui::runtime::frame::request_repaint_after`: `pub fn request_repaint_after(ctx: &Context, seconds: f64)`. Asks for one more pass of the viewport the running pass belongs to after `seconds` (a playback clock, a poll); the earliest request of a frame wins.
@@ -4760,7 +4963,7 @@ Decision records and findings.
 
 - `craft_ui::runtime::inspect::Element`: `pub struct Element { pub id: Id, pub part: Option<PartRef>, pub component: &'static str, pub depth: usize, pub rect: Rect, pub content: Rect, pub facts: Option<Facts>, pub stop: Option<usize>, pub command: Option<CommandRef> }`. One element an inspected region showed: a component, or a part of one with a node, a hit area or a focus stop.
   - `pub fn node(&self) -> Id`. The id of the access node the element stands for: the component's own id, or the sub-node of its part.
-- `craft_ui::runtime::inspect::Facts`: `pub struct Facts { pub role: String, pub name: Option<String>, pub labelled_by: Vec<Id>, pub value: Option<String>, pub actions: Vec<&'static str>, pub disabled: bool, pub interactive: bool }`. What a node says, as step 16 reported it.
+- `craft_ui::runtime::inspect::Facts`: `pub struct Facts { pub role: String, pub name: Option<String>, pub labelled_by: Vec<Id>, pub value: Option<String>, pub actions: Vec<&'static str>, pub disabled: bool, pub interactive: bool }`. What a node says in an inspected region.
 - `craft_ui::runtime::inspect::HitArea`: `pub struct HitArea { pub owner: Id, pub part: Option<PartRef>, pub bounds: Rect, pub rect: Rect }`. A hit area the sensing core registered for a component of the region.
   - `pub fn clipped_rect(&self) -> Option<Rect>`. The expanded hit rectangle inside its registered clip, in the region's layer.
 - `craft_ui::runtime::inspect::Recorded`: `pub struct Recorded { pub layer: areas::LayerKey, pub elements: Vec<Element>, pub hits: Vec<HitArea> }`. What an inspected region showed in a pass.
@@ -4815,6 +5018,11 @@ The key stage (spec 9.1, 9.2, 9.3, 9.7): the input hook strips the keys the runt
 - `craft_ui::runtime::keys::key_without_command_mods`: `pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool>`. Whether the key event at `place` among this pass's events went down without Alt, Ctrl or Command; `None` when no recorded key press has that place, which includes key events the pass applied without recording a press, such as a claimed Tab.
 - `craft_ui::runtime::keys::release`: `pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease>`. Reads the first recorded release of `key` in this pass, regardless of its focus target.
 - `craft_ui::runtime::keys::AccessRequest`: re-export of `craft_behavior::intent::AccessRequest`.
+- `craft_ui::runtime::keys::HeldKeys`: `pub struct HeldKeys`. The keys down in one pass and what a held chord is matched against ([`held_keys`]).
+  - `pub fn keys(&self) -> impl Iterator<Item = Key> + '_`. The keys down, each by its physical key, or its typed key when the platform reports no physical key.
+  - `pub fn contains(&self, key: Key) -> bool`. Whether `key` is down.
+  - `pub fn mods(&self) -> Mods`. The modifiers held now.
+  - `pub fn holds(&self, chord: &Chord, also: Mods) -> bool`. Whether `chord` is held: a key down, read with the modifiers held now, runs `chord` as the key stage matches a press (the layout's shifted symbols and positions, Ctrl folded into Command off macOS).
 - `craft_ui::runtime::keys::Intent`: re-export of `craft_behavior::intent::Intent`.
 - `craft_ui::runtime::keys::Intents`: `pub struct Intents`. An owned copy of the intents routed to one id this pass; read through `cx.intents()`.
   - `pub fn restore_activation(&mut self)`. Makes the first activation consumed by the component pipeline available in arrival order again.
@@ -4853,6 +5061,7 @@ The key stage (spec 9.1, 9.2, 9.3, 9.7): the input hook strips the keys the runt
 - `craft_ui::runtime::keys::escape_mods`: `pub fn escape_mods(ctx: &Context) -> Option<Mods>`. The Alt and Shift held at the press of the pass's last Escape that became a `Cancel`; `None` when the pass had none.
 - `craft_ui::runtime::keys::focus_holds`: `pub fn focus_holds(ctx: &Context, chord: Chord) -> bool`. Whether the focused component of the running viewport holds a press of `chord`, as routing decides for the press:
 - `craft_ui::runtime::keys::held`: `pub fn held(ctx: &Context) -> Vec<Key>`. The keys down in the running viewport this pass: the key stage's `down` (withheld presses included), plus each key automation holds there that is not already listed.
+- `craft_ui::runtime::keys::held_keys`: `pub fn held_keys(ctx: &Context) -> HeldKeys`. The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:
 - `craft_ui::runtime::keys::leftover_events`: `pub fn leftover_events(ctx: &Context) -> Vec<Event>`. The key, text and clipboard events of the running pass that nothing took, in the order they arrived.
 - `craft_ui::runtime::keys::take_first_claimed_placed`: `pub fn take_first_claimed_placed(ctx: &Context, id: Id, chords: &[Chord]) -> Option<(Chord, Option<usize>)>`. Like `take_first_claimed`, and also returns the chord's place among the frame's events, which intents carry too (`Intents::take_where_placed`); a fired command's claim has none.
 - `craft_ui::runtime::keys::textless_paste`: `pub fn textless_paste(ctx: &Context) -> bool`. Whether the running viewport's input hook read a paste with no text in this pass: the paste chord came while the clipboard held no text (a picture, a PDF, copied files), so the platform sent no text to paste.
@@ -4966,14 +5175,19 @@ The layer stack (15.2): the record of the egui layers shown, their order and the
 - `craft_ui::runtime::overlay::Backdrop`: `pub enum Backdrop { None, Scrim }`. A modal's backdrop.
 - `craft_ui::runtime::overlay::CloseReason`: `pub enum CloseReason { Requested, Escape, Outside, FocusLeft(crate::runtime::focus::FocusMove), Activated, Enter, Timeout, AnchorGone }`. Why a layer closes.
 - `craft_ui::runtime::overlay::LayerRole`: `pub enum LayerRole { Plain, Progress, InPlaceEditor }`. What a layer is for, beyond its rank.
+- `craft_ui::runtime::overlay::NavigationHold`: `pub enum NavigationHold { Nothing, Alt, Command }`. What a primary press in a canvas needs held for navigation to take it (`note_navigation`).
 - `craft_ui::runtime::overlay::OpenFilter`: `pub enum OpenFilter { Any, Modal, Keys, Asks, AnyModal }`. What `any_open` counts.
 - `craft_ui::runtime::overlay::Rank`: `pub enum Rank { Window, Toast, Popup, Modal { backdrop: Backdrop }, ModalChrome, Tooltip }`. An overlay's place in the order. `Rank` chooses a layer's egui order; a popup that stands among the floating windows (an iconic column's flyout) shares theirs.
   - `pub const fn modal(backdrop: Backdrop) -> Rank`. A modal rank with `backdrop`.
 - `craft_ui::runtime::overlay::any_open`: `pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool`. Whether any layer of the running viewport that `filter` counts was shown last frame.
 - `craft_ui::runtime::overlay::close_popups`: `pub fn close_popups(ctx: &Context)`. Queues a close of every popup layer of the running viewport shown last frame that a command closes (`Dismiss::commands`): its menus, dropdowns and lists, not a dock panel's flyout.
+- `craft_ui::runtime::overlay::covered_by_modal`: `pub fn covered_by_modal(ctx: &Context) -> bool`. Whether a modal layer stands above the layer whose body is running (the window itself outside every layer), as of the last pass: a control there is inert, so it takes no focus for itself, as a recording field that would take its focus back from a dialog opened over its own does not.
 - `craft_ui::runtime::overlay::family`: `pub fn family(ctx: &Context, id: Id) -> SmallVec<[Id; 4]>`. `id` and everything opened from inside it, shown last frame.
 - `craft_ui::runtime::overlay::is_open`: `pub fn is_open(ctx: &Context, id: Id) -> bool`. Whether the layer `id` was shown last frame.
+- `craft_ui::runtime::overlay::note_navigation`: `pub fn note_navigation(ctx: &Context, rect: Rect, hold: NavigationHold)`. Notes for this pass that navigation takes a primary press in `rect` (screen space) made with `hold` held: a canvas whose momentary tool or stand-in only changes the view.
 - `craft_ui::runtime::overlay::open_popups`: `pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)>`. The popups of the running viewport shown last frame, not exiting: menus, lists and dropdowns; not modals, floating windows or bars.
+- `craft_ui::runtime::overlay::press_beside_asking`: `pub fn press_beside_asking(ctx: &Context) -> bool`. Whether the running pass's primary press landed beside the top layer family while its top layer asks its owner about such presses (`Outside::Ask`): the press is that layer's, which its owner closes on, and no canvas tool takes it; navigation still does.
+- `craft_ui::runtime::overlay::press_navigates`: `pub fn press_navigates(ctx: &Context) -> bool`. Whether the primary press under way is one navigation takes (`note_navigation`), as the input hook found at its press from the canvases the pass before showed: from the press's pass until the pass that ends with the button up, so the focus a later pass of an orbit moves is not the focus leaving a layer either.
 - `craft_ui::runtime::overlay::pressed_outside`: `pub fn pressed_outside(ctx: &Context, id: Id) -> bool`. Whether a primary press landed outside the layer `id` in this pass while its dismissal kept it open.
 - `craft_ui::runtime::overlay::raise`: `pub fn raise(ctx: &Context, id: Id)`. Brings the family of the open layer `id` in front of the other families of its class at the end of this pass, as a press on it does: a floating window goes to the top of egui's area order, which it shares with the app's own egui windows.
 - `craft_ui::runtime::overlay::request_close`: `pub fn request_close(ctx: &Context, id: Id, why: CloseReason)`. Queues a close of the layer `id` (a popup or a container).
@@ -4984,8 +5198,9 @@ The layer stack (15.2): the record of the egui layers shown, their order and the
 
 `PenSource`: the tablet's readings, which the runtime's one pointer feed pairs with each pointer move.
 
-- `craft_ui::runtime::pen::PenSource`: `pub struct PenSource`. A shared handle the app's platform tablet hooks write into and the runtime drains in each pass that carries pointer events.
+- `craft_ui::runtime::pen::PenSource`: `pub struct PenSource`. A shared tablet queue drained on a physical pointer move or button event unless the pass uses an injected pen sample.
   - `pub fn set(&self, sample: Option<PointerSample>)`. Queues one tablet reading in order; `None` says the pen left the tablet.
+  - `pub fn set_with_verified_kind(&self, sample: Option<PointerSample>, kind: Option<PointerKind>)`. Atomically records a reading and its origin, using `PointerKind::Pen` for any supplied sample and `kind` otherwise.
   - `pub fn set_barrel(&self, down: bool)`. Sets whether the barrel button is down.
   - `pub fn current(&self) -> Option<PointerSample>`. The latest reading, if the pen is on the tablet.
 
@@ -5007,24 +5222,39 @@ Background results (14): one result per key in runtime memory, produced by a job
 The pointer snapshot, press targets, the shape record and press cancels (8.1, 8.3).
 
 - `craft_ui::runtime::pointer::HeldPress`: `pub struct HeldPress { pub part: Option<PartRef>, pub origin: Pos2 }`. The open press a descendant of an owner holds: its part and where it started.
-- `craft_ui::runtime::pointer::PointerFrame`: `pub struct PointerFrame { pub pos: Option<Pos2>, pub delta: Vec2, pub buttons: Buttons, pub press: Option<PressStart>, pub press_mods: Option<Mods>, pub release: Option<PointerButton>, pub mods: Mods, pub pick_mods: Mods, pub click_mods: Mods, pub pick_pos: Option<Pos2>, pub multi_tap: Option<craft_behavior::MultiTap>, pub time: f64, pub kind: PointerKind, pub sample: Option<PointerSample>, pub multi_touch: Option<MultiTouch>, pub scroll: Vec2, pub zoom: f32, pub rotation: f32, pub slop: f32, pub target: f32 }`. The pointer input of one pass of one viewport, egui-converted.
+- `craft_ui::runtime::pointer::PointerFrame`: `pub struct PointerFrame { pub pos: Option<Pos2>, pub delta: Vec2, pub buttons: Buttons, pub press: Option<PressStart>, pub press_mods: Option<Mods>, pub release: Option<PointerButton>, pub mods: Mods, pub pick_mods: Mods, pub click_mods: Mods, pub pick_pos: Option<Pos2>, pub multi_tap: Option<craft_behavior::MultiTap>, pub time: f64, pub kind: PointerKind, pub verified_kind: Option<PointerKind>, pub sample: Option<PointerSample>, pub multi_touch: Option<MultiTouch>, pub scroll: Vec2, pub zoom: f32, pub rotation: f32, pub slop: f32, pub target: f32 }`. The pointer input of one pass of one viewport, egui-converted.
 - `craft_ui::runtime::pointer::PressState`: `pub struct PressState { pub buttons: Buttons, pub press: Option<PressStart>, pub release: Option<PointerButton> }`. The press state of a pass: the buttons held, and the primary press and the release the pass brought.
+- `craft_ui::runtime::pointer::SelectionClick`: `pub struct SelectionClick { pub pos: Pos2, pub mods: Mods }`. A primary click on a component's selection part.
 - `craft_ui::runtime::pointer::active_part`: `pub fn active_part(ctx: &Context, owner: Id) -> Option<PartRef>`. The part of `owner` holding the pointer's hover or an open press in this viewport.
 - `craft_ui::runtime::pointer::follows_pointer`: `pub fn follows_pointer(ctx: &Context, rect: Rect)`. Records that what the running pass shows in `rect` (screen points) follows the pointer: a cursor drawn at the pointer, a readout of the point under it.
 - `craft_ui::runtime::pointer::frame`: `pub fn frame(ctx: &Context) -> PointerFrame`. The running pass's pointer input.
 - `craft_ui::runtime::pointer::gate_pointer_moves`: `pub fn gate_pointer_moves(ctx: &Context)`. Lets a pointer move run no pass when nothing it would change differs: egui's gate ([`egui::Context::set_pointer_move_gate`]) answers [`move_needs_pass`].
+- `craft_ui::runtime::pointer::held_in_any_window`: `pub fn held_in_any_window(ctx: &Context) -> Buttons`. The buttons held in any open window: the OR of every live viewport's pass record.
 - `craft_ui::runtime::pointer::held_press_in`: `pub fn held_press_in(ctx: &Context, owner: Id) -> Option<HeldPress>`. The open press held by a descendant of `owner`, with its part and start, beside [`active_part`]; `None` when no press is held there.
 - `craft_ui::runtime::pointer::hold_ground`: `pub fn hold_ground(ui: &egui::Ui, id: Id, rect: Rect)`. Holds `rect` on `ui`'s layer for the root `id`: a shape there takes a click and a drag, so the roots registered on the layer before it (a canvas drawn underneath, one that takes only drags too) lose the press and the hover there, and the roots registered after it (what the caller shows over it) keep theirs, their drags included.
 - `craft_ui::runtime::pointer::hover_point_in`: `pub fn hover_point_in(ctx: &Context, rect: Rect) -> Option<Pos2>`. The running pass's hover point (screen points) when it lies in `rect` (screen points), for code that shows what it reads there (a readout, a cursor drawn at the point, a band at the line nearest it): `rect` then follows the pointer ([`follows_pointer`]).
 - `craft_ui::runtime::pointer::hovers`: `pub fn hovers(ctx: &Context, id: Id) -> bool`. Whether a shape the component `id` registered shows hover in the running pass, by the pass's one resolution of what lies under the pointer: it takes the press there, or it is the topmost shape and takes none.
 - `craft_ui::runtime::pointer::mods`: `pub fn mods(ctx: &Context) -> Mods`. The modifiers held in the running pass, with the latched ones (`PointerFrame::mods`).
 - `craft_ui::runtime::pointer::move_needs_pass`: `pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, to: Pos2) -> bool`. Whether a pointer move from `from` to `to` in `viewport`, with no button held, needs a pass, judged on the last finished pass: when the pointer comes in, a drag runs, either point lies in a rect that follows the pointer, or the layer, egui's widgets or the component shapes under the two points differ.
+- `craft_ui::runtime::pointer::over_any_window`: `pub fn over_any_window(ctx: &Context) -> bool`. True while any live viewport's pass record holds a pointer position: the OR of the per-viewport records [`held_in_any_window`] reads.
+- `craft_ui::runtime::pointer::pass_through`: `pub fn pass_through(ctx: &Context, layers: &[areas::LayerKey])`. Lets the pointer through `layers` from the next hit test on, while the running code asks it in every pass: egui's hit test and the runtime's resolution of what lies under a point skip those layers, so a press there lands on what lies beneath them, and none of their components or egui widgets takes it.
+- `craft_ui::runtime::pointer::position_changed`: `pub fn position_changed(ctx: &Context) -> bool`. Whether a move changed position or entered the viewport in this pass.
 - `craft_ui::runtime::pointer::press_state`: `pub fn press_state(ctx: &Context) -> PressState`. The press state of the running pass.
 - `craft_ui::runtime::pointer::press_winner_at`: `pub fn press_winner_at(ctx: &Context, at: Pos2) -> Option<(Id, Option<PartRef>)>`. The owner and part a press at `at` would grab in the last pass, ranked by the runtime's own hit priorities (the sibling of [`shapes_at`], which lists every shape unranked): the click's winner, else the drag's.
 - `craft_ui::runtime::pointer::pressed_part`: `pub fn pressed_part(ctx: &Context, owner: Id) -> Option<PartRef>`. The part of `owner` holding a press in this viewport, in the pass that ends the press and in none after it.
 - `craft_ui::runtime::pointer::shapes_at`: `pub fn shapes_at(ctx: &Context, at: Pos2) -> Vec<(Id, Option<PartRef>)>`. Every shape of the last pass on the topmost layer at `at` (screen points) whose area contains it, as `(owner, part)`, sensing or not, in no particular order; empty where no layer is.
 - `craft_ui::runtime::pointer::transformed_sublayers`: `pub fn transformed_sublayers(ctx: &egui::Context, parent: crate::runtime::egui::LayerId) -> Vec<egui::Id>`. The ids of the layers under `parent` that have a transform (a node graph's transformed body), and of those under them in turn: a press on one of them is a press on content of `parent`'s window region even though no part of `parent` lies under the pointer there.
 - `craft_ui::runtime::pointer::withhold_members`: `pub fn withhold_members(ctx: &Context, root: Id, withheld: bool)`. Whether the arena of `root` resolves the presses and hover of the next pass without its members' shapes.
+- `craft_ui::runtime::pointer::RecordedClick`: re-export of `craft_ui::runtime::egui::input_filter::RecordedClick`.
+- `craft_ui::runtime::pointer::record_clicks`: re-export of `craft_ui::runtime::egui::input_filter::record_clicks`.
+- `craft_ui::runtime::pointer::take_recorded_clicks`: re-export of `craft_ui::runtime::egui::input_filter::take_recorded_clicks`.
+
+## `craft_ui::runtime::pointer_hold`
+
+A running primary press that holds the pointer: hidden, with endless motion, put back at the press point.
+
+- `craft_ui::runtime::pointer_hold::PointerHold`: `pub enum PointerHold { Free, Locked, PutBack, PutBackFolded }`. How the platform holds the pointer during a hold.
+  - `pub fn of(shell: &ShellInfo) -> PointerHold`. The hold the platform of `shell` takes.
 
 ## `craft_ui::runtime::requests`
 
@@ -5124,6 +5354,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
 - `craft_ui::runtime::windows::ScreenshotError`: re-export of `craft_ui::runtime::egui::screenshot::ScreenshotError`.
 - `craft_ui::runtime::windows::ScreenshotFacts`: re-export of `craft_ui::runtime::egui::screenshot::ScreenshotFacts`.
 - `craft_ui::runtime::windows::ScreenshotSlot`: re-export of `craft_ui::runtime::egui::screenshot::ScreenshotSlot`.
+- `craft_ui::runtime::windows::StandardRestart`: `pub struct StandardRestart { pub placement: Option<Placement>, pub maximized: bool }`. The root window's state just before it entered full screen, available at graceful shutdown.
 - `craft_ui::runtime::windows::WindowAction`: `pub enum WindowAction { Close, Minimize, ToggleMaximize, ToggleFullscreen, SetFullscreen(bool), SetMaximized(bool), Focus, Raise, StartMove, StartResize(ResizeEdge), SetOuterPosition(Pos2), SetInnerSize(Vec2), Restore, SetMinInnerSize(Vec2), SetLevel(WindowLevel), SetTitle(String), SetOpacity(f32) }`. A window command `act` sends.
 - `craft_ui::runtime::windows::WindowFacts`: `pub struct WindowFacts { pub inner: Rect, pub outer: Option<Rect>, pub scale: Option<f32>, pub state: WindowState, pub focused: bool }`. What the OS tells about a window, in desktop points.
 - `craft_ui::runtime::windows::WindowHit`: `pub enum WindowHit { Move, Resize(ResizeEdge), Caption(Button) }`. What a part of the window does for the operating system: a press on it moves the window, resizes it from an edge, or is a caption button.
@@ -5171,13 +5402,14 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn take_injected_gone(&self) -> Option<String>`. How a failure names the node of a node action ([`inject_access`]) withdrawn since the last call because its node is gone: its number and its name.
   - `pub fn repaint_in(&self, viewport: ViewportId, seconds: f64)`. Asks for one pass of `viewport` after `seconds`; a negative time means now, a non-finite one asks for nothing.
   - `pub fn act(&self, viewport: ViewportId, action: WindowAction) -> bool`. Sends `action` to `viewport`; see [`act`].
+  - `pub fn standard_for_graceful_restart(&self) -> Option<StandardRestart>`. The root's Standard placement before its current full-screen entry, available after the integration has called `Context::on_exit`.
   - `pub fn desktop_pointer(&self) -> Option<Pos2>`. The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag started in saw it.
   - `pub fn main_window_handle(&self) -> Option<std::num::NonZeroIsize>`. The main window's native handle (the Win32 `HWND` value, read through the safe `HasWindowHandle` API), `None` on other platforms and where no window is open.
   - `pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize>`. The Win32 HWND of the given viewport's window, for owning a native dialog.
-  - `pub fn warp_pointer(&self, to: Pos2) -> bool`. Moves the system pointer to `to` in desktop points; false where the platform cannot.
   - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect.
+  - `pub fn any_focused(&self) -> bool`. True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet counts as focused.
   - `pub fn key_window(&self) -> ViewportId`. The window that has the keys: the one the platform reports focused, else the main window.
-  - `pub fn typing(&self) -> bool`. Whether a text field has the keys in [`key_window`], as its last pass ended: the focused stop types text, or egui focus is on a text edit the app drew itself.
+  - `pub fn typing(&self) -> bool`. Whether a text field has the keys in [`key_window`], as its last pass ended.
   - `pub fn key_equivalent_window(&self) -> ViewportId`. The window a native menu's key equivalent goes to as a key press: the [`key_window`], except a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys ([`typing`]).
   - `pub fn monitors(&self) -> Vec<Monitor>`. The connected monitors, in desktop pixels; none where the platform does not list them.
   - `pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor>`. The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`]) falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the corner.
@@ -5196,7 +5428,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn tool() -> Self`. A tool window (a native dock window): its own title row in place of the OS title bar (`craft_window::policy::tool_frame`), no caption buttons, a palette level, no taskbar entry.
   - `pub fn popup() -> Self`. A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own.
   - `pub fn document() -> Self`. A document window with the installed decision's frame.
-  - `pub fn dialog() -> Self`. A dialog window with the installed decision's frame.
+  - `pub fn dialog() -> Self`. A dialog window with the installed decision's frame; on Linux, without an integrated decision, a tool window's frame.
   - `pub fn kind(mut self, kind: WindowKind) -> Self`. Sets what the window is for.
   - `pub fn chrome(mut self, chrome: WindowChrome) -> Self`. Sets who draws the frame, whatever the installed decision says.
   - `pub fn captions(mut self, captions: Option<Captions>) -> Self`. Sets the caption buttons.
@@ -5226,12 +5458,29 @@ Word sets that more than one family reads.
 The style layer: the state set and its resolver, style parts and `ComponentStyle`, tokens (`UiTokens`, `StyleCx`), the token-group cache and the style cache.
 
 - `craft_ui::style::Accepted`: `pub struct Accepted { pub variant: Variant, pub fell_back: bool }`. The variant a component takes for a requested one.
+- `craft_ui::style::AppIconArt`: `pub struct AppIconArt`. One app's icon as it is drawn: the full-colour master and the drawings for the small sizes where the master does not read, each checked once when the icon is built ([`AppIconArt::of_source`], [`AppIconArt::of_set`]).
+  - `pub fn key(&self) -> u64`. Equal for icons of equal content.
+  - `pub fn drawing_at(&self, side: f32) -> AppIconDrawing`. The drawing that shows at `side` points: the icon's own small drawing when `side` rounds to 16, 24 or 32 and it has one for that size, else the master.
+  - `pub fn has_small(&self, size: SmallSize) -> bool`. Whether the icon has its own drawing for `size`.
+- `craft_ui::style::AppIconDrawing`: `pub enum AppIconDrawing { Master, Small(SmallSize) }`. Which drawing of an app icon shows at a size.
+- `craft_ui::style::AppIconSet`: `pub struct AppIconSet`. A library app-icon set as apps draw from it ([`AppIconSet::new`]): each app's icon is built from the set's definition the first time the app is looked up, so building a set checks no drawing; an entry whose master fails its check is left out then, so that app shows its shipped icon.
+  - `pub fn id(&self) -> &AppIconSetId`. The set's id.
+  - `pub fn key(&self) -> u64`. Equal for sets of equal content.
+  - `pub fn get(&self, app: &str) -> Option<&Arc<AppIconArt>>`. The icon the set has for the app `app` (its `AppInfo::id`), built on the first call.
+- `craft_ui::style::AppIconSets`: `pub struct AppIconSets`. The library app-icon sets a host loaded, by id: what a theme naming a set draws its apps' icons from.
+  - `pub fn get(&self, id: &AppIconSetId) -> Option<&Arc<AppIconSet>>`. The set `id`, if the host loaded it.
+  - `pub fn is_empty(&self) -> bool`. Whether the collection has no sets.
+  - `pub fn iter(&self) -> impl Iterator<Item = &Arc<AppIconSet>>`. The sets, by id.
 - `craft_ui::style::AutoScrollMarkLook`: `pub struct AutoScrollMarkLook { pub ring: StyleColor, pub fill: StyleColor, pub ink: StyleColor, pub ring_width: f32, pub diameter: f32 }`. The auto-scroll mark's colours and sizes: a ring on the panel fill, a dot and two arrowheads in text ink.
 - `craft_ui::style::BandFill`: `pub enum BandFill { Surface(SurfaceKind), Tone(Tone), Clear }`. What the band behind a header paints.
+- `craft_ui::style::BevelRing`: `pub struct BevelRing { pub top_left: Color32, pub bottom_right: Color32 }`. One ring of a bevel: `top_left` on the top and left sides, `bottom_right` on the bottom and right.
+  - `pub const fn new(top_left: Color32, bottom_right: Color32) -> Self`. A ring with `top_left` on the top and left sides and `bottom_right` on the bottom and right.
 - `craft_ui::style::ComponentStyle`: re-export of `craft_ui_macros::ComponentStyle` (outside these crates).
 - `craft_ui::style::ControlMetrics`: re-export of `craft_behavior::sizing::ControlMetrics`.
 - `craft_ui::style::Corners`: `pub enum Corners { All, Top, Start, End, None }`. Which corners of a surface are rounded. `Start` and `End` mirror under right-to-left.
   - `pub fn apply(self, radius: CornerRadius, direction: Direction) -> CornerRadius`. `radius` with the corners this value leaves square zeroed.
+- `craft_ui::style::DataChannel`: `pub enum DataChannel { Luma, Red, Green, Blue, Cyan, Magenta, Yellow }`. A name of a data colour in the theme: the one a colour channel is drawn in (`tokens.color.data.*`).
+  - `pub fn token(self, data: &craft_theme::DataColors) -> craft_theme::Rgba`. The channel's colour among the theme's data colours: the one mapping every channel reader (style step, paint, imaging's plots) goes through, so a theme's data colours apply everywhere alike.
 - `craft_ui::style::DataColor`: `pub struct DataColor(pub Color32)`. A colour from data (a swatch, a layer label dot).
   - `pub const fn new(color: Color32) -> Self`. A data colour.
 - `craft_ui::style::DisabledSolidLook`: `pub enum DisabledSolidLook { Dimmed, Neutral }`. How a disabled solid button (primary, danger) looks.
@@ -5246,10 +5495,21 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
 - `craft_ui::style::GlyphRole`: `pub enum GlyphRole { Control, Tool, ToolRail, PanelRail, Compact, Lead, Header, Transport }`. How the icon-only buttons of a scope show their glyph, set by the container that holds them (`ContainerProps::child_glyphs`) or on one component (`Props::glyphs`).
 - `craft_ui::style::HandleHover`: `pub enum HandleHover { Tint, Plain }`. What a canvas handle ([`StyleCx::handle`](crate::style::StyleCx::handle): a path's anchors, a transform box's handles) shows under the pointer and while pressed.
 - `craft_ui::style::HandleLook`: `pub struct HandleLook { pub side: f32, pub fill: Stateful<StyleColor>, pub stroke: StyleColor, pub stroke_width: f32 }`. A canvas handle's fills and stroke.
+- `craft_ui::style::Hue`: `pub enum Hue { Data(DataColor), Channel(DataChannel) }`. A colour that inks a part in place of its tone: a data colour or a named channel colour.
 - `craft_ui::style::IconLook`: `pub struct IconLook { pub side: f32, pub color: Stateful<StyleColor>, pub ground: Option<Stateful<StyleColor>> }`. A component's icon.
   - `pub fn new(side: f32, color: Stateful<StyleColor>) -> Self`. An icon look.
   - `pub fn on(mut self, ground: Stateful<StyleColor>) -> Self`. Declares the fill the icon is painted on, for an icon that sits on a part's own fill.
-- `craft_ui::style::Ink`: `pub enum Ink { OnPanel, OnDark, Accent, Muted }`. The text and icon colour that reads on a surface, resolved at step 12.
+- `craft_ui::style::IconPack`: `pub struct IconPack`. A library icon pack as SVG icons draw from it, built from its definition ([`IconPack::new`]); each drawing is checked the first time its name is looked up, so building a pack parses nothing.
+  - `pub fn id(&self) -> &IconPackId`. The pack's id.
+  - `pub fn key(&self) -> u64`. Equal for packs of equal content.
+  - `pub fn draws(&self, name: &str) -> bool`. Whether the pack draws the icon called `name`: it holds a drawing of it that parsed.
+- `craft_ui::style::IconPacks`: `pub struct IconPacks`. The library icon packs a host loaded, by id: what a theme naming a library pack draws from.
+  - `pub fn get(&self, id: &IconPackId) -> Option<&Arc<IconPack>>`. The pack `id`, if the host loaded it.
+  - `pub fn is_empty(&self) -> bool`. Whether the set has no packs.
+  - `pub fn iter(&self) -> impl Iterator<Item = &Arc<IconPack>>`. The packs, by id.
+- `craft_ui::style::Icons`: `pub struct Icons { pub set: IconSet, pub pack: Option<Arc<IconPack>> }`. What SVG icons draw from under one theme: the icon set, and the library pack the theme names, whose drawings come first.
+- `craft_ui::style::Ink`: `pub enum Ink { OnPanel, OnDark, OnAccentFill, Accent, Muted, Tone(Tone) }`. The text and icon colour that reads on a surface, resolved at step 12.
+  - `pub const fn on_fill(self) -> bool`. Whether the ink reads on a fill of its own colour, an accent fill or a scrim, where `accent.indicator` would vanish.
 - `craft_ui::style::InlineHover`: `pub enum InlineHover { Fill, Plain }`. What an [`Inline`](FieldLook::Inline) field shows under the pointer before it takes focus.
 - `craft_ui::style::Insets`: re-export of `craft_behavior::flow::Insets`.
 - `craft_ui::style::LetterCase`: re-export of `craft_theme::LetterCase` (outside these crates).
@@ -5260,7 +5520,7 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
 - `craft_ui::style::ResetMarkLook`: `pub struct ResetMarkLook { pub color: StyleColor, pub ring: StyleColor, pub ring_width: f32, pub diameter: f32 }`. The reset dot's colours and diameter.
 - `craft_ui::style::ResizeLineLook`: `pub struct ResizeLineLook { pub line: Stateful<StyleColor>, pub edge: Stateful<StyleColor>, pub width: Stateful<f32>, pub focus: StyleColor, pub focus_width: f32 }`. The line of a resize divider: a split handle between panes, a table column's edge.
 - `craft_ui::style::Resolve`: re-export of `craft_theme::Resolve` (outside these crates).
-- `craft_ui::style::RuleKind`: `pub enum RuleKind { Divider, Edge, Grid, DropMark }`. Which rule a look is for.
+- `craft_ui::style::RuleKind`: `pub enum RuleKind { Divider, EmphasizedDivider, Edge, Grid, DropMark }`. Which rule a look is for.
 - `craft_ui::style::RuleLook`: `pub struct RuleLook { pub color: Color32, pub width: RuleWidth }`. The line a rule draws.
 - `craft_ui::style::RuleWidth`: `pub enum RuleWidth { Hairline, Points(f32) }`. The width of a rule.
   - `pub fn pixels(self, pixels_per_point: f32) -> f32`. The width in whole physical pixels on a display of `pixels_per_point`.
@@ -5295,6 +5555,7 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
 - `craft_ui::style::StyleColor`: `pub struct StyleColor(pub Color32)`. A colour a style builder picked from tokens. `Draw` accepts only this or `DataColor`.
   - `pub fn egui(self) -> Color32`. The colour as egui paints it: a domain painter wraps it in `DataColor::new` for a document run, so it never holds a raw channel array.
 - `craft_ui::style::StyleCx`: `pub struct StyleCx<'a> { pub tokens: &'a UiTokens, pub size: ControlSize, pub variant: Variant, pub direction: Direction, pub scale: Scale, pub os: Os, pub active: bool, pub surface_ink: Ink, pub key: EnvKey }`. What `fn style` gets.
+  - `pub fn mode(&self) -> craft_theme::Mode`. The light or dark mode of the scope, for a style whose fixed colours differ between modes.
   - `pub fn contrast(&self) -> Contrast`. The contrast setting of the scope, for a style that adds a cue at high contrast.
   - `pub fn density(&self) -> Size`. The density preset of the scope, for a style whose shape differs between presets.
   - `pub fn set(&self) -> craft_theme::ComponentSet`. The component set of the scope, for a component that maps it to one of its named variants.
@@ -5306,8 +5567,8 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn exiting<P: Clone + Send + Sync + 'static>(&self, name: &'static str, spec: MotionSpec, listed: &[impl Hash]) -> Vec<(Presence, P)>`. The keyed presences of `name` in the motion memory of the component this context is scoped to, for the keys not among `listed` (the keys its source lists now): each is still fading out, with the payload it was last given and the presence it has at this pass's clock, as `Animate::exiting` computes it.
   - `pub fn env<T: StyleValue>(&self) -> T`. An app value set by a scope.
   - `pub fn color(&self, color: Rgba) -> StyleColor`. The constructor of `StyleColor` for styles: a semantic token read or a token-group field becomes a style colour here.
-  - `pub fn ink_on(&self, fill: DataColor) -> StyleColor`. The ink for text on a user colour: the higher-contrast of `text.normal` and `text.on_strong` on the fill, pushed to the contrast the text needs.
-  - `pub fn icon_ink_on(&self, fill: DataColor) -> StyleColor`. The ink for icons and non-text on a user colour, pushed to the non-text contrast it needs.
+  - `pub fn ink_on(&self, fill: DataColor) -> StyleColor`. The ink for text and icons on a colour the user or the data chose: white or black, whichever reads better on it, as a theme derives text on its solid fills.
+  - `pub fn hue_ink(&self, hue: super::look::Hue, on: Rgba) -> StyleColor`. The ink of a glyph or label in `hue` on the surface `on`, pushed to the contrast the text needs: the one path for every hue consumer.
   - `pub fn ink_of(&self, color: DataColor, on: Rgba) -> StyleColor`. The ink of a glyph or label in the data colour `color` on the surface `on`, pushed to the contrast the text needs: the inverse of [`ink_on`].
   - `pub fn focus_look(&self) -> FocusLook`. The one builder of the focus ring: the line's focus colour at the medium stroke, on the shape's edge.
   - `pub fn tone(&self, tone: Tone) -> StyleColor`. The colour text and icons of `tone` read in.
@@ -5316,7 +5577,8 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn host_ink(&self, base: Stateful<StyleColor>) -> Stateful<StyleColor>`. A text or icon colour that is `base` when the component stands alone and the text colour of the host part when it is shown as that part's face, so a face reads on whatever fill the host draws under it.
   - `pub fn host_muted_ink(&self, base: Stateful<StyleColor>) -> Stateful<StyleColor>`. A muted text colour that is `base` when the component stands alone and the muted text colour of the host part when it is shown as that part's face and the host has one.
   - `pub fn quiet_ink(&self) -> Stateful<StyleColor>`. The ink of a glyph that acts on a click without a face of its own (a disclosure, a list row's toggle cell):
-  - `pub fn accent_fill(&self) -> Stateful<StyleColor>`. The fill of an accent control that is on or filled: the strong accent at rest, with its hover and pressed shades, and the disabled fill when disabled.
+  - `pub fn accent_indicator(&self) -> Stateful<StyleColor>`. The colour of an accent graphic that carries no text (a dial needle, a progress fill): the accent indicator at rest, with its hover and pressed shades, and the disabled fill when disabled.
+  - `pub fn accent_fill(&self) -> Stateful<StyleColor>`. The fill of an accent control that carries text or a glyph and is on or filled: the accent fill at rest, with its hover and pressed shades, and the disabled fill when disabled.
   - `pub fn track_fill(&self, base: StyleColor) -> Stateful<StyleColor>`. A track fill keeps its base colour while hovered or pressed and uses disabled text ink when disabled.
   - `pub fn track(&self) -> TrackLook`. The look of a value track: a groove of `size.groove` with the part a value fills over it, in the scope's [`TrackFill`], and its marks.
   - `pub fn ink(&self, ink: Ink) -> StyleColor`. The colour text and icons on a surface read in.
@@ -5333,6 +5595,7 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn text_width(&self, role: craft_theme::TypeRole, text: &str) -> f32`. The width of `text` set in the face of `role`: the sizes that follow the text (a row header's digit) read it here instead of borrowing an icon or control size.
   - `pub fn surface(&self, kind: SurfaceKind) -> SurfaceStyle`. What a surface of `kind` draws.
   - `pub fn over_picture_surface(&self) -> SurfaceLook`. The surface of content over a picture: a pill scrim, shared by `BarLook::OverPicture` bars and hints painted with `Draw::surface_look`.
+  - `pub fn kind_edge(&self, kind: SurfaceKind, line: Stateful<StyleColor>) -> Stateful<StyleColor>`. The state border of a [`SurfaceLook`] of `kind`: `line` while the kind's edge is a line, so the component keeps its own colours (usually with [`SurfaceLook::border_replaces_edge`]); clear in its off and on states while the kind bevels, so the bevel shows, or has no edge.
   - `pub fn text_well(&self) -> SurfaceLook`. The look of a text well: the well surface with an edge that takes the focus colour while the well holds focus, in any modality, and the quieter divider colour while it is disabled.
   - `pub fn field(&self) -> SurfaceLook`. The look of a text or value field: the text well with the failure colour on its edge while its value is invalid.
   - `pub fn recording_edge(&self) -> StyleColor`. The edge of a field-like frame whose value is written live (`Flags::RECORDING`): `status.bad.solid`.
@@ -5353,11 +5616,13 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
 - `craft_ui::style::StyleReplacements`: `pub struct StyleReplacements`. The replacements an app asks for, collected before `runtime::install` freezes them.
   - `pub const fn new() -> Self`. No replacements.
   - `pub fn push<K: StyleKey, S: ComponentStyle>(&mut self, f: Replacement<K, S>) -> &mut Self`. Replaces the style function of the component whose style key is `K`.
-- `craft_ui::style::SurfaceEdge`: `pub enum SurfaceEdge { None, Border(Stroke), Bevel { top_left: Color32, bottom_right: Color32, width: f32 } }`. A surface's edge, resolved from the theme's edge style.
+- `craft_ui::style::SurfaceEdge`: `pub enum SurfaceEdge { None, Border(Stroke), Bevel { outer: BevelRing, inner: Option<BevelRing>, width: f32 } }`. A surface's edge, resolved from the theme's edge style.
+  - `pub fn thickness(&self, pixels_per_point: f32) -> f32`. How far the edge reaches into its rect at `pixels_per_point`, in points: where the surface's content starts.
 - `craft_ui::style::SurfaceKind`: `pub enum SurfaceKind { Background, Canvas, Chrome, Panel, Raised, Pressed, Sunken, Well, Knob, Popup, Dialog, Floating, ToolPalette, Scrim, Frame, Brand }`. The surface a container or part sits on, which picks fill, edge, shadow and ink.
   - `pub const ALL: [SurfaceKind; 16]`. Every kind, in the order the gallery shows them.
+  - `pub const fn fill_token(self) -> Option<craft_theme::ColorToken>`. The colour role the surface fills with; `None` for a frame, which has no fill.
   - `pub const fn ink(self) -> super::Ink`. The ink text and icons read on this surface.
-- `craft_ui::style::SurfaceLook`: `pub struct SurfaceLook { pub kind: Option<SurfaceKind>, pub kind_down: Option<SurfaceKind>, pub kind_on: Option<SurfaceKind>, pub fill: Stateful<StyleColor>, pub border: Option<Stateful<StyleColor>>, pub border_width: f32, pub inner: Option<Stateful<StyleColor>>, pub radius: CornerRadius, pub corners: Corners, pub border_replaces_edge: bool }`. A component's or part's surface.
+- `craft_ui::style::SurfaceLook`: `pub struct SurfaceLook { pub kind: Option<SurfaceKind>, pub kind_down: Option<SurfaceKind>, pub kind_on: Option<SurfaceKind>, pub fill: Stateful<StyleColor>, pub border: Option<Stateful<StyleColor>>, pub border_width: f32, pub inner: Option<Stateful<StyleColor>>, pub radius: CornerRadius, pub corners: Corners, pub border_replaces_edge: bool, pub ring: Option<Stateful<StyleColor>>, pub ring_width: f32 }`. A component's or part's surface.
   - `pub fn new(fill: Stateful<StyleColor>) -> Self`. A look with `fill` and no kind, border or radius.
   - `pub fn kind_in(&self, state: &super::StateSet) -> Option<SurfaceKind>`. The surface kind in `state`: `kind_down` while pressed, `kind_on` while on, else `kind`.
   - `pub fn kind(mut self, kind: SurfaceKind) -> Self`. Sets the surface kind.
@@ -5367,12 +5632,14 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn corners(mut self, corners: Corners) -> Self`. Sets which corners are rounded.
   - `pub fn border_replaces_edge(mut self) -> Self`. The border replaces the kind's flat edge.
   - `pub fn border(mut self, border: Stateful<StyleColor>, width: f32) -> Self`. Sets the border colours and width.
+  - `pub fn ring(mut self, ring: Stateful<StyleColor>, width: f32) -> Self`. Sets the ring colours and width.
+  - `pub fn content_rect(&self, tokens: &super::UiTokens, state: &super::StateSet, rect: egui::Rect, pixels_per_point: f32) -> egui::Rect`. The rect inside this look's edges over `rect` in `state` at `pixels_per_point`, where content painted over the surface (a bar's fill) starts so it never covers the edge: inside the ring when it shows, then inside the kind's edge or the border, whichever reaches further in. [`Draw::surface_look`](crate::primitives::Draw::surface_look) returns it.
 - `craft_ui::style::SurfaceStyle`: `pub struct SurfaceStyle { pub fill: Color32, pub radius: CornerRadius, pub edge: SurfaceEdge, pub shadow: Option<Shadow> }`. Everything a surface of one kind draws.
-  - `pub fn disabled(&self, panel: Color32, edge: Color32) -> SurfaceStyle`. This look while disabled: opaque, the fill moved toward `panel` (the disabled fill) by `Opacity::DISABLED`, the edge `edge`, and no shadow.
+  - `pub fn disabled(&self, panel: Color32, edge: Color32) -> SurfaceStyle`. This look while disabled: opaque, the fill moved toward `panel` (the disabled fill) by `Opacity::DISABLED`, a line edge in `edge`, and no shadow.
 - `craft_ui::style::SurroundLook`: `pub struct SurroundLook { pub fill: Color32, pub pattern: Option<Color32> }`. How the surround around a canvas looks: its fill and the pattern drawn over it.
   - `pub fn of(tokens: &UiTokens) -> Self`. The surround of the theme `tokens` resolve from: the `surface.canvas` fill, and `surface.canvas_pattern` as the pattern where the theme sets one.
   - `pub fn shown(self, pattern_on: bool) -> Self`. The same look with the pattern kept when `pattern_on`, else dropped.
-- `craft_ui::style::TextInk`: `pub enum TextInk { Normal, Muted, Dimmed, Disabled, Accent }`. How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a button's (a bypassed effect slot that stays on and enabled reads muted).
+- `craft_ui::style::TextInk`: `pub enum TextInk { Normal, Muted, Dimmed, Disabled, Accent, Tone }`. How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a button's (a bypassed effect slot that stays on and enabled reads muted).
   - `pub fn color(self, text: &craft_theme::TextColors) -> craft_theme::Rgba`. The colour of this ink among the theme's `text` colours.
 - `craft_ui::style::TextLook`: `pub struct TextLook { pub role: TypeRole, pub color: Stateful<StyleColor>, pub ground: Option<Stateful<StyleColor>> }`. A component's text.
   - `pub fn new(role: TypeRole, color: Stateful<StyleColor>) -> Self`. A text look.
@@ -5380,12 +5647,12 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
 - `craft_ui::style::TokenGroup`: re-export of `craft_theme::TokenGroup` (outside these crates).
 - `craft_ui::style::Tokens`: re-export of `craft_theme::Tokens` (outside these crates).
 - `craft_ui::style::TrackFill`: `pub enum TrackFill { Muted, Accent, Plain }`. How a value track (`StyleCx::track`) colours its groove and the part a value fills: a slider's and a range slider's.
-- `craft_ui::style::TrackLook`: `pub struct TrackLook { pub unfilled: Stateful<StyleColor>, pub filled: Stateful<StyleColor>, pub edge: Stateful<StyleColor>, pub edge_width: f32, pub thickness: f32, pub ramp: f32, pub radius: CornerRadius, pub mark_length: f32, pub mark_width: f32, pub mark_color: Stateful<StyleColor>, pub snap: f32 }`. A value track: a groove with the part a value fills over it, and the marks and ticks along it.
+- `craft_ui::style::TrackLook`: `pub struct TrackLook { pub unfilled: Stateful<StyleColor>, pub filled: Stateful<StyleColor>, pub thickness: f32, pub ramp: f32, pub radius: CornerRadius, pub mark_length: f32, pub mark_width: f32, pub mark_color: Stateful<StyleColor>, pub snap: f32 }`. A value track: a groove with the part a value fills over it, and the marks and ticks along it.
   - `pub fn groove(&self, rect: egui::Rect) -> egui::Rect`. The groove across the middle of `rect`.
 - `craft_ui::style::TypeRole`: re-export of `craft_theme::TypeRole` (outside these crates).
 - `craft_ui::style::UiTokens`: `pub struct UiTokens`. One resolved token set with the theme's token-group values and a key of their content.
-  - `pub fn new(tokens: Arc<Tokens>, contrast: Contrast, density: Size) -> Self`. A token set resolved under `contrast` and `density`, with no theme values for token groups, drawing the default icon set.
-  - `pub fn of_theme(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>, sizes: &AppSizes) -> Self`. The tokens `theme` resolves to under `appearance` and `sizes`, with the pins of `app` (`None`: no app's), drawing the icon pack the theme names.
+  - `pub fn new(tokens: Arc<Tokens>, mode: Mode, contrast: Contrast, density: Size) -> Self`. A token set resolved in `mode` under `contrast` and `density`, with no theme values for token groups, drawing the default icon set.
+  - `pub fn of_theme(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>, sizes: &AppSizes, packs: &IconPacks, app_icons: &AppIconSets,) -> Self`. The tokens `theme` resolves to under `appearance` and `sizes`, with the pins of `app` (`None`: no app's), drawing the icon pack the theme names (a built-in one, or a library one from `packs`) and the apps' icons from the app-icon set it names in `app_icons`.
   - `pub fn tokens(&self) -> &Arc<Tokens>`. The source tokens.
   - `pub fn groups(&self) -> &GroupValues`. The theme's token-group values.
   - `pub fn key(&self) -> u64`. Equal for equal sets and distinct for different ones; the token-group and style caches key on it.
@@ -5432,6 +5699,7 @@ The fixture, the suite runner and the story helpers.
 - `craft_ui::testing::kept_measurement_leaves`: re-export of `craft_ui::runtime::layout_memory::kept_leaves`.
 - `craft_ui::testing::last_frame_derived_builds`: re-export of `craft_ui::runtime::measure::last_frame_derived_builds` (defined outside these crates).
 - `craft_ui::testing::last_frame_memo_runs`: re-export of `craft_ui::runtime::measure::last_frame_memo_runs` (defined outside these crates).
+- `craft_ui::testing::last_frame_memo_runs_by_pass`: re-export of `craft_ui::runtime::measure::last_frame_memo_runs_by_pass` (defined outside these crates).
 - `craft_ui::testing::last_pass_access_builds`: re-export of `craft_ui::runtime::measure::last_pass_access_builds` (defined outside these crates).
 - `craft_ui::testing::last_pass_command_reads`: re-export of `craft_ui::runtime::measure::last_pass_command_reads` (defined outside these crates).
 - `craft_ui::testing::last_pass_derived_builds`: re-export of `craft_ui::runtime::measure::last_pass_derived_builds` (defined outside these crates).
@@ -5487,6 +5755,7 @@ What the accessibility trials read: the AccessKit tree a frame produced, and the
   - `pub fn labelled_by_key(&self, key: NodeKey) -> Vec<NodeKey>`. [`AccessTree::labelled_by`] for a node by key.
   - `pub fn described_by(&self, id: Id) -> Vec<NodeKey>`. The nodes that describe the node of `id`.
   - `pub fn position(&self, id: Id) -> Option<(usize, usize)>`. The place of the node of `id` in its set: its zero-based index and the size of the set.
+  - `pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)>`. [`AccessTree::position`] for a node by key.
   - `pub fn grid_of(&self, key: NodeKey) -> GridPlace`. The row and column indexes and counts of a node by key.
   - `pub fn sort_of(&self, key: NodeKey) -> Option<bool>`. The sort order a column header node by key shows: `true` descending.
   - `pub fn declares_sort(&self, key: NodeKey) -> bool`. Whether a column header node declares a sort direction: it sorts when activated, sorted now or not.
@@ -5602,6 +5871,7 @@ Text dumps for tests: ordered `key = value` lines compared exactly with a file, 
   - `pub fn hosted(mut show: impl FnMut(&mut Ui) -> Option<StoryOutput> + 'static) -> Self`. A fixture that shows a story through `show`, which hosts it and keeps its values: a viewer's story body in its shell. `show` returns the story's output in a pass that ran the story, which [`Fixture::take_outputs`] and [`Fixture::root_id`] then give as for [`Fixture::story`], and `None` in a pass that did not.
   - `pub fn probe_purity(&mut self) -> &mut Self`. Runs every following pass of the story under the purity probe: a measuring run of the story before each real pass, and a comparison of the story's values around each rerun pass. [`Fixture::impure`] reports what it sees.
   - `pub fn impure(&self) -> Vec<Impure>`. The impure passes the fixture has seen so far under [`Fixture::probe_purity`]; see [`Impure`].
+  - `pub fn app_input(&mut self, app: impl FnMut(&egui::Context, crate::runtime::frame::FrameOutput) -> crate::runtime::frame::FrameInput + 'static,) -> &mut Self`. Every following frame takes its input from `app`, as an app's driver gives it (`embed::before_input`): `app` gets what the runtime accumulated since the last frame and returns the frame's input, in place of the root values, commands and host the fixture's own setters hold.
   - `pub fn root(&mut self, root: RootEnv) -> &mut Self`. The root values of every following frame, whole: the env an app's settings restore.
   - `pub fn commands(&mut self, commands: CommandInput) -> &mut Self`. The command input of every following pass, whole, as an app's `FrameInput.commands` gives it: the states and gate a runner folds from the stories it shows ([`Story::command_states`]).
   - `pub fn pixels_per_point(&mut self, pixels_per_point: f32) -> &mut Self`. The pixels per point of every following frame.
@@ -5625,6 +5895,8 @@ Text dumps for tests: ordered `key = value` lines compared exactly with a file, 
   - `pub fn host(&mut self, host: std::sync::Arc<craft_host::Host>) -> &mut Self`. The host every following frame is given: its language, catalogs and services.
   - `pub fn os(&mut self, os: Os) -> &mut Self`. The operating system the keys and chrome follow: the shell's OS and capabilities, and egui's own OS for its text editing.
   - `pub fn chrome(&mut self, chrome: craft_host::target::WindowChrome) -> &mut Self`. Who draws the root window's frame.
+  - `pub fn hover_files(&mut self, names: &[&str]) -> &mut Self`. Files named `names` are dragged over the window from the OS until they drop or leave ([`Frames::hover_files`]).
+  - `pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) -> &mut Self`. The hovering files drop in the next frame as `name` with its `bytes` at hand ([`Frames::drop_with_bytes`]).
   - `pub fn advance(&mut self, seconds: f64) -> &mut Self`. The manual clock, moved on by `seconds` before the next frame.
   - `pub fn ctx(&self) -> &egui::Context`. The frames' context.
   - `pub fn data(&self) -> std::cell::RefMut<'_, StoryData>`. The story's data.
@@ -5671,7 +5943,8 @@ Text dumps for tests: ordered `key = value` lines compared exactly with a file, 
   - `pub fn drag_hold_at(&mut self, from: Pos2, by: Vec2) -> &mut Self`. The first half of a drag that pauses: press at `from`, move by `by` in four steps, and one frame with the pointer still, button held.
   - `pub fn release_at(&mut self, at: Pos2) -> &mut Self`. Releases the button at `at`, then a frame with no input.
   - `pub fn drag_at_pausing(&mut self, from: Pos2, by: Vec2, halt: impl FnOnce(&mut Fixture)) -> &mut Self`. A drag from `from` by `by` that pauses before the release: [`Fixture::drag_hold_at`], `halt` with the gesture running, then [`Fixture::release_at`].
-  - `pub fn key(&mut self, key: Key, modifiers: Modifiers) -> &mut Self`. A key press and release with `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
+  - `pub fn chord(&mut self, chord: craft_keymap::Chord) -> &mut Self`. Presses and releases a shortcut using the fixture's active platform, including any OS set by [`Fixture::os`].
+  - `pub fn key(&mut self, key: Key, modifiers: Modifiers) -> &mut Self`. A raw egui key press and release.
   - `pub fn type_key(&mut self, key: Key, text: &str) -> &mut Self`. A press of `key` that types `text`, as a keyboard sends it: the key and its text in one frame, then the release.
   - `pub fn type_text(&mut self, text: &str) -> &mut Self`. Typed `text`.
   - `pub fn access(&mut self, kind: AccessActionKind, target: &Target) -> &mut Self`. An AccessKit action on `target`.
@@ -5763,6 +6036,7 @@ A fixed-rate frame driver over a context.
   - `pub fn uninstalled() -> Self`. A fresh context without the runtime, for frames that ran before `install`.
   - `pub fn install(&mut self)`. Installs the runtime on the context.
   - `pub fn host(&mut self, host: Arc<Host>)`. The host every following frame is given.
+  - `pub fn app_input(&mut self, app: impl FnMut(&Context, FrameOutput) -> FrameInput + 'static)`. Every following frame takes its input from `app`, as a driver's `embed::before_input` gives it: `app` gets what the runtime accumulated since the last frame and returns the root env, command input and host, in place of the ones these frames hold.
   - `pub fn root(&mut self, root: RootEnv)`. The root values every following frame is given.
   - `pub fn latched(&mut self, mods: craft_keymap::Mods)`. The modifiers the app holds down for the user in every following frame.
   - `pub fn app_modal(&mut self, viewport: Option<egui::ViewportId>)`. The window in which the app's own egui code shows a modal in every following root frame (`FrameInput::app_modal`).
@@ -6125,6 +6399,7 @@ The window host's fixtures: install inputs that open no OS windows, and the scri
 - `craft_ui::testing::windows::moved_by_app`: `pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool`. Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window host knows it in the running pass.
 - `craft_ui::testing::windows::set_os`: `pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os)`. Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome, the capabilities of a native build and egui's own OS all follow it.
 - `craft_ui::testing::windows::show_drop_mark`: `pub fn show_drop_mark(ctx: &egui::Context, over: Option<egui::Rect>)`. Shows (or removes) the mark of a drop target in another window over the running drag.
+- `craft_ui::testing::windows::DesktopPointer`: re-export of `craft_window::system::DesktopPointer` (outside these crates).
 - `craft_ui::testing::windows::FakeSystem`: re-export of `craft_window::system::FakeSystem` (outside these crates).
 - `craft_ui::testing::windows::FullOutput`: re-export of `craft_ui::runtime::egui::fixture::FullOutput` (defined outside these crates).
 - `craft_ui::testing::windows::HeldButtons`: re-export of `craft_window::system::HeldButtons` (outside these crates).

@@ -13,8 +13,8 @@ pub use events::{
     ToggleEdit,
 };
 pub use props::{
-    ActivateOn, CollectionProps, DragPayload, DragScope, DragSelection, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ReorderRule,
-    RowHeight, RowPressed, RowPreview, RowState, SelectMode, SpaceAction,
+    ActivateOn, CollectionProps, DragPayload, DragPicture, DragScope, DragSelection, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource,
+    ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, SpaceAction,
 };
 pub(crate) use response::Gestures;
 pub(crate) use response::ItemsOut;

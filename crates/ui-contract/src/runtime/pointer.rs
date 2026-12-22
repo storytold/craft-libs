@@ -12,14 +12,16 @@ use crate::runtime::inputs::{self, Input};
 use crate::runtime::sampler;
 use craft_behavior::press::{MULTI_TAP_SLOP, MULTI_TAP_TIME};
 use craft_behavior::{
-    Buttons, MultiTap, MultiTouch, PartKey, PartRef, PointerButton, PointerEvent, PointerKind, PointerSample, PressCancel, PressStart, ResolveFor,
-    Shape, Winner, count_clicks, resolve,
+    Buttons, MultiTap, MultiTouch, PartKey, PartRef, PassInput, PointerButton, PointerEvent, PointerKind, PointerSample, PressCancel, PressMachine,
+    PressPhase, PressPick, PressStart, ResolveFor, Sense, Shape, Winner, count_clicks, resolve,
 };
 use craft_keymap::Mods;
 use craft_theme::HitSizes;
 use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, TouchId, TouchPhase, Vec2, ViewportId};
 use smallvec::SmallVec;
 use std::sync::Arc;
+
+pub use crate::runtime::egui::input_filter::{RecordedClick, record_clicks, take_recorded_clicks};
 
 /// The key of a container's move band, the part a press-drag moves its layer or window by (the body step declares
 /// it). The press winners give it no drag from under a control over it ([`PressWinners`]).
@@ -75,6 +77,9 @@ pub struct PointerFrame {
     pub time: f64,
     /// The device.
     pub kind: PointerKind,
+    /// The device identified by the platform. `None` is unknown: in particular, the legacy
+    /// mouse fallback in `kind` does not prove a mouse when a tablet hook is unavailable.
+    pub verified_kind: Option<PointerKind>,
     /// Pressure and tilt of the current contact.
     pub sample: Option<PointerSample>,
     /// The two-finger gesture.
@@ -179,6 +184,8 @@ pub(crate) struct Memory {
     taps: Taps,
     /// Where the pointer's last move went, until the pointer leaves the window.
     last_move: Option<Pos2>,
+    /// The pass whose move changed position or entered the viewport.
+    position_changed: Option<u64>,
 }
 
 /// What one pass's finger events made of the touch.
@@ -316,13 +323,21 @@ pub(crate) struct Shapes {
     /// Every id components registered or made in the running pass: the roots, their egui widgets and the widgets made
     /// for their text and editor parts (`made_by_component`).
     this_made: IdSet,
+    /// The components a context request opens a menu on in the running pass ([`takes_context_clicks`]): their own
+    /// shapes sense `Sense::CONTEXT_CLICK` once the pass's record turns into `last`.
+    this_context: IdSet,
     /// The layers' own egui widgets (an overlay `Area`'s, which senses a click where nothing on the layer does) in the
     /// running pass and the last: such a widget lies under every widget and shape on its layer and stands for none.
     this_grounds: IdSet,
     last_grounds: IdSet,
+    /// The components of the running pass and the last that are controls but take no press now (disabled, loading).
+    this_idle_controls: IdSet,
+    last_idle_controls: IdSet,
     /// The screen rects the running pass's components follow the pointer in ([`follows_pointer`]): a move there runs a
     /// pass whatever lies under it.
     this_follows: Vec<Rect>,
+    /// The layers the running pass lets the pointer through ([`pass_through`]), made click-through at its end.
+    this_through: SmallVec<[Layer; 2]>,
     /// The viewport's shown, interactable layers as its last finished pass left them, bottom first, each with its
     /// screen rect and whether egui's modal gate lets it take input, and the top modal layer ([`end_pass`]): where the
     /// pointer-move gate finds the layer under a point of a window other than the one egui's memory reads.
@@ -346,6 +361,8 @@ pub(crate) struct Shapes {
     tap_taken: bool,
     /// Parts holding a press at the start of this pass, before enclosing arenas process its release.
     pressed_parts: Vec<(Id, PartRef)>,
+    /// The component whose primary press is captured at the start of this pass.
+    primary_press_owner: Option<Id>,
     /// What lies under another point a press asked for in the pass, with its targets: every root asks for the same
     /// press.
     winner: Option<(Pos2, PressTargets, PointerButton, Mods, Under)>,
@@ -384,8 +401,16 @@ impl Shapes {
     /// the record `last` held becomes the running pass's, each root emptied in place.
     fn turn(&mut self) {
         let mut finished = std::mem::take(&mut self.this);
+        let context = &self.this_context;
         finished.retain(|_, roots| {
             roots.retain(|_, entry| entry.live);
+            if !context.is_empty() {
+                for shape in roots.values_mut().flat_map(|entry| &mut entry.shapes) {
+                    if shape.part.is_none() && context.contains(&shape.owner) {
+                        shape.sense.insert(craft_behavior::Sense::CONTEXT_CLICK);
+                    }
+                }
+            }
             // A layer that now shows few roots does not keep a large table forever.
             let keep = roots.len().max(8).saturating_mul(4);
             if roots.capacity() > keep {
@@ -393,6 +418,7 @@ impl Shapes {
             }
             !roots.is_empty()
         });
+        self.this_context.clear();
         let mut next = std::mem::replace(&mut self.last, finished);
         for roots in next.values_mut() {
             roots.values_mut().for_each(RootRecord::reset);
@@ -435,11 +461,13 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             None => memory.egui_held_press = None,
         }
         // A move stirs the pass when it goes somewhere other than the last move, or carries a pen or touch reading. A
-        // move that repeats the pointer's position does not.
+        // move that repeats the pointer's position without a new reading does not.
         let mut moved = false;
+        let mut position_changed = false;
         for event in &read.events {
             match event {
                 PointerEvent::Moved { at, sample, .. } => {
+                    position_changed |= memory.last_move != Some(*at);
                     moved |= memory.last_move != Some(*at) || sample.is_some();
                     memory.last_move = Some(*at);
                 }
@@ -447,6 +475,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 _ => {}
             }
         }
+        memory.position_changed = position_changed.then_some(pass_nr);
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
@@ -514,8 +543,11 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         multi_tap: tap,
         time: read.time,
         kind: read.kind,
+        verified_kind: read.verified_kind,
         sample: read.sample,
-        multi_touch: read.multi_touch.map(|(translation, zoom, rotation, center)| MultiTouch::new(translation, zoom, rotation, center)),
+        multi_touch: read
+            .multi_touch
+            .map(|(translation, zoom, rotation, center, fingers)| MultiTouch::new(translation, zoom, rotation, center).fingers(fingers)),
         scroll,
         zoom: wheel_zoom,
         rotation: read.rotation,
@@ -541,7 +573,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     // brings pointer events.
     if let Some(frame) = &pass_pointer.frame {
         inputs::observe(ctx, Input::Modifiers, frame.mods);
-        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down));
+        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down, frame.verified_kind));
         let events = frame.delta != Vec2::ZERO
             || frame.press.is_some()
             || frame.release.is_some()
@@ -580,6 +612,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.this_parents.clear();
         shapes.running.clear();
         shapes.this_follows.clear();
+        shapes.this_through.clear();
+        std::mem::swap(&mut shapes.last_idle_controls, &mut shapes.this_idle_controls);
+        shapes.this_idle_controls.clear();
         shapes.next = 0;
         shapes.hover = None;
         shapes.winner = None;
@@ -605,6 +640,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.hover_widgets = hover_widgets;
         shapes.captured = captured;
         shapes.pressed_parts.clear();
+        shapes.primary_press_owner = None;
     });
     // A press of the pass that is still held records the component it went down on and the ones that component ran
     // inside, over the same record the press resolves over, so later passes need not resolve it again.
@@ -661,10 +697,18 @@ fn note_parent(ctx: &Context, (child, parent): (Id, Id)) {
     });
 }
 
-/// The parts holding a press at the start of the running pass: the press arenas set them from the begin hook
-/// (`frame::register_begin_hook`), before an enclosing arena processes a release.
-pub(crate) fn set_pressed_parts(ctx: &Context, parts: Vec<(Id, PartRef)>) {
-    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| shapes.pressed_parts = parts);
+/// The parts holding a press at the start of the running pass, and the component that holds the primary one: the press
+/// arenas set them from the begin hook (`frame::register_begin_hook`), before an enclosing arena processes a release.
+pub(crate) fn set_pressed_parts(ctx: &Context, parts: Vec<(Id, PartRef)>, primary_owner: Option<Id>) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        shapes.pressed_parts = parts;
+        shapes.primary_press_owner = primary_owner;
+    });
+}
+
+/// The component whose primary press is captured as the running pass starts.
+pub(crate) fn primary_press_owner(ctx: &Context) -> Option<Id> {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| shapes.primary_press_owner)
 }
 
 /// The modifiers `held` with the app's `latched` ones added, field by field: `Mods` has no operator for it.
@@ -730,6 +774,20 @@ pub fn frame(ctx: &Context) -> PointerFrame {
     frame_raw(ctx)
 }
 
+/// Whether a move changed position or entered the viewport in this pass. Repeated positions, key and button
+/// events without movement, and reruns are false. A tracked pointer input, like [`frame`].
+/// A memoized view that reads true runs again next pass to observe the cleared flag; idle false reads may replay.
+pub fn position_changed(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, Input::Pointer);
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let changed = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.position_changed == Some(pass_nr));
+    if changed {
+        crate::runtime::replay::note_unsettled(ctx);
+    }
+    changed
+}
+
 /// The modifiers held in the running pass, with the latched ones (`PointerFrame::mods`). A tracked input: a memoized
 /// view that reads them runs when they change, and only then.
 pub fn mods(ctx: &Context) -> Mods {
@@ -747,6 +805,28 @@ pub struct PressState {
     pub press: Option<PressStart>,
     /// The button released in the pass (`PointerFrame::release`).
     pub release: Option<PointerButton>,
+}
+
+/// The buttons held in any open window: the OR of every live viewport's pass record. For app waits; components read
+/// [`press_state`]. A tracked input (`Input::Press`).
+pub fn held_in_any_window(ctx: &Context) -> Buttons {
+    crate::runtime::replay::note_input(ctx, Input::Press);
+    let mut held = Buttons::empty();
+    PerViewport::<Stamped<Arc<PassPointer>>>::each(ctx, |record| {
+        held |= record.value().frame.as_ref().map_or(Buttons::empty(), |frame| frame.buttons);
+    });
+    held
+}
+
+/// True while any live viewport's pass record holds a pointer position: the OR of the per-viewport records
+/// [`held_in_any_window`] reads. Filled from the OS enter and leave events on every platform.
+pub fn over_any_window(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, Input::Pointer);
+    let mut over = false;
+    PerViewport::<Stamped<Arc<PassPointer>>>::each(ctx, |record| {
+        over |= record.value().frame.as_ref().is_some_and(|frame| frame.pos.is_some());
+    });
+    over
 }
 
 /// The press state of the running pass. A tracked input (`Input::Press`): a memoized view that reads it runs on a
@@ -788,6 +868,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         multi_tap: None,
         time: 0.0,
         kind: PointerKind::Mouse,
+        verified_kind: None,
         sample: None,
         multi_touch: None,
         scroll: Vec2::ZERO,
@@ -856,8 +937,8 @@ pub(crate) fn cancel_open_press_of(ctx: &Context, viewport: ViewportId, owner: I
     cancel.is_some_and(|cancel| cancel(ctx, viewport, owner, reason))
 }
 
-/// Whether a press of the running viewport is open, in an arena or on a container's own surface: Escape cancels it
-/// before anything else.
+/// Whether a press of the running viewport is open, in an arena, on a container's own surface, or on a selection
+/// part: Escape cancels it before anything else. A released selection press awaiting delivery is already complete.
 pub(crate) fn press_captured(ctx: &Context) -> bool {
     press_captured_in(ctx, pass::current_viewport(ctx))
 }
@@ -866,7 +947,9 @@ pub(crate) fn press_captured(ctx: &Context) -> bool {
 /// before the viewport's pass runs.
 pub(crate) fn press_captured_in(ctx: &Context, viewport: ViewportId) -> bool {
     let (probe, surface) = PerViewport::<Memory>::with(ctx, viewport, |memory| (memory.press_probe, memory.surface_held));
-    surface.is_some() || probe.is_some_and(|probe| probe(ctx, viewport))
+    surface.is_some()
+        || probe.is_some_and(|probe| probe(ctx, viewport))
+        || PerViewport::<TextClicks>::with(ctx, viewport, |clicks| clicks.by_widget.values().any(TextClick::captured))
 }
 
 /// Records that a container holds a press on its own surface in the running pass, so the press counts as captured
@@ -944,6 +1027,16 @@ pub(crate) fn add_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, r
     extend_shapes_in(ctx, viewport, layer, root, clip, shapes);
 }
 
+/// Records that a context request on the component `id` opens a menu in the running pass: its own shapes then take a
+/// secondary press as a part that senses `Sense::CONTEXT_CLICK` does, so a right press on it is its own and not that of
+/// a container under it (a list row asking for the row's menu). Applied when the pass's record turns, so the opener may
+/// run before or after the component registers its shapes.
+pub(crate) fn takes_context_clicks(ctx: &Context, id: Id) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.this_context.insert(id);
+    });
+}
+
 /// Replay already holds an immutable journal: copy directly into this pass's root
 /// instead of collecting another temporary vector or journaling the replay again.
 fn replay_shapes(ctx: &Context, layer: Layer, root: Id, clip: Rect, shapes: &[Shape<Id>]) {
@@ -986,6 +1079,20 @@ pub(crate) fn record_layer_widget(ctx: &Context, widget: Id) {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         record.this_grounds.insert(widget);
     });
+}
+
+/// Records that the component `id` is a control that takes no press now (disabled, loading): its shapes only hover,
+/// yet they cover what lies beneath them.
+pub(crate) fn record_idle_control(ctx: &Context, id: Id) {
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| record_idle_control(ctx, id));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.this_idle_controls.insert(id);
+    });
+}
+
+/// Whether last pass showed the component `id` as a control that takes no press ([`record_idle_control`]).
+pub(crate) fn idle_control(ctx: &Context, id: Id) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_idle_controls.contains(&id))
 }
 
 /// Holds `rect` on `ui`'s layer for the root `id`: a shape there takes a click and a drag, so the roots registered on
@@ -1041,6 +1148,25 @@ pub(crate) fn follows_part(ctx: &Context, layer: Layer, rect: Rect) {
     follows_pointer(ctx, areas::layer_to_screen(ctx, layer) * rect.expand2(grow));
 }
 
+/// Lets the pointer through `layers` from the next hit test on, while the running code asks it in every pass: egui's
+/// hit test and the runtime's resolution of what lies under a point skip those layers, so a press there lands on what
+/// lies beneath them, and none of their components or egui widgets takes it. A pick tool over a picture of an
+/// interface asks it for the picture's floating windows and popups, so a click on them reaches the tool on the
+/// picture's own layer. It holds per layer, not per rect: where one of `layers` reaches past the picture, the pointer
+/// passes there too. A replay of the run asks it again; a measure pass asks nothing.
+///
+/// The hit facts of a pass are those of the pass before: the layers are made click-through at the end of the pass
+/// that asks, after every layer has shown, and each layer's host writes its own input state again when it shows, so a
+/// layer no pass asks for takes the pointer again from the next hit test.
+pub fn pass_through(ctx: &Context, layers: &[areas::LayerKey]) {
+    if layers.is_empty() || !crate::runtime::measure::effect(ctx, "pointer::pass_through") {
+        return;
+    }
+    let layers: SmallVec<[Layer; 2]> = SmallVec::from_slice(layers);
+    crate::runtime::replay::journal(ctx, || layers.clone(), |ctx, layers| pass_through(ctx, layers));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.this_through.extend(layers));
+}
+
 /// Lets a pointer move run no pass when nothing it would change differs: egui's gate
 /// ([`egui::Context::set_pointer_move_gate`]) answers [`move_needs_pass`]. An app opts in once; without it every move
 /// runs a pass.
@@ -1053,6 +1179,8 @@ pub fn gate_pointer_moves(ctx: &Context) {
 /// The end hook: keeps the running viewport's layers for [`move_needs_pass`], which egui asks between passes, when its
 /// memory reads only the main window's areas.
 pub(crate) fn end_pass(ctx: &Context) {
+    let through = PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| std::mem::take(&mut record.this_through));
+    areas::pass_pointer_through(ctx, &through);
     let layers = areas::interactive_layers(ctx, None).into_iter().map(|(layer, rect)| (layer, rect, areas::above_modal_layer(ctx, layer))).collect();
     let modal = areas::top_modal_layer(ctx);
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.layers = (layers, modal));
@@ -1271,8 +1399,10 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
     })
 }
 
-/// The bounds of the part `part` of `owner` (the arena root or a member) in last pass's shape record: pointer-only
-/// parts have no access node, so this record is where their place is read.
+/// The bounds of the part `part` of `owner` (the arena root or a member) as the running pass registered it so far, or,
+/// between passes, as the last pass did: pointer-only parts have no access node, so this record is where their place
+/// is read. A run that reads a part it registered gets this pass's place, so what it shows never depends on an earlier
+/// pass.
 pub(crate) fn part_bounds(ctx: &Context, owner: Id, part: craft_behavior::PartRef) -> Option<egui::Rect> {
     owned_part_bounds(ctx, |shape_owner| shape_owner == owner, part)
 }
@@ -1300,7 +1430,7 @@ fn owned_part_bounds(ctx: &Context, owner: impl Fn(Id) -> bool, part: craft_beha
     let viewport = pass::current_viewport(ctx);
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         record
-            .last
+            .this
             .values()
             .flat_map(|roots| roots.values())
             .flat_map(|root| root.shapes.iter().zip(&root.placed))
@@ -1505,6 +1635,15 @@ fn press_winners_with(ctx: &Context, at: Pos2, targets: PressTargets, button: Po
     let found = under.press;
     PerViewport::<Shapes>::with(ctx, viewport, |record| record.winner = Some((at, targets, button, mods, under)));
     found
+}
+
+/// What lies under `at` in the running pass's viewport for a primary press there with egui's press targets `targets`:
+/// the press winners, under the press's captured modifiers, the shape that hovers beside them and the roots there.
+pub(crate) fn under_at(ctx: &Context, at: Pos2, targets: PressTargets) -> Under {
+    let viewport = pass::current_viewport(ctx);
+    let held = frame_raw(ctx).mods;
+    let mods = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.primary_press_mods.unwrap_or(held));
+    find_under(ctx, viewport, at, targets, Some((PointerButton::Primary, mods)))
 }
 
 /// The primary press's owner, or the predicted owner when queried without a primary press in this pass.
@@ -1859,6 +1998,163 @@ fn layer_past_window(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<La
 /// Whether some root registered the egui widget `widget` in `layers`.
 fn registered_in(layers: &LayerRecord, widget: Id) -> bool {
     layers.values().any(|roots| roots.values().any(|root| root.widgets.contains(&widget)))
+}
+
+/// A primary click on a component's selection part.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct SelectionClick {
+    /// The release position in the component's layer space.
+    pub pos: Pos2,
+    /// The modifiers at release, including latched modifiers.
+    pub mods: Mods,
+}
+
+/// The press machines of the component text widgets whose clicks are read ([`text_click`]), by widget.
+#[derive(Default)]
+struct TextClicks {
+    /// The machines for widgets shown in the current or previous pass.
+    by_widget: IdMap<TextClick>,
+}
+
+impl crate::runtime::frame::Stored for TextClicks {}
+
+/// Discards the old viewport's text presses before new input can read them.
+pub(crate) fn clear_text_presses(ctx: &Context, viewport: ViewportId) {
+    let _ = PerViewport::<TextClicks>::with_existing(ctx, viewport, |clicks| clicks.by_widget.clear());
+}
+
+/// One text widget's press machine and what it reported in the pass it last ran in.
+#[derive(Default)]
+struct TextClick {
+    /// The last pass in which the widget was shown.
+    pass: Option<u64>,
+    /// The widget's primary press.
+    machine: PressMachine<Id>,
+    /// The selection set on press, usually a collapsed caret.
+    initial_selection: Option<(usize, usize)>,
+    /// Whether the press changed a Shift selection, extended it on press, or extended it while held.
+    selected: bool,
+    /// The click position and modifiers as they were in the release pass.
+    held_click: Option<SelectionClick>,
+    /// The click reported in `pass`.
+    click: Option<SelectionClick>,
+}
+
+impl TextClick {
+    fn captured(&self) -> bool {
+        self.machine.start().is_some() && !self.machine.release_held()
+    }
+}
+
+/// Steps the widget's primary press once per pass. A release within slop can click at any duration. Changing the
+/// selection on a Shift press, or extending it on a single press or during any held press, cancels the click.
+/// The press also ends if activation becomes unavailable, Escape cancels it, the window loses focus, or the widget
+/// is absent for a pass.
+/// The selections contain the caret and anchor character indices, in that order, before and after the widget runs.
+pub(crate) fn text_click(
+    ctx: &Context,
+    widget: Id,
+    layer: Layer,
+    can_activate: bool,
+    selection_before: Option<(usize, usize)>,
+    selection: Option<(usize, usize)>,
+) -> Option<SelectionClick> {
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    if !can_activate {
+        PerViewport::<TextClicks>::with(ctx, viewport, |clicks| clicks.by_widget.remove(&widget));
+        return None;
+    }
+    let pointer = pass_pointer(ctx);
+    let frame = pointer.frame.as_ref()?;
+    let primary = frame.press.filter(|press| press.button == PointerButton::Primary);
+    let takes =
+        pointer.press_targets.click == Some(widget) && primary.is_some_and(|press| sampler::root_takes_press(ctx, None, layer, press.origin, false));
+    // egui's text widget selects by drag once a press moves past egui's click distance: past the lesser of the two, a
+    // press selects and does not click.
+    let slop = frame.slop.min(crate::runtime::egui::input::max_click_dist(ctx));
+    let extends_on_press = crate::runtime::egui::input::extends_selection_on_press(ctx);
+    let layer_map = areas::layer_map(ctx, layer);
+    let to_layer = |pos| layer_map.map_or(pos, |map| map.to_layer(pos));
+    let primary_release = frame.releases.iter().rfind(|up| up.button == PointerButton::Primary);
+    let release = primary_release.zip(frame.release_mods.of(PointerButton::Primary)).map(|(up, mods)| SelectionClick { pos: to_layer(up.pos), mods });
+    let cancel = cancel_of_pass(ctx);
+    crate::runtime::frame::register_end_sweep(ctx, std::any::TypeId::of::<TextClicks>(), sweep_text_clicks);
+    let input = PassInput::new(&pointer.events, slop, frame.pos.unwrap_or(Pos2::ZERO), pointer.primary_down).delta(frame.delta);
+    let (click, release_held) = PerViewport::<TextClicks>::with(ctx, viewport, |clicks| {
+        let state = clicks.by_widget.entry(widget).or_default();
+        if state.pass == Some(pass_nr) {
+            return (state.click, false);
+        }
+        // A cancelled capture can still owe delivery of a release that already completed.
+        if cancel.is_some() && !state.machine.release_held() {
+            *state = TextClick { pass: Some(pass_nr), ..TextClick::default() };
+            return (None, false);
+        }
+        state.pass = Some(pass_nr);
+        let start = state.machine.start();
+        let was_held = state.machine.release_held();
+        // The selection belongs to the pass's new primary press, if any, even if the
+        // previous press released in this pass.
+        if !was_held && primary.is_none() && start.is_some() {
+            state.selected |= selection != state.initial_selection && selection.is_some_and(|(caret, anchor)| caret != anchor);
+        }
+        let held_click = state.held_click;
+        let reported_release = release.filter(|_| !state.selected);
+        let step = state.machine.step(input, |_, button| {
+            (cancel.is_none() && takes && button == PointerButton::Primary).then(|| PressPick::new(widget, Sense::CLICK | Sense::DRAG))
+        });
+        let new_press = state.machine.start() != start;
+        if new_press {
+            state.initial_selection = selection;
+            // A single press can extend an existing selection immediately. A changed Shift selection also cancels
+            // the click when it collapses to a caret. Other multiple presses establish their word or line selection
+            // as the baseline; extending it later still cancels the click.
+            state.selected = primary.is_some_and(|press| press.clicks == 1 || extends_on_press)
+                && selection != selection_before
+                && selection.is_some_and(|(caret, anchor)| extends_on_press || caret != anchor);
+        }
+        let release_held = state.machine.release_held();
+        if !release_held || !was_held || new_press {
+            state.held_click = release.filter(|_| release_held && !state.selected);
+        }
+        state.click = match step.phase {
+            Some(PressPhase::Release { pos, click: true, .. }) if step.activated == Some(widget) => {
+                if was_held {
+                    held_click
+                } else {
+                    reported_release.map(|release| SelectionClick { pos: to_layer(pos), mods: release.mods })
+                }
+            }
+            _ => None,
+        };
+        (state.click, release_held)
+    });
+    // A release in the pass that still owed the press's first report is reported in the next pass.
+    if release_held {
+        crate::runtime::egui::repaint::request(ctx);
+    }
+    click
+}
+
+/// Drops presses for text widgets that were absent or still held when a cancel reached the pass.
+fn sweep_text_clicks(ctx: &Context) {
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let cancelled = cancel_of_pass(ctx).is_some();
+    PerViewport::<TextClicks>::with(ctx, viewport, |clicks| {
+        clicks.by_widget.retain(|_, state| state.pass == Some(pass_nr) && !(cancelled && state.captured()));
+    });
+}
+
+/// Reads the click of a text widget in the running pass.
+pub(crate) fn reported_text_click(ctx: &Context, widget: Id) -> Option<SelectionClick> {
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    PerViewport::<TextClicks>::with(ctx, viewport, |clicks| {
+        clicks.by_widget.get(&widget).filter(|state| state.pass == Some(pass_nr)).and_then(|state| state.click)
+    })
 }
 
 /// Whether egui gives the latest press to a component's text widget (a focused field's), as `targets` name its

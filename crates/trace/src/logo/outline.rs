@@ -256,9 +256,15 @@ fn styled_fit(p: &[Point], st: &Style, stats: &mut Stats) -> Option<Vec<Cubic>> 
     let mut segs: Vec<Cubic> = Vec::new();
     for (ci, &i0) in corners.iter().enumerate() {
         let i1 = *corners.get((ci + 1) % corners.len())?;
-        let count = if i1 <= i0 { i1 + n - i0 } else { i1 - i0 } + 1;
-        let run: Vec<Point> = (0..count).filter_map(|k| r.get((i0 + k) % n).copied()).collect();
-        fit_run(&run, sg, st, stats, &mut segs);
+        if i1 > i0 {
+            fit_run(r.get(i0..=i1)?, sg, st, stats, &mut segs);
+        } else {
+            // Only the run across the end of the closed outline needs a contiguous copy.
+            let mut run = Vec::with_capacity(n - i0 + i1 + 1);
+            run.extend_from_slice(r.get(i0..)?);
+            run.extend_from_slice(r.get(..=i1)?);
+            fit_run(&run, sg, st, stats, &mut segs);
+        }
     }
     (!segs.is_empty()).then_some(segs)
 }

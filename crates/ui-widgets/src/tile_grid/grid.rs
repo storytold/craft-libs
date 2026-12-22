@@ -449,7 +449,13 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The section editor placed by the collection in this pass.
     renaming_group: Option<usize>,
     events: Vec<GridEvent<K>>,
+    /// Shows `body` below the last tile and tail row inside the grid's scroll (`Collection::show_tail_body`).
+    #[prop(must_use, boxed = "FnMut(&mut Ui) + 'a")]
+    tail_body: Option<TailBody<'a>>,
 }
+
+/// The body a grid or a list shows below its tail rows.
+pub(crate) type TailBody<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// How the groups of a grid or a list are set apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
@@ -580,6 +586,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             tail_clicked: Vec::new(),
             renaming_group: None,
             events: Vec::new(),
+            tail_body: None,
         }
         .label(label)
     }
@@ -928,7 +935,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             focus: cx.focus_look(),
             pinned: cx.color(cx.tokens.color.surface.panel),
             header: ListRow::style(cx, ListRow::new(Label::default()).heading().style_key()),
-            insert: cx.color(cx.tokens.color.accent.solid),
+            insert: cx.color(cx.tokens.color.accent.indicator),
             insert_idle: cx.color(cx.tokens.color.text.muted),
             insert_width: cx.tokens.size.icon.lg,
         }
@@ -1483,7 +1490,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         !on_tail && !past_tail && self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
     }
 
+    fn has_tail_body(&self) -> bool {
+        self.tail_body.is_some()
+    }
+
+    fn show_tail_body(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.tail_body.as_mut() {
+            body(ui);
+        }
+    }
+
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 }

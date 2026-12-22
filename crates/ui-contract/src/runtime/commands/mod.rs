@@ -33,19 +33,21 @@ pub use board::note_unfocused_keys_layer;
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::take as take_for_instance;
-pub use board::take_key_fired;
-pub(crate) use board::{app_runs_now, runs_now};
+#[doc(hidden)]
+pub use board::{
+    FollowHeld, HeldDown, HeldRuns, bound_around, follow_held, held_down, keymap_generation, note_held_runs, publish_around, take_around,
+};
+pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
-#[doc(hidden)]
-pub use board::{bound_around, held_down, keymap_generation, publish_around, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
 pub(crate) use board::{fire_bound, fire_resolved, resolve_bound, resolve_scoped};
 pub(crate) use board::{keymap_built, queued_for};
+pub use board::{take_key_fired, take_leading_key_fired};
 
 use crate::contract::{MemoKey, MemoProps, PlainData, Revision, Tracked};
 use crate::runtime::egui::areas::{self, LayerKey};
@@ -406,7 +408,8 @@ impl CommandState {
         self.flags
     }
 
-    pub(crate) fn title_ref(&self) -> Option<&Arc<str>> {
+    /// The title that replaces the command's label while the state is in force ("Undo Typing"), if any.
+    pub fn title_ref(&self) -> Option<&Arc<str>> {
         self.title.as_ref()
     }
 
@@ -427,7 +430,7 @@ impl CommandState {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ResolvedCommand {
-    /// The state's title, else the command's label, else its id.
+    /// The state's title, else the command's label in the host's language (the label is the English key), else its id.
     pub label: Arc<str>,
     /// The command's catalogue label (the registry's), whatever title the state sets; `None` for a command the
     /// registry does not define.

@@ -12,7 +12,8 @@ use kurbo::{CubicBez, ParamCurveNearest, Vec2};
 const MAX_DEPTH: usize = 14;
 
 fn chord(p: &[Point]) -> Vec<f64> {
-    let mut d = vec![0.0];
+    let mut d = Vec::with_capacity(p.len().max(1));
+    d.push(0.0);
     for w in p.windows(2) {
         d.push(d.last().copied().unwrap_or(0.0) + w[0].distance(w[1]));
     }
@@ -47,19 +48,19 @@ fn fit_one(p: &[Point], u: &[f64], t1: Vec2, t2: Vec2) -> Option<Cubic> {
     Some([p0, p0 + t1 * al, p3 + t2 * ar, p3])
 }
 
-fn reparam(c: &Cubic, p: &[Point], u: &[f64]) -> Vec<f64> {
-    p.iter()
-        .zip(u)
-        .map(|(q, &t)| {
-            let s = 1.0 - t;
-            let d = bez(c, t) - *q;
-            let (v0, v1, v2) = (c[1] - c[0], c[2] - c[1], c[3] - c[2]);
-            let d1 = (v0 * (s * s) + v1 * (2.0 * s * t) + v2 * (t * t)) * 3.0;
-            let d2 = ((v1 - v0) * s + (v2 - v1) * t) * 6.0;
-            let den = d1.dot(d1) + d.dot(d2);
-            if den.abs() > 1e-12 { (t - d.dot(d1) / den).clamp(0.0, 1.0) } else { t }
-        })
-        .collect()
+fn reparam(c: &Cubic, p: &[Point], u: &mut [f64]) {
+    let (v0, v1, v2) = (c[1] - c[0], c[2] - c[1], c[3] - c[2]);
+    for (q, parameter) in p.iter().zip(u) {
+        let t = *parameter;
+        let s = 1.0 - t;
+        let d = bez(c, t) - *q;
+        let d1 = (v0 * (s * s) + v1 * (2.0 * s * t) + v2 * (t * t)) * 3.0;
+        let d2 = ((v1 - v0) * s + (v2 - v1) * t) * 6.0;
+        let den = d1.dot(d1) + d.dot(d2);
+        if den.abs() > 1e-12 {
+            *parameter = (t - d.dot(d1) / den).clamp(0.0, 1.0);
+        }
+    }
 }
 
 fn max_err(c: &Cubic, p: &[Point], u: &[f64]) -> (f64, usize) {
@@ -98,7 +99,7 @@ fn rec(p: &[Point], t1: Vec2, t2: Vec2, tol: f64, depth: usize, out: &mut Vec<Cu
         if e > tol * 6.0 {
             break;
         }
-        u = reparam(&c, p, &u);
+        reparam(&c, p, &mut u);
         match fit_one(p, &u, t1, t2) {
             Some(n) => c = n,
             None => break,
@@ -111,6 +112,7 @@ fn rec(p: &[Point], t1: Vec2, t2: Vec2, tol: f64, depth: usize, out: &mut Vec<Cu
         out.push(c);
         return;
     }
+    drop(u);
     let s = if short {
         split.clamp(1, p.len() - 2)
     } else if capped {
