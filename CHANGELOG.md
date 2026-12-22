@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: character styles in Word `.doc` files
+
+- Text in a character style (Hyperlink, Strong, Emphasis or your own) opens with that style and its look, in Word 97-2003 and Word 6/95 files. It opened plain, in no style.
+- Text made not bold (or not italic, and so on) inside a bold paragraph style opens as not bold. It opened bold.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

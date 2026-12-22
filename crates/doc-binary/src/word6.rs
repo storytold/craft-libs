@@ -94,6 +94,8 @@ const MAX_STYLE_DEPTH: usize = 16;
 /// Character sprms read, by Word 6.0/95 opcode. Each one was matched against Word's own reading of
 /// the corpus files (the `.docx` it saves from them).
 mod chp {
+    /// The character style: a 2-byte index into the stylesheet.
+    pub(super) const STYLE: u8 = 0x50;
     /// Bold, a toggle (0 off, 1 on, 0x80 as the style, 0x81 the opposite of the style).
     pub(super) const BOLD: u8 = 0x55;
     /// Italic, a toggle.
@@ -145,6 +147,7 @@ mod pap {
 
 /// Word 97 opcodes the translations produce ([MS-DOC] §2.6).
 mod w97 {
+    pub(super) const C_ISTD: u16 = 0x4A30;
     pub(super) const C_BOLD: u16 = 0x0835;
     pub(super) const C_ITALIC: u16 = 0x0836;
     pub(super) const C_SMALL_CAPS: u16 = 0x083A;
@@ -555,6 +558,7 @@ fn translate_chp(grpprl: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for (op, v) in sprms(grpprl) {
         match op {
+            chp::STYLE => prl(&mut out, w97::C_ISTD, v),
             chp::BOLD => prl(&mut out, w97::C_BOLD, v),
             chp::ITALIC => prl(&mut out, w97::C_ITALIC, v),
             chp::SMALL_CAPS => prl(&mut out, w97::C_SMALL_CAPS, v),

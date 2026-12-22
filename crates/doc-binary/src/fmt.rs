@@ -31,7 +31,7 @@ const C_FTC0: u16 = 0x4A4F; // font index (ASCII)
 const C_FTC1: u16 = 0x4A50; // East Asian font index (sprmCRgFtc1)
 const C_FTC_BI: u16 = 0x4A5E; // complex-script font index (sprmCFtcBi)
 const C_HIGHLIGHT: u16 = 0x2A0C;
-const C_ISTD: u16 = 0x4A30; // character style
+pub(crate) const C_ISTD: u16 = 0x4A30; // character style
 
 // Paragraph sprms ([MS-DOC] §2.6.2).
 const P_JC: u16 = 0x2461;
@@ -211,6 +211,19 @@ fn set(props: &mut Option<bool>, t: Toggle, base: bool) {
     });
 }
 
+/// The toggles of a paragraph style with those of a character style over it: one that both turn on
+/// is off, as Word shows a bold character style in a bold heading.
+pub(crate) fn with_toggles(mut para: CharProps, chr: &CharProps) -> CharProps {
+    let mix = |p: &mut Option<bool>, c: Option<bool>| *p = Some(p.unwrap_or(false) != c.unwrap_or(false));
+    mix(&mut para.bold, chr.bold);
+    mix(&mut para.italic, chr.italic);
+    mix(&mut para.strike, chr.strike);
+    mix(&mut para.small_caps, chr.small_caps);
+    mix(&mut para.caps, chr.caps);
+    mix(&mut para.hidden, chr.hidden);
+    para
+}
+
 /// Apply a character-property sprm. `base` carries the style-inherited values so toggle
 /// operands can invert them; `fonts` maps sprmCRgFtc0 indices to names.
 pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: &[String]) {
@@ -321,7 +334,7 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
                 p.highlight = Some(*h);
             }
         }
-        C_ISTD => {} // resolved separately through the style table
+        C_ISTD => {} // the walk reads it: a style has no character style of its own
         _ => {}
     }
 }

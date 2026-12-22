@@ -755,3 +755,18 @@ proptest! {
         let _ = read(&cfb_file(&[("WordDocument", &w[..n.min(w.len())])]));
     }
 }
+
+#[test]
+fn a_run_keeps_its_character_style() {
+    // 0x50 is Word 97's sprmCIstd, a 2-byte style index.
+    let styles = [
+        Some(Std { sti: 0, sgc: 1, base: 0x0FFF, name: "Normal", ..Default::default() }),
+        Some(Std { sti: 0x0FFE, sgc: 2, base: 0x0FFF, name: "Slanted", chpx: &[0x56, 0x01], ..Default::default() }),
+    ];
+    let runs: &[(u32, u32, &[u8])] = &[(0, 1, &[]), (1, 2, &[0x50, 0x01, 0x00]), (2, 4, &[])];
+    let doc = read(&word6_file(&Doc6 { text: b"abc\r", styles: &styles, runs, ..Default::default() })).expect("opens");
+    let p = first_para(&doc);
+    let shown = |i| doc.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(i)).italic;
+    assert_eq!(p.props_of_char(1).style.as_deref(), Some("Slanted"));
+    assert_eq!([shown(0), shown(1), shown(2)], [false, true, false]);
+}

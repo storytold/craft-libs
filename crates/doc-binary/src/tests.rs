@@ -11,6 +11,7 @@ mod drawing;
 mod encrypted;
 mod metadata;
 mod paragraph_shading;
+mod run_styles;
 mod section_page_numbers;
 mod word6;
 
@@ -3340,14 +3341,13 @@ fn a_large_prc_is_interpreted_once_per_formatting_change() {
 /// is skipped (the text keeps its CHPX formatting).
 #[test]
 fn prm_grpprls_past_the_work_budget_are_skipped() {
-    use craft_wordmodel::props::CharProps;
     let g = grpprl(&[(0x0835, &[0x01])]);
     let work = super::Work::new(g.len() as u64 + 1);
-    let base = CharProps::default();
+    let styles = super::RunStyles::default();
     let revs = crate::rmark::Revisions::none();
-    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
+    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &styles, &work, &revs);
     assert_eq!(first.bold, Some(true));
-    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
+    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &styles, &work, &revs);
     assert_eq!(second.bold, None);
     assert_eq!(work.left.get(), 1);
     assert_eq!(work.dropped(), [super::Cost::Formatting]);

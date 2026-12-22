@@ -174,6 +174,8 @@ const C_SYMBOL: u16 = 0x6A09;
 /// `sprmPIlvl` / `sprmPIlfo`: the paragraph's list level and list.
 const P_ILVL: u16 = 0x260A;
 const P_ILFO: u16 = 0x460B;
+/// The `stk` of a character style ([MS-DOC] §2.9.260).
+const STK_CHARACTER: u8 = 2;
 
 /// Errors from reading a Word 97-2003 binary file.
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
@@ -615,6 +617,38 @@ struct WalkCtx<'a> {
 }
 
 impl WalkCtx<'_> {
+    /// The id of style `istd`, when the stylesheet has it.
+    fn style_name(&self, istd: u16) -> Option<String> {
+        self.raw_styles.get(usize::from(istd)).filter(|s| !s.name.is_empty()).map(|s| fmt::style_id(&s.name))
+    }
+
+    fn run_styles<'s>(&'s self, para: Option<&'s str>) -> RunStyles<'s> {
+        RunStyles { raw: self.raw_styles, sheet: Some(self.sheet), para }
+    }
+
+    /// Whether `c` at `cp` ends a paragraph: a paragraph or cell mark, or the section mark (0x0C)
+    /// at a section's end, which is that section's last paragraph mark.
+    fn ends_paragraph(&self, c: char, cp: u32) -> bool {
+        matches!(c, '\r' | '\u{7}') || c == '\u{C}' && self.sect_ends.binary_search(&cp.saturating_add(1)).is_ok()
+    }
+
+    /// The CP after the mark of the paragraph that `cp` is in, and the paragraph's style, which
+    /// only its mark tells. A walk asks once a paragraph, so this reads no text more often than
+    /// the walk itself does.
+    fn style_ahead(&self, mut cp: u32, cp_end: u32) -> (u32, Option<String>) {
+        while cp < cp_end {
+            match self.pieces.char_at(self.word, cp) {
+                Ok((c, _)) if self.ends_paragraph(c, cp) => {
+                    let (istd, _) = self.papx_bins.papx(self.word, self.pieces.fc_of_cp(cp).unwrap_or(0));
+                    return (cp.saturating_add(1), self.style_name(istd));
+                }
+                Ok((_, units)) => cp = cp.saturating_add(units),
+                Err(next) => cp = next,
+            }
+        }
+        (cp_end, None)
+    }
+
     fn check_budgets(&self) -> Result<(), DocbinError> {
         if self.paragraphs.exceeded.get() {
             return Err(self.paragraphs.limit_error());
@@ -837,7 +871,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     // Field assembly state: instruction characters are swallowed, the result is kept until
     // the end character, then emitted as one object (hyperlinks keep their result text).
     let mut field: Option<FieldBuild> = None;
-    let mut fmt = FmtState::default();
+    let mut fmt = FmtState { cp_end, ..Default::default() };
     while cp < cp_end {
         marks.emit_through(cp, &mut pb);
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
@@ -852,10 +886,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         if !ctx.chars.spend() {
             break;
         }
-        // A section mark (0x0C) at a section's end is that section's last paragraph mark.
-        let section_mark = c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
         match c {
-            '\r' | '\u{7}' | '\u{C}' if c != '\u{C}' || section_mark => {
+            c if ctx.ends_paragraph(c, cp) => {
                 if !ctx.paragraphs.spend() {
                     break;
                 }
@@ -877,8 +909,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     combined = v;
                     &combined
                 };
-                if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
-                    pb.props.style = Some(fmt::style_id(&st.name));
+                if let Some(id) = ctx.style_name(istd) {
+                    pb.props.style = Some(id);
                 }
                 let mut row = table::decode_with_revs(papx, Some(ctx.revs));
                 row.cell_mark = c == '\u{7}';
@@ -888,7 +920,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 apply_para_sprms(&mut pb.props, papx, ctx.revs);
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
-                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                let styles = ctx.run_styles(pb.props.style.as_deref());
+                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &styles, ctx.work, ctx.revs);
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
                     para: Paragraph {
@@ -946,7 +979,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         // Every anchor of a picture gets its own copy of the alt text; the
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
-                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                        let styles = ctx.run_styles(None);
+                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &styles, ctx.work, ctx.revs);
                         pb.push('\u{FFFC}', props);
                         pb.objects.push(InlineObject::Image {
                             media: p.key.clone(),
@@ -1154,19 +1188,14 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
     };
     let grpprl = run.grpprl;
     let prm = span.map_or(0, |s| s.prm());
-    let style = pb.props.style.as_deref();
+    if cp >= st.para_end {
+        (st.para_end, st.para_style) = ctx.style_ahead(cp, st.cp_end);
+    }
+    let style = st.para_style.as_deref();
     let hit = st.memo.as_ref().is_some_and(|m| std::ptr::eq(m.chpx, grpprl) && m.prm == prm && m.style.as_deref() == style);
     if !hit {
-        let default;
-        let base = match style.and_then(|id| ctx.sheet.get(id)) {
-            Some(sty) => &sty.chr,
-            None => {
-                default = CharProps::default();
-                &default
-            }
-        };
         let piece_prm = ctx.pieces.piece_prm(cp);
-        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs);
+        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, &ctx.run_styles(style), ctx.work, ctx.revs);
         st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
         st.generation += 1;
     }
@@ -1209,6 +1238,41 @@ struct FmtState<'a> {
     memo: Option<FmtMemo<'a>>,
     /// Counts the memo's replacements, so equal values mean the same properties.
     generation: u64,
+    /// Where the walk ends.
+    cp_end: u32,
+    /// The style of the paragraph the last character was in, and the CP after its mark.
+    para_style: Option<String>,
+    para_end: u32,
+}
+
+/// The styles a run's own formatting is over: what a toggle that says "the opposite of the
+/// style" is the opposite of.
+#[derive(Clone, Copy, Default)]
+struct RunStyles<'a> {
+    raw: &'a [stsh::RawStyle],
+    sheet: Option<&'a StyleSheet>,
+    /// The paragraph's style id.
+    para: Option<&'a str>,
+}
+
+impl RunStyles<'_> {
+    /// The id of the character style a `sprmCIstd` names; `None` for the default paragraph font.
+    fn character(&self, prl: &Prl<'_>) -> Option<String> {
+        let &[lo, hi, ..] = prl.operand else { return None };
+        let st = self.raw.get(usize::from(u16::from_le_bytes([lo, hi])))?;
+        let named = st.stk == STK_CHARACTER && !st.name.is_empty() && !st.name.trim().eq_ignore_ascii_case("default paragraph font");
+        named.then(|| fmt::style_id(&st.name))
+    }
+
+    /// The toggles of the paragraph's style with those of the `character` style.
+    fn toggles(&self, character: Option<&str>) -> CharProps {
+        let chr = |id: Option<&str>| id.and_then(|id| self.sheet?.get(id)).map(|s| s.chr.clone()).unwrap_or_default();
+        let base = chr(self.para);
+        match character {
+            Some(id) => fmt::with_toggles(base, &chr(Some(id))),
+            None => base,
+        }
+    }
 }
 
 /// The last character formatting resolved, reused while the CHPX, the piece's Prm and the
@@ -1297,8 +1361,9 @@ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], 
 
 /// Character props from a CHPX grpprl and a piece's Prm, including tracked insertions,
 /// deletions, and formatting revisions (`sprmCWall` + `sprmCPropRMark`).
-fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions) -> CharProps {
-    let mut p = base.clone();
+fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], styles: &RunStyles<'_>, work: &Work, revs: &rmark::Revisions) -> CharProps {
+    let mut p = CharProps::default();
+    let mut base = styles.toggles(None);
     let mut old: Option<CharProps> = None;
     let mut prop_rmark = rmark::PropRMark::default();
     let mut apply = |prl: &Prl<'_>| {
@@ -1308,7 +1373,11 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: 
         match prl.op {
             rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
             rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
-            _ => fmt::apply_char(&mut p, prl, base, fonts),
+            fmt::C_ISTD => {
+                p.style = styles.character(prl);
+                base = styles.toggles(p.style.as_deref());
+            }
+            _ => fmt::apply_char(&mut p, prl, &base, fonts),
         }
     };
     for prl in sprm::iter(grpprl) {
