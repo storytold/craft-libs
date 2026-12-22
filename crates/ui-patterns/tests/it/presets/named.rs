@@ -74,6 +74,36 @@ fn f2_on_the_picker_renames_a_user_preset_and_enter_reports_the_name() {
     );
 }
 
+/// A rename prompt closes once its preset left the list, so it cannot rename a preset deleted from outside the row.
+#[trial]
+fn a_rename_prompt_closes_when_its_preset_leaves_the_list() {
+    let gone = Rc::new(std::cell::Cell::new(false));
+    let leaves = gone.clone();
+    let mut value = Some(MINE);
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = PresetSource::new(
+            leaves.get(),
+            PresetFns::new(|gone: &bool, _| {
+                let mut rows = vec![PresetRow::item(LINEAR, "Linear", 0)];
+                if !gone {
+                    rows.push(PresetRow::item(MINE, "Mine", 0));
+                }
+                rows
+            }),
+        );
+        let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
+        let _ = NamedPresetRow::new("Contour preset", picker).built_in(|key| *key == LINEAR).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    assert_eq!(fixture.by_role(Role::TEXT_INPUT).len(), 1, "F2 opened the prompt");
+    gone.set(true);
+    fixture.idle(4);
+    assert!(fixture.by_role(Role::TEXT_INPUT).is_empty(), "the prompt of the deleted preset closed");
+}
+
 /// Every style keys Save and Delete the same way, and the prompt's field and OK appear under the row's key once open.
 /// The file entries shown on the row are keyed apart from Save (New…), each once.
 #[trial]

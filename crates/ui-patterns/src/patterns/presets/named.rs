@@ -351,6 +351,10 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 picker = Some(shown.display_name(words.built_in.fill(&[("name", row.label.as_str())])));
             }
             let naming = body.memory::<Option<Draft<K>>>();
+            // A rename whose preset left the list has nothing to rename: the host deleted it, whoever asked for that.
+            if naming.as_ref().and_then(|draft| draft.target.as_ref()).is_some_and(|target| !rows.iter().any(|row| row.key == *target)) {
+                *naming = None;
+            }
             // `Icons` draws the prompt on its own line under the row; the other styles keep it inside their row.
             let below = style == NamedPresetStyle::Icons;
             let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common, key: &key, own_line: below };
