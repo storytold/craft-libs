@@ -195,6 +195,8 @@ struct Acc {
     paths: Vec<String>,
     /// The last item was an asset path (a path right after one names a prim in that asset).
     after_asset: bool,
+    /// The items are references or payloads, whose layer offsets and custom data are passed over.
+    arcs: bool,
     none: bool,
 }
 
@@ -283,6 +285,7 @@ impl Parser<'_, '_> {
                 self.budget.take(p.len() + 24)?;
                 acc.paths.push(p);
             }
+            Tok::Punct(b'(') if acc.arcs => self.skip_block(b'(', b')')?,
             Tok::Punct(open @ (b'[' | b'(')) => {
                 let close = if open == b'[' { b']' } else { b')' };
                 loop {
@@ -346,13 +349,13 @@ impl Parser<'_, '_> {
             if !self.lx.eat(b'=')? {
                 continue;
             }
-            let scalar_external = matches!(key.as_str(), "references" | "payload") && matches!(self.lx.peek()?, Tok::Asset(_));
-            let mut acc = Acc::default();
+            let arcs = matches!(key.as_str(), "references" | "payload");
+            let mut acc = Acc { arcs, ..Acc::default() };
             self.value(&mut acc, 0)?;
-            if scalar_external {
-                // The target and layer offset belong to this external arc, not the next metadata
-                // entry. External targets must not become references to same-named local prims.
-                if matches!(self.lx.peek()?, Tok::Path(_)) {
+            if arcs {
+                // The target and layer offset belong to this arc, not the next metadata entry.
+                // External targets must not become references to same-named local prims.
+                if acc.after_asset && matches!(self.lx.peek()?, Tok::Path(_)) {
                     self.value(&mut acc, 0)?;
                 }
                 if self.lx.eat(b'(')? {

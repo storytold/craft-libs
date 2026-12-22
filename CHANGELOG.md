@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-usd: layer offsets on local references in `.usda`
+
+- A `.usda` layer opens when a reference or payload to a prim of the same layer has a layer offset or custom data (`references = </Part> (offset = 10)`). It was refused as malformed.
+- Such an offset in a list of references no longer gives the warning that external references are not loaded.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

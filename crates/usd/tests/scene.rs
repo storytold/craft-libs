@@ -267,3 +267,23 @@ fn decoded_budget_and_invalid_inputs_are_enforced() {
     assert!(matches!(write_usdc(&bad_target), Err(SceneError::Invalid(_))));
     assert_eq!(MAX_DEPTH, 128);
 }
+
+#[test]
+fn local_arcs_may_have_layer_offsets() {
+    for key in ["references", "payload"] {
+        for (arcs, want) in [
+            ("</Part> (offset = 10; scale = 2)", vec!["/Part"]),
+            ("</Part>(scale = 2)", vec!["/Part"]),
+            ("</Part> (customData = { string note = \") }\" })", vec!["/Part"]),
+            ("[</Part> (offset = 10), </Other>]", vec!["/Part", "/Other"]),
+        ] {
+            let source = format!("#usda 1.0\ndef \"User\" (\n    prepend {key} = {arcs}\n    active = false\n) {{}}\ndef \"Part\" {{}}\n");
+            let layer = read_layer(source.as_bytes()).unwrap_or_else(|error| panic!("{key} = {arcs}: {error}"));
+            assert_eq!(layer.prims[1].references, want, "{key} = {arcs}");
+            assert_eq!(layer.prims[1].active, Some(false), "{key} = {arcs}");
+            assert!(layer.prims.iter().any(|p| p.path == "/Part"), "{key} = {arcs}");
+            // Nothing here is external.
+            assert!(layer.warnings.is_empty(), "{key} = {arcs}: {:?}", layer.warnings);
+        }
+    }
+}
