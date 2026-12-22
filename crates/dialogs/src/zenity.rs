@@ -203,11 +203,12 @@ mod output {
             let mut reading = ours.try_clone()?;
             let (sent, ended) = std::sync::mpsc::channel();
             let reader = std::thread::spawn(move || {
-                let mut text = String::new();
-                if reading.read_to_string(&mut text).is_ok() {
+                let mut bytes = Vec::new();
+                if reading.read_to_end(&mut bytes).is_ok() {
                     let _ = sent.send(());
                 }
-                text
+                // zenity writes its answer in UTF-8, GLib its debug output in the locale's encoding.
+                String::from_utf8_lossy(&bytes).into_owned()
             });
             Ok((Output { ours, reader, ended }, Stdio::from(std::os::fd::OwnedFd::from(theirs))))
         }
@@ -442,6 +443,14 @@ pub(crate) mod tests {
         let _ = std::process::Command::new("kill").arg(&holder).status();
         assert!(alive, "the answer came back while the holder still ran");
         assert!(matches!(answer, Answer::Unavailable(_)), "an output that never closed answers nothing: {answer:?}");
+    }
+
+    /// zenity's answer counts beside output that isn't UTF-8: GLib writes its debug output in the locale's encoding.
+    #[trial]
+    fn an_answer_counts_beside_output_that_isnt_utf_8() {
+        let closed = std::sync::atomic::AtomicBool::new(false);
+        let answered = run_command(stand_in("printf 'N\\343o\\n'; exit 0", &scratch("unused")), &save_question(), None, None, &closed);
+        assert_eq!(answered, Answer::Message(MessageResult::Custom("Save".into())), "the default answer");
     }
 
     /// A zenity that ends otherwise (an error status, a signal), or cancels at once (no display: it ends with Cancel's
