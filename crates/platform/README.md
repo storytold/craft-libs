@@ -98,7 +98,8 @@ the first `caption_layout()` call: no X11 connection, file poll, helper or porta
 app that never asks pays for none of them. Only an X11 session's X server is asked: a connection on a Wayland
 session could start Xwayland. Setup has a 500 ms deadline. After setup one reader thread follows X settings.
 A slow reply leaves the last layout in place without delaying the other sources. The reader resumes on the same
-connection when the reply arrives. An outstanding X call can outlive the watcher; the reader holds no watcher state.
+connection when the reply arrives. An outstanding X call can outlive the watcher; the reader holds no watcher state and
+never grabs the X server.
 
 The worker never waits on a special file or a helper: every file it reads (the window managers', GTK's
 and the reduced-motion fallback's) is opened without waiting and read only when it is a regular file of at most 1 MiB

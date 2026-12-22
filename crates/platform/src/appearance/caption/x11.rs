@@ -3,9 +3,12 @@
 //! - GTK's `Gtk/DecorationLayout` from the settings manager, by the XSETTINGS specification (freedesktop.org, version
 //!   0.5): the manager owns the `_XSETTINGS_S<screen>` selection, its window holds every setting in the binary
 //!   `_XSETTINGS_SETTINGS` property, a change of the property is a change of the settings, and a new manager announces
-//!   itself with a `MANAGER` client message on the root window. The selection's owner is looked up with the server
-//!   grabbed, as the specification asks, so a manager that starts or ends meanwhile is not missed. When the manager's
-//!   window goes away its settings go too, until a new manager takes the selection.
+//!   itself with a `MANAGER` client message on the root window. When the manager's window goes away its settings go too,
+//!   until a new manager takes the selection.
+//!   The specification has a client grab the server to look up the owner and select its window's events, so that no
+//!   manager starts or ends in between. A grab stops every other client of the display until this process goes on, so
+//!   here the order of the requests does the same: the root window's events are selected before the look-up, so a manager
+//!   that starts meanwhile is announced, and the settings are read last, so a window that went away meanwhile has none.
 //! - The window manager's name, by the Extended Window Manager Hints: the root window's `_NET_SUPPORTING_WM_CHECK`
 //!   names a window of the window manager's, which names itself in the same property (else the root's is stale) and
 //!   carries the window manager's `_NET_WM_NAME`.
@@ -98,18 +101,16 @@ impl X11 {
         Some(name.trim_end_matches('\0').to_owned()).filter(|name| !name.is_empty())
     }
 
-    /// The settings manager's window, now: looked up with the server grabbed and watched for property changes and its
-    /// destruction before the grab ends. `x11rb::NONE` when no manager runs.
+    /// The settings manager's window, now, watched for property changes and its destruction from here on.
+    /// `x11rb::NONE` when no manager runs.
     fn take_owner(&self) -> Option<Window> {
         let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY);
-        self.conn.grab_server().ok()?;
         let owner =
             self.conn.get_selection_owner(self.selection).ok().and_then(|cookie| cookie.reply().ok()).map_or(x11rb::NONE, |reply| reply.owner);
         if owner != x11rb::NONE {
             // A window that went away meanwhile answers with an error event, which `watch` ignores.
             let _ = self.conn.change_window_attributes(owner, &watch);
         }
-        self.conn.ungrab_server().ok()?;
         self.conn.flush().ok()?;
         Some(owner)
     }
@@ -150,7 +151,7 @@ pub(super) async fn watch(shared: &Shared, x11: Option<X11>) {
 
 async fn follow(shared: &Updates, x11: X11) {
     let Some(readable) = x11.conn.stream().as_fd().try_clone_to_owned().ok().and_then(|fd| async_io::Async::new(fd).ok()) else { return };
-    // The root window gets the `MANAGER` message of a manager that starts later.
+    // Before the look-up: the root window gets the `MANAGER` message of a manager that starts from here on.
     let root = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
     if x11.conn.change_window_attributes(x11.root, &root).is_err() {
         return;
@@ -260,16 +261,20 @@ pub(super) fn decoration_layout(bytes: &[u8]) -> Result<Option<String>, Malforme
 #[cfg(test)]
 mod tests {
     use super::{Malformed, decoration_layout};
+    use crate::appearance::{RawLayout, Watcher, fake_bus::eventually};
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use x11rb::protocol::xproto::{
+        CHANGE_WINDOW_ATTRIBUTES_REQUEST, ClientMessageEvent, GET_PROPERTY_REQUEST, GET_SELECTION_OWNER_REQUEST, GetPropertyReply,
+        GetSelectionOwnerReply, WINDOW_ERROR,
+    };
+    use x11rb::x11_utils::Serialize;
 
-    // Synthetic X11 setup on a socket pair. Withhold the selection reply until a sibling source has run.
-    #[test]
-    fn a_pending_selection_reply_does_not_hold_up_other_sources() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::appearance::{Watcher, fake_bus::eventually};
-        use std::io::{Read, Write};
-        use std::os::unix::net::UnixStream;
-        use x11rb::protocol::xproto::{GET_SELECTION_OWNER_REQUEST, Screen, Setup};
+    /// A connection to an X server that the test plays on the other end of a socket pair. Window 1 is the root, and the
+    /// atoms are 2 to 7.
+    fn served() -> Result<(super::X11, UnixStream), Box<dyn std::error::Error>> {
+        use x11rb::protocol::xproto::{Screen, Setup};
         use x11rb::rust_connection::{DefaultStream, RustConnection};
-        use x11rb::x11_utils::Serialize;
 
         let (client, mut peer) = UnixStream::pair()?;
         peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
@@ -286,7 +291,24 @@ mod tests {
         peer.write_all(&setup.serialize())?;
         let (stream, _) = DefaultStream::from_unix_stream(client)?;
         let conn = RustConnection::connect_to_stream_with_auth_info(stream, 0, Vec::new(), Vec::new())?;
-        let x11 = super::X11 { conn, root: 1, selection: 2, settings: 3, manager: 4, check: 5, wm_name: 6, utf8: 7 };
+        peer.read_exact(&mut [0; 12])?; // Setup request, no authentication data.
+        Ok((super::X11 { conn, root: 1, selection: 2, settings: 3, manager: 4, check: 5, wm_name: 6, utf8: 7 }, peer))
+    }
+
+    /// The next request that the server gets: its code, and the window or atom that it names first.
+    fn request(peer: &mut UnixStream) -> std::io::Result<(u8, u32)> {
+        let mut header = [0; 4];
+        peer.read_exact(&mut header)?;
+        let words = u16::from_ne_bytes([header[2], header[3]]);
+        let mut rest = vec![0; usize::from(words) * 4 - 4];
+        peer.read_exact(&mut rest)?;
+        Ok((header[0], rest.first_chunk().map_or(0, |first| u32::from_ne_bytes(*first))))
+    }
+
+    // Withhold the selection reply until a sibling source has run.
+    #[test]
+    fn a_pending_selection_reply_does_not_hold_up_other_sources() -> Result<(), Box<dyn std::error::Error>> {
+        let (x11, mut peer) = served()?;
         let (ask, asked) = async_channel::bounded(1);
         let watcher = Watcher::spawn(
             false,
@@ -300,18 +322,45 @@ mod tests {
             },
         )
         .ok_or("worker creation failed")?;
-        peer.read_exact(&mut [0; 12])?; // Setup request, no authentication data.
-        loop {
-            let mut header = [0; 4];
-            peer.read_exact(&mut header)?;
-            let words = u16::from_ne_bytes([header[2], header[3]]);
-            peer.read_exact(&mut vec![0; usize::from(words) * 4 - 4])?;
-            if header[0] == GET_SELECTION_OWNER_REQUEST {
-                break;
-            }
-        }
+        while request(&mut peer)?.0 != GET_SELECTION_OWNER_REQUEST {}
         ask.try_send(())?;
         assert!(eventually(|| watcher.reduced_motion() == Some(true)));
+        Ok(())
+    }
+
+    // The manager is looked up without a server grab, which would stop the display's other clients until this process
+    // goes on. The order of the requests makes up for it. Here the manager's window (8) goes away during the look-up
+    // and another manager starts (9).
+    #[test]
+    fn a_manager_that_ends_or_starts_during_the_look_up_is_not_missed() -> Result<(), Box<dyn std::error::Error>> {
+        let (x11, mut peer) = served()?;
+        let watcher =
+            Watcher::spawn(false, || {}, move |shared| async move { super::watch(&shared, Some(x11)).await }).ok_or("worker creation failed")?;
+        let packet = |bytes: &[u8]| [bytes, &vec![0; 32 - bytes.len()]].concat();
+        let owner = |sequence, owner| packet(&GetSelectionOwnerReply { sequence, length: 0, owner }.serialize());
+        // The error that answers a request about a window that is gone: 0, its code, the request's number.
+        let gone = |sequence: u16| {
+            let [a, b] = sequence.to_ne_bytes();
+            packet(&[0, WINDOW_ERROR, a, b])
+        };
+
+        assert_eq!(request(&mut peer)?, (CHANGE_WINDOW_ATTRIBUTES_REQUEST, 1), "the root window's events, which bring announcements, first");
+        assert_eq!(request(&mut peer)?, (GET_SELECTION_OWNER_REQUEST, 2), "then the look-up, without a grab");
+        let started = ClientMessageEvent { sequence: 2, ..ClientMessageEvent::new(32, 1, 4_u32, [0, 2, 9, 0, 0]) };
+        peer.write_all(&[&owner(2, 8)[..], &started.serialize()].concat())?;
+        assert_eq!(request(&mut peer)?, (CHANGE_WINDOW_ATTRIBUTES_REQUEST, 8), "the window's events before its settings");
+        assert_eq!(request(&mut peer)?, (GET_PROPERTY_REQUEST, 8));
+        peer.write_all(&[gone(3), gone(4)].concat())?;
+
+        assert_eq!(request(&mut peer)?, (GET_SELECTION_OWNER_REQUEST, 2), "the announcement brings the next look-up");
+        peer.write_all(&owner(5, 9))?;
+        assert_eq!(request(&mut peer)?, (CHANGE_WINDOW_ATTRIBUTES_REQUEST, 9));
+        assert_eq!(request(&mut peer)?, (GET_PROPERTY_REQUEST, 9));
+        let value = property(true, &desktop("close:"));
+        let value_len = u32::try_from(value.len())?;
+        let settings = GetPropertyReply { format: 8, sequence: 7, length: value_len / 4, type_: 3, bytes_after: 0, value_len, value };
+        peer.write_all(&settings.serialize())?;
+        assert!(eventually(|| watcher.caption_layout().is_some_and(|reading| reading.raw == RawLayout::Names("close:".into()))));
         Ok(())
     }
 
