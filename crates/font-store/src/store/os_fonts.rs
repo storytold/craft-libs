@@ -588,13 +588,14 @@ impl FontStore {
     /// copies would have to go but an agent asks ([`Error::NotAllowed`]) or the ledger can't be
     /// used ([`Error::Ledger`]). Where this build can't change the OS folder, the copies stay
     /// there and in the ledger ([`FontStore::copies_out_of_reach`]), so a build that can still
-    /// removes them, and a reinstall finds them the store's.
-    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
+    /// removes them, and a reinstall finds them the store's. For an agent, returns any ledger
+    /// update to save after the manifest commits.
+    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<Option<Ledger>, Error> {
         let mut ledger = self.read_ledger()?;
-        let Some(family) = ledger.families.iter_mut().find(|f| f.is(source, name)) else { return Ok(()) };
+        let Some(family) = ledger.families.iter_mut().find(|f| f.is(source, name)) else { return Ok(None) };
         let touched = |f: &LedgerFile| files.is_none_or(|o| o.contains(&f.store_file));
         if !family.files.iter().any(touched) {
-            return Ok(());
+            return Ok(None);
         }
         if self.caller != Caller::User {
             if family.has_copies_for_removal(files) {
@@ -603,12 +604,12 @@ impl FontStore {
             // Drop references to system files without settling any pending OS folder operations.
             family.files.retain(|f| !touched(f));
             ledger.families.retain(|f| !f.files.is_empty());
-            return self.write_ledger(&ledger);
+            return Ok(Some(ledger));
         }
-        let Ok(folder) = self.os_fonts.as_ref() else { return Ok(()) };
+        let Ok(folder) = self.os_fonts.as_ref() else { return Ok(None) };
         self.unshare_locked(folder, source, name, files)?;
         folder.refresh();
-        Ok(())
+        Ok(None)
     }
 
     fn share(&self, source: &str, name: &str, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
@@ -878,7 +879,7 @@ impl FontStore {
         Some(ledger)
     }
 
-    fn write_ledger(&self, ledger: &Ledger) -> Result<(), Error> {
+    pub(super) fn write_ledger(&self, ledger: &Ledger) -> Result<(), Error> {
         let ledger = Ledger { version: LEDGER_VERSION, families: ledger.families.clone() };
         let bytes = serde_json::to_vec_pretty(&ledger).map_err(|e| io("saving the OS font ledger")(std::io::Error::other(e)))?;
         *self.ledger_cache.0.lock().unwrap_or_else(PoisonError::into_inner) = None;

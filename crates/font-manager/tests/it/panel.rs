@@ -774,6 +774,7 @@ fn an_injected_install_is_kept_private_by_a_store_without_os_fonts() {
     let dir = root.join("store");
     let files = HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())]);
     let automation = Arc::new(FakeStore::new(&dir, files).without_os_fonts());
+    automation.allow_downloads(true).unwrap();
     let store = Arc::new(FakeStore::new(dir, HashMap::new()).with_automation_store(automation.clone()));
     let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
     rig.allow();
@@ -781,6 +782,25 @@ fn an_injected_install_is_kept_private_by_a_store_without_os_fonts() {
     rig.click_injected("Install all");
     assert_eq!(automation.calls(), [Call::Install("Hack".into())]);
     assert_eq!(automation.available_to_all_choice("Hack", &[]), Some(false));
+}
+
+#[trial]
+fn an_injected_install_overrides_the_automation_stores_initial_sharing_choice() {
+    let root = root("automation-store-initial-sharing-choice");
+    let dir = root.join("store");
+    let files = HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())]);
+    let automation = Arc::new(FakeStore::new(&dir, files));
+    automation.allow_downloads(true).unwrap();
+    let installed_store = automation.clone();
+    automation.after_next_install(move || installed_store.set_available_to_all_choice("Hack", &[], true).unwrap());
+    let store = Arc::new(FakeStore::new(dir, HashMap::new()).with_automation_store(automation.clone()));
+    let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    rig.allow();
+    rig.open("Hack");
+    rig.click_injected("Install all");
+    assert!(rig.has_installed("Hack"));
+    assert_eq!(automation.available_to_all_choice("Hack", &[]), Some(false));
+    assert_eq!(automation.calls(), [Call::Install("Hack".into())]);
 }
 
 #[trial]
@@ -1006,6 +1026,7 @@ fn an_injected_install_rolls_back_when_saving_the_private_choice_fails() {
     rig.only(CRAFT_SOURCE);
     rig.open("Hack");
     let calls = rig.store.calls().len();
+    rig.store.set_available_to_all_choice("Hack", &[], false).unwrap();
     rig.store.fail_next_sharing_choice("Settings are busy");
     rig.click_injected("Install all");
     assert_eq!(rig.store.calls()[calls..], [Call::Install("Hack".into()), Call::Remove("Hack".into())]);
@@ -1695,6 +1716,28 @@ fn the_language_dropdown_narrows_the_families() {
     rig.fx.settle();
     rig.click("Japanese · 日本語");
     assert_eq!(rig.panel.borrow().results(), ["Noto Sans JP"]);
+}
+
+#[trial]
+fn the_language_filter_survives_an_index_load_failure() {
+    let mut rig = setup("language-filter-after-index-error");
+    let field = rig.named(Role::COMBO_BOX, "Language");
+    rig.fx.click(&field);
+    rig.fx.settle();
+    rig.click("Japanese · 日本語");
+    assert_eq!(rig.panel.borrow().results(), ["Noto Sans JP"]);
+
+    rig.panel.borrow_mut().set_index(Err("Index unavailable".into()));
+    rig.fx.settle();
+    rig.panel.borrow_mut().set_index(Ok(index()));
+    rig.fx.settle();
+    assert_eq!(rig.panel.borrow().results(), ["Noto Sans JP"]);
+
+    rig.panel.borrow_mut().set_index(Err("Index unavailable".into()));
+    rig.panel.borrow_mut().set_index(Ok(variable_index("Varia")));
+    rig.panel.borrow_mut().set_index(Ok(index()));
+    rig.fx.settle();
+    assert_eq!(rig.panel.borrow().results().len(), 4);
 }
 
 /// A host reads each source's families and sets the Source and Show filters, which the panel's controls show.

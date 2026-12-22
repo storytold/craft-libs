@@ -1814,6 +1814,43 @@ mod store {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn failed_agent_removal_keeps_references_to_system_fonts() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (store, dir, root, shared) = shared_store(&server, "os-fonts-failed-agent-removal");
+        let system = root.join("usr/share/fonts");
+        std::fs::create_dir_all(&system).unwrap();
+        let installed = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        let files: Vec<_> = installed.files.iter().map(|file| file.name.clone()).collect();
+        for file in &files {
+            std::fs::copy(dir.join(&installed.dir).join(file), system.join(file)).unwrap();
+        }
+        assert!(store.make_available(GOOGLE_FONTS, "Test Sans").unwrap().is_empty());
+        let before = ledger(&dir);
+
+        let staging = dir.join(".staging");
+        std::fs::remove_dir(&staging).unwrap();
+        std::fs::write(&staging, b"blocks staging").unwrap();
+        let agent = FontStore::new(dir.clone(), Caller::Agent);
+        let with_os_fonts = FontStore::new(dir.clone(), Caller::Agent).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
+        for store in [&agent, &with_os_fonts] {
+            assert!(matches!(store.remove_family(GOOGLE_FONTS, "Test Sans"), Err(Error::Io { .. })));
+            assert!(matches!(store.remove_files(GOOGLE_FONTS, "Test Sans", &files), Err(Error::Io { .. })));
+            assert!(store.is_available(GOOGLE_FONTS, "Test Sans"));
+            assert_eq!(ledger(&dir), before);
+            assert_eq!(store.installed_family(GOOGLE_FONTS, "Test Sans"), Some(installed.clone()));
+            assert!(store.verify().is_empty());
+        }
+
+        std::fs::remove_file(staging).unwrap();
+        agent.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!agent.is_available(GOOGLE_FONTS, "Test Sans"));
+        assert!(files.iter().all(|file| system.join(file).is_file()));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A catalog of the same system as [`shared_store`]'s, to look at what a scan sees.
     #[cfg(unix)]
     fn catalog_of(dir: &Path, root: &Path) -> Catalog {

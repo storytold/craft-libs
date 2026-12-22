@@ -675,7 +675,7 @@ impl FontStore {
             let _lock = self.lock()?;
             let mut manifest = self.read_manifest();
             let pos = manifest.families.iter().position(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
-            self.withdraw_for_removal(source, name, None)?;
+            let ledger = self.withdraw_for_removal(source, name, None)?;
             let entry = manifest.families.remove(pos);
             let folder = self.dir.join(&entry.dir);
             let stage = Stage::new(&self.dir)?;
@@ -685,7 +685,7 @@ impl FontStore {
                 std::fs::rename(&folder, &moved).map_err(io(format!("removing {}", entry.family)))?;
             }
             match self.write_manifest(&manifest) {
-                Ok(()) => Ok(()),
+                Ok(()) => ledger.as_ref().map_or(Ok(()), |ledger| self.write_ledger(ledger)),
                 Err(e) => {
                     if had_folder {
                         let _ = std::fs::rename(&moved, &folder);
@@ -714,7 +714,7 @@ impl FontStore {
             if removing.is_empty() {
                 return Ok(());
             }
-            self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
+            let ledger = self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
             entry.files.retain(|f| !removing.contains(&f.name));
             let folder = self.dir.join(&entry.dir);
             let stage = Stage::new(&self.dir)?;
@@ -729,18 +729,19 @@ impl FontStore {
                 manifest.families.remove(pos);
             }
             let mut moved = Vec::new();
-            for (from, to) in &moving {
+            let renamed = moving.iter().try_for_each(|(from, to)| {
                 if from.exists() {
                     std::fs::rename(from, to).map_err(io(format!("removing {}", from.display())))?;
                     moved.push((from, to));
                 }
-            }
-            match self.write_manifest(&manifest) {
+                Ok(())
+            });
+            match renamed.and_then(|()| self.write_manifest(&manifest)) {
                 Ok(()) => {
                     if last {
                         let _ = std::fs::remove_dir(&folder);
                     }
-                    Ok(())
+                    ledger.as_ref().map_or(Ok(()), |ledger| self.write_ledger(ledger))
                 }
                 Err(e) => {
                     for (from, to) in moved {

@@ -424,6 +424,7 @@ pub struct FontsPanel {
     pub(crate) installer: Arc<dyn Installer>,
     pub(crate) catalogue: Result<Catalogue, String>,
     pub(crate) query: Query,
+    pending_language_id: Option<String>,
     pub(crate) show: ShowFilter,
     pub(crate) results: Vec<usize>,
     results_for: Option<(Query, ShowFilter, Option<String>, Option<u64>)>,
@@ -560,6 +561,7 @@ impl FontsPanel {
             shared_at_start: false,
             catalogue,
             query: Query::default(),
+            pending_language_id: None,
             show: ShowFilter::All,
             results: Vec::new(),
             results_for: None,
@@ -619,9 +621,12 @@ impl FontsPanel {
     /// Shows `index` (after the host fetched the sources, say). The details sheet closes, as family positions
     /// change.
     pub fn set_index(&mut self, index: Result<Index, String>) {
-        self.query.language = self.catalogue.as_ref().ok().zip(self.query.language).and_then(|(old, i)| {
-            let id = &old.index.languages().get(i)?.id;
-            index.as_ref().ok()?.languages().iter().position(|language| &language.id == id)
+        if let Ok(old) = &self.catalogue {
+            self.pending_language_id = self.query.language.and_then(|i| old.index.languages().get(i)).map(|language| language.id.clone());
+        }
+        self.query.language = index.as_ref().ok().and_then(|index| {
+            let id = self.pending_language_id.take()?;
+            index.languages().iter().position(|language| language.id == id)
         });
         self.catalogue = index.map(|index| Catalogue { search: Search::new(&index), index: Arc::new(index) });
         self.results_for = None;

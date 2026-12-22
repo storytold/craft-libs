@@ -474,9 +474,7 @@ impl Jobs {
                 let name = &family.family;
                 let source = if files.is_empty() { String::new() } else { family.source.clone() };
                 let available = !injected && share.unwrap_or_else(|| installer.shares(name, &files));
-                let change = if injected && installer.available_to_all_choice(name, &files).is_some() {
-                    None
-                } else if let Err(error) = installer.set_available_to_all_choice(name, &files, available) {
+                let change = if let Err(error) = installer.set_available_to_all_choice(name, &files, available) {
                     if injected {
                         let files = if files.is_empty() {
                             installer
