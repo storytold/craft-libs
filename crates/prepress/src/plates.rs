@@ -22,7 +22,8 @@ use craft_pdf::interpret::color::{CmykSimulation, Ink as PdfInk, InkSinkFn, Plat
 use craft_pdf::raster::{self, MAX_SIDE, RenderCache};
 use craft_pdf::syntax::Pdf;
 use craft_pdf::syntax::object::dict::keys::{DEST_OUTPUT_PROFILE, OUTPUT_CONDITION, OUTPUT_CONDITION_IDENTIFIER, OUTPUT_INTENTS, S};
-use craft_pdf::syntax::object::{Array, Dict, Name, Stream, String as PdfText};
+use craft_pdf::syntax::object::{Array, Dict, Name, Rect, Stream, String as PdfText};
+use craft_pdf::syntax::page::Rotation;
 use craft_pdf::{OpenError, open_slice};
 
 use crate::cms::{CmsConversion, ProfileError, srgb8_to_lab};
@@ -54,6 +55,9 @@ const MAX_OUTPUT_INTENTS: usize = 16;
 
 /// Decoding limit for an output intent's profile.
 const MAX_PROFILE_BYTES: usize = 16 << 20;
+
+/// The most one rounding to `f32` changes a value, as a part of the value.
+const ROUNDING: f32 = 0.5 * f32::EPSILON;
 
 /// The longest output condition kept, in characters.
 const MAX_CONDITION: usize = 160;
@@ -226,6 +230,14 @@ struct BandLimit {
     rows: Option<u32>,
 }
 
+impl BandLimit {
+    /// The most pixels the whole page may have. With `rows` given the bands are parts of one
+    /// plate, which `pixels` bounds; else `pixels` bounds a band only.
+    fn page_limit(&self) -> f32 {
+        if self.rows.is_some() { self.pixels } else { MAX_BANDED_PIXELS }
+    }
+}
+
 /// Separates at `scale_of`'s scale, in the requested rows or as many as fit the plate limit.
 fn separate(
     pdf: &[u8],
@@ -254,9 +266,11 @@ fn separate(
     let cache = RenderCache::new();
     // Inks are found on a small render of the whole page, within the renderer's limits.
     let (inks, separated, unseparated) = discover(p, &cache, plate_scale_within(w, h, DISCOVERY_SCALE.min(scale), limit.pixels))?;
-    // The page's size in pixels, as the renderer floors it. Only each band's viewport goes to
-    // the renderer, so the page itself may pass the renderer's own size limits.
-    let [width, page_height] = [w, h].map(|side| (side * scale).floor().max(1.0) as u32);
+    // Only each band's viewport goes to the renderer, so the page itself may pass the renderer's
+    // own size limits.
+    let turned = matches!(p.rotation(), Rotation::Horizontal | Rotation::FlippedHorizontal);
+    let sides = page_sides((w, h), &p.intersected_crop_box(), p.user_unit(), turned);
+    let [width, page_height] = page_pixels(sides, scale, limit.page_limit());
     // A band is within the plate cap and, like any render, the renderer's side limit.
     let fit = (limit.pixels / width as f32).floor().clamp(1.0, MAX_SIDE as f32) as u32;
     if u64::from(width) * u64::from(page_height) > MAX_BANDED_PIXELS as u64 {
@@ -318,6 +332,54 @@ fn discover<'a>(p: &'a craft_pdf::syntax::page::Page<'a>, cache: &RenderCache<'a
 /// replacement.
 fn film(scale: f32) -> raster::Options {
     raster::Options { scale: [scale, scale], background: [255; 4], color_replacement: None, ..Default::default() }
+}
+
+/// A side of a page as the PDF reader gives it, in points.
+#[derive(Clone, Copy)]
+struct Side {
+    length: f32,
+    /// How far `length` can be from the side the file says, through `f32` rounding.
+    error: f32,
+}
+
+/// The sides of a page of `size` (width, height), from the box it comes from, its `/UserUnit` and
+/// whether it is turned by 90 or 270 degrees.
+///
+/// The reader rounds each corner of the box, so a side can be off by a part of the distance of
+/// both its corners from the origin, however short it is. It then rounds the difference, and with
+/// a `/UserUnit` other than 1 that unit and the product.
+fn page_sides(size: (f32, f32), page_box: &Rect, user_unit: f32, turned: bool) -> [Side; 2] {
+    let x = page_box.x0.abs() + page_box.x1.abs();
+    let y = page_box.y0.abs() + page_box.y1.abs();
+    let [across, down] = if turned { [y, x] } else { [x, y] };
+    let roundings = if user_unit == 1.0 { 1.0 } else { 3.0 };
+    [(size.0, across), (size.1, down)].map(|(length, corners)| Side { length, error: ROUNDING * (corners as f32 * user_unit + roundings * length) })
+}
+
+/// The size in pixels of a page at `scale`: a side within rounding error of a whole number of
+/// pixels is that number, any other is rounded down, and no side is under one pixel. The error is
+/// the reader's ([`page_sides`]) and three roundings more: the caller's resolution, the scale
+/// (that by 72) and length × scale.
+///
+/// A side that is really a little short of a whole number is taken for whole once the error is as
+/// large as what is missing. At 300 dpi and without a `/UserUnit` the error is at most 0.003 pixels
+/// for a box within 1000 pt of the origin and 0.04 within 14,400 pt. From half a pixel on, `f32`
+/// can't tell the fraction, and the side is rounded to the nearest number: a side of about 1.7
+/// million pixels, or a short one about 4 million pixels from the origin.
+///
+/// The scale functions keep the page's exact area within `max_pixels`. Whole numbers past that
+/// were not the page's true size, so both sides are then rounded down.
+fn page_pixels(sides: [Side; 2], scale: f32, max_pixels: f32) -> [u32; 2] {
+    let cut = |side: Side| (side.length * scale).floor();
+    let whole = sides.map(|side| {
+        let pixels = side.length * scale;
+        let nearest = pixels.round();
+        let error = side.error * scale + 3.0 * ROUNDING * pixels;
+        if (pixels - nearest).abs() <= error { nearest } else { cut(side) }
+    });
+    let fits = f64::from(whole[0]) * f64::from(whole[1]) <= f64::from(max_pixels);
+    let size = if fits { whole } else { sides.map(cut) };
+    size.map(|side| side.max(1.0) as u32)
 }
 
 /// The scale a `w` × `h` pt page separates at in bands: `scale`, within the renderer's side
@@ -593,8 +655,8 @@ endstream endobj
         ));
     }
 
-    /// A 10 × 2000 pt strip, black only in its bottom 10 pt.
-    fn tall_strip() -> Vec<u8> {
+    /// A page with `entries` (its boxes and rotation), black from the origin to (10, 10).
+    fn black_corner(entries: &str) -> Vec<u8> {
         let content = "0 0 0 1 k 0 0 10 10 re f";
         let mut out = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -605,8 +667,11 @@ endstream endobj
 ",
         );
         out.extend_from_slice(
-            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 10 2000] /Contents 4 0 R >> endobj
-",
+            format!(
+                "3 0 obj << /Type /Page /Parent 2 0 R {entries} /Contents 4 0 R >> endobj
+"
+            )
+            .as_bytes(),
         );
         out.extend_from_slice(
             format!(
@@ -627,8 +692,8 @@ endstream endobj
 
     #[test]
     fn a_page_past_the_renderers_height_limit_separates_in_bands() {
-        // At 600 dpi the strip is 83 × 16 666 pixels: past `MAX_SIDE` down the page.
-        let pdf = tall_strip();
+        // A strip black at its foot. At 600 dpi it is 83 × 16 666 pixels: past `MAX_SIDE` down the page.
+        let pdf = black_corner("/MediaBox [0 0 10 2000]");
         let mut rows = 0;
         let mut bands = 0;
         let mut black_rows = Vec::new();
@@ -652,6 +717,10 @@ endstream endobj
         assert_eq!(black_rows.len(), 82);
     }
 
+    fn at_origin(w: f32, h: f32) -> [Side; 2] {
+        page_sides((w, h), &Rect::new(0.0, 0.0, f64::from(w), f64::from(h)), 1.0, false)
+    }
+
     #[test]
     fn banded_scale_keeps_the_side_and_area_limits() {
         assert_eq!(banded_scale(40.0, 40.0, 10.0), 10.0);
@@ -661,11 +730,144 @@ endstream endobj
         assert!(banded_scale(0.0, f32::NAN, 1.0) > 0.0);
         // A 1 pt wide, very tall page: its width floors to one pixel, which the cap still counts.
         let s = banded_scale(1.0, 1.0e9, 1.0);
-        let [width, height] = [1.0f32, 1.0e9].map(|side| (side * s).floor().max(1.0));
-        assert!(width * height <= MAX_BANDED_PIXELS);
+        let [width, height] = page_pixels(at_origin(1.0, 1.0e9), s, f32::INFINITY).map(u64::from);
+        assert!(width * height <= MAX_BANDED_PIXELS as u64);
         // A page whose exact area scale rounds up in f32 by a pixel row.
         let s = banded_scale(17.0, 15_058_824.0, 1.0);
-        let [width, height] = [17.0f32, 15_058_824.0].map(|side| u64::from((side * s).floor().max(1.0) as u32));
+        let [width, height] = page_pixels(at_origin(17.0, 15_058_824.0), s, f32::INFINITY).map(u64::from);
         assert!(width * height <= MAX_BANDED_PIXELS as u64);
+    }
+
+    #[test]
+    fn a_page_side_of_whole_pixels_keeps_every_one() {
+        // Page sizes as exact fractions of a point: (width, height, denominator).
+        let inches = |w: u64, h: u64| (w * 72, h * 72, 100); // hundredths of an inch
+        let mm = |w: u64, h: u64| (w * 36, h * 36, 1270); // hundredths of a millimetre
+        let points = |w: u64, h: u64| (w, h, 1000); // thousandths of a point
+        let papers = [
+            inches(850, 1100),  // Letter
+            inches(850, 1400),  // Legal
+            inches(1100, 1700), // Tabloid
+            inches(350, 200),   // US business card
+            inches(600, 400),   // postcard
+            mm(84100, 118900),  // A0
+            mm(29700, 42000),   // A3
+            mm(21000, 29700),   // A4
+            mm(14800, 21000),   // A5
+            mm(10500, 14800),   // A6
+            mm(35300, 50000),   // B3
+            mm(25000, 35300),   // B4
+            mm(17600, 25000),   // B5
+            mm(8500, 5500),     // EU business card
+            mm(8560, 5398),     // ID-1 card
+            mm(12700, 25400),   // whole inches in millimetres
+            points(216000, 216000),
+            points(595276, 841890), // A4 as PDFs write it
+            points(612500, 792250),
+        ];
+        let resolutions = [72_u16, 96, 100, 144, 150, 200, 240, 250, 254, 300, 350, 360, 400, 508, 600, 720, 900, 1200, 1270, 1800, 2400];
+        let (mut kept, mut cut) = (0, 0);
+        for (w, h, unit) in papers.into_iter().flat_map(|(w, h, unit)| [(w, h, unit), (h, w, unit)]) {
+            // As the PDF reader gives them.
+            let [width, height] = [w, h].map(|side| (side as f64 / unit as f64) as f32);
+            for dpi in resolutions {
+                let scale = f32::from(dpi) / 72.0;
+                if banded_scale(width, height, scale) < scale {
+                    continue;
+                }
+                let size = page_pixels(at_origin(width, height), scale, MAX_BANDED_PIXELS);
+                for (exact, side, got) in [(w, width, size[0]), (h, height, size[1])] {
+                    let (pixels, whole) = (exact * u64::from(dpi), unit * 72);
+                    let at = format!("{side} pt at {dpi} dpi");
+                    assert_eq!(u64::from(got), pixels / whole, "{at}");
+                    if pixels.is_multiple_of(whole) {
+                        kept += 1;
+                    } else {
+                        assert_eq!(got, (side * scale).floor() as u32, "a part of a pixel is still cut: {at}");
+                        cut += 1;
+                    }
+                }
+            }
+        }
+        assert!(kept > 100 && cut > 100, "{kept} whole sides, {cut} fractional");
+    }
+
+    #[test]
+    fn a_side_of_whole_pixels_keeps_every_one_wherever_its_box_lies() {
+        // In hundredths of a point: where the box starts, and its sides.
+        let starts = [0_i64, 850, 3637, 49085, 79890, 88184, 90000, -3637, -90000, 1_400_007];
+        let lengths = [7200_i64, 14400, 21600, 23592, 61200, 79200, 10013, 29764, 59528, 84189];
+        // `/UserUnit` as a fraction. 6/5 is not exact in `f32`.
+        let units = [(1_i64, 1_i64), (2, 1), (6, 5)];
+        let point = |hundredths: i64| f64::from((hundredths as f64 / 100.0) as f32);
+        let (mut kept, mut cut) = (0, 0);
+        let sizes = lengths.into_iter().flat_map(|w| lengths.map(|h| (w, h)));
+        for ((w, h), (x, y)) in sizes.flat_map(|size| starts.into_iter().zip(starts.into_iter().rev()).map(move |start| (size, start))) {
+            // As the PDF reader rounds them.
+            let page_box = Rect::new(point(x), point(y), point(x + w), point(y + h));
+            for ((num, den), turned) in units.into_iter().flat_map(|unit| [(unit, false), (unit, true)]) {
+                let unit = (num as f64 / den as f64) as f32;
+                let side = |length: f64| length as f32 * unit;
+                let (mut size, mut exact) = ((side(page_box.width()), side(page_box.height())), [w, h]);
+                if turned {
+                    size = (size.1, size.0);
+                    exact.reverse();
+                }
+                for dpi in [72_u16, 100, 150, 300, 600, 1200, 2400] {
+                    let sides = page_sides(size, &page_box, unit, turned);
+                    let scale = f32::from(dpi) / 72.0;
+                    let got = page_pixels(sides, scale, f32::INFINITY);
+                    for ((exact, side), got) in exact.into_iter().zip(sides).zip(got) {
+                        let (pixels, whole) = (exact * num * i64::from(dpi), 7200 * den);
+                        assert_eq!(i64::from(got), pixels / whole, "{} pt at {dpi} dpi, {page_box:?}, unit {unit}, turned {turned}", side.length);
+                        if pixels % whole == 0 {
+                            kept += 1;
+                        } else {
+                            cut += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(kept > 1000 && cut > 1000, "{kept} whole sides, {cut} fractional");
+    }
+
+    #[test]
+    fn a_plate_keeps_to_the_plate_limit_and_a_banded_page_to_its_own() {
+        let plate = BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(u32::MAX) }.page_limit();
+        let banded = BandLimit { pixels: MAX_PLATE_PIXELS, rows: None }.page_limit();
+        // The plate limit lowers the scale until both sides are within `f32` error of 973 × 4111,
+        // three pixels more than the limit.
+        let page_box = Rect::new(8000.0, 8000.0, 8973.0, 12_111.0);
+        let (w, h) = (page_box.width() as f32, page_box.height() as f32);
+        let scale = plate_scale(w, h, 1.0);
+        let area = |limit: f32| page_pixels(page_sides((w, h), &page_box, 1.0, false), scale, limit).map(u64::from).iter().product::<u64>();
+        assert!(area(plate) <= MAX_PLATE_PIXELS as u64);
+        assert!(area(banded) > MAX_PLATE_PIXELS as u64);
+    }
+
+    #[test]
+    fn bands_cover_a_page_whose_height_rounds_short_of_a_whole_number() {
+        // 216 pt at 150 dpi is 450 rows, 449.99997 in `f32`.
+        let mut rows = 0;
+        let mut last = Vec::new();
+        plates_in_bands(&black_corner("/MediaBox [0 0 10 216]"), 0, 150.0, &Options::default(), |band| {
+            assert_eq!(band.page_height, 450);
+            rows += band.plates.height;
+            let k = band.plates.plane(InkId::process(crate::Process::Black)).unwrap();
+            last = k[k.len() - band.plates.width as usize..].to_vec();
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(rows, 450);
+        assert!(last.iter().all(|t| *t > 250), "the page's foot is in the last row: {last:?}");
+    }
+
+    #[test]
+    fn a_turned_page_with_a_crop_box_far_from_the_origin_keeps_its_columns() {
+        // The page's width is the crop box's height, 144 pt.
+        let pdf = black_corner("/MediaBox [0 0 900 1100] /CropBox [0 881.84 10 1025.84] /Rotate 90");
+        let p = plates(&pdf, 0, 150.0, &Options::default()).unwrap();
+        assert_eq!((p.width, p.height), (300, 20));
     }
 }
