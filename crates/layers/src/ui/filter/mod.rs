@@ -338,7 +338,8 @@ pub enum LayerAttribute {
     /// The layer's own eye is on.
     #[default]
     Visible,
-    /// Any lock is on, the Background's too.
+    /// Any lock is on, the Background's too, or a group around the layer locks it
+    /// ([`LayerInfo::inherited_lock`]).
     Locked,
     /// A pixel layer with no visible pixels: only the app knows ([`LayerTree::listed`]); the
     /// generic rule counts no layer as empty.
@@ -420,7 +421,7 @@ impl LayerAttribute {
         let (base, opposite) = self.base();
         let has = match base {
             LayerAttribute::Visible => info.visible,
-            LayerAttribute::Locked => info.locks.any(),
+            LayerAttribute::Locked => info.locks.any() || info.inherited_lock,
             LayerAttribute::Linked => info.linked,
             LayerAttribute::Clipped => info.clipped,
             LayerAttribute::LayerMask => info.masks.iter().any(|mask| mask.part == LayerPart::LayerMask),

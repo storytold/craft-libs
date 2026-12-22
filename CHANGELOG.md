@@ -169,6 +169,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
 
+### craft-layers: the Locked attribute filter counts a layer in a locked group
+
+- The Attribute filter's Locked lists a layer whose `LayerInfo::inherited_lock` is set, as its row's dimmed lock shows,
+  and Not Locked leaves it out. Both went by the layer's own locks alone.
+
 ### craft-ui-patterns: a range alert that names its bounds without the unit
 
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
