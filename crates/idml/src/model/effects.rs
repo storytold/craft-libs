@@ -633,6 +633,8 @@ pub struct DirectionalFeatherAttributes {
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GradientFeatherAttributes {
+    pub hilite_angle: Option<f64>,
+    pub hilite_length: Option<f64>,
     /// The `Midpoint` of each opacity stop, in the order of the stops: where the midpoint between
     /// the stop before and this one lies, in percent of the way. The first stop has no midpoint, so
     /// its entry reads as `None` and is not written. A stop whose entry is `None` or missing keeps
@@ -673,11 +675,15 @@ impl EffectAttributes {
                 angle: values.num("Angle"),
                 follow_shape_mode: values.prop("FollowShapeMode"),
             }),
-            gradient_feather: part(transparency, "GradientFeatherSetting", |element, _| {
+            gradient_feather: part(transparency, "GradientFeatherSetting", |element, values| {
                 let stops = element.elements().filter(|stop| stop.local() == "OpacityGradientStop");
                 let midpoints: Vec<_> =
                     stops.enumerate().map(|(index, stop)| if index == 0 { None } else { Values::of(stop).num("Midpoint") }).collect();
-                GradientFeatherAttributes { midpoints: if midpoints.iter().any(Option::is_some) { midpoints } else { Vec::new() } }
+                GradientFeatherAttributes {
+                    hilite_angle: values.num("HiliteAngle"),
+                    hilite_length: values.num("HiliteLength"),
+                    midpoints: if midpoints.iter().any(Option::is_some) { midpoints } else { Vec::new() },
+                }
             }),
         }
     }
@@ -721,6 +727,7 @@ impl EffectAttributes {
             set_strs(element, [("FollowShapeMode", &part.follow_shape_mode)]);
         }
         if let (Some(part), Some(element)) = (&self.gradient_feather, transparency.child_mut(Local("GradientFeatherSetting"))) {
+            set_nums(element, [("HiliteAngle", part.hilite_angle), ("HiliteLength", part.hilite_length)]);
             let stops = element.elements_mut().filter(|stop| stop.local() == "OpacityGradientStop");
             for (stop, midpoint) in stops.zip(&part.midpoints).skip(1) {
                 set_nums(stop, [("Midpoint", *midpoint)]);

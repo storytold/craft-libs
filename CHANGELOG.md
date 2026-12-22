@@ -1241,8 +1241,8 @@ Breaking (migrate as shown):
   `bevel_and_emboss` and `satin`, or ends with `..Default::default()`.
 - `EffectAttributes` reads and writes the effect attributes `TransparencySetting` leaves out: noise, a drop shadow's
   knockout, honoring of other effects and global light, a bevel's technique, direction, soften, altitude and blend modes,
-  a directional feather's choke, angle and shape mode, and the gradient feather's midpoints. It is written onto the
-  element `TransparencySetting` returns, whose own output does not change.
+  a directional feather's choke, angle and shape mode, and the gradient feather's highlight angle, highlight length and
+  midpoints. It is written onto the element `TransparencySetting` returns, whose own output does not change.
 
 ### craft-cdr
 

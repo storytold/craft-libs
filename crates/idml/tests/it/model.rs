@@ -618,7 +618,7 @@ const EFFECT_ATTRIBUTES: &str = r#"<TransparencySetting>
     <InnerGlowSetting Applied="true" Size="16.3" Noise="58.5"/>
     <BevelAndEmbossSetting Applied="true" Angle="71.5" Technique="ChiselHard" Direction="Down" Soften="8.25" Altitude="44.5" HighlightBlendMode="Overlay" ShadowBlendMode="ColorBurn"/>
     <DirectionalFeatherSetting Applied="true" TopWidth="3.7" Noise="63.5" ChokeAmount="28.75" Angle="106.5" FollowShapeMode="AllEdges"/>
-    <GradientFeatherSetting Applied="true" Type="Linear">
+    <GradientFeatherSetting Applied="true" Type="Linear" HiliteAngle="-37.5" HiliteLength="4.75">
         <OpacityGradientStop Opacity="100" Location="0"/>
         <OpacityGradientStop Opacity="56.5" Location="35.5" Midpoint="33.5"/>
         <OpacityGradientStop Opacity="0" Location="100" Midpoint="71.25"/>
@@ -689,5 +689,34 @@ fn effect_attributes_change_only_what_is_set() {
         let mut written = plain.clone();
         attributes.write(&mut written);
         assert_eq!(midpoints(&written), expected);
+    }
+}
+
+#[test]
+fn gradient_feather_midpoints_follow_element_order_at_every_level() {
+    use craft_idml::model::{EffectAttributes, TransparencySetting};
+
+    for level in ["TransparencySetting", "FillTransparencySetting", "StrokeTransparencySetting", "ContentTransparencySetting"] {
+        // The stops are out of location order, the first has a midpoint, and another element sits between two.
+        let xml = format!(
+            r#"<{level}><GradientFeatherSetting Applied="true">
+                <OpacityGradientStop Location="80" Midpoint="12.5"/>
+                <Unrelated/>
+                <OpacityGradientStop Location="20" Midpoint="61.5"/>
+                <OpacityGradientStop Location="50" Midpoint="27.5"/>
+            </GradientFeatherSetting></{level}>"#
+        );
+        let source = parse_part(xml.as_bytes()).unwrap();
+        let attributes = EffectAttributes::from_el(&source);
+
+        let mut written = TransparencySetting::from_el(&source).to_el_named(level, "u1");
+        attributes.write(&mut written);
+        let mut expected = midpoints(&source);
+        expected[0] = None;
+        assert_eq!(midpoints(&written), expected, "{level}");
+
+        let mut same = source.clone();
+        attributes.write(&mut same);
+        assert_eq!(same, source, "{level}");
     }
 }
