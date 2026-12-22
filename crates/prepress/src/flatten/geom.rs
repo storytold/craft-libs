@@ -545,6 +545,53 @@ fn closed(bp: &BezPath) -> BezPath {
     out
 }
 
+/// Whether `path`, filled by `rule`, paints somewhere inside `rect`.
+pub(super) fn reaches(path: &BezPath, rule: FillRule, rect: Rect) -> bool {
+    has_edge_in(path, rect) || rule.inside(closed(path).winding(rect.center()))
+}
+
+/// Whether `path`, filled by `rule`, paints all of `rect`.
+pub(super) fn fills(path: &BezPath, rule: FillRule, rect: Rect) -> bool {
+    !has_edge_in(path, rect) && rule.inside(closed(path).winding(rect.center()))
+}
+
+/// Whether an outline of `path` runs through the inside of `rect`, more than [`DEFAULT_SLIVER`]
+/// from its sides: shapes that only share an edge don't meet.
+fn has_edge_in(path: &BezPath, rect: Rect) -> bool {
+    let inner = rect.inflate(-DEFAULT_SLIVER.min(rect.width() / 4.0), -DEFAULT_SLIVER.min(rect.height() / 4.0));
+    let (mut start, mut last, mut found) = (Point::ZERO, Point::ZERO, false);
+    kurbo::flatten(closed(path).iter(), DEFAULT_SLIVER, |el| {
+        let to = match el {
+            PathEl::MoveTo(p) => {
+                (start, last) = (p, p);
+                return;
+            }
+            PathEl::ClosePath => start,
+            PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => p,
+        };
+        found = found || line_meets(last, to, inner);
+        last = to;
+    });
+    found
+}
+
+/// Whether the line from `a` to `b` has a point in `rect`.
+fn line_meets(a: Point, b: Point, rect: Rect) -> bool {
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for (at, step, low, high) in [(a.x, b.x - a.x, rect.x0, rect.x1), (a.y, b.y - a.y, rect.y0, rect.y1)] {
+        if step == 0.0 {
+            if at < low || at > high {
+                return false;
+            }
+            continue;
+        }
+        let (enters, leaves) = ((low - at) / step, (high - at) / step);
+        from = from.max(enters.min(leaves));
+        to = to.min(enters.max(leaves));
+    }
+    from <= to
+}
+
 /// The sweep tolerance for a set of paths (linesweeper's own `binary_op` scaling).
 fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, GeomError> {
     let mut m: f64 = 0.0;

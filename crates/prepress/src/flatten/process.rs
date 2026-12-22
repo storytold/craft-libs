@@ -14,6 +14,7 @@ use super::raster::Rasterizer;
 use super::write::WriteError;
 use super::{ComplexRegion, DisplayList, FillItem, FillRule, GroupItem, ImageItem, ImageSpace, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
+use crate::plates::MAX_SPOT_INKS;
 
 pub(super) fn is_spot(id: InkId) -> bool {
     id.index() >= Process::ALL.len()
@@ -53,18 +54,27 @@ impl<'a> Spots<'a> {
         }
     }
 
+    /// Whether anything can convert.
+    pub fn may_convert(&self) -> bool {
+        self.overlaps || self.over_limit
+    }
+
     /// Whether a color that names the inks `named` and has ink of `inked`, an overlap or not,
-    /// converts. Notes its spot inks when it does. One whose alternate has no process color keeps
-    /// the color from converting.
-    fn converts(&mut self, named: &BTreeSet<InkId>, inked: &BTreeSet<InkId>, overlap: bool) -> bool {
+    /// converts. One spot whose alternate has no process color keeps it from converting.
+    fn wants(&self, named: &BTreeSet<InkId>, inked: &BTreeSet<InkId>, overlap: bool) -> bool {
         let mixed = self.overlaps && overlap && inked.iter().any(|id| is_spot(*id));
-        let wanted = mixed || (self.over_limit && named.len() > self.max);
-        let spots: Vec<InkId> = named.iter().copied().filter(|id| is_spot(*id)).collect();
-        if !wanted || spots.is_empty() || !spots.iter().all(|id| self.process.spot_cmyk(*id, self.cms).is_some()) {
+        let mut spots = named.iter().filter(|id| is_spot(**id)).peekable();
+        (mixed || (self.over_limit && named.len() > self.max))
+            && spots.peek().is_some()
+            && spots.all(|id| self.process.spot_cmyk(*id, self.cms).is_some())
+    }
+
+    /// [`Self::wants`], and notes the spot inks when it does.
+    fn converts(&mut self, named: &BTreeSet<InkId>, inked: &BTreeSet<InkId>, overlap: bool) -> bool {
+        if !self.wants(named, inked, overlap) {
             return false;
         }
-        let spots = spots.iter().filter(|id| inked.contains(id));
-        for id in spots {
+        for id in named.iter().filter(|id| is_spot(**id) && inked.contains(id)) {
             if self.names.insert(*id)
                 && let Some(ink) = self.inks.get(*id)
             {
@@ -75,9 +85,45 @@ impl<'a> Spots<'a> {
         true
     }
 
-    /// The picture of a region that holds `inks`.
-    pub fn picture(&mut self, inks: &BTreeSet<InkId>, overlap: bool) -> bool {
-        let converts = self.converts(inks, inks, overlap);
+    /// Whether [`Self::picture`] converts a region that shows `piece`.
+    pub fn converts_picture(&self, piece: &Piece) -> bool {
+        self.wants(&picture_inks(piece), &piece.leaf.inks, piece.overlap)
+    }
+
+    /// Whether [`Self::fills`] converts region fill `fill`, which shows `piece`.
+    pub fn converts_fill(&self, fill: &Item, piece: &Piece) -> bool {
+        match fill {
+            Item::Fill(f) => self.converts_paint(&f.paint, piece.overlap),
+            _ => false,
+        }
+    }
+
+    /// Whether [`Self::item`] converts something in `item`.
+    pub fn converts_item(&self, item: &Item) -> bool {
+        self.over_limit
+            && match item {
+                Item::Fill(f) => self.converts_paint(&f.paint, false),
+                Item::Text(t) => self.converts_paint(&t.paint, false),
+                Item::Image(im) => match &im.space {
+                    ImageSpace::Inks(ids) => {
+                        let inks = ids.iter().copied().collect();
+                        self.wants(&inks, &inks, false)
+                    }
+                    _ => false,
+                },
+                Item::Group(g) => g.children.iter().any(|c| self.converts_item(c)),
+            }
+    }
+
+    fn converts_paint(&self, paint: &Paint, overlap: bool) -> bool {
+        let mut named = BTreeSet::new();
+        named_inks(paint, &mut named);
+        self.wants(&named, &inks_with_ink(paint), overlap)
+    }
+
+    /// The picture of a region that shows `piece`.
+    pub fn picture(&mut self, piece: &Piece) -> bool {
+        let converts = self.converts(&picture_inks(piece), &piece.leaf.inks, piece.overlap);
         self.report.regions += usize::from(converts);
         converts
     }
@@ -134,21 +180,17 @@ impl<'a> Spots<'a> {
     }
 
     fn paint(&mut self, paint: &mut Paint, overprint: &mut Overprint, overlap: bool) -> bool {
+        // The writer counts the inks a color names, also those at no tint.
+        let mut named = BTreeSet::new();
+        named_inks(paint, &mut named);
+        let inked = inks_with_ink(paint);
+        if !self.converts(&named, &inked, overlap) {
+            return false;
+        }
         let colors: Vec<&mut InkColor> = match paint {
             Paint::Solid(color) => vec![color],
             Paint::Gradient { stops, .. } => stops.iter_mut().map(|(_, c)| c).collect(),
         };
-        // The writer counts the inks a color names, also those at no tint.
-        let (mut named, mut inked) = (BTreeSet::new(), BTreeSet::new());
-        for color in &colors {
-            if let InkColor::Tints(tints) = &**color {
-                named.extend(tints.iter().map(|(id, _)| *id));
-                inked.extend(tints.iter().filter(|(_, t)| *t > 0.0).map(|(id, _)| *id));
-            }
-        }
-        if !self.converts(&named, &inked, overlap) {
-            return false;
-        }
         for color in colors {
             *color = self.process.resolve(color, self.cms);
         }
@@ -185,7 +227,7 @@ fn replaced_inks(item: &Item, max: usize) -> Vec<Item> {
     named.chunks(max.max(1)).map(|inks| Item::Fill(clear(inks))).collect()
 }
 
-fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
+pub(super) fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
     let mut add = |color: &InkColor| {
         if let InkColor::Tints(tints) = color {
             out.extend(tints.iter().map(|(id, _)| *id));
@@ -195,6 +237,23 @@ fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
         Paint::Solid(color) => add(color),
         Paint::Gradient { stops, .. } => stops.iter().for_each(|(_, color)| add(color)),
     }
+}
+
+/// The inks `paint` has a tint of.
+fn inks_with_ink(paint: &Paint) -> BTreeSet<InkId> {
+    let colors: Vec<&InkColor> = match paint {
+        Paint::Solid(color) => vec![color],
+        Paint::Gradient { stops, .. } => stops.iter().map(|(_, c)| c).collect(),
+    };
+    let tints = colors.into_iter().filter_map(|c| if let InkColor::Tints(tints) = c { Some(tints) } else { None });
+    tints.flatten().filter(|(_, t)| *t > 0.0).map(|(id, _)| *id).collect()
+}
+
+/// The inks that count for the limit of a picture: those it has. Past [`MAX_SPOT_INKS`] spots
+/// those its art overprints at no tint count too, because they have to be separated.
+fn picture_inks(piece: &Piece) -> BTreeSet<InkId> {
+    let all: BTreeSet<InkId> = piece.leaf.inks.union(&piece.leaf.clears).copied().collect();
+    if all.iter().filter(|id| is_spot(**id)).count() > MAX_SPOT_INKS { all } else { piece.leaf.inks.clone() }
 }
 
 /// The inks `item`'s overprinting art replaces under it, each with the lowest tint it leaves.
@@ -207,8 +266,11 @@ pub(super) fn replaced(item: &Item) -> BTreeMap<InkId, f32> {
             Item::Fill(f) => (&f.paint, f.overprint),
             Item::Text(t) => (&t.paint, t.overprint),
             Item::Image(im) => {
-                if let (true, ImageSpace::Inks(ids)) = (im.overprint.fill, &im.space) {
-                    ids.iter().for_each(|id| add(out, *id, 0.0));
+                if im.overprint.fill {
+                    match &im.space {
+                        ImageSpace::Inks(ids) => ids.iter().for_each(|id| add(out, *id, 0.0)),
+                        ImageSpace::Gray | ImageSpace::Rgb | ImageSpace::Cmyk => Process::ALL.iter().for_each(|p| add(out, InkId::process(*p), 0.0)),
+                    }
                 }
                 return;
             }
@@ -283,11 +345,12 @@ pub(super) fn make_picture(
         Ok(made) => made.and_then(shown),
         // In process color an overprinting spot ink replaces the process inks it converts to.
         Err(WriteError::SpotInks { .. }) if how.to_process => with(raster, all_process(&list.inks))?,
-        // The spot inks that don't show can take any color.
+        // The spot inks of art that doesn't show can take any color.
         Err(e @ WriteError::SpotInks { .. }) => match &how.only {
             Some(only) => {
                 let mut inks = list.inks.clone();
-                let hidden: Vec<InkId> = inks.iter().map(|(id, _)| id).filter(|id| is_spot(*id) && !only.contains(id)).collect();
+                let hidden: Vec<InkId> =
+                    inks.iter().map(|(id, _)| id).filter(|id| is_spot(*id) && !only.contains(id) && !how.clears.contains(id)).collect();
                 for id in hidden {
                     inks.set_to_process(id, true);
                 }
