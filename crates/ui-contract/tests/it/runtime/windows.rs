@@ -1888,13 +1888,14 @@ fn a_share_for_a_body_read_in_its_window_leaves_the_opener_asleep() {
     windows.root_info(focus(true));
     windows.child_info(focus(true));
     let (discard, routed) = (Cell::new(false), Cell::new(false));
-    let tall = RefCell::new(Seen::default());
+    let (room, tall) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
     let mut offset = ScrollPos::default();
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 60.0));
     let mut frame = |child: Vec<Event>| {
         let out = windows.frame(vec![], child, |ui| {
-            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool()));
-            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                // The window takes its size from the content in its flow, and `show_at` adds none.
+                Probe::new(&room).id_salt("room").size(rect.size()).show(ui);
                 if !craft_ui::testing::is_measuring(ui.ctx()) && discard.take() {
                     // The body is left out of this pass, so its share stays untaken when the pass repeats.
                     routed.set(true);
