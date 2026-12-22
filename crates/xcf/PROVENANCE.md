@@ -415,7 +415,7 @@ At the pinned revision, the big-endian precision word at byte 26 gives:
 
 The corpus describes these as float samples and records native-byte checks
 before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
-The reader accepts that exact version and code pair only. It rejects the
+Only `Xcf::parse_with_source_precision` accepts that version and code pair. It rejects the
 unverified codes 175, 275, 375, 575 and 775, and rejects 675 in other
 precision-bearing versions. It does not infer transfer from a numeric suffix.
 The synthetic tests check this support boundary and do not establish file-format facts.
