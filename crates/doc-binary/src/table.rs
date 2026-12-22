@@ -297,8 +297,6 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
 /// A finished paragraph plus the bookkeeping the block assembly needs.
 pub(crate) struct ParaOut {
     pub(crate) para: Paragraph,
-    /// CP just past the terminating mark.
-    pub(crate) end_cp: u32,
     /// Table context from the mark's PAPX; `None` for a paragraph outside a table.
     pub(crate) row: Option<Box<RowInfo>>,
 }

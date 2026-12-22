@@ -439,12 +439,12 @@ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) ->
 
     // Sections: each section's properties attach to the paragraph that ends it (its story of
     // header/footer parts included); the section reaching the end of the text is the final one.
-    let mut paras = walk(&ctx, 0, fib.ccp.text, &mut pics);
+    let (mut paras, ends) = walk(&ctx, 0, fib.ccp.text, &mut pics);
     ctx.check_budgets()?;
     // The first paragraph ending at each CP, found once rather than by a scan per section.
     let mut ending: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-    for (i, p) in paras.iter().enumerate() {
-        ending.entry(p.end_cp).or_insert(i);
+    for (i, end) in ends.into_iter().enumerate() {
+        ending.entry(end).or_insert(i);
     }
     let last = sects.last().map(|s| s.props.clone());
     for (si, sec) in sects.iter().enumerate() {
@@ -517,7 +517,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], limits: Limits) -
         work: &work,
         revs: &revs,
     };
-    let paras = walk(&ctx, 0, fib.ccp_text, &mut pics);
+    let (paras, _) = walk(&ctx, 0, fib.ccp_text, &mut pics);
     ctx.check_budgets()?;
     doc.body = table::assemble(paras);
     doc.ensure_nonempty();
@@ -528,7 +528,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], limits: Limits) -
 /// Walks one story into blocks. A walk that spent a shared budget is refused before its partial
 /// list is assembled, so a flood does not build blocks it will throw away.
 fn story_blocks(ctx: &WalkCtx<'_>, a: u32, b: u32, pics: &mut media::Pictures) -> Result<craft_wordmodel::Blocks, DocbinError> {
-    let paras = walk(ctx, a, b, pics);
+    let (paras, _) = walk(ctx, a, b, pics);
     ctx.check_budgets()?;
     Ok(table::assemble(paras))
 }
@@ -543,7 +543,7 @@ fn story_blocks(ctx: &WalkCtx<'_>, a: u32, b: u32, pics: &mut media::Pictures) -
 /// mark stays a part (an empty header, not one linked to the previous section), and a mark right
 /// after a table row stays the paragraph that closes the table.
 fn header_story_blocks(ctx: &WalkCtx<'_>, a: u32, b: u32, pics: &mut media::Pictures) -> Result<craft_wordmodel::Blocks, DocbinError> {
-    let mut paras = walk(ctx, a, b, pics);
+    let (mut paras, _) = walk(ctx, a, b, pics);
     ctx.check_budgets()?;
     let outside_table = |p: &table::ParaOut| p.row.as_ref().is_none_or(|r| !r.in_table && !r.ttp && !r.cell_mark);
     // Bookmark boundaries at the guard's CP sit in the guard paragraph as U+FFFC objects. They
@@ -828,9 +828,12 @@ impl<'a> MarkWalk<'a> {
 /// The range is clamped to the last piece's CP, and unreadable stretches (gaps, truncated
 /// pieces) are skipped a whole piece at a time, so the work is bounded by the text that
 /// really exists, not by the CP numbers a file claims.
-fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pictures) -> Vec<ParaOut> {
+///
+/// With the paragraphs comes the CP just past each one's terminating mark, in a list of its own:
+/// only the main text's sections need it, and every paragraph would carry it.
+fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pictures) -> (Vec<ParaOut>, Vec<u32>) {
     let cp_end = cp_end.min(ctx.pieces.cp_end());
-    let mut out = Vec::new();
+    let (mut out, mut ends) = (Vec::new(), Vec::new());
     let mut pb = ParaBuild::default();
     let mut cp = cp_start;
     let mut marks = MarkWalk::new(ctx.marks, cp_start, ctx.work);
@@ -899,9 +902,9 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         objects: done.objects,
                         ..Default::default()
                     },
-                    end_cp: cp.saturating_add(1),
                     row,
                 });
+                ends.push(cp.saturating_add(1));
             }
             // Field begin/separator/end ([MS-DOC] §2.9.84 Plcfld).
             '\u{13}' => {
@@ -1001,11 +1004,11 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         let done = pb;
         out.push(ParaOut {
             para: Paragraph { text: done.text, runs: done.runs, props: done.props, mark: done.mark, objects: done.objects, ..Default::default() },
-            end_cp: cp_end,
             row: None,
         });
+        ends.push(cp_end);
     }
-    out
+    (out, ends)
 }
 
 /// Field assembly: `instr` collects everything before the separator (nested fields
