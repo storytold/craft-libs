@@ -1860,7 +1860,8 @@ mod tests {
                         let mut out = std::io::stdout().lock();
                         let _ = writeln!(out, "{READY}").and_then(|()| out.flush());
                     }
-                    let _ = file.lock();
+                    // Blocks until the test lets go of the file; the result is not needed, the child exits either way.
+                    let _locked = file.lock();
                     std::process::exit(0);
                 }
                 "host" => println!("rustc 1.0.0\nhost: fake-target\nrelease: 1.0.0"),

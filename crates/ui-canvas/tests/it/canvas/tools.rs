@@ -260,6 +260,38 @@ fn fit_on_screen_with_no_margin_fills_the_view_edge_to_edge() {
     assert!(margined.height() < edge.height(), "the default margin leaves room around the image: {margined:?} against {edge:?}");
 }
 
+/// Fit on Screen with a fit area shows the area and the document with the document centred, and an area inside the
+/// document changes nothing.
+#[trial]
+fn fit_on_screen_shows_the_fit_area_around_the_centred_document() {
+    let size = Size::new(800.0, 500.0);
+    let start = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)), Point::ZERO, 0.5);
+    let scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+    let fitted = |target: ViewTarget| {
+        let mut view = start;
+        ViewCommands::FitOnScreen.apply(&mut view, &target, None, 1.0, &scheme);
+        view
+    };
+    let plain = fitted(ViewTarget::new(size));
+    for area in [Rect::new(0.0, 0.0, 2400.0, 1500.0), Rect::new(-1500.0, 100.0, -1200.0, 300.0), Rect::new(300.0, -4000.0, 400.0, 100.0)] {
+        let view = fitted(ViewTarget::new(size).fit_area(area));
+        assert_eq!(view.center, plain.center, "{area:?}: the document stays centred");
+        for corner in [Point::new(area.x0, area.y0), Point::new(area.x1, area.y1), Point::ZERO, Point::new(size.width, size.height)] {
+            assert!(start.rect.contains(view.to_screen(corner)), "{area:?}: {corner:?} shows");
+        }
+    }
+    for ignored in [Rect::new(100.0, 100.0, 400.0, 300.0), Rect::new(f64::NAN, 0.0, 2400.0, 1500.0), Rect::new(0.0, 0.0, f64::INFINITY, 1500.0)] {
+        assert_eq!(fitted(ViewTarget::new(size).fit_area(ignored)), plain, "{ignored:?}: inside the document, or not finite");
+    }
+    for edge in [-f64::MAX, -1e300] {
+        let far = ViewTarget::new(size).fit_area(Rect::new(edge, 0.0, 0.0, 1.0));
+        assert_eq!(far.fitted_bounds(), far.bounds(), "{edge}: an area too far away to grow to is ignored");
+        assert_eq!(fitted(far), plain, "{edge}: the document alone is fitted");
+    }
+    let extent = Rect::new(0.0, 0.0, 4000.0, 3000.0);
+    assert_eq!(ViewTarget::unbounded(extent).fitted_bounds(), extent, "a document with no edges fits its extent");
+}
+
 #[trial]
 fn edge_to_edge_fitting_fills_within_the_scoped_zoom_room_and_preserves_editor_fitting() {
     let document = Size::new(120.0, 80.0);
