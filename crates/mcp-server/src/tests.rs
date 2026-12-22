@@ -275,6 +275,26 @@ fn a_batch_keeps_room_for_the_errors_it_still_owes() {
     assert_eq!(s.tools().calls, 1);
 }
 
+/// A one-request batch whose reply line is exactly the budget keeps its result; one byte more and
+/// the result is replaced by an error that says the request ran.
+#[test]
+fn a_batch_reply_of_exactly_the_budget_is_kept() {
+    let call = json!([{"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": "large"}}]);
+    // The reply line without any text is the array around one reply; the text adds a byte a character.
+    let base = Server::new(info(), Large { calls: 0, size: 0 }).handle_line(&call.to_string()).unwrap().len();
+    let mut s = Server::new(info(), Large { calls: 0, size: MAX_BATCH_OUTPUT - base });
+    let line = s.handle_line(&call.to_string()).unwrap();
+    assert_eq!(line.len(), MAX_BATCH_OUTPUT);
+    assert!(serde_json::from_str::<Value>(&line).unwrap()[0].get("result").is_some());
+    let mut s = Server::new(info(), Large { calls: 0, size: MAX_BATCH_OUTPUT - base + 1 });
+    let line = s.handle_line(&call.to_string()).unwrap();
+    assert!(line.len() < MAX_BATCH_OUTPUT);
+    let r: Value = serde_json::from_str(&line).unwrap();
+    assert!(r[0].get("result").is_none());
+    assert!(r[0]["error"]["message"].as_str().unwrap().contains("ran"));
+    assert_eq!(s.tools().calls, 1);
+}
+
 /// We send no requests, so a response is never answered, alone or in a batch; a message with
 /// neither a method nor a result, or one that is not an object, is refused; a blank line is skipped.
 #[test]

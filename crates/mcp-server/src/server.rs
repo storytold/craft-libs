@@ -26,7 +26,7 @@ const MAX_BATCH: usize = 1000;
 /// is replaced by a short error, and every request after it gets one too.
 pub(crate) const MAX_BATCH_OUTPUT: usize = 64 << 20;
 /// The error that replaces a result left out of a batch's reply (the request ran).
-const LEFT_OUT: &str = "the batch's reply would pass 64 MiB; this result is left out";
+const LEFT_OUT: &str = "the request ran, but its result is left out: the batch's reply would pass 64 MiB";
 /// The error for a request in a batch that stopped before it (the request did not run).
 const NOT_RUN: &str = "the batch's reply would pass 64 MiB; not run";
 /// Most suggestions in one `completion/complete` reply (the MCP limit).
@@ -279,8 +279,9 @@ impl<T: Tools> Server<T> {
                 Envelope::Request(id, _) => json_len(&error(id, INTERNAL_ERROR, LEFT_OUT)) + 1,
             })
             .collect();
-        // The array's brackets, then the errors still owed to the messages not yet answered.
-        let mut used = 2usize;
+        // The array's brackets, less the comma the first reply does not have (each reply is counted
+        // with its comma), then the errors still owed to the messages not yet answered.
+        let mut used = 1usize;
         let mut owed = fallback.iter().fold(0usize, |a, &f| a.saturating_add(f));
         if used.saturating_add(owed) > MAX_BATCH_OUTPUT {
             return Some(error(Value::Null, INVALID_REQUEST, "batch too large for its reply"));

@@ -10,7 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   to later messages. A result that does not fit beside them is replaced by a -32603 error for its id (the request still
   ran), and the messages after it do not run: each request among them gets the same kind of error, and a malformed one
   gets the error it would get anyway, so every request is still answered. A batch whose errors alone would not fit is
-  refused with -32600. Batches under the budget are unchanged.
+  refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
+  together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
+  fit, so send large-result calls in their own batch.
 
 ### craft-audio: check a WAV file from its header alone
 
