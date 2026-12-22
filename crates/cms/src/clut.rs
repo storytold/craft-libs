@@ -42,7 +42,7 @@ impl Clut {
     }
 
     /// Number of values a `grid` × `outputs` table stores, or why it is refused.
-    fn check_dims(grid: &[usize], outputs: usize) -> Result<usize, CmsError> {
+    pub(crate) fn check_dims(grid: &[usize], outputs: usize) -> Result<usize, CmsError> {
         if !(1..=MAX_CHANNELS).contains(&grid.len()) || !(1..=MAX_CHANNELS).contains(&outputs) {
             return Err(invalid_arg(format!("CLUT with {} inputs and {outputs} outputs (1 to {MAX_CHANNELS} each)", grid.len())));
         }
