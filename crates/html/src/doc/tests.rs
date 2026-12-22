@@ -2950,3 +2950,18 @@ fn a_page_break_before_a_table_without_a_bottom_caption_goes_to_the_first_text()
         assert_eq!(page_starts(&html), order, "{html}");
     }
 }
+
+#[test]
+fn a_table_that_starts_with_a_bottom_captioned_one_still_starts_a_page() {
+    let inner = "<table style='caption-side:bottom'><caption>M</caption><tr><td>C</td></tr></table>";
+    for (row, order) in [
+        // The first cell gets a paragraph for the break: in the inner table it would not move the outer one.
+        (format!("<td>{inner}</td>"), "A | C M Z"),
+        // Only at the start of the first cell: elsewhere the first text takes it, as ever.
+        (format!("<td><p>B</p>{inner}</td>"), "A |B C M Z"),
+        (format!("<td></td><td>{inner}</td>"), "A |C M Z"),
+    ] {
+        let html = format!("<p style='break-after:page'>A</p><table><tr>{row}</tr></table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
+    }
+}

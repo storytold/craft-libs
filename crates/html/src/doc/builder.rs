@@ -1034,6 +1034,16 @@ impl<'r> Builder<'r> {
                     }
                     // What the table puts out: itself, if it has rows, then its bottom caption.
                     let mut blocks = std::mem::take(&mut t.bottom_caption);
+                    if !blocks.is_empty()
+                        && self.container().is_empty()
+                        && let Some(outer) = self.tables.last_mut()
+                        && outer.rows.is_empty()
+                        && outer.row.as_ref().is_some_and(Vec::is_empty)
+                    {
+                        // Above its table, this caption would have been the first text of the table around, and
+                        // have started the page for it. That table's own first cell has to do so now.
+                        outer.break_before |= outer.break_before_cells.as_mut().is_some_and(std::mem::take);
+                    }
                     let borderless = !t.bordered;
                     // Keep at most MAX_ROWS rows (the model drops the rest anyway): bounds the
                     // O(rows × rowspan) work of `insert_covered` on a table of millions of `<tr>`.
