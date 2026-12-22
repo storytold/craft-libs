@@ -900,6 +900,7 @@ Pure canvas geometry in document units: the transform box ([`quad`]), snapping (
 - `craft_behavior::geometry::ScaleOrigin`: re-export of `craft_behavior::geometry::quad::ScaleOrigin`.
 - `craft_behavior::geometry::ScaleRule`: re-export of `craft_behavior::geometry::quad::ScaleRule`.
 - `craft_behavior::geometry::SelectionOperation`: re-export of `craft_behavior::geometry::selection_op::SelectionOperation`.
+- `craft_behavior::geometry::SnapAnchor`: re-export of `craft_behavior::geometry::snap::SnapAnchor`.
 - `craft_behavior::geometry::SnapGesture`: re-export of `craft_behavior::geometry::snap::SnapGesture`.
 - `craft_behavior::geometry::SnapKind`: re-export of `craft_behavior::geometry::snap::SnapKind`.
 - `craft_behavior::geometry::SnapKinds`: re-export of `craft_behavior::geometry::snap::SnapKinds`.
@@ -1163,6 +1164,7 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
   - `pub fn len(&self) -> f64`. The gap's length in document units.
   - `pub fn ends(&self) -> (Point, Point)`. The two ends of the line across the gap.
 - `craft_behavior::geometry::snap::SNAP_PX`: `pub const SNAP_PX: f64`. Screen points within which a position snaps (Photoshop): 7 still snaps, 8 does not, at any zoom.
+- `craft_behavior::geometry::snap::SnapAnchor`: `pub enum SnapAnchor { LowEdge, HighEdge, Center }`. The part of a moved box that meets a target on one axis.
 - `craft_behavior::geometry::snap::SnapGesture`: `pub enum SnapGesture { Point, Rect { at_press: Rect }, Axis { along: Axis } }`. How the host snaps a tool's pointer.
   - `pub const fn rect(at_press: Rect) -> Self`. A moving rectangle that was `at_press` when the gesture began.
   - `pub const fn axis(along: Axis) -> Self`. Only the coordinate across the lines that run `along` snaps: x for `Axis::Y`.
@@ -1177,8 +1179,9 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
 - `craft_behavior::geometry::snap::SnapOptions`: `pub struct SnapOptions { pub on: bool, pub guides: bool, pub grid: bool, pub layers: bool, pub document_bounds: bool, pub selection: bool, pub smart_guides: bool, pub suspend: SnapSuspend }`. View › Snap To and View › Show › Smart Guides, as the app stores them.
 - `craft_behavior::geometry::snap::SnapSuspend`: `pub enum SnapSuspend { Control, Alt }`. The key that suspends snapping.
   - `pub fn is_held(self, mods: Mods, os: Platform) -> bool`. Whether this key is held in `mods` on `os`: Control is the Control key without ⌘ on macOS and Ctrl elsewhere (where it is `Mods::cmd`); Alt is Alt (⌥).
-- `craft_behavior::geometry::snap::SnapTarget`: `pub struct SnapTarget { pub along: Axis, pub position: f64, pub kind: SnapKind, pub span: Option<(f64, f64)> }`. One snap position on one axis.
+- `craft_behavior::geometry::snap::SnapTarget`: `pub struct SnapTarget { pub along: Axis, pub position: f64, pub kind: SnapKind, pub span: Option<(f64, f64)>, pub except: Option<SnapAnchor> }`. One snap position on one axis.
   - `pub const fn new(along: Axis, position: f64, kind: SnapKind) -> Self`. A full-height line of `kind` running `along` an axis, at `position` across it: a line along `Axis::Y` snaps x, a line along `Axis::X` snaps y.
+  - `pub const fn except(mut self, anchor: SnapAnchor) -> Self`. This target without `anchor` of a moved box: that part neither snaps to it nor draws its line.
 - `craft_behavior::geometry::snap::SnapTargets`: `pub struct SnapTargets`. The snap targets of one gesture.
   - `pub fn new() -> Self`. No targets.
   - `pub fn reach_past_spans(mut self) -> Self`. These targets with every span reaching past its extent: a target catches a point or box anywhere along its line, and its span only shapes the drawn smart guide between the two objects.
