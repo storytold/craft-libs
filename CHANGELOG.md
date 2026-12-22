@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dpx, craft-image-codecs: 12-bit frames with unpadded lines
+
+- A 12-bit DPX file whose lines are not padded to a 32-bit word opens, as 8- and 16-bit ones already did. ImageMagick
+  writes such files when the width is odd, and they were refused as truncated.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -16,8 +16,8 @@
 //!   bits, except that a DPX luma element fills each word from its low end; 12-bit samples sit
 //!   one to a 16-bit word the same two ways. Packed 10- and 12-bit samples (packing 0) follow each other
 //!   through the line's 32-bit words, the first in the low bits. Lines start on a 32-bit boundary
-//!   and may carry end-of-line padding; 8- and 16-bit files whose lines are not padded to a word
-//!   are read too.
+//!   and may carry end-of-line padding; 8- and 16-bit files, and 12-bit files
+//!   with a sample to a 16-bit word, whose lines are not padded are read too.
 //! * [`Frame::codes`] holds the code values as stored, line by line. [`widen`] maps a code to 16
 //!   bits and [`narrow`] back, exactly.
 //! * [`Info`] carries what a pipeline needs: orientation, transfer and colorimetric codes, the
@@ -337,12 +337,13 @@ impl Packing {
         raw.checked_next_multiple_of(4)
     }
 
-    /// Bytes of a line that is not padded to a word (some writers' 8- and 16-bit lines).
+    /// Bytes of a line that is not padded to a word (some writers' lines of whole bytes or
+    /// 16-bit words).
     fn tight_line_bytes(self, samples: usize) -> Option<usize> {
         match self {
             Packing::Bytes => Some(samples),
-            Packing::Words { shift: 0, mask: u16::MAX } => samples.checked_mul(2),
-            _ => None,
+            Packing::Words { .. } => samples.checked_mul(2),
+            Packing::Ten { .. } | Packing::Packed { .. } => None,
         }
     }
 
@@ -609,8 +610,8 @@ fn locate<'a>(bytes: &'a [u8], p: &Parsed, limits: &Limits) -> Result<Lines<'a>>
     let mut stride = line_len.checked_add(p.eol_padding).ok_or_else(too_large)?;
     // Lines run `stride` apart; the last one needs no padding after it.
     let span = |stride: usize, line_len: usize| stride.checked_mul(height - 1)?.checked_add(line_len);
-    // Some writers store 8- and 16-bit lines without padding them to a word; take that layout
-    // when the file is too short for padded lines but holds the unpadded ones.
+    // Some writers store lines of bytes or 16-bit words (8, 12 and 16 bits) without padding them
+    // to a 32-bit word; take that layout when the file is too short for padded lines but holds the unpadded ones.
     if let Some(tight) = p.packing.tight_line_bytes(per_line)
         && p.eol_padding == 0
         && line_len != tight

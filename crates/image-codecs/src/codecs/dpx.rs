@@ -310,10 +310,12 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     let mut stride = line_len.checked_add(e.eol_padding).ok_or_else(too_large)?;
     // Lines run `stride` apart; the last one needs no padding after it.
     let span = |stride: usize, line_len: usize| stride.checked_mul(height - 1)?.checked_add(line_len);
-    // Some writers pack 8- and 16-bit lines without padding them to a word; take that layout
-    // when the file is too short for padded lines but holds the unpadded ones.
-    let tight = per_line * usize::from(e.bits / 8);
-    if matches!(e.bits, 8 | 16) && e.eol_padding == 0 && line_len != tight && span(stride, line_len).is_none_or(|need| data.len() < need) {
+    // Some writers store lines of bytes or 16-bit words (8, 12 and 16 bits) without padding them
+    // to a 32-bit word; take that layout when the file is too short for padded lines but holds
+    // the unpadded ones. 10-bit and packed 12-bit lines are always whole words.
+    let whole_samples = matches!((e.bits, e.packing), (8 | 16, _) | (12, 1));
+    let tight = per_line.checked_mul(usize::from(e.bits.div_ceil(8))).ok_or_else(too_large)?;
+    if whole_samples && e.eol_padding == 0 && line_len != tight && span(stride, line_len).is_none_or(|need| data.len() < need) {
         (line_len, stride) = (tight, tight);
     }
     if span(stride, line_len).ok_or_else(too_large)? > data.len() {
@@ -838,12 +840,17 @@ mod tests {
     }
 
     #[test]
-    fn eight_bit_lines_without_word_padding_still_open() {
+    fn lines_without_word_padding_still_open() {
         // 1 × 2 RGB: 3 bytes a line, 6 in all; padded lines would need 8.
         let mut b = header(Order::Big, 1, 2, 50, 8, 0);
         b.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
         let img = decode(&b, &Limits::default()).unwrap();
         assert_eq!(img.data(), &[1, 2, 3, 4, 5, 6]);
+        // The same picture at 12 bits, a sample to a 16-bit word: 6 bytes a line, not 8.
+        let mut b = header(Order::Big, 1, 2, 50, 12, 1);
+        b.extend((1..=6u16).flat_map(|v| (v << 4).to_be_bytes()));
+        let img = decode(&b, &Limits::default()).unwrap();
+        assert_eq!(img.to_u16_samples().unwrap(), [1, 2, 3, 4, 5, 6].map(|v| widen(v, 4095)));
     }
 
     /// A minimal Cineon: a 1024-byte generic header, then `w × h` 10-bit samples packed three

@@ -160,15 +160,21 @@ fn eight_and_sixteen_bit_lines_pad_to_words() {
 }
 
 #[test]
-fn eight_and_sixteen_bit_lines_without_word_padding_still_open() {
+fn lines_without_word_padding_still_open() {
     // 1 × 2 RGB: 3 bytes a line, 6 in all; padded lines would need 8.
     let f = dec(&file(true, 1, 2, el(50, 8, 0), 0, &[1, 2, 3, 4, 5, 6]));
     assert_eq!(f.codes, [1, 2, 3, 4, 5, 6]);
     // 1 × 2 luma 16-bit: 2 bytes a line.
     let f = dec(&file(true, 1, 2, el(6, 16, 0), 0, &[0, 1, 0, 2]));
     assert_eq!(f.codes, [1, 2]);
-    // 10-bit lines are always whole words.
+    // 1 × 2 RGB 12-bit: 6 bytes a line, padded lines would need 8. Both sides of the word.
+    for (packing, shift) in [(1, 4), (2, 0)] {
+        let data: Vec<u8> = (1..=6u16).flat_map(|v| (v << shift).to_be_bytes()).collect();
+        assert_eq!(dec(&file(true, 1, 2, el(50, 12, packing), 0, &data)).codes, [1, 2, 3, 4, 5, 6]);
+    }
+    // 10-bit lines, and packed 12-bit lines, are always whole words.
     assert!(decode(&file(true, 1, 2, el(50, 10, 1), 0, &[0; 6]), &Limits::default()).is_err());
+    assert!(decode(&file(true, 1, 2, el(50, 12, 0), 0, &[0; 10]), &Limits::default()).is_err());
 }
 
 #[test]
