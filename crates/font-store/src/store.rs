@@ -300,6 +300,10 @@ fn check_license(file: Option<&LicenseFile>, bytes: &[u8]) -> Result<(), VerifyE
     }
 }
 
+/// Called with the path of a file about to be written.
+#[cfg(test)]
+pub(crate) type WriteHook = Box<dyn Fn(&Path) + Send + Sync>;
+
 /// The suite's font store.
 ///
 /// Nothing here touches the network on its own: only [`FontStore::fetch_indexes`] and the installs
@@ -328,6 +332,9 @@ pub struct FontStore {
     /// Runs after sharing finishes copying the files.
     #[cfg(test)]
     pub(crate) after_share: Option<fn(&Cancel)>,
+    /// Runs immediately before the store attempts an atomic write.
+    #[cfg(test)]
+    pub(crate) before_write: Option<WriteHook>,
 }
 
 impl std::fmt::Debug for FontStore {
@@ -371,6 +378,8 @@ impl FontStore {
             lock_contended: None,
             #[cfg(test)]
             after_share: None,
+            #[cfg(test)]
+            before_write: None,
         }
     }
 
@@ -679,20 +688,7 @@ impl FontStore {
             let entry = manifest.families.remove(pos);
             let folder = self.dir.join(&entry.dir);
             let stage = Stage::new(&self.dir)?;
-            let moved = stage.dir.join("removed");
-            let had_folder = folder.exists();
-            if had_folder {
-                std::fs::rename(&folder, &moved).map_err(io(format!("removing {}", entry.family)))?;
-            }
-            match self.write_manifest(&manifest) {
-                Ok(()) => ledger.as_ref().map_or(Ok(()), |ledger| self.write_ledger(ledger)),
-                Err(e) => {
-                    if had_folder {
-                        let _ = std::fs::rename(&moved, &folder);
-                    }
-                    Err(e)
-                }
-            }
+            self.commit_removal(&[(folder, stage.dir.join("removed"))], ledger.as_ref(), &manifest)
         };
         self.rescan();
         result
@@ -728,28 +724,11 @@ impl FontStore {
                 }
                 manifest.families.remove(pos);
             }
-            let mut moved = Vec::new();
-            let renamed = moving.iter().try_for_each(|(from, to)| {
-                if from.exists() {
-                    std::fs::rename(from, to).map_err(io(format!("removing {}", from.display())))?;
-                    moved.push((from, to));
-                }
-                Ok(())
-            });
-            match renamed.and_then(|()| self.write_manifest(&manifest)) {
-                Ok(()) => {
-                    if last {
-                        let _ = std::fs::remove_dir(&folder);
-                    }
-                    ledger.as_ref().map_or(Ok(()), |ledger| self.write_ledger(ledger))
-                }
-                Err(e) => {
-                    for (from, to) in moved {
-                        let _ = std::fs::rename(to, from);
-                    }
-                    Err(e)
-                }
+            let result = self.commit_removal(&moving, ledger.as_ref(), &manifest);
+            if result.is_ok() && last {
+                let _ = std::fs::remove_dir(&folder);
             }
+            result
         };
         self.rescan();
         result

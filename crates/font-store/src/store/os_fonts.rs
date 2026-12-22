@@ -339,10 +339,15 @@ impl LedgerFamily {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Ledger {
     version: u32,
     families: Vec<LedgerFamily>,
+}
+
+pub(super) struct RemovalLedger {
+    pub(super) previous: Ledger,
+    pub(super) updated: Ledger,
 }
 
 impl Ledger {
@@ -588,11 +593,12 @@ impl FontStore {
     /// copies would have to go but an agent asks ([`Error::NotAllowed`]) or the ledger can't be
     /// used ([`Error::Ledger`]). Where this build can't change the OS folder, the copies stay
     /// there and in the ledger ([`FontStore::copies_out_of_reach`]), so a build that can still
-    /// removes them, and a reinstall finds them the store's. For an agent, returns any ledger
-    /// update to save after the manifest commits.
-    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<Option<Ledger>, Error> {
-        let mut ledger = self.read_ledger()?;
-        let Some(family) = ledger.families.iter_mut().find(|f| f.is(source, name)) else { return Ok(None) };
+    /// removes them, and a reinstall finds them the store's. For an agent, returns the previous
+    /// ledger and its update to save after staging the files.
+    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<Option<RemovalLedger>, Error> {
+        let previous = self.read_ledger()?;
+        let Some(pos) = previous.families.iter().position(|f| f.is(source, name)) else { return Ok(None) };
+        let family = &previous.families[pos];
         let touched = |f: &LedgerFile| files.is_none_or(|o| o.contains(&f.store_file));
         if !family.files.iter().any(touched) {
             return Ok(None);
@@ -602,9 +608,10 @@ impl FontStore {
                 return Err(Error::NotAllowed);
             }
             // Drop references to system files without settling any pending OS folder operations.
-            family.files.retain(|f| !touched(f));
-            ledger.families.retain(|f| !f.files.is_empty());
-            return Ok(Some(ledger));
+            let mut updated = previous.clone();
+            updated.families[pos].files.retain(|f| !touched(f));
+            updated.families.retain(|f| !f.files.is_empty());
+            return Ok(Some(RemovalLedger { previous, updated }));
         }
         let Ok(folder) = self.os_fonts.as_ref() else { return Ok(None) };
         self.unshare_locked(folder, source, name, files)?;

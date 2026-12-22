@@ -3,6 +3,7 @@
 use std::fs::TryLockError;
 use std::time::Duration;
 
+use super::os_fonts::RemovalLedger;
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name,
@@ -74,6 +75,33 @@ impl FontStore {
         self.write_file(MANIFEST, &bytes)
     }
 
+    pub(super) fn commit_removal(&self, moving: &[(PathBuf, PathBuf)], ledger: Option<&RemovalLedger>, manifest: &Manifest) -> Result<(), Error> {
+        let mut moved = Vec::new();
+        let mut previous_ledger = None;
+        let result = (|| {
+            for (from, to) in moving {
+                if from.exists() {
+                    std::fs::rename(from, to).map_err(io(format!("removing {}", from.display())))?;
+                    moved.push((from, to));
+                }
+            }
+            if let Some(ledger) = ledger {
+                self.write_ledger(&ledger.updated)?;
+                previous_ledger = Some(&ledger.previous);
+            }
+            self.write_manifest(manifest)
+        })();
+        if result.is_err() {
+            for (from, to) in moved.into_iter().rev() {
+                let _ = std::fs::rename(to, from);
+            }
+            if let Some(previous) = previous_ledger {
+                self.write_ledger(previous)?;
+            }
+        }
+        result
+    }
+
     pub(crate) fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         match self.write_file_flushed(name, bytes) {
             Err(Error::Io { source, .. }) if craft_atomic::written_but_not_flushed(&source) => Ok(()),
@@ -83,7 +111,12 @@ impl FontStore {
 
     pub(crate) fn write_file_flushed(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
-        craft_atomic::atomic_write(&self.dir.join(name), bytes).map_err(io(format!("saving {name}")))
+        let path = self.dir.join(name);
+        #[cfg(test)]
+        if let Some(before_write) = &self.before_write {
+            before_write(&path);
+        }
+        craft_atomic::atomic_write(&path, bytes).map_err(io(format!("saving {name}")))
     }
 
     pub(crate) fn sweep_staging(&self) {

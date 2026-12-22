@@ -1828,22 +1828,65 @@ mod store {
         }
         assert!(store.make_available(GOOGLE_FONTS, "Test Sans").unwrap().is_empty());
         let before = ledger(&dir);
+        let family_folder = dir.join(&installed.dir);
+        let before_entries = entries(&family_folder);
+        let assert_unchanged = |store: &FontStore| {
+            assert!(store.is_available(GOOGLE_FONTS, "Test Sans"));
+            assert_eq!(ledger(&dir), before);
+            assert_eq!(store.installed_family(GOOGLE_FONTS, "Test Sans"), Some(installed.clone()));
+            assert_eq!(entries(&family_folder), before_entries);
+            assert!(store.verify().is_empty());
+        };
 
         let staging = dir.join(".staging");
         std::fs::remove_dir(&staging).unwrap();
         std::fs::write(&staging, b"blocks staging").unwrap();
-        let agent = FontStore::new(dir.clone(), Caller::Agent);
-        let with_os_fonts = FontStore::new(dir.clone(), Caller::Agent).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
+        let mut agent = FontStore::new(dir.clone(), Caller::Agent);
+        let mut with_os_fonts = FontStore::new(dir.clone(), Caller::Agent).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
         for store in [&agent, &with_os_fonts] {
             assert!(matches!(store.remove_family(GOOGLE_FONTS, "Test Sans"), Err(Error::Io { .. })));
             assert!(matches!(store.remove_files(GOOGLE_FONTS, "Test Sans", &files), Err(Error::Io { .. })));
-            assert!(store.is_available(GOOGLE_FONTS, "Test Sans"));
-            assert_eq!(ledger(&dir), before);
-            assert_eq!(store.installed_family(GOOGLE_FONTS, "Test Sans"), Some(installed.clone()));
-            assert!(store.verify().is_empty());
+            assert_unchanged(store);
+        }
+        std::fs::remove_file(staging).unwrap();
+
+        for store in [&mut agent, &mut with_os_fonts] {
+            for name in ["os-fonts.json", "manifest.json"] {
+                let target = dir.join(name);
+                let backup = target.with_extension("backup");
+                store.before_write = Some(Box::new({
+                    let dir = dir.clone();
+                    let target = target.clone();
+                    let backup = backup.clone();
+                    let family_folder = family_folder.clone();
+                    let before_entries = before_entries.clone();
+                    move |path| {
+                        if path == target.as_path() {
+                            assert!(before_entries.iter().all(|file| !family_folder.join(file).exists()));
+                            if name == "manifest.json" {
+                                assert_eq!(ledger(&dir)["families"], json!([]), "ledger was written first");
+                            }
+                            // Keep the old contents while a directory blocks atomic replacement.
+                            std::fs::rename(path, &backup).unwrap();
+                            std::fs::create_dir(path).unwrap();
+                        }
+                    }
+                }));
+                for whole_family in [true, false] {
+                    let result = if whole_family {
+                        store.remove_family(GOOGLE_FONTS, "Test Sans")
+                    } else {
+                        store.remove_files(GOOGLE_FONTS, "Test Sans", &files)
+                    };
+                    assert!(matches!(result, Err(Error::Io { what, .. }) if what == format!("saving {name}")));
+                    std::fs::remove_dir(&target).unwrap();
+                    std::fs::rename(&backup, &target).unwrap();
+                    assert_unchanged(store);
+                }
+            }
+            store.before_write = None;
         }
 
-        std::fs::remove_file(staging).unwrap();
         agent.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
         assert!(!agent.is_available(GOOGLE_FONTS, "Test Sans"));
         assert!(files.iter().all(|file| system.join(file).is_file()));
