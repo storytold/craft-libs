@@ -52,9 +52,8 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
 /// grammar check reports the parts ([`Rules::in_parts`]) and the word should not be marked twice.
 /// It is tried as typed first, so a word added to the user dictionary (or ignored) typed in parts
 /// still matches. When composing changed the word, each part of a hyphenated word may match
-/// either way on its own, unless the dictionary forbids the whole word, as typed or fixed; a part
-/// with punctuation trimming would remove (`घर-'शहर`) is looked up untrimmed, as [`is_correct`]
-/// looks up the parts, as typed or fixed. A word composing leaves as it is gets [`is_correct`]'s
+/// either way on its own, by the rule [`is_correct`] has for parts, unless the dictionary forbids
+/// the whole word, as typed or fixed. A word composing leaves as it is gets [`is_correct`]'s
 /// answer.
 pub(crate) fn is_correct_in_parts(
     script: &Script,
@@ -70,19 +69,12 @@ pub(crate) fn is_correct_in_parts(
     }
     let w = trimmed(script, word);
     let whole_forbidden = forbidden(d, w) || fixed.as_deref().is_some_and(|f| forbidden(d, trimmed(script, f)));
+    // The rule [`is_correct`] has for a part of a hyphenated word.
+    let part_correct = |p: &str| p.chars().count() <= 1 || !p.chars().any(script.in_words) || known(script, d, p, true);
     fixed.is_some()
         && w.contains('-')
         && !whole_forbidden
-        && w.split('-').all(|part| {
-            if trimmed(script, part) == part {
-                is_correct_in_parts(script, sequences, d, part, opts)
-            } else {
-                part.chars().count() <= 1
-                    || !part.chars().any(script.in_words)
-                    || known(script, d, part, true)
-                    || crate::vowel_letters::compose(part, sequences).is_some_and(|f| known(script, d, &f, true))
-            }
-        })
+        && w.split('-').all(|part| part_correct(part) || crate::vowel_letters::compose(part, sequences).is_some_and(|f| part_correct(&f)))
 }
 
 /// `word` without the punctuation around it that [`is_correct`] does not spell (quotes, and

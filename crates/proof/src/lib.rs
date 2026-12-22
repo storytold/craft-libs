@@ -674,13 +674,14 @@ fn spelling_message(lang: ProofLang) -> &'static str {
 /// web and e-mail addresses are skipped (unless `opts` says otherwise); `internet` is the
 /// classification of the word's enclosing token, from [`enclosing_token`]. Without the grammar
 /// checks (`grammar` false), which report a vowel letter typed in parts, a Hindi word accepted
-/// only as it should be typed is marked ([`hi::typed_in_parts`]).
+/// only as it should be typed is marked ([`hi::typed_in_parts`]), unless `opts` accepts it.
 fn spelling_issue(text: &str, a: usize, b: usize, lang: ProofLang, opts: &Options, internet: bool, grammar: bool) -> Option<Issue> {
     let w = text.get(a..b)?;
     // A word with a Vietnamese-only letter (a name like Nguyễn in English text) isn't English.
     if (opts.ignore_internet && internet)
         || (lang.is_english() && vi::is_vietnamese_word(w))
-        || (is_correct_in_with(w, lang, opts) && (grammar || lang != ProofLang::Hi || !hi::typed_in_parts(&composed(w), opts)))
+        || (is_correct_in_with(w, lang, opts)
+            && (grammar || lang != ProofLang::Hi || accepted_by_options(&composed(w), opts) || !hi::typed_in_parts(&composed(w), opts)))
     {
         return None;
     }

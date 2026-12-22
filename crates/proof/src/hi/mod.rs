@@ -200,8 +200,12 @@ mod tests {
         // A hyphenated word with no vowel letter typed in parts gets the plain check: with digits
         // checked, a part with one is not taken for a single letter.
         let digits = crate::Options { ignore_numbers: false, ..Default::default() };
-        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nघर\n", &[]).unwrap();
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "2\nघर\nआज\n", &[]).unwrap();
         assert!(!check(&d, "घर-क१", &digits));
+        // Nor is it when another part has its letter fixed; a part that is one letter once fixed is.
+        assert!(!check(&d, "अाज-क१", &digits));
+        assert!(check(&d, "अाज-घर", &digits));
+        assert!(check(&d, "घर-अा", &digits));
         // With grammar checking off, nothing reports the parts, so spelling marks the word.
         install_dictionary("SET UTF-8\n", "1\nआज\n").unwrap();
         let text = "अाज";
@@ -210,6 +214,8 @@ mod tests {
         assert_eq!(issues[0].kind, crate::IssueKind::Spelling);
         assert!(crate::check_spelling_in("आज", crate::ProofLang::Hi).is_empty());
         assert_eq!(crate::check_spelling_in(text, crate::ProofLang::Hi).len(), 1);
+        // A word the options accept (ignore words in UPPERCASE) stays unmarked.
+        assert!(crate::check_spelling_in("ABCअाज", crate::ProofLang::Hi).is_empty());
         test_dict::install();
     }
 
