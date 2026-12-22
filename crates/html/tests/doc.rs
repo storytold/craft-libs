@@ -120,7 +120,8 @@ fn a_run_of_references_takes_linear_time() {
 
 proptest::proptest! {
     #[test]
-    fn fuzz_html(s in "(<(/)?(p|b|i|ul|ol|li|table|tr|td|th|pre|blockquote|a href=x|img src=data:,|br|h2|span style='color:red')>|[a-z &;#<>\"'=]){0,120}") {
+    fn fuzz_html(s in "(<(/)?(p|b|i|ul|ol|li|table|tr|td|th|pre|blockquote|a href=x|img src=data:,|br|h2|span style='color:red'\
+                       |span style='mso-list:Ignore'|p style='mso-list:l1 level2 lfo1')>|<!\\[(if !supportLists|endif)\\]>|[a-z &;#<>\"'=]){0,120}") {
         let d = import(&s);
         let _ = craft_html::doc::export(&d);
     }

@@ -36,6 +36,11 @@ impl<'a> Lexer<'a> {
         from + self.inner.raw_content(tag).len()
     }
 
+    /// What a comment that comes next says, read past. [`Lexer::next`] skips comments.
+    pub(super) fn comment(&mut self) -> Option<&'a str> {
+        self.inner.comment()
+    }
+
     pub(super) fn next(&mut self) -> Option<Tok> {
         Some(match self.inner.next()? {
             Token::Text(t) => Tok::Text(unescape(t)),

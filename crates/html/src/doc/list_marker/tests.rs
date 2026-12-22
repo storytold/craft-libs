@@ -1,0 +1,127 @@
+use craft_wordmodel::numbering::Counters;
+use craft_wordmodel::{Block, Document, Paragraph};
+
+use crate::doc::import;
+
+/// `marker` written out in `font` before an item's text, with the space that follows it.
+fn marker(font: &str, marker: &str) -> String {
+    format!(
+        "<![if !supportLists]><span style='font-family:{font}'><span style='mso-list:Ignore'>{marker}<span\n\
+         style='font:7.0pt \"Times New Roman\"'>&nbsp;&nbsp;&nbsp;\n</span></span></span><![endif]>"
+    )
+}
+
+/// An item of `list` (`l0 level1 lfo1`), written as a paragraph.
+fn item(list: &str, marker: &str, text: &str) -> String {
+    format!("<p class=MsoListParagraph style='margin-left:.5in;text-indent:-.25in;mso-list:{list}'>{marker}{text}</p>\n")
+}
+
+fn paras(doc: &Document) -> impl Iterator<Item = &Paragraph> {
+    doc.body.iter().filter_map(|block| match &**block {
+        Block::Para(p) => Some(p),
+        Block::Table(_) => None,
+    })
+}
+
+/// The paragraphs as a reader sees them: the label its list gives each one, and its text.
+fn shown(doc: &Document) -> Vec<String> {
+    let mut counters = Counters::default();
+    let label = |p: &Paragraph| counters.next_label(&doc.numbering, p.props.numbering?.num, p.props.numbering?.level);
+    let labels: Vec<_> = paras(doc).map(label).collect();
+    paras(doc).zip(labels).map(|(p, label)| label.map_or(p.text.clone(), |(label, _)| format!("{label} | {}", p.text))).collect()
+}
+
+/// The labels of the items with these markers, each `(list, marker)`, all in a text font.
+fn labels(items: &[(&str, &str)]) -> Vec<String> {
+    let html: String = items.iter().map(|(list, text)| item(list, &marker("Calibri", text), "x")).collect();
+    shown(&import(&html)).iter().map(|p| p.strip_suffix(" | x").unwrap_or("no list").to_string()).collect()
+}
+
+#[test]
+fn a_written_out_bullet_becomes_the_items_own_among_other_paragraphs() {
+    let bullet = marker("Symbol", "·");
+    let html = ["<p>Before</p>", &item("l0 level1 lfo1", &bullet, "First"), &item("l0 level1 lfo1", &bullet, "Second <b>bold</b>"), "<p>After</p>"];
+    let doc = import(&html.concat());
+    // The marker is in no text any more, neither its character nor the space after it.
+    assert_eq!(shown(&doc), ["Before", "• | First", "• | Second bold", "After"]);
+    // The rest of the paragraph is as it was: its indents and the formatting of its text.
+    let second = paras(&doc).nth(2).unwrap();
+    assert_eq!((second.props.indent_left, second.props.indent_first), (Some(36.0), Some(-18.0)));
+    let bold: Vec<(&str, bool)> = second.run_ranges().map(|(range, props)| (&second.text[range], props.bold == Some(true))).collect();
+    assert_eq!(bold, [("Second ", false), ("bold", true)]);
+}
+
+#[test]
+fn a_bullet_keeps_its_symbol() {
+    for (font, written, symbol) in
+        [("Symbol", "·", "•"), ("\"Courier New\"", "o", "○"), ("Wingdings", "§", "▪"), ("Wingdings", "ü", "✓"), ("Calibri", "–", "–")]
+    {
+        assert_eq!(shown(&import(&item("l0 level1 lfo1", &marker(font, written), "x"))), [format!("{symbol} | x")], "{written} in {font}");
+    }
+    // A picture can't be a list's bullet here: the item gets the usual one.
+    assert_eq!(shown(&import(&item("l0 level1 lfo1", &marker("Symbol", "<img src='b.gif' alt='*'>"), "x"))), ["• | x"]);
+}
+
+/// Each marker is the first of a list, then the next one: the list has to count on as written.
+#[test]
+fn a_numbered_list_counts_in_the_format_and_from_the_number_written() {
+    let l = "l0 level1 lfo1";
+    for pair in
+        [["1.", "2."], ["b)", "c)"], ["(i)", "(ii)"], ["IX.", "X."], ["Article 4", "Article 5"], ["101.", "102."], ["1.1", "1.2"], ["九、", "十、"]]
+    {
+        assert_eq!(labels(&pair.map(|marker| (l, marker))), pair);
+    }
+}
+
+#[test]
+fn levels_and_separate_lists_count_as_written() {
+    // Level 2 starts over under each item of level 1, in its own format or showing both numbers.
+    let (top, sub) = ("l0 level1 lfo1", "l0 level2 lfo1");
+    for written in [["1.", "a.", "b.", "2.", "a."], ["1.", "1.1.", "1.2.", "2.", "2.1."]] {
+        assert_eq!(labels(&[(top, written[0]), (sub, written[1]), (sub, written[2]), (top, written[3]), (sub, written[4])]), written);
+    }
+    // A copy that begins inside a sublist: the sublist counts from its start, the rest as written.
+    assert_eq!(labels(&[(sub, "3.2."), (sub, "3.3."), (top, "4."), (sub, "4.1.")]), ["3.1.", "3.2.", "4.", "4.1."]);
+    // Another list between its items does not end a list, and the same list numbered anew is another.
+    let (other, again) = ("l1 level1 lfo2", "l0 level1 lfo3");
+    let written = [(top, "1."), (top, "2."), (other, "1)"), (other, "2)"), (top, "3."), (again, "1."), (again, "2.")];
+    assert_eq!(labels(&written), written.map(|(_, marker)| marker));
+}
+
+/// Mail programs and browsers drop or rewrite parts of the markup; what is left still marks an item.
+#[test]
+fn a_marker_is_found_by_either_of_its_signs_and_an_unnamed_lists_level_by_the_indent() {
+    let ignored = "<span style='mso-list:Ignore'>1.&nbsp;&nbsp; </span>";
+    for marker in [
+        ignored.to_string(),
+        "<![if !supportLists]><span>1.&nbsp;&nbsp; </span><![endif]>".to_string(),
+        format!("<!--[if !supportLists]-->{ignored}<!--[endif]-->"),
+        format!("<!>{ignored}<!>"),
+    ] {
+        let doc = import(&format!("<p style='margin-left:.5in'>{marker}one</p><p style='margin-left:1.0in'>{marker}sub</p>"));
+        assert_eq!(shown(&doc), ["1. | one", "1. | sub"], "{marker}");
+        assert_eq!(paras(&doc).map(|p| p.props.numbering.map(|n| n.level)).collect::<Vec<_>>(), [Some(0), Some(1)], "{marker}");
+    }
+}
+
+/// A label that read differently would change what the text says.
+#[test]
+fn a_marker_that_no_label_reads_like_stays_text() {
+    for (list, written) in [
+        ("l0 level1 lfo1", "Note:"),
+        // Longer than a label keeps, and numbers of two levels joined without a full stop.
+        ("l0 level1 lfo1", "Appendix A"),
+        ("l0 level2 lfo1", "1-1"),
+    ] {
+        let doc = import(&item(list, &marker("Calibri", written), "x"));
+        assert_eq!(shown(&doc), [format!("{written}\u{a0}\u{a0}\u{a0} x")]);
+    }
+    // One that never ends takes no other paragraph's text.
+    assert_eq!(shown(&import("<p><![if !supportLists]>one</p><p>two</p>")), ["one", "two"]);
+}
+
+#[test]
+fn a_real_list_that_names_its_list_too_stays_as_it_is() {
+    let html = "<ul type=disc><li style='mso-list:l0 level1 lfo1'>one</li><li style='mso-list:l0 level1 lfo1'>two</li></ul>";
+    assert_eq!(shown(&import(html)), ["• | one", "• | two"]);
+}

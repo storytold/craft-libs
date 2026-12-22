@@ -1,5 +1,6 @@
 use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
+use super::list_marker::{self, Marker, MsoList};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
@@ -48,6 +49,7 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    mso_list: Option<MsoList>,
 }
 
 struct TableB {
@@ -186,6 +188,12 @@ pub(super) struct Builder<'r> {
     /// (CSS `white-space: pre…`): those edge spaces are kept when the paragraph ends.
     pre_lead: Option<bool>,
     pre_tail: bool,
+    /// The written-out bullet or number of a list item, while it is read.
+    marker: Option<Marker>,
+    /// The last number given to a list ([`ListInfo::list`]).
+    last_list: u32,
+    /// The number of each list, as numbered by one `lfo`, that `mso-list` named.
+    mso_lists: std::collections::HashMap<(u32, u32), u32>,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -593,6 +601,9 @@ impl<'r> Builder<'r> {
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
+            marker: None,
+            last_list: 0,
+            mso_lists: std::collections::HashMap::new(),
             meta: Meta::default(),
             title: None,
             sheet: Sheet::default(),
@@ -723,7 +734,53 @@ impl<'r> Builder<'r> {
         &mut self.containers[n]
     }
 
+    /// The comments that bound a list item's written-out bullet or number; others say nothing here.
+    pub(super) fn comment(&mut self, text: &str) {
+        match text {
+            "[if !supportLists]" => self.open_marker(),
+            "[endif]" => self.close_marker(),
+            _ => {}
+        }
+    }
+
+    fn open_marker(&mut self) {
+        self.marker.get_or_insert_default();
+    }
+
+    /// The marker is read: its paragraph is an item of the list `mso-list` names, else of the one
+    /// the items around it make, on the level its indent suggests.
+    fn close_marker(&mut self) {
+        let Some(marker) = self.marker.take() else { return };
+        let own = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline);
+        let named = own.and_then(|e| e.mso_list);
+        let level = match named {
+            Some(MsoList::Item { level, .. }) => level,
+            _ => list_marker::level_at(own.and_then(|e| e.spacing.left).unwrap_or(0.0)),
+        };
+        // A marker that no label reads like stays text.
+        let Some(mut item) = marker.item(level) else { return self.text(&marker.text) };
+        if let Some(MsoList::Item { list, numbering, .. }) = named {
+            if let Some(number) = self.mso_lists.get(&(list, numbering)) {
+                item.list = *number;
+                // Where only deeper items came before the first level's first, they were under the
+                // number before its own: the count starts there.
+                if level == 0 {
+                    item.start = item.start.saturating_sub(1);
+                }
+            } else {
+                self.last_list = self.last_list.saturating_add(1);
+                item.list = self.last_list;
+                self.mso_lists.insert((list, numbering), item.list);
+            }
+        }
+        self.start_para().list = Some(item);
+    }
+
     fn flush(&mut self) {
+        // A marker that is still open at the end of its paragraph is none.
+        if let Some(marker) = self.marker.take() {
+            self.text(&marker.text);
+        }
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {
@@ -805,6 +862,11 @@ impl<'r> Builder<'r> {
             return;
         }
         if t.is_empty() {
+            return;
+        }
+        if let Some(mut marker) = self.marker.take() {
+            marker.push(t, self.fmt().font);
+            self.marker = Some(marker);
             return;
         }
         let inside_table_only = matches!(
@@ -919,6 +981,9 @@ impl<'r> Builder<'r> {
     fn close(&mut self, e: &El) {
         if e.page_break_after || e.page_break {
             self.pending_page_break = true;
+        }
+        if e.mso_list == Some(MsoList::Marker) {
+            self.close_marker();
         }
         if e.kind != ElKind::Inline {
             self.flush();
@@ -1150,6 +1215,8 @@ impl<'r> Builder<'r> {
                     t.pending_colgroup = Some((span, w, false));
                 }
             }
+            // A picture as an item's bullet: a list label holds none, so it is the round one.
+            "img" if self.marker.is_some() => self.text("•"),
             "img" => {
                 let alt = attr(attrs, "alt").unwrap_or("").to_string();
                 let dim = |key: &str| attr(attrs, key).and_then(|v| v.trim().trim_end_matches("px").trim().parse::<f32>().ok()).map(|p| p * 0.75);
@@ -1419,6 +1486,10 @@ impl<'r> Builder<'r> {
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let mso_list = MsoList::of(&css);
+        if mso_list == Some(MsoList::Marker) {
+            self.open_marker();
+        }
         self.stack.push(El {
             name: name.to_string(),
             kind,
@@ -1431,6 +1502,7 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            mso_list,
         });
     }
 

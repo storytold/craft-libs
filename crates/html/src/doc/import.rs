@@ -32,7 +32,11 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
     let mut lx = Lexer::new(s);
     let mut b = Builder::new(images, page);
     let mut guard = 0usize;
-    while let Some(t) = lx.next() {
+    loop {
+        while let Some(comment) = lx.comment() {
+            b.comment(comment);
+        }
+        let Some(t) = lx.next() else { break };
         guard += 1;
         if guard > 50_000_000 {
             break;
