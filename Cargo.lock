@@ -5463,6 +5463,8 @@ dependencies = [
 name = "craft-win32"
 version = "0.1.0"
 dependencies = [
+ "windows",
+ "windows-collections",
  "windows-sys 0.61.2",
  "winsafe",
 ]
