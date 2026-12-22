@@ -8,3 +8,5 @@ mod flatten_timings;
 mod flatten_write;
 mod marks;
 mod plates;
+mod trap;
+mod trap_model;

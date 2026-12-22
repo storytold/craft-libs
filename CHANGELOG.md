@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-prepress: traps for plates
+
+- New `trap` module. `Trapper` takes a page's plates in bands and gives them back with traps: where two colors share little
+  ink, the lighter one spreads into the darker, or the trap straddles the edge. `TrapSettings` sets the widths, the
+  black, corner, end and image rules per `TrapArea`. `Trapper::plan` cuts the page into bands that fit a memory limit.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,

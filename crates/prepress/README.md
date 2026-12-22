@@ -16,6 +16,9 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   and the pixels and regions over a TAC limit.
 - `composite`: an sRGB preview of chosen plates.
 - `output`: the chosen plates as they print, in an output profile (a printer's RGB, gray or CMYK).
+- `trap`: traps for plates. `Trapper` takes a page's rows from the top down and spreads the lighter of two colors
+  that share little ink into the darker one, by the settings of each `TrapArea`. The result doesn't depend on
+  how the rows are cut into bands or on the number of threads. See "Trapping plates" below.
 - `cms`: process color conversion into a CMYK printing condition through craft-cms.
 - `marks`: printer's marks for a page with a slug. `Marks::new(trim, bleed, &MarkOptions)` lays
   out crop marks, bleed marks (when the bleed passes the trim), a registration target on each
@@ -92,6 +95,28 @@ every plate, `None` none), DeviceCMYK its components, DeviceGray black only.
 Inks are found by a low-resolution pass that records each spot ink a paint uses, in the order
 first painted. Spot inks used only inside soft masks are left out. Each spot gets a Lab
 alternate measured from its sRGB appearance at 100%, so out-of-sRGB spots are clipped.
+
+### Trapping plates
+
+```rust
+use craft_prepress::{trap_width, TrapArea, TrapJob, TrapSettings, Trapper};
+
+let mut settings = TrapSettings::default();
+settings.width = trap_width(0.25, dpi).map_or(0, |w| w.pixels);
+settings.black_width = trap_width(0.5, dpi).map_or(0, |w| w.pixels);
+let mut job = TrapJob::new(page_width, page_height, inks); // a TrapInk per plate
+job.areas.push(TrapArea { x0: 0, y0: 0, x1: page_width, y1: page_height, settings: Some(settings) });
+let mut trapper = Trapper::new(job)?;
+// For each band, in order:
+let planes: Vec<&[u8]> = band.plates.planes.iter().map(Vec::as_slice).collect();
+let finished = trapper.push(&planes, None)?; // rows come back `trapper.halo()` rows late
+// After the last band:
+let counts = trapper.finish()?;
+```
+
+A band from `plates_in_bands` can be cut into smaller ones to save memory: `Trapper::plan` says how high. A page
+without areas, or with widths of 0, passes through. The module's documentation has the rules that decide
+which edges get a trap, on which side, and what black, thin lines, ink types and images change.
 
 ### Process color
 

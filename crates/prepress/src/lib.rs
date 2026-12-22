@@ -16,6 +16,7 @@ pub mod output;
 #[cfg(feature = "flatten")]
 pub mod pdfx1a;
 pub mod plates;
+pub mod trap;
 
 pub use cms::{CmsConversion, ProfileError};
 pub use coverage::{Above, Coverage, InkStats, MAX_REGIONS, Region, Stats};
@@ -26,6 +27,7 @@ pub use output::{Output, OutputError};
 pub use plates::{
     Band, Conversion, Error, Fallback, MAX_BANDED_PIXELS, MAX_PLATE_PIXELS, MAX_SPOT_INKS, Options, Plates, plates, plates_in_bands, press_profile,
 };
+pub use trap::{TrapArea, TrapError, TrapInk, TrapInkType, TrapJob, TrapSettings, Trapper, trap_width};
 
 #[cfg(test)]
 extern crate self as craft_prepress;
