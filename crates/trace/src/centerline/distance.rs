@@ -67,13 +67,8 @@ fn two_passes(mut grid: Vec<f64>, w: usize, h: usize) -> Option<Vec<f32>> {
         }
     }
     for row in grid.chunks_exact_mut(w) {
-        for (v, &g) in f.get_mut(..w)?.iter_mut().zip(row.iter()) {
-            *v = g;
-        }
-        transform(f.get(..w)?, d.get_mut(..w)?, &mut envelope)?;
-        for (g, &v) in row.iter_mut().zip(d.get(..w)?) {
-            *g = v;
-        }
+        transform(row, d.get_mut(..w)?, &mut envelope)?;
+        row.copy_from_slice(d.get(..w)?);
     }
     Some(grid.into_iter().map(|v| v as f32).collect())
 }

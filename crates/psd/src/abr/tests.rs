@@ -308,3 +308,24 @@ fn sample_budget_covers_2_gib_packs_on_64_bit() {
         assert!(MAX_TOTAL_BYTES > 1_077_579_672)
     };
 }
+
+/// Our own parser skips a subversion 2 tip's 264-byte header, so a wrong one round-trips; another
+/// reader follows its lengths. Each length must reach exactly the end of what it covers.
+#[test]
+fn the_tip_header_describes_the_tip() {
+    for (depth, rle) in [(8, true), (8, false), (16, true)] {
+        let bytes = write_v6(2, &[sample("$tip", 30, 20, depth)], &[], &[], rle).unwrap();
+        let at = |p: usize| u32::from_be_bytes(bytes[p..p + 4].try_into().unwrap()) as usize;
+        // File version (4), section header (12), entry length (4), then the entry.
+        let (entry, len) = (20, at(16));
+        let head = entry + 1 + 4;
+        let (version, list, channels) = (bytes[head..head + 4].to_vec(), head + 12, at(head + 28));
+        assert_eq!((version, at(head + 4)), (vec![0, 1, 0, 0], 3));
+        assert_eq!(list + at(head + 8), entry + len, "the list ends with the entry");
+        let channel = head + 32 + (channels - 1) * 4;
+        assert!(bytes[head + 32..channel].iter().all(|b| *b == 0), "only the last channel is written");
+        assert_eq!((at(channel), at(channel + 8)), (1, usize::from(depth)));
+        assert_eq!(channel + 8 + at(channel + 4) + 8, entry + len, "two absent masks follow the channel");
+        assert_eq!(bytes[head + 12..head + 28], bytes[head + 264..head + 280], "the list has the tip's bounds");
+    }
+}

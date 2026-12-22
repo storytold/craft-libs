@@ -3,6 +3,8 @@ use super::graph::{
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
 use super::*;
+use crate::offset::close_all;
+use crate::scanline::crossings;
 
 /// What is left of input `shape` when the faces that hold `merged` merge on their own, with the
 /// inputs that cover them marked in `cover` ([`Map::merge`]).
@@ -40,6 +42,12 @@ pub(crate) fn map(shapes: &[Shape], cover: bool) -> Option<Map> {
     map_with(shapes, cover, DEFAULT_PRECISION)
 }
 
+/// [`map`] with the inputs that cover each sliver, of only the edges that can bound a region one of
+/// `shapes` (all closed) fills: the map the regions of [`filled_faces`] are faces of.
+pub(crate) fn filled_map(shapes: &[Shape]) -> Option<Map> {
+    map_capped(shapes, true, DEFAULT_PRECISION, usize::MAX, true, &mut false)
+}
+
 /// [`map`] whose faces and pieces are refit to `precision`, and whose slivers thinner than it are dropped.
 pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<Map> {
     map_within(shapes, cover, precision, usize::MAX).ok().flatten()
@@ -49,11 +57,13 @@ pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<
 /// or the inputs exceed the sweep's work budget.
 pub(super) fn map_within(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize) -> Result<Option<Map>, TooManyPieces> {
     let mut capped = false;
-    let map = map_capped(shapes, cover, precision, max_edges, &mut capped);
+    let map = map_capped(shapes, cover, precision, max_edges, false, &mut capped);
     if capped { Err(TooManyPieces) } else { Ok(map) }
 }
 
-fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, capped: &mut bool) -> Option<Map> {
+/// With `fills_only`, which needs closed shapes, the map has only the edges that can bound a region
+/// one of them fills ([`Crossings::bounds_fill`]).
+fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, fills_only: bool, capped: &mut bool) -> Option<Map> {
     let mut inputs: Vec<(BezPath, usize)> = Vec::new();
     for (i, s) in shapes.iter().enumerate() {
         let mut bp = BezPath::new();
@@ -82,7 +92,7 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, c
         return None;
     }
     let tidy = Tidy::keeping(precision, inputs.iter().map(|p| &p.0));
-    let (points, edges) = sweep_graph(&inputs, eps, precision, max_edges, capped)?;
+    let (points, edges) = sweep_graph(&inputs, eps, precision, max_edges, fills_only.then_some(shapes), capped)?;
     let nv = points.len();
 
     // Half-edges leaving each vertex, sorted by direction; walking a face, the next half-edge is
@@ -201,7 +211,14 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, c
     Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, anchors, snap })
 }
 
-fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges: usize, capped: &mut bool) -> Option<(Vec<Point>, Vec<Edge>)> {
+fn sweep_graph(
+    inputs: &[(BezPath, usize)],
+    eps: f64,
+    precision: f64,
+    max_edges: usize,
+    fills: Option<&[Shape]>,
+    capped: &mut bool,
+) -> Option<(Vec<Point>, Vec<Edge>)> {
     // The sweep can panic on rare near-degenerate input; that must never take the app down.
     let sweep =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<Crossings>::from_paths(inputs.iter().map(|(p, i)| (p, *i)), eps)));
@@ -236,6 +253,10 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
     };
     let mut pieces: Vec<(Vec<Seg>, [usize; 2])> = Vec::new();
     for idx in top.segment_indices() {
+        let half = idx.first_half();
+        if fills.is_some_and(|shapes| !top.winding_clockwise(half).bounds_fill(top.winding_counter_clockwise(half), shapes)) {
+            continue;
+        }
         let segs: Vec<Seg> = positions[idx].path.segments().map(to_seg).collect();
         let ends = [vertex_id(top.point(idx.first_half()).to_kurbo()), vertex_id(top.point(idx.second_half()).to_kurbo())];
         if !segs.is_empty() && ends[0] != ends[1] {
@@ -330,9 +351,10 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
         if sources.is_empty() {
             sources = mid(&segs).map(|m| outlines.sources_at(m)).unwrap_or_default();
         }
-        let Some(&source) = sources.last() else { continue };
-        // Coincident pieces the sweep left apart are one edge (the front-most input's), lying on
-        // the inputs of both.
+        if sources.is_empty() {
+            continue;
+        }
+        // Coincident pieces the sweep left apart are one edge lying on the inputs of both.
         let key = (ends[0].min(ends[1]), ends[0].max(ends[1]));
         let here = mid(&segs);
         let twin_of = between.get(&key).and_then(|v| {
@@ -343,7 +365,6 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
         });
         if let Some(e) = twin_of {
             if let Some(e) = edges.get_mut(e) {
-                e.source = e.source.max(source);
                 e.sources.extend(sources);
                 e.sources.sort_unstable();
                 e.sources.dedup();
@@ -351,7 +372,7 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
             continue;
         }
         between.entry(key).or_default().push(edges.len());
-        edges.push(Edge { segs, ends, source, sources, pinned });
+        edges.push(Edge { segs, ends, sources, pinned });
     }
     Some((points, edges))
 }
@@ -446,24 +467,36 @@ impl Map {
 /// Faces and edges of `shapes`, and the pieces of the open paths (those with no closed subpath)
 /// that lie under another path in front of them, whose edges are that path's: under a closed
 /// path's outline, or along an open path in front.
+/// Only the first `art_count` inputs can contribute pieces.
 /// This returns [`TooManyPieces`] when the sweep cuts the paths into more than
 /// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
-pub(super) fn build(shapes: &[Shape], precision: f64) -> Result<Option<Built>, TooManyPieces> {
-    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, precision)))
+pub(super) fn build(shapes: &[Shape], precision: f64, art_count: usize) -> Result<Option<Built>, TooManyPieces> {
+    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, art_count)))
 }
 
 /// Faces, edges and the open paths' pieces under another path, as [`build`] gives them.
 pub(super) type Built = (Vec<Region>, Vec<Shape>, Vec<Shape>);
 
-fn build_from(m: &Map, shapes: &[Shape], precision: f64) -> Option<Built> {
-    let Map { edges, around, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
+/// The faces that one of `shapes` (all closed) fills, split where a path crosses itself but not
+/// along edges that make no difference to any fill, such as a pair of subpaths on top of each other
+/// in an even-odd path. `None` when the map can't be built within [`build`]'s limits.
+pub(super) fn filled_faces(shapes: &[Shape], precision: f64) -> Option<Vec<Region>> {
+    let m = map_capped(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES, true, &mut false)?;
+    let mut faces = face_regions(&m, shapes);
+    faces.retain(|f| !f.sources.is_empty());
+    Some(faces)
+}
+
+/// The faces of `m`, the map of `shapes`, each with the inputs whose fill covers it.
+fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
+    let Map { edges, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
     let snap = *snap;
     let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
     let subpath = |cycle: &[usize]| {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(edges, h)).collect();
         segs_to_subpath(&tidy_segments(segs, true, tidy), true)
     };
-    let regions = faces
+    faces
         .iter()
         .zip(face_holes)
         .filter_map(|((cycle, _, _), hs)| {
@@ -471,14 +504,16 @@ fn build_from(m: &Map, shapes: &[Shape], precision: f64) -> Option<Built> {
             subpaths.extend(hs.iter().filter_map(|&k| holes.get(k)).filter_map(|(c, _)| subpath(c)));
             let path = unshear(PathData::new(subpaths), anchors, snap);
             let sources =
-                // A face finer than the default precision can need a finer outline to find a point in.
-                interior_point(&path)
-                    .or_else(|| (precision < DEFAULT_PRECISION).then(|| interior_point_within(&path, precision / 4.0)).flatten())
-                    .map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect())
-                    .unwrap_or_default();
+                interior_point(&path).map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect()).unwrap_or_default();
             Some(Region { path, sources })
         })
-        .collect();
+        .collect()
+}
+
+fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
+    let Map { edges, around, tidy, anchors, snap, .. } = m;
+    let snap = *snap;
+    let regions = face_regions(m, shapes);
 
     // Edges: chains of segments through vertices where nothing else meets.
     let to_shapes = |chains: Vec<(Vec<Seg>, bool, usize)>| -> Vec<Shape> {
@@ -491,9 +526,11 @@ fn build_from(m: &Map, shapes: &[Shape], precision: f64) -> Option<Built> {
             .collect()
     };
     let is_line = |i: usize| shapes.get(i).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
-    // An edge is the front-most input's. Every other open path along it has a piece there too.
-    let edge_shapes = to_shapes(chains_by(edges, around, |e| vec![e.source]));
-    let under = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(|&i| i != e.source && is_line(i)).collect()));
+    // Bridges divide faces. The front-most original input gets the edge, and any other original
+    // open path along it gets a piece underneath.
+    let is_art = |&i: &usize| i < art_count;
+    let edge_shapes = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(is_art).take(1).collect()));
+    let under = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(is_art).skip(1).filter(|&i| is_line(i)).collect()));
     Some((regions, edge_shapes, under))
 }
 
@@ -554,51 +591,17 @@ fn chains_by(edges: &[Edge], around: &[Vec<usize>], keys: impl Fn(&Edge) -> Vec<
     chains
 }
 
-/// A point strictly inside a filled path, well away from its edges where it can be (for re-finding
-/// a Live Paint face after a rebuild).
+/// A point strictly inside a filled path (non-zero rule, open subpaths closed with a straight line),
+/// well away from its edges where it can be (for re-finding a Live Paint face after a rebuild).
+/// `None` when no such point is found, as in a path that encloses nothing.
 pub fn interior_point(path: &PathData) -> Option<Point> {
     let bb = path.bounds()?;
-    interior_point_within(path, (bb.width().max(bb.height()) * 1e-3).max(1e-4))
-}
-
-/// [`interior_point`] with the path's curves flattened to within `tolerance`.
-fn interior_point_within(path: &PathData, tolerance: f64) -> Option<Point> {
-    let bb = path.bounds()?;
-    let bp = path.to_bezpath();
-    let mut edges: Vec<(Point, Point)> = vec![];
-    let (mut first, mut last) = (Point::ZERO, Point::ZERO);
-    // The kernel's flatten caps each curve's pieces: kurbo's sizes a buffer from far-out handles.
-    craft_geom::flatten(bp.iter(), tolerance, |el| match el {
-        kurbo::PathEl::MoveTo(p) => {
-            if last != first {
-                edges.push((last, first));
-            }
-            first = p;
-            last = p;
-        }
-        kurbo::PathEl::LineTo(p) => {
-            edges.push((last, p));
-            last = p;
-        }
-        kurbo::PathEl::ClosePath => {
-            if last != first {
-                edges.push((last, first));
-            }
-            last = first;
-        }
-        _ => {}
-    });
-    if last != first {
-        edges.push((last, first));
-    }
+    let bp = close_all(&path.to_bezpath());
+    // A little off the round fractions, which on art drawn to a grid fall on the height of some
+    // corner, where testing the point against other paths is unreliable.
+    let lines = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375].map(|f| bb.y0 + bb.height() * (f + 0.0061803));
     let mut best: Option<(f64, Point)> = None;
-    for f in [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375] {
-        // A little off the round fractions, which on art drawn to a grid fall on the height of
-        // some corner, where testing the point against other paths is unreliable.
-        let y = bb.y0 + bb.height() * (f + 0.0061803);
-        let mut xs: Vec<f64> =
-            edges.iter().filter(|(a, c)| (a.y <= y) != (c.y <= y)).map(|(a, c)| a.x + (y - a.y) / (c.y - a.y) * (c.x - a.x)).collect();
-        xs.sort_by(f64::total_cmp);
+    for (y, xs) in lines.into_iter().zip(crossings(&bp, lines)) {
         for w in xs.windows(2) {
             let m = Point::new((w[0] + w[1]) / 2.0, y);
             let width = w[1] - w[0];

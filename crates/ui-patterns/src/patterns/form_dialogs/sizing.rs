@@ -51,7 +51,8 @@ craft_ui::words! {
         resample_method: "sizing.resampleMethod" = "Resample method";
         image_size_options: "sizing.imageSizeOptions" = "Image Size options";
         scale_styles: "sizing.scaleStyles" = "Scale Styles";
-        relative: "sizing.relative" = "Relative";
+        /// Canvas Size's checkbox that makes Width and Height the change in size.
+        relative: "sizing.relativeToCurrent" = "Relative to current dimension";
         anchor: "sizing.anchor" = "Anchor";
         extension: "sizing.extension" = "Canvas extension color";
         /// Why a number of pixels cannot be typed while Resample is off.
@@ -319,6 +320,11 @@ pub(super) struct Kit {
     /// `lengths` and Columns: what the width offers when the values carry a column size.
     widths: Vec<Entry<UnitKind>>,
     resolutions: Vec<Entry<UnitKind>>,
+    /// Whether the width and height menus grey Pixels while Resample is off (Image Size only).
+    grey_pixels_off: bool,
+    /// The number fields refuse a typed letter that none of their unit spellings has (Image Size, as the reference
+    /// application does; Canvas Size keeps taking every character).
+    refuse_letters: bool,
 }
 
 /// The length units in Canvas Size order.
@@ -343,7 +349,7 @@ enum Dimension {
 impl Kit {
     /// The rows of Image Size.
     pub(super) fn new(ui: &Ui) -> Self {
-        Self::with_length_order(ui, &IMAGE_LENGTH_UNITS)
+        Kit { refuse_letters: true, ..Self::with_length_order(ui, &IMAGE_LENGTH_UNITS) }
     }
 
     /// The rows of Canvas Size.
@@ -365,7 +371,15 @@ impl Kit {
             widths,
             resolutions: entries(&RESOLUTION_UNITS),
             units,
+            grey_pixels_off: false,
+            refuse_letters: false,
         }
+    }
+
+    /// Greys Pixels in the width and height menus while Resample is off, since the pixel count is fixed then.
+    pub(super) fn resample_off_greys_pixels(mut self) -> Self {
+        self.grey_pixels_off = true;
+        self
     }
 
     pub(super) fn words(&self) -> &SizingWords {
@@ -374,7 +388,12 @@ impl Kit {
 
     /// A line of text named `label`.
     pub(super) fn readout(&self, ui: &mut Ui, label: &Label, text: String, tone: Option<Tone>) {
-        Field::new(label.clone()).show(ui, |ui, _| {
+        self.readout_enabled(ui, label, text, tone, true);
+    }
+
+    /// [`readout`](Self::readout), greyed unless `enabled`.
+    pub(super) fn readout_enabled(&self, ui: &mut Ui, label: &Label, text: String, tone: Option<Tone>, enabled: bool) {
+        Field::new(label.clone()).enabled(enabled).show(ui, |ui, _| {
             let text = Text::new(text.clone());
             match tone {
                 Some(tone) => text.tone(tone).show(ui),
@@ -464,6 +483,13 @@ impl Kit {
             Dimension::Height => size.is_editable(),
             Dimension::Resolution => true,
         };
+        let greyed: Vec<Entry<UnitKind>>;
+        let entries = if !self.grey_pixels_off || size.is_resampling() || matches!(which, Dimension::Resolution) {
+            entries
+        } else {
+            greyed = entries.iter().map(|entry| entry.clone().enabled(entry.value() != Some(&UnitKind::Pixels))).collect();
+            &greyed
+        };
         let mut field = Field::new(name.clone()).id_salt(salt);
         if !editable {
             field = field.tooltip(words.resample_off.clone());
@@ -473,6 +499,7 @@ impl Kit {
                 .range(range.clone())
                 .unit_label(unit_name.clone())
                 .number_enabled(editable)
+                .refuse_letters(self.refuse_letters)
                 .sizing(Sizing::Content)
                 .id_salt("field")
                 .show(ui);
