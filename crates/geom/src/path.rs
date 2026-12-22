@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kurbo::{Affine, BezPath, CubicBez, ParamCurve, ParamCurveExtrema, ParamCurveNearest, PathEl, PathSeg, Point, Rect, Shape};
+use kurbo::{Affine, BezPath, CubicBez, ParamCurve, ParamCurveExtrema, ParamCurveNearest, PathEl, PathSeg, Point, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::EPS;
@@ -673,9 +673,8 @@ impl SubPath {
     }
     /// Signed area via the shoelace formula on the Bézier path (positive = clockwise in y-down).
     pub fn area(&self) -> f64 {
-        let mut bp = BezPath::new();
-        self.to_bezpath_into(&mut bp);
-        bp.area()
+        use kurbo::ParamCurveArea;
+        kurbo::segments(self.path_elements()).map(|s| s.signed_area()).sum()
     }
 }
 
@@ -1073,6 +1072,7 @@ mod tests {
         assert_eq!(sp.anchors, before.anchors);
     }
     use super::*;
+    use kurbo::Shape;
 
     /// `bounds` walks the anchors in place: bit for bit what the kurbo path it stands for gives,
     /// joined with the point of each lone anchor, for lines, curves, open and closed subpaths, lone
@@ -1164,6 +1164,24 @@ mod tests {
         assert_eq!(p.bounds(), Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
         assert!((p.subpaths[0].area().abs() - 100.0).abs() < 1e-9);
         assert_eq!(p.subpaths[0].segment_count(), 4);
+    }
+
+    #[test]
+    fn subpath_area_matches_bezpath_for_open_and_closed_paths() {
+        // An open path's area here is the sum along its drawn segments without a closing line.
+        let mut bp = BezPath::new();
+        bp.move_to((7.0, 8.0));
+        bp.curve_to((12.0, 17.0), (21.0, -4.0), (30.0, 13.0));
+        bp.line_to((42.0, 15.0));
+        let mixed = PathData::from_bezpath(&bp).subpaths.remove(0);
+        for closed in [false, true] {
+            for mut sp in [mixed.clone(), SubPath::polyline(&[Point::new(5.0, 19.0)], closed), SubPath::new(Vec::new(), closed)] {
+                sp.closed = closed;
+                let mut reference = BezPath::new();
+                sp.to_bezpath_into(&mut reference);
+                assert_eq!(sp.area().to_bits(), reference.area().to_bits());
+            }
+        }
     }
 
     #[test]
