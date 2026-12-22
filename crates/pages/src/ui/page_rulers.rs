@@ -62,6 +62,9 @@ pub struct VerticalRulerOutput {
     pub response: Response,
     /// A table row grip dragged ([`VerticalRuler::rows`]).
     pub row: Option<RowDrag>,
+    /// The screen rects the row grips take presses in, so a control drawn over the ruler (a margin edge) can leave them to
+    /// the ruler, as [`TextRulerOutput::items`].
+    pub items: Vec<Rect>,
 }
 
 impl Outcome for VerticalRulerOutput {
@@ -174,6 +177,11 @@ impl<'a> VerticalRuler<'a> {
     fn grip_rect(&self, rect: Rect, style: &VerticalRulerStyle, d: f32) -> Rect {
         Rect::from_center_size(pos2(rect.center().x, self.y(d)), vec2(rect.width(), style.grip))
     }
+
+    /// Where the grip of the border at `d` takes a press: the grip, at least `grab` tall.
+    fn press_rect(&self, rect: Rect, style: &VerticalRulerStyle, d: f32) -> Rect {
+        self.grip_rect(rect, style, d).expand2(vec2(0.0, (style.grab - style.grip).max(0.0) / 2.0))
+    }
 }
 
 impl Component for VerticalRuler<'_> {
@@ -222,7 +230,7 @@ impl Component for VerticalRuler<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let handle = HitPriority::new(HitLevel::Handle, 1);
         for (index, row) in self.rows.iter().enumerate() {
-            cx.part(GRIP.at(index as u64), self.grip_rect(rect, cx.style, *row).expand2(vec2(0.0, (cx.style.grab - cx.style.grip).max(0.0) / 2.0)))
+            cx.part(GRIP.at(index as u64), self.press_rect(rect, cx.style, *row))
                 .sense(Sense::DRAG)
                 .priority(handle)
                 .cursor(CursorIcon::ResizeVertical)
@@ -394,7 +402,8 @@ impl Component for VerticalRuler<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> VerticalRulerOutput {
-        VerticalRulerOutput { response: cx.response.clone(), row: self.report }
+        let items = self.rows.iter().map(|row| self.press_rect(cx.rect, cx.style, *row)).collect();
+        VerticalRulerOutput { response: cx.response.clone(), row: self.report, items }
     }
 }
 
@@ -604,12 +613,13 @@ impl<'a> PageRulers<'a> {
         }
         let vertical = vertical.show_at(ui, left_strip);
 
+        let items = [ruler_out.items.as_slice(), vertical.items.as_slice()].concat();
         let margins_label = Label::from(words.margins.fill(&[("name", label.as_str())]));
         let margins = MarginHandles::new(margins_label, page, edges)
             .gutter(gutter)
             .mirrored_even(mirrored_even)
             .unit(unit.kind)
-            .clear_of(&ruler_out.items)
+            .clear_of(&items)
             .show_at(ui, canvas_rect);
         PageRulersOutput { ruler: ruler_out, margins, row: vertical.row }
     }

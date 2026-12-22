@@ -345,7 +345,7 @@ pub struct MarginHandles<'a> {
     /// The unit the drag readout and the AccessKit value show (the app's ruler unit).
     #[prop]
     unit: UnitKind,
-    /// Screen rects the edges leave to the control drawn under them (the ruler's indent markers and stops).
+    /// Screen rects the edges leave to the control drawn under them (the rulers' indent markers, stops and row grips).
     #[prop]
     clear_of: &'a [Rect],
 }
