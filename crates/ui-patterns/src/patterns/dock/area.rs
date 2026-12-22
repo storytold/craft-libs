@@ -2102,6 +2102,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
+    /// Runs the `commands` of the group that shows `shown` open, `source` its size. The Float rows of an open flyout's
+    /// menu float the panel as it shows, not its column's icons.
+    fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Vec2) {
+        for command in commands {
+            let planned = self.report.actions.len();
+            self.run(shown, command, Some(source));
+            if matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup) {
+                for float in self.report.actions.split_off(planned) {
+                    self.float_open(shown, float.action);
+                }
+            }
+        }
+    }
+
     /// Reports `action` and the actions that keep `panel` open when it floats out of its flyout
     /// ([`float_follow_ups`]).
     fn float_open(&mut self, panel: &P, action: Action<P>) {
@@ -2565,17 +2579,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some(item) = output.item {
             self.pick(shown, item);
         }
-        for command in output.commands {
-            let floats = matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup);
-            let planned = self.report.actions.len();
-            self.run(shown, command, Some(source));
-            // Float in an open flyout's menu floats the panel as it shows, not its column's icons.
-            if look.flyout && floats {
-                for action in self.report.actions.split_off(planned) {
-                    self.float_open(shown, action.action);
-                }
-            }
-        }
+        self.run_shown(shown, output.commands, source);
         if output.toggle_minimized {
             self.report.actions.push(
                 match look.section {
@@ -2585,13 +2589,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .into(),
             );
         }
-        if let Some((panel, action)) = torn {
-            self.float_open(panel, action);
-        }
         // The Float button of a flyout's group: the shown panel floats at the flyout's rect, and the flyout closes once
         // the panel is out of its collapsed column ([`AreaMemory::in_flyout`]).
-        if output.float && floats_out {
-            self.float_open(shown, Action::float(shown.clone(), rect));
+        let button = (output.float && floats_out).then(|| (shown, Action::float(shown.clone(), rect)));
+        for (panel, action) in torn.into_iter().chain(button) {
+            self.float_open(panel, action);
         }
         None
     }

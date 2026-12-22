@@ -39,6 +39,8 @@ impl DockPanels<usize> for Body {
 
 type Held = Rc<RefCell<Arc<Workspace<usize>>>>;
 type Events = Rc<RefCell<Vec<DockEvent<usize>>>>;
+/// What the host says of a workspace the dock writes.
+type Check = fn(&Arc<Workspace<usize>>) -> Validity<Arc<Workspace<usize>>>;
 
 /// An End dock column collapsed to icons that holds a group of each of `panels`, with [`PANEL`]'s flyout open: the
 /// fixture, the workspace it edits and the events it reports from there on.
@@ -47,7 +49,7 @@ fn open_flyout(panels: &[usize]) -> (Fixture, Held, Events) {
 }
 
 /// [`open_flyout`] with the workspace the host's `check` accepts.
-fn open_flyout_with(panels: &[usize], check: fn(&Arc<Workspace<usize>>) -> Validity<Arc<Workspace<usize>>>) -> (Fixture, Held, Events) {
+fn open_flyout_with(panels: &[usize], check: Check) -> (Fixture, Held, Events) {
     let mut iconic = Column::new(panels.iter().map(|panel| Group::new(vec![*panel], 0)).collect()).with_width(240.0);
     iconic.iconic = true;
     let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![iconic])), Vec::new());
