@@ -1729,7 +1729,8 @@ impl Catalog {
             }
         }
         // After the store's folders were stamped: writing the manifest later changes the store's folder.
-        let listed = font_store_dir(&self.env).and_then(|dir| store_manifest_files(&dir));
+        let listed = font_store_dir(&self.env)
+            .and_then(|dir| store_manifest_files(&dir, walk.confinement.as_ref().filter(|confinement| confinement.holds_dir(&dir))));
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
@@ -1827,13 +1828,11 @@ impl Catalog {
     }
 }
 
-/// The font files that `manifest.json` in the font store `dir` lists; `None` when there is none to read.
-fn store_manifest_files(dir: &Path) -> Option<HashSet<PathBuf>> {
+/// The font files that `manifest.json` in the font store `dir` lists; `None` when there is none to read. A store in a
+/// confined folder passes its `confinement`: a manifest that is a link out of the confined folders is not read.
+fn store_manifest_files(dir: &Path, confinement: Option<&Confinement>) -> Option<HashSet<PathBuf>> {
     use std::io::Read as _;
-    let file = scan::open_nonblocking(&dir.join("manifest.json")).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let file = open_font(&dir.join("manifest.json"), confinement).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_STORE_MANIFEST).read_to_end(&mut bytes).ok()?;
     let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;

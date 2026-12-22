@@ -1418,6 +1418,35 @@ fn a_font_in_a_confined_folder_loads() {
     assert_eq!(read, inside);
 }
 
+/// The manifest of a font store in a confined folder is read like its fonts: not through a link out of the folder.
+#[cfg(unix)]
+#[test]
+fn a_confined_stores_manifest_is_not_read_from_outside() {
+    let root = temp("confined-manifest");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&store.join("own-app-made").join(name), &bytes);
+    }
+    let manifest = r#"{"version":1,"families":[{"dir":"own-app-made","files":[{"name":"Made-2.ttf"}]}]}"#;
+    let (inside, outside) = (store.join("manifest.json"), root.join("elsewhere/manifest.json"));
+    write(&inside, manifest);
+    write(&outside, manifest);
+    let picked = |confined: bool| {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+        if confined {
+            cat.set_confined_dirs(vec![store.clone()]);
+        }
+        cat.styles("Made Sans")[0].path.clone().unwrap().file_name().unwrap().to_owned()
+    };
+    assert_eq!(picked(true), "Made-2.ttf", "the manifest in the folder decides");
+    std::fs::remove_file(&inside).unwrap();
+    std::os::unix::fs::symlink(&outside, &inside).unwrap();
+    assert_eq!(picked(false), "Made-2.ttf", "a store that isn't confined can keep its manifest elsewhere");
+    assert_eq!(picked(true), "Made-1.ttf", "without a manifest the first file by path is listed");
+}
+
 /// A confined folder that didn't exist when it was set gives its fonts once it does.
 #[test]
 fn a_confined_folder_made_later_is_read() {

@@ -665,7 +665,8 @@ impl FontStore {
     /// the user's to remove: an agent gets [`Error::NotAllowed`] and nothing changes. Copies this
     /// build can't reach ([`FontStore::copies_out_of_reach`]) stay, listed in the ledger. A family
     /// an app made ([`FontStore::install_own_family`]) goes file by file, as
-    /// [`FontStore::remove_files`] takes them, and other files in its folder stay.
+    /// [`FontStore::remove_files`] takes them, and other files in its folder stay. Where a link is
+    /// in the place of that folder, only the link goes.
     pub fn remove_family(&self, source: &str, name: &str) -> Result<(), Error> {
         if own::is_own_source(source) {
             // Windows moves a file an app has mapped, but not the folder it is in.
@@ -760,10 +761,15 @@ impl FontStore {
         let copies = copies.as_deref().filter(|_| !last);
         self.check_withdrawal(source, name, copies)?;
         let folder = self.dir.join(&entry.dir);
+        // The files a link leads to aren't the store's.
+        let linked = own::is_own_source(source) && own::is_link(&folder);
+        if linked && !last {
+            return Err(io(format!("removing {name}"))(std::io::Error::other("a link is in the place of its folder")));
+        }
         let stage = Stage::new(&self.dir)?;
         let taking = |n: &OsStr| (folder.join(n), staged_out(&stage, n));
         let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| taking(f.as_ref())).collect();
-        if own::is_own_source(source) {
+        if own::is_own_source(source) && !linked {
             // Earlier builds of an app's styles go too, whose files have other names.
             let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
             for old in own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))? {
@@ -784,7 +790,16 @@ impl FontStore {
         }
         // A folder with a file's name isn't the store's.
         moving.retain(|(from, _)| !from.is_dir());
+        // Only the link goes.
+        let link = stage.dir.join("removed");
+        if linked {
+            moving = vec![(folder.clone(), link.clone())];
+        }
         let taken = TakenOut::take(&moving, rename)?;
+        // A folder put back in the link's place meanwhile returns there, with all it holds.
+        if link.is_dir() && !own::is_link(&link) {
+            return Err(io(format!("removing {name}"))(std::io::Error::other("its folder changed meanwhile")));
+        }
         self.record_removal(&manifest, taken, source, name, copies)?;
         if last {
             let _ = std::fs::remove_dir(&folder);

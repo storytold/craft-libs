@@ -159,7 +159,8 @@ store.remove_family(&own_source("my-app")?, &family.family)?;
 - a file is over `MAX_FILE_BYTES`, or the family is over `MAX_OWN_FILES` files (256) or `MAX_OWN_FAMILY_BYTES` (512 MiB);
 - the files have no family name or two different ones, or two of them have the same PostScript name (a font without one goes by its style name);
 - a family of that name, ignoring case, is installed from another source, another app's included. The check goes by the names in `manifest.json`. An index install doesn't make this check: it adds its family beside the app's;
-- a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes.
+- a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes;
+- a link is in the place of the family's folder. Removing the family takes only the link out, and removing one of its styles fails.
 
 The files go in `own-<app>-<family>-<hash of both>/` (shortened to 64 characters), each named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`. The face is the PostScript name or, if absent, the style name, cut to 64 ASCII letters, digits, hyphens and underscores (`font` when none is left). An update moves the new files in, writes `manifest.json`, then takes out the older files. The manifest lists the old build or the new one, and every file it lists is in place throughout (a damaged one is out of place for a moment while it is repaired). A font scan that runs between the first step and the last can find files of both builds; `craft-font-catalog` prefers the ones the manifest lists.
 

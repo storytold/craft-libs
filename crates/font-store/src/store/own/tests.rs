@@ -403,6 +403,48 @@ fn files_the_app_did_not_install_stay() {
     assert_eq!(entries(&folder), left);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_the_familys_folder_is_not_followed() {
+    let f = Fixture::new();
+    let (regular, bold) = (font("My Sans", "Regular", 500), font("My Sans", "Bold", 500));
+    let family = f.install(&[&regular, &bold]);
+    // The link leads to a folder with files of the names the manifest lists.
+    let (folder, elsewhere) = (f.folder(&family), f.root.join("elsewhere"));
+    std::fs::rename(&folder, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+    let outside = entries(&elsewhere);
+
+    let newer = font("My Sans", "Regular", 600);
+    for build in [vec![&newer[..]], vec![&regular[..], &bold[..]]] {
+        assert_eq!(refusal(f.store.install_own_family(APP, &build)), OwnFontError::InTheWay(folder.clone()));
+    }
+    assert!(matches!(f.store.remove_files(SOURCE, "My Sans", &names(&family)[..1]), Err(Error::Io { .. })));
+    assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
+    assert_eq!(entries(&elsewhere), outside);
+
+    // A folder that takes the link's place during the removal goes back whole.
+    let swap = |from: &Path, to: &Path| {
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("Mine.ttf"), b"mine").unwrap();
+        std::fs::rename(from, to)
+    };
+    assert!(matches!(f.store.remove_files_with(SOURCE, "My Sans", None, &swap), Err(Error::Io { .. })));
+    assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
+    assert_eq!(entries(&folder), ["Mine.ttf"]);
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+
+    // The removal takes the link, and the family can be installed again.
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!is_link(&folder));
+    assert_eq!(entries(&elsewhere), outside);
+    let again = f.install(&[&newer]);
+    f.assert_holds(&again, &[]);
+    assert_eq!(entries(&elsewhere), outside);
+}
+
 #[test]
 fn an_old_file_in_use_is_cleaned_up_by_the_next_call() {
     let f = Fixture::new();

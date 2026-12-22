@@ -97,8 +97,8 @@ pub enum OwnFontError {
         /// The ID of the source it was installed from.
         installed_from: String,
     },
-    /// A file the app didn't install is where one of the fonts goes: an earlier build the user
-    /// changed there, say.
+    /// A file the app didn't install is where one of the fonts goes (an earlier build the user
+    /// changed there, say), or a link is in the place of the family's folder.
     #[error("{} is in the way", .0.display())]
     InTheWay(PathBuf),
 }
@@ -227,6 +227,11 @@ fn regular_file_sha256(path: &Path) -> std::io::Result<Option<String>> {
     std::fs::read(path).map(|bytes| Some(sha256_hex(&bytes)))
 }
 
+/// Whether a link is at `path`, a Windows junction included.
+pub(super) fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// A file [`old_files`] found.
 pub(super) struct OldFile {
     pub(super) name: OsString,
@@ -294,6 +299,10 @@ impl FontStore {
             let lower = family.to_lowercase();
             if let Some(other) = manifest.families.iter().find(|f| f.source != source && f.family.to_lowercase() == lower) {
                 return Err(OwnFontError::NameInUse { family: other.family.clone(), installed_from: other.source.clone() }.into());
+            }
+            // The fonts stay in the store: none is written, replaced or deleted through a link.
+            if is_link(&folder) {
+                return Err(OwnFontError::InTheWay(folder).into());
             }
             let before = manifest.families.iter().position(|f| f.is(&source, &family)).map(|pos| manifest.families.remove(pos));
             let entry = InstalledFamily {
