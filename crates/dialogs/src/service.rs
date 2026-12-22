@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-use craft_host::{FileError, FileFilter, Files, PendingPick, PickAnswer, PickId, PickRequest, Wake, WriteIntent};
+use craft_host::{FileError, FileFilter, Files, PendingPick, PickAnswer, PickId, PickRequest, PickedAction, Wake, WriteIntent};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 #[cfg(feature = "ui")]
@@ -415,6 +415,8 @@ struct AskedChooser {
     request: PickRequest,
     cause: Option<String>,
     dialog: Option<craft_ui::dialog::DialogId>,
+    /// Where the open chooser puts the press of one of the request's actions.
+    pressed: Option<Arc<Mutex<Option<PickedAction>>>>,
 }
 
 /// The native file service: the Host's side. Requests go to the [`FilePanels`] over a channel;
@@ -463,6 +465,8 @@ struct Inner {
     last_folder: HashMap<String, PathBuf>,
     /// The answers `Files::answer_next` gave, which the panels answer the next requests with.
     forced: VecDeque<Answer>,
+    /// The action presses that ended picks, for `Files::take_action`.
+    actions: HashMap<PickId, PickedAction>,
 }
 
 impl Inner {
@@ -483,6 +487,7 @@ impl FileService {
             answered: VecDeque::new(),
             last_folder: HashMap::new(),
             forced: VecDeque::new(),
+            actions: HashMap::new(),
         }));
         let (to_panels, requests) = std::sync::mpsc::channel();
         let panels = FilePanels {
@@ -642,9 +647,11 @@ impl FilePanels {
     /// ([`StandardPrompt::instance`](craft_ui::dialog::StandardPrompt::instance)), so the app's
     /// `take::<StandardPrompt>()` and its own prompts leave its answer alone.
     ///
-    /// A request with [`PickRequest::fallback`] set, and one whose native dialog answered
+    /// A request that [`wants_chooser`](PickRequest::wants_chooser) (it set [`PickRequest::fallback`], or carries
+    /// actions or a note the native dialogs cannot show), and one whose native dialog answered
     /// [`Answer::Unavailable`], is answered by the in-app [`FileChooser`] on the same host instead,
-    /// one chooser at a time; its answer is settled like a native one.
+    /// one chooser at a time; its answer is settled like a native one. A press of one of the request's actions
+    /// answers `Cancelled`, and [`Files::take_action`] tells which.
     // pc: crates/ui-egui/src/dialogs/replace_prompt.rs:23 open
     #[cfg(feature = "ui")]
     pub fn pump_with<W: HasWindowHandle + HasDisplayHandle>(&mut self, dialogs: &mut craft_ui::dialog::DialogHost, parent: Option<&W>) {
@@ -655,8 +662,8 @@ impl FilePanels {
                 if let Some(question) = self.finish(id, answer, false) {
                     self.prompts.push(AskedPrompt { id, question, dialog: None });
                 }
-            } else if request.fallback {
-                self.choosers.push(AskedChooser { id, request, cause: None, dialog: None });
+            } else if request.wants_chooser() {
+                self.choosers.push(AskedChooser { id, request, cause: None, dialog: None, pressed: None });
             } else {
                 self.ask_panel(id, &request);
             }
@@ -677,7 +684,7 @@ impl FilePanels {
                             lock(&self.inner).pending.get(&id).filter(|p| p.awaiting_replace.is_none() && !p.forgotten).map(|p| p.request.clone());
                         match unsettled {
                             Some(request) => {
-                                self.choosers.push(AskedChooser { id, request, cause: Some(why), dialog: None });
+                                self.choosers.push(AskedChooser { id, request, cause: Some(why), dialog: None, pressed: None });
                                 continue;
                             }
                             None => Answer::Unavailable(why).into(),
@@ -706,7 +713,9 @@ impl FilePanels {
         let mut request = asked.request.clone();
         request.directory = start_folder(&request, last.as_deref());
         let folders = FolderCache::new(Arc::new(SystemDirectories), Arc::new(ThreadJobs), self.wake.clone());
-        asked.dialog = Some(dialogs.open(FileChooser::new(request, asked.cause.clone(), folders)));
+        let chooser = FileChooser::new(request, asked.cause.clone(), folders);
+        asked.pressed = Some(chooser.pressed_slot());
+        asked.dialog = Some(dialogs.open(chooser));
     }
 
     /// Settles the picks whose chooser has finished: OK with its answer, anything else as
@@ -742,6 +751,14 @@ impl FilePanels {
                     None => Answer::Cancelled,
                 },
             };
+            // An action press ends the pick as a Cancel; `take_action` tells the owner which button it was.
+            let pressed = asked.pressed.as_ref().and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+            if let Some(pressed) = pressed {
+                let mut inner = lock(&self.inner);
+                if inner.wanted(&asked.id) {
+                    inner.actions.insert(asked.id, pressed);
+                }
+            }
             if let Some(question) = self.finish(asked.id, answer, false) {
                 self.prompts.push(AskedPrompt { id: asked.id, question, dialog: None });
             }
@@ -1153,6 +1170,11 @@ impl Files for FileService {
             pending.forgotten = true;
         }
         inner.answered.retain(|a| a.id != id);
+        inner.actions.remove(&id);
+    }
+
+    fn take_action(&self, id: PickId) -> Option<PickedAction> {
+        lock(&self.inner).actions.remove(&id)
     }
 
     // Tickets count up, so the smallest id is the oldest: the pick on screen. A forgotten pick whose panel was set
