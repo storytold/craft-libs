@@ -77,6 +77,23 @@ fn a_locked_thumb_bounds_a_move_and_is_never_taken_along_or_pushed() {
     assert_eq!(pushing.rules().apply(&RowOp::new(0, ThumbOp::Set(100.0)), &at), Mixed::each([80.0, 80.0]));
 }
 
+/// A locked thumb nearer the range's end than the gap leaves the thumb beyond it no room: every op keeps that thumb in
+/// the range and the locked one where it is, whether the row pushes or stops.
+#[trial]
+fn a_thumb_with_no_room_beyond_a_locked_one_stays_in_the_range() {
+    let at = Mixed::each([250.0, 252.0]);
+    let thumbs = || [Thumb::new("locked").locked(true), Thumb::new("free").order(Order::between(Some(0), None, 10.0))];
+    let ops = [NavMove::Forward, NavMove::Back, NavMove::Start, NavMove::End].map(|mv| ThumbOp::Move(mv, MoveMods::PLAIN));
+    for neighbours in [Neighbours::Stop, Neighbours::Push] {
+        let row = ThumbRow::new(Bind::given(at), 0.0..=255.0).step(1.0).thumbs(thumbs()).neighbours(neighbours);
+        for op in ops.into_iter().chain([ThumbOp::Set(0.0)]) {
+            let [locked, free] = row.rules().apply(&RowOp::new(1, op), &at);
+            assert_eq!(locked, at[0], "{neighbours:?} {op:?}");
+            assert!(free.same().is_some_and(|v| (250.0..=255.0).contains(v)), "{neighbours:?} {op:?}: {free:?}");
+        }
+    }
+}
+
 const FIELD: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(276.0, 50.0) };
 
 /// A split thumb shown in `FIELD` over 0..=255, holding its values and where its thumbs travel.
