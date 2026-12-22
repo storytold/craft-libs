@@ -423,7 +423,9 @@ fn a_bars_menu_of_disabled_rows_leads_to_its_neighbour() {
             fixture.click(&pages).settle();
             fixture.type_text("12").settle();
             assert!(fixture.tree().focused_key() == pages.node && text.borrow().is_empty(), "premise: the field holds a draft");
-            fixture.key(Key::F, Modifiers::ALT).settle();
+            let file = fixture.by_label("File").expect("the title");
+            fixture.click(&file).settle();
+            assert!(fixture.by_label("Revert").is_some(), "premise: the File menu is open");
             let role = if enabled { Role::MENU_ITEM } else { Role::MENU };
             assert_eq!(focused_role(&fixture), Some(role), "a row enabled {enabled}: the File menu has the focus");
             let state = |fixture: &Fixture| (focus(fixture, ("File", "Revert"), &["Undo", "Pages"]), text.borrow().clone(), picks.get());
@@ -436,10 +438,10 @@ fn a_bars_menu_of_disabled_rows_leads_to_its_neighbour() {
             states
         };
         let disabled = run(false);
-        assert_eq!(disabled, run(true), "with a pick {pick}: after Alt+F and each key");
+        assert_eq!(disabled, run(true), "with a pick {pick}: after the click and each key");
         let on: Vec<&str> = disabled.iter().map(|(on, ..)| on.as_str()).collect();
         let expected: &[&str] = if pick { &["in File", "Undo", "Pages"] } else { &["in File", "Undo", "in File", "Pages"] };
-        assert_eq!(on, expected, "with a pick {pick}: the focus after Alt+F and each key");
+        assert_eq!(on, expected, "with a pick {pick}: the focus after the click and each key");
         assert_eq!(disabled.last().map(|(_, text, picks)| (text.as_str(), *picks)), Some(("12", usize::from(pick))), "with a pick {pick}");
     }
 }
