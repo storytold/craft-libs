@@ -1559,6 +1559,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 _ => None,
             });
             if let Some(proposal) = accepted_name.or_else(|| editor.submitted.then_some(self.renaming.draft.as_str()))
+                && (self.renaming.proposed || self.renaming.original.as_deref() != Some(proposal))
                 && let Some(message) = comp.rename_problem(key, proposal)
             {
                 self.renaming.proposed = self.renaming.original.as_deref() != Some(proposal);
@@ -1577,6 +1578,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let (end, escaped) = rename_input(ctx, &editor, rtl, &mut self.renaming.focused, &mut self.refocus);
             if !escaped
                 && focus::is_focused(ctx, editor.response.id)
+                && (self.renaming.proposed || self.renaming.original.as_deref() != Some(self.renaming.draft.as_str()))
                 && let Some(message) = comp.rename_problem(key, &self.renaming.draft)
             {
                 editor.response.show_tooltip_text(Env::of(row_ui).view().resolve(&message).as_str());

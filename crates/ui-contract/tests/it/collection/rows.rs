@@ -1106,6 +1106,7 @@ fn refused_rename_commits_the_retained_name_when_the_conflict_clears() {
         frames.idle(3, &mut show);
         if host {
             commit_rename::<usize>(&frames.ctx, log.id());
+            request_rename(&frames.ctx, log.id(), &2_usize);
         } else {
             typing.press(Some("taken"), false);
         }
@@ -1118,6 +1119,37 @@ fn refused_rename_commits_the_retained_name_when_the_conflict_clears() {
         typing.press(None, false);
         frames.idle(3, &mut show);
         assert_eq!(commits(), ["taken"], "the retained name commits without retyping");
+        let starts = log.events.borrow().iter().filter(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. }))).count();
+        assert_eq!(starts, 1, "a refused host commit discards the paired start");
+    }
+}
+
+/// A validator may reject a name that is already displayed by a row, but Enter on its unchanged draft
+/// ends the rename without an edit.
+#[trial]
+fn unchanged_rename_ends_even_when_its_name_conflicts() {
+    for host in [false, true] {
+        let (log, typing, conflict, words) = (Log::new(), Typing::new(), Cell::new(true), Words::flat(&["a", "taken", "c"]));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = Probe::new(SelectMode::Single).id_salt("list").typing("taken", &typing).rename_conflict(&conflict);
+                log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        };
+        frames.idle(3, &mut show);
+        request_rename(&frames.ctx, log.id(), &1_usize);
+        frames.idle(3, &mut show);
+        if host {
+            commit_rename::<usize>(&frames.ctx, log.id());
+        } else {
+            typing.press(None, false);
+        }
+        frames.idle(3, &mut show);
+        assert!(log.events.borrow().iter().all(|event| !matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. }))));
+        let shown = typing.shown.get();
+        frames.idle(2, &mut show);
+        assert_eq!(typing.shown.get(), shown, "the unchanged rename ends");
     }
 }
 
