@@ -6,6 +6,10 @@ use super::{
     TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
 };
 
+/// The longest target of a subdocument link that is kept, in bytes, well past any path a system
+/// takes: every link holds its own copy, however many name the same relationship.
+const MAX_SUBDOCUMENT_TARGET: usize = 4096;
+
 impl Reader<'_> {
     pub(super) fn read_inline_children(&mut self, sc: &mut StoryCtx, pb: &mut PB, e: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
         if depth > crate::xml::MAX_DEPTH {
@@ -59,9 +63,9 @@ impl Reader<'_> {
             // from an untrusted document. An app that shows subdocuments does that with its user.
             "w:subDoc" => {
                 let target = k.attr("r:id").and_then(|id| rels.by_id(id)).filter(|r| r.external).map(|r| r.target.trim());
-                if let Some(target) = target.filter(|t| !t.is_empty()) {
+                if let Some(target) = target.filter(|t| (1..=MAX_SUBDOCUMENT_TARGET).contains(&t.len())) {
                     let props = self.run_props_none(ctx);
-                    let shown = clean_text(&craft_opc::percent_decode(target));
+                    let shown = clean_text(&crate::package::linked_file_name(target));
                     self.emit_obj(sc, pb, InlineObject::subdocument(target.to_string(), shown), &props);
                 }
             }

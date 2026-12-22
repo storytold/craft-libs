@@ -66,11 +66,29 @@ fn a_master_document_keeps_its_subdocuments() {
     }
 }
 
+/// Only the file's name is shown, in Word 2003 XML too: the folders in its path may be private.
 #[test]
-fn a_subdocument_shows_the_file_it_links_to() {
-    let d = craft_docx::read(&master(BOOK, &[("rId8", "Chapter%201.docx", true), ("rId9", "b.docx", true)])).unwrap();
-    let Block::Para(p) = &*d.body[1] else { panic!("a paragraph") };
-    assert_eq!(p.plain_text(), "Chapter 1.docx");
+fn a_subdocument_shows_the_name_of_its_file() {
+    for target in [
+        "Chapter%201.docx",
+        "Part/Chapter%201.docx",
+        "file:///C:/Users/me/Chapter%201.docx",
+        r"C:\Users\me\Chapter 1.docx",
+        "%5C%5Cserver%5Cme%5CChapter%201.docx",
+    ] {
+        let d = craft_docx::read(&master(BOOK, &[("rId8", target, true)])).unwrap();
+        let Block::Para(p) = &*d.body[1] else { panic!("a paragraph") };
+        assert_eq!(p.plain_text(), "Chapter 1.docx", "{target}");
+        let xml = String::from_utf8(craft_docx::write_wordml2003(&d).unwrap()).unwrap();
+        assert!(xml.contains("Chapter 1.docx") && !xml.contains("me/") && !xml.contains(r"me\"), "{xml}");
+    }
+}
+
+/// A target far longer than any path is not a file, and each link would hold a copy of it.
+#[test]
+fn a_subdocument_with_an_endless_target_is_left_out() {
+    let d = craft_docx::read(&master(BOOK, &[("rId8", &"a".repeat(100_000), true), ("rId9", "b.docx", true)])).unwrap();
+    assert_eq!(targets(&d), ["b.docx"]);
 }
 
 /// A link that names nothing, no relationship, or a part inside the package is no subdocument.
@@ -79,7 +97,8 @@ fn a_subdocument_without_a_file_is_left_out() {
     let body = format!(r#"{BOOK}<w:p><w:subDoc/><w:subDoc r:id="rId7"/><w:r><w:t>The end</w:t></w:r></w:p>"#);
     let d = craft_docx::read(&master(&body, &[("rId8", " ", true), ("rId9", "inside.docx", false)])).unwrap();
     assert!(targets(&d).is_empty());
-    assert_eq!(d.body.len(), 4, "the text around them stays");
+    let Block::Para(last) = &*d.body[3] else { panic!("a paragraph") };
+    assert_eq!(last.plain_text(), "The end", "the text around them stays");
 }
 
 /// One made in an app, not read from a file, is written the same way.

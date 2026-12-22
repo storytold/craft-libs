@@ -434,6 +434,14 @@ pub struct Rel {
     pub external: bool,
 }
 
+/// The name of the file an external relationship's `target` links to, to show in the text: without
+/// the folders, server or query of the target, which the people it is shown to need not see.
+pub(crate) fn linked_file_name(target: &str) -> String {
+    let path = craft_opc::percent_decode(target.split(['?', '#']).next().unwrap_or(target));
+    let path = path.trim_end_matches(['/', '\\']);
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Rels {
     pub list: Vec<Rel>,

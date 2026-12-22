@@ -23,7 +23,7 @@ use base64::Engine as _;
 use craft_wordmodel::Document;
 
 use crate::flat::W2003_NS;
-use crate::package::{Package, Rels, rt};
+use crate::package::{Package, Rels, linked_file_name, rt};
 use crate::xml::{El, MAX_DEPTH, Node};
 use crate::{DocxError, Flavor};
 
@@ -267,7 +267,7 @@ impl<'a> Conv<'a> {
             "w:hyperlink" => return vec![Node::El(self.hyperlink(e, rels, depth))],
             // A link to a subdocument is written as the text it shows: the file it names.
             "w:subDoc" => {
-                let Some(target) = e.attr("r:id").and_then(|id| rels.by_id(id)).map(|r| craft_opc::percent_decode(&r.target)) else {
+                let Some(target) = e.attr("r:id").and_then(|id| rels.by_id(id)).map(|r| linked_file_name(&r.target)) else {
                     return Vec::new();
                 };
                 let text = El { name: "w:t".into(), attrs: Vec::new(), kids: vec![Node::Text(target.chars().filter(|c| !c.is_control()).collect())] };
