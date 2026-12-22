@@ -57,6 +57,8 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
             ..Default::default()
         });
         para.push_str(align_attr(pp.align));
+        // As in `custom_styles`.
+        para.push_str(&super::writer::border_attrs(pp.borders.map(|b| b.as_drawn())));
         if let Some(bg) = pp.shading {
             para.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
         } else if pp.shading_auto {

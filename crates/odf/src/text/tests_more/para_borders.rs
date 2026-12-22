@@ -136,3 +136,29 @@ fn borders_and_background_round_trip() {
         assert_eq!((a.style, a.width, a.color, a.space), (b.style, b.width, b.color, b.space));
     }
 }
+
+/// The line under a Title is its style's, and stays there through a file, with the paragraph
+/// itself still saying nothing of it.
+#[test]
+fn borders_of_built_in_styles_round_trip() {
+    let line = Border { color: Some(Rgb(0x4F, 0x81, 0xBD)), space: 4.0, ..Border::single(1.0) };
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    for id in ["Title", "Heading1"] {
+        styles.get_mut(id).unwrap().para.borders = Some(Borders { bottom: Some(line), ..Default::default() });
+    }
+    d.body = ["Title", "Heading1", "Heading2"]
+        .map(|id| {
+            let mut p = Paragraph::with_text(id, Default::default());
+            p.props.style = Some(id.into());
+            para_block(p)
+        })
+        .to_vec();
+    let r = import(&export(&d).unwrap()).unwrap();
+    let props: Vec<_> = r.body.iter().filter_map(|b| b.as_para()).map(|p| &p.props).collect();
+    assert_eq!(props.iter().map(|p| p.style.as_deref()).collect::<Vec<_>>(), [Some("Title"), Some("Heading1"), Some("Heading2")]);
+    assert!(props.iter().all(|p| p.borders.is_none()), "{props:?}");
+    let under = |p: &&ParaProps| r.styles.resolve_para(p).borders.and_then(|b| b.bottom).filter(|b| b.is_visible()).map(|b| (b.color, b.space));
+    let want = Some((line.color, line.space));
+    assert_eq!(props.iter().map(under).collect::<Vec<_>>(), [want, want, None]);
+}

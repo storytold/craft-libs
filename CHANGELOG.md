@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: borders of headings and titles in ODT files
+
+- The borders of the Title, Heading, Quote and preformatted text styles are kept when an ODT file is opened or saved, such as the line under a title in Word's classic template. They were lost both ways.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

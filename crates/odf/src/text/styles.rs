@@ -1694,6 +1694,7 @@ impl Styles {
                     overlay_spacing(&mut spacing, &s.spacing);
                 }
                 let align = chain.iter().find_map(|(_, s)| s.align);
+                let borders = chain.iter().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
                 let shading = chain.iter().find_map(|(_, s)| s.para_shading).or_else(|| {
@@ -1708,6 +1709,7 @@ impl Styles {
                     ParaLook {
                         kind,
                         align,
+                        borders,
                         keep_next,
                         fmt,
                         spacing,
