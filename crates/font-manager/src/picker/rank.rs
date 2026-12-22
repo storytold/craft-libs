@@ -320,6 +320,7 @@ impl FamilyInfos {
         if let Some((_, rows)) = cache.iter().find(|(held, _)| *held == key) {
             return (rows.clone(), false);
         }
+        let favorites: HashSet<&str> = key.favorites.iter().map(String::as_str).collect();
         let matcher = Matcher::new(language.folder, listing.query);
         let style_search = listing.search_styles && !matcher.is_empty();
         let mut styles = style_search.then(StyleMatches::new);
@@ -349,7 +350,7 @@ impl FamilyInfos {
                 };
                 let row = FamilyRow {
                     family: family.clone(),
-                    starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
+                    starred: favorites.contains(family.as_str()),
                     class: self.traits(family).and_then(|t| t.class),
                     format: Some(info.format),
                     styles: info.styles,
@@ -361,12 +362,13 @@ impl FamilyInfos {
                 Some((rank, row))
             })
             .collect();
+        let mut served = HashSet::new();
         for name in listing.served {
-            if self.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
+            if self.families.contains_key(name) || !served.insert(name.as_str()) {
                 continue;
             }
             if let Some(found) = matcher.score(name) {
-                let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
+                let starred = favorites.contains(name.as_str());
                 let row = FamilyRow {
                     family: name.clone(),
                     shown: name.clone(),
@@ -1320,4 +1322,40 @@ pub fn table_reads(catalog: &Catalog, face: &FaceInfo) -> (Option<*const u8>, Op
     let mut shape_from = None;
     let _ = read_shape(catalog, face, &mut |bytes| shape_from = Some(bytes.as_ptr()));
     (scripts_from, shape_from, scripts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FontEnv;
+    use craft_font_catalog::{Limits, Os, Source};
+
+    #[test]
+    fn rank_keeps_one_family_and_its_star_for_duplicate_served_names() {
+        let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+        catalog
+            .add_bytes(include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf").to_vec(), Source::Bundled, &Limits::default())
+            .unwrap();
+        catalog.rescan();
+        let infos = FamilyInfos::of(&catalog);
+        let settings = FontPickerSettings { favorites: vec!["Inter".into(), "Gotham".into(), "Gotham".into()], ..FontPickerSettings::default() };
+        let served = ["Inter".to_owned(), "Gotham".to_owned(), "Gotham".to_owned(), "Zulu".to_owned()];
+        let filters = FontFilters::default();
+        let listing = Listing {
+            query: "",
+            search_styles: false,
+            settings: Some(&settings),
+            filters: &filters,
+            language: "en",
+            served: &served,
+            sets: &[],
+            emoji: false,
+        };
+        let folder = Folder::new("en");
+        let collator = Collator::new("en");
+        let (rows, ranked) = infos.ranked(&catalog, &listing, &Language { folder: &folder, collator: &collator }, false);
+        assert!(ranked, "the first listing ranks the families");
+        let names: Vec<_> = rows.families.iter().map(|r| (r.family.as_str(), r.starred, r.format.is_some())).collect();
+        assert_eq!(names, [("Gotham", true, false), ("Inter", true, true), ("Zulu", false, false)]);
+    }
 }
