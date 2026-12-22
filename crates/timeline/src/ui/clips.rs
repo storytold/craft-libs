@@ -721,9 +721,9 @@ pub enum ClipFill {
 ///   the content through [`content`](Self::content) before the outline.
 /// - A press with the [`TimelineTool`] on an edge ([`edge_at`] with the look's edge and roll zones) starts a trim of the
 ///   kind the tool and modifiers give; on a body it moves (Selection), slips or slides; the Razor cuts at the
-///   pointer (snapped to frames). The drag is the host's gesture of [`ClipEdit`]; moves snap to the
-///   [`snap`](Self::snap) targets within the snap reach ([`snap_time_except`]). Esc during the drag cancels it, and the
-///   release after an Esc does nothing (FilmCraft #580).
+///   pointer, at the time [`ClipEdit::Cut`] describes. The drag is the host's gesture of [`ClipEdit`]; moves snap to
+///   the [`snap`](Self::snap) targets within the snap reach ([`snap_time_except`]). Esc during the drag cancels it, and
+///   the release after an Esc does nothing (FilmCraft #580).
 /// - A press acts on what it pressed, worked out on the press pass, not when the drag threshold passes (FilmCraft
 ///   `Pressed`, #259).
 /// - A click picks a clip: a click replaces, Shift toggles, Cmd/Ctrl toggles without linked partners (Premiere's),
@@ -1583,8 +1583,8 @@ impl<'a> ClipLane<'a> {
         self.paint_cut_line(&draw, &geometry, look, cx);
     }
 
-    /// The Razor's line across the track at the time a press on the clip under the pointer would cut (the frame its
-    /// press snaps to), while no press runs.
+    /// The Razor's line across the track at the time a press on the clip under the pointer would cut (the `at` of its
+    /// [`ClipEdit::Cut`], which can lie between frames), while no press runs.
     fn paint_cut_line<C: Component>(&self, draw: &Draw<'_>, geometry: &Lane<'_>, look: &ClipLook, cx: &Cx<'_, C>) {
         if self.tool != TimelineTool::Razor {
             return;
