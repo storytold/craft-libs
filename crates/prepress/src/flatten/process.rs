@@ -239,6 +239,20 @@ pub(super) fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
     }
 }
 
+/// Adds the inks the fill, text or image `shape` names.
+pub(super) fn inks_of(shape: &Item, out: &mut BTreeSet<InkId>) {
+    match shape {
+        Item::Fill(f) => named_inks(&f.paint, out),
+        Item::Text(t) => named_inks(&t.paint, out),
+        Item::Image(im) => {
+            if let ImageSpace::Inks(ids) = &im.space {
+                out.extend(ids);
+            }
+        }
+        Item::Group(_) => {}
+    }
+}
+
 /// The inks `paint` has a tint of.
 fn inks_with_ink(paint: &Paint) -> BTreeSet<InkId> {
     let colors: Vec<&InkColor> = match paint {

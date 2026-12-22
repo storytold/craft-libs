@@ -174,7 +174,7 @@ pub fn flatten_with_limits(list: &DisplayList, opts: &FlattenOptions, limits: &F
 pub(super) fn flatten_cut(list: &DisplayList, opts: &FlattenOptions, cut: &mut Cut<'_>) -> Result<Flattened, FlattenError> {
     let nan = Rect::new(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
     let bounds: Vec<Rect> = list.items.iter().map(|i| bounds(i).unwrap_or(nan)).collect();
-    let transparent: Vec<bool> = list.items.iter().enumerate().map(|(i, item)| is_transparent(item) || cut.joined.contains(&i)).collect();
+    let transparent: Vec<bool> = list.items.iter().map(is_transparent).collect();
 
     #[derive(Clone, Copy)]
     enum Plan {
@@ -203,7 +203,7 @@ pub(super) fn flatten_cut(list: &DisplayList, opts: &FlattenOptions, cut: &mut C
         match plan[i] {
             Plan::Keep => {
                 out.items.push(without_groups(item));
-                cut.trace.items.push(ItemTrace::Kept(i));
+                cut.trace.items.push(ItemTrace::Kept);
                 out.report.kept += 1;
             }
             Plan::Drop => {}
@@ -232,7 +232,6 @@ fn flatten_group(
     let mut nodes = Vec::new();
     for &i in members {
         b.top = i;
-        b.counts = cut.counts(i);
         if let Some(n) = b.node(&list.items[i], Masked::default())? {
             nodes.push(n);
         }
@@ -391,7 +390,7 @@ fn flatten_group(
     for &i in &kept {
         cut.trace.list[i].cut = false;
         out.items.push(without_groups(&list.items[i]));
-        cut.trace.items.push(ItemTrace::Kept(i));
+        cut.trace.items.push(ItemTrace::Kept);
     }
     out.report.kept += kept.len();
     out.report.flattened += members.len() - kept.len();
@@ -620,8 +619,6 @@ struct Builder<'a> {
     /// Per shape: the top-level item it is part of.
     owners: Vec<usize>,
     top: usize,
-    /// [`Leaf::counts`] of the shapes to come.
-    counts: bool,
     /// Per shape: the text it shows, an index into `texts`. The outermost source wins: a group's
     /// `actual_text`, else a text run's own text.
     tags: Vec<Option<usize>>,
@@ -647,7 +644,6 @@ impl<'a> Builder<'a> {
             leaves: Vec::new(),
             owners: Vec::new(),
             top: 0,
-            counts: true,
             tags: Vec::new(),
             texts: Vec::new(),
             tag: None,
@@ -667,7 +663,7 @@ impl<'a> Builder<'a> {
         // element there composites over the group's backdrop, so what is under the paint shows.
         self.covers.push(self.plain_path && !self.knockout_path && paint.as_ref().is_some_and(|p| p.named.is_none()));
         self.paints.push(paint);
-        self.leaves.push(Leaf { counts: self.counts, ..holds });
+        self.leaves.push(holds);
         self.owners.push(self.top);
         self.tags.push(self.tag);
         Some(Node::Leaf(self.shapes.len() - 1))
@@ -748,40 +744,6 @@ impl<'a> Builder<'a> {
             }
         }
     }
-}
-
-/// A part of a flattened page.
-#[derive(Clone, Copy)]
-pub(super) enum Art<'a> {
-    /// A region.
-    Region(&'a BezPath),
-    /// A kept item.
-    Item(&'a Item),
-}
-
-/// Whether `item` paints where one of `others` does. Also `true` when the sweep can't tell.
-pub(super) fn meets(item: &Item, others: &[Art<'_>], inks: &InkSet, opts: &FlattenOptions, cut: &Cut<'_>) -> bool {
-    let mut b = Builder::new(inks, cut.notes);
-    if b.node(item, Masked::default()).is_err() {
-        return true;
-    }
-    let own = b.shapes.len();
-    for other in others {
-        match other {
-            Art::Region(path) => b.shapes.push(Shape::new((*path).clone(), FillRule::NonZero)),
-            Art::Item(other) => {
-                if b.node(other, Masked::default()).is_err() {
-                    return true;
-                }
-            }
-        }
-    }
-    let segments = b.shapes.iter().map(|s| &s.path).chain(b.clips.iter().map(|c| &c.path)).map(|p| p.elements().len()).fold(0, usize::saturating_add);
-    if segments > MAX_GROUP_SEGMENTS {
-        return true;
-    }
-    geom::regions_with_limits(&b.shapes, &b.clips, opts.sliver, cut.limits.max_sweep_work, cut.limits.max_sweep_units)
-        .map_or(true, |regions| regions.iter().any(|r| r.sources.first().is_some_and(|s| *s < own) && r.sources.last().is_some_and(|s| *s >= own)))
 }
 
 /// A color and its alpha at one point: one subtractive value per ink (0 = no ink).

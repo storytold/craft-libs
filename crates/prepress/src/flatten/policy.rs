@@ -9,7 +9,7 @@ use craft_pdf::interpret::color::CmykConversion;
 use craft_pdf::write::backend::configure::PdfVersion;
 use kurbo::{BezPath, Rect, Shape as _};
 
-use super::compose::{self, Art, flatten_cut};
+use super::compose::{self, flatten_cut};
 use super::geom;
 use super::notes::PageNotes;
 use super::process::{self, Spots};
@@ -20,6 +20,7 @@ use super::{
     ImageSpace, Item, Mask, MaskKind, Paint,
 };
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
+use crate::plates::MAX_SPOT_INKS;
 
 /// How [`flatten_pages`](super::flatten_pages) flattens a page. The default flattens as
 /// [`flatten_document`](super::flatten_document) does.
@@ -104,10 +105,8 @@ pub enum SpotOverlaps {
     Keep,
     /// The composited color moves into the process inks through each spot's alternate color.
     ///
-    /// An opaque item that lies over the overlap and overprints one of its spots, or a tint of a
-    /// process ink, is then cut into regions too, because it acts on the inks as they were before
-    /// they converted. Its text becomes outlines. It doesn't count as one of the paints of an
-    /// overlap, so a spot under the rest of it stays a spot.
+    /// An opaque item that lies over the overlap and overprints it is painted over the converted
+    /// color as it is. See [`PageRegions::overprints`] for what that can change.
     ToProcess,
 }
 
@@ -119,8 +118,9 @@ pub enum OverLimit {
     /// [`WriteError::SpotInks`](super::write::WriteError::SpotInks)).
     #[default]
     Fail,
-    /// The spot inks of that color or picture become process color, in kept items too. An
-    /// overprinting item over it is treated as over an overlap ([`SpotOverlaps::ToProcess`]).
+    /// The spot inks of that color or picture become process color, in kept items too.
+    /// Overprinting art above and below that color can then print another amount of ink
+    /// ([`PageRegions::overprints`]).
     ///
     /// A kept gradient or image that overprints then replaces every process ink under it, also
     /// those it has none of: a PDF has no nonzero overprint for them (ISO 32000-1, 8.6.7).
@@ -136,6 +136,31 @@ pub struct PageRegions {
     /// Spot inks converted by [`FlattenSettings::spot_overlaps`] and
     /// [`FlattenSettings::over_limit`].
     pub spots: SpotConversion,
+    /// The overprinting art that may print a wrong amount of ink, because spot inks under it, or
+    /// its own, became process color; in painting order, and empty when none did.
+    ///
+    /// Overprint works on the plates as they are after the conversion. An overprinting shape
+    /// replaces the inks it names there and leaves the others, so over converted ink:
+    ///
+    /// - naming a converted spot, at any tint, leaves the process ink that spot became. 20% of a
+    ///   spot over 100% of it prints both, instead of 20%;
+    /// - naming a process ink at less than 100% also replaces what the spot had added to its plate.
+    ///
+    /// A shape that converts itself replaces the process inks under it that its own color has,
+    /// instead of adding to them. The same goes for overprinting art in a picture of more than
+    /// [`MAX_SPOT_INKS`](crate::MAX_SPOT_INKS) spots.
+    ///
+    /// Shapes are compared by their boxes, so the list can name one that prints right. Overprinting
+    /// art that isn't listed prints the right amounts.
+    pub overprints: Vec<ConvertedOverprint>,
+}
+
+/// Overprinting art over spot inks that became process color ([`PageRegions::overprints`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ConvertedOverprint {
+    /// The bounding rectangle of the shape, text run or image on the page, in page space.
+    pub rect: Rect,
 }
 
 /// A region of flattened art.
@@ -222,9 +247,6 @@ pub(super) struct Leaf {
     pub clears: BTreeSet<InkId>,
     /// Nothing under it in its group shows.
     pub hides: bool,
-    /// It can be one of the paints of an overlap ([`SpotOverlaps`]): not when it is cut only
-    /// because of art that converts ([`Cut::joined`]).
-    pub counts: bool,
 }
 
 /// The soft masks around an item.
@@ -261,6 +283,16 @@ fn mask_fades(mask: &Mask, notes: &PageNotes) -> bool {
 }
 
 impl Leaf {
+    /// Of the fill, text or image `shape`, inside the soft masks `masked`.
+    fn of(shape: &Item, masked: Masked, set: &InkSet, notes: &PageNotes) -> Self {
+        match shape {
+            Item::Fill(f) => Self::paint(&f.paint, f.overprint, masked, set),
+            Item::Text(t) => Self::paint(&t.paint, t.overprint, masked, set),
+            Item::Image(im) => Self::image(im, masked, set, notes),
+            Item::Group(_) => Self::default(),
+        }
+    }
+
     /// Of `paint`, inside the soft masks `masked`.
     pub fn paint(paint: &Paint, overprint: Overprint, masked: Masked, set: &InkSet) -> Self {
         let mut inks = BTreeSet::new();
@@ -277,14 +309,7 @@ impl Leaf {
             process::named_inks(paint, &mut clears);
             clears.retain(|id| !inks.contains(id));
         }
-        Self {
-            reach: Reach { gradient, image: false, soft_mask: masked.any },
-            fades: masked.fades,
-            inks,
-            clears,
-            hides: !overprint.fill,
-            counts: true,
-        }
+        Self { reach: Reach { gradient, image: false, soft_mask: masked.any }, fades: masked.fades, inks, clears, hides: !overprint.fill }
     }
 
     pub fn image(im: &ImageItem, masked: Masked, set: &InkSet, notes: &PageNotes) -> Self {
@@ -297,7 +322,7 @@ impl Leaf {
         // A shading's alpha is the shape it paints; a placed image's is a soft mask.
         let reach = Reach { gradient: shading, image: !shading, soft_mask: masked.any || (im.smask.is_some() && !shading) };
         let fades = masked.fades || im.smask.as_ref().is_some_and(|a| notes.is_fading(a));
-        Self { reach, fades, inks, clears: BTreeSet::new(), hides: im.smask.is_none() && !im.overprint.fill, counts: true }
+        Self { reach, fades, inks, clears: BTreeSet::new(), hides: im.smask.is_none() && !im.overprint.fill }
     }
 
     pub fn join(&mut self, other: &Self) {
@@ -339,13 +364,12 @@ pub(super) struct Piece {
 impl Piece {
     /// Of one place where `shown` show.
     pub fn of<'l>(shown: impl IntoIterator<Item = &'l Leaf>) -> Self {
-        let (mut leaf, mut inked, mut spot) = (Leaf::default(), 0, false);
+        let (mut leaf, mut inked) = (Leaf::default(), 0);
         for l in shown {
             leaf.join(l);
-            inked += usize::from(l.counts && !l.inks.is_empty());
-            spot |= l.counts && l.has_spot();
+            inked += usize::from(!l.inks.is_empty());
         }
-        let overlap = inked > 1 && spot;
+        let overlap = inked > 1 && leaf.has_spot();
         Self { leaf, overlap }
     }
 
@@ -364,27 +388,17 @@ pub(super) struct Cut<'a> {
     pub smooth_apart: bool,
     /// Overlaps with a spot ink and other regions don't merge.
     pub spots_apart: bool,
-    /// Opaque items cut as if they were transparent, because they overprint art that converts
-    /// ([`over_converted`]).
-    pub joined: BTreeSet<usize>,
-    /// The items that are cut without [`Self::joined`], once that is known.
-    pub cut_anyway: Option<Vec<bool>>,
     pub trace: Trace,
 }
 
 impl<'a> Cut<'a> {
     pub fn new(limits: FlattenSweepLimits, notes: &'a PageNotes) -> Self {
-        Self { limits, notes, smooth_apart: false, spots_apart: false, joined: BTreeSet::new(), cut_anyway: None, trace: Trace::default() }
+        Self { limits, notes, smooth_apart: false, spots_apart: false, trace: Trace::default() }
     }
 
     /// Regions of one class merge where they touch. Classes are painted in ascending order.
     pub fn class(&self, region: &RegionTrace) -> (bool, bool) {
         (self.smooth_apart && !region.piece.leaf.is_smooth(), self.spots_apart && region.piece.overlap)
-    }
-
-    /// [`Leaf::counts`] of the shapes of item `i`.
-    pub fn counts(&self, i: usize) -> bool {
-        self.cut_anyway.as_ref().is_none_or(|cut| cut.get(i).copied().unwrap_or(true))
     }
 }
 
@@ -411,8 +425,7 @@ pub(super) struct ListTrace {
 
 #[derive(Clone, Debug)]
 pub(super) enum ItemTrace {
-    /// The item of the display list with this index.
-    Kept(usize),
+    Kept,
     /// A region fill, or a group of them, and what shows in each.
     Fills(Vec<Piece>),
 }
@@ -447,67 +460,70 @@ pub(super) struct Picture {
     pub clears: BTreeSet<InkId>,
 }
 
-/// Rounds of [`prepare`] in which [`over_converted`] looks at the shapes. Items that keep adding
-/// converted art under others are taken in by their inks alone after that.
-const EXACT_ROUNDS: usize = 4;
-
-/// The kept items of `flat` that would print wrongly over art that converts. An item that
-/// overprints replaces the inks it names. Over converted ink it would leave what came from a spot
-/// it names, and replace what came from others along with a process ink it names; at 100% a
-/// process ink prints the same either way. With `exact`, only items that lie over such art.
-fn over_converted(
-    list: &DisplayList,
-    opts: &FlattenOptions,
-    cut: &Cut<'_>,
-    spots: &Spots<'_>,
-    flat: &Flattened,
-    trace: &Trace,
-    exact: bool,
-) -> Vec<usize> {
+/// The overprinting art of the page that may print a wrong amount of ink ([`PageRegions::overprints`]).
+/// Compares boxes: it may name too much, and leaves out nothing.
+fn overprints(list: &DisplayList, notes: &PageNotes, spots: &Spots<'_>, flat: &Flattened, trace: &Trace) -> Vec<ConvertedOverprint> {
     let mut found = Vec::new();
     if !spots.may_convert() {
         return found;
     }
-    // The art that converts, from the bottom up.
-    let mut converted: Vec<(Option<Rect>, BTreeSet<InkId>, Art<'_>)> = Vec::new();
+    // The art so far, from the bottom up: its box, its inks, and whether it converts.
+    let mut under: Vec<(Rect, BTreeSet<InkId>, bool)> = Vec::new();
     let mut complex = flat.complex.iter().zip(&trace.complex).peekable();
-    for (at, (item, from)) in flat.items.iter().zip(&trace.items).enumerate() {
+    for at in 0..=flat.items.len() {
         while let Some((region, from)) = complex.next_if(|(r, _)| r.at <= at) {
-            if spots.converts_picture(&from.piece) {
-                converted.push((Some(region.path.bounding_box()), from.piece.leaf.inks.clone(), Art::Region(&region.path)));
-            }
-        }
-        let i = match from {
-            ItemTrace::Fills(pieces) => {
-                for (fill, piece) in region_fills(item).iter().zip(pieces).filter(|(fill, piece)| spots.converts_fill(fill, piece)) {
-                    if let Item::Fill(f) = fill {
-                        converted.push((Some(f.path.bounding_box()), piece.leaf.inks.clone(), Art::Region(&f.path)));
-                    }
+            let converts = spots.converts_picture(&from.piece);
+            let bounds = region.path.bounding_box();
+            if converts && let Some(rect) = on_page(bounds, list.page) {
+                // Past the inks that can be separated the picture is painted in process color.
+                let mut shapes = Vec::new();
+                for item in region.items.iter().filter_map(|&i| list.items.get(i)) {
+                    shapes_of(item, list.page, &mut |shape, clip| shapes.push((shape.clone(), clip)));
                 }
-                continue;
+                let mut named = BTreeSet::new();
+                shapes.iter().for_each(|(shape, _)| process::inks_of(shape, &mut named));
+                if named.iter().filter(|id| process::is_spot(**id)).count() > MAX_SPOT_INKS {
+                    let over = shapes.iter().filter(|(shape, _)| !process::replaced(shape).is_empty());
+                    let boxes = over.filter_map(|(shape, clip)| compose::bounds(shape).and_then(|b| on_page(b.intersect(*clip), rect)));
+                    found.extend(boxes.map(|rect| ConvertedOverprint { rect }));
+                }
             }
-            ItemTrace::Kept(i) => *i,
-        };
-        let bounds = compose::bounds(item);
-        let replaced = process::replaced(item);
-        if !replaced.is_empty() && !converted.is_empty() {
-            let wrong = |inks: &BTreeSet<InkId>| {
-                inks.iter().any(|id| process::is_spot(*id))
-                    && replaced.iter().any(|(id, tint)| if process::is_spot(*id) { inks.contains(id) } else { *tint < 1.0 })
+            under.push((bounds, from.piece.leaf.inks.clone(), converts));
+        }
+        let Some((item, from)) = flat.items.get(at).zip(trace.items.get(at)) else { continue };
+        if let ItemTrace::Fills(pieces) = from {
+            for ((fill, piece), path) in region_fills(item).iter().zip(pieces).zip(fill_paths(item)) {
+                under.push((path.bounding_box(), piece.leaf.inks.clone(), spots.converts_fill(fill, piece)));
+            }
+            continue;
+        }
+        shapes_of(item, list.page, &mut |shape, clip| {
+            let Some(bounds) = compose::bounds(shape) else { return };
+            // A shape without an area can still paint a hairline.
+            let area = clip.intersect(list.page);
+            let rect = if bounds.is_finite() { bounds.intersect(area) } else { area };
+            if bounds.is_finite() && !touches(bounds, area) {
+                return;
+            }
+            let replaced = process::replaced(shape);
+            let converts = spots.converts_item(shape);
+            let wrong =
+                |inks: &BTreeSet<InkId>| replaced.iter().any(|(id, tint)| if process::is_spot(*id) { inks.contains(id) } else { *tint < 1.0 });
+            let hit = |(b, inks, converted): &(Rect, BTreeSet<InkId>, bool)| {
+                touches(*b, rect) && if converts { !inks.is_empty() } else { *converted && wrong(inks) }
             };
-            let near = |other: &Option<Rect>| !exact || other.zip(bounds).is_none_or(|(a, b)| a.overlaps(b));
-            let others: Vec<Art<'_>> = converted.iter().filter(|(b, inks, _)| near(b) && wrong(inks)).map(|(_, _, art)| *art).collect();
-            if !others.is_empty() && (!exact || compose::meets(item, &others, &list.inks, opts, cut)) {
-                found.push(i);
+            if !replaced.is_empty() && under.iter().any(hit) {
+                found.push(ConvertedOverprint { rect });
             }
-        }
-        if spots.converts_item(item) {
-            let mut inks = BTreeSet::new();
-            leaves_of(item, list.page, &list.inks, cut.notes, &mut |shape| inks.extend(shape.leaf.inks));
-            converted.push((bounds, inks, Art::Item(item)));
-        }
+            under.push((rect, Leaf::of(shape, Masked::default(), &list.inks, notes).inks, converts));
+        });
     }
     found
+}
+
+/// Whether two boxes meet, an edge or a point included.
+fn touches(a: Rect, b: Rect) -> bool {
+    a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
 /// Flattens `list` by `settings` for an output of PDF `version`.
@@ -523,23 +539,12 @@ pub(super) fn prepare(
     let gradient_dpi = settings.gradient().unwrap_or(line_dpi);
     let spots_apart = settings.spot_overlaps == SpotOverlaps::ToProcess;
     let mut cut = Cut { smooth_apart: gradient_dpi != line_dpi, spots_apart, ..Cut::new(*limits, notes) };
-    let mut spots = Spots::new(&list.inks, cms, max_colorants(version), settings);
-    let mut round = 0;
-    let (mut flat, trace, filled) = loop {
-        cut.trace = Trace::default();
-        let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
-        let mut trace = std::mem::take(&mut cut.trace);
-        cut.cut_anyway.get_or_insert_with(|| trace.list.iter().map(|t| t.cut).collect());
-        let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };
-        let more = over_converted(list, &settings.cut, &cut, &spots, &flat, &trace, round < EXACT_ROUNDS);
-        if more.is_empty() {
-            break (flat, trace, filled);
-        }
-        // Each round adds an item, so this ends.
-        cut.joined.extend(more);
-        round += 1;
-    };
+    let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
+    let mut trace = cut.trace;
     let asked = |t: &RegionTrace| if t.piece.leaf.is_smooth() { gradient_dpi } else { line_dpi };
+    let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };
+    let mut spots = Spots::new(&list.inks, cms, max_colorants(version), settings);
+    let overprints = overprints(list, notes, &spots, &flat, &trace);
     if settings.outline_text && flat.report.flattened > 0 {
         flat.items.iter_mut().for_each(outline_text);
     }
@@ -547,7 +552,7 @@ pub(super) fn prepare(
     let mut fills = Vec::new();
     for (item, from) in flat.items.iter_mut().zip(&trace.items) {
         match from {
-            ItemTrace::Kept(_) => spots.item(item),
+            ItemTrace::Kept => spots.item(item),
             ItemTrace::Fills(pieces) => fills.push(spots.fills(item, pieces)),
         }
     }
@@ -583,7 +588,7 @@ pub(super) fn prepare(
             }
         }
     }
-    Ok(Prepared { flat, pictures, regions: PageRegions { regions, spots: spots.report } })
+    Ok(Prepared { flat, pictures, regions: PageRegions { regions, spots: spots.report, overprints } })
 }
 
 /// The part of `rect` on the page, if it has an area.
@@ -618,6 +623,17 @@ fn outline_text(item: &mut Item) {
     }
 }
 
+/// Calls `add` for each fill, text and image of `item`, with the box of the clips around it.
+fn shapes_of(item: &Item, clip: Rect, add: &mut dyn FnMut(&Item, Rect)) {
+    match item {
+        Item::Group(g) => {
+            let clip = g.clip.as_ref().map_or(clip, |c| clip.intersect(c.bounding_box()));
+            g.children.iter().for_each(|c| shapes_of(c, clip, add));
+        }
+        shape => add(shape, clip),
+    }
+}
+
 /// A painted shape of an item.
 struct Shown {
     path: BezPath,
@@ -636,10 +652,10 @@ impl Shown {
 /// Calls `add` for each painted shape of `item`, which shows inside `clip`.
 fn leaves_of(item: &Item, clip: Rect, set: &InkSet, notes: &PageNotes, add: &mut dyn FnMut(Shown)) {
     fn walk(item: &Item, masked: Masked, clip: Rect, clipped: bool, set: &InkSet, notes: &PageNotes, add: &mut dyn FnMut(Shown)) {
-        let (path, rule, leaf) = match item {
-            Item::Fill(f) => (f.path.clone(), f.rule, Leaf::paint(&f.paint, f.overprint, masked, set)),
-            Item::Text(t) => (t.outlines.clone(), FillRule::NonZero, Leaf::paint(&t.paint, t.overprint, masked, set)),
-            Item::Image(im) => (im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero, Leaf::image(im, masked, set, notes)),
+        let (path, rule) = match item {
+            Item::Fill(f) => (f.path.clone(), f.rule),
+            Item::Text(t) => (t.outlines.clone(), FillRule::NonZero),
+            Item::Image(im) => (im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero),
             Item::Group(g) => {
                 let inner = g.clip.as_ref().map_or(clip, |c| clip.intersect(c.bounding_box()));
                 let masked = masked.within(g, notes);
@@ -647,6 +663,7 @@ fn leaves_of(item: &Item, clip: Rect, set: &InkSet, notes: &PageNotes, add: &mut
                 return;
             }
         };
+        let leaf = Leaf::of(item, masked, set, notes);
         // A clip can leave open what the shape would hide.
         let leaf = Leaf { hides: leaf.hides && !clipped, ..leaf };
         add(Shown { path, rule, clip, leaf });
@@ -685,7 +702,7 @@ fn parts(list: &DisplayList, notes: &PageNotes, flat: &Flattened, trace: &Trace)
                 let fills = fill_paths(item).into_iter().zip(pieces);
                 out.extend(fills.map(|(path, piece)| Part { at: above, step: 0, shape: region(path, piece), overlap: piece.overlap }));
             }
-            Some((item, ItemTrace::Kept(_))) => {
+            Some((item, ItemTrace::Kept)) => {
                 leaves_of(item, list.page, &list.inks, notes, &mut |shape| out.push(Part { at: above, step: 0, shape, overlap: false }));
             }
             None => {}
@@ -773,7 +790,7 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
     }
     for (from, _) in trace.items.iter().zip(&covered).filter(|(_, c)| **c) {
         match from {
-            ItemTrace::Kept(_) => flat.report.kept = flat.report.kept.saturating_sub(1),
+            ItemTrace::Kept => flat.report.kept = flat.report.kept.saturating_sub(1),
             ItemTrace::Fills(f) => flat.report.fills = flat.report.fills.saturating_sub(f.len()),
         }
     }
