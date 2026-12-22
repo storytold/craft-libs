@@ -535,7 +535,8 @@ impl<'a> Crate<'a> {
         if rep & codec::IS_ARRAY_EDIT != 0 {
             return Ok(None);
         }
-        if array && inlined {
+        // An empty array has no data: its rep is inlined, or its offset is 0 (the file's own header).
+        if array && (inlined || payload == 0) {
             return Ok(Some(Val::Num(Vec::new())));
         }
         Ok(Some(match t {
@@ -833,8 +834,17 @@ mod tests {
         assert_eq!(inline_numeric(24, Scalar::F32, 3, 0x00FF_0201), vec![1.0, 2.0, -1.0]);
         assert_eq!(inline_numeric(ty::DOUBLE, Scalar::F64, 1, u64::from(0.5f32.to_bits())), vec![0.5]);
         assert_eq!(inline_numeric(ty::INT, Scalar::I32, 1, u64::from((-3i32) as u32)), vec![-3.0]);
-        // Array edits are not applied; empty arrays are inlined.
+        // Array edits are not applied; empty arrays are inlined, or point at offset 0.
         assert_eq!(c.value(codec::IS_ARRAY_EDIT | (3u64 << 48), &mut budget).unwrap(), None);
         assert_eq!(c.value(codec::IS_ARRAY | codec::IS_INLINED | (3u64 << 48), &mut budget).unwrap(), Some(Val::Num(vec![])));
+        for t in [ty::INT, ty::FLOAT, ty::DOUBLE, ty::VEC3F, ty::TOKEN, ty::STRING, ty::ASSET_PATH] {
+            let empty = codec::IS_ARRAY | (u64::from(t) << 48);
+            for ver in [(0, 6, 0), (0, 8, 0)] {
+                // Offset 0 is the file's magic, not an array.
+                let c = crate_over(b"PXR-USDC\0\x08\0\0\0\0\0\0", ver);
+                assert_eq!(c.value(empty, &mut budget).unwrap(), Some(Val::Num(vec![])), "type {t}");
+                assert_eq!(c.value(empty | codec::IS_COMPRESSED, &mut budget).unwrap(), Some(Val::Num(vec![])), "type {t}");
+            }
+        }
     }
 }
