@@ -160,6 +160,24 @@ pub struct RelSize {
     pub pct: u32,
 }
 
+/// A picture's own extent as a file gave it, and the frame it was given for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureExtent {
+    /// Width and height, EMUs.
+    pub emu: [u32; 2],
+    /// The picture's width and height (points) as read. The extent describes that size only.
+    pub frame: [f32; 2],
+}
+
+impl PictureExtent {
+    /// The extent (EMUs) of a picture that is `w` by `h` points: `None` once its size changed,
+    /// however it was changed.
+    pub fn of(self, w: f32, h: f32) -> Option<[u32; 2]> {
+        (self.frame == [w, h]).then_some(self.emu)
+    }
+}
+
 impl RelSize {
     /// The most a file's share is read as (ten times the length); Word draws a larger share at
     /// that size too, past the page.
@@ -225,11 +243,11 @@ pub struct Float {
     /// inline or floating: lines and surrounding text keep clear of it. Rotation's own overhang
     /// is not in here: it follows from [`Float::rot`] (see [`Float::spin_pad`]).
     pub effect: [f32; 4],
-    /// A DrawingML picture's own extent (`pic:spPr/a:xfrm/a:ext`), EMUs, when the file gave one
-    /// that differs from the frame's (`wp:extent`), so a save writes both back. `None` when they
-    /// agree, after a resize, and from other formats.
+    /// A DrawingML picture's own extent (`pic:spPr/a:xfrm/a:ext`) when the file gave one that
+    /// differs from the frame's (`wp:extent`), so a save writes both back. `None` when they agree
+    /// and from other formats.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub picture_extent: Option<[u32; 2]>,
+    pub picture_extent: Option<PictureExtent>,
     /// Rotation clockwise about the object's centre, degrees (DrawingML `a:xfrm/@rot`). Offsets
     /// and the size stay those of the unrotated frame, as in Word; see [`Float::spin`].
     #[serde(skip_serializing_if = "is_zero")]

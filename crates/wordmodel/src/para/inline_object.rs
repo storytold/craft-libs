@@ -279,10 +279,6 @@ impl InlineObject {
             if oh != nh {
                 f.rel_h = None;
             }
-            // The picture's own extent described the old size.
-            if (ow, oh) != (nw, nh) {
-                f.picture_extent = None;
-            }
         }
         if let InlineObject::Image { w, h, .. }
         | InlineObject::Graphic { w, h, .. }

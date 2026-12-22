@@ -121,3 +121,18 @@ fn a_picture_moved_into_a_group_is_saved_with_its_size_there() {
     let (frame, own) = extents(&craft_docx::write(&d).unwrap());
     assert_eq!(own, frame);
 }
+
+#[test]
+fn a_picture_whose_size_was_set_on_its_fields_is_saved_with_that_size_in_both_places() {
+    let mut d = craft_docx::read(&docx((1_270_000, 1_270_000), (1_270_000, 635_000))).unwrap();
+    let Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("no paragraph") };
+    let InlineObject::Image { w, .. } = p.objects.iter_mut().find(|o| matches!(o, InlineObject::Image { .. })).expect("the picture") else {
+        unreachable!()
+    };
+    *w /= 2.0;
+    let saved = craft_docx::write(&d).unwrap();
+    let (frame, own) = extents(&saved);
+    assert_eq!(frame, own);
+    assert_ne!(frame, (1_270_000, 1_270_000));
+    assert_eq!(extents(&craft_docx::write(&craft_docx::read(&saved).unwrap()).unwrap()), (frame, own));
+}
