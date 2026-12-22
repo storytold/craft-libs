@@ -3008,6 +3008,7 @@ version = "0.1.0"
 name = "craft-font-info"
 version = "0.1.0"
 dependencies = [
+ "icu_locale_core",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
 ]
@@ -4617,6 +4618,7 @@ dependencies = [
  "craft-settings",
  "dirs",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -5438,6 +5440,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "wayland-server",
 ]
 

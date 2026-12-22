@@ -1149,7 +1149,8 @@ fn refresh_text_target(
 #[inline(never)]
 fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<ShowAt>, &Env), env: &Env) -> Option<Box<HostStep>> {
     let ctx = p.p.core_ref().ctx.clone();
-    let (id, rtl) = (p.resolved.id, p.env.direction.is_rtl());
+    // The direction of the env the pass runs in: a layer's own, which the scope that opens it may not share.
+    let (id, rtl) = (p.resolved.id, env.direction.is_rtl());
     let (resolved, inert, facts) = (p.resolved, p.inert, p.facts);
     // 6 place
     let at = host_at.unwrap_or(p.at);
