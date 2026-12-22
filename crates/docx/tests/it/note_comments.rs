@@ -218,3 +218,85 @@ fn point_anchored_reply_stays_point_anchored_and_cycles_terminate() {
         assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 0);
     }
 }
+
+#[test]
+fn orphaned_header_reply_inherits_body_anchor_while_exported_header_and_point_controls_keep_theirs() {
+    use craft_wordmodel::{Block, CharProps, Comment, Paragraph, PartKind};
+    let para_block = |p| std::sync::Arc::new(Block::Para(p));
+
+    let mut d = Document::new();
+    let c0 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Body parent", CharProps::default()))]);
+    let c1 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Orphaned header reply", CharProps::default()))]);
+    let c2 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Exported header reply", CharProps::default()))]);
+    let c3 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Point reply in header", CharProps::default()))]);
+    let c4 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Unanchored child of point", CharProps::default()))]);
+    d.comments.insert(0, Comment { author: "Ann".into(), part: c0, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Ben".into(), parent: Some(0), part: c1, ..Default::default() });
+    d.comments.insert(2, Comment { author: "Cat".into(), parent: Some(0), part: c2, ..Default::default() });
+    d.comments.insert(3, Comment { author: "Dan".into(), parent: Some(0), part: c3, ..Default::default() });
+    d.comments.insert(4, Comment { author: "Eva".into(), parent: Some(3), part: c4, ..Default::default() });
+
+    // Body holds parent 0.
+    let mut body_p = Paragraph::with_text("Body target.", CharProps::default());
+    let b_start = body_p.text.find("target").unwrap();
+    let b_end = b_start + "target".len();
+    body_p.insert_object(b_end, InlineObject::CommentEnd { id: 0 }, &CharProps::default()).unwrap();
+    body_p.insert_object(b_start, InlineObject::CommentStart { id: 0 }, &CharProps::default()).unwrap();
+    d.body = vec![para_block(body_p)];
+
+    // Orphaned header (not referenced by any section) holds the only marker for reply 1.
+    let mut orphan_p = Paragraph::with_text("Orphaned header.", CharProps::default());
+    let o_start = orphan_p.text.find("header").unwrap();
+    let o_end = o_start + "header".len();
+    orphan_p.insert_object(o_end, InlineObject::CommentEnd { id: 1 }, &CharProps::default()).unwrap();
+    orphan_p.insert_object(o_start, InlineObject::CommentStart { id: 1 }, &CharProps::default()).unwrap();
+    let _orphan_hdr = d.add_part(PartKind::Header, vec![para_block(orphan_p)]);
+
+    // Exported header holds full-range control 2 and point-anchored control 3 (end only).
+    let mut hdr_p = Paragraph::with_text("Exported header.", CharProps::default());
+    let h_start = hdr_p.text.find("header").unwrap();
+    let h_end = h_start + "header".len();
+    hdr_p.insert_object(h_end, InlineObject::CommentEnd { id: 3 }, &CharProps::default()).unwrap();
+    hdr_p.insert_object(h_end, InlineObject::CommentEnd { id: 2 }, &CharProps::default()).unwrap();
+    hdr_p.insert_object(h_start, InlineObject::CommentStart { id: 2 }, &CharProps::default()).unwrap();
+    let exported_hdr = d.add_part(PartKind::Header, vec![para_block(hdr_p)]);
+    d.last_section.headers.default = Some(exported_hdr);
+
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut doc_xml = String::new();
+    let mut hdr_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+    std::io::Read::read_to_string(&mut archive.by_name("word/header1.xml").unwrap(), &mut hdr_xml).unwrap();
+    assert!(archive.by_name("word/header2.xml").is_err(), "orphaned header must not be exported");
+
+    // Body gets parent 0 and orphaned-header reply 1; exported header controls 2, 3, 4 stay out of body.
+    for id in [0, 1] {
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 1, "doc start {id}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 1, "doc end {id}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1, "doc ref {id}");
+    }
+    for id in [2, 3, 4] {
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 0, "doc unexpected start {id}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 0, "doc unexpected end {id}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 0, "doc unexpected ref {id}");
+    }
+
+    // Exported header keeps full-range 2, point-anchored 3, and point-inherited child 4.
+    assert_eq!(hdr_xml.matches(r#"<w:commentRangeStart w:id="2"/>"#).count(), 1);
+    for id in [3, 4] {
+        assert_eq!(hdr_xml.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 0, "hdr unexpected start {id}");
+    }
+    for id in [2, 3, 4] {
+        assert_eq!(hdr_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 1, "hdr end {id}");
+        assert_eq!(hdr_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1, "hdr ref {id}");
+    }
+
+    // Round-trip read preserves all comments and their parent links.
+    let reread = craft_docx::read(&bytes).unwrap();
+    assert_eq!(reread.comments.len(), 5);
+    assert_eq!(reread.comments[&1].parent, Some(0));
+    assert_eq!(reread.comments[&2].parent, Some(0));
+    assert_eq!(reread.comments[&3].parent, Some(0));
+    assert_eq!(reread.comments[&4].parent, Some(3));
+}

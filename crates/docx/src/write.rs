@@ -120,15 +120,133 @@ pub(crate) struct AnnotationIds {
     perms: BTreeMap<u32, u32>,
 }
 
-fn each_story_para(doc: &Document, include_glossary: bool, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
+fn each_story_para(doc: &Document, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
     let separators = [&doc.footnote_separators, &doc.endnote_separators]
         .into_iter()
         .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
         .flatten();
-    let glossary = include_glossary.then_some(doc.glossary.iter().map(|e| &e.blocks)).into_iter().flatten();
-    let stories = std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(glossary);
+    let stories =
+        std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(doc.glossary.iter().map(|e| &e.blocks));
     for b in stories.flat_map(|blocks| blocks.iter()) {
         craft_wordmodel::walk::each_para(b, 0, f);
+    }
+}
+
+/// Visits every paragraph in the main-document stories that `write_parts` actually emits
+/// (excluding glossary packages and unreferenced headers, footers, notes, or text boxes).
+fn each_written_story_para(doc: &Document, txbx_links: &HashMap<u32, (u32, u32)>, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
+    let mut queue: Vec<&Blocks> = Vec::new();
+    let mut seen_hf = HashSet::new();
+    let mut seen_notes = HashSet::new();
+    let mut seen_boxes = HashSet::new();
+
+    let mut enqueue_section = |s: &craft_wordmodel::SectionProps| {
+        for (set, footer) in [(&s.headers, false), (&s.footers, true)] {
+            for id in [set.default, set.first, set.even].into_iter().flatten() {
+                if let Some(part) = doc.parts.get(&id)
+                    && matches!(part.kind, PartKind::Header | PartKind::Footer)
+                    && seen_hf.insert((id, footer))
+                {
+                    queue.push(&part.blocks);
+                }
+            }
+        }
+    };
+
+    for b in &doc.body {
+        if let craft_wordmodel::Block::Para(p) = &**b
+            && let Some(s) = p.section.as_deref()
+        {
+            enqueue_section(s);
+        }
+    }
+    enqueue_section(&doc.last_section);
+
+    queue.push(&doc.body);
+    for c in doc.comments.values() {
+        if let Some(part) = doc.parts.get(&c.part) {
+            queue.push(&part.blocks);
+        }
+    }
+
+    let mut has_footnotes = false;
+    let mut has_endnotes = false;
+    let mut added_fn_seps = false;
+    let mut added_en_seps = false;
+    let mut obj_stack: Vec<(&InlineObject, usize)> = Vec::new();
+
+    loop {
+        while let Some(blocks) = queue.pop() {
+            for b in blocks {
+                craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+                    f(p);
+                    for o in &p.objects {
+                        match o {
+                            InlineObject::NoteRef { kind, id, .. } => {
+                                let foot = *kind == craft_wordmodel::para::NoteKind::Footnote;
+                                if seen_notes.insert((foot, *id)) {
+                                    if foot {
+                                        has_footnotes = true;
+                                    } else {
+                                        has_endnotes = true;
+                                    }
+                                    if let Some(part) = doc.parts.get(id) {
+                                        queue.push(&part.blocks);
+                                    }
+                                }
+                            }
+                            InlineObject::Shape { .. } | InlineObject::Group { .. } => {
+                                obj_stack.push((o, 0));
+                                while let Some((obj, depth)) = obj_stack.pop() {
+                                    match obj {
+                                        InlineObject::Shape { story: Some(id), .. } => {
+                                            if let Some(part) = doc.parts.get(id).filter(|p| p.kind == PartKind::TextBox)
+                                                && !txbx_links.get(id).is_some_and(|(_, seq)| *seq > 0)
+                                                && seen_boxes.insert(*id)
+                                            {
+                                                queue.push(&part.blocks);
+                                            }
+                                        }
+                                        InlineObject::Group { children, .. } if depth < story::MAX_DEPTH => {
+                                            for child in children {
+                                                obj_stack.push((&child.obj, depth + 1));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        }
+        let mut pushed_seps = false;
+        if (has_footnotes || !doc.footnote_separators.is_empty()) && !added_fn_seps {
+            added_fn_seps = true;
+            for b in
+                [&doc.footnote_separators.separator, &doc.footnote_separators.continuation_separator, &doc.footnote_separators.continuation_notice]
+                    .into_iter()
+                    .flatten()
+            {
+                queue.push(b);
+                pushed_seps = true;
+            }
+        }
+        if (has_endnotes || !doc.endnote_separators.is_empty()) && !added_en_seps {
+            added_en_seps = true;
+            for b in [&doc.endnote_separators.separator, &doc.endnote_separators.continuation_separator, &doc.endnote_separators.continuation_notice]
+                .into_iter()
+                .flatten()
+            {
+                queue.push(b);
+                pushed_seps = true;
+            }
+        }
+        if !pushed_seps {
+            break;
+        }
     }
 }
 
@@ -142,13 +260,13 @@ pub(crate) struct CommentReplyAnchors {
 }
 
 impl CommentReplyAnchors {
-    pub(crate) fn new(doc: &Document) -> Self {
+    pub(crate) fn new(doc: &Document, txbx_links: &HashMap<u32, (u32, u32)>) -> Self {
         if !doc.comments.values().any(|c| c.parent.is_some()) {
             return Self::default();
         }
         let mut has_start = HashSet::new();
         let mut has_end = HashSet::new();
-        each_story_para(doc, false, &mut |p| {
+        each_written_story_para(doc, txbx_links, &mut |p| {
             for o in &p.objects {
                 match o {
                     InlineObject::CommentStart { id } => {
@@ -222,7 +340,7 @@ impl AnnotationIds {
         // Every story the writer writes: the body, the parts (headers, notes, comments, text
         // boxes), the note separators and the building blocks.
         let mut perms = BTreeSet::new();
-        each_story_para(doc, true, &mut |p| {
+        each_story_para(doc, &mut |p| {
             for o in &p.objects {
                 if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
                     perms.insert(*id);

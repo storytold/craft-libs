@@ -26,7 +26,7 @@ pub(super) use drawing::spin_attrs;
 pub(super) use section::note_pr_inner;
 pub(crate) use toc::written_toc_span;
 
-const MAX_DEPTH: usize = 24;
+pub(super) const MAX_DEPTH: usize = 24;
 
 enum Piece<'a> {
     Text(String),

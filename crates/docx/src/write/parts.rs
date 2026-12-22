@@ -29,13 +29,19 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     } else {
         doc
     };
+    let txbx_links: HashMap<u32, (u32, u32)> = doc
+        .text_box_chains()
+        .iter()
+        .enumerate()
+        .flat_map(|(n, c)| c.iter().enumerate().map(move |(seq, id)| (*id, (n as u32 + 1, seq as u32))))
+        .collect();
     let mut wr = Writer {
         eq_number: 0,
         doc,
         media_files: BTreeMap::new(),
         bookmarks: HashMap::new(),
         ids: super::AnnotationIds::new(doc),
-        comment_replies: super::CommentReplyAnchors::new(doc),
+        comment_replies: super::CommentReplyAnchors::new(doc, &txbx_links),
         open_moves: Vec::new(),
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
         docpr: doc.next_shape_id().saturating_sub(1),
@@ -64,12 +70,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         boxes: craft_wordmodel::BoxBudget::default(),
         written_boxes: std::collections::HashSet::new(),
         embeds: embed::EmbedWriter::new(doc),
-        txbx_links: doc
-            .text_box_chains()
-            .iter()
-            .enumerate()
-            .flat_map(|(n, c)| c.iter().enumerate().map(move |(seq, id)| (*id, (n as u32 + 1, seq as u32))))
-            .collect(),
+        txbx_links,
         box_del: None,
         group_del: None,
     };
