@@ -123,10 +123,10 @@ pub(crate) fn first_touch(places: &[Place], at: (f64, f64)) -> Option<usize> {
 }
 
 /// How many of `places` a stroke under way can use: its touches, its lift and any hover after it, up to where the pen
-/// next touches, which is a later stroke's.
+/// next touches, which is a later stroke's. Once the stroke's lift is `lifted` (used already), only that hover is left.
 #[cfg(feature = "egui")]
-pub(crate) fn this_stroke(places: &[Place]) -> usize {
-    let lift = places.iter().position(|place| !place.contact).unwrap_or(places.len());
+pub(crate) fn this_stroke(places: &[Place], lifted: bool) -> usize {
+    let lift = if lifted { 0 } else { places.iter().position(|place| !place.contact).unwrap_or(places.len()) };
     places[lift..].iter().position(|place| place.contact).map_or(places.len(), |nr| lift + nr)
 }
 
