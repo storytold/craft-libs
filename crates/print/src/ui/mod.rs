@@ -5,6 +5,7 @@ pub(crate) mod dialog;
 pub(crate) mod panel;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod views;
 
 pub use dialog::{
     HostedPrint, PrintAnswer, PrintDialog, PrintDialogOutput, PrintDialogWords, PrintFinish, PrintLayout, PrintMarks, PrintMode, PrintPresets,

@@ -106,6 +106,15 @@ fn print_preview_message(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PrintPreview::new("Print preview", &sheet, position_at.bind(position)).show(ui).into()
 }
 
+/// A page too tall for the paper: what does not fit is hatched, the band the printer cannot reach is hatched too and the
+/// slug area stands in dots.
+#[story(PrintPreview<'static>, covers = [])]
+fn print_preview_overflow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let sheet = overflowing_sheet(ui);
+    let (position, position_at) = data.value_at("position", image_box(&sheet).min);
+    PrintPreview::new("Print preview", &sheet, position_at.bind(position)).show(ui).into()
+}
+
 /// The image box hangs over the paper's right edge, a position the host refuses.
 #[story(PrintPreview<'static>, covers = [Invalid], drive = Drive::Never)]
 fn print_preview_refused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -274,6 +283,23 @@ fn four_up_sheet(ui: &Ui) -> PrintSheet {
         .collect();
     let cuts = vec![[pos2(306.0, 0.0), pos2(306.0, 792.0)], [pos2(0.0, 396.0), pos2(612.0, 396.0)]];
     PrintSheet::pages(LETTER, pages, "Letter, 4 pages per sheet".into()).borders(boxes).cuts(cuts)
+}
+
+/// The page of [`overflowing_sheet`], which ends below a Letter sheet, in paper points.
+const TALL_PAGE: Rect = Rect::from_min_max(pos2(60.0, 72.0), pos2(552.0, 860.0));
+/// The part of [`TALL_PAGE`] past the printable area, in paper points.
+const TALL_PAGE_OVERFLOW: Rect = Rect::from_min_max(pos2(60.0, 774.0), pos2(552.0, 860.0));
+/// The slug area above [`TALL_PAGE`], in paper points.
+const TALL_PAGE_SLUG: Rect = Rect::from_min_max(pos2(60.0, 30.0), pos2(552.0, 60.0));
+
+/// A page that ends below a Letter sheet, with its slug area and the hatched band the printer cannot reach.
+fn overflowing_sheet(ui: &Ui) -> PrintSheet {
+    let page = SheetPage::new(upright(TALL_PAGE), "1").picture(page_picture(ui), whole());
+    PrintSheet::pages(LETTER, vec![page], "Letter, 1 page".into())
+        .printable(Rect::from_min_size(pos2(18.0, 18.0), LETTER_PRINTABLE))
+        .hatch_unprintable(true)
+        .slugs(vec![TALL_PAGE_SLUG])
+        .overflow(vec![TALL_PAGE_OVERFLOW])
 }
 
 /// A booklet sheet: two pages side by side on landscape Letter, the last page beside the first.

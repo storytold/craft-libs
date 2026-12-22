@@ -32,12 +32,13 @@ use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::HostAnswer;
 use craft_ui::sections::{DialogRole, FooterButton, HeaderStrength, Section};
-use craft_ui::style::{ComponentStyle, Corners, RuleKind, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use craft_ui::style::{ComponentStyle, Corners, RuleKind, RuleLook, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use craft_ui::text::TextField;
 use egui::load::SizedTexture;
 use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, TextureId, Ui, Vec2, pos2, vec2};
 
 use super::panel::{Destinations, DriverControls, MOST_COPIES, PrintPanel, PrintPanelLayout, PrintWords};
+use super::views::{self, OverflowLook};
 use super::{Destination, Duplex, Printer, Settings, State};
 
 craft_ui::words! {
@@ -58,6 +59,7 @@ craft_ui::words! {
         previous: "printDialog.previous" = "Previous";
         next: "printDialog.next" = "Next";
         sheet_of: template "printDialog.sheetOf" = "{n} of {count}";
+        overflow: "printDialog.overflow" = "Does not fit the paper";
     }
 }
 
@@ -72,6 +74,9 @@ const IMAGE: PartKey = PartKey::new("image");
 
 /// The message a preview shows instead of a sheet.
 const MESSAGE: PartKey = PartKey::new("message");
+
+/// How opaque the fill of an area that does not fit is, of 255: the page shows through it.
+const OVERFLOW_FILL_ALPHA: u8 = 72;
 
 /// How far a crop or registration mark stands from the image box, and how long it is, in screen points.
 const MARK_GAP: f32 = 4.0;
@@ -189,6 +194,12 @@ pub struct PrintSheet {
     pub cuts: Vec<[Pos2; 2]>,
     /// The notes under the readout.
     pub notes: Vec<Label>,
+    /// The areas of the sheet's content that do not fit, in paper points.
+    overflow: Vec<egui::Rect>,
+    /// The slug areas, in paper points.
+    slugs: Vec<egui::Rect>,
+    /// Whether the band outside the printable area is hatched.
+    hatch_unprintable: bool,
 }
 
 impl PrintSheet {
@@ -223,7 +234,22 @@ impl PrintSheet {
             borders: Vec::new(),
             cuts: Vec::new(),
             notes: Vec::new(),
+            overflow: Vec::new(),
+            slugs: Vec::new(),
+            hatch_unprintable: false,
         }
+    }
+
+    /// The colour of the paper.
+    fn paper_fill(&self) -> Color32 {
+        // Physical paper keeps its color in every theme, including behind and between the page pictures.
+        // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
+        self.paper_color.unwrap_or(Color32::WHITE)
+    }
+
+    /// Whether some of the sheet's content does not fit.
+    fn overflows(&self) -> bool {
+        self.overflow.iter().any(|area| area.is_positive())
     }
 
     /// The image box of an `Image` sheet; none for pages or a message.
@@ -287,6 +313,30 @@ impl PrintSheet {
     #[must_use]
     pub fn outlines(mut self, outlines: Vec<egui::Rect>) -> Self {
         self.outlines = outlines;
+        self
+    }
+
+    /// The areas where the sheet's content does not fit, in paper points: filled in red with a cross hatch, cut at the
+    /// paper's edges. While there is one, on the paper or beyond it, the print dialog says "Does not fit the paper"
+    /// under the readout, and so does the accessible description of the preview.
+    #[must_use]
+    pub fn overflow(mut self, areas: Vec<egui::Rect>) -> Self {
+        self.overflow = areas;
+        self
+    }
+
+    /// The slug areas, in paper points, outlined in dots as far as they lie on the paper.
+    #[must_use]
+    pub fn slugs(mut self, areas: Vec<egui::Rect>) -> Self {
+        self.slugs = areas;
+        self
+    }
+
+    /// Hatches the band between the paper's edges and the printable area. Off by default; nothing
+    /// is hatched while the sheet has no printable area.
+    #[must_use]
+    pub fn hatch_unprintable(mut self, on: bool) -> Self {
+        self.hatch_unprintable = on;
         self
     }
 }
@@ -457,6 +507,14 @@ pub(super) struct PrintPreviewStyle {
     stand_in: StyleColor,
     /// A stand-in's number and the message shown instead of a sheet.
     ink: StyleColor,
+    /// The hatch of the band outside the printable area.
+    unprintable: StyleColor,
+    /// The areas that do not fit.
+    overflow: OverflowLook,
+    /// The dotted outline of a slug area.
+    slug: RuleLook,
+    /// Between the lines of a hatch.
+    hatch: f32,
 }
 
 /// What a grayscale job's pictures are multiplied by: the light grey of production's preview. The vertex colour only
@@ -543,6 +601,26 @@ impl<'a> PrintPreview<'a> {
         }
         Some(Placement { origin: room.center() - paper * scale / 2.0, scale })
     }
+
+    /// Paints the hatched band outside the printable area, the slug areas and the areas that do not fit, over the
+    /// pictures. `paper` is the paper on screen.
+    fn paint_areas(&self, painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: Placement, paper: Rect) {
+        let sheet = self.sheet;
+        if let Some(printable) = sheet.printable.filter(|_| sheet.hatch_unprintable) {
+            views::paint_unprintable(painter, paper, place.rect(printable), style.hatch, style.unprintable);
+        }
+        for slug in &sheet.slugs {
+            views::paint_dotted(painter, place.rect(*slug), paper, &style.slug);
+        }
+        for area in &sheet.overflow {
+            views::paint_overflow(painter, place.rect(*area), paper, style.hatch, style.overflow);
+        }
+    }
+
+    /// What the preview says beyond its name: that the content does not fit.
+    fn description(&self, words: &PrintDialogWords) -> Option<String> {
+        self.sheet.overflows().then(|| words.overflow.as_str().to_owned())
+    }
 }
 
 impl Component for PrintPreview<'_> {
@@ -556,7 +634,16 @@ impl Component for PrintPreview<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PrintPreviewStyleKey) -> PrintPreviewStyle {
         let tokens = cx.tokens;
-        PrintPreviewStyle { metrics: Metrics::new(), stand_in: cx.color(tokens.color.surface.sunken), ink: cx.color(tokens.color.text.muted) }
+        let bad = tokens.color.status.bad.solid;
+        PrintPreviewStyle {
+            metrics: Metrics::new(),
+            stand_in: cx.color(tokens.color.surface.sunken),
+            ink: cx.color(tokens.color.text.muted),
+            unprintable: cx.color(tokens.color.overlay.grid),
+            overflow: OverflowLook { fill: cx.color(bad.with_alpha(OVERFLOW_FILL_ALPHA)), line: cx.color(bad) },
+            slug: cx.rule(RuleKind::Edge),
+            hatch: tokens.space.gap.item,
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -621,6 +708,10 @@ impl Component for PrintPreview<'_> {
 
     /// The image box is a button; a message standing in for the sheet is a text node with the message.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let words = cx.words::<PrintDialogWords>();
+        if let Some(text) = self.description(&words) {
+            access.description(text);
+        }
         if let SheetContent::Message(message) = &self.sheet.content {
             let node = access.node(MESSAGE, Role::LABEL);
             node.name = Name::Text(cx.env.resolve(message).as_str().to_owned());
@@ -630,7 +721,6 @@ impl Component for PrintPreview<'_> {
         if self.sheet.image_box().is_none() {
             return;
         }
-        let words = cx.words::<PrintDialogWords>();
         let node = access.node(IMAGE, Role::BUTTON);
         node.name = Name::Text(words.image_box.as_str().to_owned());
     }
@@ -653,9 +743,7 @@ impl Component for PrintPreview<'_> {
         {
             let painter = ui.content_painter(cx);
             painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
-            // Physical paper keeps its color in every theme, including behind and between the page pictures.
-            // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
-            painter.data_shapes([Shape::rect_filled(paper, 0.0, sheet.paper_color.unwrap_or(Color32::WHITE))]);
+            painter.data_shapes([Shape::rect_filled(paper, 0.0, sheet.paper_fill())]);
         }
         // The box the marks stand around: the image box, or the pages' extent.
         let marked = match &sheet.content {
@@ -691,6 +779,7 @@ impl Component for PrintPreview<'_> {
             SheetContent::Message(_) => None,
         };
         let painter = ui.content_painter(cx);
+        self.paint_areas(&painter, style, place, paper);
         let rule = |kind: RuleKind, from: Pos2, to: Pos2| painter.with_draw(|draw| draw.rule(kind, from, to));
         let outline = |kind: RuleKind, rect: Rect| {
             rule(kind, rect.left_top(), rect.right_top());
@@ -853,8 +942,16 @@ fn preview_room(
     let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).show(ui);
     moved.extend(preview.edit.events);
     Text::new(sheet.readout.clone()).show(ui);
+    overflow_note(ui, words, sheet);
     if sheet.count > 1 {
         step_row(ui, words, sheet.count, index, stepped);
+    }
+}
+
+/// Says under the readout that the sheet's content does not fit, so the red hatch is not the only sign of it.
+fn overflow_note(ui: &mut Ui, words: &PrintDialogWords, sheet: &PrintSheet) {
+    if sheet.overflows() {
+        Text::new(words.overflow.clone()).tone(Tone::Bad).show(ui);
     }
 }
 
@@ -1277,6 +1374,7 @@ impl<'a> PrintDialog<'a> {
                             Row::new().align(RowAlign::Center).fill_width().show(ui, |ui, _| step = pager.clone().show(ui));
                         }
                         Text::new(sheet.readout.clone()).show(ui);
+                        overflow_note(ui, &words, sheet);
                         for note in &sheet.notes {
                             Text::new(note.clone()).shade(Shade::Muted).show(ui);
                         }

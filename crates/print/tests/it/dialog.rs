@@ -710,6 +710,60 @@ fn a_message_in_place_of_the_sheet_is_in_the_access_tree() {
     assert!(room.expand(0.5).contains_rect(message.rect), "the message {:?} is read where the preview {room:?} paints it", message.rect);
 }
 
+/// The slanted lines `fixture` paints: the lines of a hatch.
+fn hatch(fixture: &mut Fixture) -> Vec<[Pos2; 2]> {
+    let slanted = |[a, b]: &[Pos2; 2]| (a.x - b.x).abs() > 0.5 && (a.y - b.y).abs() > 0.5;
+    let shapes = fixture.frame_shapes();
+    let lines = shapes.iter().filter_map(|shape| match shape {
+        Shape::Path(path) => <[Pos2; 2]>::try_from(path.points.as_slice()).ok(),
+        Shape::LineSegment { points, .. } => Some(*points),
+        _ => None,
+    });
+    lines.filter(slanted).collect()
+}
+
+/// What does not fit is hatched on the paper only, and is said in text under the preview and to assistive technology. A
+/// sheet that fits has none of it.
+#[trial]
+fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
+    const WHY: &str = "Does not fit the paper";
+    let show = |overflow: Vec<Rect>| {
+        let mut settings = Settings::default();
+        let mut fields = DialogFields::default();
+        let printers = vec![Printer::new("Office")];
+        let mut fixture = Fixture::new(move |ui| {
+            let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).overflow(overflow.clone());
+            let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        fixture
+    };
+    let said = |fixture: &Fixture| {
+        let preview = fixture.by_label("Print preview image").expect("the preview is in the access tree");
+        fixture.tree().description_of(preview.node).map(str::to_owned)
+    };
+
+    let mut fits = show(Vec::new());
+    assert!(hatch(&mut fits).is_empty(), "nothing is hatched on a sheet that fits");
+    assert!(fits.by_label(WHY).is_none() && said(&fits).is_none(), "and nothing is said");
+
+    // Past the right edge, so the paper cuts the area.
+    let mut cut = show(vec![Rect::from_min_max(pos2(500.0, 100.0), pos2(900.0, 300.0))]);
+    let room = cut.by_label("Print preview image").expect("the preview").rect;
+    let lines = hatch(&mut cut);
+    assert!(!lines.is_empty(), "the area is hatched");
+    // The paper stands inset in the preview, so a line at the preview's edge has left it.
+    assert!(lines.iter().flatten().all(|point| point.x < room.right() - 1.0), "the paper cuts the hatch: {lines:?} in {room:?}");
+    assert!(cut.by_label(WHY).is_some(), "the text stands under the preview");
+    assert_eq!(said(&cut).as_deref(), Some(WHY));
+
+    // Wholly beyond the paper there is nothing to hatch, and the text still says it.
+    let mut beyond = show(vec![Rect::from_min_max(pos2(700.0, 100.0), pos2(900.0, 300.0))]);
+    assert!(hatch(&mut beyond).is_empty(), "nothing is hatched beyond the paper");
+    assert!(beyond.by_label(WHY).is_some());
+}
+
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that
 /// runs twice too: a press taken again, or lost to the second pass, leaves the app opening the driver's options twice
 /// or never.
