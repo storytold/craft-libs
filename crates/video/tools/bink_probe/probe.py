@@ -56,7 +56,9 @@ def planes(yuv, w, h, i=0):
     return f[:w * h], f[w * h:w * h + cw * ch], f[w * h + cw * ch:]
 
 if __name__ == '__main__':
-    f = parse(local_path(sys.argv[1])); w, h = f['w'], f['h']
+    base = os.path.realpath(os.getcwd()); path = os.path.realpath(sys.argv[1])
+    if os.path.commonpath([base, path]) != base: raise SystemExit('%s is outside the working directory %s' % (sys.argv[1], base))
+    f = parse(path); w, h = f['w'], f['h']
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     ref, err = decode(f['d'])
     pk = [video_packet(f, i) for i in range(n)]

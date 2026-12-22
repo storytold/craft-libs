@@ -35,7 +35,7 @@ writes them.
 | Script | What it establishes |
 |---|---|
 | `probe.py` | Harness: reads a `.bik` file, builds a file from video packets, decodes it with ffmpeg |
-| `localpath.py` | The check on a path given on the command line: it must be inside the working directory |
+| `localpath.py` | The check on a path given on the command line: it must be inside the working directory (`dec.py`, `dec3.py` and `model.py` use it; `probe.py`, `dataset.py` and `fit1.py` make the same check inline) |
 | `t1.py`, `model.py` | Bit writer and reader; the tree header reader |
 | `t8.py`, `t9.py` | A luma plane written from scratch (all fill blocks, one coded colour) |
 | `trees2.py` | The 16 Huffman trees, walked prefix by prefix (`trees.json`) |
