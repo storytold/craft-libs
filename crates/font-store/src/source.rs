@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 
 use crate::index::{
-    Family, FontSource, GOOGLE_FONTS, Index, IndexError, LICENSES, Language, MAJOR_VERSION, MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES,
-    Sample, Script,
+    ArchiveMember, Family, FontSource, GOOGLE_FONTS, Index, IndexError, LICENSES, Language, MAJOR_VERSION, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES,
+    MAX_INDEX_BYTES, MAX_LICENSE_BYTES, Sample, Script,
 };
 
 pub(crate) const MAX_STR: usize = 1024;
@@ -135,13 +135,14 @@ fn check_repo_ref(what: &str, repo: Option<&str>, git_ref: Option<&str>) -> Resu
     Ok(())
 }
 
-/// A file name the store can write on every platform.
+/// A file name the store can write on every platform: ASCII letters, digits and `_-[],.+()&#~`,
+/// and spaces inside the name.
 pub(crate) fn safe_file_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_FILE_NAME
-        && !name.starts_with('.')
-        && !name.ends_with('.')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-[],.+".contains(&b))
+    !name.is_empty() && name.len() <= MAX_FILE_NAME && !name.starts_with(['.', ' ']) && !name.ends_with(['.', ' ']) && name.bytes().all(is_name_byte)
+}
+
+fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_-[],.+()&#~ ".contains(&b)
 }
 
 fn safe_segment(s: &str) -> bool {
@@ -185,16 +186,28 @@ fn user_slug(id: &str) -> String {
     format!("{}-{hash}", s.trim_end_matches('-'))
 }
 
-/// A relative path in a repository: `/`-separated, no empty, `.` or `..` segment, no `\`, and a
-/// file name the store can write.
-pub(crate) fn check_path(path: &str) -> Result<&str, IndexError> {
-    let bad = path.is_empty()
+/// A relative path: `/`-separated, no empty, `.` or `..` segment, no `\`, no control character.
+fn is_relative_path(path: &str) -> bool {
+    !(path.is_empty()
         || path.len() > MAX_STR
         || path.contains('\\')
         || path.chars().any(char::is_control)
-        || path.split('/').any(|s| s.is_empty() || s == "." || s == "..");
+        || path.split('/').any(|s| s.is_empty() || s == "." || s == ".."))
+}
+
+/// A relative path in a repository ([`is_relative_path`]) whose file name the store can write.
+pub(crate) fn check_path(path: &str) -> Result<&str, IndexError> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if bad || !safe_file_name(name) { invalid(format!("`{}` is not a safe relative path", short(path))) } else { Ok(name) }
+    if !is_relative_path(path) || !safe_file_name(name) { invalid(format!("`{}` is not a safe relative path", short(path))) } else { Ok(name) }
+}
+
+/// A relative path whose file name has characters the store can't write (`体`, `'`) and is
+/// otherwise safe: such a file is left out, not the index. A hidden, over-long or dot-ended name
+/// still refuses the index.
+fn unwritable(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let plain: String = name.chars().map(|c| if c.is_ascii() && is_name_byte(c as u8) { c } else { '_' }).collect();
+    is_relative_path(path) && !safe_file_name(name) && name.len() <= MAX_FILE_NAME && safe_file_name(&plain)
 }
 
 /// Percent-encodes each `/`-separated segment, keeping the unreserved characters.
@@ -211,14 +224,35 @@ pub(crate) fn encode_path(p: &str) -> String {
 }
 
 fn check_template(t: &str) -> Result<(), IndexError> {
-    let rest = t.replace("{path}", "").replace("{repo}", "").replace("{ref}", "");
+    let rest = t.replace("{path}", "").replace("{repo}", "").replace("{ref}", "").replace("{sha256}", "");
     let ok = t.len() <= MAX_STR
         && t.starts_with("https://")
         && t.len() > "https://".len()
-        && t.contains("{path}")
+        && !t["https://".len()..].split(['/', '?', '#']).next().unwrap_or_default().contains(['{', '}'])
+        && (t.contains("{path}") || t.contains("{sha256}"))
         && !rest.contains(['{', '}', '\\'])
         && !t.chars().any(|c| c.is_control() || c.is_whitespace());
-    if ok { Ok(()) } else { invalid(format!("file URL template `{}` is not an https URL with {{path}}", short(t))) }
+    if ok { Ok(()) } else { invalid(format!("file URL template `{}` is not an https URL with {{path}} or {{sha256}}", short(t))) }
+}
+
+/// An entry's own templates ([`check_template`]): none, or 1 to 8.
+fn check_templates(what: &str, templates: &[String]) -> Result<(), IndexError> {
+    if templates.len() > MAX_TEMPLATES {
+        return invalid(format!("{what} lists more than {MAX_TEMPLATES} file URL templates"));
+    }
+    templates.iter().try_for_each(|t| check_template(t))
+}
+
+/// An archive a file is unpacked from: an https URL with no template, its sha256, a size within
+/// [`MAX_ARCHIVE_BYTES`] and a relative member path.
+fn check_archive(what: &str, a: &ArchiveMember) -> Result<(), IndexError> {
+    let ok = is_source_url(&a.url)
+        && a.url.starts_with("https://")
+        && !a.url.contains(['{', '}'])
+        && is_sha256(&a.sha256)
+        && a.size.is_none_or(|n| n > 0 && n <= MAX_ARCHIVE_BYTES)
+        && is_relative_path(&a.member);
+    if ok { Ok(()) } else { invalid(format!("the archive of `{}` has a bad URL, sha256, size or member", short(what))) }
 }
 
 fn check_base_url(u: &str) -> Result<(), IndexError> {
@@ -231,13 +265,26 @@ fn check_base_url(u: &str) -> Result<(), IndexError> {
 }
 
 /// The URLs of `path`, filling each template in turn. `repo` and `ref` are needed only when a
-/// template names them.
-pub(crate) fn fill(templates: &[String], path: &str, repo: Option<&str>, git_ref: Option<&str>) -> Result<Vec<String>, IndexError> {
+/// template names them. A template with `{sha256}` is skipped for a file without one (a format
+/// 1.0 licence).
+pub(crate) fn fill(
+    templates: &[String],
+    path: &str,
+    sha256: Option<&str>,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+) -> Result<Vec<String>, IndexError> {
     check_path(path)?;
     let encoded = encode_path(path);
     let mut urls = Vec::with_capacity(templates.len());
     for t in templates {
         let mut url = t.replace("{path}", &encoded);
+        if url.contains("{sha256}") {
+            match sha256.filter(|h| is_sha256(h)) {
+                Some(h) => url = url.replace("{sha256}", h),
+                None => continue,
+            }
+        }
         for (key, value, ok) in [("{repo}", repo, is_repo as fn(&str) -> bool), ("{ref}", git_ref, is_ref)] {
             if url.contains(key) {
                 match value {
@@ -288,6 +335,8 @@ struct Ctx<'a> {
     repo: Option<&'a str>,
     git_ref: Option<&'a str>,
     languages: usize,
+    /// A host's index: its consumers fetch by URL only, so every file needs one.
+    host: bool,
 }
 
 /// Reads one source's index file.
@@ -382,6 +431,7 @@ fn check(raw: Raw, origin: Origin<'_>) -> Result<Index, IndexError> {
         repo: raw.repo.as_deref(),
         git_ref: raw.git_ref.as_deref(),
         languages: raw.languages.len(),
+        host: matches!(origin, Origin::Host { .. }),
     };
     let mut warnings = Vec::new();
     let mut families = Vec::with_capacity(raw.families.len());
@@ -390,9 +440,25 @@ fn check(raw: Raw, origin: Origin<'_>) -> Result<Index, IndexError> {
     let mut total = 0usize;
     for mut fam in raw.families {
         check_str("license", &fam.license)?;
-        if !LICENSES.contains(&fam.license.as_str()) {
+        // A built-in source's curators accepted every licence it lists; a value this crate doesn't
+        // know is shown as written. Another source's family needs a licence known to allow
+        // redistribution.
+        let known = LICENSES.contains(&fam.license.as_str());
+        if fam.license.trim().is_empty() || (outside.is_some() && !known) {
             warnings.push(format!("{} is left out: its licence `{}` doesn't allow redistribution", short(&fam.family), short(&fam.license)));
             continue;
+        }
+        // A file named with characters the store can't write (an upstream's `Sans Bold 体.ttf`)
+        // is left out, and a family with no other file with it.
+        let count = fam.files.iter().filter(|f| unwritable(&f.path)).count();
+        if count > 0 {
+            fam.files.retain(|f| !unwritable(&f.path));
+            let what = if fam.files.is_empty() { "is left out" } else { "has files left out" };
+            let names = if count == 1 { "a file name has" } else { "file names have" };
+            warnings.push(format!("{} {what}: {names} characters the font store can't write", short(&fam.family)));
+            if fam.files.is_empty() {
+                continue;
+            }
         }
         check_family(&mut fam, &ctx)?;
         if !names.insert(fam.family.to_lowercase()) {
@@ -505,9 +571,14 @@ fn check_family(fam: &mut Family, ctx: &Ctx<'_>) -> Result<(), IndexError> {
     for s in fam.categories.iter().chain(&fam.subsets).chain(&fam.scripts) {
         check_str("category, subset or script", s)?;
     }
-    for s in fam.tags.iter().chain(&fam.reserved_names).chain(&fam.sample_script).chain(&fam.copyright) {
-        check_str("tag, reserved name, sample script or copyright", s)?;
+    for s in fam.tags.iter().chain(&fam.reserved_names).chain(&fam.sample_script).chain(&fam.copyright).chain(&fam.license_spdx) {
+        check_str("tag, reserved name, sample script, copyright or SPDX licence", s)?;
     }
+    if fam.extra_files.len() > MAX_TEMPLATES * 8 {
+        return invalid(format!("`{name}` has too many extra files"));
+    }
+    check_templates(&name, &fam.file_urls)?;
+    let templates: &[String] = if fam.file_urls.is_empty() { ctx.templates } else { &fam.file_urls };
     if fam.upstream.as_deref().is_some_and(|u| !is_source_url(u)) {
         return invalid(format!("the upstream of `{name}` is not an https URL"));
     }
@@ -575,7 +646,7 @@ fn check_family(fam: &mut Family, ctx: &Ctx<'_>) -> Result<(), IndexError> {
             }
         }
         check_repo_ref(&f.path, f.repo.as_deref(), f.git_ref.as_deref())?;
-        fill(ctx.templates, &f.path, repo(f.repo.clone()).as_deref(), git_ref(f.git_ref.clone()).as_deref())?;
+        check_entry(&f.path, &f.file_urls, f.archive.as_ref(), templates, &f.sha256, (repo(f.repo.clone()), git_ref(f.git_ref.clone())), ctx.host)?;
     }
     let beside = |what: &str, path: &str| -> Result<(), IndexError> {
         if names.contains(&check_path(path)?.to_ascii_lowercase()) {
@@ -583,22 +654,68 @@ fn check_family(fam: &mut Family, ctx: &Ctx<'_>) -> Result<(), IndexError> {
         }
         Ok(())
     };
-    // The licence and the NOTICE file are checked alike.
-    for (what, lf) in [("licence", &fam.license_file), ("notice", &fam.notice_file)] {
+    // The licence, the NOTICE file and the extra files are checked alike.
+    let texts = [("licence", fam.license_file.as_ref()), ("notice", fam.notice_file.as_ref())]
+        .into_iter()
+        .chain(fam.extra_files.iter().map(|f| ("extra file", Some(f))));
+    for (what, lf) in texts {
         let Some(lf) = lf else { continue };
         beside(what, &lf.path)?;
         if !is_sha256(&lf.sha256) || lf.size == 0 || lf.size > MAX_LICENSE_BYTES {
             return invalid(format!("the {what} of `{name}` has a bad sha256 or size"));
         }
+        if let Some(kind) = &lf.kind {
+            check_str("extra file kind", kind)?;
+        }
         check_repo_ref(&lf.path, lf.repo.as_deref(), lf.git_ref.as_deref())?;
-        fill(ctx.templates, &lf.path, repo(lf.repo.clone()).as_deref(), git_ref(lf.git_ref.clone()).as_deref())?;
+        check_entry(
+            &lf.path,
+            &lf.file_urls,
+            lf.archive.as_ref(),
+            templates,
+            &lf.sha256,
+            (repo(lf.repo.clone()), git_ref(lf.git_ref.clone())),
+            ctx.host,
+        )?;
     }
     if let Some(lp) = &fam.license_path {
         beside("licence", lp)?;
         if fam.license_file.is_none() {
-            fill(ctx.templates, lp, repo(None).as_deref(), git_ref(None).as_deref())?;
+            // A format 1.0 licence has no sha256, so it needs a template that names its path.
+            if fill(templates, lp, None, repo(None).as_deref(), git_ref(None).as_deref())?.is_empty() {
+                return invalid(format!("the licence of `{name}` has no URL"));
+            }
         }
     }
     fam.dir = if ctx.google { google_dir(fam)? } else { format!("{}/{}", ctx.slug, slug(&fam.family)) };
+    Ok(())
+}
+
+/// A file's own templates and archive, and that its URLs resolve: by its own templates, else
+/// `inherited`. A file in an archive needs no URL that names its path, except in a host's index,
+/// whose consumers fetch by URL only.
+fn check_entry(
+    path: &str,
+    own: &[String],
+    archive: Option<&ArchiveMember>,
+    inherited: &[String],
+    sha256: &str,
+    (repo, git_ref): (Option<String>, Option<String>),
+    host: bool,
+) -> Result<(), IndexError> {
+    check_templates(path, own)?;
+    let templates = if own.is_empty() { inherited } else { own };
+    match archive {
+        Some(a) => {
+            check_archive(path, a)?;
+            let direct: Vec<String> = templates.iter().filter(|t| !t.contains("{path}")).cloned().collect();
+            if fill(&direct, path, Some(sha256), repo.as_deref(), git_ref.as_deref())?.is_empty() && host {
+                return invalid(format!("`{}` is only in an archive; a host's index needs a URL for every file", short(path)));
+            }
+        }
+        None => {
+            fill(templates, path, Some(sha256), repo.as_deref(), git_ref.as_deref())?;
+        }
+    }
     Ok(())
 }

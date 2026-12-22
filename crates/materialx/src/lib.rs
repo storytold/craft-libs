@@ -125,6 +125,32 @@ pub struct StrictMaterial {
     pub warnings: Vec<String>,
 }
 
+/// The numeric multiplier on an image attached to one shader input. The image itself is stored
+/// unchanged in [`FactoredMaterial::material`]. Values keep their authored color space until a
+/// caller converts the shader to its working color space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageFactor {
+    /// The shader input the image and this multiplier set.
+    pub input: String,
+    /// One number for a float product, or three for a color3 product.
+    pub values: Vec<f32>,
+    /// The color space in effect on a color3 multiplier, and `None` for a float that multiplies
+    /// a color3 image.
+    pub colorspace: Option<String>,
+    /// Whether the multiplied image is a float image. Its value is the file's first channel, as
+    /// data that is not a color, and with three [`ImageFactor::values`] it multiplies each of
+    /// them. Otherwise the image is a color3 image.
+    pub scalar_image: bool,
+}
+
+/// A strict material with explicitly supported image multipliers. This is a separate API from
+/// [`StrictMaterial`] so existing consumers keep the original set of resolved values and behavior.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FactoredMaterial {
+    pub material: StrictMaterial,
+    pub image_factors: Vec<ImageFactor>,
+}
+
 #[derive(Clone, Debug)]
 struct Found {
     value: Value,
@@ -455,6 +481,21 @@ impl Document {
     /// their strength is zero. Nonzero image `uvoffset`, nonidentity displacement `scale`, and
     /// vector displacement are reported as unsupported.
     pub fn read_material_strict(&self, material: Option<&str>) -> Result<StrictMaterial, Error> {
+        self.read_factored(material, false).map(|result| result.material)
+    }
+
+    /// Read the same strict shader inputs, additionally preserving a single image multiplied by
+    /// a numeric constant. Supports standard `multiply` float × float, color3 × color3, and
+    /// color3 × float overloads ([standard node definitions](https://github.com/AcademySoftwareFoundation/MaterialX/blob/main/libraries/stdlib/stdlib_defs.mtlx)).
+    /// Either operand may be the image. In color3 × float the color3 is `in1` and the float is
+    /// `in2`, so a color3 constant tints a float image, which [`ImageFactor::scalar_image`]
+    /// marks. Other multiply graphs are refused rather than losing their factor, and so is an
+    /// operand whose type differs from the type of the node it connects to.
+    pub fn read_material_with_factors(&self, material: Option<&str>) -> Result<FactoredMaterial, Error> {
+        self.read_factored(material, true)
+    }
+
+    fn read_factored(&self, material: Option<&str>, factors: bool) -> Result<FactoredMaterial, Error> {
         let Located { mat, shader, scope, kind, nodes, graphs, outputs } = self.locate(material, true)?;
         let inputs = match kind {
             Shader::OpenPbr => OPEN_PBR_STRICT_INPUTS,
@@ -474,10 +515,18 @@ impl Document {
         let resolver = Resolver { root: &self.root, nodes: &nodes, graphs: &graphs, outputs: &outputs };
         let shader_space = resolver.space_of(shader, scope.as_deref());
         let mut resolved = Vec::new();
+        let mut image_factors = Vec::new();
         let mut tiling = None;
         for name in inputs {
             let Some(input) = shader.children("input").find(|i| i.attr("name") == Some(*name)) else { continue };
-            if let Some(value) = resolver.value(input, scope.as_deref(), shader_space, 0, &mut warnings)? {
+            let factored = if factors { resolver.image_factor(input, scope.as_deref(), &mut warnings)? } else { None };
+            let value = if let Some((image, factor)) = factored {
+                image_factors.push(factor);
+                Some(image)
+            } else {
+                resolver.value(input, scope.as_deref(), shader_space, 0, &mut warnings)?
+            };
+            if let Some(value) = value {
                 if tiling.is_none() {
                     tiling = image_tiling(&value);
                 }
@@ -515,13 +564,16 @@ impl Document {
                 }
             }
         }
-        Ok(StrictMaterial {
-            name: mat.attr("name").unwrap_or("Material").to_owned(),
-            shader: kind,
-            inputs: resolved,
-            displacement,
-            uv_tiling: tiling.unwrap_or([1.0, 1.0]),
-            warnings,
+        Ok(FactoredMaterial {
+            material: StrictMaterial {
+                name: mat.attr("name").unwrap_or("Material").to_owned(),
+                shader: kind,
+                inputs: resolved,
+                displacement,
+                uv_tiling: tiling.unwrap_or([1.0, 1.0]),
+                warnings,
+            },
+            image_factors,
         })
     }
 
@@ -973,6 +1025,72 @@ impl<'a> Resolver<'a> {
                 Ok(None)
             }
         }
+    }
+
+    /// Follow a multiply directly connected to a shader input. Each operand uses the existing
+    /// bounded strict resolver, so a nested multiply or arbitrary graph cannot be accepted as
+    /// a literal factor or a direct image.
+    fn image_factor(&self, input: &'a El, scope: Option<&str>, warnings: &mut Vec<String>) -> Result<Option<(Resolved, ImageFactor)>, Error> {
+        if input.attr("value").is_some() || input.attr("interfacename").is_some() {
+            return Ok(None);
+        }
+        let target = self.target(input, scope)?;
+        let Some(node) = target.as_ref().and_then(|name| self.nodes.get(name).copied()).filter(|node| node.name == "multiply") else {
+            return Ok(None);
+        };
+        let name = node.attr("name").unwrap_or("");
+        let unsupported = || Error::Unsupported(format!("multiply node {name:?} must multiply one image by one compatible numeric constant"));
+        let node_scope = target.as_deref().and_then(|name| name.split_once('/')).map(|(graph, _)| graph);
+        let space = self.space_of(node, node_scope);
+        let mut operands = node.children("input");
+        let (Some(first), Some(second)) = (operands.next(), operands.next()) else { return Err(unsupported()) };
+        if operands.next().is_some() {
+            return Err(unsupported());
+        }
+        let (left, right) = match (first.attr("name"), second.attr("name")) {
+            (Some("in1"), Some("in2")) => (first, second),
+            (Some("in2"), Some("in1")) => (second, first),
+            _ => return Err(unsupported()),
+        };
+        let types = (node.attr("type"), self.value_type(left, node_scope)?, self.value_type(right, node_scope)?);
+        // The Standard Nodes' color3FA overload is color3 on in1 and float on in2.
+        let scalar_color = types == (Some("color3"), Some("color3"), Some("float"));
+        if !scalar_color && !matches!(types, (Some("float"), Some("float"), Some("float")) | (Some("color3"), Some("color3"), Some("color3"))) {
+            return Err(unsupported());
+        }
+        // An operand's written type selects how its image is read, so it must be the type the
+        // connected node gives.
+        for operand in [left, right] {
+            if operand.attr("value").is_none()
+                && let Some(written) = operand.attr("type")
+                && let Some(source) = self.target(operand, node_scope)?.as_ref().and_then(|name| self.nodes.get(name))
+                && source.attr("type").is_some_and(|given| given != written)
+            {
+                return Err(unsupported());
+            }
+        }
+        let a = self.value(left, node_scope, space, 1, warnings)?;
+        let b = self.value(right, node_scope, space, 1, warnings)?;
+        let (image, image_type, mut values, mut colorspace) = match (a, b) {
+            (Some(image @ Resolved::Image { .. }), Some(Resolved::Constant { values, colorspace })) => (image, types.1, values, colorspace),
+            (Some(Resolved::Constant { values, colorspace }), Some(image @ Resolved::Image { .. })) => (image, types.2, values, colorspace),
+            _ => return Err(unsupported()),
+        };
+        let scalar_image = image_type == Some("float");
+        if scalar_color && !scalar_image {
+            if values.len() != 1 {
+                return Err(unsupported());
+            }
+            // A float multiplier is numeric, even if the document's working colorspace is tagged.
+            values = vec![values[0]; 3];
+            colorspace = None;
+        }
+        let count = if types.0 == Some("float") { 1 } else { 3 };
+        if values.len() != count {
+            return Err(unsupported());
+        }
+        let input = input.attr("name").unwrap_or("").to_owned();
+        Ok(Some((image, ImageFactor { input, values, colorspace, scalar_image })))
     }
 
     fn constant_value(
@@ -1665,5 +1783,106 @@ mod tests {
         let m = standard("0.5,0.5,1").unwrap();
         assert_eq!(input(&m, "emission_color"), Some(&constant(&[0.5, 0.5, 1.0], None)));
         assert!(m.warnings.is_empty());
+    }
+
+    #[test]
+    fn factored_reader_keeps_a_color_image_and_a_numeric_multiplier() {
+        let doc = Document::parse(br#"<materialx colorspace="srgb_texture">
+            <nodegraph name="g">
+                <tiledimage name="T" type="color3"><input name="file" value="albedo.png" colorspace="srgb_texture"/><input name="uvtiling" type="vector2" value="2,3"/></tiledimage>
+                <constant name="F" type="float"><input name="value" type="float" value="0.5"/></constant>
+                <multiply name="M" type="color3"><input name="in1" nodename="T"/><input name="in2" nodename="F"/></multiply>
+                <output name="out" nodename="M"/>
+            </nodegraph>
+            <standard_surface name="S"><input name="base_color" nodegraph="g" output="out"/></standard_surface>
+            <surfacematerial name="M"><input name="surfaceshader" nodename="S"/></surfacematerial>
+        </materialx>"#).unwrap();
+        let original = doc.read_material_strict(None).unwrap();
+        assert!(input(&original, "base_color").is_none());
+        assert!(original.warnings.iter().any(|warning| warning.contains("multiply")));
+        let factored = doc.read_material_with_factors(None).unwrap();
+        assert!(factored.material.warnings.is_empty());
+        assert_eq!(
+            input(&factored.material, "base_color"),
+            Some(&Resolved::Image { file: "albedo.png".into(), colorspace: Some("srgb_texture".into()), uv_tiling: Some([2.0, 3.0]) })
+        );
+        assert_eq!(
+            factored.image_factors,
+            vec![ImageFactor { input: "base_color".into(), values: vec![0.5; 3], colorspace: None, scalar_image: false }]
+        );
+    }
+
+    #[test]
+    fn factored_reader_keeps_a_color_tint_on_a_float_image_with_its_color_space() {
+        let read = |operands: &str| {
+            let xml = format!(
+                r#"<materialx colorspace="lin_rec709"><image name="Gray" type="float"><input name="file" value="gray.png"/></image>
+                <multiply name="Tint" type="color3">{operands}</multiply>
+                <standard_surface name="S"><input name="base_color" nodename="Tint"/></standard_surface>
+                <surfacematerial name="P"><input name="surfaceshader" nodename="S"/></surfacematerial></materialx>"#
+            );
+            Document::parse(xml.as_bytes()).unwrap().read_material_with_factors(None).unwrap()
+        };
+        let tint = r#"<input name="in1" type="color3" value="0.5,0.25,0.75" colorspace="srgb_texture"/>"#;
+        let image = r#"<input name="in2" type="float" nodename="Gray"/>"#;
+        for operands in [format!("{tint}{image}"), format!("{image}{tint}")] {
+            let factored = read(&operands);
+            assert!(matches!(input(&factored.material, "base_color"), Some(Resolved::Image { file, .. }) if file == "gray.png"));
+            assert_eq!(
+                factored.image_factors,
+                vec![ImageFactor {
+                    input: "base_color".into(),
+                    values: vec![0.5, 0.25, 0.75],
+                    colorspace: Some("srgb_texture".into()),
+                    scalar_image: true
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn factored_reader_marks_the_float_image_of_a_float_product() {
+        for operands in [
+            r#"<input name="in1" nodename="Rough"/><input name="in2" type="float" value="0.25"/>"#,
+            r#"<input name="in1" type="float" value="0.25"/><input name="in2" nodename="Rough"/>"#,
+        ] {
+            let xml = format!(
+                r#"<materialx><image name="Rough" type="float"><input name="file" value="rough.png"/></image>
+                <multiply name="R" type="float">{operands}</multiply>
+                <standard_surface name="S"><input name="specular_roughness" nodename="R"/></standard_surface>
+                <surfacematerial name="P"><input name="surfaceshader" nodename="S"/></surfacematerial></materialx>"#
+            );
+            let factored = Document::parse(xml.as_bytes()).unwrap().read_material_with_factors(None).unwrap();
+            assert_eq!(
+                factored.image_factors,
+                vec![ImageFactor { input: "specular_roughness".into(), values: vec![0.25], colorspace: None, scalar_image: true }]
+            );
+        }
+    }
+
+    #[test]
+    fn factored_reader_refuses_graphs_that_are_not_one_image_and_one_constant() {
+        let common = r#"<image name="T" type="color3"><input name="file" value="albedo.png"/></image>
+            <image name="U" type="color3"><input name="file" value="second.png"/></image>
+            <image name="G" type="float"><input name="file" value="gray.png"/></image>"#;
+        for operands in [
+            // color3 × float has no overload with the float first.
+            r#"<input name="in1" nodename="G"/><input name="in2" type="color3" value="1,0.5,0.25"/>"#,
+            // The written type is not the type of the connected image.
+            r#"<input name="in1" type="color3" value="1,0.5,0.25"/><input name="in2" type="float" nodename="T"/>"#,
+            r#"<input name="in1" type="color3" nodename="G"/><input name="in2" type="float" value="0.5"/>"#,
+            r#"<input name="in1" nodename="T"/><input name="in2" nodename="U"/>"#,
+            r#"<input name="in1" type="float" value="0.5"/><input name="in2" nodename="T"/>"#,
+            r#"<input name="in1" nodename="T"/><input name="in2" nodename="M"/>"#,
+        ] {
+            let xml = format!(
+                r#"<materialx>{common}<multiply name="M" type="color3">{operands}</multiply>
+                <standard_surface name="S"><input name="base_color" nodename="M"/></standard_surface>
+                <surfacematerial name="P"><input name="surfaceshader" nodename="S"/></surfacematerial></materialx>"#
+            );
+            let doc = Document::parse(xml.as_bytes()).unwrap();
+            assert!(matches!(doc.read_material_with_factors(None), Err(Error::Unsupported(_))));
+            assert!(doc.read_material_strict(None).unwrap().warnings.iter().any(|message| message.contains("multiply")));
+        }
     }
 }

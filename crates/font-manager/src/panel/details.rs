@@ -38,6 +38,7 @@ use crate::index::{Family, FontFile, Index, script_name, source_label};
 use crate::panel::app::{
     Detail, FontsPanel, FontsPanelWords, NotCopied, Pending, category_label, family_key, regular, source_name, style_count, style_name,
 };
+use crate::panel::browse::FontsBrowseWords;
 use crate::panel::faces::Owner;
 use crate::panel::jobs::Kind;
 use crate::panel::legal::{Legal, legal_key};
@@ -174,6 +175,15 @@ fn file_label(file: &FontFile) -> String {
         (true, _) => format!("{base} Italic"),
         (false, _) => base,
     }
+}
+
+/// "Installed from" the source of a store family with `family`'s name, while `family` itself isn't installed, and the
+/// note on it.
+fn installed_from(panel: &FontsPanel, env: &Env, index: &Index, family: &Family, installed: &[FaceInfo]) -> Option<(String, String)> {
+    let other = panel.installs.others(&family.source, &family.family).into_iter().next().filter(|_| installed.is_empty())?;
+    let source = index.source(&other.source).map_or(other.source, |s| s.name.clone());
+    let words = env.words::<FontsBrowseWords>();
+    Some((words.installed_from.fill(&[("source", &source)]), words.installed_from_tip.fill(&[("source", &source)])))
 }
 
 fn licence_name(id: &str) -> &str {
@@ -332,6 +342,8 @@ struct Sheet {
     hero: Option<HeldFace>,
     run: Option<Run>,
     badge: Option<Label>,
+    /// "Installed from" another source with the family's name, and the note on it.
+    installed_from: Option<(String, String)>,
     /// The family's position in the index when it can be installed whole.
     install_all: Option<usize>,
     /// Whether Install all's menu offers installing for all apps or for Craft apps only.
@@ -456,7 +468,7 @@ impl Sheet {
         let index = panel.index()?;
         let family = index.families().get(i).cloned()?;
         let key = family_key(&family.source, &family.family);
-        let installed: Vec<FaceInfo> = panel.installed_by_name.get(&family.family.to_lowercase()).cloned().unwrap_or_default();
+        let installed = panel.installs.faces(&family.source, &family.family);
         let store: Vec<FaceInfo> = installed.iter().filter(|f| f.source == Source::Store).cloned().collect();
         let on_system = !installed.is_empty() && store.is_empty();
         let previewed = panel.previewed.get(&key).cloned();
@@ -508,6 +520,7 @@ impl Sheet {
             hero,
             run,
             badge: all_installed.then(|| installed_word.clone()),
+            installed_from: installed_from(panel, env, &index, &family, &installed),
             install_all: (!all_installed).then_some(i),
             destinations: panel.installer.available_to_all_supported(),
             removal: if store.is_empty() { Removal::None } else { Removal::Allowed },
@@ -563,6 +576,7 @@ impl Sheet {
             hero,
             run,
             badge: None,
+            installed_from: None,
             install_all: None,
             destinations: false,
             removal: if family.removable() { Removal::Allowed } else { Removal::System },
@@ -607,6 +621,9 @@ impl Sheet {
             }
             if let Some(badge) = &self.badge {
                 Badge::new(badge.clone()).variant(Variant::look(Emphasis::Soft, Tone::Good)).show(ui);
+            }
+            if let Some((badge, tip)) = &self.installed_from {
+                Badge::new(Label::from(badge.clone())).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).tooltip(tip.clone()).show(ui);
             }
             if let Some(i) = self.install_all
                 && let Some(share) = self.install_button(ui, words)
