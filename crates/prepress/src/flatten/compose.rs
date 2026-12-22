@@ -20,12 +20,14 @@
 //! blend formulas in `crates/color/src/blend.rs`. VectorCraft composites RGB or CMY+K planes;
 //! here each ink is a plane, and groups follow the §11.4 formulas.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use kurbo::{BezPath, Rect, Shape as _};
 
 use super::geom::{self, ClipPath, GeomError, Shape};
+use super::notes::PageNotes;
+use super::policy::{Cut, ItemTrace, Leaf, ListTrace, RegionTrace, Trace, overlaps, shown};
 use super::{BlendMode, DisplayList, FillItem, FillRule, GroupItem, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 
@@ -165,6 +167,11 @@ pub fn flatten(list: &DisplayList, opts: &FlattenOptions) -> Result<Flattened, F
 
 /// `flatten_with_limits` flattens `list` using `opts` and the region sweep `limits`.
 pub fn flatten_with_limits(list: &DisplayList, opts: &FlattenOptions, limits: &FlattenSweepLimits) -> Result<Flattened, FlattenError> {
+    flatten_cut(list, opts, &mut Cut::new(*limits, &PageNotes::default()))
+}
+
+/// [`flatten_with_limits`] with what [`prepare`](super::policy::prepare) needs from the cutting.
+pub(super) fn flatten_cut(list: &DisplayList, opts: &FlattenOptions, cut: &mut Cut<'_>) -> Result<Flattened, FlattenError> {
     let nan = Rect::new(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
     let bounds: Vec<Rect> = list.items.iter().map(|i| bounds(i).unwrap_or(nan)).collect();
     let transparent: Vec<bool> = list.items.iter().map(is_transparent).collect();
@@ -191,6 +198,7 @@ pub fn flatten_with_limits(list: &DisplayList, opts: &FlattenOptions, limits: &F
     }
 
     let mut out = Flattened { items: Vec::new(), complex: Vec::new(), report: FlattenReport::default() };
+    cut.trace.list = (0..list.items.len()).map(|step| ListTrace { step, cut: false }).collect();
     for (i, item) in list.items.iter().enumerate() {
         match plan[i] {
             Plan::Keep => {
@@ -198,8 +206,9 @@ pub fn flatten_with_limits(list: &DisplayList, opts: &FlattenOptions, limits: &F
                 out.report.kept += 1;
             }
             Plan::Drop => {}
-            Plan::Emit(g) => flatten_group(list, &members[g], &bounds, &transparent, opts, limits, &mut out)?,
+            Plan::Emit(g) => flatten_group(list, &members[g], &bounds, &transparent, opts, cut, &mut out)?,
         }
+        cut.trace.items.resize(out.items.len(), ItemTrace::Kept);
     }
     out.report.complex_regions = out.complex.len();
     Ok(out)
@@ -211,10 +220,15 @@ fn flatten_group(
     bounds: &[Rect],
     transparent: &[bool],
     opts: &FlattenOptions,
-    limits: &FlattenSweepLimits,
+    cut: &mut Cut<'_>,
     out: &mut Flattened,
 ) -> Result<(), FlattenError> {
-    let mut b = Builder::new(&list.inks);
+    let limits = cut.limits;
+    let step = members.last().copied().unwrap_or_default();
+    for &i in members {
+        cut.trace.list[i] = ListTrace { step, cut: true };
+    }
+    let mut b = Builder::new(&list.inks, cut.notes);
     let mut nodes = Vec::new();
     for &i in members {
         b.top = i;
@@ -222,7 +236,10 @@ fn flatten_group(
             nodes.push(n);
         }
     }
-    let whole = |out: &mut Flattened, path: BezPath, reason| {
+    let whole = |out: &mut Flattened, trace: &mut Trace, path: BezPath, reason| {
+        let mut leaf = Leaf::default();
+        b.leaves.iter().for_each(|l| leaf.join(l));
+        trace.complex.push(RegionTrace { step, leaf, overlap: overlaps(&b.leaves) });
         out.complex.push(ComplexRegion { path, items: members.to_vec(), at: out.items.len(), whole: Some(reason) });
         out.report.complex_groups.push(ComplexGroup { items: members.to_vec(), reason });
     };
@@ -236,7 +253,7 @@ fn flatten_group(
                 path.extend(bounds[i].abs().path_elements(0.1));
             }
         }
-        whole(out, path, ComplexReason::TooManySegments(segments));
+        whole(out, &mut cut.trace, path, ComplexReason::TooManySegments(segments));
         out.report.flattened += members.len();
         return Ok(());
     }
@@ -250,7 +267,7 @@ fn flatten_group(
                     path.extend(bounds[i].abs().path_elements(0.1));
                 }
             }
-            whole(out, path, ComplexReason::Degenerate);
+            whole(out, &mut cut.trace, path, ComplexReason::Degenerate);
             out.report.flattened += members.len();
             return Ok(());
         }
@@ -262,7 +279,7 @@ fn flatten_group(
         for r in &regions {
             path.extend(r.path.iter());
         }
-        whole(out, path, ComplexReason::TooManyRegions(regions.len()));
+        whole(out, &mut cut.trace, path, ComplexReason::TooManyRegions(regions.len()));
         out.report.flattened += members.len();
         return Ok(());
     }
@@ -301,14 +318,18 @@ fn flatten_group(
     }
 
     let mut complex = Vec::new();
-    let mut fills: Vec<(Option<usize>, FillItem)> = Vec::new();
+    let mut fills: Vec<(Option<usize>, FillItem, bool)> = Vec::new();
     for sources in order {
         let Some(path) = by_visible.remove(&sources) else { continue };
         let r = geom::Region { path, area: 0.0, sources };
+        let shown = shown(&r.sources, &b.leaves);
+        let overlap = overlaps(shown.iter().map(|&s| &b.leaves[s]));
         if r.sources.iter().any(|&s| b.paints[s].is_none()) {
             let mut items: Vec<usize> = r.sources.iter().map(|&s| b.owners[s]).collect();
             items.dedup();
-            complex.push(ComplexRegion { path: r.path, items, at: 0, whole: None });
+            let mut leaf = Leaf::default();
+            shown.iter().for_each(|&s| leaf.join(&b.leaves[s]));
+            complex.push((ComplexRegion { path: r.path, items, at: 0, whole: None }, RegionTrace { step, leaf, overlap }));
             continue;
         }
         let c = Composer { sources: &r.sources, paints: &b.paints };
@@ -324,19 +345,26 @@ fn flatten_group(
             _ => (ink_color(&px.c, &list.inks), Overprint::default()),
         };
         let tag = r.sources.iter().rev().find_map(|&s| b.tags[s]);
-        fills.push((tag, FillItem { path: r.path, rule: FillRule::NonZero, paint: Paint::Solid(color), overprint }));
+        fills.push((tag, FillItem { path: r.path, rule: FillRule::NonZero, paint: Paint::Solid(color), overprint }, overlap));
     }
     // Region fills are disjoint and nothing else of the page is under them, so they can be
     // reordered: those showing tagged text go into one plain group per text.
     out.report.fills += fills.len();
-    let mut tagged: Vec<Vec<Item>> = vec![Vec::new(); b.texts.len()];
-    for (tag, fill) in fills {
+    let mut tagged: Vec<(Vec<Item>, Vec<bool>)> = vec![Default::default(); b.texts.len()];
+    for (tag, fill, overlap) in fills {
         match tag.and_then(|t| tagged.get_mut(t)) {
-            Some(children) => children.push(Item::Fill(fill)),
-            None => out.items.push(Item::Fill(fill)),
+            Some((children, overlaps)) => {
+                children.push(Item::Fill(fill));
+                overlaps.push(overlap);
+            }
+            None => {
+                out.items.push(Item::Fill(fill));
+                cut.trace.items.push(ItemTrace::Fills(vec![overlap]));
+            }
         }
     }
-    for (text, children) in b.texts.into_iter().zip(tagged).filter(|(_, c)| !c.is_empty()) {
+    for (text, (children, overlaps)) in b.texts.into_iter().zip(tagged).filter(|(_, (c, _))| !c.is_empty()) {
+        cut.trace.items.push(ItemTrace::Fills(overlaps));
         out.items.push(Item::Group(GroupItem {
             opacity: 1.0,
             blend: BlendMode::Normal,
@@ -350,8 +378,16 @@ fn flatten_group(
         }));
     }
     let at = out.items.len();
-    out.complex.extend(merge_touching(complex).into_iter().map(|c| ComplexRegion { at, ..c }));
+    let mut classes = BTreeMap::new();
+    for region in complex {
+        classes.entry(cut.class(&region.1)).or_insert_with(Vec::new).push(region);
+    }
+    for (region, trace) in classes.into_values().flat_map(merge_touching) {
+        out.complex.push(ComplexRegion { at, ..region });
+        cut.trace.complex.push(trace);
+    }
     for &i in &kept {
+        cut.trace.list[i].cut = false;
         out.items.push(without_groups(&list.items[i]));
     }
     out.report.kept += kept.len();
@@ -402,22 +438,27 @@ fn oriented(path: BezPath) -> BezPath {
 /// Complex regions whose boxes touch, merged, so that one image spans their shared edges. A
 /// merged region lists the items of all its parts: an item paints nothing in a part that
 /// doesn't list it, so rendering it there changes nothing.
-fn merge_touching(regions: Vec<ComplexRegion>) -> Vec<ComplexRegion> {
+fn merge_touching(regions: Vec<(ComplexRegion, RegionTrace)>) -> Vec<(ComplexRegion, RegionTrace)> {
     if regions.len() < 2 {
         return regions;
     }
-    let boxes: Vec<Rect> = regions.iter().map(|r| r.path.bounding_box().inflate(1e-6, 1e-6)).collect();
+    let boxes: Vec<Rect> = regions.iter().map(|(r, _)| r.path.bounding_box().inflate(1e-6, 1e-6)).collect();
     geom::overlap_groups(&boxes)
         .into_iter()
         .map(|g| {
             let (mut path, mut items) = (BezPath::new(), Vec::new());
+            let mut trace = RegionTrace { step: 0, leaf: Leaf::default(), overlap: false };
             for i in g {
-                path.extend(regions[i].path.iter());
-                items.extend_from_slice(&regions[i].items);
+                let (region, from) = &regions[i];
+                path.extend(region.path.iter());
+                items.extend_from_slice(&region.items);
+                trace.step = from.step;
+                trace.leaf.join(&from.leaf);
+                trace.overlap |= from.overlap;
             }
             items.sort_unstable();
             items.dedup();
-            ComplexRegion { path, items, at: 0, whole: None }
+            (ComplexRegion { path, items, at: 0, whole: None }, trace)
         })
         .collect()
 }
@@ -431,7 +472,7 @@ fn ink_color(c: &[f32], inks: &InkSet) -> InkColor {
     InkColor::Tints(tints)
 }
 
-fn bounds(item: &Item) -> Option<Rect> {
+pub(super) fn bounds(item: &Item) -> Option<Rect> {
     let path = |p: &BezPath| (!p.elements().is_empty()).then(|| p.bounding_box());
     match item {
         Item::Fill(f) => path(&f.path),
@@ -564,11 +605,14 @@ fn is_plain(item: &Item) -> bool {
 /// Turns items into the region sweep's shapes and the compositor's tree.
 struct Builder<'a> {
     inks: &'a InkSet,
+    notes: &'a PageNotes,
     shapes: Vec<Shape>,
     clips: Vec<ClipPath>,
     clip_stack: Vec<usize>,
     /// Per shape: its flat paint, `None` for art without one (gradients, images, masked art).
     paints: Vec<Option<Source>>,
+    /// Per shape: what it holds.
+    leaves: Vec<Leaf>,
     /// Per shape: the top-level item it is part of.
     owners: Vec<usize>,
     top: usize,
@@ -586,13 +630,15 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn new(inks: &'a InkSet) -> Self {
+    fn new(inks: &'a InkSet, notes: &'a PageNotes) -> Self {
         Self {
             inks,
+            notes,
             shapes: Vec::new(),
             clips: Vec::new(),
             clip_stack: Vec::new(),
             paints: Vec::new(),
+            leaves: Vec::new(),
             owners: Vec::new(),
             top: 0,
             tags: Vec::new(),
@@ -604,7 +650,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn leaf(&mut self, path: BezPath, rule: FillRule, paint: Option<Source>) -> Option<Node> {
+    fn leaf(&mut self, path: BezPath, rule: FillRule, paint: Option<Source>, mut holds: Leaf) -> Option<Node> {
         if path.elements().is_empty() {
             return None;
         }
@@ -614,6 +660,8 @@ impl<'a> Builder<'a> {
         // element there composites over the group's backdrop, so what is under the paint shows.
         self.covers.push(self.plain_path && !self.knockout_path && paint.as_ref().is_some_and(|p| p.named.is_none()));
         self.paints.push(paint);
+        holds.hides &= self.plain_path && !self.knockout_path;
+        self.leaves.push(holds);
         self.owners.push(self.top);
         self.tags.push(self.tag);
         Some(Node::Leaf(self.shapes.len() - 1))
@@ -627,7 +675,7 @@ impl<'a> Builder<'a> {
             },
             Paint::Gradient { .. } => None,
         };
-        Ok(self.leaf(path.clone(), rule, source))
+        Ok(self.leaf(path.clone(), rule, source, Leaf::paint(paint, overprint, masked, self.inks)))
     }
 
     /// Makes `text` the current tag unless one is set; returns the tag to restore.
@@ -649,7 +697,10 @@ impl<'a> Builder<'a> {
                 self.tag = outer;
                 node
             }
-            Item::Image(im) => Ok(self.leaf(im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero, None)),
+            Item::Image(im) => {
+                let holds = Leaf::image(im, masked, self.inks, self.notes);
+                Ok(self.leaf(im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero, None, holds))
+            }
             Item::Group(g) => {
                 let start = self.shapes.len();
                 let outer = self.push_tag(g.actual_text.as_deref());

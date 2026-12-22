@@ -1,0 +1,202 @@
+//! Spot inks of flattened art turned into process color ([`SpotOverlaps`], [`OverLimit`]).
+//!
+//! Colors composite in the spot inks first and the result converts, so blend modes and overprint
+//! give what they give without the conversion.
+
+use std::collections::BTreeSet;
+
+use craft_pdf::interpret::color::CmykConversion;
+use kurbo::{Affine, Rect, Shape as _};
+
+use super::policy::{FlattenSettings, OverLimit, Picture, SpotConversion, SpotOverlaps};
+use super::raster::Rasterizer;
+use super::write::WriteError;
+use super::{ComplexRegion, DisplayList, FillItem, ImageItem, ImageSpace, Item, Paint};
+use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
+
+pub(super) fn is_spot(id: InkId) -> bool {
+    id.index() >= Process::ALL.len()
+}
+
+/// `inks` with every spot ink printed as process color.
+fn all_process(inks: &InkSet) -> InkSet {
+    let mut inks = inks.clone();
+    inks.set_all_to_process(true);
+    inks
+}
+
+/// Decides which colors and pictures convert, converts the colors, and counts both.
+pub(super) struct Spots<'a> {
+    inks: &'a InkSet,
+    process: InkSet,
+    cms: &'a dyn CmykConversion,
+    max: usize,
+    overlaps: bool,
+    over_limit: bool,
+    names: BTreeSet<InkId>,
+    pub report: SpotConversion,
+}
+
+impl<'a> Spots<'a> {
+    /// `max` is the most colorants a color of the output takes.
+    pub fn new(inks: &'a InkSet, cms: &'a dyn CmykConversion, max: usize, settings: &FlattenSettings) -> Self {
+        Self {
+            inks,
+            process: all_process(inks),
+            cms,
+            max,
+            overlaps: settings.spot_overlaps == SpotOverlaps::ToProcess,
+            over_limit: settings.over_limit == OverLimit::ToProcess,
+            names: BTreeSet::new(),
+            report: SpotConversion::default(),
+        }
+    }
+
+    /// Whether a color that names the inks `named` and has ink of `inked`, an overlap or not,
+    /// converts. Notes its spot inks when it does. One whose alternate has no process color keeps
+    /// the color from converting.
+    fn converts(&mut self, named: &BTreeSet<InkId>, inked: &BTreeSet<InkId>, overlap: bool) -> bool {
+        let mixed = self.overlaps && overlap && inked.iter().any(|id| is_spot(*id));
+        let wanted = mixed || (self.over_limit && named.len() > self.max);
+        let spots: Vec<InkId> = named.iter().copied().filter(|id| is_spot(*id)).collect();
+        if !wanted || spots.is_empty() || !spots.iter().all(|id| self.process.spot_cmyk(*id, self.cms).is_some()) {
+            return false;
+        }
+        let spots = spots.iter().filter(|id| inked.contains(id));
+        for id in spots {
+            if self.names.insert(*id)
+                && let Some(ink) = self.inks.get(*id)
+            {
+                self.report.names.push(ink.name().to_string());
+                self.report.names.sort_unstable();
+            }
+        }
+        true
+    }
+
+    /// The picture of a region that holds `inks`.
+    pub fn picture(&mut self, inks: &BTreeSet<InkId>, overlap: bool) -> bool {
+        let converts = self.converts(inks, inks, overlap);
+        self.report.regions += usize::from(converts);
+        converts
+    }
+
+    /// Converts a region fill, or a group of them; `overlap` and the result are per fill.
+    pub fn fills(&mut self, item: &mut Item, overlap: &[bool]) -> Vec<bool> {
+        let mut converted = Vec::with_capacity(overlap.len());
+        let fills = match item {
+            Item::Group(g) => &mut g.children[..],
+            fill => std::slice::from_mut(fill),
+        };
+        for (fill, overlap) in fills.iter_mut().zip(overlap) {
+            let done = matches!(fill, Item::Fill(f) if self.paint(&mut f.paint, &mut f.overprint, *overlap));
+            self.report.regions += usize::from(done);
+            converted.push(done);
+        }
+        converted
+    }
+
+    /// Converts the paints and images over the limit in an item outside the flattened art.
+    pub fn item(&mut self, item: &mut Item) {
+        if self.over_limit && self.kept(item) {
+            self.report.items += 1;
+        }
+    }
+
+    fn kept(&mut self, item: &mut Item) -> bool {
+        match item {
+            Item::Fill(FillItem { paint, overprint, .. }) => self.paint(paint, overprint, false),
+            Item::Text(t) => self.paint(&mut t.paint, &mut t.overprint, false),
+            Item::Image(im) => {
+                let ImageSpace::Inks(ids) = &im.space else { return false };
+                let inks = ids.iter().copied().collect();
+                if !self.converts(&inks, &inks, false) {
+                    return false;
+                }
+                let Some(done) = image_to_process(im, &self.process, self.cms) else { return false };
+                *im = done;
+                true
+            }
+            Item::Group(g) => g.children.iter_mut().fold(false, |any, c| self.kept(c) | any),
+        }
+    }
+
+    fn paint(&mut self, paint: &mut Paint, overprint: &mut Overprint, overlap: bool) -> bool {
+        let colors: Vec<&mut InkColor> = match paint {
+            Paint::Solid(color) => vec![color],
+            Paint::Gradient { stops, .. } => stops.iter_mut().map(|(_, c)| c).collect(),
+        };
+        // The writer counts the inks a color names, also those at no tint.
+        let (mut named, mut inked) = (BTreeSet::new(), BTreeSet::new());
+        for color in &colors {
+            if let InkColor::Tints(tints) = &**color {
+                named.extend(tints.iter().map(|(id, _)| *id));
+                inked.extend(tints.iter().filter(|(_, t)| *t > 0.0).map(|(id, _)| *id));
+            }
+        }
+        if !self.converts(&named, &inked, overlap) {
+            return false;
+        }
+        for color in colors {
+            *color = self.process.resolve(color, self.cms);
+        }
+        // Process inks the color has none of stay as they are under it.
+        overprint.nonzero |= overprint.fill;
+        true
+    }
+}
+
+/// An image of inks as DeviceCMYK, its spot inks through their alternates in `process`; tints on
+/// one plate combine as overlapping halftones ([`InkSet::resolve`]). `None` when an ink has no
+/// process color.
+fn image_to_process(im: &ImageItem, process: &InkSet, cms: &dyn CmykConversion) -> Option<ImageItem> {
+    let ImageSpace::Inks(ids) = &im.space else { return None };
+    let weights = ids.iter().map(|id| process.resolve(&InkColor::Tints(vec![(*id, 1.0)]), cms).as_cmyk()).collect::<Option<Vec<[f32; 4]>>>()?;
+    let mut samples = Vec::with_capacity(im.samples.len() / ids.len().max(1) * 4);
+    for px in im.samples.chunks_exact(ids.len().max(1)) {
+        let mut paper = [1.0_f32; 4];
+        for (v, weight) in px.iter().zip(&weights).filter(|(v, _)| **v > 0) {
+            for (p, w) in paper.iter_mut().zip(weight) {
+                *p *= 1.0 - f32::from(*v) / 255.0 * w;
+            }
+        }
+        samples.extend(paper.map(|p| ((1.0 - p) * 255.0).round().clamp(0.0, 255.0) as u8));
+    }
+    Some(ImageItem { space: ImageSpace::Cmyk, samples: samples.into(), jpeg: None, ..im.clone() })
+}
+
+/// The picture of `region`, made as `how` says.
+pub(super) fn make_picture(
+    raster: &mut Rasterizer<'_>,
+    list: &DisplayList,
+    cms: &dyn CmykConversion,
+    region: &ComplexRegion,
+    how: &Picture,
+) -> Result<Option<ImageItem>, WriteError> {
+    let made = match raster.region_at(region, how.dpi) {
+        Ok(Some(im)) if how.to_process => Some(image_to_process(&im, &all_process(&list.inks), cms).unwrap_or(im)),
+        Ok(made) => made,
+        // The art names more spot inks than are separated: it is painted in process color. There
+        // an overprinting spot ink replaces the process inks it converts to.
+        Err(WriteError::SpotInks { .. }) if how.to_process => {
+            let items: Vec<Item> = region.items.iter().filter_map(|&i| list.items.get(i)).cloned().collect();
+            let region = ComplexRegion { items: (0..items.len()).collect(), ..region.clone() };
+            raster.region_of(&DisplayList { page: list.page, inks: all_process(&list.inks), items }, &region, how.dpi)?
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(made.or_else(|| how.fills_rect.then(|| paper(region.path.bounding_box()))))
+}
+
+/// An image over `rect` that prints no ink and covers what is under it.
+fn paper(rect: Rect) -> ImageItem {
+    ImageItem {
+        space: ImageSpace::Cmyk,
+        size: (1, 1),
+        samples: vec![0; 4].into(),
+        transform: Affine::new([rect.width(), 0.0, 0.0, rect.height(), rect.x0, rect.y0]),
+        smask: None,
+        overprint: Overprint::default(),
+        jpeg: None,
+    }
+}

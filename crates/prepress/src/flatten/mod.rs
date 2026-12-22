@@ -23,13 +23,19 @@ pub use document::{
     flatten_document_with_limits_and_progress, flatten_document_with_progress,
 };
 pub use geom::FillRule;
+pub use pages::{FlattenPagesOptions, analyze_pages, flatten_pages};
+pub use policy::{FlatRegion, FlattenSettings, OverLimit, PageRegions, RasterRegion, Reach, RegionKind, SpotConversion, SpotOverlaps};
 pub use raster::{FlattenPageError, FlattenPageOptions, FlattenPageReport, flatten_page, flatten_page_with_limits};
 
 mod compose;
 mod document;
 pub mod font;
 pub mod geom;
+mod notes;
+mod pages;
 pub mod pdf;
+mod policy;
+mod process;
 pub mod raster;
 mod shade;
 pub mod write;

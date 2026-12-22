@@ -23,7 +23,9 @@ use craft_pdf::write::backend::{GroupColorSpace, SerializeSettings};
 use craft_pdf::write::{Metadata, Writer};
 use craft_plate_test::reference;
 use craft_plate_test::structure;
-use craft_prepress::flatten::{FlattenDocumentOptions, FlattenOptions, FlattenPageOptions, flatten_document, flatten_page};
+use craft_prepress::flatten::{
+    FlattenDocumentOptions, FlattenOptions, FlattenPageOptions, FlattenPagesOptions, FlattenSettings, flatten_document, flatten_page, flatten_pages,
+};
 use craft_prepress::{Options, Plates, plates};
 
 const DPI: f32 = 36.0;
@@ -254,4 +256,17 @@ fn a_document_flattens_page_by_page_and_keeps_boxes_metadata_and_shared_fonts() 
         })
         .sum();
     eprintln!("source {} bytes; flattened document {} bytes; three flatten_page outputs {single} bytes", source.len(), out.len());
+}
+
+#[test]
+fn text_becomes_outlines_only_on_pages_that_flatten() {
+    let Some(font) = inter() else { return };
+    let source = three_pages(&font);
+    let settings = FlattenSettings { cut: opts().flatten, outline_text: true, ..FlattenSettings::default() };
+    let (out, _) = flatten_pages(&source, &FlattenPagesOptions { settings, ..FlattenPagesOptions::default() }, &mut |_, _| {}).unwrap();
+    let doc = craft_pdf::open_slice(&out, None).unwrap();
+    assert_eq!([0, 1, 2].map(|page| has_text(&doc, page)), [false, true, false]);
+    // The outlines print where the letters did.
+    let ink = |pdf: &[u8]| separate(pdf, 0).stats(&[]).inks[3].mean;
+    assert!((ink(&source) - ink(&out)).abs() < 0.2, "{} and {}", ink(&source), ink(&out));
 }

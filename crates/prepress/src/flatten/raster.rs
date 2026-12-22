@@ -100,13 +100,12 @@ impl<'a> Rasterizer<'a> {
     /// The image of `region`, or `None` when it prints no ink (nothing is under a complex
     /// region to knock out).
     pub fn region(&mut self, region: &ComplexRegion) -> Result<Option<ImageItem>, WriteError> {
-        let page = self.list.page;
-        let bounds = region.path.bounding_box();
-        if !(bounds.is_finite() && page.is_finite() && self.dpi.is_finite() && self.dpi > 0.0) {
-            return Ok(None);
-        }
-        let scale = f64::from(self.dpi) / 72.0;
-        let Some((grid, lowered)) = Grid::within_budget(bounds, page, scale) else { return Ok(None) };
+        self.region_at(region, self.dpi)
+    }
+
+    /// [`Self::region`] at `dpi`.
+    pub(super) fn region_at(&mut self, region: &ComplexRegion, dpi: f32) -> Result<Option<ImageItem>, WriteError> {
+        let Some((grid, lowered)) = picture_grid(region.path.bounding_box(), self.list.page, dpi) else { return Ok(None) };
         if lowered {
             let dpi = (grid.scale * 72.0) as f32;
             self.report.lowest_dpi = Some(self.report.lowest_dpi.map_or(dpi, |d| d.min(dpi)));
@@ -147,6 +146,15 @@ impl<'a> Rasterizer<'a> {
             overprint: Overprint::default(),
             jpeg: None,
         }))
+    }
+
+    /// [`Self::region_at`] for a region of `list` instead of the rasterizer's list.
+    pub(super) fn region_of(&mut self, list: &DisplayList, region: &ComplexRegion, dpi: f32) -> Result<Option<ImageItem>, WriteError> {
+        let (settings, printing) = (self.settings.clone(), self.printing.clone());
+        let mut other = Rasterizer { list, settings, printing, cms: self.cms, dpi, report: self.report.clone() };
+        let image = other.region_at(region, dpi)?;
+        self.report = other.report;
+        Ok(image)
     }
 
     /// `item` with its luminosity masks, and those of the groups in it, made alpha masks over
@@ -290,6 +298,20 @@ impl<'a> Rasterizer<'a> {
         }
         Ok(planes)
     }
+}
+
+/// The grid of a picture of `bounds` at `dpi`, and whether its resolution is lower; `None` when
+/// none can be made.
+fn picture_grid(bounds: Rect, page: Rect, dpi: f32) -> Option<(Grid, bool)> {
+    if !(bounds.is_finite() && page.is_finite() && dpi.is_finite() && dpi > 0.0) {
+        return None;
+    }
+    Grid::within_budget(bounds, page, f64::from(dpi) / 72.0)
+}
+
+/// The resolution [`Rasterizer`] makes a picture of `bounds` at when asked for `dpi`.
+pub(super) fn picture_ppi(bounds: Rect, page: Rect, dpi: f32) -> Option<f32> {
+    picture_grid(bounds, page, dpi).map(|(grid, lowered)| if lowered { (grid.scale * 72.0) as f32 } else { dpi })
 }
 
 /// A region's pixels on the device grid of the page: `x0..x1` and `y0..y1` count device pixels

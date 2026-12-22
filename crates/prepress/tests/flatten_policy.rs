@@ -1,0 +1,502 @@
+//! [`FlattenSettings`]: random scenes flattened under each setting print what a small ink model
+//! says they print, plus the cases the scenes can't express.
+//!
+//! A scene is a few paints on a grid of cells. The model composites each cell by itself, one
+//! value per ink, and knows nothing of regions, groups or pictures. A failure prints the seed and
+//! the scene.
+#![cfg(feature = "flatten")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use craft_pdf::write::backend::blend::{BlendMode as KBlend, Overprint as KOverprint};
+use craft_pdf::write::backend::configure::PdfVersion;
+use craft_pdf::write::backend::geom::PathBuilder;
+use craft_pdf::write::backend::num::NormalizedF32;
+use craft_pdf::write::backend::page::PageSettings;
+use craft_pdf::write::backend::paint::{Stroke, StrokeDash};
+use craft_pdf::write::backend::surface::Surface;
+use craft_pdf::write::backend::{GroupColorSpace, SerializeSettings};
+use craft_pdf::write::{Metadata, Writer};
+use craft_plate_test::structure;
+use craft_prepress::flatten::kurbo::{Affine, Point, Rect, Shape};
+use craft_prepress::flatten::write::{WriteError, draw};
+use craft_prepress::flatten::{
+    BlendMode, FillItem, FillRule, FlattenDocumentError, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenSettings,
+    GradientGeometry, GroupItem, ImageItem, ImageSpace, Item, OverLimit, PageRegions, Paint, RegionKind, SpotOverlaps, analyze_pages, flatten_pages,
+};
+use craft_prepress::pdfx1a::flatten_x1a_pages;
+use craft_prepress::{Alternate, CmsConversion, Ink, InkColor, InkId, InkSet, Options, Overprint, Process, Spot, plates, to_pdf_color};
+use craft_testkit::rng::XorShift64;
+
+const CELL: f64 = 10.0;
+/// Cells on a side of a scene, and of the place it has on the page: scenes don't touch.
+const SCENE: usize = 6;
+const PLACE: usize = 8;
+/// Scenes on a side of the page.
+const ACROSS: usize = 3;
+const PAINTS: usize = 5;
+
+fn alternate(spot: usize) -> [f32; 4] {
+    [[0.0, 0.2, 0.8, 0.1], [0.6, 0.1, 0.0, 0.0], [0.0, 0.8, 0.2, 0.0], [0.4, 0.0, 0.6, 0.2], [0.1, 0.5, 0.0, 0.3], [0.7, 0.0, 0.3, 0.0]][spot % 6]
+}
+
+fn inks(spots: usize) -> InkSet {
+    let mut inks = InkSet::new();
+    for i in 0..spots {
+        inks.add(Ink::Spot(Spot { name: format!("Spot {i}"), alternate: Alternate::Cmyk(alternate(i)), solidity: None })).unwrap();
+    }
+    inks
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Flat,
+    /// A gradient between two equal colors.
+    Gradient,
+    /// An image of one color, with a half-transparent soft mask when `true`.
+    Picture(bool),
+    /// A row of cells, every second one when `true`.
+    Stroke(bool),
+}
+
+#[derive(Clone, Debug)]
+struct Painted {
+    kind: Kind,
+    /// Cells on the page: x0, y0, x1, y1.
+    cells: [usize; 4],
+    tints: Vec<(InkId, f32)>,
+    opacity: f32,
+    multiply: bool,
+    overprint: bool,
+}
+
+impl Painted {
+    fn random(rng: &mut XorShift64, at: (usize, usize), inks: &InkSet, most: usize) -> Self {
+        let mut span = |from: usize| {
+            let a = rng.below(SCENE - 1);
+            (from + a, from + a + 1 + rng.below(SCENE - a))
+        };
+        let ((x0, x1), (y0, y1)) = (span(at.0), span(at.1));
+        let kind =
+            [Kind::Flat, Kind::Flat, Kind::Flat, Kind::Gradient, Kind::Picture(rng.below(2) == 0), Kind::Stroke(rng.below(2) == 0)][rng.below(6)];
+        let mut tints = BTreeMap::new();
+        for _ in 0..1 + rng.below(most) {
+            let id = inks.iter().nth(rng.below(inks.len())).unwrap().0;
+            tints.insert(id.index(), (id, (51 * (1 + rng.below(5))) as f32 / 255.0));
+        }
+        let mut tints: Vec<_> = tints.into_values().collect();
+        let paper = rng.below(10) == 0;
+        if paper {
+            tints = Process::ALL.map(|p| (InkId::process(p), 0.0)).to_vec();
+        }
+        let opacity = [1.0, 1.0, 0.6, 0.4][rng.below(4)];
+        let multiply = rng.below(4) == 0;
+        let overprint = matches!(kind, Kind::Flat | Kind::Stroke(_)) && opacity == 1.0 && !multiply && !paper && rng.below(3) == 0;
+        let y1 = if matches!(kind, Kind::Stroke(_)) { y0 + 1 } else { y1 };
+        Self { kind, cells: [x0, y0, x1, y1], tints, opacity, multiply, overprint }
+    }
+
+    fn covers(&self, x: usize, y: usize) -> bool {
+        let [x0, y0, x1, y1] = self.cells;
+        (x0..x1).contains(&x) && (y0..y1).contains(&y) && (self.kind != Kind::Stroke(true) || (x - x0).is_multiple_of(2))
+    }
+
+    fn alpha(&self) -> f32 {
+        self.opacity * if self.kind == Kind::Picture(true) { 128.0 / 255.0 } else { 1.0 }
+    }
+
+    fn transparent(&self) -> bool {
+        self.alpha() < 1.0 || self.multiply
+    }
+
+    fn has_ink(&self) -> bool {
+        self.tints.iter().any(|(_, t)| *t > 0.0)
+    }
+
+    /// The model: `cell` with this paint on it.
+    fn over(&self, cell: &mut [f32]) {
+        for (i, c) in cell.iter_mut().enumerate() {
+            let named = self.tints.iter().find(|(id, _)| id.index() == i).map(|(_, t)| *t);
+            if self.overprint && named.is_none() {
+                continue;
+            }
+            let v = named.unwrap_or(0.0);
+            let blended = if self.multiply { 1.0 - (1.0 - *c) * (1.0 - v) } else { v };
+            *c += self.alpha() * (blended - *c);
+        }
+    }
+
+    fn draw(&self, s: &mut Surface<'_>, inks: &InkSet, cms: &CmsConversion) {
+        let [x0, y0, x1, y1] = self.cells.map(|v| v as f64 * CELL);
+        let r = Rect::new(x0, y0, x1, y1);
+        let color = InkColor::Tints(self.tints.clone());
+        let overprint = Overprint { fill: self.overprint, stroke: self.overprint, nonzero: false };
+        let fill = |paint| Item::Fill(FillItem { path: r.to_path(0.1), rule: FillRule::NonZero, paint, overprint });
+        let item = match self.kind {
+            Kind::Flat => fill(Paint::Solid(color)),
+            Kind::Gradient => fill(Paint::Gradient {
+                stops: vec![(0.0, color.clone()), (1.0, color)],
+                geometry: GradientGeometry::Axial {
+                    start: Point::new(x0, y0),
+                    end: Point::new(x1, y0),
+                    extend: [true, true],
+                    transform: Affine::IDENTITY,
+                },
+            }),
+            Kind::Picture(masked) => Item::Image(ImageItem {
+                space: ImageSpace::Inks(self.tints.iter().map(|(id, _)| *id).collect()),
+                size: (2, 2),
+                samples: self.tints.iter().map(|(_, t)| (t * 255.0).round() as u8).collect::<Vec<_>>().repeat(4).into(),
+                transform: Affine::new([r.width(), 0.0, 0.0, r.height(), x0, y0]),
+                smask: masked.then(|| vec![128; 4].into()),
+                overprint,
+                jpeg: None,
+            }),
+            Kind::Stroke(dashed) => {
+                let mut path = PathBuilder::new();
+                path.move_to(x0 as f32, (y0 + CELL / 2.0) as f32);
+                path.line_to(x1 as f32, (y0 + CELL / 2.0) as f32);
+                s.push_blend_mode(if self.multiply { KBlend::Multiply } else { KBlend::Normal });
+                s.push_overprint(KOverprint { fill: self.overprint, stroke: self.overprint, nonzero: true });
+                s.set_fill(None);
+                s.set_stroke(Some(Stroke {
+                    paint: to_pdf_color(&color, inks, cms).unwrap().into(),
+                    width: CELL as f32,
+                    opacity: NormalizedF32::new(self.opacity).unwrap(),
+                    dash: dashed.then(|| StrokeDash { array: vec![CELL as f32], offset: 0.0 }),
+                    ..Stroke::default()
+                }));
+                s.draw_path(&path.finish().unwrap());
+                s.set_stroke(None);
+                s.pop();
+                s.pop();
+                return;
+            }
+        };
+        let item = if self.opacity < 1.0 || self.multiply { group(self.opacity, self.multiply, vec![item]) } else { item };
+        draw(s, inks, &[item], cms, PdfVersion::Pdf17).unwrap();
+    }
+}
+
+fn group(opacity: f32, multiply: bool, children: Vec<Item>) -> Item {
+    Item::Group(GroupItem {
+        opacity,
+        blend: if multiply { BlendMode::Multiply } else { BlendMode::Normal },
+        isolated: false,
+        knockout: false,
+        clip: None,
+        clip_rule: FillRule::NonZero,
+        mask: None,
+        actual_text: None,
+        children,
+    })
+}
+
+/// A page per list of paints.
+fn pdf(size: f32, inks: &InkSet, pages: &[Vec<Painted>]) -> Vec<u8> {
+    let cms = CmsConversion::fogra39();
+    let settings = SerializeSettings { no_device_cs: false, group_color_space: GroupColorSpace::Cmyk, ..SerializeSettings::default() };
+    let mut writer = Writer::new(settings, Metadata::default());
+    for paints in pages {
+        let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(size, size).unwrap());
+        let mut s = page.surface();
+        paints.iter().for_each(|p| p.draw(&mut s, inks, &cms));
+        s.finish();
+        page.finish();
+    }
+    writer.finish().unwrap()
+}
+
+/// `cell` with its spot inks as process color.
+fn converted(cell: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0; cell.len()];
+    for (i, o) in out.iter_mut().enumerate().take(4) {
+        let spots = cell[4..].iter().enumerate().map(|(s, t)| 1.0 - alternate(s)[i] * t);
+        *o = 1.0 - (1.0 - cell[i]) * spots.product::<f32>();
+    }
+    out
+}
+
+fn settings() -> FlattenSettings {
+    FlattenSettings { cut: FlattenOptions { raster_dpi: 72.0, ..FlattenOptions::default() }, ..FlattenSettings::default() }
+}
+
+/// No transparency is left on any page.
+fn assert_opaque(pdf: &[u8]) {
+    let left = structure::transparency(&structure::summarize(pdf).unwrap());
+    assert!(left.is_empty(), "transparency left: {left:?}");
+}
+
+/// Flattens a page of random scenes and checks each cell against the model. A cell's spot inks
+/// may only convert where the settings say so, and must where a transparent paint is on top.
+fn check(seed: u64, settings: FlattenSettings, version: PdfVersion, spots: usize, most: usize) {
+    let inks = inks(spots);
+    let mut rng = XorShift64::new(seed).unwrap();
+    let scenes: Vec<Vec<Painted>> = (0..ACROSS * ACROSS)
+        .map(|i| {
+            let at = ((i % ACROSS) * PLACE + 1, (i / ACROSS) * PLACE + 1);
+            (0..PAINTS).map(|_| Painted::random(&mut rng, at, &inks, most)).collect()
+        })
+        .collect();
+    let side = ACROSS * PLACE;
+    let source = pdf((side as f64 * CELL) as f32, &inks, &[scenes.concat()]);
+    let opts = FlattenPagesOptions { settings: settings.clone(), version, ..FlattenPagesOptions::default() };
+    let (flat, report) = flatten_pages(&source, &opts, &mut |_, _| {}).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{scenes:#?}"));
+    assert_opaque(&flat);
+    let analyzed = analyze_pages(&source, &opts, &mut |_, _| {}).unwrap();
+    assert_eq!(analyzed.regions, report.regions, "seed {seed}: the analysis lists other regions");
+    let regions = &report.regions[0].1.regions;
+    let limit = settings.over_limit == OverLimit::ToProcess;
+    let overlaps = settings.spot_overlaps == SpotOverlaps::ToProcess;
+    let max = craft_prepress::flatten::write::max_colorants(version);
+
+    let films = plates(&flat, 0, 36.0, &Options::default()).unwrap();
+    let mut mixed = 0;
+    for (scene, x, y) in scenes.iter().flat_map(|s| (0..side * side).map(move |i| (s, i % side, i / side))) {
+        let paints: Vec<&Painted> = scene.iter().filter(|p| p.covers(x, y)).collect();
+        let Some(top) = paints.last() else { continue };
+        let center = Point::new((x as f64 + 0.5) * CELL, (y as f64 + 0.5) * CELL);
+        let read: Vec<f32> = inks
+            .iter()
+            .map(|(_, ink)| films.inks.lookup(ink.name()).and_then(|id| films.tint(id, center.x as u32 / 2, center.y as u32 / 2)).unwrap_or(0))
+            .map(f32::from)
+            .collect();
+        let prints = |cell: &[f32]| read.iter().zip(cell).all(|(got, want)| (got - want * 255.0).abs() <= 4.0);
+
+        // The cell in spot inks, and as it is when the paints up to one of those from the last
+        // transparent one on were converted and the others painted over them.
+        let mut plain = vec![0.0; inks.len()];
+        let last = paints.iter().rposition(|p| p.transparent());
+        let mut alternatives: Vec<Vec<f32>> = Vec::new();
+        for (i, p) in paints.iter().enumerate() {
+            p.over(&mut plain);
+            alternatives.iter_mut().for_each(|c| p.over(c));
+            if last.is_none_or(|l| i >= l) {
+                alternatives.push(converted(&plain));
+            }
+        }
+        let hidden = paints.iter().rposition(|p| !p.transparent() && !p.overprint).unwrap_or(0);
+        let shown = &paints[hidden..];
+        let with_ink = shown.iter().filter(|p| p.has_ink()).count();
+        let has_spot = plain[4..].iter().any(|t| *t > 1.0 / 255.0);
+        let named = plain.iter().filter(|t| **t > 1.0 / 255.0).count();
+        let could: std::collections::BTreeSet<usize> = shown.iter().flat_map(|p| &p.tints).map(|(id, _)| id.index()).collect();
+        let picture = |r: &&craft_prepress::flatten::FlatRegion| matches!(r.kind, RegionKind::Raster(_)) && r.rect.contains(center);
+
+        let must = top.transparent() && has_spot && ((overlaps && with_ink > 1) || (limit && named > max));
+        let may = must || (overlaps && with_ink > 1) || (limit && could.len() > max) || regions.iter().filter(picture).any(|r| r.to_process);
+        let ok = (!must && prints(&plain)) || (may && alternatives.iter().any(|c| prints(c)));
+        assert!(
+            ok,
+            "seed {seed}, cell ({x}, {y}), must convert {must}, may convert {may}: {read:?}\nin spots {:?}\nconverted {:?}\npaints {paints:#?}",
+            plain.iter().map(|v| v * 255.0).collect::<Vec<_>>(),
+            alternatives.iter().map(|c| c.iter().map(|v| v * 255.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        );
+        mixed += usize::from(must);
+
+        let reaches = |of: fn(&Kind) -> bool| shown.iter().any(|p| of(&p.kind));
+        let gradient = reaches(|k| *k == Kind::Gradient);
+        if top.transparent() && (gradient || reaches(|k| matches!(k, Kind::Picture(_)))) {
+            let found = regions.iter().filter(picture).any(|r| matches!(&r.kind, RegionKind::Raster(p) if p.reach.gradient || !gradient));
+            assert!(found, "seed {seed}, cell ({x}, {y}): no picture with its reason is listed\n{paints:#?}");
+        }
+    }
+    let converts = report.regions[0].1.spots.regions;
+    assert_eq!(converts, regions.iter().filter(|r| r.to_process).count(), "seed {seed}");
+    assert!(!(overlaps || limit) || mixed > 0, "seed {seed}: no cell had to convert");
+}
+
+#[test]
+fn random_scenes_print_as_the_model_says() {
+    check(0x5EED_0001, settings(), PdfVersion::Pdf17, 2, 3);
+}
+
+#[test]
+fn random_scenes_with_strokes_kept_and_gradients_at_their_own_resolution() {
+    check(0x5EED_0002, FlattenSettings { keep_strokes: true, gradient_dpi: Some(36.0), ..settings() }, PdfVersion::Pdf17, 2, 3);
+}
+
+#[test]
+fn random_scenes_with_pictures_that_fill_their_rectangles() {
+    let unclipped = FlattenSettings { clip_regions: false, keep_strokes: true, ..settings() };
+    check(0x5EED_0003, FlattenSettings { gradient_dpi: Some(36.0), ..unclipped.clone() }, PdfVersion::Pdf17, 2, 3);
+    check(0x5EED_0004, unclipped, PdfVersion::Pdf17, 2, 3);
+}
+
+#[test]
+fn random_scenes_with_spot_overlaps_in_process_color() {
+    check(0x5EED_0005, FlattenSettings { spot_overlaps: SpotOverlaps::ToProcess, ..settings() }, PdfVersion::Pdf17, 2, 3);
+}
+
+#[test]
+fn random_scenes_with_more_inks_than_pdf_1_4_takes() {
+    check(0x5EED_0006, FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() }, PdfVersion::Pdf14, 6, 6);
+}
+
+#[test]
+fn random_scenes_with_every_group_a_picture() {
+    let cut = FlattenOptions { max_regions: 0, ..settings().cut };
+    check(0x5EED_0007, FlattenSettings { cut, clip_regions: false, ..settings() }, PdfVersion::Pdf17, 2, 3);
+}
+
+fn paint(kind: Kind, cells: [usize; 4], tints: &[(usize, f32)], opacity: f32, inks: &InkSet) -> Painted {
+    let tints = tints.iter().map(|(i, t)| (inks.iter().nth(*i).unwrap().0, *t)).collect();
+    Painted { kind, cells, tints, opacity, multiply: false, overprint: false }
+}
+
+fn flattened(source: &[u8], settings: FlattenSettings) -> (Vec<u8>, FlattenDocumentReport) {
+    flatten_pages(source, &FlattenPagesOptions { settings, ..FlattenPagesOptions::default() }, &mut |_, _| {}).unwrap()
+}
+
+/// How often page `page` uses operator `name`.
+fn operators(pdf: &[u8], page: usize, name: &[u8]) -> usize {
+    let pdf = craft_pdf::open_slice(pdf, None).unwrap();
+    let mut ops = pdf.pages().get(page).unwrap().operations();
+    let mut n = 0;
+    while let Some(op) = ops.next() {
+        n += usize::from(&**op.operator == name);
+    }
+    n
+}
+
+#[test]
+fn only_strokes_no_region_cuts_stay_strokes() {
+    let inks = inks(0);
+    let source = pdf(
+        200.0,
+        &inks,
+        &[vec![
+            paint(Kind::Stroke(false), [1, 1, 8, 2], &[(3, 1.0)], 1.0, &inks),
+            paint(Kind::Flat, [4, 1, 6, 4], &[(0, 1.0)], 0.5, &inks),
+            paint(Kind::Stroke(true), [1, 8, 8, 9], &[(3, 1.0)], 1.0, &inks),
+        ]],
+    );
+    let kept = flattened(&source, FlattenSettings { keep_strokes: true, ..settings() }).0;
+    assert_eq!((operators(&kept, 0, b"S"), operators(&kept, 0, b"d")), (1, 1), "the dashed stroke, away from the transparency");
+    assert_eq!(operators(&flattened(&source, settings()).0, 0, b"S"), 0);
+}
+
+/// Two crossing half-transparent bars, one a gradient and one an image, over a flat paint.
+fn crossing(inks: &InkSet) -> Vec<Painted> {
+    vec![
+        paint(Kind::Flat, [1, 1, 9, 9], &[(2, 1.0)], 1.0, inks),
+        paint(Kind::Gradient, [1, 1, 9, 4], &[(0, 1.0)], 0.5, inks),
+        paint(Kind::Picture(false), [2, 6, 9, 9], &[(1, 1.0)], 0.5, inks),
+    ]
+}
+
+fn pictures(page: &PageRegions) -> Vec<(bool, f32, bool)> {
+    page.regions
+        .iter()
+        .filter_map(|r| match &r.kind {
+            RegionKind::Raster(p) => Some((p.reach.gradient, p.ppi, p.lowered())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pages_come_in_list_order_with_their_own_settings() {
+    let inks = inks(0);
+    let source = pdf(100.0, &inks, &[crossing(&inks), vec![paint(Kind::Flat, [1, 1, 9, 9], &[(3, 1.0)], 1.0, &inks)], crossing(&inks)]);
+    let own = FlattenSettings { gradient_dpi: Some(36.0), ..settings() };
+    let opts = FlattenPagesOptions {
+        settings: settings(),
+        per_page: BTreeMap::from([(2, own)]),
+        pages: Some(vec![2, 0, 1, 2]),
+        ..FlattenPagesOptions::default()
+    };
+    let (out, report) = flatten_pages(&source, &opts, &mut |_, _| {}).unwrap();
+    assert_eq!(report.regions.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [2, 0, 1, 2]);
+    let black = |page| plates(&out, page, 36.0, &Options::default()).unwrap().tint(InkId::process(Process::Black), 25, 25).unwrap_or(0);
+    assert_eq!((black(0), black(1), black(2), black(3)), (0, 0, 255, 0), "the third page out is the source's second");
+    let ppi = |i: usize| pictures(&report.regions[i].1);
+    for page in [0, 3] {
+        assert!(ppi(page).iter().all(|(gradient, ppi, _)| (*ppi < 72.0) == *gradient), "{:?}", ppi(page));
+        assert_eq!(ppi(page).len(), 2);
+    }
+    assert!(ppi(1).iter().all(|(_, ppi, _)| *ppi == 72.0), "{:?}", ppi(1));
+    assert!(report.regions[2].1.regions.is_empty());
+
+    for bad in [vec![], vec![0, 3]] {
+        let opts = FlattenPagesOptions { pages: Some(bad), ..opts.clone() };
+        assert!(matches!(flatten_pages(&source, &opts, &mut |_, _| {}), Err(FlattenDocumentError::PageRange { .. })));
+        assert!(matches!(analyze_pages(&source, &opts, &mut |_, _| {}), Err(FlattenDocumentError::PageRange { .. })));
+    }
+}
+
+#[test]
+fn a_region_past_the_pixel_limit_reports_the_resolution_it_gets() {
+    let inks = inks(0);
+    let source = pdf(4000.0, &inks, &[vec![paint(Kind::Gradient, [0, 0, 400, 400], &[(0, 1.0)], 0.5, &inks)]]);
+    let cut = FlattenOptions { raster_dpi: 2400.0, ..FlattenOptions::default() };
+    let opts = FlattenPagesOptions { settings: FlattenSettings { cut, ..FlattenSettings::default() }, ..FlattenPagesOptions::default() };
+    let report = analyze_pages(&source, &opts, &mut |_, _| {}).unwrap();
+    let found = pictures(&report.regions[0].1);
+    assert!(matches!(found[..], [(true, ppi, true)] if ppi > 36.0 && ppi < 2400.0), "{found:?}");
+}
+
+#[test]
+fn a_picture_with_more_spot_inks_than_are_separated_can_become_process_color() {
+    let inks = inks(36);
+    let half = |from: usize| (from..from + 18).map(|i| (4 + i, 0.2)).collect::<Vec<_>>();
+    let source = pdf(
+        100.0,
+        &inks,
+        &[vec![paint(Kind::Gradient, [1, 1, 9, 9], &half(0), 1.0, &inks), paint(Kind::Gradient, [1, 1, 9, 9], &half(18), 0.5, &inks)]],
+    );
+    let run = |settings| flatten_pages(&source, &FlattenPagesOptions { settings, ..FlattenPagesOptions::default() }, &mut |_, _| {});
+    let failed = run(settings());
+    assert!(matches!(&failed, Err(FlattenDocumentError::Write { source: WriteError::SpotInks { .. }, .. })), "{failed:?}");
+    for settings in
+        [FlattenSettings { spot_overlaps: SpotOverlaps::ToProcess, ..settings() }, FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() }]
+    {
+        let (out, report) = run(settings).unwrap();
+        assert_eq!(report.regions[0].1.spots.names.len(), 36);
+        let films = plates(&out, 0, 36.0, &Options::default()).unwrap();
+        assert_eq!(films.inks.spots().count(), 0);
+        assert!(films.tint(InkId::process(Process::Magenta), 25, 25).unwrap_or(0) > 0, "the ink is kept as process color");
+    }
+}
+
+#[test]
+fn an_item_past_the_ink_limit_converts_outside_the_flattened_art_too() {
+    let inks = inks(6);
+    let all: Vec<(usize, f32)> = (0..10).map(|i| (i, 0.2)).collect();
+    let paints = vec![
+        paint(Kind::Flat, [1, 1, 3, 3], &all, 1.0, &inks),
+        paint(Kind::Gradient, [4, 1, 6, 3], &all, 1.0, &inks),
+        paint(Kind::Picture(false), [7, 1, 9, 3], &all, 1.0, &inks),
+        paint(Kind::Flat, [1, 6, 3, 8], &[(4, 1.0)], 1.0, &inks),
+    ];
+    let source = pdf(100.0, &inks, &[paints]);
+    let run = |settings| {
+        flatten_pages(&source, &FlattenPagesOptions { settings, version: PdfVersion::Pdf14, ..FlattenPagesOptions::default() }, &mut |_, _| {})
+    };
+    assert!(matches!(run(settings()), Err(FlattenDocumentError::Write { source: WriteError::Colorants { .. }, .. })));
+    let (out, report) = run(FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() }).unwrap();
+    let spots = &report.regions[0].1.spots;
+    assert_eq!((spots.regions, spots.items, spots.names.len()), (0, 3, 6));
+    let films = plates(&out, 0, 36.0, &Options::default()).unwrap();
+    assert_eq!(films.inks.spots().map(|(_, s)| s.name.clone()).collect::<Vec<_>>(), ["Spot 0"], "the spot alone stays a spot");
+    let want = converted(&[0.2; 10]);
+    for x in [10, 25, 40] {
+        for (id, want) in Process::ALL.map(InkId::process).into_iter().zip(&want) {
+            let got = films.tint(id, x, 10).unwrap_or(0);
+            assert!((f32::from(got) - want * 255.0).abs() <= 4.0, "{id:?} at {x}: {got}, expected {}", want * 255.0);
+        }
+    }
+}
+
+#[test]
+fn pdfx_1a_takes_the_same_settings() {
+    let inks = inks(0);
+    let source = pdf(100.0, &inks, &[crossing(&inks)]);
+    let opts = FlattenPagesOptions { settings: FlattenSettings { gradient_dpi: Some(36.0), ..settings() }, ..FlattenPagesOptions::default() };
+    let file = flatten_x1a_pages(&source, &opts, &[], &mut |_, _| {}).unwrap();
+    assert!(file.bytes.starts_with(b"%PDF-1.4"));
+    assert_opaque(&file.bytes);
+    let (_, plain) = flatten_pages(&source, &opts, &mut |_, _| {}).unwrap();
+    assert_eq!(file.report.regions, plain.regions);
+}

@@ -7,7 +7,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::flatten::pdf::ReadOptions;
-use crate::flatten::{FlattenDocumentOptions, FlattenOptions, FlattenTotals, flatten_document};
+use crate::flatten::{
+    FlattenDocumentError, FlattenDocumentOptions, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenTotals, flatten_document,
+    flatten_pages,
+};
 use craft_pdf::syntax::content::UntypedIter;
 use craft_pdf::syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
 use craft_pdf::syntax::page::Resources;
@@ -53,7 +56,50 @@ pub fn flatten_x1a(pdf: &[u8], dpi: f32, pages: &[PageGraphics]) -> Result<(Vec<
         pdfx_version: Some(VERSION.into()),
         ..FlattenDocumentOptions::default()
     };
-    let (bytes, report) = flatten_document(pdf, &opts).map_err(|e| format!("PDF/X-1a: the transparency flattener failed: {e}"))?;
+    let flattened = flatten_document(pdf, &opts).map_err(flatten_failed)?;
+    let file = finalize(flattened, pages)?;
+    let mut warnings = flatten_warnings(&file.report.totals, dpi);
+    warnings.extend(file.warnings);
+    Ok((file.bytes, warnings))
+}
+
+/// A PDF/X-1a file made by [`flatten_x1a_pages`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct X1aFile {
+    /// The file.
+    pub bytes: Vec<u8>,
+    /// What the checks found that doesn't make the file unusable, and dropped spot inks. What the
+    /// flattener rasterized isn't in it: see [`Self::report`].
+    pub warnings: Vec<String>,
+    /// What the flattener did.
+    pub report: FlattenDocumentReport,
+}
+
+/// [`flatten_x1a`] with the flattener's settings, for the pages `opts` lists. The PDF version and
+/// the PDF/X keys of `opts` are ignored: they are PDF/X-1a's. `graphics` names each page of
+/// `pdf`, by its index, and its graphics for errors. `progress(done, total)` is called after each
+/// page.
+pub fn flatten_x1a_pages(
+    pdf: &[u8],
+    opts: &FlattenPagesOptions,
+    graphics: &[PageGraphics],
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<X1aFile, String> {
+    let opts = FlattenPagesOptions { version: PdfVersion::Pdf14, pdfx_version: Some(VERSION.into()), pdfx_conformance: None, ..opts.clone() };
+    let flattened = flatten_pages(pdf, &opts, progress).map_err(flatten_failed)?;
+    let mut file = finalize(flattened, graphics)?;
+    let dropped = FlattenTotals { dropped_inks: file.report.totals.dropped_inks, ..FlattenTotals::default() };
+    file.warnings.splice(0..0, flatten_warnings(&dropped, 0.0));
+    Ok(file)
+}
+
+fn flatten_failed(e: FlattenDocumentError) -> String {
+    format!("PDF/X-1a: the transparency flattener failed: {e}")
+}
+
+/// The flattened file identified and checked; its warnings are the checks' findings.
+fn finalize((bytes, report): (Vec<u8>, FlattenDocumentReport), pages: &[PageGraphics]) -> Result<X1aFile, String> {
     let unread: Vec<String> = report
         .pages
         .iter()
@@ -75,14 +121,12 @@ pub fn flatten_x1a(pdf: &[u8], dpi: f32, pages: &[PageGraphics]) -> Result<(Vec<
             unread.join("; ")
         ));
     }
-    let mut warnings = flatten_warnings(&report.totals, dpi);
     let bytes = finish_x1a(&bytes)?;
     let (fatal, other) = checks(&bytes);
     if !fatal.is_empty() {
         return Err(format!("PDF/X-1a: after flattening, {}", fatal.join("; ")));
     }
-    warnings.extend(other.into_iter().map(|issue| format!("PDF/X-1a: {issue}")));
-    Ok((bytes, warnings))
+    Ok(X1aFile { bytes, warnings: other.into_iter().map(|issue| format!("PDF/X-1a: {issue}")).collect(), report })
 }
 
 /// What the flattener's `t` (at `dpi`) tells the user: rasterized transparency, and spot inks past

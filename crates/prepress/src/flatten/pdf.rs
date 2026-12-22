@@ -45,6 +45,7 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
 use super::font::FontCache;
 #[cfg(test)]
 use super::geom;
+use super::notes::PageNotes;
 use super::shade::{self, Canvas, StopInks};
 use super::{
     BlendMode, DisplayList, FillItem, FillRule, GradientGeometry, GroupItem, ImageItem, ImageSpace, Item, Mask, MaskKind, Paint, PlacedGlyph,
@@ -198,6 +199,18 @@ pub(crate) fn read_page_in(
     color: ReadColor,
     limits: &super::FlattenSweepLimits,
 ) -> Result<(DisplayList, ReadReport), ReadError> {
+    read_page_noted(doc, page, opts, color, limits, false).map(|(list, report, _)| (list, report))
+}
+
+/// [`read_page_in`] with [`PageNotes`], which hold the page's strokes when `strokes`.
+pub(super) fn read_page_noted(
+    doc: &Pdf,
+    page: usize,
+    opts: &ReadOptions,
+    color: ReadColor,
+    limits: &super::FlattenSweepLimits,
+    strokes: bool,
+) -> Result<(DisplayList, ReadReport, PageNotes), ReadError> {
     let (simulation, conversion) = color;
     let pages = doc.pages();
     let p = pages.get(page).ok_or(ReadError::NoPage(page))?;
@@ -225,6 +238,7 @@ pub(crate) fn read_page_in(
         inks: InkSet::new(),
         spots: HashMap::new(),
         report,
+        notes: PageNotes::new(strokes),
         masks: HashMap::new(),
         fonts: FontCache::new(),
         scale: f64::from(dpi) / 72.0,
@@ -241,11 +255,11 @@ pub(crate) fn read_page_in(
     }))
     .map_err(|_| ReadError::Interpret)?;
 
-    let Shared { inks, report, fonts, .. } = shared;
+    let Shared { inks, report, notes, fonts, .. } = shared;
     let fonts = fonts.finish();
     let mut items = items;
     set_fonts(&mut items, &fonts);
-    Ok((DisplayList { page: bbox, inks, items }, report))
+    Ok((DisplayList { page: bbox, inks, items }, report, notes))
 }
 
 /// The annotations of `page` a printer would paint: Print flag (bit 3) set, Hidden (bit 2)
@@ -264,6 +278,7 @@ struct Shared {
     inks: InkSet,
     spots: HashMap<PdfInk, Option<InkId>>,
     report: ReadReport,
+    notes: PageNotes,
     /// Soft masks read so far, by hayro's cache key.
     masks: HashMap<u128, Option<Mask>>,
     fonts: FontCache,
@@ -631,6 +646,14 @@ impl<'s, 'a> Reader<'s, 'a> {
         }
     }
 
+    /// Fills the outline of `path` stroked with `props`, and notes the stroke.
+    fn stroke(&mut self, path: &BezPath, transform: Affine, props: &StrokeProps, paint: &PdfPaint<'a>) {
+        let (style, scale) = stroke_style(path, transform, props);
+        let outline = outline_stroke(path, transform, &style, scale);
+        self.shared.notes.add_stroke(path, &style, transform, &outline);
+        self.fill(outline, FillRule::NonZero, paint, true);
+    }
+
     /// A shading or tiling pattern read over `path`: its items or an image, clipped to the
     /// path.
     fn area_fill(&mut self, path: BezPath, rule: FillRule, paint: &PdfPaint<'a>, stroke: bool) {
@@ -674,6 +697,9 @@ impl<'s, 'a> Reader<'s, 'a> {
         } else {
             self.shading_image(&clip, sp, overprint).map(Item::Image)
         };
+        if let Some(Item::Image(im)) = &shaded {
+            self.shared.notes.add_shading(&im.samples);
+        }
         if let Some(item) = shaded {
             match &sp.shading.clip_path {
                 Some(bbox) => children.push(Item::Group(GroupItem { children: vec![item], ..plain_group(Some(bbox.clone())) })),
@@ -1025,7 +1051,7 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
     fn draw_path(&mut self, path: &BezPath, transform: Affine, paint: &PdfPaint<'a>, draw_mode: &PathDrawMode) {
         match draw_mode {
             PathDrawMode::Fill(rule) => self.fill(transform * path.clone(), fill_rule(*rule), paint, false),
-            PathDrawMode::Stroke(props) => self.fill(outline_stroke(path, transform, props), FillRule::NonZero, paint, true),
+            PathDrawMode::Stroke(props) => self.stroke(path, transform, props, paint),
         }
     }
 
@@ -1062,7 +1088,7 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
             (_, GlyphDrawMode::Clip) => {}
             (Glyph::Outline(o), GlyphDrawMode::Fill) => self.outline_glyph(o, transform * glyph_transform, paint),
             (Glyph::Outline(o), GlyphDrawMode::Stroke(props)) => {
-                self.fill(outline_stroke(&(glyph_transform * o.outline()), transform, props), FillRule::NonZero, paint, true);
+                self.stroke(&(glyph_transform * o.outline()), transform, props, paint);
             }
             (Glyph::Type3(t), _) => self.type3_glyph(t, transform, glyph_transform, paint),
         }
@@ -1269,9 +1295,8 @@ fn blend(mode: PdfBlend) -> BlendMode {
     }
 }
 
-/// `path` (user space) stroked with `props` and taken to page space by `transform`. The stroke
-/// is outlined in user space, where its width is given, so a skewed CTM skews it too.
-fn outline_stroke(path: &BezPath, transform: Affine, props: &StrokeProps) -> BezPath {
+/// How `path` (user space) is stroked with `props` under `transform`, and the transform's scale.
+fn stroke_style(path: &BezPath, transform: Affine, props: &StrokeProps) -> (Stroke, f64) {
     let scale = transform.determinant().abs().sqrt();
     let scale = if scale.is_finite() && scale > f64::EPSILON { scale } else { 1.0 };
     let width = match f64::from(props.line_width) {
@@ -1282,7 +1307,14 @@ fn outline_stroke(path: &BezPath, transform: Affine, props: &StrokeProps) -> Bez
     if let Some(dashes) = dash_pattern(path, &props.dash_array) {
         style = style.with_dashes(f64::from(props.dash_offset), dashes);
     }
-    let outline = kurbo::stroke(path.iter(), &style, &StrokeOpts::default(), STROKE_TOLERANCE / scale);
+    (style, scale)
+}
+
+/// `path` (user space) stroked with `style` and taken to page space by `transform`, whose scale
+/// is `scale`. The stroke is outlined in user space, where its width is given, so a skewed CTM
+/// skews it too.
+fn outline_stroke(path: &BezPath, transform: Affine, style: &Stroke, scale: f64) -> BezPath {
+    let outline = kurbo::stroke(path.iter(), style, &StrokeOpts::default(), STROKE_TOLERANCE / scale);
     transform * outline
 }
 
