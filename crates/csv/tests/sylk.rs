@@ -74,6 +74,33 @@ fn a_number_format_applies_to_the_cell_row_column_or_sheet_its_record_names() {
 }
 
 #[test]
+fn a_reference_to_a_missing_or_empty_number_format_keeps_the_one_set_before() {
+    // The file's list is 0.00, an empty code, General and 0%; there is no format 7.
+    let head = "ID;P\nP;P0.00\nP;P\nP;PGeneral\nP;P0%\nC;Y1;X1;K1\n";
+    for scope in ["Y1;X1", "R1", "C1", "D"] {
+        let format = |second: &str| {
+            let sheet = read(format!("{head}F;P0;{scope}\nF;P{second};{scope}\nE\n").as_bytes()).unwrap();
+            sheet.cells[&(0, 0)].format.clone()
+        };
+        assert_eq!(format("7").as_deref(), Some("0.00"), "{scope}: a missing format");
+        assert_eq!(format("1").as_deref(), Some("0.00"), "{scope}: an empty format");
+        assert_eq!(format("2"), None, "{scope}: General");
+        assert_eq!(format("3").as_deref(), Some("0%"), "{scope}: the last one counts");
+    }
+    // Nor does it hide the format of the cell's column.
+    let sheet = read(format!("{head}F;P0;C1\nF;P7;Y1;X1\nE\n").as_bytes()).unwrap();
+    assert_eq!(sheet.cells[&(0, 0)].format.as_deref(), Some("0.00"));
+}
+
+/// A cell in the file takes its row's or column's format also when it has no value.
+#[test]
+fn a_cell_record_without_a_value_takes_its_rows_format() {
+    let sheet = read(b"ID;P\nP;P0.00\nF;P0;R1\nC;Y1;X1\nE\n").unwrap();
+    assert_eq!(sheet.cells.len(), 1);
+    assert_eq!((&sheet.cells[&(0, 0)].value, sheet.cells[&(0, 0)].format.as_deref()), (&Value::Empty, Some("0.00")));
+}
+
+#[test]
 fn reads_decimal_comma_values_without_converting_quoted_text() {
     // Handwritten SYLK records for storytold/gridcraft#4483.
     let file = b"ID;P\nP;P0%\nF;P0;Y2;X2\nC;Y2;X2;K0,125\n\

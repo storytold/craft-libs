@@ -76,6 +76,15 @@ pub struct Sheet {
     pub skipped: usize,
 }
 
+/// What an `F` record formats.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Scope {
+    Cell(u32, u32),
+    Row(u32),
+    Col(u32),
+    Sheet,
+}
+
 /// One-letter field tag and its argument.
 fn tagged(field: &str) -> (&str, &str) {
     field.split_at(field.chars().next().map_or(0, char::len_utf8))
@@ -97,11 +106,9 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
     }
     let mut sheet = Sheet::default();
     let mut formats: Vec<String> = Vec::new();
-    // Number formats by index into `formats`, applied once every format is known.
-    let mut cell_formats: HashMap<(u32, u32), usize> = HashMap::new();
-    let mut row_formats: HashMap<u32, usize> = HashMap::new();
-    let mut col_formats: HashMap<u32, usize> = HashMap::new();
-    let mut sheet_format = None;
+    // What each `F;P` record is for and its index into `formats`, in file order: applied once
+    // every format is known.
+    let mut assigned: Vec<(Scope, usize)> = Vec::new();
     // Each formula cell's R1C1 text, for the cells that share it.
     let mut formulas: HashMap<(u32, u32), String> = HashMap::new();
     let (mut row, mut col) = (0u32, 0u32);
@@ -142,16 +149,16 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
                 }
                 if let Some(format) = format {
                     if let Some(Some(r)) = whole_row {
-                        row_formats.insert(r, format);
+                        assigned.push((Scope::Row(r), format));
                     }
                     if let Some(Some(c)) = whole_col {
-                        col_formats.insert(c, format);
+                        assigned.push((Scope::Col(c), format));
                     }
                     if whole_sheet {
-                        sheet_format = Some(format);
+                        assigned.push((Scope::Sheet, format));
                     }
                     if whole_row.is_none() && whole_col.is_none() && !whole_sheet {
-                        cell_formats.insert((row, col), format);
+                        assigned.push((Scope::Cell(row, col), format));
                     }
                 }
             }
@@ -165,15 +172,20 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
             _ => {}
         }
     }
-    let code = |index: usize| formats.get(index).filter(|code| !code.is_empty() && *code != "General");
-    for (&at, &index) in &cell_formats {
-        if code(index).is_some() {
-            sheet.cells.entry(at).or_default();
+    let mut by_scope: HashMap<Scope, &str> = HashMap::new();
+    for (scope, index) in assigned {
+        // A format the file doesn't list, or an empty one, sets nothing: an earlier one stays.
+        let Some(code) = formats.get(index).filter(|code| !code.is_empty()) else { continue };
+        by_scope.insert(scope, code);
+        if let Scope::Cell(r, c) = scope
+            && code != "General"
+        {
+            sheet.cells.entry((r, c)).or_default();
         }
     }
-    for (at, cell) in &mut sheet.cells {
-        let index = cell_formats.get(at).or_else(|| row_formats.get(&at.0)).or_else(|| col_formats.get(&at.1)).copied().or(sheet_format);
-        cell.format = index.and_then(code).cloned();
+    for (&(r, c), cell) in &mut sheet.cells {
+        let code = [Scope::Cell(r, c), Scope::Row(r), Scope::Col(c), Scope::Sheet].iter().find_map(|scope| by_scope.get(scope));
+        cell.format = code.filter(|code| **code != "General").map(|code| code.to_string());
     }
     Ok(sheet)
 }
