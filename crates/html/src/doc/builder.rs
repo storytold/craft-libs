@@ -1241,7 +1241,14 @@ impl<'r> Builder<'r> {
                 let fmt = self.fmt();
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),
-                    None if !alt.is_empty() => self.start_para().push_text(&alt, &fmt),
+                    None if !alt.is_empty() => {
+                        // After pre-line text, a space at the end of preserved alt text is not pre-line's to trim.
+                        let mode = self.white_space();
+                        if mode == WhiteSpace::Preserve && self.pre_tail == WhiteSpace::PreLine && alt.ends_with(' ') {
+                            self.note_edge(mode, &alt);
+                        }
+                        self.start_para().push_text(&alt, &fmt);
+                    }
                     None => {}
                 }
             }

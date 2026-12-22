@@ -2832,3 +2832,18 @@ fn css_pre_line_drops_its_space_before_a_preserved_break() {
         assert_eq!(texts(&parse(src)), [want], "{src}");
     }
 }
+
+#[test]
+fn preserved_alt_text_keeps_its_space_after_pre_line_text() {
+    let cases = [
+        // Before a break, beside a space of the pre-line text, and at the end of the paragraph.
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '>\nB</span></p>", "NormalNone:Ax \nB"),
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '></span> B</p>", "NormalNone:Ax  B"),
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '></span></p>", "NormalNone:Ax "),
+        // Alt text without such a space leaves the end to the pre-line text: only the final break goes.
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x'>\n\n</span></p>", "NormalNone:Ax\n"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}
