@@ -3,32 +3,32 @@
 
 use super::{FBlock, Fmt, Inline, Para, Writer, model, x};
 
-fn walk_para_comment_ends(p: &Para, f: &mut impl FnMut(u32) -> bool) -> bool {
+fn walk_para_comment_ends(p: &Para, walk_notes: bool, f: &mut impl FnMut(u32) -> bool) -> bool {
     for i in &p.inlines {
         match i {
             Inline::CommentEnd(id) if f(*id) => return true,
             // The writer restarts each note body at depth 1 (see `Writer::note`).
-            Inline::Note { blocks, .. } if walk_comment_ends(blocks, 1, f) => return true,
+            Inline::Note { blocks, .. } if walk_notes && walk_comment_ends(blocks, 1, true, f) => return true,
             _ => {}
         }
     }
     false
 }
 
-fn walk_comment_ends(blocks: &[FBlock], depth: usize, f: &mut impl FnMut(u32) -> bool) -> bool {
+fn walk_comment_ends(blocks: &[FBlock], depth: usize, walk_notes: bool, f: &mut impl FnMut(u32) -> bool) -> bool {
     if depth > model::MAX_DEPTH {
         return false;
     }
     for b in blocks {
         match b {
             FBlock::Para(p) => {
-                if walk_para_comment_ends(p, f) {
+                if walk_para_comment_ends(p, walk_notes, f) {
                     return true;
                 }
             }
             FBlock::Table(t) if depth < model::MAX_DEPTH => {
                 for c in t.rows.iter().flatten().filter(|c| !c.covered) {
-                    if walk_comment_ends(&c.blocks, depth + 1, f) {
+                    if walk_comment_ends(&c.blocks, depth + 1, walk_notes, f) {
                         return true;
                     }
                 }
@@ -39,20 +39,24 @@ fn walk_comment_ends(blocks: &[FBlock], depth: usize, f: &mut impl FnMut(u32) ->
     false
 }
 
-/// Comments in `blocks` that have an `Inline::CommentEnd` (body paragraphs, notes, and emitted
-/// table cells, skipping covered cells of merged tables).
-pub(in crate::text) fn comment_ends(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
+fn comment_ends_at(blocks: &[FBlock], depth: usize) -> std::collections::HashSet<u32> {
     let mut ends = std::collections::HashSet::new();
-    walk_comment_ends(blocks, 0, &mut |id| {
+    walk_comment_ends(blocks, depth, false, &mut |id| {
         ends.insert(id);
         false
     });
     ends
 }
 
+/// Comments in `blocks` that have an `Inline::CommentEnd` in the same container (body paragraphs
+/// and emitted table cells, skipping covered cells of merged tables and separate note bodies).
+pub(in crate::text) fn comment_ends(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
+    comment_ends_at(blocks, 0)
+}
+
 /// Whether `p` (including any note bodies inside it) contains a comment end matching `pred`.
 pub(in crate::text) fn para_has_comment_end(p: &Para, mut pred: impl FnMut(u32) -> bool) -> bool {
-    walk_para_comment_ends(p, &mut pred)
+    walk_para_comment_ends(p, true, &mut pred)
 }
 
 /// The `office:name` of comment `id` written by a writer with names prefixed `prefix`.
@@ -155,11 +159,18 @@ impl Writer {
         self.notes += 1;
         let id = format!("{}ftn{}", self.prefix, self.notes);
         let (class, parent) = if endnote { ("endnote", "Endnote") } else { ("footnote", "Footnote") };
-        let saved = (std::mem::take(&mut self.cur_style), std::mem::take(&mut self.chain), self.part, self.note_parent.replace(parent));
+        let saved = (
+            std::mem::take(&mut self.cur_style),
+            std::mem::take(&mut self.chain),
+            self.part,
+            self.note_parent.replace(parent),
+            std::mem::replace(&mut self.comment_ends, comment_ends_at(blocks, 1)),
+            std::mem::take(&mut self.pending_replies),
+        );
         let mut body = String::new();
         self.blocks(blocks, &mut body, 1);
         self.close_ins(&mut body);
-        (self.cur_style, self.chain, self.part, self.note_parent) = saved;
+        (self.cur_style, self.chain, self.part, self.note_parent, self.comment_ends, self.pending_replies) = saved;
         if body.is_empty() {
             body.push_str(&format!("<text:p text:style-name=\"{parent}\"/>"));
         }

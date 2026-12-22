@@ -515,7 +515,7 @@ fn deep_note_in_table_comment_writes_reply_after_end() {
 }
 
 #[test]
-fn regenerated_root_with_end_in_unchanged_note_body_flushes_reply() {
+fn regenerated_root_with_end_in_unchanged_note_body_preserves_reply() {
     let xml = concat!(
         r#"<text:p>Start <office:annotation office:name="c1"><dc:creator>Ada</dc:creator><text:p>Root</text:p></office:annotation>"#,
         r#"<office:annotation loext:parent-name="c1"><dc:creator>Bob</dc:creator><text:p>Reply</text:p></office:annotation>here</text:p>"#,
@@ -532,8 +532,15 @@ fn regenerated_root_with_end_in_unchanged_note_body_flushes_reply() {
     let saved = export(&d).unwrap();
     let content = entry(&saved, "content.xml");
     let start = content.find(r#"office:name="__Annotation__wc0""#).unwrap();
-    let end = content.find(r#"<office:annotation-end office:name="__Annotation__wc0"/>"#).unwrap();
+    let end = content.rfind(r#"<office:annotation-end office:name="__Annotation__wc0"/>"#).unwrap();
     let reply = content.find(r#"loext:parent-name="__Annotation__wc0""#).unwrap();
-    assert!(start < end && end < reply, "{content}");
+    let note_start = content.find("<text:note ").unwrap();
+    assert!(start < reply && reply < note_start && note_start < end, "{content}");
     assert!(!content.contains(r#"office:name="c1""#), "{content}");
+
+    let back = import(&saved).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].4.as_deref(), Some("Root"));
+    assert_eq!(got[1].5, "Reply");
 }
