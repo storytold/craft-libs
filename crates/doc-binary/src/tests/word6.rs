@@ -755,3 +755,12 @@ proptest! {
         let _ = read(&cfb_file(&[("WordDocument", &w[..n.min(w.len())])]));
     }
 }
+
+#[test]
+fn outlined_and_shadowed_text_is_read() {
+    let runs: &[(u32, u32, &[u8])] = &[(0, 1, &[0x58, 0x01]), (1, 2, &[0x59, 0x01]), (2, 4, &[])];
+    let doc = read(&word6_file(&Doc6 { text: b"abc\r", runs, ..Default::default() })).expect("opens");
+    let p = first_para(&doc);
+    let look = |i| (p.props_of_char(i).outline, p.props_of_char(i).shadow);
+    assert_eq!([look(0), look(1), look(2)], [(Some(true), None), (None, Some(true)), (None, None)]);
+}

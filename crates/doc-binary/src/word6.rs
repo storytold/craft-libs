@@ -98,6 +98,10 @@ mod chp {
     pub(super) const BOLD: u8 = 0x55;
     /// Italic, a toggle.
     pub(super) const ITALIC: u8 = 0x56;
+    /// Outlined text, a toggle.
+    pub(super) const OUTLINE: u8 = 0x58;
+    /// Shadowed text, a toggle.
+    pub(super) const SHADOW: u8 = 0x59;
     /// Small capitals, a toggle.
     pub(super) const SMALL_CAPS: u8 = 0x5A;
     /// All capitals, a toggle.
@@ -147,6 +151,8 @@ mod pap {
 mod w97 {
     pub(super) const C_BOLD: u16 = 0x0835;
     pub(super) const C_ITALIC: u16 = 0x0836;
+    pub(super) const C_OUTLINE: u16 = 0x0838;
+    pub(super) const C_SHADOW: u16 = 0x0839;
     pub(super) const C_SMALL_CAPS: u16 = 0x083A;
     pub(super) const C_CAPS: u16 = 0x083B;
     pub(super) const C_KUL: u16 = 0x2A3E;
@@ -557,6 +563,8 @@ fn translate_chp(grpprl: &[u8]) -> Vec<u8> {
         match op {
             chp::BOLD => prl(&mut out, w97::C_BOLD, v),
             chp::ITALIC => prl(&mut out, w97::C_ITALIC, v),
+            chp::OUTLINE => prl(&mut out, w97::C_OUTLINE, v),
+            chp::SHADOW => prl(&mut out, w97::C_SHADOW, v),
             chp::SMALL_CAPS => prl(&mut out, w97::C_SMALL_CAPS, v),
             chp::CAPS => prl(&mut out, w97::C_CAPS, v),
             // Only none and single were seen; any other value is left unread.
