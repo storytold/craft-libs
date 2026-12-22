@@ -469,8 +469,9 @@ impl ListRow<'_> {
 
     /// The width of the line of components under the text, with the gaps between them.
     pub(super) fn below_width(&self, sizes: &Sizes) -> f32 {
-        let widths: Vec<f32> = self.below.iter().filter_map(|below| below.size).map(|size| size.ideal.x).collect();
-        widths.iter().sum::<f32>() + sizes.gap * widths.len().saturating_sub(1) as f32
+        let (count, width) =
+            self.below.iter().filter_map(|below| below.size).fold((0usize, -0.0_f32), |(count, width), size| (count + 1, width + size.ideal.x));
+        width + sizes.gap * count.saturating_sub(1) as f32
     }
 
     /// The height of the progress line, a caption line at the bottom of the label band; 0 without progress.

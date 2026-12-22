@@ -4,16 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-develop: Camera Raw Temperature and Tint as measured
+### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
-- The Camera Raw Filter's Temperature and Tint follow measured curves per channel, with a measured colour correction
-  on top, instead of fixed channel gains. Mid grey at Temperature −50 becomes about 102 / 146 / 211 (it was
-  118 / 129 / 139). A ProPhoto or Adobe RGB document reads the curves in sRGB's channels, so a colour develops as it
-  does in an sRGB document. `encoding_gamma` 1.8 means ProPhoto and 563/256 Adobe RGB; any other value, such as a
-  BT.709 document's 2.2, means sRGB's primaries. Rendered pixels change wherever Temperature or Tint is set; Exposure alone is unchanged.
-- `per_pixel` returns `None` while Temperature or Tint is set, so a GPU preview built on it develops those settings on
-  the CPU. The new `white_balance_steps` (with `BalanceStep`, `BALANCE_STEPS` and `FIX_GRID`) describes the stage for
-  a GPU implementation. `white_balance_gains` is unchanged. Part of storytold/photocraft#12228.
+- A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
+  to later messages. A result that does not fit beside them is replaced by a -32603 error for its id (the request still
+  ran), and the messages after it do not run: each request among them gets the same kind of error, and a malformed one
+  gets the error it would get anyway, so every request is still answered. A batch whose errors alone would not fit is
+  refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
+  together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
+  fit, so send large-result calls in their own batch.
+
+### craft-pdf: a decode pays for the encoded bytes it reads
+
+- `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods
+  charge each decode of a filtered stream at least the length of its encoded data, on success and on failure, a
+  decode stopped by its own limit included. A long stream that decodes to little or nothing (whitespace under
+  `/ASCIIHexDecode`, say) referenced thousands of times from one page's `/Contents` used to be scanned each time for
+  free. Unfiltered streams, and decodes that make at least their encoded size (as Flate and LZW usually do), are
+  charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
+  nothing. `decode_stages_within` is unchanged.
+- What those methods return has a capacity of at most twice its length.
 
 ### craft-pathops: a point inside a thin curved wall
 
@@ -22,6 +32,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   faces.
 - `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
   the shape.
+
+### craft-pathops: gap bridges between closed contours that touch elsewhere
+
+- `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed
+  contours that touch somewhere else, when the space between them widens past the gap on both sides of the approach
+  before they touch. Two contours that touched anywhere got no bridge at all, so after a Shape Builder merge left an
+  outline touching its neighbors at one point, the pockets it closed off ran together into one region.
+- A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
+  bridge, nor does a channel that an open path already runs across.
 
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
@@ -824,6 +843,17 @@ even when the embedding binary disables defaults.
   its original owner when modifiers change. Existing regions and parts keep their default routing.
 - The non-exhaustive `craft_behavior::Shape` carries the optional qualification in its recorded hit metadata;
   its existing constructor defaults it to none. No input is rewritten or replayed to another owner.
+
+### craft-develop: Camera Raw Temperature and Tint as measured
+
+- The Camera Raw Filter's Temperature and Tint follow measured curves per channel, with a measured colour correction
+  on top, instead of fixed channel gains. Mid grey at Temperature −50 becomes about 102 / 146 / 211 (it was
+  118 / 129 / 139). A ProPhoto or Adobe RGB document reads the curves in sRGB's channels, so a colour develops as it
+  does in an sRGB document. `encoding_gamma` 1.8 means ProPhoto and 563/256 Adobe RGB; any other value, such as a
+  BT.709 document's 2.2, means sRGB's primaries. Rendered pixels change wherever Temperature or Tint is set; Exposure alone is unchanged.
+- `per_pixel` returns `None` while Temperature or Tint is set, so a GPU preview built on it develops those settings on
+  the CPU. The new `white_balance_steps` (with `BalanceStep`, `BALANCE_STEPS` and `FIX_GRID`) describes the stage for
+  a GPU implementation. `white_balance_gains` is unchanged. Part of storytold/photocraft#12228.
 
 ### craft-scraft-format: recording identity on session sources (breaking)
 

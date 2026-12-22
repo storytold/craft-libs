@@ -97,7 +97,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
-        _ if monochrome || matches!(cursor, PaintedCursor::BlackArrow) => {
+        _ if monochrome || matches!(cursor, PaintedCursor::BlackArrow | PaintedCursor::BadgedArrow { .. }) => {
             // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
             if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
         }
@@ -179,6 +179,14 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
         PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected, fit.or(badge_fit)),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
+        PaintedCursor::BadgedArrow { badge, .. } => {
+            // The arrow is filled with the halo and edged in the mark colour; lines are the other way round, so the mark
+            // takes the two swapped for black on white. The arrow goes on top: a wide mark never covers it.
+            (pen.fill, pen.halo) = (halo, fill);
+            self::badge(&pen, v(ARROW_BADGE), *badge);
+            (pen.fill, pen.halo) = (fill, halo);
+            arrow(&pen, false, None);
+        }
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
             // The arrow's icon takes the larger size.
@@ -257,6 +265,8 @@ const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
 /// The top-left corner of the tool icon beside an arrow: below right of the arrow, clear of its body, so the two read as
 /// separate shapes with the halo between them.
 const ARROW_ICON: [f32; 2] = [10.0, 12.0];
+/// The centre of the mark beside the drawn arrow: past the arrow's tail and its right corner, so the target clears both.
+const ARROW_BADGE: [f32; 2] = [15.0, 16.5];
 /// The rotate pointer: radius of its arc, the angle from the arc's middle to each arrowhead's tip in radians, the
 /// segment count of a curved shaft, and the width of a curved shaft in hairlines, which [`Pen::shaft`] limits.
 const TURN_RADIUS: f32 = 12.0;
