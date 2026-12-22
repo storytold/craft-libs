@@ -289,6 +289,10 @@ pub struct NamedPresetRow<'a, K: Value + Eq + Hash + crate::contract::MemoProps 
     /// How the commands are laid out.
     #[prop]
     style: NamedPresetStyle,
+    /// Whether the row has the commands that make, rename and delete presets. On by default; off, it is the picker with
+    /// the file entries as buttons after it.
+    #[prop]
+    managed: bool,
     /// Where the label sits: beside the picker and its commands (the field's default), or above them, so the picker
     /// and its commands share the full width on one line.
     #[prop]
@@ -311,6 +315,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             built_in: None,
             files: None,
             style: NamedPresetStyle::default(),
+            managed: true,
             layout: None,
             automation_key: None,
         }
@@ -318,7 +323,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
 
     /// Shows the row and reports what the host carries out.
     pub fn show(self, ui: &mut Ui) -> NamedPresetOutput<K> {
-        let NamedPresetRow { label, picker, suggest_name, check_name, built_in, files, style, layout, automation_key } = self;
+        let NamedPresetRow { label, picker, suggest_name, check_name, built_in, files, style, managed, layout, automation_key } = self;
         let key = |part: &str| automation_key.as_deref().map(|key| part_key(key, part));
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
@@ -351,6 +356,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 picker = Some(shown.display_name(words.built_in.fill(&[("name", row.label.as_str())])));
             }
             let naming = body.memory::<Option<Draft<K>>>();
+            if !managed {
+                *naming = None;
+            }
             // `Icons` draws the prompt on its own line under the row; the other styles keep it inside their row.
             let below = style == NamedPresetStyle::Icons;
             let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common, key: &key, own_line: below };
@@ -379,13 +387,14 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 // Under `Icons` the prompt below runs after the buttons, so Save cannot follow its open state in the
                 // same pass: Save stays enabled and asks for a new name again while a prompt is open.
                 let idle = below || naming.is_none();
-                for (command, enabled) in
-                    [(NamedPresetCommands::New, idle), (NamedPresetCommands::Rename, user.is_some()), (NamedPresetCommands::Delete, user.is_some())]
-                {
+                let commands =
+                    [(NamedPresetCommands::New, idle), (NamedPresetCommands::Rename, user.is_some()), (NamedPresetCommands::Delete, user.is_some())];
+                for (command, enabled) in commands.into_iter().filter(|_| managed) {
                     row.publish(command, CommandState::new().enabled(enabled));
                 }
                 let mut asked: Vec<Ask> = Vec::new();
                 match style {
+                    style if !managed => file_buttons(ui, files, held.as_ref(), &key, style == NamedPresetStyle::Icons),
                     NamedPresetStyle::Buttons => {
                         file_buttons(ui, files, held.as_ref(), &key, false);
                         let _ = keyed(Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true), key("save")).show(ui);

@@ -9,8 +9,8 @@ mod words;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use self::host::{HostGate, HostLines, NoHost};
-pub use self::host::{PdfExportHost, PdfExportPart, PdfHostDifference};
+use self::host::{HostGate, HostLines, NoHost, Offers};
+pub use self::host::{PdfExportHost, PdfExportPart, PdfHostChoice, PdfHostDifference};
 pub use self::hosted::{HostedPdfExport, PdfExportAnswer};
 pub use self::sections::{ArtboardChoice, NO_FLATTENER, PasswordSwitches};
 use self::sections::{SectionPresses, Sections, field};
@@ -28,8 +28,8 @@ use crate::form::{Field, FieldGroup};
 use crate::list::ListRow;
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::presets::{
-    NameCheck, NameRefuses, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource,
-    PresetState, PresetWords,
+    NameCheck, NameRefuses, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetRowMenu,
+    PresetSource, PresetState, PresetWords,
 };
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label, Message, UnitKind};
@@ -37,7 +37,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::TypeRole;
 use crate::text::TextField;
 use craft_behavior::{DisplayOrder, ItemSource, Value};
-use craft_pdf::settings::{ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_presets, default_preset_name};
+use craft_pdf::settings::{Choice, ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_presets};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -176,6 +176,11 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     }
 }
 
+/// The built-in presets of a dialog for `app`: `own`, or the shared ones without any. The first is the default preset.
+fn built_in_presets(app: &str, own: Option<&[PdfPreset]>) -> Vec<PdfPreset> {
+    own.map_or_else(|| builtin_presets(app), <[PdfPreset]>::to_vec)
+}
+
 /// The value `bind` holds, when it is bound and holds one.
 fn bound_value<T: Value>(bind: &mut Option<Bind<'_, T>>) -> Option<T> {
     bind.as_mut().and_then(read_bind)
@@ -305,7 +310,10 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 /// - **Held OK.** With `hold_ok`, OK files its answer in the output's `held` and the dialog stays open until the host
 ///   sets `finish_held` or a `refusal`.
 /// - **The app's own settings.** A [`PdfExportHost`] (`host`) adds rows to the sections, draws the marks or the artboards
-///   itself, refuses OK, disables rows with a reason and adds its lines to the Summary.
+///   itself, refuses OK and adds its lines to the Summary.
+/// - **What the app offers.** The host also leaves out rows, entries of a select and warnings, disables rows and entries
+///   with a reason and names the standards. `builtin_presets` replaces the built-in presets, and `manage_presets` off
+///   leaves out New, Rename and Delete.
 /// - **Result.** OK answers with [`PdfExportResult`]; the app asks for the file to write.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -321,6 +329,14 @@ pub struct PdfExportDialog<'a> {
     /// The presets the user saved, after the built-in ones in the preset list.
     #[prop]
     saved_presets: &'a [PdfPreset],
+    /// The app's built-in presets, in place of the shared ones. The first is the default preset: the one the dialog
+    /// opens on without `preset`, and the one the preset editor compares with. An empty list leaves the dialog without
+    /// built-in presets and without a default one: it then opens on no preset, and compares with the default settings.
+    #[prop]
+    builtin_presets: Option<&'a [PdfPreset]>,
+    /// Whether the user can make, rename and delete presets in the preset row. On by default.
+    #[prop]
+    manage_presets: bool,
     /// The names of the saved flattener presets, after the three built-in ones.
     #[prop]
     flattener_presets: &'a [String],
@@ -390,6 +406,10 @@ pub struct PdfExportDialog<'a> {
     /// Whether the flattener select starts with a None row, which sets the preset [`NO_FLATTENER`]. Off by default.
     #[prop]
     flattener_none: bool,
+    /// Whether the flattener select takes input at every PDF version, for an app that flattens at any of them. Off by
+    /// default: only files without transparency (PDF 1.3) enable it.
+    #[prop]
+    flattener_always: bool,
     /// Whether Profile inclusion offers `ProfileInclusion::RgbAndTaggedCmyk`. Off by default: the list then has it only
     /// while the settings hold it.
     #[prop]
@@ -406,6 +426,8 @@ impl<'a> PdfExportDialog<'a> {
             open: None,
             preset: None,
             saved_presets: &[],
+            builtin_presets: None,
+            manage_presets: true,
             flattener_presets: &[],
             profiles: &[],
             catalog: None,
@@ -429,6 +451,7 @@ impl<'a> PdfExportDialog<'a> {
             ok_enabled: true,
             host: None,
             flattener_none: false,
+            flattener_always: false,
             rgb_and_tagged_cmyk: false,
         }
     }
@@ -441,6 +464,8 @@ impl<'a> PdfExportDialog<'a> {
             open,
             preset,
             saved_presets,
+            builtin_presets: own_presets,
+            manage_presets,
             flattener_presets,
             profiles,
             catalog,
@@ -464,8 +489,10 @@ impl<'a> PdfExportDialog<'a> {
             ok_enabled,
             host,
             flattener_none,
+            flattener_always,
             rgb_and_tagged_cmyk,
         } = self;
+        let offers = Offers { flattener_none, flattener_always, rgb_and_tagged_cmyk };
         let mut no_host = NoHost;
         let host: &mut dyn PdfExportHost = match host {
             Some(host) => host,
@@ -480,10 +507,10 @@ impl<'a> PdfExportDialog<'a> {
         let catalog: &dyn ProfileCatalog = catalog.unwrap_or(&());
         let editor = mode == PdfExportMode::PresetEditor;
         let art_bounds = artboards == PdfArtboards::ArtBounds;
-        let mut presets = builtin_presets(&app);
+        let mut presets = built_in_presets(&app, own_presets);
         let built_in: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
         presets.extend(saved_presets.iter().cloned());
-        let default_name = default_preset_name(&app);
+        let default_name = built_in.first().cloned();
 
         // The bound values are read and written outside the body, which runs again for a measuring pass.
         let bound_section = bound_value(&mut section_bind);
@@ -494,7 +521,7 @@ impl<'a> PdfExportDialog<'a> {
         let drafted = draft.clone();
 
         let footer = ResetFooter::new(ui, None, true);
-        let reset_app = app.clone();
+        let reset_presets = presets.clone();
         let mut form = FormDialog::new(words.title.clone(), bound)
             .ok_label(if editor { words.save_preset.clone() } else { words.save.clone() })
             .ok_enabled(ok_enabled)
@@ -505,11 +532,11 @@ impl<'a> PdfExportDialog<'a> {
             // listed leaves the settings as they are.
             .reset_with(move |current, _, cx| {
                 let Some(name) = cx.memory::<Live>().preset.clone() else { return current.clone() };
-                let mut listed = builtin_presets(&reset_app).into_iter().chain(saved_presets.iter().cloned());
-                match listed.find(|preset| preset.name == name) {
-                    Some(mut found) => {
-                        found.settings.clear_passwords();
-                        found.settings
+                match reset_presets.iter().find(|preset| preset.name == name) {
+                    Some(found) => {
+                        let mut settings = found.settings.clone();
+                        settings.clear_passwords();
+                        settings
                     }
                     None => current.clone(),
                 }
@@ -532,7 +559,7 @@ impl<'a> PdfExportDialog<'a> {
             let mut live = cx.memory::<Live>().clone();
             if cx.first() {
                 live.artboards = opening_choice(&artboards);
-                live.preset = Some(preset.clone().unwrap_or_else(|| default_name.clone()));
+                live.preset = preset.clone().or_else(|| default_name.clone());
                 live.reset();
             } else {
                 if let Some(chosen) = &bound_preset {
@@ -554,22 +581,33 @@ impl<'a> PdfExportDialog<'a> {
             }
 
             // The preset row; the editor names the one preset it edits instead.
+            // The shared presets for a standard are named after it, so the host's name for the standard is theirs too.
+            let shown_name = |name: &str| {
+                let standard = <Standard as Choice>::ALL.iter().find(|standard| own_presets.is_none() && standard.label() == name);
+                standard.and_then(|standard| host.standard_label(*standard)).unwrap_or_else(|| words.preset_name(name, &app))
+            };
             let names: Vec<(String, String)> =
-                presets.iter().map(|preset| (preset.name.clone(), words.preset_name(&preset.name, &app).as_str().to_owned())).collect();
-            let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
+                presets.iter().map(|preset| (preset.name.clone(), shown_name(&preset.name).as_str().to_owned())).collect();
+            let mut preset_fns = PresetFns::new(preset_rows);
+            if !manage_presets {
+                preset_fns = preset_fns.can_rename(|_, _| false).can_delete(|_, _| false).can_move(|_, _| false);
+            }
+            let rows = PresetSource::new(names.as_slice(), preset_fns);
             let selected = live.preset.as_ref().and_then(|name| presets.iter().find(|preset| preset.name == *name));
-            let reference = if editor { presets.iter().find(|preset| preset.name == default_name) } else { selected };
-            // Custom flattener options and the host's own rows also mark the chosen preset as modified.
+            let reference = if editor { presets.iter().find(|preset| Some(&preset.name) == default_name.as_ref()) } else { selected };
+            // Custom flattener options and the host's own rows also mark the chosen preset as modified; a setting the
+            // host gave no row doesn't.
             let modified = selected.is_some_and(|preset| {
-                let mut shown = work.clone();
+                let gate = HostGate::new(&*host, work, offers);
+                let mut shown = gate.without_hidden(work, &[]);
                 shown.clear_passwords();
-                let mut base = preset.settings.clone();
+                let mut base = gate.without_hidden(&preset.settings, &[]);
                 base.clear_passwords();
                 shown != base || custom_flattener || host.modified(&preset.name)
             });
             let held = selected.filter(|_| !modified).map(|preset| preset.name.clone());
             let base = reference.map(|preset| preset.settings.clone()).unwrap_or_default();
-            let preset_name = reference.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
+            let preset_name = reference.map_or_else(Label::default, |preset| shown_name(&preset.name));
             let compared = reference.map(|preset| preset.name.as_str());
             let mut name_refused = false;
             // Preset, Standard and Compatibility line up.
@@ -596,12 +634,16 @@ impl<'a> PdfExportDialog<'a> {
                     if modified {
                         picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
                     }
+                    if !manage_presets {
+                        picker = picker.row_menu(PresetRowMenu::Off);
+                    }
                     NamedPresetRow::new(words.preset.clone(), picker)
                         .suggest_name(words.new_preset_name.as_str().to_owned())
                         .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
                             names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
                         }))
                         .built_in(|key| built_in.contains(key))
+                        .managed(manage_presets)
                         .show(ui)
                         .events
                 };
@@ -638,12 +680,11 @@ impl<'a> PdfExportDialog<'a> {
                 }
 
                 // Standard and Compatibility.
-                let standards: Vec<Entry<Standard>> = <Standard as craft_pdf::settings::Choice>::ALL
-                    .iter()
-                    .map(|standard| Entry::new(*standard, words.choice("standard", standard.id(), standard.label())))
-                    .collect();
-                let gate = HostGate::new(&*host, work);
-                field(ui, "standard", &words.standard, gate.row("standard", true), |ui| {
+                let gate = HostGate::new(&*host, work, offers);
+                let row = gate.select("standard", true);
+                let listed = <Standard as Choice>::ALL.iter().map(|standard| (standard.id(), *standard, gate.standard_label(&words, *standard)));
+                let standards = row.entries(listed, &work.standard);
+                field(ui, "standard", &words.standard, row.state, |ui| {
                     let chosen = Select::new(words.standard.clone(), Bind::given(work.standard), &standards).show(ui);
                     if let Some(next) = chosen.value().copied() {
                         work.standard = next;
@@ -651,11 +692,14 @@ impl<'a> PdfExportDialog<'a> {
                     }
                 });
                 let allowed = work.standard;
-                let versions: Vec<Entry<Compatibility>> = <Compatibility as craft_pdf::settings::Choice>::ALL
-                    .iter()
-                    .map(|version| Entry::new(*version, Label::from(version.label())).enabled(allowed.allows(*version)))
+                let row = gate.select("compatibility", true);
+                let listed = <Compatibility as Choice>::ALL.iter().map(|version| (version.id(), *version, Label::from(version.label())));
+                let versions: Vec<Entry<Compatibility>> = row
+                    .entries(listed, &work.compatibility)
+                    .into_iter()
+                    .map(|entry| if entry.value().is_some_and(|version| !allowed.allows(*version)) { entry.enabled(false) } else { entry })
                     .collect();
-                field(ui, "compatibility", &words.compatibility, gate.row("compatibility", true), |ui| {
+                field(ui, "compatibility", &words.compatibility, row.state, |ui| {
                     let chosen = Select::new(words.compatibility.clone(), Bind::given(work.compatibility), &versions).show(ui);
                     if let Some(next) = chosen.value().copied() {
                         work.compatibility = next;
@@ -681,9 +725,10 @@ impl<'a> PdfExportDialog<'a> {
             };
             let settings_error =
                 |settings: &PdfSettings| settings.check(catalog).and_then(|()| settings.check_destination(catalog, color_mode)).err();
-            let warnings = warning_lines(&words, work, catalog, host_warnings);
+            let gate = HostGate::new(&*host, work, offers);
+            let warnings = warning_lines(&words, &gate, work, catalog, host_warnings);
             let host_lines = HostLines::of(&*host, work, compared);
-            let changed = difference_lines(&words, work, &base, &host_lines.differences);
+            let changed = difference_lines(&words, &gate, work, &base, &host_lines.differences);
             let range_text = range_error(&live.artboards);
 
             // The section list and the shown section.
@@ -720,8 +765,7 @@ impl<'a> PdfExportDialog<'a> {
                         art_bounds,
                         host: &mut *host,
                         setting_lines: &host_lines.settings,
-                        flattener_none,
-                        rgb_and_tagged_cmyk,
+                        offers,
                     }
                     .show(ui, section);
                 },
@@ -730,8 +774,9 @@ impl<'a> PdfExportDialog<'a> {
             live.artboards = choice;
             live.switches = switches;
             live.bleed_linked = Some(linked);
+            let gate = HostGate::new(&*host, work, offers);
             if presses.save_summary {
-                summary = Some(hosted_summary_text(&words, work, &base, &HostLines::of(&*host, work, compared), &warnings));
+                summary = Some(hosted_summary_text(&words, &gate, work, &base, &HostLines::of(&*host, work, compared), &warnings));
             }
             host_modified
                 .set(live.preset.as_deref().filter(|name| presets.iter().any(|preset| preset.name == *name)).is_some_and(|name| host.modified(name)));
@@ -740,7 +785,7 @@ impl<'a> PdfExportDialog<'a> {
             // answer while the settings are the ones it refused.
             let error = settings_error(work);
             if let Some(error) = &error {
-                Notice::new(Tone::Bad, Label::from(words.error_text(error))).layout(NoticeLayout::Inline).show(ui);
+                Notice::new(Tone::Bad, Label::from(words.error_text(&gate.named_error(error)))).layout(NoticeLayout::Inline).show(ui);
             }
             let host_error = host.check(work);
             if let Some(reason) = &host_error {

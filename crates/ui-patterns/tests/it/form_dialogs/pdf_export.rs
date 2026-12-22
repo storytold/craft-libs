@@ -1,13 +1,14 @@
 //! The hosted Save PDF dialog on a `DialogHost`: the fields automation lists and sets, Alt-Reset, the Summary text, and
 //! what an app adds to it.
 
-use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard};
+use craft_pdf::settings::{ColorConversion, Compatibility, PdfPreset, PdfSettings, ProfileInclusion, Standard};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogId, FieldRefusal};
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
-    HostedPdfExport, PdfArtboards, PdfExportHost, PdfExportMode, PdfExportPart, PdfExportWords, PdfHostDifference, PdfSection, summary_text,
+    HostedPdfExport, NO_FLATTENER, PdfArtboards, PdfExportHost, PdfExportMode, PdfExportPart, PdfExportWords, PdfHostChoice, PdfHostDifference,
+    PdfSection, summary_text,
 };
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::{Env, Label};
@@ -658,4 +659,198 @@ fn none_and_the_added_profile_choice_are_offered_only_when_turned_on() {
         assert!(painted(&fixture, "Low Resolution"), "the list is open: {:?}", fixture.texts());
         assert_eq!(painted(&fixture, "None"), on, "{:?}", fixture.texts());
     }
+}
+
+/// The app's own built-in presets stand in place of the shared ones: the first is the one the dialog opens on, Reset
+/// puts back and the preset editor compares with. Without any, no preset is chosen and OK still works.
+#[trial]
+fn an_apps_built_in_presets_replace_the_shared_ones() {
+    let house = PdfPreset { name: "House".to_owned(), ..mine() };
+    let web = PdfPreset { name: "Web".to_owned(), ..PdfPreset::default() };
+    let own = || HostedPdfExport::new("VectorCraft", house.settings.clone()).builtin_presets(vec![house.clone(), web.clone()]);
+    let (host, id, mut fixture) = open(own().saved_presets(vec![mine()]));
+    assert_eq!(listed(&host.borrow(), id, "preset"), json!("House"));
+    assert!(painted(&fixture, "House (built-in)"), "{:?}", fixture.texts());
+    for (name, there) in [("Press Quality", false), ("Mine", true), ("Web", true), ("House", true)] {
+        assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "preset", json!(name)).is_ok(), there, "{name}");
+    }
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "marks.trim", json!(false)), Ok(()));
+    fixture.idle(4);
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(4);
+    assert_eq!(host.borrow().get_by_id::<HostedPdfExport>(id).expect("open").settings(), &house.settings);
+    let editor = own().mode(PdfExportMode::PresetEditor);
+    assert_eq!(editor.summary_text(&PdfExportWords::default()), "", "the editor compares with the first one");
+
+    let (host, id, fixture) = open(HostedPdfExport::new("VectorCraft", PdfSettings::default()).builtin_presets(Vec::new()));
+    assert_eq!(listed(&host.borrow(), id, "preset"), Value::Null);
+    assert!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "preset", json!("Press Quality")).is_err());
+    host.borrow_mut().confirm_by_id(fixture.ctx(), id);
+    assert!(host.borrow_mut().get_mut_by_id::<HostedPdfExport>(id).expect("open").take_ok().is_some());
+}
+
+/// The preset row has New, Rename and Delete unless the app leaves them out.
+#[trial]
+fn the_preset_commands_can_be_left_out() {
+    for on in [true, false] {
+        let (_, _, fixture) = open(dialog().manage_presets(on));
+        assert!(painted(&fixture, "Mine"));
+        assert_eq!(painted(&fixture, "New…"), on, "{:?}", fixture.texts());
+    }
+}
+
+/// The flattener preset takes input at a later version only in a dialog that says so. The note that the preset flattens
+/// the file shows only where the file has no transparency and a preset is picked.
+#[trial]
+fn the_flattener_preset_can_take_input_at_every_version() {
+    let note = "PDF 1.3 files have no transparency: the preset flattens it.";
+    for always in [false, true] {
+        let (host, id, mut fixture) = open(dialog().flattener_none(true).flattener_always(always));
+        let set = |field: &str, value: &str, ctx: &Context| write_field(&mut host.borrow_mut(), ctx, id, field, json!(value));
+        assert_eq!(set("section", "advanced", fixture.ctx()), Ok(()));
+        for (version, preset, takes, noted) in
+            [("1.7", "Low Resolution", always, false), ("1.3", "Low Resolution", true, true), ("1.3", NO_FLATTENER, true, false)]
+        {
+            assert_eq!(set("compatibility", version, fixture.ctx()), Ok(()));
+            assert_eq!(set("flattenerPreset", preset, fixture.ctx()).is_ok(), takes, "{always}, {version}, {preset}");
+            fixture.idle(4);
+            let row = fixture.by_label("Flattener preset").expect("the row");
+            assert_eq!(!fixture.tree().is_disabled_key(row.node), takes, "{always}, {version}, {preset}");
+            assert_eq!(painted(&fixture, note), noted, "{always}, {version}, {preset}: {:?}", fixture.texts());
+        }
+    }
+}
+
+const ONE_POLICY: &str = "A converted file carries only the destination profile.";
+
+/// An app that has not every row and entry of the dialog, and writes later editions of two standards.
+struct Slim;
+
+impl PdfExportHost for Slim {
+    fn shows(&self, path: &str) -> bool {
+        !matches!(path, "preserveEditing" | "longPagesInPoints" | "advanced.outlineText" | "advanced.overprint" | "output.trapped")
+            && !path.starts_with("marks.")
+    }
+
+    fn choice(&self, path: &str, id: &str, settings: &PdfSettings) -> PdfHostChoice {
+        match (path, id) {
+            ("compatibility", "2.0") | ("compression.color.compression", "jpeg2000") => PdfHostChoice::Hidden,
+            ("output.profiles", "all") if settings.output.conversion != ColorConversion::None => PdfHostChoice::Disabled(ONE_POLICY.into()),
+            _ => PdfHostChoice::Offered,
+        }
+    }
+
+    fn standard_label(&self, standard: Standard) -> Option<Label> {
+        (standard == Standard::PdfX1a).then(|| "PDF/X-1a:2003".into())
+    }
+
+    fn shows_warning(&self, id: &str) -> bool {
+        id != "fontSubsetThreshold"
+    }
+}
+
+/// A setting the app has no row for keeps its value and is nowhere in the dialog: not drawn, nor its group when that has
+/// no row left, not in automation or the Summary, and no reason to call the preset modified.
+#[trial]
+fn a_setting_without_a_row_is_kept_and_named_nowhere() {
+    let mut settings = mine().settings;
+    settings.output.trapped = true;
+    settings.long_pages_in_points = false;
+    let kept = settings.clone();
+    let (host, id, mut fixture) = open(HostedPdfExport::new("VectorCraft", settings).saved_presets(vec![mine()]).preset("Mine").host(Slim));
+    let set = |field: &str, value: Value, ctx: &Context| write_field(&mut host.borrow_mut(), ctx, id, field, value);
+    assert!(painted(&fixture, "Mine") && !painted(&fixture, "Mine (modified)"), "{:?}", fixture.texts());
+    for (section, here, gone) in [
+        ("general", "Embed page thumbnails", "Preserve editing capabilities"),
+        ("marks", "Bleeds", "Marks"),
+        ("advanced", "Transparency Flattener", "Overprint"),
+        ("output", "Registry name", "Mark as trapped"),
+    ] {
+        assert_eq!(set("section", json!(section), fixture.ctx()), Ok(()));
+        fixture.idle(4);
+        assert!(fixture.by_label(here).is_some(), "{section}: {here}");
+        assert!(fixture.by_label(gone).is_none(), "{section}: {gone}");
+    }
+
+    for field in ["preserveEditing", "marks", "marks.trim", "output.trapped"] {
+        assert_eq!(listed(&host.borrow(), id, field), Value::Null, "{field} is not listed");
+    }
+    for (field, value) in [("preserveEditing", json!(true)), ("marks.trim", json!(false)), ("output.trapped", json!(false))] {
+        assert!(set(field, value, fixture.ctx()).is_err(), "{field}");
+    }
+    let mut group = listed(&host.borrow(), id, "output");
+    group["registry"] = json!("http://www.color.org");
+    assert_eq!(set("output", group.clone(), fixture.ctx()), Ok(()), "a group as it is listed");
+    group["trapped"] = json!(false);
+    assert!(set("output", group, fixture.ctx()).is_err(), "a group that names the setting");
+
+    let host = host.borrow();
+    let dialog = host.get_by_id::<HostedPdfExport>(id).expect("open");
+    let mut wanted = kept;
+    wanted.output.registry = "http://www.color.org".to_owned();
+    assert_eq!(dialog.settings(), &wanted);
+    let summary = dialog.summary_text(&PdfExportWords::default());
+    assert!(summary.contains("Registry name") && !summary.contains("trapped"), "{summary:?}");
+}
+
+/// An entry the app hides or disables is refused to automation, alone and in its group. One the settings already hold
+/// stays in the list and is saved as it is.
+#[trial]
+fn an_entry_an_app_does_not_offer_takes_no_pick_and_keeps_a_held_value() {
+    for held in [false, true] {
+        let mut settings = PdfSettings::default();
+        if held {
+            settings.compatibility = Compatibility::Pdf20;
+            settings.output.profiles = Some(ProfileInclusion::All);
+        }
+        let (host, id, mut fixture) = open(HostedPdfExport::new("VectorCraft", settings.clone()).host(Slim));
+        let select = fixture.by_label("Compatibility").expect("the list");
+        fixture.click(&select).idle(4);
+        assert!(painted(&fixture, "PDF 1.6"), "the list is open: {:?}", fixture.texts());
+        assert_eq!(painted(&fixture, "PDF 2.0"), held, "{:?}", fixture.texts());
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        host.borrow_mut().confirm_by_id(fixture.ctx(), id);
+        let filed = host.borrow_mut().get_mut_by_id::<HostedPdfExport>(id).expect("open").take_ok().expect("OK files");
+        assert_eq!(filed.result.options, settings, "held: {held}");
+    }
+
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(HostedPdfExport::new("VectorCraft", PdfSettings::default()).host(Slim));
+    let set = |host: &mut DialogHost, field: &str, value: Value| write_field(host, &ctx, id, field, value);
+    assert!(set(&mut host, "compatibility", json!("2.0")).is_err());
+    assert_eq!(set(&mut host, "compatibility", json!("1.6")), Ok(()));
+    let mut group = listed(&host, id, "compression");
+    group["color"]["compression"] = json!("jpeg2000");
+    assert!(set(&mut host, "compression", group).is_err());
+    assert_eq!(set(&mut host, "output.profiles", json!("all")), Ok(()), "offered without a conversion");
+    assert_eq!(set(&mut host, "output.profiles", json!("none")), Ok(()));
+    assert_eq!(set(&mut host, "output.conversion", json!("destination")), Ok(()));
+    assert!(set(&mut host, "output.profiles", json!("all")).is_err());
+    assert_eq!(listed(&host, id, "output.profiles"), json!("none"));
+}
+
+/// The app's name of a standard stands in the row, the Summary and a check's message, and the kind of warning it leaves
+/// out is not in the Summary.
+#[trial]
+fn an_app_names_a_standard_and_leaves_out_a_warning() {
+    let words = PdfExportWords::default();
+    let settings = |percent: f64| {
+        let mut settings = PdfSettings { standard: Standard::PdfX1a, compatibility: Compatibility::Pdf17, ..PdfSettings::default() };
+        settings.advanced.font_subset_percent = percent;
+        settings
+    };
+    let warned = |dialog: HostedPdfExport| dialog.summary_text(&words).contains("subset threshold");
+    assert!(warned(HostedPdfExport::new("VectorCraft", settings(50.0))));
+    assert!(!warned(HostedPdfExport::new("VectorCraft", settings(50.0)).host(Slim)));
+
+    let dialog = HostedPdfExport::new("VectorCraft", settings(100.0)).host(Slim);
+    let summary = dialog.summary_text(&words);
+    assert!(summary.contains("PDF/X-1a:2003") && !summary.contains("2001"), "{summary:?}");
+    let (_, _, fixture) = open(dialog);
+    let runs = fixture.texts();
+    assert!(painted(&fixture, "PDF/X-1a:2003"), "the row: {runs:?}");
+    assert!(runs.iter().any(|run| run.text.starts_with("PDF/X-1a:2003 files can't be")), "the message: {runs:?}");
+    assert!(!runs.iter().any(|run| run.text.contains("2001")), "{runs:?}");
 }

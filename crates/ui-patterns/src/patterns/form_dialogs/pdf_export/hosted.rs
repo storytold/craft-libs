@@ -1,11 +1,11 @@
 //! `HostedPdfExport`: the Save PDF dialog owned by a `DialogHost`.
 
-use super::host::{HostLines, NoHost, OwnedHost};
-use super::sections::{SIDES, enabled};
-use super::summary::{changed_paths, hosted_summary_text};
+use super::host::{HostGate, HostLines, NoHost, Offers, OwnedHost, PdfHostChoice, pointer};
+use super::sections::SIDES;
+use super::summary::{changed_entries, hosted_summary_text};
 use super::{
     ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportHost, PdfExportMode, PdfExportPart, PdfExportResult, PdfExportWords,
-    PdfPresetEvent, PdfSection, PresetDraft, apply_standard, check_range, warning_lines,
+    PdfPresetEvent, PdfSection, PresetDraft, apply_standard, built_in_presets, check_range, warning_lines,
 };
 use crate::contract::Bind;
 use crate::dialog::{
@@ -14,7 +14,7 @@ use crate::dialog::{
 use crate::patterns::presets::PresetError;
 use crate::runtime::env::{Label, UnitKind};
 use crate::runtime::overlay::CloseReason;
-use craft_pdf::settings::{ColorMode, PdfPreset, PdfSettings, ProfileCatalog, ProfileInclusion, Standard, builtin_presets, default_preset_name};
+use craft_pdf::settings::{ColorMode, PdfPreset, PdfSettings, ProfileCatalog, Standard, default_preset_name};
 use egui::{Context, Ui};
 use serde_json::{Map, Value};
 use std::any::Any;
@@ -46,6 +46,9 @@ pub struct HostedPdfExport {
     opening_preset: Option<String>,
     /// The preset the settings started from or were last filled from.
     chosen: Option<String>,
+    /// The app's built-in presets; the shared ones without any.
+    builtin_presets: Option<Vec<PdfPreset>>,
+    manage_presets: bool,
     saved_presets: Vec<PdfPreset>,
     flattener_presets: Vec<String>,
     profiles: Vec<String>,
@@ -72,8 +75,7 @@ pub struct HostedPdfExport {
     host: Box<dyn OwnedHost>,
     /// The host's fields when OK filed the last held answer: a refusal of it ends when they change.
     filed_fields: Map<String, Value>,
-    flattener_none: bool,
-    rgb_and_tagged_cmyk: bool,
+    offers: Offers,
 }
 
 /// The artboard choice a dialog that opens with `artboards` starts from.
@@ -94,6 +96,8 @@ impl HostedPdfExport {
             app,
             settings,
             opening_preset: None,
+            builtin_presets: None,
+            manage_presets: true,
             saved_presets: Vec::new(),
             flattener_presets: Vec::new(),
             profiles: Vec::new(),
@@ -117,8 +121,7 @@ impl HostedPdfExport {
             held: HeldAnswer::new(),
             host: Box::new(NoHost),
             filed_fields: Map::new(),
-            flattener_none: false,
-            rgb_and_tagged_cmyk: false,
+            offers: Offers::default(),
         }
     }
 
@@ -128,6 +131,26 @@ impl HostedPdfExport {
         let name = name.into();
         self.chosen = Some(name.clone());
         self.opening_preset = Some(name);
+        self
+    }
+
+    /// The app's built-in presets, in place of the shared ones. The first is the default preset: the one the dialog
+    /// opens on without [`preset`](HostedPdfExport::preset), and the one the preset editor compares with. An empty list
+    /// leaves the dialog without built-in presets and without a default one: it then opens on no preset, and compares
+    /// with the default settings.
+    #[must_use]
+    pub fn builtin_presets(mut self, presets: Vec<PdfPreset>) -> Self {
+        if self.opening_preset.is_none() {
+            self.chosen = presets.first().map(|preset| preset.name.clone());
+        }
+        self.builtin_presets = Some(presets);
+        self
+    }
+
+    /// Whether the user can make, rename and delete presets in the preset row. On by default.
+    #[must_use]
+    pub fn manage_presets(mut self, on: bool) -> Self {
+        self.manage_presets = on;
         self
     }
 
@@ -227,15 +250,23 @@ impl HostedPdfExport {
     /// Whether the flattener select starts with a None row, which sets the preset [`NO_FLATTENER`](super::NO_FLATTENER).
     #[must_use]
     pub fn flattener_none(mut self, on: bool) -> Self {
-        self.flattener_none = on;
+        self.offers.flattener_none = on;
         self
     }
 
-    /// Whether Profile inclusion offers [`ProfileInclusion::RgbAndTaggedCmyk`] and automation can set it. Without it a
+    /// Whether the flattener select takes input at every PDF version, for an app that flattens at any of them. Off by
+    /// default: only files without transparency (PDF 1.3) enable it.
+    #[must_use]
+    pub fn flattener_always(mut self, on: bool) -> Self {
+        self.offers.flattener_always = on;
+        self
+    }
+
+    /// Whether Profile inclusion offers `ProfileInclusion::RgbAndTaggedCmyk` and automation can set it. Without it a
     /// dialog whose settings hold that choice keeps it in the list.
     #[must_use]
     pub fn rgb_and_tagged_cmyk(mut self, on: bool) -> Self {
-        self.rgb_and_tagged_cmyk = on;
+        self.offers.rgb_and_tagged_cmyk = on;
         self
     }
 
@@ -293,10 +324,16 @@ impl HostedPdfExport {
 
     /// The Summary's text for the dialog's settings, as Save Summary… saves it, worded by `words`.
     pub fn summary_text(&self, words: &PdfExportWords) -> String {
-        let warnings = warning_lines(words, &self.settings, Self::catalog_of(&self.catalog), &self.host_warnings);
+        let gate = self.gate();
+        let warnings = warning_lines(words, &gate, &self.settings, Self::catalog_of(&self.catalog), &self.host_warnings);
         let base = self.base();
         let host = HostLines::of(&*self.host, &self.settings, base.as_ref().map(|preset| preset.name.as_str()));
-        hosted_summary_text(words, &self.settings, &base.map(|preset| preset.settings).unwrap_or_default(), &host, &warnings)
+        hosted_summary_text(words, &gate, &self.settings, &base.map(|preset| preset.settings).unwrap_or_default(), &host, &warnings)
+    }
+
+    /// What the dialog's rows offer for its settings.
+    fn gate(&self) -> HostGate<'_> {
+        HostGate::new(&*self.host, &self.settings, self.offers)
     }
 
     /// The answer OK filed for the app to write, once; `None` when none is filed or it was taken already.
@@ -320,15 +357,20 @@ impl HostedPdfExport {
 
     /// The built-in presets, then the saved ones.
     fn presets(&self) -> Vec<PdfPreset> {
-        let mut presets = builtin_presets(&self.app);
+        let mut presets = self.built_in();
         presets.extend(self.saved_presets.iter().cloned());
         presets
+    }
+
+    /// The built-in presets, the default one first.
+    fn built_in(&self) -> Vec<PdfPreset> {
+        built_in_presets(&self.app, self.builtin_presets.as_deref())
     }
 
     /// The preset the Summary compares with: the chosen one (the default preset in the editor), while it is listed.
     fn base(&self) -> Option<PdfPreset> {
         let name = match self.mode {
-            PdfExportMode::PresetEditor => Some(default_preset_name(&self.app)),
+            PdfExportMode::PresetEditor => self.built_in().into_iter().next().map(|preset| preset.name),
             _ => self.chosen.clone(),
         };
         self.presets().into_iter().find(|preset| Some(&preset.name) == name.as_ref())
@@ -379,14 +421,13 @@ impl HostedPdfExport {
             || self.host.check(&self.settings).is_some()
     }
 
-    /// Whether the row of the setting at `path` takes input: by the dialog's own rules and the host's.
-    fn takes(&self, path: &str) -> bool {
-        enabled(&self.settings, path) && self.host.disabled(path, &self.settings).is_none()
-    }
-
-    /// The fields the dialog lists itself.
+    /// The fields the dialog lists itself: those with a row.
     fn own_fields(&self) -> Option<Map<String, Value>> {
         let Value::Object(mut fields) = serde_fields(&self.settings)? else { return None };
+        let gate = self.gate();
+        for path in gate.hidden() {
+            remove_field(&mut fields, path);
+        }
         let section = PdfSection::ALL.iter().zip(SECTION_IDS).find(|(section, _)| **section == self.section).map(|(_, id)| id);
         fields.insert("section".to_owned(), section.into());
         fields.insert("preset".to_owned(), self.chosen.clone().into());
@@ -399,7 +440,9 @@ impl HostedPdfExport {
             fields.insert("artboards".to_owned(), artboards.into());
             fields.insert("range".to_owned(), self.choice.range.clone().into());
         }
-        fields.insert("bleedLinked".to_owned(), self.bleed_linked().into());
+        if SIDES.iter().all(|path| gate.shows(path)) {
+            fields.insert("bleedLinked".to_owned(), self.bleed_linked().into());
+        }
         if self.mode == PdfExportMode::PresetEditor {
             fields.insert("name".to_owned(), self.draft.name.clone().into());
             fields.insert("description".to_owned(), self.draft.description.clone().into());
@@ -415,19 +458,7 @@ impl HostedPdfExport {
 
     /// Writes `value` to the setting `field`, or to the settings under it.
     fn set_setting(&mut self, field: &str, value: Value) -> Result<(), String> {
-        if !self.takes(field) {
-            return Err(FieldRefusal::Inactive.message(field));
-        }
-        let mut next = self.settings.clone();
-        set_serde_field(&mut next, field, value.clone())?;
-        // A write to a whole group is refused when it changes a setting in it that the host disabled.
-        if changed_paths(&next, &self.settings).into_iter().any(|path| self.host.disabled(path, &self.settings).is_some()) {
-            return Err(FieldRefusal::Inactive.message(field));
-        }
-        let added = Some(ProfileInclusion::RgbAndTaggedCmyk);
-        if next.output.profiles == added && self.settings.output.profiles != added && !self.rgb_and_tagged_cmyk {
-            return Err(FieldRefusal::Rejects(&value).message(field));
-        }
+        let mut next = self.written(field, value)?;
         // The passwords never go through JSON, so the settings read back keep the dialog's.
         let security = &self.settings.security;
         next.security.open_password.clone_from(&security.open_password);
@@ -442,10 +473,69 @@ impl HostedPdfExport {
         Ok(())
     }
 
+    /// The settings with `value` in `field`, or why its row, or a row under it, doesn't take it. A write to a whole
+    /// group changes only what the rows in it could.
+    fn written(&self, field: &str, value: Value) -> Result<PdfSettings, String> {
+        let gate = self.gate();
+        if !gate.takes(field) {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
+        let mut whole = value.clone();
+        // A setting without a row is not listed: a group that names none of those keeps them.
+        if let Some(held) = serde_fields(&self.settings).filter(|_| value.is_object()) {
+            for path in gate.hidden() {
+                if let Some(rest) = path.strip_prefix(field).and_then(|rest| rest.strip_prefix('.'))
+                    && let Some(held) = held.pointer(&pointer(path))
+                {
+                    fill_field(&mut whole, rest, held);
+                }
+            }
+        }
+        let mut next = self.settings.clone();
+        set_serde_field(&mut next, field, whole)?;
+        for (path, entry) in changed_entries(&next, &self.settings, self.offers.flattener_none) {
+            if gate.refuses(path) {
+                return Err(FieldRefusal::Inactive.message(field));
+            }
+            if entry.is_some_and(|id| gate.choice(path, &id) != PdfHostChoice::Offered) {
+                return Err(FieldRefusal::Rejects(&value).message(field));
+            }
+        }
+        Ok(next)
+    }
+
     /// Whether the four bleed sides are equal, which is what the link between them means.
     fn bleed_linked(&self) -> bool {
         let [top, rest @ ..] = self.settings.bleed.values();
         rest.iter().all(|side| *side == top)
+    }
+}
+
+/// Takes the field at the dotted `path` out of `fields`, and each group it leaves empty.
+fn remove_field(fields: &mut Map<String, Value>, path: &str) {
+    let Some((group, rest)) = path.split_once('.') else {
+        fields.remove(path);
+        return;
+    };
+    let emptied = fields.get_mut(group).and_then(Value::as_object_mut).is_some_and(|inner| {
+        remove_field(inner, rest);
+        inner.is_empty()
+    });
+    if emptied {
+        fields.remove(group);
+    }
+}
+
+/// Puts `held` at the dotted `path` of the group `value` when it has nothing there.
+fn fill_field(value: &mut Value, path: &str, held: &Value) {
+    let Some(fields) = value.as_object_mut() else { return };
+    match path.split_once('.') {
+        Some((group, rest)) => {
+            fill_field(fields.entry(group).or_insert_with(|| Value::Object(Map::new())), rest, held);
+        }
+        None => {
+            fields.entry(path).or_insert_with(|| held.clone());
+        }
     }
 }
 
@@ -502,14 +592,19 @@ impl StackDialog for HostedPdfExport {
             .custom_flattener(self.custom_flattener)
             .host_warnings(&self.host_warnings)
             .host(host)
-            .flattener_none(self.flattener_none)
-            .rgb_and_tagged_cmyk(self.rgb_and_tagged_cmyk)
+            .manage_presets(self.manage_presets)
+            .flattener_none(self.offers.flattener_none)
+            .flattener_always(self.offers.flattener_always)
+            .rgb_and_tagged_cmyk(self.offers.rgb_and_tagged_cmyk)
             .hold_ok(true)
             .finish_held(finish)
             // OK waits for the app's answer: a second OK cannot file over the held one.
             .ok_enabled(!self.held.is_waiting());
         if let Some(name) = &self.opening_preset {
             dialog = dialog.preset(name.clone());
+        }
+        if let Some(presets) = &self.builtin_presets {
+            dialog = dialog.builtin_presets(presets);
         }
         if let Some(count) = self.artboard_count {
             dialog = dialog.artboard_count(count);
@@ -566,8 +661,8 @@ impl StackDialog for HostedPdfExport {
         self.held.state()
     }
 
-    /// The settings, `section`, `preset`, `artboards` and `range` (unless the host draws its own in their place),
-    /// `bleedLinked`, `name` and `description` in the editor, and the host's fields whose names none of these has.
+    /// The settings with a row, `section`, `preset`, `artboards` and `range` (unless the host draws its own in their
+    /// place), `bleedLinked`, `name` and `description` in the editor, and the host's fields whose names none of these has.
     fn json_fields(&self) -> Option<Value> {
         let mut fields = self.own_fields()?;
         for (name, value) in self.host.fields() {
@@ -606,7 +701,11 @@ impl StackDialog for HostedPdfExport {
             "range" => self.choice.range = value.as_str().ok_or_else(rejects)?.to_owned(),
             "bleedLinked" => {
                 let linked = value.as_bool().ok_or_else(rejects)?;
-                if !SIDES.iter().all(|path| self.takes(path)) {
+                let takes = {
+                    let gate = self.gate();
+                    SIDES.iter().all(|path| gate.takes(path))
+                };
+                if !takes {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
                 if linked {
@@ -615,7 +714,7 @@ impl StackDialog for HostedPdfExport {
                 }
             }
             "security.openPassword" | "security.permissionsPassword" => {
-                if !self.takes(field) {
+                if !self.gate().takes(field) {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
                 let password = value.as_str().ok_or_else(rejects)?.to_owned();
