@@ -22,7 +22,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-patterns: focus a parameter row by its key
 
-- `ParamRows::focus_row` moves the focus to the control of the row with a key, also in the pass its dialog opens in.
+- `ParamRows::focus_row` moves the focus to the control of the row with a key, also in the pass its dialog opens in. A
+  disabled row leaves the focus where it is.
+- `Param::owns_field` says whether a field set from outside the form names the row, and `Param::keeps_value` whether the
+  row keeps a value under a key.
 
 ### craft-ui-contract: a focus request that wins over a dialog's initial focus
 

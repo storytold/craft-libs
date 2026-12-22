@@ -352,8 +352,9 @@ under the list. The shown section is the dialog's memory unless the host binds i
 (`check_name`) shows under it; OK reads "Save Preset" and there is no Done.
 
 `PrintMode::Settings` shows the sections, and the `header` rows with `PrintLayout::Sections`, with OK and Cancel and no
-printer, preset row, name field or preview. Automation lists the values of the sections and the header, `section` and
-`notes` there, and sets the rows that show; `section` and the header rows can be set with `PrintLayout::Sections` only.
+printer, preset row, name field or preview. Automation lists the values those rows keep, `section` and `notes` there, and
+sets every field the rows own (a unit, a picked colour and a custom row's companion keys too); `section` can be set with
+`PrintLayout::Sections` only.
 OK answers `PrintFinish::Done` with the settings and the rows' values.
 
 `PrintPreview` is the drawing of a `PrintSheet` by itself, for a dialog of the app's own. `PrintPreviewOutput` reports the

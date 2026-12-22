@@ -1036,12 +1036,23 @@ impl Param {
         }
     }
 
-    /// Whether an external field names this row or one of its editable companions.
-    pub(crate) fn owns_field(&self, key: &str) -> bool {
+    /// Whether an external field names this row or one of its editable companions: its key, its unit key, the key of its
+    /// colour option ([`option_picks_color`](Param::option_picks_color)) or a custom row's
+    /// [companion key](Param::companions). A dialog with several lists of rows finds the list to give
+    /// [`set_param_field`](super::set_param_field) with it.
+    pub fn owns_field(&self, key: &str) -> bool {
         self.key == key
             || self.unit_key() == Some(key)
             || self.picked_color_key() == Some(key)
             || matches!(&self.kind, ParamKind::Custom(row) if row.has_companion(key))
+    }
+
+    /// Whether the row keeps a value under `key`: a field it [owns](Param::owns_field), or the folder, the use of it and
+    /// the folder's files of a [`Param::files`] row, which are set through the row's own key.
+    pub fn keeps_value(&self, key: &str) -> bool {
+        self.owns_field(key)
+            || matches!(self.kind, ParamKind::Files { .. })
+                && [self.folder_key(), self.use_folder_key(), self.folder_files_key()].iter().any(|kept| kept == key)
     }
 
     /// A row with the field `key`, the `label` and the control `kind`.

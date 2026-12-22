@@ -11,10 +11,10 @@ use craft_print::ui::{
 };
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
-use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
+use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, PanePager, Param, ParamKind};
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetError, PresetRow};
 use craft_ui::primitives::TextureCache;
-use craft_ui::runtime::env::{Direction, Label, Scale};
+use craft_ui::runtime::env::{Direction, Label, Scale, UnitKind};
 use craft_ui::runtime::overlay::{self, CloseReason};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
@@ -1068,6 +1068,63 @@ fn automation_leaves_out_what_a_mode_does_not_show() {
     assert!(editor.set_json_field(&ctx, "previewView", serde_json::json!("paper")).is_err());
     let listed = editor.json_fields().expect("a listing");
     assert!(listed.get("previewView").is_none() && listed.get("copies").is_some(), "the editor's other keys stay: {listed}");
+}
+
+/// The settings alone take every field a row shown there owns, not its key only, and report each to the app as named by
+/// automation, rows with a printer setting's key included. They list what those rows keep, and a row that is gone takes
+/// its values out of the listing.
+#[trial]
+fn the_settings_mode_sets_and_lists_what_its_rows_keep() {
+    let ctx = egui::Context::default();
+    let rows = || {
+        let tones = ParamKind::choice(vec![("plain".into(), "Plain".into()), ("other".into(), "Other…".into())], None);
+        vec![
+            Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]),
+            Param::new("tone", "Tone", tones).option_picks_color("other", "toneColor", "Tone"),
+            Param::number_with_units("width", "Width", 1.0, 1.0, 0, vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)]),
+            Param::files("pictures", "Pictures"),
+            Param::new("copies", "Copies", ParamKind::int(Some(1), Some(9), 1)),
+            Param::new("duplex", "Duplex", ParamKind::text("")),
+            Param::new("grayscale", "Grayscale", ParamKind::bool(false)),
+        ]
+    };
+    let sets = [
+        ("lut", serde_json::json!("warm")),
+        ("file", serde_json::json!("warm.cube")),
+        ("tone", serde_json::json!("other")),
+        ("toneColor", serde_json::json!([1.0, 0.0, 0.0])),
+        ("width", serde_json::json!(4.0)),
+        ("width.unit", serde_json::json!("in")),
+        ("pictures", serde_json::json!({ "files": [], "folder": "/pictures", "useFolder": true })),
+        ("copies", serde_json::json!(2)),
+        ("duplex", serde_json::json!("booklet")),
+        ("grayscale", serde_json::json!(true)),
+    ];
+    for in_header in [false, true] {
+        let mut dialog =
+            HostedPrint::new(State::default(), DialogFields::default(), Vec::new()).layout(PrintLayout::Sections).mode(PrintMode::Settings);
+        let show = |dialog: &mut HostedPrint, rows: Vec<Param>| {
+            if in_header { dialog.set_header(rows) } else { dialog.set_sections(vec![PrintSection::new("General", rows)]) }
+        };
+        show(&mut dialog, rows());
+        for (field, value) in sets.clone() {
+            dialog.set_json_field(&ctx, field, value).unwrap_or_else(|refused| panic!("{field}, header {in_header}: {refused}"));
+        }
+        assert_eq!(dialog.requests_mut().take_named(), sets.clone().map(|(field, _)| field), "header {in_header}");
+        let kept = sets.iter().map(|(field, _)| *field).chain(["pictures.folder", "pictures.useFolder"]);
+        let listed = dialog.json_fields().expect("a listing");
+        for key in kept.clone() {
+            assert!(listed.get(key).is_some(), "{key} is listed, header {in_header}: {listed}");
+        }
+
+        show(&mut dialog, Vec::new());
+        let listed = dialog.json_fields().expect("a listing");
+        for key in kept {
+            assert!(listed.get(key).is_none(), "{key} has no row, header {in_header}: {listed}");
+        }
+        assert_eq!(dialog.fields().text("tone"), Some("other"), "the app's answer keeps the value");
+        assert!(dialog.set_json_field(&ctx, "file", serde_json::json!("cool.cube")).is_err());
+    }
 }
 
 /// What a sheet asks to read out is said once while the sheet keeps it, and again only after a different text.

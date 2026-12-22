@@ -1617,6 +1617,11 @@ fn row_of_setting<'p>(layout: PrintLayout, sections: &'p [PrintSection], header:
     rows.find(|params| params.iter().any(|param| param.key == key))
 }
 
+/// The app's rows [`PrintMode::Settings`] shows: the sections', and the header's in the sections layout.
+fn rows_of_settings<'p>(layout: PrintLayout, sections: &'p [PrintSection], header: &'p [Param]) -> impl Iterator<Item = &'p [Param]> {
+    sections.iter().map(|section| section.params.as_slice()).chain((layout == PrintLayout::Sections).then_some(header))
+}
+
 /// The list of `sections` beside the rows of the one `shown` names, or the first, with `foot` under the list; `foot`
 /// alone without sections. A pick is written to `shown`.
 fn section_list(
@@ -2781,13 +2786,14 @@ impl HostedPrint {
         map.insert("preset".to_owned(), held.map_or(serde_json::Value::Null, Into::into));
     }
 
-    /// Sets the row of a section with the key `field`, as an edit of the user's; without one, refuses with `missing`. In
-    /// [`PrintMode::Settings`] the header rows, where they show, are set alike.
-    fn set_row(&mut self, field: &str, value: serde_json::Value, missing: FieldRefusal<'_>) -> Result<(), String> {
-        let header = (self.mode == PrintMode::Settings && self.layout == PrintLayout::Sections).then_some(self.header.as_slice());
-        let mut rows = self.sections.iter().map(|section| section.params.as_slice()).chain(header);
-        let rows = rows.find(|params| params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
-        let rows = rows.ok_or_else(|| missing.message(field))?;
+    /// Sets `field` in [`PrintMode::Settings`], as an edit of the user's, through the row that [owns it](Param::owns_field).
+    /// Without one it is refused: as inactive when it names something the mode does not show, else as unknown.
+    fn set_settings_row(&mut self, field: &str, value: serde_json::Value) -> Result<(), String> {
+        let mut rows = rows_of_settings(self.layout, &self.sections, &self.header);
+        let Some(rows) = rows.find(|params| params.iter().any(|param| param.owns_field(field))) else {
+            let missing = if HIDDEN_KEYS.contains(&field) { FieldRefusal::Inactive } else { FieldRefusal::Unknown };
+            return Err(missing.message(field));
+        };
         self.requests.set_field(rows, &mut self.fields, field, value)
     }
 
@@ -3004,14 +3010,16 @@ impl StackDialog for HostedPrint {
     /// [`DialogFields`] serializes it, and the dialog's own: `section` (the shown section), `sheet`, `sheets`, `notes`,
     /// `preset` (the held preset), `previewView` while the dialog shows the control over the views and, in the preset
     /// editor, `name`. A `Settings` key an app's row shows in the sections layout lists the row's value.
-    /// [`PrintMode::Settings`] lists the values of the sections and the header, `section` and `notes`: it shows none of the
-    /// others.
+    /// [`PrintMode::Settings`] lists `section`, `notes` and the values its rows keep, the sections' and, with
+    /// [`PrintLayout::Sections`], the header's: it shows none of the others, and a value no row keeps any more is not listed.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut map = match serde_json::to_value(&self.fields).ok()? {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
-        if self.mode != PrintMode::Settings {
+        if self.mode == PrintMode::Settings {
+            map.retain(|key, _| rows_of_settings(self.layout, &self.sections, &self.header).flatten().any(|param| param.keeps_value(key)));
+        } else {
             self.list_print_keys(&mut map);
         }
         map.insert("section".to_owned(), self.shown_section().map_or(serde_json::Value::Null, Into::into));
@@ -3033,18 +3041,17 @@ impl StackDialog for HostedPrint {
     /// layout offers it; the write is a choice the app takes with
     /// [`take_printer_chosen`](HostedPrint::take_printer_chosen). A section parameter's set is recorded as an edit of its
     /// row, as the user's is ([`HostRequests::set_field`]).
-    /// [`PrintMode::Settings`] takes the parameters of the sections and of the header and `section`, both with
-    /// [`PrintLayout::Sections`] only, and nothing else. The preset editor takes no `previewView`: it shows none.
+    /// [`PrintMode::Settings`] takes the fields its rows [own](Param::owns_field) and `section`, and nothing else; the header
+    /// rows and `section` with [`PrintLayout::Sections`] only. The preset editor takes no `previewView`: it shows none.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        // The mode shows the app's rows and the list of sections only; a row may have any other key.
+        if self.mode == PrintMode::Settings && field != "section" {
+            return self.set_settings_row(field, value);
+        }
         if let Some(params) = row_of_setting(self.layout, &self.sections, &self.header, field) {
             return set_param_field(params, &mut self.fields, field, value);
         }
         match field {
-            // The mode shows the app's rows and the list of sections only; a row may have any other key.
-            _ if self.mode == PrintMode::Settings && field != "section" => {
-                let missing = if HIDDEN_KEYS.contains(&field) { FieldRefusal::Inactive } else { FieldRefusal::Unknown };
-                return self.set_row(field, value, missing);
-            }
             "printer" => {
                 let destination = match &value {
                     serde_json::Value::Null if self.layout == PrintLayout::Document => Some(Destination::File),
@@ -3112,7 +3119,12 @@ impl StackDialog for HostedPrint {
                 let key = key.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.preset_events.push(NamedPresetEvent::Apply(key));
             }
-            _ => return self.set_row(field, value, FieldRefusal::Unknown),
+            _ => {
+                let section =
+                    self.sections.iter().find(|section| section.params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
+                let section = section.ok_or_else(|| FieldRefusal::Unknown.message(field))?;
+                return self.requests.set_field(&section.params, &mut self.fields, field, value);
+            }
         }
         Ok(())
     }
