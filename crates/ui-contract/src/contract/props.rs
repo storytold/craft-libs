@@ -384,6 +384,25 @@ pub enum TooltipAt {
     Control,
     /// At the pointer.
     Pointer,
+    /// Above the control, its end edge on the control's: for a control at the end of a panel, whose tooltip then grows
+    /// back over the panel. It stands off the control's icon, up to 2 points inside a taller press area, not off that
+    /// area's edge. Without the room above it stands before the control, never below.
+    AboveEnd,
+    /// Before the control, centred on its line: for the end of a heading, where a tooltip above or below would cover a
+    /// row.
+    Before,
+}
+
+/// How a tooltip leaves once nothing wants it. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum TipExit {
+    /// It fades out.
+    #[default]
+    Fade,
+    /// It is gone in the pass that stops wanting it, as with motion off; it still fades in. A window that then draws no
+    /// frame for a while leaves no tooltip on screen.
+    AtOnce,
 }
 
 /// When a tooltip appears.
