@@ -497,6 +497,43 @@ fn an_update_reads_only_new_and_changed_files() {
     assert!(index.face(id_of(&font("Mark Sans", "Regular", 0), "MarkSans-Regular")).is_none(), "the replaced version is gone");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_font_is_retried_when_the_catalog_is_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let serif_path = dir.path().join("serif.ttf");
+    let sans_path = dir.path().join("sans.ttf");
+    let serif = font("Mark Serif", "Regular", 0);
+    let sans = font("Mark Sans", "Regular", 0);
+    std::fs::write(&serif_path, &serif).unwrap();
+    std::fs::write(&sans_path, &sans).unwrap();
+    let catalog = Catalog::of_files(vec![serif_path, sans_path.clone()]);
+    assert_eq!(catalog.faces().len(), 2);
+
+    let allow = |mode| std::fs::set_permissions(&sans_path, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    if std::fs::File::open(&sans_path).is_ok() {
+        return; // The superuser reads it anyway.
+    }
+
+    let serif = id_of(&serif, "MarkSerif-Regular");
+    let sans = id_of(&sans, "MarkSans-Regular");
+    let mut index = FaceIndex::new();
+    assert!(index.update(&catalog));
+    assert!(index.face(serif).is_some());
+    assert!(index.face(sans).is_none());
+    assert_eq!(index.reads(), 2);
+
+    allow(0o600);
+    assert!(index.update(&catalog));
+    assert!(index.face(serif).is_some());
+    assert!(index.face(sans).is_some());
+    assert_eq!(index.reads(), 3);
+    assert!(!index.update(&catalog));
+}
+
 #[test]
 fn a_font_added_as_bytes_has_the_id_of_its_file() {
     let bytes = font("Mark Serif", "Regular", 0);

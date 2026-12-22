@@ -53,7 +53,8 @@ impl CatalogState {
 #[derive(Debug, Default)]
 pub struct FaceIndex {
     state: Option<CatalogState>,
-    /// The ids of each file's faces. A face that couldn't be read has none, and the next update tries it again.
+    retry_files: bool,
+    /// The ids successfully read for each file version, reused on later updates.
     files: HashMap<FileKey, HashMap<FaceKey, FaceId>>,
     faces: HashMap<FaceId, Arc<FaceInfo>>,
     reads: u64,
@@ -65,12 +66,13 @@ impl FaceIndex {
         Self::default()
     }
 
-    /// Brings the index up to date with `catalog`; true when it looked at the catalog's faces again.
-    /// While the catalog is unchanged this reads nothing.
+    /// Brings the index up to date with `catalog`. Returns true when it looks at the catalog's faces.
+    /// An unchanged catalog is skipped unless a face from a current file still needed an id after
+    /// the last update.
     ///
     /// The first call reads the table directory and `name` table of every font file, and waits for the
     /// catalog's first scan, so it belongs on a background thread. Later calls read only the files that
-    /// changed or couldn't be read on a previous call. Until the next catalog scan, a file saved
+    /// changed or still have faces without ids. Until the next catalog scan, a file saved
     /// between the last scan and this call has no faces here. A save after this call shows up only
     /// after the catalog scans again.
     pub fn update(&mut self, catalog: &Catalog) -> bool {
@@ -78,7 +80,7 @@ impl FaceIndex {
         drop(catalog.faces());
         // Taken before the faces: a change in between shows in the next call.
         let state = CatalogState::of(catalog);
-        if self.state == Some(state) {
+        if self.state == Some(state) && !self.retry_files {
             return false;
         }
         let faces = catalog.faces_with_versions();
@@ -111,8 +113,7 @@ impl FaceIndex {
                 ids[i] = known.get(&which).copied().or_else(|| read.id(face, &key, &mut self.reads));
                 known.extend(ids[i].map(|id| (which, id)));
             }
-            // If the file changed or disappeared during the update, it has no faces here until
-            // the catalog's next scan.
+            // If the file changed or disappeared during the update, discard its ids.
             if FileKey::at(path).as_ref() == Some(&key) {
                 self.files.insert(key, known);
             } else {
@@ -122,9 +123,12 @@ impl FaceIndex {
             }
         }
         self.faces.clear();
+        self.retry_files = false;
         for (face, id) in faces.into_iter().zip(ids) {
             if let Some(id) = id {
                 self.faces.entry(id).or_insert_with(|| Arc::new(face));
+            } else if face.path.is_some() && face.is_file_current() {
+                self.retry_files = true;
             }
         }
         self.state = Some(state);
