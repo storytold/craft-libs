@@ -1898,6 +1898,51 @@ fn a_word_365_heading_is_not_bold_so_a_bold_run_there_is_the_users() {
     assert_eq!((unbolded.bold, old.bold), (false, true));
 }
 
+/// The size and bold of a heading are its style's, so the document's style has to have them:
+/// a heading looked as WordCraft's do instead.
+#[test]
+fn the_files_heading_and_title_styles_become_the_documents() {
+    let rtf = br"{\rtf1\ansi{\fonttbl{\f0 Cambria;}{\f1 Calibri;}}{\stylesheet{\s0\f0\fs22 Normal;}{\s1\sbasedon0\f1\fs28\b heading 1;}
+{\s7\sbasedon0\f1\fs52 Title;}{\s8\sbasedon0\i Quote;}{\s9\sbasedon8\b Intense Quote;}}
+\pard\plain\s7\f1\fs52 Report\par
+\pard\plain\s1\f1\fs28\b Heading {\b0 light}\par
+\pard\plain\s8\f0\fs22\i Said\par
+\pard\plain\s9\f0\fs22\i\b Shouted\par}";
+    let d = import(rtf).unwrap();
+    let looks: Vec<_> = d
+        .body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| p.runs.iter().map(|r| d.styles.resolve_char(p.props.style.as_deref(), &r.props)))
+        .map(|c| (c.size, c.bold, c.italic, c.font.to_string()))
+        .collect();
+    let of = |size: f32, bold: bool, italic: bool, font: &str| (size, bold, italic, font.to_string());
+    assert_eq!(
+        looks,
+        [
+            of(26.0, false, false, "Calibri"),
+            of(14.0, true, false, "Calibri"),
+            of(14.0, false, false, "Calibri"),
+            of(11.0, false, true, "Cambria"),
+            of(11.0, true, true, "Cambria"),
+        ]
+    );
+    // The style looks so too, for the next heading typed.
+    let style = d.styles.resolve_char(Some("Heading1"), &Default::default());
+    assert_eq!((style.size, style.bold), (14.0, true));
+}
+
+/// Our writer states one look for headings whatever the document's is, so it isn't taken for it.
+#[test]
+fn a_file_we_wrote_keeps_the_documents_own_heading_styles() {
+    let mut h = Para { kind: Kind::Heading(1), ..Default::default() };
+    h.push_text("Heading", &Fmt::default());
+    let d = model::to_doc(&Flow { blocks: vec![FBlock::Para(h)], meta: Meta::default() });
+    let look = |d: &Document| d.styles.resolve_char(Some("Heading1"), &Default::default());
+    let r = import(export(&d).as_bytes()).unwrap();
+    assert_eq!((look(&r).size, look(&r).bold, look(&r).color), (look(&d).size, look(&d).bold, look(&d).color));
+}
+
 #[test]
 fn a_style_chain_without_a_size_has_rtfs_default_size() {
     // The entries carry formatting words but no `\fs`: the style's size is RTF's 12 pt.

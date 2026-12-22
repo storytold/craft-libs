@@ -49,6 +49,10 @@ pub(super) struct Reader {
     pub(super) styles: HashMap<i32, String>,
     /// Each style's own character formatting, as its `\stylesheet` entry writes it.
     pub(super) style_defs: HashMap<i32, StyleDef>,
+    /// The style each paragraph kind looks like: the first one in the stylesheet named for it.
+    pub(super) kind_styles: Vec<(Kind, i32)>,
+    /// How those styles look ([`Self::kind_looks`]), once a paragraph needed it.
+    pub(super) looks: Option<Vec<(Kind, Fmt)>>,
     pub(super) style_cur: i32,
     pub(super) style_name: String,
     pub(super) style_def_cur: StyleDef,
@@ -547,14 +551,16 @@ impl Reader {
             p.fmt_change = Some(Box::new(model::FmtChange { mark: self.rev_mark(c.auth, c.date), old: (**old).clone() }));
         }
         // Headings, code, titles and quotes keep their style formatting implicit, in the text's
-        // formatting and in the formatting before a tracked change alike. The style is the
-        // file's when its name gave the kind (not an outline level on another style).
-        let base = if self.style_kind(&self.st) == Some(p.kind) { self.style_base(p.kind, self.st.style) } else { style_fmt(p.kind) };
+        // formatting and in the formatting before a tracked change alike. The document's style
+        // looks as the file's of that kind does, where the file says how ([`Self::kind_looks`]).
+        let look = self.kind_looks().iter().find(|(k, _)| *k == p.kind).map(|(_, f)| f.clone());
+        let filed = look.is_some();
+        let base = look.unwrap_or_else(|| style_fmt(p.kind));
         for i in &mut p.inlines {
             if let Inline::Text(_, f) = i {
-                drop_style_formatting(p.kind, &base, f);
+                drop_style_formatting(p.kind, &base, filed, f);
                 if let Some(c) = f.fmt_change.as_deref_mut() {
-                    drop_style_formatting(p.kind, &base, &mut c.old);
+                    drop_style_formatting(p.kind, &base, filed, &mut c.old);
                 }
             }
         }

@@ -6,7 +6,11 @@ impl Reader {
     pub(super) fn commit_style(&mut self) {
         let name = std::mem::take(&mut self.style_name).trim().trim_end_matches(';').trim().to_string();
         let def = std::mem::take(&mut self.style_def_cur);
+        self.looks = None;
         if self.styles.len() < 4096 {
+            if let Some(k) = named_kind(self.style_cur, &name).filter(|k| self.kind_styles.iter().all(|(o, _)| o != k)) {
+                self.kind_styles.push((k, self.style_cur));
+            }
             self.styles.insert(self.style_cur, name);
             self.style_defs.insert(self.style_cur, def);
         }
@@ -37,42 +41,46 @@ impl Reader {
         out
     }
 
-    /// The formatting a paragraph of kind `kind` in style `id` gives its runs. A style whose
-    /// entry and `\sbasedon` chain set no character formatting (a bare `{\s2 heading 2;}`) has
-    /// WordCraft's own (`style_fmt`); otherwise what the chain doesn't set is RTF's default (not
-    /// bold, not italic, 12 pt). The font alone falls back per property: WordCraft writes the code
-    /// font on each code paragraph, not in its Code entry.
-    pub(super) fn style_base(&self, kind: Kind, id: i32) -> Fmt {
-        let mut f = style_fmt(kind);
+    /// The formatting the file's style `id` gives the runs of paragraph kind `kind`. `None` for
+    /// one whose entry and `\sbasedon` chain set no character formatting (a bare
+    /// `{\s2 heading 2;}`): the kind then has WordCraft's own (`style_fmt`). What the chain
+    /// doesn't set is RTF's default (not bold, not italic, 12 pt). The font alone falls back per
+    /// property: WordCraft writes the code font on each code paragraph, not in its Code entry.
+    fn kind_look(&self, kind: Kind, id: i32) -> Option<Fmt> {
         let d = self.file_style(id);
-        if d.bold.is_some() || d.italic.is_some() || d.size.is_some() || d.font.is_some() {
-            f.bold = d.bold.unwrap_or(false);
-            f.italic = d.italic.unwrap_or(false);
-            f.size = Some(d.size.unwrap_or(12.0));
+        if d.bold.is_none() && d.italic.is_none() && d.size.is_none() && d.font.is_none() {
+            return None;
         }
+        let mut f = Fmt { bold: d.bold.unwrap_or(false), italic: d.italic.unwrap_or(false), size: Some(d.size.unwrap_or(12.0)), ..style_fmt(kind) };
         // A font is matched the way `\f` sets a run's: a monospaced one is the code font.
         if let Some(name) = d.font.and_then(|i| self.fonts.get(&i)) {
             f.code = model::is_mono(name);
             f.font = (!f.code).then(|| name.clone());
         }
-        f
+        Some(f)
+    }
+
+    /// How the file's own styles make each paragraph kind look, where it says. None in a file
+    /// whose styles all look as our writer's do: it writes those for any document, and they say
+    /// nothing of this one's.
+    pub(super) fn kind_looks(&mut self) -> &[(Kind, Fmt)] {
+        if self.looks.is_none() {
+            let mut looks: Vec<_> = self.kind_styles.iter().filter_map(|&(k, id)| Some((k, self.kind_look(k, id)?))).collect();
+            let ours = |(k, f): &(Kind, Fmt)| {
+                let w = style_fmt(*k);
+                *f == Fmt { size: w.size.or(Some(12.0)), ..w }
+            };
+            if looks.iter().all(ours) {
+                looks.clear();
+            }
+            self.looks = Some(looks);
+        }
+        self.looks.as_deref().unwrap_or_default()
     }
 
     /// The paragraph kind `st`'s style names, if it names one.
     pub(super) fn style_kind(&self, st: &St) -> Option<Kind> {
-        let name = self.styles.get(&st.style).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-        if let Some(n) = name.strip_prefix("heading").and_then(|r| r.trim().parse::<u8>().ok()) {
-            return Some(Kind::Heading(n.clamp(1, 6)));
-        }
-        if st.style != 0 {
-            match name.as_str() {
-                "title" => return Some(Kind::Title),
-                "quote" | "intense quote" => return Some(Kind::Quote),
-                "code" | "html preformatted" | "plain text" => return Some(Kind::Code),
-                _ => {}
-            }
-        }
-        None
+        self.styles.get(&st.style).and_then(|name| named_kind(st.style, name))
     }
 
     fn para_kind(&self, st: &St) -> Kind {
@@ -110,6 +118,21 @@ impl Reader {
             p.list = Some(ListInfo { ordered, level: lv, start, label, ..Default::default() });
         }
         p
+    }
+}
+
+/// The paragraph kind style `id` stands for by its name, if any.
+fn named_kind(id: i32, name: &str) -> Option<Kind> {
+    let name = name.to_ascii_lowercase();
+    if let Some(n) = name.strip_prefix("heading").and_then(|r| r.trim().parse::<u8>().ok()) {
+        return Some(Kind::Heading(n.clamp(1, 6)));
+    }
+    match name.as_str() {
+        _ if id == 0 => None,
+        "title" => Some(Kind::Title),
+        "quote" | "intense quote" => Some(Kind::Quote),
+        "code" | "html preformatted" | "plain text" => Some(Kind::Code),
+        _ => None,
     }
 }
 
@@ -157,7 +180,23 @@ pub(super) struct StyleDef {
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose
 /// formatting is `base`: a heading's or title's size and bold when they equal the style's, a
 /// quote's italic, a code run's font when it's the style's (and, as before, its size and bold).
-pub(super) fn drop_style_formatting(kind: Kind, base: &Fmt, f: &mut Fmt) {
+/// `filed`: `base` is the look the file gives the style, which the document's style takes, so
+/// all of it is dropped and text that is not bold or italic there says so.
+pub(super) fn drop_style_formatting(kind: Kind, base: &Fmt, filed: bool, f: &mut Fmt) {
+    if filed {
+        if f.size == base.size {
+            f.size = None;
+        }
+        if base.bold && !std::mem::take(&mut f.bold) {
+            f.extra.get_or_insert_with(Default::default).bold = Some(false);
+        }
+        if base.italic && !std::mem::take(&mut f.italic) {
+            f.extra.get_or_insert_with(Default::default).italic = Some(false);
+        }
+        if kind != Kind::Code {
+            return;
+        }
+    }
     match kind {
         Kind::Heading(_) | Kind::Title => {
             if f.size.is_some() && f.size == base.size {
@@ -168,8 +207,10 @@ pub(super) fn drop_style_formatting(kind: Kind, base: &Fmt, f: &mut Fmt) {
             }
         }
         Kind::Code => {
-            f.size = None;
-            f.bold = false;
+            if !filed {
+                f.size = None;
+                f.bold = false;
+            }
             let same_font = match (&f.font, &base.font) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 (a, b) => a.is_none() && b.is_none(),

@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-rtf: headings of RTF files look as the file says
+
+- Opening an RTF file from Word or LibreOffice gives headings, titles, quotes and code paragraphs the size, bold, italic and font of the file's own styles. They took WordCraft's instead: a 14-point bold heading became a 20-point one that was not bold.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
