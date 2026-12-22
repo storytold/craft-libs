@@ -613,6 +613,26 @@ fn word(a: &[MNode]) -> bool {
     matches!(a, [MNode::Run(r)] if r.text.chars().count() > 1 && r.text.chars().all(char::is_alphabetic))
 }
 
+/// `t` in the letters a `mathvariant` other than `normal` and `italic` shows (`double-struck` R is
+/// ℝ). The linear format has no other form for them, and newer MathML writes these letters too.
+fn in_variant(t: &str, variant: &str) -> String {
+    let variant = variant.trim().to_ascii_lowercase();
+    let scr = [
+        ("double-struck", MScr::DoubleStruck),
+        ("script", MScr::Script),
+        ("fraktur", MScr::Fraktur),
+        ("sans-serif", MScr::SansSerif),
+        ("monospace", MScr::Monospace),
+    ]
+    .into_iter()
+    .find_map(|(name, scr)| variant.contains(name).then_some(scr));
+    let bold = variant.contains("bold");
+    if !bold && scr.is_none() {
+        return t.to_string();
+    }
+    t.chars().map(|c| math_alnum(c, bold, variant.contains("italic"), scr.unwrap_or(MScr::Roman))).collect()
+}
+
 fn elem(e: &El, depth: usize, budget: &mut usize) -> Arg {
     if depth > MAX_DEPTH || *budget == 0 {
         return Vec::new();
@@ -626,7 +646,7 @@ fn elem(e: &El, depth: usize, budget: &mut usize) -> Arg {
             if t.is_empty() {
                 return Vec::new();
             }
-            let mut r = MRun::new(t);
+            let mut r = MRun::new(in_variant(t, e.attr("mathvariant").unwrap_or_default()));
             if local(&e.name) == "mi" && e.attr("mathvariant") == Some("normal") && t.chars().count() == 1 {
                 r.sty = Some(MSty::Plain);
             }
@@ -951,6 +971,31 @@ mod tests {
         // Hostile nesting is bounded.
         let deep = format!("<math>{}<mi>x</mi>{}</math>", "<mrow>".repeat(5000), "</mrow>".repeat(5000));
         assert!(pasted(&deep).len() <= 1);
+    }
+
+    /// Bold vectors, ℝ and script letters were read as plain letters.
+    #[test]
+    fn a_math_variant_gives_its_letters() {
+        for (variant, text, want) in [
+            ("bold", "F", "𝐅"),
+            ("bold-italic", "x", "𝒙"),
+            ("double-struck", "R", "ℝ"),
+            ("script", "L", "ℒ"),
+            ("bold-script", "L", "𝓛"),
+            ("fraktur", "g", "𝔤"),
+            ("sans-serif", "T", "𝖳"),
+            ("sans-serif-bold-italic", "T", "𝙏"),
+            ("monospace", "a", "𝚊"),
+            ("bold", "α", "𝛂"),
+            // Plain and italic letters, and characters without another form, stay.
+            ("normal", "d", "d"),
+            ("italic", "x", "x"),
+            ("bold", "+", "+"),
+        ] {
+            let html = format!("<math><mi mathvariant='{variant}'>{text}</mi></math>");
+            assert_eq!(pasted(&html).first().map(|g| g.0.as_str()), Some(want), "{html}");
+        }
+        assert_eq!(pasted("<math><mn mathvariant='bold'>10</mn></math>").first().map(|g| g.0.as_str()), Some("𝟏𝟎"));
     }
 
     #[test]

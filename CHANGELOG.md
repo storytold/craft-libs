@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-math: bold, script and double-struck letters in MathML
+
+- Import: a `mathvariant` such as `bold`, `double-struck`, `script`, `fraktur`, `sans-serif` or `monospace` gives the letters it shows (`𝐅`, `ℝ`, `ℒ`). It was ignored, so a bold vector and ℝ were plain letters.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
