@@ -992,22 +992,25 @@ fn with_current_tabs(doc: &Document, k: &craft_wordmodel::kept::KeptXml) -> std:
         format!("<{el}>{kept}</{el}>")
     };
     let mut styles = Styles::default();
-    styles.read(format!("<x>{}{}</x>", section("office:styles", "common"), section("office:automatic-styles", "sauto:")).as_bytes(), false);
-    styles.read(format!("<x>{}</x>", section("office:automatic-styles", "auto:")).as_bytes(), true);
-    for (key, def) in &mut defs {
-        let Some(name) = key.strip_prefix("auto:").or_else(|| key.strip_prefix("sauto:")) else { continue };
-        let look = styles.para(name);
-        let Some(id) = look.named.as_deref().map(style_id).filter(|id| changed.contains(id)) else { continue };
-        let (Some(mut tabs), Some((from, to))) = (look.tabs, super::kept::element(def, "style:tab-stops")) else { continue };
-        // Its own stops, told from the named style's as the import does; then the list they make now.
-        let ((was, _), (_, indent)) = (gives(then, &id), gives(&doc.styles, &id));
-        let (from_then, from_now) = if relative { (look.tab_origin, look.spacing.left.unwrap_or(indent)) } else { (0.0, 0.0) };
-        tabs.iter_mut().for_each(|t| t.pos = (t.pos + from_then).clamp(-1584.0, 1584.0));
-        super::import::replace_tabs(&was, &mut tabs);
-        tabs.iter_mut().for_each(|t| t.pos = (t.pos - from_now).clamp(-1584.0, 1584.0));
-        let list = super::writer::style_tabs(&doc.styles, &id, relative, look.spacing.left, &tabs, false);
-        if let (Some(head), Some(tail)) = (def.get(..from), def.get(to..)) {
-            *def = format!("{head}{list}{tail}").into();
+    styles.read(format!("<x>{}</x>", section("office:styles", "common")).as_bytes(), false);
+    // The automatic styles of styles.xml, then those of content.xml, which may have the same names
+    // (§19.502.2): each file's are looked up before the next one's are read over them.
+    for (group, content) in [("sauto:", false), ("auto:", true)] {
+        styles.read(format!("<x>{}</x>", section("office:automatic-styles", group)).as_bytes(), content);
+        for (key, def) in &mut defs {
+            let Some(look) = key.strip_prefix(group).map(|name| styles.para(name)) else { continue };
+            let Some(id) = look.named.as_deref().map(style_id).filter(|id| changed.contains(id)) else { continue };
+            let (Some(mut tabs), Some((from, to))) = (look.tabs, super::kept::element(def, "style:tab-stops")) else { continue };
+            // Its own stops, told from the named style's as the import does; then the list they make now.
+            let ((was, _), (_, indent)) = (gives(then, &id), gives(&doc.styles, &id));
+            let (from_then, from_now) = if relative { (look.tab_origin, look.spacing.left.unwrap_or(indent)) } else { (0.0, 0.0) };
+            tabs.iter_mut().for_each(|t| t.pos = (t.pos + from_then).clamp(-1584.0, 1584.0));
+            super::import::replace_tabs(&was, &mut tabs);
+            tabs.iter_mut().for_each(|t| t.pos = (t.pos - from_now).clamp(-1584.0, 1584.0));
+            let list = super::writer::style_tabs(&doc.styles, &id, relative, look.spacing.left, &tabs, false);
+            if let (Some(head), Some(tail)) = (def.get(..from), def.get(to..)) {
+                *def = format!("{head}{list}{tail}").into();
+            }
         }
     }
     defs
