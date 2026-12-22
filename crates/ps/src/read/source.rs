@@ -31,15 +31,21 @@ pub enum Dec {
         state: Box<miniz_oxide::inflate::stream::InflateState>,
         pending: Vec<u8>,
     },
-    SubFile {
-        eod: Vec<u8>,
-        count: usize,
-        left: Option<usize>,
-        skip_on_pop: bool,
-        window: VecDeque<u8>,
-    },
+    SubFile(SubFileState),
     /// JPEG data: only images take it (whole, as it is).
     Dct,
+}
+
+#[derive(Default)]
+pub struct SubFileState {
+    eod: Vec<u8>,
+    /// KMP longest proper prefix-suffix lengths for `eod`.
+    lps: Vec<usize>,
+    /// Length of the longest prefix of `eod` matching the current stream suffix (`0..eod.len()`).
+    matched: usize,
+    count: usize,
+    left: Option<usize>,
+    skip_on_pop: bool,
 }
 
 pub enum Kind {
@@ -159,7 +165,7 @@ impl Sources {
     }
 
     pub fn is_subfile_filter(&self, id: usize) -> bool {
-        self.list.get(id).is_some_and(|source| matches!(&source.kind, Kind::Filter { dec: Dec::SubFile { skip_on_pop: true, .. }, .. }))
+        self.list.get(id).is_some_and(|source| matches!(&source.kind, Kind::Filter { dec: Dec::SubFile(st), .. } if st.skip_on_pop))
     }
 
     pub fn read(&mut self, id: usize) -> Option<u8> {
@@ -331,15 +337,14 @@ impl Sources {
                 Dec::Flate { state: miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Zlib), pending: Vec::new() }
             }
             b"DCTDecode" | b"DCT" => Dec::Dct,
-            b"SubFileDecode" => Dec::SubFile {
-                eod: p.eod_string.clone(),
-                count: p.eod_count,
+            b"SubFileDecode" => {
+                let (eod, lps, owned) = build_subfile_matcher(&p.eod_string, max_owned)?;
                 // A byte count; with no count and no end string, everything passes through.
-                left: (p.eod_string.is_empty() && p.eod_count > 0).then_some(p.eod_count),
-                skip_on_pop: true,
-                window: VecDeque::new(),
-            },
-            b"NullEncode" => Dec::SubFile { eod: Vec::new(), count: 0, left: None, skip_on_pop: false, window: VecDeque::new() },
+                let left = (eod.is_empty() && p.eod_count > 0).then_some(p.eod_count);
+                let dec = Dec::SubFile(SubFileState { eod, lps, matched: 0, count: p.eod_count, left, skip_on_pop: true });
+                return Ok((Source::of(Kind::Filter { up, dec, out: VecDeque::new(), done: false, produced: 0 }), owned));
+            }
+            b"NullEncode" => Dec::SubFile(SubFileState::default()),
             b"ReusableStreamDecode" => {
                 // Reads its data when made, and can be read again (`resetfile`, positions).
                 let mut data = Vec::new();
@@ -508,58 +513,14 @@ impl Sources {
                     None => more = false,
                 },
             },
-            Dec::SubFile { eod, count, left, window, .. } => {
-                let (eod, mut count, mut left, mut window) = (eod.clone(), *count, *left, window.clone());
-                if let Some(n) = left.as_mut() {
-                    if *n == 0 {
-                        more = false;
-                    } else if let Some(c) = self.read_depth(up, depth + 1) {
-                        *n -= 1;
-                        produced.push(c);
-                    } else {
-                        more = false;
-                    }
-                } else if eod.is_empty() {
-                    match self.read_depth(up, depth + 1) {
-                        Some(c) => produced.push(c),
-                        None => more = false,
-                    }
-                } else {
-                    while produced.is_empty() && more {
-                        let Some(c) = self.read_depth(up, depth + 1) else {
-                            produced.extend(window.drain(..));
-                            more = false;
-                            break;
-                        };
-                        window.push_back(c);
-                        if window.len() >= eod.len() && window.iter().skip(window.len() - eod.len()).eq(eod.iter()) {
-                            if count == 0 {
-                                let keep = window.len() - eod.len();
-                                produced.extend(window.drain(..keep));
-                                window.clear();
-                                more = false;
-                                break;
-                            }
-                            count -= 1;
-                            if count == 0 {
-                                // Positive EODCount includes the Nth terminating occurrence.
-                                produced.extend(window.drain(..));
-                                more = false;
-                                break;
-                            }
-                        }
-                        while window.len() > eod.len() {
-                            if let Some(b) = window.pop_front() {
-                                produced.push(b);
-                            }
-                        }
-                    }
-                }
-                if let Some(Source { kind: Kind::Filter { dec: Dec::SubFile { count: c, left: l, window: w, .. }, .. }, .. }) = self.list.get_mut(id)
-                {
-                    *c = count;
-                    *l = left;
-                    *w = window;
+            Dec::SubFile(_) => {
+                let mut st = match self.list.get_mut(id).map(|s| &mut s.kind) {
+                    Some(Kind::Filter { dec: Dec::SubFile(st), .. }) => std::mem::take(st),
+                    _ => SubFileState::default(),
+                };
+                more = self.fill_subfile(up, depth, &mut st, &mut produced);
+                if let Some(Source { kind: Kind::Filter { dec: Dec::SubFile(slot), .. }, .. }) = self.list.get_mut(id) {
+                    *slot = st;
                 }
             }
             Dec::Flate { .. } | Dec::Lzw { .. } => {
@@ -633,6 +594,70 @@ impl Sources {
         }
         out.extend(predicted);
         more
+    }
+
+    fn fill_subfile(&mut self, up: usize, depth: usize, st: &mut SubFileState, produced: &mut Vec<u8>) -> bool {
+        if let Some(n) = st.left.as_mut() {
+            if *n == 0 {
+                return false;
+            }
+            if let Some(c) = self.read_depth(up, depth + 1) {
+                *n -= 1;
+                produced.push(c);
+                return true;
+            }
+            return false;
+        }
+        if st.eod.is_empty() {
+            return match self.read_depth(up, depth + 1) {
+                Some(c) => {
+                    produced.push(c);
+                    true
+                }
+                None => false,
+            };
+        }
+        if st.count > 0 {
+            let Some(c) = self.read_depth(up, depth + 1) else {
+                return false;
+            };
+            produced.push(c);
+            st.matched = kmp_advance(&st.eod, &st.lps, st.matched, c);
+            if st.matched == st.eod.len() {
+                st.count -= 1;
+                if st.count == 0 {
+                    st.matched = 0;
+                    return false;
+                }
+                st.matched = st.lps.last().copied().unwrap_or(0);
+            }
+            return true;
+        }
+        while produced.is_empty() {
+            let Some(c) = self.read_depth(up, depth + 1) else {
+                if !self.exhausted {
+                    produced.extend_from_slice(st.eod.get(..st.matched).unwrap_or(&[]));
+                }
+                st.matched = 0;
+                return false;
+            };
+            let prev = st.matched;
+            st.matched = kmp_advance(&st.eod, &st.lps, prev, c);
+            if st.matched == st.eod.len() {
+                st.matched = 0;
+                return false;
+            }
+            if st.matched == 0 {
+                produced.extend_from_slice(st.eod.get(..prev).unwrap_or(&[]));
+                produced.push(c);
+            } else {
+                // `eod[..st.matched]` stays held as the live prefix match; the bytes ahead of
+                // it in `eod[..prev] ++ [c]` can no longer match and are emitted now.
+                let emit = prev + 1 - st.matched;
+                produced.extend_from_slice(st.eod.get(..emit).unwrap_or(&[]));
+            }
+        }
+        true
     }
 
     /// The JPEG a DCTDecode filter reads: through its end marker when it sits on the program
@@ -731,6 +756,52 @@ impl Sources {
             None => -1,
         }
     }
+}
+
+/// Build the retained EOD pattern and KMP prefix table for a SubFileDecode filter.
+fn build_subfile_matcher(eod_string: &[u8], max_owned: usize) -> Result<(Vec<u8>, Vec<usize>, usize), String> {
+    if eod_string.is_empty() {
+        return Ok((Vec::new(), Vec::new(), 0));
+    }
+    let m = eod_string.len();
+    let lps_bytes = m.checked_mul(std::mem::size_of::<usize>()).ok_or_else(|| "out of memory".to_string())?;
+    let owned = m.checked_add(lps_bytes).ok_or_else(|| "out of memory".to_string())?;
+    if owned > max_owned {
+        return Err("out of memory".into());
+    }
+    let mut eod = Vec::new();
+    eod.try_reserve_exact(m).map_err(|_| "out of memory")?;
+    eod.extend_from_slice(eod_string);
+    let mut lps = Vec::new();
+    lps.try_reserve_exact(m).map_err(|_| "out of memory")?;
+    lps.resize(m, 0);
+    let mut len = 0usize;
+    let mut i = 1usize;
+    while i < m {
+        if eod.get(i) == eod.get(len) {
+            len += 1;
+            if let Some(slot) = lps.get_mut(i) {
+                *slot = len;
+            }
+            i += 1;
+        } else if len > 0 {
+            len = lps.get(len - 1).copied().unwrap_or(0);
+        } else {
+            i += 1;
+        }
+    }
+    Ok((eod, lps, owned))
+}
+
+/// Advance a streaming KMP match state by one byte.
+fn kmp_advance(eod: &[u8], lps: &[usize], mut matched: usize, c: u8) -> usize {
+    while matched > 0 && eod.get(matched) != Some(&c) {
+        matched = lps.get(matched - 1).copied().unwrap_or(0);
+    }
+    if eod.get(matched) == Some(&c) {
+        matched += 1;
+    }
+    matched
 }
 
 /// Undo a predictor on newly decoded bytes (`last`: no more will come).
@@ -863,6 +934,11 @@ mod tests {
         let id = sources.add(Source::bytes(vec![b'x'; 10]));
         let (_, owned) = sources.filter(id, b"ReusableStreamDecode", &FilterParams::default(), 10).unwrap();
         assert_eq!(owned, 10);
+
+        let eod = FilterParams { eod_string: vec![b'a'; 64], ..Default::default() };
+        assert!(matches!(sources.filter(id, b"SubFileDecode", &eod, 64), Err(e) if e == "out of memory"));
+        let (_, owned) = sources.filter(id, b"SubFileDecode", &eod, usize::MAX).unwrap();
+        assert!(owned > eod.eod_string.len());
     }
 
     #[test]
@@ -895,6 +971,61 @@ mod tests {
         let f = add_filter(&mut s, id, b"SubFileDecode", &p);
         assert_eq!(all(&mut s, f), b"aEND");
         assert_eq!(all(&mut s, id), b"tailENDrest");
+    }
+
+    #[test]
+    fn subfiledecode_matches_overlapping_and_partial_prefix_eods() {
+        // Partial-match fallback into a shorter prefix (`abab` + `a` shifts to `aba`, emitting `ab`).
+        let mut s = Sources::default();
+        let id = s.add(Source::bytes(b"abxabababczzz".to_vec()));
+        let p = FilterParams { eod_string: b"ababc".to_vec(), ..Default::default() };
+        let f = add_filter(&mut s, id, b"SubFileDecode", &p);
+        assert_eq!(all(&mut s, f), b"abxab");
+        assert_eq!(all(&mut s, id), b"zzz");
+
+        // Repeated leading byte shifts by one on mismatch.
+        let id = s.add(Source::bytes(b"aaab!".to_vec()));
+        let p = FilterParams { eod_string: b"aab".to_vec(), ..Default::default() };
+        let f = add_filter(&mut s, id, b"SubFileDecode", &p);
+        assert_eq!(all(&mut s, f), b"a");
+        assert_eq!(all(&mut s, id), b"!");
+
+        // EOF during a partial match flushes all held prefix bytes.
+        let id = s.add(Source::bytes(b"abab".to_vec()));
+        let p = FilterParams { eod_string: b"ababc".to_vec(), ..Default::default() };
+        let f = add_filter(&mut s, id, b"SubFileDecode", &p);
+        assert_eq!(all(&mut s, f), b"abab");
+
+        // Positive EODCount counts overlapping occurrences and includes the terminating match.
+        let id = s.add(Source::bytes(b"ababaX".to_vec()));
+        let p = FilterParams { eod_count: 2, eod_string: b"aba".to_vec(), ..Default::default() };
+        let f = add_filter(&mut s, id, b"SubFileDecode", &p);
+        assert_eq!(all(&mut s, f), b"ababa");
+        assert_eq!(all(&mut s, id), b"X");
+
+        // Single-byte EOD marker.
+        let id = s.add(Source::bytes(b"abXc".to_vec()));
+        let p = FilterParams { eod_string: b"X".to_vec(), ..Default::default() };
+        let f = add_filter(&mut s, id, b"SubFileDecode", &p);
+        assert_eq!(all(&mut s, f), b"ab");
+        assert_eq!(all(&mut s, id), b"c");
+    }
+
+    #[test]
+    fn subfiledecode_handles_long_repetitive_eod_without_quadratic_work() {
+        let mut eod = vec![b'a'; 32_767];
+        eod.push(b'b');
+        let mut data = vec![b'a'; 65_536];
+        data.push(b'b');
+        data.extend_from_slice(b"tail");
+        let mut s = Sources::default();
+        let id = s.add(Source::bytes(data));
+        let p = FilterParams { eod_string: eod, ..Default::default() };
+        let f = add_filter(&mut s, id, b"SubFileDecode", &p);
+        let got = all(&mut s, f);
+        assert_eq!(got.len(), 65_536 - 32_767);
+        assert!(got.iter().all(|&b| b == b'a'));
+        assert_eq!(all(&mut s, id), b"tail");
     }
 
     fn ascii85(data: &[u8]) -> String {

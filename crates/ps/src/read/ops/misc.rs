@@ -236,10 +236,11 @@ pub fn eexec(ip: &mut Interp) -> R {
 pub fn filter(ip: &mut Interp) -> R {
     let fname = ip.pop_name()?;
     let mut params = FilterParams { early_change: true, ..Default::default() };
+    let mut subfile_eod = None;
     if fname == b"SubFileDecode" {
         let eod = ip.pop()?;
-        params.eod_string = match eod {
-            Obj::Str(s, _) => s.bytes(),
+        subfile_eod = match eod {
+            Obj::Str(s, _) => Some(s),
             _ => return err("typecheck"),
         };
         params.eod_count = ip.pop_usize()?;
@@ -286,9 +287,17 @@ pub fn filter(ip: &mut Interp) -> R {
         return ip.push(Obj::File(id));
     }
     // Reserve the retained source record before constructing any filter-owned buffers. The
-    // filter separately checks its predictor/reusable-stream storage against the remaining cap.
+    // filter separately checks its predictor/reusable-stream/subfile storage against the remaining cap.
     ip.alloc(crate::read::interp::SOURCE_BYTES)?;
     let max_owned = ip.limits.memory.saturating_sub(ip.memory);
+    if let Some(eod) = subfile_eod {
+        ip.charge_bytes(eod.len)?;
+        if eod.len > max_owned {
+            ip.warnings.push("out of memory".into());
+            return err("ioerror");
+        }
+        params.eod_string = eod.bytes();
+    }
     match ip.srcs.filter(up, &fname, &params, max_owned) {
         Ok((source, owned_bytes)) => {
             ip.alloc(owned_bytes)?;
