@@ -222,7 +222,8 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
-    /// The level last sent to a window that no `show_viewport` builds (the root); it keeps it until another is sent.
+    /// The level a [`WindowAction`] last sent to the window. A window that no `show_viewport` builds (the root) keeps it
+    /// until another is sent; for one that is built, `stood_at` counts.
     told_level: Option<egui::WindowLevel>,
     /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
     /// level. `None` while the window is hidden.

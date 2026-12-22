@@ -625,18 +625,25 @@ impl WindowHost {
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
     }
 
-    /// Whether the desktop point `desktop` lies on `viewport`'s window, its title bar and frame included: within the
-    /// outer rect the window last reported, or its inner rect where it reported no finite outer one.
-    pub(crate) fn desktop_on(&self, viewport: ViewportId, desktop: Pos2) -> bool {
-        PerViewport::<Record>::with(&self.ctx, viewport, |record| {
-            let facts = record.facts?;
-            let outer = facts.outer.filter(|outer| outer.min.is_finite() && outer.max.is_finite());
-            match (facts.inner, outer) {
-                (Some(inner), Some(outer)) => Some(inner.union(outer)),
-                (inner, outer) => inner.or(outer),
-            }
-        })
-        .is_some_and(|rect| rect.contains(desktop))
+    /// The desktop point `desktop`, in `viewport`'s points as [`Self::desktop_in`] takes it, in the space all the app's
+    /// windows share ([`desktop_scale_of`]): the place where `viewport`'s window has that point.
+    pub(crate) fn to_shared(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        Some(desktop * desktop_scale_of(&self.ctx, &facts))
+    }
+
+    /// Whether `viewport`'s window holds the point `place` of the space all the app's windows share
+    /// ([`Self::to_shared`]), by the rects the window last reported at its own scale: its content, and with `framed` also
+    /// its title bar and frame, where it reported a finite outer rect.
+    pub(crate) fn holds(&self, viewport: ViewportId, place: Pos2, framed: bool) -> bool {
+        let Some(facts) = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts) else { return false };
+        let outer = facts.outer.filter(|outer| framed && outer.min.is_finite() && outer.max.is_finite());
+        let rect = match (facts.inner, outer) {
+            (Some(inner), Some(outer)) => Some(inner.union(outer)),
+            (inner, outer) => inner.or(outer),
+        };
+        let scale = desktop_scale_of(&self.ctx, &facts);
+        rect.is_some_and(|rect| Rect::from_min_max(rect.min * scale, rect.max * scale).contains(place))
     }
 
     /// The native pointer in this window's coordinates, using the window's scale when the system gave pixels.

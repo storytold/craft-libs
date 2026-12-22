@@ -5237,7 +5237,19 @@ fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimi
     bed.frame(vec![]);
     bed.frame(vec![]);
     assert!(bed.foreign.get().is_some(), "the menu's window shows the main window over the palette at the row");
-    bed.windows.own_info(window, ViewportInfo { minimized: Some(true), ..bed.windows.facts(window) });
+    // The menu's window reports the same place in points of another scale.
+    let facts = bed.windows.facts(window);
+    let halved = |rect: Option<Rect>| rect.map(|rect| Rect::from_min_max(rect.min * 0.5, rect.max * 0.5));
+    let scaled = ViewportInfo {
+        inner_rect: halved(facts.inner_rect),
+        outer_rect: halved(facts.outer_rect),
+        native_pixels_per_point: Some(2.0),
+        ..facts.clone()
+    };
+    bed.windows.own_info(window, scaled);
+    bed.frame(vec![]);
+    assert!(bed.foreign.get().is_some(), "at another scale the menu's window still lies over the palette at the row");
+    bed.windows.own_info(window, ViewportInfo { minimized: Some(true), ..facts });
     bed.frame(vec![]);
     bed.frame(vec![]);
     assert_eq!(bed.foreign.get(), None, "with the menu's window minimized, the palette covers the main window at the row");
@@ -5252,38 +5264,67 @@ fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimi
 fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
     let levels = [WindowLevel::Normal, WindowLevel::Palette, WindowLevel::AlwaysOnTop];
     let top = |level| level != WindowLevel::Normal;
-    // The main window's level is set twice, so it follows the last one sent.
+    let at = Rect::from_min_size(Pos2::splat(100.0), Vec2::splat(200.0));
+    // The main window's level is set twice, so it follows the last one sent; raising it keeps its level.
     for before in levels {
         for main in levels {
             for tool in levels {
-                let (over_main, over_tool) = foreign_pointers(before, main, tool);
-                let case = format!("main window {before:?} then {main:?}, tool window {tool:?}");
-                assert_eq!(over_main, top(main) || !top(tool), "the main window gets the pointer: {case}");
-                assert_eq!(over_tool, top(tool) || !top(main), "the tool window gets the pointer: {case}");
+                for raise in [false, true] {
+                    let mut actions = vec![WindowAction::SetLevel(before), WindowAction::SetLevel(main)];
+                    actions.extend(raise.then_some(WindowAction::Raise));
+                    let (over_main, over_tool) = foreign_pointers(Os::Linux, actions, tool, at, 1.0);
+                    let case = format!("main window {before:?} then {main:?}, raised: {raise}, tool window {tool:?}");
+                    assert_eq!(over_main, top(main) || !top(tool), "the main window gets the pointer: {case}");
+                    assert_eq!(over_tool, top(tool) || !top(main), "the tool window gets the pointer: {case}");
+                }
             }
         }
     }
 }
 
-/// Whether the main window, set to the level `before` and then `main`, and a window opened at the level `tool` over it
-/// each get the pointer of a drag from a palette beside them, at a point both hold.
-fn foreign_pointers(before: WindowLevel, main: WindowLevel, tool: WindowLevel) -> (bool, bool) {
-    let windows = Windows::with(InstallSpec::new(
-        ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux)),
-        Arc::new(FakeSystem::new()),
-    ));
-    let info =
-        |rect: Rect, focused| ViewportInfo { focused: Some(focused), inner_rect: Some(rect), outer_rect: Some(rect), ..ViewportInfo::default() };
-    let main_at = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
-    let tool_at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(200.0));
+/// Windows on monitors of different scales are compared where they lie on the desktop: outside macOS each reports its
+/// place in points of its own scale, so a palette's points may hold the drag's point where its window does not, and
+/// the other way round. On macOS all windows report the same points.
+#[trial]
+fn a_palette_at_another_scale_covers_the_main_window_where_it_lies() {
+    // The drag is over the main window, at scale 1, at (200, 200).
+    let halved = Rect::from_min_size(Pos2::splat(50.0), Vec2::splat(100.0));
+    let beside = Rect::from_min_size(Pos2::splat(120.0), Vec2::splat(200.0));
+    for (os, at, scale, covers) in [
+        (Os::Windows, halved, 2.0, true),
+        (Os::Windows, beside, 2.0, false),
+        (Os::Windows, halved, 1.0, false),
+        (Os::Windows, beside, 1.0, true),
+        (Os::Mac, halved, 2.0, false),
+        (Os::Mac, beside, 2.0, true),
+    ] {
+        let (over_main, _) = foreign_pointers(os, Vec::new(), WindowLevel::Palette, at, scale);
+        assert_eq!(over_main, !covers, "{os:?}: a palette reported at {at:?} at scale {scale}");
+    }
+}
+
+/// Whether the main window, after `actions` on it, and a window opened at the level `tool`, which reports its place as
+/// `tool_at` at the scale `tool_scale`, each get the pointer of a drag from a palette beside them, at (200, 200) of the
+/// main window.
+fn foreign_pointers(os: Os, actions: Vec<WindowAction>, tool: WindowLevel, tool_at: Rect, tool_scale: f32) -> (bool, bool) {
+    let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let info = |rect: Rect, scale, focused| ViewportInfo {
+        focused: Some(focused),
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(scale),
+        ..ViewportInfo::default()
+    };
     let source_at = Rect::from_min_size(Pos2::new(600.0, 0.0), Vec2::splat(200.0));
-    windows.root_info(info(main_at, true));
+    windows.root_info(info(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0)), 1.0, true));
     let got = Cell::new((false, false));
     let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
-    let frame = |set: Option<WindowLevel>| {
+    let frame = |action: Option<WindowAction>| {
+        let action = RefCell::new(action);
         let out = windows.frame(vec![], vec![], |ui| {
-            if let Some(level) = set {
-                WindowHost::of(ui.ctx()).act(ViewportId::ROOT, WindowAction::SetLevel(level));
+            if let Some(action) = action.borrow_mut().take() {
+                assert!(WindowHost::of(ui.ctx()).act(ViewportId::ROOT, action), "the platform takes the action");
             }
             Palette::new("tool", Some(WindowSpec::tool().level(tool))).show(ui, |_, _| {});
             Palette::new("source", Some(WindowSpec::tool())).show(ui, |ui, _| {
@@ -5301,19 +5342,20 @@ fn foreign_pointers(before: WindowLevel, main: WindowLevel, tool: WindowLevel) -
     };
     frame(None);
     let (tool_window, source) = ids.get();
-    windows.own_info(tool_window, info(tool_at, false));
-    windows.own_info(source, info(source_at, false));
-    for set in [None, Some(before), None, Some(main), None] {
-        frame(set);
-    }
-    let from = Pos2::new(100.0, 100.0);
-    let both = tool_at.center() - source_at.min.to_vec2();
-    for events in [vec![moved(from)], vec![press(from)], vec![moved(from - Vec2::splat(20.0))], vec![moved(both)], vec![]] {
-        if !events.is_empty() {
-            windows.send(source, events);
-        }
+    windows.own_info(tool_window, info(tool_at, tool_scale, false));
+    windows.own_info(source, info(source_at, 1.0, false));
+    frame(None);
+    for action in actions {
+        frame(Some(action));
         frame(None);
     }
+    let from = Pos2::new(100.0, 100.0);
+    let over = Pos2::new(200.0, 200.0) - source_at.min.to_vec2();
+    for event in [moved(from), press(from), moved(from - Vec2::splat(20.0)), moved(over)] {
+        windows.send(source, vec![event]);
+        frame(None);
+    }
+    frame(None);
     frame(None);
     got.get()
 }
