@@ -624,11 +624,11 @@ fn a_spot_that_hides_the_art_under_it_in_its_group_is_no_overlap() {
     ];
     let source = drawn(&inks, &pages);
     let (out, report) = flattened(&source, overlaps_to_process());
-    for page in 0..pages.len() {
+    for (page, (_, found)) in report.regions.iter().enumerate() {
         // Where both paint, and where only the top one does.
         let [both, top] = values(&out, page, &inks, [(50, 50), (80, 50)]);
         assert_eq!(both, top, "page {page}");
-        assert_eq!(report.regions[page].1.spots.regions, 0, "page {page}");
+        assert_eq!(found.spots.regions, 0, "page {page}");
     }
 }
 
