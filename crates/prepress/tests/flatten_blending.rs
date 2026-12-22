@@ -21,7 +21,9 @@ use craft_prepress::flatten::{
     BlendMode, FillItem, FillRule, FlattenOptions, FlattenPagesOptions, FlattenSettings, GradientGeometry, GroupItem, ImageItem, ImageSpace, Item,
     Mask, MaskKind, OverLimit, Paint, flatten_pages,
 };
-use craft_prepress::{Blending, CmsConversion, InkColor, InkId, InkSet, Options, Overprint, Plates, plates, plates_in_bands_with, plates_with};
+use craft_prepress::{
+    Alternate, Blending, CmsConversion, Ink, InkColor, InkId, InkSet, Options, Overprint, Plates, Spot, plates, plates_in_bands_with, plates_with,
+};
 use craft_testkit::rng::XorShift64;
 
 use super::flatten_policy::{CELL, inks};
@@ -253,24 +255,33 @@ fn an_overprinting_picture_at_an_opacity_leaves_the_ink_under_it() {
     assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() <= TOLERANCE), "{got:?}, expected {want:?}");
 }
 
-/// A soft mask blends as on the live page's plates, which leave it as it was.
+/// A soft mask blends as on the live page's plates, which leave it as it was: Difference acts on the
+/// spots in it.
 #[test]
 fn the_content_of_a_soft_mask_blends_with_the_paper_in_both_modes() {
-    let inks = inks(1);
-    let id = |i: usize| inks.iter().nth(i).unwrap().0;
-    let all = || Rect::new(10.0, 10.0, 90.0, 90.0).to_path(0.1);
-    let fill = |id, tint| {
-        let paint = Paint::Solid(InkColor::Tints(vec![(id, tint)]));
-        Item::Fill(FillItem { path: all(), rule: FillRule::NonZero, paint, overprint: Overprint::default() })
+    let mut inks = InkSet::new();
+    let dark = inks.add(Ink::Spot(Spot { name: "Dark".into(), alternate: Alternate::Cmyk([0.0, 0.0, 0.0, 1.0]), solidity: None })).unwrap();
+    let process: Vec<InkId> = inks.iter().map(|(id, _)| id).take(4).collect();
+    let fill = |tints| {
+        let path = Rect::new(10.0, 10.0, 90.0, 90.0).to_path(0.1);
+        Item::Fill(FillItem { path, rule: FillRule::NonZero, paint: Paint::Solid(InkColor::Tints(tints)), overprint: Overprint::default() })
     };
-    let group = |blend, isolated, mask, child| {
-        let children = vec![child];
-        GroupItem { opacity: 1.0, blend, isolated, knockout: false, clip: None, clip_rule: FillRule::NonZero, mask, actual_text: None, children }
+    let group = |blend, isolated, mask, children| GroupItem {
+        opacity: 1.0,
+        blend,
+        isolated,
+        knockout: false,
+        clip: None,
+        clip_rule: FillRule::NonZero,
+        mask,
+        actual_text: None,
+        children,
     };
-    let mut content = group(BlendMode::Normal, true, None, fill(id(4), 0.9));
-    content.children.push(Item::Group(group(BlendMode::Difference, false, None, fill(id(4), 0.3))));
-    let mask = Mask { kind: MaskKind::Luminosity, group: content, backdrop: None, transfer: None };
-    let source = pdf(&[Item::Group(group(BlendMode::Normal, false, Some(Box::new(mask)), fill(id(1), 1.0)))], &inks);
+    // Full process inks over none leave none in Difference, so only the spot counts.
+    let over = fill(process.iter().map(|id| (*id, 1.0)).chain([(dark, 0.3)]).collect());
+    let content = vec![fill(vec![(dark, 0.9)]), Item::Group(group(BlendMode::Difference, false, None, vec![over]))];
+    let mask = Mask { kind: MaskKind::Luminosity, group: group(BlendMode::Normal, true, None, content), backdrop: None, transfer: None };
+    let source = pdf(&[Item::Group(group(BlendMode::Normal, false, Some(Box::new(mask)), vec![fill(vec![(process[1], 1.0)])]))], &inks);
     let [paper, page_group] = [Blending::OnPaper, Blending::PageGroup].map(|blending| {
         let settings = FlattenSettings { blending, ..FlattenSettings::default() };
         let (out, _) = flatten_pages(&source, &FlattenPagesOptions { settings, ..FlattenPagesOptions::default() }, &mut |_, _| {}).unwrap();
