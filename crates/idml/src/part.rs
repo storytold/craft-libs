@@ -143,3 +143,32 @@ pub fn designmap_xml_with_pi(root: &El, pi: &str) -> Vec<u8> {
     root.write_xml_pretty(&mut s, "\t");
     s.into_bytes()
 }
+
+/// The children of `root`, the root of a file that has no package, without its references to
+/// package parts, and one line for each reference left out. `file` names the kind of file in
+/// those lines ("an ICML file").
+pub(crate) fn without_parts(root: &El, file: &str) -> (Vec<El>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let top = root
+        .elements()
+        .filter(|c| {
+            let part = c.name.starts_with("idPkg:");
+            if part {
+                warnings.push(format!("{}: {file} has no package parts; it was not read", c.attr("src").unwrap_or(&c.name)));
+            }
+            !part
+        })
+        .cloned()
+        .collect();
+    (top, warnings)
+}
+
+/// [`part_xml`] with the two `<?aid …?>` instructions that mark a snippet or an ICML file.
+pub(crate) fn snippet_type_xml(root: &El, feature_set: u16, snippet_type: &str) -> Vec<u8> {
+    let mut s = String::from(DECL_STANDALONE);
+    s.push_str(&format!(
+        "<?aid style=\"50\" type=\"snippet\" readerVersion=\"6.0\" featureSet=\"{feature_set}\" product=\"{DOM_VERSION}(1)\" ?>\n<?aid SnippetType=\"{snippet_type}\"?>\n"
+    ));
+    root.write_xml_pretty(&mut s, "\t");
+    s.into_bytes()
+}

@@ -8,11 +8,11 @@
 //! variables, then the `Story` (and the stories of text frames anchored in it) and the
 //! hyperlinks that point into it. The elements are IDML's, so [`crate::model`] reads them.
 
-use craft_xml::{DECL_STANDALONE, El};
+use craft_xml::El;
 
 use crate::model::{Story, stories};
-use crate::part::parse_part;
-use crate::{DOM_VERSION, Error, Result};
+use crate::part::{parse_part, snippet_type_xml, without_parts};
+use crate::{Error, Result};
 
 /// Most bytes an ICML file may hold: the limit one part of an IDML package has.
 pub const MAX_ICML_BYTES: usize = 512 << 20;
@@ -55,18 +55,7 @@ pub fn read_icml(bytes: &[u8]) -> Result<Icml> {
     if root.local() != "Document" {
         return Err(Error::NotIdml(format!("the ICML root is <{}>, not <Document>", root.name)));
     }
-    let mut warnings = Vec::new();
-    let top: Vec<El> = root
-        .elements()
-        .filter(|c| {
-            let part = c.name.starts_with("idPkg:");
-            if part {
-                warnings.push(format!("{}: an ICML file has no package parts; it was not read", c.attr("src").unwrap_or(&c.name)));
-            }
-            !part
-        })
-        .cloned()
-        .collect();
+    let (top, warnings) = without_parts(&root, "an ICML file");
     if !top.iter().any(|e| e.local() == "Story") {
         return Err(Error::NotIdml("the ICML file holds no story".into()));
     }
@@ -77,10 +66,5 @@ pub fn read_icml(bytes: &[u8]) -> Result<Icml> {
 /// declaration, the two instructions that mark the file, then `root`, written as a part is
 /// ([`crate::part_xml`]).
 pub fn icml_xml(root: &El) -> Vec<u8> {
-    let mut s = String::from(DECL_STANDALONE);
-    s.push_str("<?aid style=\"50\" type=\"snippet\" readerVersion=\"6.0\" featureSet=\"513\" product=\"");
-    s.push_str(DOM_VERSION);
-    s.push_str("(1)\" ?>\n<?aid SnippetType=\"InCopyInterchange\"?>\n");
-    root.write_xml_pretty(&mut s, "\t");
-    s.into_bytes()
+    snippet_type_xml(root, 513, "InCopyInterchange")
 }

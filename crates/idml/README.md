@@ -12,7 +12,8 @@ packages exported from synthetic documents.
 This crate is the layer between the bytes and IDML's own element tree, with a typed model of
 the layout, the stories and the resources (`model`): a caller reads it and maps it onto its own
 document. InCopy Markup (ICML), one
-story as one XML document, is read and written too (`icml`).
+story as one XML document, is read and written too (`icml`), and so are object snippets, page
+items and what they use as one XML document (`snippet`).
 
 ## Reading
 
@@ -176,6 +177,20 @@ package part (an ICML file has none) is left out with a warning. `Icml::stories`
 stories; which one to place (usually the first no text frame of the file holds) is the
 caller's choice. `icml::icml_xml` writes a `Document` with the two `<?aid?>` instructions that
 mark the file.
+
+## Snippets
+
+`snippet::is_snippet` looks in the first 4 KiB, before the root element, for the `<?aid?>`
+instruction whose `SnippetType` is `PageItem`; ICML files and packages don't have it.
+`snippet::read_snippet` reads a file that has it into its `Document` element, the element's
+children (`top`) and `warnings`. Whitespace that only separates elements is dropped. A reference
+to a package part (a snippet has none) is left out of `top` with a warning.
+
+Refused: a file larger than `MAX_SNIPPET_BYTES` (256 MiB), elements nested deeper than
+`MAX_SNIPPET_DEPTH` (64), a file without the instruction, a root that is not `Document`, and XML
+that is cut off or malformed. The other XML limits are a package part's. How many page items and
+how large an embedded image to accept is the caller's choice. `snippet::snippet_xml` writes a
+`Document` with the two `<?aid?>` instructions that mark the file.
 
 ## Values
 

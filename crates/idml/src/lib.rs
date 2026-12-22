@@ -17,6 +17,8 @@
 //! - [`value`] has the codecs of attribute values: numbers, transforms, `Self` ids, style names,
 //!   link URIs, base64 `Contents`.
 //! - [`icml`] reads and writes InCopy Markup: one story and what it uses, as one XML document.
+//! - [`snippet`] reads and writes object snippets: page items and what they use, as one XML
+//!   document.
 //! - [`tagged`] reads and writes InDesign Tagged Text, the plain-text interchange format.
 //! - [`model`] types the layout (spreads and parent spreads, pages, guides, page items and the
 //!   graphics placed in them, with path geometry) and stories (paragraph and character ranges,
@@ -34,6 +36,7 @@ pub mod icml;
 pub mod model;
 mod package;
 mod part;
+pub mod snippet;
 pub mod tagged;
 pub mod value;
 
