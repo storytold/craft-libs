@@ -316,10 +316,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+### craft-ui-contract: menus and lists that close at once
+
+- `contract::overlay::PopupExit` sets how a menu, a list box or a popover leaves once it closes. The default `Fade`
+  keeps today's fade; `AtOnce`, which an app sets at its root, removes it in the pass that finds it closed. Dialogs,
+  toasts and tooltips keep their fade.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+- `Button::read_only_look` keeps a disabled button's enabled look, for an action of something read-only that says so
+  itself. The button still reports disabled and takes no press; without the flag nothing changes.
+- `style::PopupLook` draws menus, open lists and popovers as a card with a hairline edge, or as a tool row's darker menu.
+  `ChosenOption::Tint` no longer keeps a mark column, and an `ItalicCaption` heading reads in its options' size. The
+  defaults are unchanged.
+- `menu::MenuRowLook::Plate` rounds the menu highlight, sets headings over the icons and greys unavailable rows in the
+  muted ink, or at half strength in a `PopupLook::Card`; `menu::MenuGutters::Start` keeps the start slot in every menu. Both are opt-in.
+- `menu::MenuRows` sets how high and how large menu rows read, at the root or around one menu; the default is
+  unchanged. `Select::menu_rows` gives one select's open list the menus' larger rows.
+- `ScrollBarRest::Pointed` draws a collection's bar at the popup's edge only while the pointer is over the rows.
+  `BlendPair::list_width` sets the least width of the open mode list.
+- `Select::list_over_field` (and `craft-layers`' `BlendPair::list_over_field`) lets a list too tall for either side of
+  its field slide over it, with the window's whole height to show in, an app's title and status bars included.
+- `ChosenOption::Tint` marks the chosen option with a quiet accent tint in a hairline; that option and the one under the
+  pointer read in the strongest ink.
+- `Select::snug_rows` (and `BlendPair::snug_rows`) starts the labels of a tinted list with menu rows close to the edge
+  of their fills, with no hairline.
 
 ### craft-text
 

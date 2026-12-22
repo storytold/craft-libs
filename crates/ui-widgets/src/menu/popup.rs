@@ -1,6 +1,6 @@
 //! `Menu` (11.4, 15.4): the container of menu rows, on a menu layer, inline, or as a submenu.
 
-use super::item::{MenuItem, MenuItemOutput, RowInput, label_start, leave_level, register_row, row_metrics};
+use super::item::{MenuItem, MenuItemOutput, MenuRows, RowInput, label_start, leave_level, register_row, row_metrics};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
 use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
@@ -17,7 +17,7 @@ use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::frame;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, PopupLook, StyleCx, SurfaceKind, SurfaceLook, TextLook};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{Arrows, Flow, Metrics, MotionMode, NavMove, NavShape, Proposal, Roving, Sense, Value};
 use craft_keymap::{Chord, Key, mnemonic};
@@ -340,6 +340,14 @@ impl<'a> Menu<'a> {
         self
     }
 
+    /// At least `points` wide; 0 keeps the theme's least popup width.
+    pub(super) fn least_points(mut self, points: u16) -> Self {
+        if points > 0 {
+            self.props = self.props.least_width(LeastWidth::Points(points));
+        }
+        self
+    }
+
     /// The rows of a menu in the flow of the layer that shows them, with no close rules of their own: the menu of a
     /// control that owns its popup shows its entries through it, on the layer's surface and inside its padding.
     pub fn inline(label: impl Into<Label>) -> Self {
@@ -559,7 +567,10 @@ impl Component for Menu<'_> {
     type Output = MenuOutput;
 
     fn style(cx: &StyleCx<'_>, _: MenuStyleKey) -> MenuStyle {
-        MenuStyle { metrics: Metrics::default(), pad: crate::contract::pad_of(cx.tokens, POPUP_PAD) }
+        MenuStyle {
+            metrics: Metrics::default(),
+            pad: crate::contract::pad_of(cx.tokens, if cx.env::<PopupLook>() == PopupLook::Card { Pad::Card } else { POPUP_PAD }),
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -754,7 +765,7 @@ impl Component for MenuFieldRow<'_> {
         MenuFieldRowStyle {
             surface: cx.command_row_look(),
             metrics: row_metrics(cx, false),
-            text: TextLook::new(TypeRole::Body, cx.command_row_ink(cx.tokens.color.text.normal)),
+            text: TextLook::new(cx.env::<MenuRows>().role(), cx.command_row_ink(cx.tokens.color.text.normal)),
         }
     }
 

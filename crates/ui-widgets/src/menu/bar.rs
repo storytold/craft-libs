@@ -28,7 +28,7 @@ pub(crate) mod stories;
 
 use super::search::{HelpEntry, MAX_RESULTS, SearchIndex, SearchWords, Synonyms, rank};
 use super::words::MenuWords;
-use super::{Menu, MenuItem, MenuStep};
+use super::{Menu, MenuItem, MenuRows, MenuStep};
 use crate::buttons::face::{self, FaceLook, FaceSpec};
 use crate::contract::{
     Access, Bind, Common, Component, Cx, Focus as _, MeasureCx, MenuKey, Name, NoValue, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx,
@@ -78,10 +78,17 @@ pub enum MenuTitleLook {
     /// A menu row's: square corners, a control high, [`MenuTitlePad`] beside the text.
     #[default]
     Row,
-    /// A bare push button's, as egui's menu bar draws its titles: a push button high with the button's corners
-    /// (`radius.button`) and `space.gap.tight` beside the text, the titles `space.pad.control` apart.
+    /// A bare push button's, as egui's menu bar draws its titles: a push button high with corners a step
+    /// under a window's (`radius.window`) and `space.gap.tight` beside the text, the titles `space.pad.control` apart. It
+    /// lights under the pointer and for the keyboard, not for its open menu.
     Button,
 }
+
+/// The least width of a bar's menus, in points; 0 is the theme's least popup width. An app sets it once at its root
+/// (`RootEnv::values`); the menus of its other buttons keep theirs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct BarMenuWidth(pub u16);
 
 /// The style of a title's face: a menu row's surface and ink (flat, square corners, no border), with the command
 /// highlight (`CommandHighlight`) under the pointer and while its menu is open or the keyboard is on it.
@@ -135,7 +142,9 @@ impl Component for TitleFace {
         let ink = cx.command_row_ink(tokens.color.text.normal);
         let control = cx.control();
         let (surface, pad, height) = match (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>()) {
-            (MenuTitleLook::Button, _) => (surface.radius(UiTokens::corner(tokens.shape.radius.button)), tokens.space.gap.tight, cx.button_height()),
+            (MenuTitleLook::Button, _) => {
+                (surface.radius(UiTokens::corner((tokens.shape.radius.window - 1.0).max(0.0))), tokens.space.gap.tight, cx.button_height())
+            }
             (MenuTitleLook::Row, MenuTitlePad::Regular) => (surface, tokens.space.pad.regular, control.height),
             (MenuTitleLook::Row, MenuTitlePad::Control) => (surface, tokens.space.pad.control, control.height),
         };
@@ -143,7 +152,13 @@ impl Component for TitleFace {
             surface,
             metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(0.0, height)).gap(control.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(TypeRole::Label, ink.clone()),
+            text: TextLook::new(
+                match cx.env::<MenuRows>() {
+                    MenuRows::Large => TypeRole::BodyLarge,
+                    MenuRows::Theme | MenuRows::Item => TypeRole::Label,
+                },
+                ink.clone(),
+            ),
             icon: IconLook::new(control.icon, ink),
             face: FaceLook::of(cx),
         }
@@ -155,7 +170,7 @@ impl Component for TitleFace {
             &FaceSpec {
                 arrangement: crate::buttons::Arrangement::Inline,
                 label: cx.resolved.label,
-                role: None,
+                role: Some(cx.style.text.role),
                 lead: None,
                 picture: None,
                 trail: None,
@@ -181,7 +196,7 @@ impl Component for TitleFace {
         let spec = FaceSpec {
             arrangement: crate::buttons::Arrangement::Inline,
             label: cx.resolved.label,
-            role: None,
+            role: Some(cx.style.text.role),
             lead: None,
             picture: None,
             trail: None,
@@ -714,6 +729,7 @@ impl Component for MenuBar<'_> {
         let help_entries = help.filter(|help| opened == Some(Open::Title(help.menu))).map(|help| (help.entries)());
         // The search starts empty each time the Help menu opens.
         let mut query = if help_entries.is_some() { cx.memory::<Query>().clone() } else { Query::default() };
+        let least = cx.env.get::<BarMenuWidth>().0;
         let mut stepped = None;
         for slot in &slots {
             let popup = Self::popup(cx, *slot, found);
@@ -725,6 +741,7 @@ impl Component for MenuBar<'_> {
             let titles = &mut self.titles;
             let step = ui.show(popup, layer, |ui, _| {
                 Menu::inline(Label::from(name.clone()))
+                    .least_points(least)
                     .wraps(true)
                     .show(ui, |ui, menu| match slot {
                         Open::Title(at) => {
@@ -857,6 +874,8 @@ impl Component for MenuBar<'_> {
             };
             let open = cx.core.toggles.iter().any(|toggle| toggle.part == part && toggle.open);
             // Under the pointer a title is the active row, as it is while its menu is open or the keyboard is on it.
+            // A button title leaves the open state to the menu under it.
+            let open = open && cx.env.get::<MenuTitleLook>() == MenuTitleLook::Row;
             let lit =
                 open || cx.part_if_declared(part).is_some_and(|result| result.hovered) || cx.part_state(part).flags.contains(Flags::FOCUS_VISIBLE);
             let mnemonic = match slot {

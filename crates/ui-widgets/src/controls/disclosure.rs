@@ -133,6 +133,11 @@ impl DisclosureGlyph {
         crate::primitives::IconSpec::glyph(&SUBMENU)
     }
 
+    /// The submenu arrow, for a row that draws it at a size of its own ([`path`](Self::path)).
+    pub(crate) const fn submenu_form() -> Self {
+        SUBMENU
+    }
+
     /// The outline in `rect`, reading in `direction`: a closed glyph points to the end of the line.
     pub fn path(&self, rect: Rect, direction: Direction) -> Vec<Pos2> {
         self.outline(rect, direction == Direction::Rtl)

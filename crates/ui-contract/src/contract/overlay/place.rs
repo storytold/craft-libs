@@ -236,6 +236,17 @@ impl ViewportShare {
     }
 }
 
+/// How a menu, a list box or a popover leaves once it closes. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum PopupExit {
+    /// It fades out by its overlay's motion.
+    #[default]
+    Fade,
+    /// It is gone in the pass that finds it closed, as with motion off; it still opens by its motion.
+    AtOnce,
+}
+
 /// How an egui layer sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

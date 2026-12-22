@@ -217,6 +217,19 @@ pub struct Select<'a, T: Value + 'static> {
     /// Timebase, export Format and frame rate). Without it the list stops at the dropdown's share and scrolls.
     #[prop(flag)]
     lists_every_option: bool,
+    /// The options stand a menu row high in the large body type, as the rows of a menu under `menu::MenuRows::Large`
+    /// do: a list that opens from a view's or a window's own button and reads as its menu.
+    #[prop(flag)]
+    menu_rows: bool,
+    /// Under [`menu_rows`](Select::menu_rows) and [`ChosenOption::Tint`](crate::list::ChosenOption::Tint) the labels start
+    /// close to the edge of their fills, which have no hairline: a list that reads as a menu's commands.
+    #[prop(flag)]
+    snug_rows: bool,
+    /// A list taller than the room above and below its field slides over the field in place of shrinking to the larger
+    /// side: with [`lists_every_option`](Select::lists_every_option) a long list uses the window's whole height,
+    /// the app's title and status bars included.
+    #[prop(flag)]
+    list_over_field: bool,
     /// The open list is at least this wide, in points, within the screen; the field's width without it.
     #[prop(quantity = "width of the open list, in points")]
     list_width: Option<f32>,
@@ -327,6 +340,9 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             no_matches: None,
             search_kept: None,
             lists_every_option: false,
+            menu_rows: false,
+            snug_rows: false,
+            list_over_field: false,
             list_width: None,
             placeholder: None,
             unlisted_label: None,
@@ -703,6 +719,12 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let overlay = Overlay::dropdown().list(list);
         // The list as tall as its options within the screen, not the dropdown's share of the window.
         let overlay = if self.lists_every_option { overlay.fit(crate::contract::overlay::OverlayFit::Content) } else { overlay };
+        let overlay = if self.list_over_field {
+            let place = overlay.place.clone().covering_anchor();
+            overlay.place(place)
+        } else {
+            overlay
+        };
         let overlay = match self.list_width {
             Some(width) if width.is_finite() && width > 0.0 => overlay.min_width(MinWidth::Points(width)),
             _ => overlay,
@@ -725,7 +747,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 });
             }
-            let rows = EntryRows::new(entries, &labels, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
+            let rows = EntryRows::new(entries, &labels, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>())
+                .large(self.menu_rows)
+                .snug(self.snug_rows);
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()
@@ -739,6 +763,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let options = List::options(name.clone()).id(list).empty(words.no_matches.clone()).selection(Bind::given(selection)).lead_on_open(lead);
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).
+            let options = if self.menu_rows { options.row_height(crate::contract::RowHeight::Menu) } else { options };
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };
             // The wheel steps over the entries the search query leaves shown, so each notch reaches a row to lead with.
             let wheeled = notches.and_then(|notches| {
