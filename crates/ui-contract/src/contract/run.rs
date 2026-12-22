@@ -764,6 +764,16 @@ fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool) -> Sense 
     }
 }
 
+/// The sense a component joins its arena with, from what it senses itself (`own`). A component that shows a tooltip
+/// (its own, its label as one when it paints none, or rich content, `rich`) senses the pointer though its own sense was
+/// read after the resolution took its tooltip and label from it (a display leaf's sense reads them): as a live member
+/// (`member` and not `inert`) it joins with a shape that hovers, so the arena's hover reaches it, as egui's hover
+/// reaches such a root (texturecraft#1326: an info icon among a radio group's members showed no tooltip).
+fn member_sense(own: Sense, (member, inert): (bool, bool), resolved: &Resolved, shows_label: bool, rich: bool) -> Sense {
+    let shows_tip = rich || resolved.tooltip.is_some() || (!shows_label && !resolved.label.is_empty());
+    if member && !inert && own.is_empty() && shows_tip { Sense::HOVER } else { own }
+}
+
 /// The widget that holds the component's text or editor and the keys it keeps, when it has either. `drafting` is
 /// whether the text part holds a draft.
 fn text_holder(id: Id, parts: &PartsStep, base: focus::KeyUse, drafting: bool) -> (Option<Id>, Option<focus::KeyUse>) {
@@ -1212,6 +1222,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let report_sense = own | (unnarrowed & Sense::CLICK);
     let arena = e.arena();
     let member = if arena || facts.text() { None } else { env.arena };
+    let own = member_sense(own, (member.is_some(), inert), resolved, e.shows_label(), p.tip.is_some());
     // 8 sense
     p.trace.mark(Step::Sense);
     let decls = parts.decls.parts();

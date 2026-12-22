@@ -408,6 +408,15 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     if info.soloed {
         eye = eye.on_tone(Tone::Warn);
     }
+    if let Some(tooltip) = cx.eye_tooltip {
+        // With a visibility key, the tooltip opens on the eye's own action, which the key's chord joins, so the chord
+        // does not read as the host's Alt-click hint below it.
+        let tooltip = match cx.visibility_key {
+            Some(_) => Label::from(format!("{}\n{}", named(&words.visibility, &info.name).as_str(), tooltip.as_str())),
+            None => tooltip.clone(),
+        };
+        eye = eye.tooltip(tooltip);
+    }
     let mut row = row.toggle(eye);
     if cx.lock_column {
         row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
