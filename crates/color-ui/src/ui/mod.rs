@@ -17,7 +17,7 @@ pub(crate) mod balance_wheel;
 mod channels;
 pub(crate) mod choice;
 #[cfg(all(test, feature = "screen-testing"))]
-mod color_panel_warning_tooltip_tests;
+pub(crate) mod color_panel_warning_tooltip_tests;
 pub(crate) mod compare;
 pub(crate) mod disc;
 pub(crate) mod droppers;
