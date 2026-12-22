@@ -187,17 +187,58 @@ impl<'a> Spots<'a> {
         if !self.converts(&named, &inked, overlap) {
             return false;
         }
-        let colors: Vec<&mut InkColor> = match paint {
-            Paint::Solid(color) => vec![color],
-            Paint::Gradient { stops, .. } => stops.iter_mut().map(|(_, c)| c).collect(),
-        };
-        for color in colors {
-            *color = self.process.resolve(color, self.cms);
+        match paint {
+            Paint::Solid(color) => *color = self.process.resolve(color, self.cms),
+            Paint::Gradient { stops, .. } => *stops = self.converted_stops(stops),
         }
         // Process inks the color has none of stay as they are under it.
         overprint.nonzero |= overprint.fill;
         true
     }
+
+    /// `stops` in process color. Tints change evenly between two stops, the process color they
+    /// make doesn't, so stops are added where the straight line between two would be off.
+    fn converted_stops(&self, stops: &[(f32, InkColor)]) -> Vec<(f32, InkColor)> {
+        let convert = |color: &InkColor| self.process.resolve(color, self.cms);
+        let mut out = Vec::with_capacity(stops.len());
+        for (i, (at, color)) in stops.iter().enumerate() {
+            let converted = convert(color);
+            if let Some((from_at, from)) = i.checked_sub(1).and_then(|i| stops.get(i))
+                && from_at < at
+            {
+                add_stops((*from_at, from), (*at, color), &convert, MAX_HALVINGS, &mut out);
+            }
+            out.push((*at, converted));
+        }
+        out
+    }
+}
+
+/// How often the space between two stops is halved for [`Spots::converted_stops`].
+const MAX_HALVINGS: u32 = 6;
+/// How far a tint may be from the converted color between two stops: half a step of 8 bits.
+const STOP_TOLERANCE: f32 = 0.5 / 255.0;
+
+/// Adds the stops needed between two, which are left out, in order.
+fn add_stops(a: (f32, &InkColor), b: (f32, &InkColor), convert: &dyn Fn(&InkColor) -> InkColor, halvings: u32, out: &mut Vec<(f32, InkColor)>) {
+    let Some(middle) = halvings.checked_sub(1).and_then(|_| between(a.1, b.1)) else { return };
+    let converted = convert(&middle);
+    let (Some(from), Some(to), Some(at)) = (convert(a.1).as_cmyk(), convert(b.1).as_cmyk(), converted.as_cmyk()) else { return };
+    if from.iter().zip(to).zip(at).all(|((from, to), at)| ((from + to) / 2.0 - at).abs() <= STOP_TOLERANCE) {
+        return;
+    }
+    let half = (a.0 + b.0) / 2.0;
+    add_stops(a, (half, &middle), convert, halvings - 1, out);
+    out.push((half, converted));
+    add_stops((half, &middle), b, convert, halvings - 1, out);
+}
+
+/// The color halfway between two; `None` for one that isn't tints.
+fn between(a: &InkColor, b: &InkColor) -> Option<InkColor> {
+    let (InkColor::Tints(a), InkColor::Tints(b)) = (a, b) else { return None };
+    let tint = |of: &[(InkId, f32)], id: InkId| of.iter().find(|(i, _)| *i == id).map_or(0.0, |(_, t)| *t);
+    let ids: BTreeSet<InkId> = a.iter().chain(b).map(|(id, _)| *id).collect();
+    Some(InkColor::Tints(ids.into_iter().map(|id| (id, (tint(a, id) + tint(b, id)) / 2.0)).collect()))
 }
 
 /// Fills of `item`'s shape that leave none of the inks it names, for an item that overprints:

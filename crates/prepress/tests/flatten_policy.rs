@@ -496,6 +496,11 @@ fn art_a_soft_mask_fades_gets_the_gradient_resolution() {
         ("an image in a group at one opacity", vec![group(0.5, false, vec![picture(square, None)])], vec![72.0]),
         ("a mask with a gradient", vec![masked(Luminosity, vec![fade(square)], None, flat())], vec![36.0]),
         ("a mask with a gradient, all one value", vec![masked(Luminosity, vec![fade(square)], Some(vec![99; 256]), flat())], vec![72.0]),
+        (
+            "a mask with a gradient, all on or off",
+            vec![masked(Luminosity, vec![fade(square)], Some([[0; 128], [255; 128]].concat()), flat())],
+            vec![72.0],
+        ),
         ("a mask with a flat shape", vec![masked(Luminosity, vec![fill(half, Paint::Solid(black(0.2)))], None, flat())], vec![72.0]),
         ("the shape of a gradient", vec![masked(Alpha, vec![fade(half)], None, flat())], vec![72.0]),
         ("the shape of an image that fades", vec![masked(Alpha, vec![picture(square, Some([0, 90, 180, 255]))], None, flat())], vec![36.0]),
@@ -526,6 +531,70 @@ fn art_a_soft_mask_fades_gets_the_gradient_resolution() {
         assert_eq!(found, *want, "{name}");
         assert!(pictures(&plain.regions[i].1).iter().all(|p| p.1 == 72.0), "{name}: without a gradient resolution");
     }
+}
+
+/// A group that becomes a picture whole, because it has too many regions, goes by what shows of it.
+#[test]
+fn a_whole_group_counts_only_art_that_shows() {
+    let inks = inks(1);
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    let veil = || group(0.5, false, vec![fill(square(20.0, 20.0, 40.0, 40.0), solid(&inks, 1, 1.0), false)]);
+    let pages = [
+        vec![fill(all(), gradient(&inks, 0), false), fill(all(), solid(&inks, 3, 1.0), false), veil()],
+        vec![fill(all(), gradient(&inks, 0), false), veil()],
+        // The spot is under the black everywhere.
+        vec![fill(all(), solid(&inks, 4, 1.0), false), fill(all(), solid(&inks, 3, 1.0), false), veil()],
+    ];
+    let cut = FlattenOptions { max_regions: 0, ..settings().cut };
+    let (_, report) = flattened(&drawn(&inks, &pages), FlattenSettings { cut, gradient_dpi: Some(36.0), ..overlaps_to_process() });
+    let ppi = |page: usize| pictures(&report.regions[page].1).iter().map(|p| p.1).collect::<Vec<_>>();
+    assert_eq!([ppi(0), ppi(1)], [vec![72.0], vec![36.0]]);
+    assert_eq!(report.regions[2].1.spots.regions, 0, "no spot shows");
+}
+
+/// Only pictures of gradients have a usable resolution: they fill their rectangles all the same.
+#[test]
+fn a_picture_fills_its_rectangle_with_the_gradient_resolution_alone() {
+    let inks = inks(0);
+    let items =
+        vec![fill(square(5.0, 5.0, 95.0, 95.0), solid(&inks, 1, 1.0), false), group(0.5, false, vec![fill(corner(), gradient(&inks, 0), false)])];
+    let source = drawn(&inks, &[items]);
+    let run = |raster_dpi, gradient_dpi| {
+        let cut = FlattenOptions { raster_dpi, ..FlattenOptions::default() };
+        let (out, report) =
+            flattened(&source, FlattenSettings { cut, gradient_dpi: Some(gradient_dpi), clip_regions: false, ..FlattenSettings::default() });
+        let clipped: Vec<bool> =
+            report.regions[0].1.regions.iter().filter_map(|r| if let RegionKind::Raster(p) = &r.kind { Some(p.clipped) } else { None }).collect();
+        (values(&out, 0, &inks, [(30, 40), (60, 40)]), clipped)
+    };
+    assert_eq!(run(0.0, 72.0), run(72.0, 72.0));
+    assert_eq!(run(0.0, 72.0).1, [false]);
+}
+
+/// Between its stops a gradient that converts has the process color of the spots there.
+#[test]
+fn a_converted_gradient_is_right_between_its_stops() {
+    let inks = inks(5);
+    let color = |t: f32| InkColor::Tints(inks.iter().map(|(id, _)| (id, t)).collect());
+    let geometry =
+        GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
+    let shade = |stops| fill(square(10.0, 10.0, 90.0, 90.0), Paint::Gradient { stops, geometry: geometry.clone() }, false);
+    let pages = [
+        vec![shade(vec![(0.0, color(0.0)), (1.0, color(0.9))])],
+        vec![shade(vec![(0.0, color(0.8)), (0.5, color(0.1)), (0.5, color(0.7)), (1.0, color(0.2))])],
+    ];
+    let source = drawn(&inks, &pages);
+    let plain = flattened(&source, settings()).0;
+    let (out, _) = listed(&source, limited(), PdfVersion::Pdf14);
+    let points = [14, 18, 24, 32, 40, 46, 54, 60, 68, 76, 84, 88].map(|x| (x, 50));
+    let mut worst = 0.0_f32;
+    for page in 0..pages.len() {
+        for (spots, got) in values(&plain, page, &inks, points).iter().zip(values(&out, page, &inks, points)) {
+            let want = converted(&spots.iter().map(|v| f32::from(*v) / 255.0).collect::<Vec<_>>());
+            worst = got.iter().zip(want).map(|(got, want)| (f32::from(*got) - want * 255.0).abs()).fold(worst, f32::max);
+        }
+    }
+    assert!(worst <= 4.0, "off by {worst} of 255");
 }
 
 #[test]
@@ -1119,4 +1188,8 @@ fn pdfx_1a_takes_the_same_settings() {
     assert_opaque(&file.bytes);
     let (_, plain) = flatten_pages(&source, &opts, &mut |_, _| {}).unwrap();
     assert_eq!(file.report.regions, plain.regions);
+    // Without a resolution the pictures would be missing from the file.
+    let cut = FlattenOptions { raster_dpi: 0.0, ..FlattenOptions::default() };
+    let opts = FlattenPagesOptions { settings: FlattenSettings { cut, ..FlattenSettings::default() }, ..FlattenPagesOptions::default() };
+    assert!(flatten_x1a_pages(&source, &opts, &[], &mut |_, _| {}).unwrap_err().contains("resolution"));
 }

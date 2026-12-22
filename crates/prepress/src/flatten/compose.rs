@@ -236,8 +236,8 @@ fn flatten_group(
             nodes.push(n);
         }
     }
-    let whole = |out: &mut Flattened, trace: &mut Trace, path: BezPath, reason| {
-        trace.complex.push(RegionTrace { step, piece: Piece::of(&b.leaves) });
+    let whole = |out: &mut Flattened, trace: &mut Trace, path: BezPath, reason, piece| {
+        trace.complex.push(RegionTrace { step, piece });
         out.complex.push(ComplexRegion { path, items: members.to_vec(), at: out.items.len(), whole: Some(reason) });
         out.report.complex_groups.push(ComplexGroup { items: members.to_vec(), reason });
     };
@@ -251,7 +251,7 @@ fn flatten_group(
                 path.extend(bounds[i].abs().path_elements(0.1));
             }
         }
-        whole(out, &mut cut.trace, path, ComplexReason::TooManySegments(segments));
+        whole(out, &mut cut.trace, path, ComplexReason::TooManySegments(segments), Piece::of(&b.leaves));
         out.report.flattened += members.len();
         return Ok(());
     }
@@ -265,7 +265,7 @@ fn flatten_group(
                     path.extend(bounds[i].abs().path_elements(0.1));
                 }
             }
-            whole(out, &mut cut.trace, path, ComplexReason::Degenerate);
+            whole(out, &mut cut.trace, path, ComplexReason::Degenerate, Piece::of(&b.leaves));
             out.report.flattened += members.len();
             return Ok(());
         }
@@ -277,7 +277,8 @@ fn flatten_group(
         for r in &regions {
             path.extend(r.path.iter());
         }
-        whole(out, &mut cut.trace, path, ComplexReason::TooManyRegions(regions.len()));
+        let piece = shown_somewhere(&nodes, &b, &regions);
+        whole(out, &mut cut.trace, path, ComplexReason::TooManyRegions(regions.len()), piece);
         out.report.flattened += members.len();
         return Ok(());
     }
@@ -327,7 +328,7 @@ fn flatten_group(
                 break;
             }
         }
-        let piece = Piece::of(shown);
+        let piece = Piece::of(shown.iter().filter_map(|&s| b.leaves.get(s)));
         if r.sources.iter().any(|&s| b.paints[s].is_none()) {
             let mut items: Vec<usize> = r.sources.iter().map(|&s| b.owners[s]).collect();
             items.dedup();
@@ -395,6 +396,27 @@ fn flatten_group(
     out.report.kept += kept.len();
     out.report.flattened += members.len() - kept.len();
     Ok(())
+}
+
+/// Looks at a node in a region that [`shown_somewhere`] takes. Past it every shape counts.
+const MAX_SHOWN_WORK: usize = 20_000_000;
+
+/// What shows of a group in at least one of its `regions`, for one picture of all of it.
+fn shown_somewhere(nodes: &[Node], b: &Builder<'_>, regions: &[geom::Region]) -> Piece {
+    if regions.len().saturating_mul(nodes.len()) > MAX_SHOWN_WORK {
+        return Piece::of(&b.leaves);
+    }
+    let (mut shows, mut shown) = (vec![false; b.leaves.len()], Vec::new());
+    for r in regions {
+        let c = Composer { sources: &r.sources, paints: &b.paints };
+        for n in nodes.iter().rev() {
+            if c.shown(n, &b.leaves, &mut shown) {
+                break;
+            }
+        }
+        shown.drain(..).for_each(|s| shows[s] = true);
+    }
+    Piece::of(b.leaves.iter().zip(shows).filter(|(_, shows)| *shows).map(|(leaf, _)| leaf))
 }
 
 /// The members of a group that can be drawn as they are ([`flatten_group`]), ascending: not
@@ -772,16 +794,16 @@ impl Composer<'_> {
         }
     }
 
-    /// Adds what the shapes of `n` that show hold to `out`. Returns whether nothing under `n`
+    /// Adds the shapes of `n` that show to `out`. Returns whether nothing under `n`
     /// shows. An opaque element hides the earlier ones of its own group whatever the group
     /// composites like and is masked by, and in a knockout group so does any element.
-    fn shown<'l>(&self, n: &Node, leaves: &'l [Leaf], out: &mut Vec<&'l Leaf>) -> bool {
+    fn shown(&self, n: &Node, leaves: &[Leaf], out: &mut Vec<usize>) -> bool {
         if !self.covers(n) {
             return false;
         }
         match n {
             Node::Leaf(s) => leaves.get(*s).is_some_and(|leaf| {
-                out.push(leaf);
+                out.push(*s);
                 leaf.hides
             }),
             Node::Group(g) if g.opacity <= 0.0 => false,
