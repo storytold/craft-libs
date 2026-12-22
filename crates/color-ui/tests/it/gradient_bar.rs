@@ -118,6 +118,7 @@ struct Seen {
     requested: Vec<(usize, Option<Rect>)>,
     dropped: Vec<StopDrop>,
     selected: Option<StopRef>,
+    refused: usize,
 }
 
 struct Rig {
@@ -155,6 +156,7 @@ fn rig_below(start: GradientStops, rules: StopRules, fields: bool, above: f32) -
         seen.requested.extend(out.color_requested.iter().map(|c| (c.index, c.rect)));
         seen.dropped.extend(out.dropped.iter().map(|(place, _)| *place));
         seen.selected = out.selected;
+        seen.refused += usize::from(out.removal_refused);
     });
     if above > 0.0 {
         fixture.room(vec2(400.0, 2.0 * above + 300.0));
@@ -457,9 +459,11 @@ fn an_opacity_only_bar_edits_its_opacity_stops_by_pointer_and_leaves_the_colours
     rig.fixture.drag(&stop, off).settle();
     assert_eq!(rig.opacity_tags(), [11, 0], "the dragged stop came off");
     let before = opacity(&rig);
+    assert_eq!(rig.seen.borrow().refused, 0, "nothing was refused so far");
     let stop = rig.marker("Opacity stop 2 of 2");
     rig.fixture.drag(&stop, off).settle();
     assert_eq!(opacity(&rig), before, "the last two stay");
+    assert_eq!(rig.seen.borrow().refused, 1, "the refusal is reported once, not on every frame of the drag");
     no_colours(&rig);
 }
 
@@ -496,8 +500,10 @@ fn an_opacity_only_bar_is_edited_by_keyboard_alone() {
 
     press(&mut rig, Key::Delete, Modifiers::NONE);
     assert_eq!(rig.opacity_tags(), [11, 12], "Delete removes the added stop");
+    assert_eq!(rig.seen.borrow().refused, 0, "a removal is no refusal");
     press(&mut rig, Key::Delete, Modifiers::NONE);
     assert_eq!(rig.opacity_tags(), [11, 12], "and keeps the last two");
+    assert_eq!(rig.seen.borrow().refused, 1, "the refused Delete is reported");
 
     press(&mut rig, Key::Enter, Modifiers::NONE);
     on(&rig, "Opacity");

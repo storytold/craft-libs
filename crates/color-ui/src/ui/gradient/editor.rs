@@ -63,6 +63,10 @@ pub struct GradientEditorOutput<P = ()> {
     pub space: Option<ShownSpace>,
     /// The model the user switched the popover picker to this pass.
     pub model: Option<&'static str>,
+    /// Whether this pass refused to remove a stop because its row is at `StopRules::min`: a stop was released past the
+    /// tear-off distance, or Delete or Backspace was pressed on it. The host says why. The Delete button is disabled at
+    /// the minimum, so it has no press to refuse.
+    pub removal_refused: bool,
 }
 
 impl<P> Outcome for GradientEditorOutput<P> {
@@ -361,11 +365,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     None => cx.memory::<Selection>().0 = Some(now_selected),
                 }
             }
-            (edit, bar.dropped, screen_pick, now_selected, space, model)
+            (edit, bar.dropped, screen_pick, now_selected, space, model, bar.removal_refused)
         });
         match shown.inner {
-            Some((edit, dropped, screen_pick, selected, space, model)) => {
-                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space, model }
+            Some((edit, dropped, screen_pick, selected, space, model, removal_refused)) => {
+                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space, model, removal_refused }
             }
             None => GradientEditorOutput {
                 edit: EditResponse::lifted(shown.output, EditEvents::new(), None),
@@ -375,6 +379,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 selected: None,
                 space: None,
                 model: None,
+                removal_refused: false,
             },
         }
     }

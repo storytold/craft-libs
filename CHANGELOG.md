@@ -10,6 +10,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with their midpoints above it, the ramp is black at the stops' opacity over the checkerboard, and the selected stop has
   Opacity, Location and Delete but no Color. The pointer, the keys and the accessible names are those of the opacity row
   under `Split`. `GradientStops::color` may be empty; nothing shows or edits it. The other layouts are unchanged.
+- `GradientEditorOutput::removal_refused` is true, in every layout, in the pass where a stop released past the tear-off
+  distance or a Delete or Backspace press on a stop was refused because the row is at `StopRules::min`, so the host can
+  say why. The Delete button is disabled there, as before.
+- `stops::remove` no longer underflows when `StopRules::min` is 0 and the row's only stop is removed.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 

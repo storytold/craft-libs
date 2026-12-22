@@ -152,6 +152,8 @@ pub struct GradientBarOutput<P = ()> {
     pub color_requested: Option<(usize, Rect)>,
     /// Enter or Space on an opacity stop or a midpoint: its first field takes the focus.
     pub field_requested: bool,
+    /// A tear-off or a delete key was refused because the stop's row is at its minimum.
+    pub removal_refused: bool,
     /// A payload dropped on the bar: where it landed.
     pub dropped: Option<(StopDrop, P)>,
 }
@@ -194,6 +196,7 @@ pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
     select: Option<Option<StopRef>>,
     color_requested: Option<(usize, Rect)>,
     field_requested: bool,
+    removal_refused: bool,
     dropped: Option<(StopDrop, P)>,
 }
 
@@ -218,6 +221,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientBar<'a, P> {
             select: None,
             color_requested: None,
             field_requested: false,
+            removal_refused: false,
             dropped: None,
         }
         .label(label)
@@ -395,6 +399,11 @@ impl Geometry {
         }
     }
 
+    /// Whether a stop dragged to `pos` is far enough from the ramp to come off.
+    fn torn_off(&self, pos: Pos2) -> bool {
+        pos.y > self.ramp.bottom() + self.tear_off || pos.y < self.ramp.top() - self.tear_off
+    }
+
     /// The colour stop other than `except` nearest to `x` and within `hit` of it.
     fn nearest_color(&self, stops: &GradientStops, x: f32, except: Option<usize>) -> Option<usize> {
         stops
@@ -501,7 +510,7 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
         let Drag { marker, ref base, press, grab, copy, .. } = *drag;
         let to = grab + geo.location(pos.x) - geo.location(press.x);
         let moved = pos.x != press.x;
-        let off = pos.y > geo.ramp.bottom() + geo.tear_off || pos.y < geo.ramp.top() - geo.tear_off;
+        let off = geo.torn_off(pos);
         let rules = &self.rules;
         let (stops, selected) = match marker {
             StopRef::Midpoint(row, i) => {
@@ -572,6 +581,9 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
             PressPhase::Release { pos, start, .. } => match cx.memory::<Held>().drag.take() {
                 Some(drag) => {
                     self.drag_to(cx, geo, &drag, pos);
+                    // Reported once, at the release, which decides whether a stop comes off.
+                    let tears = drag.marker.is_stop() && !drag.copy && geo.torn_off(pos);
+                    self.removal_refused |= tears && stops::at_minimum(&drag.base, drag.marker.row(), &self.rules);
                     cx.commit();
                 }
                 None if start.button == PointerButton::Secondary => self.choose(Some(marker)),
@@ -664,13 +676,13 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
         }
         if let Some(m) = self.selected_marker.filter(|m| geo.valid(&stops, *m)) {
             let removed = [true, false].into_iter().any(|forward| cx.intents().take_exact(&Intent::delete(forward, Granularity::Unit)));
-            if removed
-                && m.is_stop()
-                && let Some((out, j)) = stops::remove(&stops, m.row(), m.index(), &self.rules)
-            {
-                stops = out;
-                self.choose(Some(StopRef::stop(m.row(), j)));
-                cx.focus_part(part_of(StopRef::stop(m.row(), j)));
+            if removed && m.is_stop() {
+                self.removal_refused |= stops::at_minimum(&stops, m.row(), &self.rules);
+                if let Some((out, j)) = stops::remove(&stops, m.row(), m.index(), &self.rules) {
+                    stops = out;
+                    self.choose(Some(StopRef::stop(m.row(), j)));
+                    cx.focus_part(part_of(StopRef::stop(m.row(), j)));
+                }
             }
         }
         while let Some((dir, mods)) = cx.intents().take_nudge() {
@@ -900,6 +912,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             select: self.select,
             color_requested: self.color_requested,
             field_requested: self.field_requested,
+            removal_refused: self.removal_refused,
             dropped: self.dropped,
         }
     }

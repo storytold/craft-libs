@@ -256,8 +256,14 @@ fn relocate<T: Stop>(list: &mut Vec<T>, i: usize, location: f32) -> usize {
     at
 }
 
+/// Whether `row` holds no more than the fewest stops `rules` allow, so none can be removed.
+#[cfg(feature = "ui")]
+pub(crate) fn at_minimum(stops: &GradientStops, row: StopRow, rules: &StopRules) -> bool {
+    stops.len(row) <= rules.min
+}
+
 /// Removes stop `i` of `row`, never below `rules.min`. Returns the index of the stop that takes
-/// its place: the next, or the last when it was the last.
+/// its place: the next, or the last when it was the last; 0 when it was the only one.
 pub fn remove(stops: &GradientStops, row: StopRow, i: usize, rules: &StopRules) -> Option<(GradientStops, usize)> {
     let len = stops.len(row);
     if !rules.rows.has(row) || i >= len || len <= rules.min {
@@ -268,7 +274,7 @@ pub fn remove(stops: &GradientStops, row: StopRow, i: usize, rules: &StopRules) 
         StopRow::Color => drop(out.color.remove(i)),
         StopRow::Opacity => drop(out.opacity.remove(i)),
     }
-    Some((out, i.min(len - 2)))
+    Some((out, i.min(len.saturating_sub(2))))
 }
 
 /// A copy of stop `i` of `row` at `location` (an Alt-drag), with its colour or opacity, midpoint

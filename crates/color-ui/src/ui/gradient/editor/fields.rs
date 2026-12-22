@@ -347,7 +347,7 @@ impl Row<'_, '_> {
     /// The Delete button (a trash icon, or the "Remove stop" text under `StopFields::Transparency`), disabled at the
     /// row's minimum.
     fn delete(&mut self, ui: &mut Ui, now: &GradientStops, row: StopRow, i: usize, report: &mut Report) {
-        let enabled = self.enabled && now.len(row) > self.rules.min;
+        let enabled = self.enabled && !stops::at_minimum(now, row, self.rules);
         let pressed = match self.stop_fields {
             StopFields::Opacity => clicked(&IconButton::new(IconId::new("trash")).label(label(self.words.delete.as_str())).enabled(enabled).show(ui)),
             StopFields::Transparency => clicked(&Button::new(label(self.words.remove_stop.as_str())).enabled(enabled).show(ui)),
