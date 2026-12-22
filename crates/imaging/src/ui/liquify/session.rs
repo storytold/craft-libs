@@ -38,6 +38,33 @@ impl LiquifyStroke {
         LiquifyStroke { tool, size: brush.size, density: brush.density, pressure: brush.pressure, rate: brush.rate, points, amount: None }
     }
 
+    /// The stroke as the canvas could have made it: the brush, the points' pressure and a lasso's amount in their
+    /// ranges. `None` when the canvas makes no such stroke: a coordinate or a number that is not finite, no points, a
+    /// lasso of fewer than three, or a tool that does not paint.
+    pub(super) fn bounded(mut self) -> Option<LiquifyStroke> {
+        let least = if self.tool.is_brush() {
+            1
+        } else if self.tool == LiquifyTool::FreezeLasso {
+            3
+        } else {
+            return None;
+        };
+        let brush = [self.size, self.density, self.pressure, self.rate];
+        let mut numbers = self.points.iter().flatten().chain(&brush).chain(&self.amount);
+        if self.points.len() < least || !numbers.all(|number| number.is_finite()) {
+            return None;
+        }
+        self.size = self.size.clamp(1.0, LiquifyBrush::SIZE_MAX);
+        for percent in [&mut self.density, &mut self.pressure, &mut self.rate] {
+            *percent = percent.clamp(0.0, 100.0);
+        }
+        for [_, _, pressure] in &mut self.points {
+            *pressure = pressure.clamp(0.0, 1.0);
+        }
+        self.amount = self.amount.map(|amount| amount.clamp(0.0, 1.0));
+        Some(self)
+    }
+
     /// The same brush and tool over `points`: what an `Update` carries (only the points added
     /// since the last event, so a long stroke costs no more per dab than a short one).
     pub(super) fn with_points(&self, points: Vec<[f64; 3]>) -> LiquifyStroke {
