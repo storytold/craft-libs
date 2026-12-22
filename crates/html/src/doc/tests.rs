@@ -2812,3 +2812,72 @@ fn a_page_break_before_a_bottom_captioned_table_goes_to_the_table() {
         assert!(paras.iter().all(|(text, brk)| text != "Caption" || !brk), "{html}: {paras:?}");
     }
 }
+
+/// The paragraphs in output order, those in cells too; `|` marks one that starts a page.
+fn page_starts(html: &str) -> String {
+    fn walk(blocks: &[FBlock], out: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                FBlock::Para(p) => out.push(format!("{}{}", if p.page_break { "|" } else { "" }, p.text())),
+                FBlock::Table(t) => t.rows.iter().flatten().for_each(|cell| walk(&cell.blocks, out)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&parse(html).blocks, &mut out);
+    out.join(" ")
+}
+
+#[test]
+fn page_breaks_around_a_bottom_caption_stay_with_their_own_blocks() {
+    for (html, order) in [
+        (
+            "<table><caption style='caption-side:bottom; break-before:page; break-after:page'>N</caption><tr><td>C</td></tr></table><p>Z</p>",
+            "C |N |Z",
+        ),
+        (
+            "<table><caption style='caption-side:bottom'><p style='break-after:page'>N</p><p>M</p></caption><tr><td>C</td></tr></table><p>Z</p>",
+            "C N |M Z",
+        ),
+        // Without its end tag, the caption stays open around the rows.
+        (
+            "<table style='break-before:page; break-after:page'><caption style='caption-side:bottom; break-before:page'>N<tr style='break-after:page'><td>C<tr><td>D</table><p>Z</p>",
+            "|C |D |N |Z",
+        ),
+        // Written after the rows, the caption stays with them.
+        ("<table><tr style='break-after:page'><td>C</td></tr><caption style='caption-side:bottom'>N</caption></table><p>Z</p>", "C N |Z"),
+    ] {
+        assert_eq!(page_starts(html), order, "{html}");
+    }
+}
+
+#[test]
+fn a_bottom_captioned_table_starts_a_page_without_text_in_its_first_cell() {
+    for (inner, order) in [
+        // The empty cell takes the break. In the next cell it would not move the table.
+        ("<caption>N</caption><tr><td></td><td>C</td></tr>", "| C N Z"),
+        ("<caption>N</caption><tr><td><table><tr><td>C</td></tr></table></td></tr>", "|C N Z"),
+        // Without rows, the caption takes it, or what comes next.
+        ("<caption>N</caption>", "|N Z"),
+        ("<caption></caption>", "|Z"),
+    ] {
+        let html = format!("<table style='caption-side:bottom; break-before:page'>{inner}</table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
+    }
+}
+
+#[test]
+fn a_page_break_asked_for_twice_is_used_once() {
+    for (html, order) in [
+        (
+            "<table style='break-before:page'><caption style='caption-side:bottom'>N</caption><tr><td><p style='break-before:page'>C</p><p>D</p></td></tr></table>",
+            "|C D N",
+        ),
+        (
+            "<table><caption style='caption-side:bottom; break-after:page'>N</caption><tr><td>C</td></tr></table><p style='break-before:page'>Y</p><p>Z</p>",
+            "C N |Y Z",
+        ),
+    ] {
+        assert_eq!(page_starts(html), order, "{html}");
+    }
+}
