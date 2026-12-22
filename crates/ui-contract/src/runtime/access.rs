@@ -336,7 +336,7 @@ pub struct Access {
     pub(crate) pans: (bool, bool),
     pub(crate) nodes: Vec<SubNode>,
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
-    /// The own node's rectangle, when the drawn content is smaller than the component's rect.
+    /// The own node's rectangle when it is not the component's (`bounds`).
     pub(crate) bounds: Option<egui::Rect>,
     /// The own node reports no automation key: a part or a child the component shows carries it.
     pub(crate) key_moved: bool,
@@ -354,8 +354,10 @@ impl Access {
         self
     }
 
-    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect
-    /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
+    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect (a
+    /// canvas control showing a picture inside its canvas) or that draws what its node stands for at one spot of the
+    /// area it is shown over (a canvas marker at a document point), as [`SubNode::bounds`] places a sub-node. Without
+    /// it the node takes the component's rect.
     pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
         self.bounds = Some(rect);
         self
@@ -629,6 +631,9 @@ pub struct SubNode {
     pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
+    /// Whether the part is selected (a picked key of a line), written as a component node's selected state is; `None`
+    /// says nothing.
+    pub selected: Option<bool>,
     /// The place in a closed set.
     pub position: Option<SetPosition>,
     /// The indexes of a cell.
@@ -680,6 +685,7 @@ impl SubNode {
             color: None,
             orientation: None,
             expanded: None,
+            selected: None,
             position: None,
             grid: GridPlace::default(),
             level: None,

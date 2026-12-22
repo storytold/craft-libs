@@ -16,7 +16,7 @@ nothing.
 | `ascii85::encode`, `ascii85::decode` | The ASCII85 data encoding; lines never start with `%`, decoding is bounded |
 | `ascii85::Decoder` | ASCII85 decoded as it is read from a `BufRead`, with the same results as `decode`; it stops right after `~>` |
 | `ai_lex::Lexer` | The tokens of `.ai` editing data in a byte slice |
-| `ai_stream::Lexer` | The same tokens, owned, read from an `io::Read`: image samples by the `%%BeginData:` byte count, each token at most `MAX_TOKEN` bytes or a limit the caller gives, and `raw` for the bytes between tokens |
+| `ai_stream::Lexer` | The same tokens, owned, read from an `io::Read`: image samples by the `%%BeginData:` byte count (or, in both lexers, by the size the image's operand line gives, when the count is smaller and `%%EndData` follows there), each token at most `MAX_TOKEN` bytes or a limit the caller gives, and `raw` for the bytes between tokens |
 
 ```rust
 let parts = craft_eps::sections(bytes)?;

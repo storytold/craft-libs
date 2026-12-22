@@ -1,10 +1,12 @@
 //! [`SettingsFiles`]: the file access a [`SettingsStore`](crate::SettingsStore) goes through, so an
 //! app can route its settings elsewhere (PhotoCraft's `Services` file closures, browser storage).
 
-#[cfg(target_arch = "wasm32")]
+mod items;
 mod local_storage;
 
+pub use items::Items;
 #[cfg(target_arch = "wasm32")]
+pub use items::LocalStorage;
 pub use local_storage::LocalStorageFiles;
 
 use std::any::Any;
@@ -13,7 +15,6 @@ use std::path::{Path, PathBuf};
 
 /// A stored item as bytes. One over `cap` bytes is an `ErrorKind::FileTooLarge` error, not an absent item, so the
 /// store goes read-only instead of starting on defaults and saving over it.
-#[cfg(any(target_arch = "wasm32", test))]
 fn item_bytes(text: Option<String>, cap: usize) -> io::Result<Option<Vec<u8>>> {
     match text {
         Some(text) if text.len() > cap => Err(io::Error::new(
@@ -73,7 +74,7 @@ impl SettingsFiles for DiskFiles {
     /// `ErrorKind::FileTooLarge` without being read into memory.
     fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         use std::io::Read as _;
-        let file = match std::fs::File::open(path) {
+        let file = match open_disk_file(std::fs::OpenOptions::new().read(true), path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -82,7 +83,7 @@ impl SettingsFiles for DiskFiles {
         if file.metadata()?.len() > limit {
             return Err(crate::store::too_large());
         }
-        // The length can change after the check, or be unknown (a pipe), so the read is capped too.
+        // The file can grow after the check, so the read is capped too.
         let mut bytes = Vec::new();
         file.take(limit + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > limit {
@@ -127,7 +128,7 @@ impl SettingsFiles for DiskFiles {
     fn lock(&self, path: &Path) -> Option<Box<dyn Any + Send>> {
         let name = path.file_name().map_or_else(|| "config.toml".into(), |n| n.to_string_lossy().into_owned());
         let lock = path.with_file_name(format!(".{name}.lock"));
-        let file = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock) {
+        let file = match open_disk_file(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock) {
             Ok(file) => file,
             Err(e) => {
                 log::warn!("settings: cannot open {}, saving without it: {e}", lock.display());
@@ -146,6 +147,21 @@ impl SettingsFiles for DiskFiles {
             }
         }
     }
+}
+
+/// Check the opened file. A path check alone can miss a pipe put in place before the open.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_disk_file(options: &mut std::fs::OpenOptions, path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "settings path is not a regular file"));
+    }
+    Ok(file)
 }
 
 /// How long a save waits for another process's save to finish before going ahead anyway: a save takes

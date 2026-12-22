@@ -114,7 +114,9 @@ store caps an item at 4 MB: a stored item over the cap fails to read with `FileT
 store opens read-only and never saves over it, and a save over the cap fails and keeps the old
 item. An app's older hand-written item is a `LegacyFile` read through the same storage. Browser
 storage takes no lock; tabs of one site share the items, and each save still merges in what
-another tab wrote since.
+another tab wrote since. Settings, drafts and the suite themes reach
+localStorage through one layer, `craft_settings::Items` (`LocalStorage` in the browser, `testing::MemoryItems` in
+tests); the suite themes take at most `craft_theme_store::BROWSER_BUDGET` of it, so settings keep room.
 
 ## Not yet
 

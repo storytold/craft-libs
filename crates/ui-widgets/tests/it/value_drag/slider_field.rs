@@ -85,6 +85,29 @@ fn a_slider_field_keeps_typed_values_inside_its_typed_range() {
     assert!(!open.alerted.get(), "an unbounded range raised a range alert");
 }
 
+#[trial]
+fn slider_field_access_values_follow_effective_typing_precision() {
+    use craft_ui::testing::focus::AccessActionKind;
+    for (places, exact, expected) in [(None, false, 1.0), (Some(2), false, 0.75), (None, true, 0.75)] {
+        let value = Rc::new(Cell::new(0.0));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = SliderField::new("Strength", Bind::bound(&mut now), 0.0..=1.0).typed_decimals(0).round_trip_f32(exact);
+            let field = match places {
+                Some(places) => field.typing_decimals(places),
+                None => field,
+            };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+        fixture.access(AccessActionKind::SetValue(0.75), &field).settle();
+        assert_eq!(value.get(), expected, "typing precision {places:?}, exact {exact}");
+    }
+}
+
 /// The slider field passes on its number field's report of typed text that is no number, before any Enter, and
 /// clears it when a number is typed again.
 #[trial]

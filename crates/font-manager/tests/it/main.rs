@@ -10,6 +10,7 @@ pub(crate) mod menu_size;
 pub(crate) mod missing;
 pub(crate) mod panel;
 pub(crate) mod picker;
+pub(crate) mod picker_store;
 pub(crate) mod properties;
 
 craft_ui::registry!();

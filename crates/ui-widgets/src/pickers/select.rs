@@ -19,7 +19,7 @@ use crate::contract::{
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
-use crate::list::{List, ListRow, ThumbAspect};
+use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbTarget};
 use crate::menu::Menu;
 use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::Label;
@@ -49,7 +49,8 @@ const FACE: PartKey = PartKey::new("face");
 pub struct SelectStyle {
     #[style(surface)]
     surface: SurfaceLook,
-    /// No padding of its own: the face carries the field's.
+    /// No padding of its own: the face carries the field's. A quiet or caption select that is not a number cell is at least
+    /// `size.length.short` wide where it takes its own width, and narrows to its least face only where a row shrinks it.
     #[style(metrics)]
     metrics: Metrics,
     /// The face's text.
@@ -58,8 +59,6 @@ pub struct SelectStyle {
     /// The face's placeholder text.
     #[style(text)]
     muted: TextLook,
-    /// The least width of the box: `size.length.short` for a quiet select, none for a field.
-    least_width: f32,
     /// The width of one number cell at the control's size (`size.length.number`), which a
     /// [`number_cell`](Select::number_cell) box takes.
     cell: f32,
@@ -73,8 +72,9 @@ pub enum SelectLook {
     #[default]
     Field,
     /// A quiet box on the panel surface with no edge until it has focus, as wide as the entry it shows (text, chevron
-    /// and padding): at least `size.length.short`, at most a field length, where a longer text elides. It changes
-    /// width with the pick (a workspace switcher at the end of an app bar).
+    /// and padding): at least `size.length.short` where it takes its own width, at most a field length, where a longer
+    /// text elides. A row that is short of room narrows it past `size.length.short` to its least face. It changes width
+    /// with the pick (a workspace switcher at the end of an app bar).
     Quiet,
     /// A field filled with `surface.control`, with no edge until it has focus, as wide as its widest entry:
     /// VectorCraft 0.24's status bar selects.
@@ -88,7 +88,8 @@ pub enum SelectLook {
     Fitted,
     /// A label: the face's text in the caption type role with the select's [`mark`](Select::mark) after it in place
     /// of the chevron, on no box, as wide as the entry it shows. No edge shows while it is open or focused; keyboard
-    /// focus shows the one focus ring. An app header's workspace switcher that reads as the workspace's name.
+    /// focus shows the one focus ring. An app header's workspace switcher that reads as the workspace's name. Without a
+    /// mark the chevron follows the text: a row's choice read as its short value (an effect row's blend mode).
     Mark,
 }
 
@@ -202,6 +203,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// opens the list. Space and Alt+Down still open it, and Enter in the open list still picks.
     #[prop]
     enter_submits: bool,
+    /// Tab moves the focus on from the closed field also after a press focused it, in an app whose Tab otherwise hides
+    /// the panels then (`RootEnv::tab_toggles_chrome`). Off by default.
+    #[prop(flag)]
+    tab_moves_on: bool,
     /// The search field's name; "{label} Search" without it.
     #[prop(into)]
     search_label: Option<Label>,
@@ -272,18 +277,13 @@ pub struct Select<'a, T: Value + 'static> {
     /// The closed box is one number cell wide (`size.length.number` at the control's size), as a number field is, so it
     /// lines up with the number fields of its column; a longer face elides. It takes the place of the width the look
     /// and `Sizing::Content` give.
+    #[style_key]
     #[prop(flag)]
     number_cell: bool,
     /// The wheel leaves the pick alone while the select has focus or its list is open; over the field without
     /// focus it steps the pick as usual. The keys still step it.
     #[prop(flag)]
     no_wheel_when_focused: bool,
-    /// While the pointer gave it focus (a pick from the list, a click), the field's focus edge takes `line.focus_pick`
-    /// in place of `line.focus`, at standard contrast: the colour an app pins for its reference look. Keyboard focus
-    /// and high contrast keep `line.focus`.
-    #[style_key]
-    #[prop(flag)]
-    pick_focus_edge: bool,
     /// The wheel over the face does not pick or preview an entry, whether the list is open or closed. The open list
     /// still scrolls normally; pointer and keyboard selection still work.
     #[prop(flag)]
@@ -327,6 +327,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             entries,
             searchable: false,
             enter_submits: false,
+            tab_moves_on: false,
             search_label: None,
             no_matches: None,
             search_kept: None,
@@ -345,7 +346,6 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             list_actions: None,
             number_cell: false,
             no_wheel_when_focused: false,
-            pick_focus_edge: false,
             no_wheel_picking: false,
             look: SelectLook::Field,
             mark: None,
@@ -470,23 +470,6 @@ fn borderless(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> SurfaceLook {
     SurfaceLook::new(fill).radius(cx.surface(SurfaceKind::Well).radius).border(edge, cx.tokens.stroke.thin).border_replaces_edge()
 }
 
-/// `look` with its focus edge in `line.focus_pick` while the focus is not the keyboard's (no focus ring), at standard
-/// contrast; the keyboard's focus keeps `line.focus`.
-fn pick_focus_edge(cx: &StyleCx<'_>, mut look: SurfaceLook) -> SurfaceLook {
-    if cx.contrast() != craft_theme::Contrast::Standard {
-        return look;
-    }
-    let line = &cx.tokens.color.line;
-    let (focus, pick) = (cx.color(line.focus), cx.color(line.focus_pick));
-    if let Some(edge) = &mut look.border
-        && let Some(at) = edge.when.iter().position(|(mask, _)| mask.0 == Flags::FOCUSED)
-    {
-        edge.when[at].1 = pick;
-        edge.when.insert(at, ((Flags::FOCUSED | Flags::FOCUS_VISIBLE).into(), focus));
-    }
-    look
-}
-
 /// The closed box of a [`SelectLook::Mark`] select: no fill at rest, the hover fill under the pointer, and no edge, so
 /// the framework's focus ring marks keyboard focus.
 fn label_box(cx: &StyleCx<'_>) -> SurfaceLook {
@@ -518,7 +501,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_type_ahead();
 
     fn keys(&self) -> crate::runtime::focus::KeyUse {
-        if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS }
+        let keys = if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS };
+        if self.tab_moves_on { keys.with_tab_moves_on() } else { keys }
     }
     type Style = SelectStyle;
     type Output = EditResponse<T>;
@@ -526,20 +510,25 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     fn style(cx: &StyleCx<'_>, key: SelectStyleKey<T>) -> SelectStyle {
         let off = cx.color(cx.tokens.color.text.disabled);
         let (ink, muted) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.faint));
-        let (surface, least_width) = match key.look {
-            SelectLook::Field | SelectLook::Fitted => (cx.dropdown(), 0.0),
-            SelectLook::Quiet | SelectLook::Caption => (borderless(cx, cx.tokens.color.surface.panel), cx.tokens.size.length.short),
-            SelectLook::Filled => (borderless(cx, cx.tokens.color.surface.control), 0.0),
-            SelectLook::Mark => (label_box(cx), 0.0),
+        let surface = match key.look {
+            SelectLook::Field | SelectLook::Fitted => cx.dropdown(),
+            SelectLook::Quiet | SelectLook::Caption => borderless(cx, cx.tokens.color.surface.panel),
+            SelectLook::Filled => borderless(cx, cx.tokens.color.surface.control),
+            SelectLook::Mark => label_box(cx),
         };
-        let surface = if key.pick_focus_edge { pick_focus_edge(cx, surface) } else { surface };
+        // A number cell's width takes the place of the quiet box's least width.
+        let quiet_box = matches!(key.look, SelectLook::Quiet | SelectLook::Caption);
+        let metrics = if quiet_box && !key.number_cell {
+            Metrics::new().min_size(Vec2::new(cx.tokens.size.length.short, 0.0)).least_width(0.0)
+        } else {
+            Metrics::new()
+        };
         let role = key.look.role();
         SelectStyle {
             surface,
-            metrics: Metrics::new(),
+            metrics,
             text: TextLook::new(role, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
             muted: TextLook::new(role, Stateful::new(muted).off(States::new(muted, muted, muted, off))),
-            least_width,
             cell: cx.control().number,
         }
     }
@@ -550,8 +539,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The widest face of an entry (its closed label, or its picture), the placeholder and the mixed word, so the field
-    /// keeps its size whichever is shown; a quiet select's face as it shows now. At least the least width; a number
-    /// cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
+    /// keeps its size whichever is shown; a quiet select's face as it shows now, which the style's metrics floor; a
+    /// number cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
     /// texts and pictures stay the same (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = self.mixed_word(&cx.words::<PickerWords>());
@@ -569,8 +558,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let key = (faces.iter().map(|(text, picture)| (text.as_str(), *picture)).collect::<Vec<_>>(), fit, picture, self.face_icon.is_some());
             cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };
-        let width = if self.number_cell { cx.style.cell } else { size.x.max(cx.style.least_width) };
-        Vec2::new(width, size.y)
+        Vec2::new(if self.number_cell { cx.style.cell } else { size.x }, size.y)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, T>> {
@@ -701,6 +689,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let entries = self.entries;
         let owner_key = cx.resolved.automation_key.map(str::to_owned);
         let labels: Vec<Label> = entries.iter().map(|entry| cx.env.resolve(entry.label())).collect();
+        let shortcuts = super::rows::shortcuts(entries, |text| cx.env.resolve(text));
         let name = cx.label();
         let words = cx.words::<PickerWords>();
         let held = self.position(cx.value());
@@ -718,7 +707,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let reports_hover = self.hover_preview.is_some() && cx.resolved.enabled && !cx.resolved.read_only;
         let mut hovered = None;
         let list = cx.id.with("options");
-        let overlay = Overlay::dropdown().list(list);
+        let overlay = cx.env.get::<super::PickListWidth>().apply(Overlay::dropdown().list(list));
         // The list as tall as its options within the screen, not the dropdown's share of the window.
         let overlay = if self.lists_every_option { overlay.fit(crate::contract::overlay::OverlayFit::Content) } else { overlay };
         let overlay = match self.list_width {
@@ -743,7 +732,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 });
             }
-            let rows = EntryRows::new(entries, &labels, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
+            let rows =
+                EntryRows::new(entries, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()
@@ -819,6 +809,13 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 }
                 CollectionEvent::Activate(at) => picked = Some(at),
+                // A Select's picture is part of the option, unlike a ListRow thumbnail
+                // that opens or edits a separate object.
+                CollectionEvent::Item(at, RowEvent::ThumbClicked { target: ThumbTarget::First, .. })
+                    if self.picture.is_some() && entries.get(at).is_some_and(|entry| entry.is_item() && entry.is_enabled()) =>
+                {
+                    picked = Some(at);
+                }
                 _ => {}
             }
         }
