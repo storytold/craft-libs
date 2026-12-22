@@ -270,6 +270,7 @@ pub struct PropertyRows<'a> {
     playhead: Tick,
     list_width: f32,
     divider_key: Option<&'static str>,
+    lanes: bool,
 }
 
 impl<'a> PropertyRows<'a> {
@@ -284,7 +285,19 @@ impl<'a> PropertyRows<'a> {
         format: TimeFormat,
         end: Tick,
     ) -> Self {
-        Self { label: label.into(), rows, selection, key_drag, view, format, end, playhead: Tick::ZERO, list_width: 260.0, divider_key: None }
+        Self {
+            label: label.into(),
+            rows,
+            selection,
+            key_drag,
+            view,
+            format,
+            end,
+            playhead: Tick::ZERO,
+            list_width: 260.0,
+            divider_key: None,
+            lanes: true,
+        }
     }
 
     /// The playhead time, for the navigators.
@@ -309,6 +322,14 @@ impl<'a> PropertyRows<'a> {
         self
     }
 
+    /// Whether the lanes show beside the list; on by default. Without them the list fills the width, whatever
+    /// [`list_width`](Self::list_width) says, and has no divider; a detail row's [`Cell::DetailLane`] is not shown.
+    #[must_use]
+    pub fn lanes(mut self, lanes: bool) -> Self {
+        self.lanes = lanes;
+        self
+    }
+
     /// Shows the rows; `cell` fills each row's cells of the kinds the row has.
     ///
     /// Every pass applies only its own input: the lanes' gestures live in their press slots, the rows' parts report
@@ -317,7 +338,8 @@ impl<'a> PropertyRows<'a> {
     /// glyph places; a row scrolled out of view has no glyph, while its keys still count for the group's clamp and
     /// snap.
     pub fn show(self, ui: &mut Ui, mut cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
-        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key } = self;
+        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key, lanes } = self;
+        let list_width = if lanes { list_width } else { ui.available_width() };
         let env = Env::of(ui);
         let sizes = RowSizes::of(&env.tokens);
         let sizes = sizes.column(sizes.value_column(list_width));
@@ -336,7 +358,8 @@ impl<'a> PropertyRows<'a> {
                         stack.measure_in(ui, Proposal::Ideal, |ui, _| cell(ui, row.key, part)).y
                     };
                     let list = measure(Cell::DetailList);
-                    Some(list.max(measure(Cell::DetailLane)).max(sizes.side))
+                    let lane = if lanes { measure(Cell::DetailLane) } else { 0.0 };
+                    Some(list.max(lane).max(sizes.side))
                 }
                 RowKind::Heading => Some(heading),
                 _ => None,
@@ -376,7 +399,7 @@ impl<'a> PropertyRows<'a> {
         type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
         let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            let mut response = show_rows(ui, rows, &label, (list_width, divider_key), (&heights, &needs), sizes);
+            let mut response = show_rows(ui, rows, &label, (list_width, divider_key, lanes), (&heights, &needs), sizes);
             let mut gathered = Gathered::default();
             let mut added: Vec<(RowKey, RowEvent)> = Vec::new();
             let clip = response.response.rect;
@@ -838,16 +861,21 @@ fn show_rows(
     ui: &mut Ui,
     rows: &[PropertyRowInfo<'_>],
     label: &Label,
-    (list_width, divider_key): (f32, Option<&'static str>),
+    (list_width, divider_key, lanes): (f32, Option<&'static str>, bool),
     (heights, needs): (&[Option<f32>], &[f32]),
     sizes: RowSizes,
 ) -> CollectionResponse<RowKey, RowEvent> {
-    let list = ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen();
-    let list = match divider_key {
-        Some(key) => list.automation_part(key),
-        None => list,
+    let list = ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width));
+    let columns = if lanes {
+        let list = list.resizable().frozen();
+        let list = match divider_key {
+            Some(key) => list.automation_part(key),
+            None => list,
+        };
+        vec![list, ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))]
+    } else {
+        vec![list]
     };
-    let columns = vec![list, ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
     let collection = RowsCollection::new(label.clone(), columns, heights.to_vec());
     let rtl = Env::of(ui).view().direction().is_rtl();
     collection.show_items(ui, &RowSource { rows }, &mut |_, icx| {
