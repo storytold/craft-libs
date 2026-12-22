@@ -201,6 +201,11 @@ impl Reader<'_> {
                 self.doc.para(story, path).is_some_and(|p| {
                     let from = if *path == field.start.path { field.start.off + craft_wordmodel::para::OBJ.len_utf8() } else { 0 };
                     let to = if *path == field.end.path { field.end.off } else { p.len() };
+                    // An empty link's ends are side by side. Looking through the paragraph's objects
+                    // for each would take time quadratic in its empty links.
+                    if from >= to {
+                        return false;
+                    }
                     p.text.get(from..to).is_some_and(|text| text.chars().any(|c| c != craft_wordmodel::para::OBJ))
                         || p.objects_with_offsets().any(|(off, o)| off >= from && off < to && !o.is_marker())
                 })
@@ -658,5 +663,20 @@ mod tests {
         let (small, big) = (restyle_work(500), restyle_work(4000));
         assert!(small >= 500, "{small}: the work count no longer sees the link's and the controls' formatting");
         assert!(big <= 12 * small, "8x the controls cost {:.1}x the work ({small} -> {big})", big as f64 / small as f64);
+    }
+
+    /// The steps reading a paragraph of `n` links with no text takes.
+    fn empty_links_work(n: usize) -> u64 {
+        let bytes = package(&p(&format!("{}{END}", link("a")).repeat(n)), None);
+        craft_wordmodel::work::count(|| drop(crate::read(&bytes).unwrap()))
+    }
+
+    #[test]
+    fn many_empty_links_in_a_paragraph_are_read_in_linear_work() {
+        // A link with no text stays a field. Looking for its text walked the whole paragraph
+        // for each link: 8x the links cost about 64x the work.
+        let (small, big) = (empty_links_work(100), empty_links_work(800));
+        assert!(small >= 100, "{small}: the work count no longer sees the walks of the paragraph");
+        assert!(big <= 12 * small, "8x the links cost {:.1}x the work ({small} -> {big})", big as f64 / small as f64);
     }
 }
