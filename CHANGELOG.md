@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: table styles in saved `.doc` files
+
+- Saving as `.doc` keeps what a table's style gives its cells: the header row's fill and bold text, banded rows, first and last column, borders, and the space between lines and paragraphs. Only the style's outer borders were kept, so most tables came out taller and without their colours.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

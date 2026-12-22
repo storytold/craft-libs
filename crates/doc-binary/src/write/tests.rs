@@ -639,6 +639,50 @@ fn table_of(grid: Vec<f32>, rows: Vec<Vec<Cell>>) -> Table {
     }
 }
 
+/// A Word 97 file has no table styles: what the style gives a cell is stated on the cell and its
+/// text, under what they state themselves.
+#[test]
+fn a_table_styles_formatting_is_written_on_its_cells() {
+    use craft_wordmodel::Rgb;
+    use craft_wordmodel::styles::{Style, StyleKind, TableStyleParts};
+    let line = Border { style: BorderStyle::Single, width: 1.0, color: None, space: 0.0 };
+    let mut d = Document::new();
+    Arc::make_mut(&mut d.styles).styles.push(Style {
+        id: "Banded".into(),
+        name: "Banded".into(),
+        kind: StyleKind::Table,
+        para: ParaProps { space_after: Some(0.0), ..Default::default() },
+        table: Some(TableStyleParts {
+            header_fill: Some(Rgb(0x10, 0x20, 0x80)),
+            header_chr: CharProps { bold: Some(true), ..Default::default() },
+            header_borders: Some(Borders { bottom: Some(line), ..Default::default() }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let mut t = table_of(vec![100.0, 100.0], vec![vec![cell("Name"), cell("Size")], vec![cell("a"), cell("1")]]);
+    t.props.style = Some("Banded".into());
+    t.props.look.header_row = true;
+    t.rows[0].cells[1].props.shading = Some(Rgb(0xFF, 0xEE, 0));
+    // The reader doesn't read a cell's borders: what the row marks are made of has the header's.
+    let stated = super::tables::with_style(&d.styles, &t).expect("a styled table");
+    let bottom = |ri: usize| stated.rows[ri].cells[0].props.borders.and_then(|b| b.bottom);
+    assert_eq!((bottom(0), bottom(1)), (Some(line), None));
+    d.body = vec![Arc::new(Block::Table(t)), para_block(para("after"))];
+    let r = round(&d);
+    let table = r.body.iter().find_map(|b| b.as_table()).expect("the table");
+    let shown = |ri: usize, ci: usize| {
+        let c = &table.rows[ri].cells[ci];
+        let p = c.blocks[0].as_para().expect("its text");
+        let resolved = r.styles.resolve_para(&p.props);
+        (c.props.shading, r.styles.resolve_char(p.props.style.as_deref(), p.props_at(1)).bold, resolved.space_after)
+    };
+    assert_eq!(shown(0, 0), (Some(Rgb(0x10, 0x20, 0x80)), true, 0.0));
+    // The cell's own colour wins over the style's.
+    assert_eq!(shown(0, 1).0, Some(Rgb(0xFF, 0xEE, 0)));
+    assert_eq!(shown(1, 0), (None, false, 0.0));
+}
+
 #[test]
 fn nested_tables_become_paragraphs_of_their_cell() {
     let inner = table_of(vec![50.0, 50.0], vec![vec![cell("i1"), cell("i2")]]);

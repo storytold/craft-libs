@@ -2,8 +2,12 @@
 //! edges and per-cell borders (`sprmTDefTable`), the table's borders, alignment and indent, row
 //! height and flags, and the cells' shading, widths, vertical merges and alignment.
 
-use craft_wordmodel::props::{Align, Border, Borders, HeightRule, VAlign, VMerge};
-use craft_wordmodel::table::Table;
+use std::sync::Arc;
+
+use craft_wordmodel::Block;
+use craft_wordmodel::props::{Align, Border, Borders, CharProps, HeightRule, ParaProps, VAlign, VMerge};
+use craft_wordmodel::styles::{PartFormat, PartSet, StyleSheet, TablePart, part_borders};
+use craft_wordmodel::table::{Cell, Table};
 
 use super::grpprl::{Grpprl, brc, brc80, shd, twips};
 
@@ -30,9 +34,78 @@ pub(crate) const MAX_CELLS: usize = 63;
 /// Word's default space left of a cell's text (5.4 pt), when the table doesn't say.
 const DEFAULT_GAP: f32 = 5.4;
 
-/// The TAPX sprms of row `ri` of `t` (of `rows`), for its row-end mark; `style_borders` are
-/// the borders of the table's style, for a table without its own.
-pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<Borders>) -> Grpprl {
+/// `t` with what its table style gives it stated on the table, its cells and their text: a Word 97
+/// file has no table styles. `None` for a table without a style.
+pub(crate) fn with_style(styles: &StyleSheet, t: &Table) -> Option<Table> {
+    let style = styles.table_style(t.props.style.as_deref()?)?;
+    let mut out = t.clone();
+    if let Some(mut borders) = style.parts.borders {
+        borders.overlay(&t.props.borders.unwrap_or_default());
+        out.props.borders = Some(borders);
+    }
+    out.props.cell_margins = t.props.cell_margins.or(style.parts.cell_margins);
+    out.props.indent = t.props.indent.or(style.parts.indent);
+    let nrows = t.rows.len();
+    let ncols = t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(Cell::span).sum::<usize>() + r.grid_after()).max().unwrap_or(0);
+    let ncols = ncols.max(t.grid.len());
+    let bands = (style.parts.band_size.unwrap_or(0), style.parts.col_band_size.unwrap_or(0));
+    for (ri, row) in out.rows.iter_mut().enumerate() {
+        let (first, after) = (row.first_grid(), row.grid_after());
+        for (ci, cell) in row.cells.iter_mut().enumerate() {
+            let (col, span) = (t.grid_col(ri, ci), cell.span());
+            let mut whole = PartFormat::default();
+            let mut borders = Vec::new();
+            for part in PartSet::of_cell(&t.props.look, bands, (ri, nrows), (col, span, ncols)).iter() {
+                let f = style.part(part);
+                whole.fill = f.fill.or(whole.fill);
+                whole.v_align = f.v_align.or(whole.v_align);
+                whole.align = f.align.or(whole.align);
+                whole.chr.overlay(&f.chr);
+                // The whole table's borders are the table's own above.
+                borders.extend(f.borders.filter(|_| part != TablePart::WholeTable).map(|b| (part, b)));
+            }
+            cell.props.shading = cell.props.shading.or(t.props.shading).or(whole.fill);
+            cell.props.valign = cell.props.valign.or(whole.v_align);
+            if !borders.is_empty() {
+                let mut b = part_borders(&borders, (ri, nrows), (col == first, col + span >= ncols.saturating_sub(after)));
+                b.overlay(&cell.props.borders.unwrap_or_default());
+                cell.props.borders = Some(b);
+            }
+            let para = ParaProps { align: whole.align.or(style.para.align), ..style.para.clone() };
+            style_text(styles, cell, &whole.chr, &para);
+        }
+    }
+    Some(out)
+}
+
+/// State on the paragraphs and runs of `cell` what a table style's run formatting `chr` and
+/// paragraph formatting `para` change, under the paragraphs' and runs' own styles.
+fn style_text(styles: &StyleSheet, cell: &mut Cell, chr: &CharProps, para: &ParaProps) {
+    for block in &mut cell.blocks {
+        if (chr.is_empty() && para.is_empty()) || block.as_para().is_none() {
+            continue;
+        }
+        let Block::Para(p) = Arc::make_mut(block) else { continue };
+        if !chr.is_empty() {
+            let style = p.props.style.clone();
+            for own in p.runs.iter_mut().map(|r| &mut r.props).chain([&mut p.mark]) {
+                let mut props = styles.table_char_patch(style.as_deref(), own.style.as_deref(), chr);
+                props.overlay(own);
+                *own = props;
+            }
+        }
+        if !para.is_empty() {
+            let mut props = styles.table_para_patch(&p.props, para);
+            props.overlay(&p.props);
+            // Direct only, so no overlay carries it.
+            props.list_item = p.props.list_item;
+            p.props = props;
+        }
+    }
+}
+
+/// The TAPX sprms of row `ri` of `t` (of `rows`), for its row-end mark.
+pub(crate) fn row_end(t: &Table, ri: usize, rows: usize) -> Grpprl {
     let mut g = Grpprl::default();
     let Some(row) = t.rows.get(ri) else { return g };
     let cells = &row.cells.get(..row.cells.len().min(MAX_CELLS)).unwrap_or(&[]);
@@ -87,8 +160,7 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
         g.u8(T_CANT_SPLIT, 1);
     }
 
-    // The table's borders: its own, else its style's.
-    let borders = tp.borders.or(style_borders).unwrap_or_default();
+    let borders = tp.borders.unwrap_or_default();
     let six = [borders.top, borders.left, borders.bottom, borders.right, borders.between, borders.inside_v];
     let mut b80 = Vec::with_capacity(24);
     let mut b = Vec::with_capacity(48);
