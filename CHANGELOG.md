@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-midi: running status after a meta event
+
+- `read_smf_lenient` (and `source_timed::read`, which uses it) reads on when a note after a marker, a lyric or another meta or
+  SysEx event has no status byte and counts on the one before. It took the track as damaged and dropped the rest of it.
+  `read_smf` still refuses such a file.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -208,6 +208,8 @@ pub const MAX_WARNINGS: usize = 32;
 /// - a track whose events stop making sense (a cut, a data byte without a status, a system
 ///   message, more events than [`MAX_EVENTS`] in all) keeps the events before that point, and its
 ///   open notes end there;
+/// - a channel message without a status after a meta or SysEx event takes the status of the channel
+///   message before it, which some writers count on;
 /// - a track length beyond the file reads the rest of the file; a length that is too long or too
 ///   short is not believed when the track's End of Track says otherwise: the next chunk is looked
 ///   for where the track's events ended;
@@ -347,7 +349,7 @@ fn read(bytes: &[u8], mut warnings: Option<&mut Vec<String>>) -> Result<(Smf, Ex
             warn(&mut warnings, format!("track {seen} is shorter than its length says"));
             cur.pos = bytes.len();
         }
-        let read = read_track(body, body_at, conv, &mut globals, &mut event_budget, &mut sysex_budget);
+        let read = read_track(body, body_at, conv, &mut globals, &mut event_budget, &mut sysex_budget, lenient);
         lyrics += read.lyrics;
         end = end.max(read.end);
         match read.stop {
@@ -456,10 +458,18 @@ struct TrackState {
     lyrics: usize,
 }
 
-fn read_track(body: &[u8], base: usize, conv: TickConv, g: &mut Globals, budget: &mut usize, sysex_budget: &mut SysexBudget) -> TrackRead {
+fn read_track(
+    body: &[u8],
+    base: usize,
+    conv: TickConv,
+    g: &mut Globals,
+    budget: &mut usize,
+    sysex_budget: &mut SysexBudget,
+    lenient: bool,
+) -> TrackRead {
     let mut cur = Cursor { data: body, pos: 0, base };
     let mut st = TrackState { name: None, instrument: None, seq: Sequence::default(), open: vec![VecDeque::new(); 16 * 128], tick: 0, lyrics: 0 };
-    let result = track_events(&mut cur, conv, g, budget, sysex_budget, &mut st);
+    let result = track_events(&mut cur, conv, g, budget, sysex_budget, &mut st, lenient);
     let TrackState { name, instrument, mut seq, mut open, tick, lyrics } = st;
     // Close hanging notes at the end of the track (or where its events stopped).
     for (key, stack) in open.iter_mut().enumerate() {
@@ -487,6 +497,7 @@ fn track_events(
     budget: &mut usize,
     sysex_budget: &mut SysexBudget,
     st: &mut TrackState,
+    lenient: bool,
 ) -> Result<bool, MidiError> {
     let mut file_tick: u64 = 0;
     let mut running: Option<u8> = None;
@@ -513,7 +524,7 @@ fn track_events(
 
         match status {
             0xFF => {
-                running = None;
+                running = running.filter(|_| lenient);
                 let kind = cur.u8()?;
                 let len = cur.vlq()?;
                 let data = cur.bytes(usize::try_from(len).unwrap_or(usize::MAX))?;
@@ -555,7 +566,7 @@ fn track_events(
                 }
             }
             0xF0 | 0xF7 => {
-                running = None;
+                running = running.filter(|_| lenient);
                 let len = cur.vlq()?;
                 let len = usize::try_from(len).unwrap_or(usize::MAX);
                 let data = cur.bytes(len)?;
@@ -1009,6 +1020,23 @@ mod tests {
         let report = read_smf_lenient(&bytes).unwrap();
         assert!(report.over_limit);
         assert_eq!(report.smf.tracks[0].sequence.sysex.len(), 262_144);
+    }
+
+    #[test]
+    fn running_status_goes_on_after_a_meta_event_in_a_lenient_read() {
+        for between in [&[0xFF, 0x06, 1, b'A'][..], &[0xF0, 2, 0x7E, 0xF7]] {
+            // A note, the event, and a second note with no status of its own.
+            let mut body = vec![0, 0x90, 60, 64, 96, 60, 0, 0];
+            body.extend_from_slice(between);
+            body.extend_from_slice(&[0, 62, 64, 96, 62, 0, 0, 0xFF, 0x2F, 0]);
+            let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+            bytes.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(&body);
+            assert!(matches!(read_smf(&bytes), Err(MidiError::Invalid { .. })), "the specification cancels the status");
+            let read = read_smf_lenient(&bytes).unwrap();
+            assert_eq!(read.warnings, [""; 0]);
+            assert_eq!(read.smf.tracks[0].sequence.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [60, 62]);
+        }
     }
 
     #[test]
