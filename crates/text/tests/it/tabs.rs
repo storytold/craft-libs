@@ -310,3 +310,78 @@ fn a_tiny_default_interval_still_finds_a_next_step() {
     let (fixture, _, _) = shown(TabStopsDialog::new(vec![stop(72.0, TabAlign::Left, TabLeader::None)], 1.0e-7).bare(true));
     assert!(fixture.by_label("Tab stop position:").is_some(), "the dialog drew");
 }
+
+/// A fresh edit and Enter can arrive together before the field has held the keys for a pass.
+#[trial]
+fn position_enter_sets_once_on_a_rerun() {
+    use craft_ui::testing::{
+        focus::key_release,
+        input::{key_press, text},
+        pointer,
+    };
+    for bare in [true, false] {
+        let dialog = Rc::new(RefCell::new(TabStopsDialog::new(Vec::new(), 36.0).bare(bare).held_ok()));
+        let shown = dialog.clone();
+        let discard = Rc::new(std::cell::Cell::new(false));
+        let again = discard.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            if again.take() {
+                ui.ctx().request_discard("the frame runs twice");
+            }
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(30);
+        assert!(dialog.borrow().ok_is_default());
+        if !bare {
+            assert_eq!(focused(&fixture, &["Default tab stops:"]), Some("Default tab stops:"));
+        }
+        let pos = fixture.by_label("Tab stop position:").unwrap().center();
+        fixture.frame(vec![pointer::moved(pos)]);
+        discard.set(true);
+        fixture.frame(vec![
+            pointer::press(pos),
+            pointer::release(pos),
+            key_press(Key::A, Modifiers::COMMAND),
+            text("100"),
+            key_press(Key::Enter, Modifiers::NONE),
+        ]);
+        assert!(fixture.passes() > 1);
+        assert!(dialog.borrow_mut().take_ok().is_none(), "Set must not accept the dialog, bare = {bare}");
+        assert_eq!(dialog.borrow_mut().result().stops, [stop(100.0, TabAlign::Left, TabLeader::None)]);
+        fixture.frame(vec![key_release(Key::A, Modifiers::COMMAND), key_release(Key::Enter, Modifiers::NONE)]).idle(3);
+        fixture.key(Key::Enter, Modifiers::NONE);
+        assert!(dialog.borrow_mut().take_ok().is_some(), "a fresh Enter accepts, bare = {bare}");
+    }
+}
+
+#[trial]
+fn typing_the_suggested_position_keeps_it_when_the_interval_changes() {
+    for typed in [true, false] {
+        let (mut fixture, dialog, _) = shown(TabStopsDialog::new(Vec::new(), 36.0).bare(true));
+        press(&mut fixture, "Tab stop position:");
+        if typed {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("36");
+        }
+        press(&mut fixture, "Default tab stops:");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("72").key(Key::Enter, Modifiers::NONE);
+        press(&mut fixture, "Set");
+        let answer = dialog.borrow_mut().result();
+        assert_eq!(answer.default_interval, 72.0);
+        assert_eq!(answer.stops[0].position, if typed { 36.0 } else { 72.0 });
+    }
+}
+
+#[trial]
+fn both_position_inputs_respect_the_basic_rulers_lower_limit() {
+    use craft_text::ui::tabs_dialog::TabStopsParts;
+    for parts in [TabStopsParts::Basic, TabStopsParts::All] {
+        let mut dialog = TabStopsDialog::new(Vec::new(), 36.0).parts(parts);
+        dialog.set_at(-36.0);
+        let expected = if matches!(parts, TabStopsParts::Basic) { 0.0 } else { -36.0 };
+        assert_eq!(dialog.result().stops[0].position, expected);
+        let (mut fixture, dialog, _) = shown(TabStopsDialog::new(Vec::new(), 36.0).parts(parts).bare(true));
+        press(&mut fixture, "Tab stop position:");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("-36").key(Key::Enter, Modifiers::NONE);
+        assert_eq!(dialog.borrow_mut().result().stops[0].position, expected);
+    }
+}

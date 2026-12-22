@@ -958,9 +958,6 @@ impl ParagraphDialog {
         refusal: Option<Label>,
     ) -> Option<usize> {
         let mut picked = None;
-        // The body applies this pass's edits before the keys are read: the state before it says whether a key ended a
-        // field's edit on the Tabs page, the state after whether one began.
-        let held = self.tabs_on_screen().is_some_and(|tabs| tabs.field_holds_keys(ui.ctx()));
         // The pages take a fixed width, as the dialog's do, so a window that follows its content keeps one width and
         // follows only the height of the page shown (the preview fills what it is given).
         ui.horizontal_top(|ui| {
@@ -988,7 +985,7 @@ impl ParagraphDialog {
         let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
         picked.or(match keys {
             // An Enter or Escape a field on the Tabs page holds is the field's, not the dialog's.
-            _ if held => None,
+            _ if self.tabs_on_screen().is_some_and(|tabs| tabs.field_holds_keys(ui.ctx())) => None,
             (_, true) => Some(CANCEL),
             (true, _) if valid.get() && !waiting => Some(OK),
             _ => None,
@@ -1068,7 +1065,9 @@ impl StackDialog for ParagraphDialog {
                 _ => None,
             };
         }
+        let enter = self.tabs_on_screen().is_some_and(|tabs| !tabs.field_holds_keys(ui.ctx()));
         let shown = Dialog::new(words.title.clone())
+            .close_on_enter(enter)
             .button_place(ButtonPlace::Side)
             .buttons(buttons)
             .settle_buttons(|_, buttons| {

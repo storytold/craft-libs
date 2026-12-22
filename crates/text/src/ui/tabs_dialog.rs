@@ -247,7 +247,8 @@ impl TabStopsDialog {
         if !position.is_finite() {
             return;
         }
-        let position = position.clamp(-MAX_POSITION, MAX_POSITION);
+        let range = self.position_range();
+        let position = position.clamp(*range.start(), *range.end());
         let at = |stops: &[TabStop]| stops.iter().position(|stop| (stop.position - position).abs() < SAME_POSITION);
         if at(&self.stops).is_none() {
             if self.stops.len() >= MAX_STOPS {
@@ -402,11 +403,9 @@ impl TabStopsDialog {
         self.body(ui, &words, &units);
     }
 
-    /// Whether a number field held Enter and Escape when this frame began: the keys this frame brought are that
-    /// field's, not OK's or Cancel's. Asked before the body runs; the answer stays the same for the whole frame, so a
-    /// pass egui runs again does not read the Enter a field took in the first as OK.
-    pub(crate) fn field_holds_keys(&mut self, ctx: &egui::Context) -> bool {
-        self.keys.at_frame_start(ctx.cumulative_frame_nr()).is_some()
+    /// A key taken by a field stays taken through any further pass of that frame.
+    pub(crate) fn field_holds_keys(&self, ctx: &egui::Context) -> bool {
+        self.keys.active.is_some() || self.keys.taken == Some(ctx.cumulative_frame_nr())
     }
 
     /// Whether OK is the default button: no number field holds Enter.
@@ -432,8 +431,6 @@ impl TabStopsDialog {
         refusal: Option<Label>,
     ) -> Option<usize> {
         let mut picked = None;
-        // Whose this frame's keys are is decided when it begins: the body may end the field's hold in this pass.
-        let held = self.field_holds_keys(ui.ctx());
         ui.vertical(|ui| {
             ui.set_width(BARE_WIDTH);
             self.body(ui, words, units);
@@ -456,7 +453,7 @@ impl TabStopsDialog {
         });
         let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
         picked.or(match keys {
-            _ if held => None,
+            _ if self.field_holds_keys(ui.ctx()) => None,
             (_, true) => Some(CANCEL),
             (true, _) if !waiting => Some(OK),
             _ => None,
@@ -587,6 +584,7 @@ impl StackDialog for TabStopsDialog {
             };
         }
         let shown = Dialog::new(words.title.clone())
+            .close_on_enter(!self.field_holds_keys(ui.ctx()))
             .buttons(buttons)
             .settle_buttons(|_, buttons| {
                 if let Some(ok) = buttons.first_mut() {
@@ -681,26 +679,25 @@ impl TabStopsDialog {
         // An empty box shows where Set would put a stop (the next free step), and follows it until a value is typed.
         let next = self.next_step();
         let points = Mixed::Same(self.typed_position.or(next).map(f64::from));
-        let range = -f64::from(MAX_POSITION)..=f64::from(MAX_POSITION);
+        let range = self.position_range();
+        let range = f64::from(*range.start())..=f64::from(*range.end());
         let unit = self.unit;
         let Some(out) =
             Field::new(words.position.clone()).show(ui, |ui, _| length_field(unit, words.position.clone(), points, range.clone()).show(ui)).inner
         else {
             return;
         };
-        fields.push(FieldPass::of(ui.ctx(), NumberField::Position, out.response.id, &out.edit));
-        // Escape restores the box; an emptied box, or the next free step it shows, is no position typed.
+        let pass = FieldPass::of(ui.ctx(), NumberField::Position, out.response.id, &out.edit);
+        // Only a committed edit replaces the suggestion, even if it has the same value.
         for event in &out.edit.events {
-            if let Some(value) = event.landed() {
-                self.typed_position = value.filter(|points| Some(*points) != next.map(f64::from)).map(|points| points as f32);
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                self.typed_position = after.map(|points| points as f32);
             }
         }
-        // Enter in the box is Set at the position it shows (the one typed, or the next free step) while the box holds
-        // the keys; after that, Enter is OK.
-        let held = self.keys.at_frame_start(ui.ctx().cumulative_frame_nr()) == Some(NumberField::Position);
-        if out.edit.submitted && held {
+        if out.edit.submitted && self.keys.taken != Some(ui.ctx().cumulative_frame_nr()) && self.keys.owns(&pass) {
             self.set();
         }
+        fields.push(pass);
     }
 
     /// The stops table: each row edits its stop in place (a position field, an alignment and a leader `Select`); a
@@ -870,7 +867,7 @@ struct FieldPass {
 
 impl FieldPass {
     fn of<T>(ctx: &egui::Context, field: NumberField, id: egui::Id, edit: &craft_ui::contract::EditResponse<T>) -> Self {
-        let typed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
+        let typed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. } | EditEvent::Set { .. }));
         let rect = edit.response.rect;
         let pressed = ctx.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|at| rect.contains(at)));
         FieldPass { field, id, ended: edit.submitted || edit.escaped, typed, pressed }
@@ -887,24 +884,20 @@ struct FieldKeys {
     focused: Option<egui::Id>,
     /// The field holding the keys.
     active: Option<NumberField>,
-    /// The frame and the field that held the keys when it began.
-    frame: Option<(u64, Option<NumberField>)>,
+    /// The frame whose Enter or Escape ended a field edit.
+    taken: Option<u64>,
 }
 
 impl FieldKeys {
-    /// The field that held the keys when frame `frame` began.
-    fn at_frame_start(&mut self, frame: u64) -> Option<NumberField> {
-        match self.frame {
-            Some((at, field)) if at == frame => field,
-            _ => {
-                self.frame = Some((frame, self.active));
-                self.active
-            }
-        }
+    fn owns(&self, pass: &FieldPass) -> bool {
+        self.active == Some(pass.field) || pass.typed || pass.pressed
     }
 
     /// Follows focus and edits over a pass's `fields`.
     fn follow(&mut self, ctx: &egui::Context, fields: &[FieldPass]) {
+        if fields.iter().any(|pass| pass.ended && self.owns(pass)) {
+            self.taken = Some(ctx.cumulative_frame_nr());
+        }
         let focused = fields.iter().find(|pass| focus::has(ctx, pass.id));
         match focused {
             Some(pass) if Some(pass.id) != self.focused => {

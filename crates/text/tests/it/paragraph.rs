@@ -361,3 +361,46 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
         assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
     }
 }
+
+#[trial]
+fn position_enter_on_the_tabs_page_sets_once_in_the_first_edit_frame() {
+    use craft_ui::testing::{
+        focus::key_release,
+        input::{key_press, text},
+        pointer,
+    };
+    use egui::{Key, Modifiers};
+    for bare in [true, false] {
+        let format =
+            ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
+        let dialog =
+            ParagraphDialog::new(format).word(true).held_ok().bare(bare).tabs_page(TabStopsDialog::new(Vec::new(), 36.0)).tab(ParagraphTab::Tabs);
+        let dialog = Rc::new(RefCell::new(dialog));
+        let discard = Rc::new(std::cell::Cell::new(false));
+        let (shown, again) = (dialog.clone(), discard.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            if again.take() {
+                ui.ctx().request_discard("the frame runs twice");
+            }
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(30);
+        let pos = fixture.by_label("Tab stop position:").unwrap().center();
+        fixture.frame(vec![pointer::moved(pos)]);
+        discard.set(true);
+        fixture.frame(vec![
+            pointer::press(pos),
+            pointer::release(pos),
+            key_press(Key::A, Modifiers::COMMAND),
+            text("100"),
+            key_press(Key::Enter, Modifiers::NONE),
+        ]);
+        assert!(fixture.passes() > 1);
+        assert!(dialog.borrow_mut().take_ok().is_none());
+        fixture.frame(vec![key_release(Key::A, Modifiers::COMMAND), key_release(Key::Enter, Modifiers::NONE)]).idle(3);
+        fixture.key(Key::Enter, Modifiers::NONE);
+        let stops = dialog.borrow_mut().take_ok().expect("next Enter is OK").tabs.unwrap().stops;
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0].position, 100.0);
+    }
+}
