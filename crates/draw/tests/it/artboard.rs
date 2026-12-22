@@ -285,6 +285,7 @@ fn with_labels_only_a_label_press_selects_and_goes_on_as_a_drag_of_the_whole_ove
 
     let events = rig.drag(rig.screen(CONTENT.center()), by);
     assert!(!taken(&events), "the content is not the overlay's: {events:?}");
+    assert!(rig.fixture.gestures().contains(&craft_behavior::GesturePhase::Begin), "the canvas's tool gets the press on the content");
 
     let id = rig.id.get().expect("the overlay's id");
     let label = rig.fixture.fixture().part_rect(id, craft_behavior::PartKey::new("label").at(0)).expect("a label area");
@@ -298,5 +299,6 @@ fn with_labels_only_a_label_press_selects_and_goes_on_as_a_drag_of_the_whole_ove
     rig.labels_only.set(false);
     rig.fixture.move_to(label.center() + by).release_at(label.center() + by);
     let events: Vec<ArtboardEvent> = rig.log.borrow_mut().drain(..).collect();
-    assert!(moved_by(&events).is_some_and(|offset| offset.x > 0.0 && offset.y > 0.0), "the same press moves the board: {events:?}");
+    let dragged = craft_behavior::kurbo::Vec2::new(f64::from(by.x), f64::from(by.y));
+    assert_eq!(moved_by(&events), Some(dragged), "the same press moves the board by the drag: {events:?}");
 }
