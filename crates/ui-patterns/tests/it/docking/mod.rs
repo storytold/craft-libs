@@ -8,6 +8,7 @@ pub(crate) mod render;
 
 pub(crate) mod body_drag;
 pub(crate) mod current_outline;
+pub(crate) mod delete_workspace_focus;
 pub(crate) mod flyout_content;
 pub(crate) mod flyout_float;
 pub(crate) mod flyout_focus;
