@@ -306,8 +306,8 @@ pub enum PaintedCursor {
     },
     /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
     BlackArrow,
-    /// The [`BlackArrow`](PaintedCursor::BlackArrow) with a mark at its lower right, black on white as well and clear of
-    /// the arrow: one drawn pointer, where [`Badged`](PaintedCursor::Badged) leaves the arrow to the system.
+    /// The [`BlackArrow`](PaintedCursor::BlackArrow) with a mark at its lower right, black on white as well and never
+    /// over the arrow: one drawn pointer, where [`Badged`](PaintedCursor::Badged) leaves the arrow to the system.
     #[non_exhaustive]
     BadgedArrow {
         /// The mark.

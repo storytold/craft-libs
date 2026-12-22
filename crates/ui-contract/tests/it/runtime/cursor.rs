@@ -662,6 +662,32 @@ fn the_badged_arrow_and_its_mark_are_black_edged_in_white_in_every_theme() {
     }
 }
 
+/// No mark covers the arrow it rides beside, a wide one or one drawn in a thick theme stroke included.
+#[trial]
+fn no_mark_covers_the_arrow_it_rides_beside() {
+    use craft_theme::SizeValue;
+    for thin in [1.0, 2.0] {
+        let mut frames = frames(linux(), 2.0);
+        let mut root = RootEnv::new();
+        Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), SizeValue::Number(thin));
+        frames.root(root);
+        frames.frame(Vec::new(), |_| {});
+        let arrow = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+        for badge in [CursorBadge::Scissors, CursorBadge::Target, CursorBadge::Copy, CursorBadge::NotAllowed, CursorBadge::Count(CountMark::Add)] {
+            let badged = painted(&mut frames, PaintedCursor::badged_arrow(badge)).image.unwrap();
+            let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+            for y in 0..i32::from(arrow.size[1]) {
+                for x in 0..i32::from(arrow.size[0]) {
+                    let plain = pixel(&arrow, x, y);
+                    if plain[3] == 255 {
+                        assert_eq!(pixel(&badged, x - ax + bx, y - ay + by), plain, "{badge:?}, stroke {thin}: covers the arrow at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// An unchanged pointer hands the window the same image, so the integration uploads it to the OS once; a new size or
 /// scale makes a new one; a frame whose winner is a system cursor, or that asks for nothing, clears it (egui keeps an
 /// image until it is replaced).

@@ -180,11 +180,12 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected, fit.or(badge_fit)),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::BadgedArrow { badge, .. } => {
-            arrow(&pen, false, None);
-            // The arrow is filled with the halo and edged in the mark colour; lines are the other way round, so swap
-            // the two for a black mark on white.
-            (pen.fill, pen.halo) = (pen.halo, pen.fill);
+            // The arrow is filled with the halo and edged in the mark colour; lines are the other way round, so the mark
+            // takes the two swapped for black on white. The arrow goes on top: a wide mark never covers it.
+            (pen.fill, pen.halo) = (halo, fill);
             self::badge(&pen, v(ARROW_BADGE), *badge);
+            (pen.fill, pen.halo) = (fill, halo);
+            arrow(&pen, false, None);
         }
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
@@ -264,7 +265,7 @@ const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
 /// The top-left corner of the tool icon beside an arrow: below right of the arrow, clear of its body, so the two read as
 /// separate shapes with the halo between them.
 const ARROW_ICON: [f32; 2] = [10.0, 12.0];
-/// The centre of the mark beside the drawn arrow: past the arrow's tail and its right corner, so neither covers it.
+/// The centre of the mark beside the drawn arrow: past the arrow's tail and its right corner, so the target clears both.
 const ARROW_BADGE: [f32; 2] = [15.0, 16.5];
 /// The rotate pointer: radius of its arc, the angle from the arc's middle to each arrowhead's tip in radians, the
 /// segment count of a curved shaft, and the width of a curved shaft in hairlines, which [`Pen::shaft`] limits.
