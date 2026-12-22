@@ -1551,6 +1551,10 @@ impl ListCounter {
     pub fn reset(&mut self) {
         *self = ListCounter::default();
     }
+    /// The number each level last showed (0: none since the item above it).
+    pub fn numbers(&self) -> [u32; 9] {
+        self.counts
+    }
     /// Advance for `li` and return its number (1-based; bullets also count).
     pub fn next(&mut self, li: ListInfo) -> u32 {
         let lv = li.level.min(8) as usize;

@@ -700,3 +700,57 @@ fn a_starred_line_break_shows_no_star() {
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
 }
+
+/// A numbered list goes on after other text and in a table, but every `enumerate` counted from 1.
+/// Two lists with nothing between them were one.
+#[test]
+fn an_exported_list_counts_on_after_other_text() {
+    let mut d = Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    let mut add = |kind| numbering.add_list(kind);
+    let (one, other) = (add(craft_wordmodel::ListKind::Numbered), add(craft_wordmodel::ListKind::Numbered));
+    let para = |text: &str, at: Option<(u32, u8)>| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = at.map(|(num, level)| craft_wordmodel::props::NumRef { num, level });
+        craft_wordmodel::para_block(p)
+    };
+    let mut table = craft_wordmodel::Table::new(1, 1, 200.0);
+    table.rows[0].cells[0].blocks = vec![para("cell", Some((one, 0)))];
+    d.body = vec![
+        para("one", Some((one, 0))),
+        para("two", Some((one, 0))),
+        para("inner", Some((one, 1))),
+        para("text", None),
+        para("inner two", Some((one, 1))),
+        para("three", Some((one, 0))),
+        std::sync::Arc::new(craft_wordmodel::Block::Table(table)),
+        para("five", Some((one, 0))),
+        para("inner again", Some((one, 1))),
+        para("other", Some((other, 0))),
+    ];
+    let written = export(&d);
+    // The number an item shows, as LaTeX counts: one counter for each depth of `enumerate`.
+    let shown = |text: &str| -> u32 {
+        let mut counters = [0u32; 5];
+        let mut depth = 0;
+        for line in written.lines().map(str::trim) {
+            if line.contains(r"\begin{enumerate}") {
+                depth += 1;
+                counters[depth] = 0;
+            } else if line.contains(r"\end{enumerate}") {
+                depth -= 1;
+            } else if let Some(set) = line.strip_prefix(r"\setcounter{enum") {
+                let (name, value) = set.split_once("}{").unwrap();
+                counters[name.len()] = value.trim_end_matches('}').parse().unwrap();
+            } else if let Some((_, item)) = line.split_once(r"\item ") {
+                counters[depth] += 1;
+                if item.split(&['\\', '&'][..]).next().unwrap().trim() == text {
+                    return counters[depth];
+                }
+            }
+        }
+        panic!("no {text:?}: {written}");
+    };
+    let numbers = ["one", "two", "inner", "inner two", "three", "cell", "five", "inner again", "other"].map(shown);
+    assert_eq!(numbers, [1, 2, 1, 2, 3, 4, 5, 1, 1], "{written}");
+}

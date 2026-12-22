@@ -12,7 +12,7 @@ pub(super) const TABCOLSEP: f32 = 6.0;
 
 /// Export `doc` as a LaTeX source file.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc(doc);
+    let flow = model::from_doc_with(doc, model::FlowOpts { lists: true, numbered_headings: true, ..Default::default() });
     let mut w = Writer::default();
     let title_at = flow.blocks.iter().position(|b| matches!(b, FBlock::Para(p) if p.kind == Kind::Title && !p.is_empty()));
     let mut title = String::new();
@@ -75,26 +75,40 @@ pub(super) struct Writer {
     /// Inside a table cell: no `verbatim`, paragraphs separated by `\par`.
     in_cell: bool,
     depth: usize,
+    /// How far each list has counted, by [`ListInfo::list`](model::ListInfo::list).
+    counts: std::collections::HashMap<u32, model::ListCounter>,
 }
 
 const SECTIONS: [&str; 6] = ["section", "subsection", "subsubsection", "paragraph", "subparagraph", "subparagraph"];
 
 impl Writer {
     fn blocks(&mut self, blocks: &[FBlock]) {
-        let mut lists: Vec<bool> = Vec::new();
+        let mut lists: Vec<(bool, u32)> = Vec::new();
         let mut i = 0;
         while let Some(b) = blocks.get(i) {
             let list = if let FBlock::Para(p) = b { p.list } else { None };
             match list {
                 Some(li) => {
                     let depth = (li.level.min(3) + 1) as usize;
-                    while lists.len() > depth || (lists.len() == depth && lists.last() != Some(&li.ordered)) {
+                    while lists.len() > depth || (lists.len() == depth && lists.last() != Some(&(li.ordered, li.list))) {
                         self.close_list(&mut lists);
+                    }
+                    let mut counted = self.count(li);
+                    // The list this item opens has shown the number before the item's own.
+                    if let Some(n) = counted.get_mut(depth - 1) {
+                        *n = n.saturating_sub(1);
                     }
                     while lists.len() < depth {
                         let env = if li.ordered { "enumerate" } else { "itemize" };
-                        self.out.push_str(&format!("{}\\begin{{{env}}}\n", "  ".repeat(lists.len())));
-                        lists.push(li.ordered);
+                        let indent = "  ".repeat(lists.len());
+                        self.out.push_str(&format!("{indent}\\begin{{{env}}}\n"));
+                        let counted = counted.get(lists.len()).copied().unwrap_or(0);
+                        lists.push((li.ordered, li.list));
+                        if li.ordered && counted > 0 {
+                            // `enumi` to `enumiv`: how many lists that number are open.
+                            let counter = ["i", "ii", "iii", "iv"].get(lists.iter().filter(|l| l.0).count() - 1).unwrap_or(&"iv");
+                            self.out.push_str(&format!("{indent}  \\setcounter{{enum{counter}}}{{{counted}}}\n"));
+                        }
                     }
                 }
                 None => {
@@ -154,8 +168,24 @@ impl Writer {
         }
     }
 
-    fn close_list(&mut self, lists: &mut Vec<bool>) {
-        if let Some(ordered) = lists.pop() {
+    /// The number each level of `li`'s list has shown at `li`, by how deep its lists are nested
+    /// here (four deep at most), counting it. A list with no identity starts at its start.
+    fn count(&mut self, li: model::ListInfo) -> [u32; 4] {
+        let mut unknown = model::ListCounter::default();
+        let counter = if li.list == 0 { &mut unknown } else { self.counts.entry(li.list).or_default() };
+        let number = counter.next(li);
+        let mut shown = [0; 4];
+        for (n, last) in shown.iter_mut().zip(counter.numbers()) {
+            *n = last;
+        }
+        if let Some(n) = shown.get_mut(usize::from(li.level.min(3))) {
+            *n = number;
+        }
+        shown
+    }
+
+    fn close_list(&mut self, lists: &mut Vec<(bool, u32)>) {
+        if let Some((ordered, _)) = lists.pop() {
             let env = if ordered { "enumerate" } else { "itemize" };
             self.out.push_str(&format!("{}\\end{{{env}}}\n", "  ".repeat(lists.len())));
             if lists.is_empty() && !self.in_cell {
@@ -388,12 +418,13 @@ impl Writer {
     }
 
     fn cell(&mut self, c: &Cell) -> String {
-        let mut sub = Writer { in_cell: true, depth: self.depth + 1, ..Default::default() };
+        let mut sub = Writer { in_cell: true, depth: self.depth + 1, counts: std::mem::take(&mut self.counts), ..Default::default() };
         if self.depth < model::MAX_DEPTH {
             sub.blocks(&c.blocks);
         } else {
             sub.out = escape_text(&c.text());
         }
+        self.counts = std::mem::take(&mut sub.counts);
         self.uses.ulem |= sub.uses.ulem;
         self.uses.color |= sub.uses.color;
         self.uses.multirow |= sub.uses.multirow;
