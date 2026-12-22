@@ -1082,6 +1082,11 @@ fn held_scroll_moves(
     decls: &[super::cx::ScrollDecl],
     results: &sensing::PartResults,
 ) -> Vec<super::cx::ScrollMove> {
+    // A pass with no bars has no moves or press transitions. Leave any previously
+    // held thumb alone until its bar reports a release or cancel.
+    if decls.is_empty() {
+        return Vec::new();
+    }
     let slot = memory.press::<super::cx::HeldScroll>(id);
     let mut ended = false;
     for decl in decls {
