@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: an option with a field beside it shows its radio in every pass
+
+- `ParamKind::radio` options with a row beside them (`under_option` with `beside_previous`) show their radio also in a pass
+  that both measures and shows the row. The radio used to be missing from such a pass, and a click could be lost.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
