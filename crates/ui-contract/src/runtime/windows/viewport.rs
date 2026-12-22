@@ -621,10 +621,11 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
         let owner_size = owner.inner.or(owner.outer).map(|rect| rect.size());
         let size = restored_size(open.spec.kind, Vec2::from(saved.normal.size) / zoom, open.limits, owner_size) * zoom;
         let monitors = monitors(ctx);
-        // On macOS the listed monitors share one scale and their positions are in pixels at it; a position saved on a
-        // display of another scale is taken to that scale first, as the main window's restore does.
+        // On macOS a listing whose monitors share one scale holds their positions in pixels at it; a position saved on
+        // a display of another scale is taken to that scale first, as the main window's restore does. An injected
+        // window system may list mixed scales, where no one scale fits and the position stays as saved.
         let mut saved = match monitors.first() {
-            Some(monitor) if os_of(ctx) == Os::Mac => saved.at_scale(monitor.scale),
+            Some(first) if os_of(ctx) == Os::Mac && monitors.iter().all(|monitor| monitor.scale == first.scale) => saved.at_scale(first.scale),
             _ => saved,
         };
         saved.normal.size = size.into();

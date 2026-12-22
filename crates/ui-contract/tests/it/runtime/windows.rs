@@ -438,6 +438,36 @@ fn a_window_saved_on_a_display_of_another_scale_reopens_on_the_one_left_on_macos
     assert!(opened.min.x >= 0.0 && opened.max.x <= 1512.0, "the window at {opened:?} lies on the 1512-point built-in display");
 }
 
+/// On macOS a listing of monitors at different scales has no one scale to take a saved position to: a window saved on
+/// the listed scale-1 display reopens where it was, though the scale-2 one is listed first.
+#[trial]
+fn a_window_reopens_where_it_was_on_macos_when_the_listed_monitors_differ_in_scale() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::contract::SaveKey;
+    use craft_ui::contract::overlay::OverlayFit;
+    const KEY: &str = "craft_ui_tests.document";
+    let external = MonitorKey::new("external", [1920, 1080]);
+    let mut saved = Placement::new([800.0, 600.0], 1.0);
+    saved.position_px = Some([2000, 100]);
+    saved.monitor = Some(external.clone());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    store.lock().unwrap().set(KEY, &saved);
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("built-in", [3024, 1964]), [0, 0], [3024, 1964], 2.0),
+        Monitor::new(external, [1512, 0], [1920, 1080], 1.0),
+    ]);
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, system).placement(store));
+    let out = windows.frame(vec![], vec![], |ui| {
+        let overlay = Overlay::floating().resizable(true).fit(OverlayFit::Resizable);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::document())).save(SaveKey::new(KEY));
+        Palette { common: Common::new(), props }.label("Document").id_salt("Document").show(ui, |_, _| {});
+    });
+    let (_, builder) = builder_titled(&out, "Document");
+    assert_eq!(builder.position, Some(Pos2::new(2000.0, 100.0)));
+}
+
 /// A window with a saved key opens no smaller than its minimum and otherwise as saved, at any interface zoom: the
 /// minimum is in egui points and the store keeps points at zoom 1. With a 400 × 300 point minimum, a window saved at
 /// 300 × 250 opens as saved at zoom 0.5 (600 × 500 points), and one saved at 600 × 500 opens no smaller than the
