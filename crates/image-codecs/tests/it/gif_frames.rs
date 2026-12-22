@@ -1,6 +1,6 @@
 //! `decode_gif_frames`: every frame of an animated GIF, composited, with its delay.
 
-use craft_image_codecs::{AnimationFrame, CodecError, DecodeOptions, DecodeWarning, Format, Limits, decode, decode_gif_frames};
+use craft_image_codecs::{AnimationFrame, CodecError, DecodeOptions, DecodeWarning, Format, Limits, decode, decode_gif_frames, for_each_gif_frame};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -165,4 +165,30 @@ fn the_byte_budget_covers_all_frames_together() {
     let opts = DecodeOptions { limits, ..Default::default() };
     assert_eq!(decode_gif_frames(&solid_gif(&[RED, GREEN], 4, 4, 100), &opts).unwrap().len(), 2);
     assert!(matches!(decode_gif_frames(&solid_gif(&[RED, GREEN, BLUE], 4, 4, 100), &opts), Err(CodecError::LimitExceeded(_))));
+}
+
+/// Frames handed over one at a time are not retained, so the byte budget bounds one frame, not the
+/// animation; collecting them all still has to fit.
+#[test]
+fn streamed_frames_are_not_held_against_the_budget() {
+    let gif = solid_gif(&[RED, GREEN, BLUE], 16, 16, 40);
+    let frame_bytes = 16 * 16 * 4;
+    let opts = DecodeOptions { limits: Limits { max_alloc: frame_bytes * 2, ..Limits::none() }, ..Default::default() };
+    assert!(matches!(decode_gif_frames(&gif, &opts), Err(CodecError::LimitExceeded(_))));
+    let mut seen = Vec::new();
+    let damaged = for_each_gif_frame(&gif, &opts, |f| {
+        seen.push(f.image.to_rgba8()[..4].to_vec());
+        Ok(())
+    })
+    .unwrap();
+    assert!(!damaged);
+    assert_eq!(seen, vec![RED.to_vec(), GREEN.to_vec(), BLUE.to_vec()]);
+    // A consumer's own error stops the walk.
+    let mut n = 0;
+    let stopped = for_each_gif_frame(&gif, &opts, |_| {
+        n += 1;
+        Err(CodecError::LimitExceeded("enough".into()))
+    });
+    assert!(stopped.is_err());
+    assert_eq!(n, 1);
 }

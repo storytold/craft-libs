@@ -634,6 +634,7 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
     for e in &img.meta.extra_samples {
         kinds.push(if e.kind <= 2 { e.kind } else { 0 });
     }
+    let photoshop_resources = img.meta.photoshop_resources.as_deref().map(|r| strip_resources(r, opts.embed_metadata, opts.embed_icc));
     let tags = TagSet {
         icc: if opts.embed_icc { img.icc.as_deref() } else { None },
         exif: if opts.embed_metadata { img.meta.exif.as_deref().and_then(|e| tiff_exif::read(crate::orientation::tiff_body(e))) } else { None },
@@ -642,8 +643,8 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
         dpi: img.meta.dpi.filter(|d| d.0 > 0.0 && d.1 > 0.0),
         text,
         extra_samples: &kinds,
-        // Document content, not metadata: written whenever present.
-        photoshop_resources: img.meta.photoshop_resources.as_deref().filter(|r| !r.is_empty()),
+        // Document content, not metadata, except the blocks inside it that carry metadata or the profile.
+        photoshop_resources: photoshop_resources.as_deref().filter(|r| !r.is_empty()),
         photoshop_layers: img.meta.photoshop_layers.as_deref().filter(|l| !l.is_empty()),
         reduced: false,
     };
@@ -706,6 +707,49 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
         Err(tiff::TiffError::IntSizeError) if !big => write(true).map_err(|e| CodecError::encode(F, e)),
         Err(e) => Err(CodecError::encode(F, e)),
     }
+}
+
+/// Photoshop image resources holding IPTC (0x0404, 0x0425), EXIF (0x0422, 0x0423) and XMP (0x0424).
+const METADATA_RESOURCES: [u16; 5] = [0x0404, 0x0422, 0x0423, 0x0424, 0x0425];
+/// Photoshop's ICC profile image resource.
+const ICC_RESOURCE: u16 = 0x040F;
+
+/// `resources` (a run of `8BIM` image resources) without the blocks the caller asked not to write:
+/// IPTC, EXIF and XMP when `metadata` is off, the ICC profile when `icc` is off. A block that does
+/// not parse is dropped whole once either is off, since what it holds cannot be told.
+fn strip_resources(resources: &[u8], metadata: bool, icc: bool) -> Cow<'_, [u8]> {
+    if metadata && icc {
+        return Cow::Borrowed(resources);
+    }
+    let mut out = Vec::with_capacity(resources.len());
+    let mut at = 0usize;
+    while at < resources.len() {
+        let Some(len) = resource_len(&resources[at..]) else { return Cow::Owned(out) };
+        let id = u16::from_be_bytes([resources[at + 4], resources[at + 5]]);
+        let dropped = (!metadata && METADATA_RESOURCES.contains(&id)) || (!icc && id == ICC_RESOURCE);
+        if !dropped {
+            out.extend_from_slice(&resources[at..at + len]);
+        }
+        at += len;
+    }
+    Cow::Owned(out)
+}
+
+/// The byte length of the `8BIM` resource at the start of `r`, its padding included.
+fn resource_len(r: &[u8]) -> Option<usize> {
+    if r.get(..4)? != b"8BIM" {
+        return None;
+    }
+    // Pascal-string name padded to an even length (the length byte included), then a 4-byte size.
+    let name = (1 + usize::from(*r.get(6)?)).next_multiple_of(2);
+    let size_at = 6 + name;
+    let size = u32::from_be_bytes(r.get(size_at..size_at + 4)?.try_into().ok()?) as usize;
+    let data_end = (size_at + 4).checked_add(size)?;
+    if data_end > r.len() {
+        return None;
+    }
+    // A last resource may omit its pad byte.
+    Some((data_end + size % 2).min(r.len()))
 }
 
 #[cfg(test)]

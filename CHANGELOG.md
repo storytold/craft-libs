@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: hostile-input bounds in WebP, EXR, deep EXR, GIF, TIFF and CMYK JPEG reads
+
+- `decode_exr_channel_groups` decodes several channel groups of one part with one read of the part, and
+  `decode_exr_channels` looks names up in a table built once.
+- `for_each_gif_frame` hands GIF frames to the caller one at a time; `decode_gif_frames` still collects them.
+- A TIFF written with `embed_metadata: false` no longer carries the IPTC, EXIF and XMP Photoshop resources of
+  `Metadata::photoshop_resources` (the profile resource also goes with `embed_icc: false`); the other resources stay.
+- Refused before they allocate: a still lossy WebP whose picture is not the canvas size, a WebP metadata chunk longer
+  than the file, a JPEG-in-TIFF strip or tile whose JPEG header is larger than the strip or tile, deep EXR per-pixel
+  tables past `max_alloc`, and a CMYK JPEG with more than 4096 Extended XMP segments.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,

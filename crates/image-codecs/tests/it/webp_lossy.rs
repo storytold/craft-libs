@@ -272,3 +272,23 @@ fn encode_time_by_size() {
         println!("{side}x{side}: {ms:.0} ms, {:.1} ns per pixel, {} bytes", ms * 1e6 / f64::from(side * side), bytes.len());
     }
 }
+
+/// Where the `VP8 ` chunk's payload starts in a RIFF file.
+fn vp8_payload(bytes: &[u8]) -> usize {
+    bytes.windows(4).position(|w| w == b"VP8 ").expect("a lossy chunk") + 8
+}
+
+#[test]
+fn a_picture_larger_than_the_canvas_is_refused_before_it_allocates() {
+    let mut img = photo(32, 32, 5);
+    img.icc = Some(sample_icc(400));
+    let mut bytes = encode(&img, Format::WebP, &lossy(80)).unwrap();
+    assert_eq!(&bytes[12..16], b"VP8X", "the canvas is only separate from the picture in an extended file");
+    // The key frame header's size: 14 bits each, after the 3-byte tag and the start code.
+    let at = vp8_payload(&bytes) + 6;
+    bytes[at..at + 4].copy_from_slice(&[0xFF, 0x3F, 0xFF, 0x3F]);
+    let e = decode(&bytes).unwrap_err();
+    assert!(e.to_string().contains("canvas"), "{e}");
+    let e = probe_size(&bytes).unwrap_err();
+    assert!(e.to_string().contains("canvas"), "{e}");
+}

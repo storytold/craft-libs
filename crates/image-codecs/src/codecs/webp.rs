@@ -22,8 +22,15 @@ type Decoder<'a> = image_webp::WebPDecoder<Cursor<&'a [u8]>>;
 /// The decoder with its chunks read, the stored size and the output layout, the size checked.
 fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<(Decoder<'a>, u32, u32, ChannelLayout), CodecError> {
     let mut dec = image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(err)?;
-    dec.set_memory_limit(limits.alloc_usize());
+    // ICCP / EXIF / XMP chunks are read whole at their declared length: no chunk of a real file is
+    // longer than the file, so a header claiming more cannot make a tiny file allocate up to the cap.
+    dec.set_memory_limit(limits.alloc_usize().min(bytes.len()));
     let (w, h) = dec.dimensions();
+    // `image-webp` allocates a still lossy picture's planes from the VP8 frame header (up to
+    // 16383 x 16383) and compares with the canvas afterwards; compare first.
+    if !dec.is_animated() && chunks(bytes.get(12..).unwrap_or_default()).any(|(id, p)| id == b"VP8 " && vp8_size(p).is_some_and(|s| s != (w, h))) {
+        return Err(err("the picture is not the size the canvas gives"));
+    }
     let layout = if dec.has_alpha() { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
     limits.check(w, h, layout, SampleType::U8)?;
     // VP8L back-references and VP8 skipped macroblocks compress flat areas extremely well, so the

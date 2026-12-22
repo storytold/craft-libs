@@ -722,12 +722,17 @@ fn cleared_dpi_keeps_the_resolution_in_embedded_metadata() {
         let back = decode(&encode(&img, format, &off).unwrap()).unwrap();
         assert!(back.meta.xmp.is_none(), "{format:?} XMP off");
     }
-    // A TIFF's Photoshop image resources (with ResolutionInfo) are document content.
+    // A TIFF's Photoshop image resources are document content, but the IPTC, EXIF and XMP
+    // resources among them are metadata: with metadata off only ResolutionInfo stays.
     if cfg!(feature = "tiff") {
         let mut img = base();
-        img.meta.photoshop_resources = Some(irb(300.0));
+        let all = irb(300.0);
+        img.meta.photoshop_resources = Some(all.clone());
+        let back = decode(&encode(&img, Format::Tiff, &on).unwrap()).unwrap();
+        assert_eq!(back.meta.photoshop_resources, Some(all.clone()));
         let back = decode(&encode(&img, Format::Tiff, &off).unwrap()).unwrap();
-        assert_eq!(back.meta.photoshop_resources, Some(irb(300.0)));
+        let kept = back.meta.photoshop_resources.expect("ResolutionInfo is kept");
+        assert!(kept.len() < all.len() && all.ends_with(&kept), "only the IPTC resource in front of ResolutionInfo is dropped");
     }
 }
 

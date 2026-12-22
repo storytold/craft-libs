@@ -35,6 +35,35 @@ pub struct AnimationFrame {
 /// each frame is kept.
 pub fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Vec<AnimationFrame>, CodecError> {
     let limits = &opts.limits;
+    let mut out: Vec<AnimationFrame> = Vec::new();
+    let mut kept = 0u64;
+    let damaged = for_each_frame(bytes, opts, |frame| {
+        // Every frame is held until the end, so the whole animation counts against the budget.
+        kept = kept.saturating_add(frame.image.data().len() as u64);
+        if kept > limits.max_alloc {
+            return Err(CodecError::LimitExceeded(format!("{} frames exceed max_alloc {}", out.len() + 1, limits.max_alloc)));
+        }
+        out.push(frame);
+        Ok(())
+    })?;
+    if damaged && let Some(first) = out.first_mut() {
+        first.image.warnings.push(DecodeWarning::Truncated { format: Format::Gif });
+    }
+    Ok(out)
+}
+
+/// Hands each frame of a GIF to `each` as it is composited, keeping none: a caller that consumes
+/// frames one at a time (a video layer's cache, a thumbnail pass) holds one frame, not the whole
+/// animation. The frame count ([`MAX_GIF_FRAMES`]) and the dimensions are checked as in [`decode`];
+/// the byte budget bounds one frame, as nothing is retained here. The first frame must decode; the
+/// result is `true` when a later frame was damaged and the walk stopped before it. An error from
+/// `each` ends the walk and is returned.
+pub fn for_each_frame(
+    bytes: &[u8],
+    opts: &DecodeOptions,
+    mut each: impl FnMut(AnimationFrame) -> Result<(), CodecError>,
+) -> Result<bool, CodecError> {
+    let limits = &opts.limits;
     let map = |e: image::ImageError| match e {
         image::ImageError::Limits(l) => CodecError::LimitExceeded(l.to_string()),
         image::ImageError::Unsupported(u) => CodecError::unsupported(Format::Gif, u.to_string()),
@@ -51,32 +80,20 @@ pub fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Vec<AnimationFrame>,
     // The backend initializes the whole logical screen before it reads the first frame, so the
     // same file-size plausibility as the first-frame decode applies before iterating (#8597).
     super::via_image::gif_plausible(bytes, w, h, 4)?;
-    let frame_bytes = u64::from(w) * u64::from(h) * 4;
 
-    let mut out: Vec<AnimationFrame> = Vec::new();
-    let mut damaged = false;
-    for frame in decoder.into_frames() {
+    for (count, frame) in decoder.into_frames().enumerate() {
         let frame = match frame {
             Ok(f) => f,
-            Err(e) if out.is_empty() => return Err(map(e)),
-            Err(_) => {
-                damaged = true;
-                break;
-            }
+            Err(e) if count == 0 => return Err(map(e)),
+            Err(_) => return Ok(true),
         };
-        if out.len() >= MAX_GIF_FRAMES {
+        if count >= MAX_GIF_FRAMES {
             return Err(CodecError::LimitExceeded(format!("more than {MAX_GIF_FRAMES} frames")));
-        }
-        if frame_bytes.saturating_mul(out.len() as u64 + 1) > limits.max_alloc {
-            return Err(CodecError::LimitExceeded(format!("{} frames of {w}x{h} exceed max_alloc {}", out.len() + 1, limits.max_alloc)));
         }
         let (numer, denom) = frame.delay().numer_denom_ms();
         let delay_ms = numer.checked_div(denom).unwrap_or(0);
         let rgba = frame.into_buffer();
-        out.push(AnimationFrame { image: Image::from_u8(w, h, ChannelLayout::Rgba, rgba.into_raw())?, delay_ms });
+        each(AnimationFrame { image: Image::from_u8(w, h, ChannelLayout::Rgba, rgba.into_raw())?, delay_ms })?;
     }
-    if damaged && let Some(first) = out.first_mut() {
-        first.image.warnings.push(DecodeWarning::Truncated { format: Format::Gif });
-    }
-    Ok(out)
+    Ok(false)
 }

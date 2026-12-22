@@ -1212,3 +1212,15 @@ fn cropped_deep_data_opens_on_the_display_stage() {
     let outside = px(0, 0);
     assert_eq!(outside, vec![0.0, 0.0, 0.0, 0.0], "outside the data region: transparent");
 }
+
+/// The per-pixel tables a deep decode builds (counts, running totals, chunk indices) are admitted
+/// against `max_alloc` along with the samples, not left outside it.
+#[test]
+fn deep_pixel_tables_are_admitted_against_max_alloc() {
+    let counts = vec![0u32; 600 * 600];
+    let bytes = gen_deep(600, 600, &RGBAZ, 2, None, &counts, &|_, _| Vec::new());
+    // The five channels' samples are admitted at 7.2 MB; the tables are another 7.6 MB past their allowance.
+    let tight = Limits { max_alloc: 7_400_000, ..Limits::none() };
+    assert!(matches!(decode_deep_exr(&bytes, &tight), Err(CodecError::LimitExceeded(_))));
+    decode_deep_exr(&bytes, &Limits { max_alloc: 8_000_000, ..Limits::none() }).expect("room for the tables");
+}

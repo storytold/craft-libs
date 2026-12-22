@@ -51,7 +51,7 @@ pub use crate::cicp::ContentLightLevel;
 pub use crate::codecs::avif::{HDR_REFERENCE_WHITE_NITS, HdrTransfer, encode_avif_hdr, encode_avif_with_speed};
 #[cfg(feature = "exr")]
 pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, cryptomatte_preview_color};
-pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
+pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES, for_each_frame as for_each_gif_frame};
 pub use crate::codecs::jpeg::{jpeg_photoshop_resources, validate_jpeg_rgba8};
 pub use crate::codecs::png::{
     PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
@@ -615,6 +615,13 @@ pub fn decode_cryptomatte(bytes: &[u8], layer_name: &str, limits: &Limits) -> Re
 pub fn decode_exr_channels(bytes: &[u8], part: usize, names: &[&str], opts: &DecodeOptions) -> Result<Image, CodecError> {
     let img = exr::decode_channels(bytes, part, names, &opts.limits)?;
     finish_decode(img, 1, opts)
+}
+
+/// [`decode_exr_channels`] for several channel groups of one part: the part is read from the file
+/// once, however many groups there are, and the images come back in the order of `groups`.
+#[cfg(feature = "exr")]
+pub fn decode_exr_channel_groups(bytes: &[u8], part: usize, groups: &[&[&str]], opts: &DecodeOptions) -> Result<Vec<Image>, CodecError> {
+    exr::decode_channel_groups(bytes, part, groups, &opts.limits)?.into_iter().map(|img| finish_decode(img, 1, opts)).collect()
 }
 
 /// Deep OpenEXR samples (`deepscanline`/`deeptile`): the structured per-pixel sample lists

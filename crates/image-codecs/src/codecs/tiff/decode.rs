@@ -851,6 +851,8 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
         return Err(err(format!("the strips or tiles in this file hold {held} bytes, too few for a {w}x{h} image")));
     }
 
+    refuse_oversized_jpeg_chunks(f, compression, (offsets, sizes), expected, (cw, ch))?;
+
     let (wu, hu) = (w as usize, h as usize);
     let (cw, ch) = (usize::try_from(cw).map_err(|_| err("tile too wide"))?, usize::try_from(ch).map_err(|_| err("tile too tall"))?);
     let across = wu.div_ceil(cw);
@@ -922,9 +924,73 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     })
 }
 
+/// A JPEG-compressed chunk is decoded by the `tiff` crate at the size its own JPEG header gives,
+/// before anything checks it against the directory: refuse a chunk whose header asks for more than
+/// the strip or tile the directory describes, so no chunk can size its own allocation.
+fn refuse_oversized_jpeg_chunks(
+    f: &File<'_>,
+    compression: u64,
+    (offsets, sizes): (&ifd::Entry, &ifd::Entry),
+    expected: u64,
+    (cw, ch): (u64, u64),
+) -> Result<(), CodecError> {
+    if !matches!(compression, 6 | 7) {
+        return Ok(());
+    }
+    // Only chunks the tables hold: `expected` comes from the declared size and can be huge.
+    let held = offsets.count.min(sizes.count);
+    for i in 0..expected.min(held) {
+        let (Some(at), Some(n)) = (f.uint(offsets, i), f.uint(sizes, i)) else { continue };
+        let chunk = usize::try_from(at).ok().and_then(|at| f.b.get(at..)).map(|b| &b[..b.len().min(usize::try_from(n).unwrap_or(usize::MAX))]);
+        if let Some((jw, jh)) = chunk.and_then(jpeg_frame_size)
+            && (u64::from(jw) > cw.next_multiple_of(16) || u64::from(jh) > ch.next_multiple_of(16))
+        {
+            return Err(err(format!("a JPEG strip or tile of {jw}x{jh} in a {cw}x{ch} chunk layout")));
+        }
+    }
+    Ok(())
+}
+
+/// The width and height in the first start-of-frame marker of a JPEG stream, or `None` when there
+/// is none before the scan (or the stream does not start with SOI).
+fn jpeg_frame_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut at = 2usize;
+    // Header segments are few; a stream of nothing but padding is not walked to its end.
+    for _ in 0..256 {
+        while b.get(at) == Some(&0xFF) && b.get(at + 1) == Some(&0xFF) {
+            at += 1;
+        }
+        let [0xFF, marker] = *b.get(at..at + 2)?.first_chunk::<2>()? else { return None };
+        let len = usize::from(u16::from_be_bytes(*b.get(at + 2..at + 4)?.first_chunk::<2>()?));
+        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            let h = u16::from_be_bytes(*b.get(at + 5..at + 7)?.first_chunk::<2>()?);
+            let w = u16::from_be_bytes(*b.get(at + 7..at + 9)?.first_chunk::<2>()?);
+            return Some((u32::from(w), u32::from(h)));
+        }
+        if marker == 0xDA {
+            return None;
+        }
+        at = at.checked_add(2 + len)?;
+    }
+    None
+}
+
 #[cfg(all(test, feature = "tiff"))]
 mod tests {
     use super::*;
+
+    /// The size a JPEG strip asks for is read from its first start-of-frame marker, past other segments.
+    #[test]
+    fn a_jpeg_chunk_gives_its_frame_size() {
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x04, 0, 0];
+        j.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 8, 0x40, 0x00, 0x20, 0x00, 1, 1, 0x11, 0]);
+        assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000)));
+        assert_eq!(jpeg_frame_size(&j[..10]), None);
+        assert_eq!(jpeg_frame_size(b"not a jpeg"), None);
+    }
     use crate::{EncodeOptions, ExtraSample, Format};
 
     /// `TiffBands::open` drops extra samples over the budget only on 32-bit targets (wasm32),

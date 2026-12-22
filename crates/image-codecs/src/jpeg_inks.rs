@@ -20,10 +20,32 @@ use crate::error::CodecError;
 use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
 
+/// The most Extended XMP segments a header read goes through. `zune-jpeg` reassembles the whole
+/// growing collection after each one, so the work grows with the square of their number; a file
+/// has one per 65 kB of XMP, and 4096 of them are 256 MB of metadata.
+const MAX_EXTENDED_XMP_SEGMENTS: usize = 4096;
+
+/// How many Extended XMP APP1 segments precede the scan of JPEG `bytes`.
+fn extended_xmp_segments(bytes: &[u8]) -> usize {
+    const SIGNATURE: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+    let (mut at, mut found) = (2usize, 0usize);
+    while let Some(&[0xFF, marker, hi, lo]) = bytes.get(at..at + 4).and_then(|b| b.first_chunk::<4>()) {
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes([hi, lo]));
+        if marker == 0xE1 && bytes.get(at + 4..).is_some_and(|p| p.starts_with(SIGNATURE)) {
+            found += 1;
+        }
+        at = at.saturating_add(2 + len.max(2));
+    }
+    found
+}
+
 /// A decoder of `bytes` whose headers have been read, with the default options (16384 pixels a
 /// side at most); `None` when they aren't a JPEG or its headers can't be read.
 fn headers(bytes: &[u8]) -> Option<JpegDecoder<ZCursor<&[u8]>>> {
-    if !bytes.starts_with(&[0xFF, 0xD8]) {
+    if !bytes.starts_with(&[0xFF, 0xD8]) || extended_xmp_segments(bytes) > MAX_EXTENDED_XMP_SEGMENTS {
         return None;
     }
     let mut d = JpegDecoder::new_with_options(ZCursor::new(bytes), DecoderOptions::default());
@@ -168,7 +190,7 @@ fn with_icc_segments(bytes: &[u8], segments: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{jpeg_icc_profile, jpeg_with_icc, jpeg_without_icc};
+    use super::{MAX_EXTENDED_XMP_SEGMENTS, extended_xmp_segments, headers, jpeg_icc_profile, jpeg_with_icc, jpeg_without_icc};
 
     fn minimal_jpeg() -> Vec<u8> {
         let mut jpeg = Vec::new();
@@ -178,6 +200,22 @@ mod tests {
         jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 63, 0]); // SOS
         jpeg.extend_from_slice(&[0x00, 0xFF, 0xD9]); // scan + EOI
         jpeg
+    }
+
+    /// A header read refuses a file with more Extended XMP segments than it goes through, however
+    /// small each is, before `zune-jpeg` reassembles them again after every one.
+    #[test]
+    fn a_flood_of_extended_xmp_segments_is_refused_before_the_header_read() {
+        let mut segment = vec![0xFF, 0xE1, 0x00, 0x2D];
+        segment.extend_from_slice(b"http://ns.adobe.com/xmp/extension/\0");
+        segment.extend_from_slice(&[b'0'; 8]);
+        let mut jpeg = minimal_jpeg();
+        let at = 2;
+        let count = MAX_EXTENDED_XMP_SEGMENTS + 1;
+        jpeg.splice(at..at, segment.iter().copied().cycle().take(segment.len() * count));
+        assert_eq!(extended_xmp_segments(&jpeg), count);
+        assert!(headers(&jpeg).is_none());
+        assert_eq!(extended_xmp_segments(&minimal_jpeg()), 0);
     }
 
     #[test]

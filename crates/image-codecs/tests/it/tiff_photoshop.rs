@@ -439,3 +439,33 @@ fn malformed_tags_read_as_absent_without_panicking() {
     f[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(tiff_photoshop_tags(&f).1, None);
 }
+
+/// One `8BIM` resource with an empty name.
+fn resource(id: u16, data: &[u8]) -> Vec<u8> {
+    let mut r = b"8BIM".to_vec();
+    r.extend_from_slice(&id.to_be_bytes());
+    r.extend_from_slice(&[0, 0]);
+    r.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    r.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        r.push(0);
+    }
+    r
+}
+
+/// With metadata off, the IPTC, EXIF and XMP blocks of the Photoshop resources are not written;
+/// the rest of the block (resolution) is, and with metadata on all of it is.
+#[test]
+fn photoshop_metadata_resources_follow_embed_metadata() {
+    let keep = resource(0x03ED, &[0, 72, 0, 0, 0, 1, 0, 1, 0, 72, 0, 0, 0, 1, 0, 1]);
+    let mut all = keep.clone();
+    for (id, data) in [(0x0404u16, &b"iptc"[..]), (0x0422, b"exif!"), (0x0424, b"<xmp/>")] {
+        all.extend(resource(id, data));
+    }
+    let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    img.meta.photoshop_resources = Some(all.clone());
+    let off = encode(&img, Format::Tiff, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
+    assert_eq!(tiff_photoshop_tags(&off).0, Some(keep.as_slice()));
+    let on = encode(&img, Format::Tiff, &EncodeOptions::default()).unwrap();
+    assert_eq!(tiff_photoshop_tags(&on).0, Some(all.as_slice()));
+}

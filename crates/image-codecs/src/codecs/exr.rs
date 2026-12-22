@@ -381,6 +381,13 @@ pub(crate) fn decode_part(bytes: &[u8], index: usize, limits: &Limits) -> Result
 /// `diffuse.R`) into an image: R/G/B (plus A when named) give Rgba, a lone Y gives Gray. This
 /// is how a channel group renders without the part's other channels in the way.
 pub(crate) fn decode_channels(bytes: &[u8], index: usize, names: &[&str], limits: &Limits) -> Result<Image, CodecError> {
+    let mut images = decode_channel_groups(bytes, index, &[names], limits)?;
+    images.pop().ok_or_else(|| err("no channel group"))
+}
+
+/// [`decode_channels`] for several channel groups of one part: the part is read once, not once per
+/// group, and each channel name is looked up in a table built once.
+pub(crate) fn decode_channel_groups(bytes: &[u8], index: usize, groups: &[&[&str]], limits: &Limits) -> Result<Vec<Image>, CodecError> {
     let meta = read_meta(bytes, limits)?;
     if meta.requirements.has_deep_data {
         return Err(CodecError::unsupported(
@@ -392,12 +399,24 @@ pub(crate) fn decode_channels(bytes: &[u8], index: usize, names: &[&str], limits
         return Err(err(format!("part index {index} is out of range ({} parts)", meta.headers.len())));
     }
     let layer = read_layer(bytes, index)?;
+    let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(layer.channel_data.list.len());
+    for (i, c) in layer.channel_data.list.iter().enumerate() {
+        by_name.entry(c.name.to_string()).or_insert(i);
+    }
+    groups.iter().map(|names| channel_group_image(&layer, &by_name, names)).collect()
+}
+
+fn channel_group_image(
+    layer: &Layer<AnyChannels<FlatSamples>>,
+    by_name: &std::collections::HashMap<String, usize>,
+    names: &[&str],
+) -> Result<Image, CodecError> {
     let (w, h) = (layer.size.0, layer.size.1);
     let channels = &layer.channel_data.list;
     let npx = w * h;
-    let mut picked: Vec<&AnyChannel<FlatSamples>> = Vec::with_capacity(names.len());
+    let mut picked: Vec<&AnyChannel<FlatSamples>> = Vec::with_capacity(names.len().min(channels.len()));
     for name in names {
-        let c = channels.iter().find(|c| c.name.to_string() == *name).ok_or_else(|| err(format!("the part has no channel {name}")))?;
+        let c = by_name.get(*name).and_then(|i| channels.get(*i)).ok_or_else(|| err(format!("the part has no channel {name}")))?;
         if c.sample_data.len() != npx {
             return Err(err("channel sample count mismatch (subsampled channels are unsupported)"));
         }
