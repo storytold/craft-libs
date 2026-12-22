@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: no empty menu under the layers
+
+- A right-click for which `LayersPanel::row_menu` returns no rows, and which has no Label Color submenu, opens no menu.
+  An app with nothing to offer for the empty space below the layers used to get a menu a few pixels high.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

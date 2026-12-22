@@ -308,6 +308,10 @@ fn show_open_menu<T: LayerTree>(
             let Some(menu) = row_menu else { return (out, false) };
             let rows = menu(&target);
             let colored = label_rows(cx.tree, &target, &cx.selection.layers);
+            // With nothing to list, no menu opens: an empty one would show as a sliver of its padding.
+            if rows.is_empty() && colored.is_none() {
+                return (out, true);
+            }
             let current = colored.as_deref().and_then(|rows| shared_label(cx.tree, rows));
             let color_title = cx.tree.label_color_menu_title(&target).unwrap_or_else(|| words.label_color_menu.clone());
             let body = |ui: &mut Ui| {

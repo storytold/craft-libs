@@ -13,7 +13,7 @@ use craft_layers::ui::panel::{
 };
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
-use craft_ui::contract::{Bind, Entry, ListDrag, Tracked};
+use craft_ui::contract::{Bind, Entry, ListDrag, Role, Tracked};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2};
@@ -460,6 +460,28 @@ fn a_right_click_below_the_rows_opens_the_menu_of_the_empty_space() {
     right_click(&mut fixture, Pos2::new(last.center().x, last.bottom() + 20.0));
     assert_eq!(asked.borrow().last(), Some(&MenuTarget::new(None)), "the host's menu is asked for the empty space");
     assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))), "the selection is left alone");
+}
+
+/// A host with nothing to offer for the empty space gives no rows, and no menu opens there (texturecraft#1407: a menu
+/// a few pixels high opened); its rows' menu still does.
+#[trial]
+fn a_right_click_below_the_rows_opens_no_menu_without_entries() {
+    let tree = Tracked::new(FakeLayers::sample());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LayersPanel::new(&tree)
+            .row_menu(|target| match target.row {
+                Some(_) => vec![Entry::new(String::from("rename"), "Rename Layer…").into()],
+                None => Vec::new(),
+            })
+            .show(ui);
+    });
+    fixture.room(PANEL).settle();
+    let last = node(&fixture, "Background").rect;
+    right_click(&mut fixture, Pos2::new(last.center().x, last.bottom() + 20.0));
+    assert!(fixture.by_role(Role::MENU).is_empty(), "nothing to list, so no menu opens");
+
+    right_click(&mut fixture, last.center());
+    assert!(fixture.by_label("Rename Layer…").is_some(), "a row's menu still opens");
 }
 
 /// A right-click that moves before its release asks for no row's menu; the menu it still opens never acts on the row
