@@ -257,7 +257,7 @@ impl<'a> Rasterizer<'a> {
             while tx < grid.width() {
                 let tw = TILE.min(grid.width() - tx);
                 let (rw, rh) = (tw.max(min), th.max(min));
-                // A quarter pixel more than the tile: the renderer floors the page size.
+                // A quarter pixel more than the tile: `plates` rounds that down to the tile's size.
                 let (x0, y0) = grid.point(grid.x0 + tx, grid.y0 + ty);
                 let extra = 0.25 / grid.scale;
                 let tile = Rect::new(x0, y0, x0 + rw as f64 / grid.scale + extra, y0 + rh as f64 / grid.scale + extra);

@@ -8,8 +8,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `plates` and `plates_in_bands` made a plate one row or column short when a page side of a whole number of pixels came
   out just under it in `f32`: 216 pt at 150 dpi gave 449 rows, US Letter at 300 dpi 3,299. Such a side now has every
-  pixel, so `Plates::width`, `Plates::height` and `Band::page_height` can be one more than before. A side that is not a
-  whole number of pixels is still rounded down.
+  pixel, wherever the page's box lies, so `Plates::width`, `Plates::height` and `Band::page_height` can be one more
+  than before. A side short of a whole number by more than the rounding error is still rounded down. That error is at
+  most 0.003 pixels at 300 dpi for a box within 1000 pt of the origin, and grows with the distance.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
