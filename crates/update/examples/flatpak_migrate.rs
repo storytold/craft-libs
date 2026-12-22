@@ -10,10 +10,10 @@ fn main() {
         eprintln!("usage: flatpak_migrate <app id> <version>");
         std::process::exit(2);
     };
-    let Some(app) = craft_update::SUITE.iter().find(|app| app.id == id) else {
-        eprintln!("{id} isn't a suite app");
-        std::process::exit(2);
-    };
+    // As the launcher passes its own catalog entry: any storytold app, suite list or not.
+    let repo: &'static str = Box::leak(format!("storytold/{id}").into_boxed_str());
+    let id: &'static str = Box::leak(id.into_boxed_str());
+    let app = &craft_update::App::new(id, id, "", repo);
     let Some(version) = craft_update::parse_version(&version) else {
         eprintln!("{version} isn't a version");
         std::process::exit(2);

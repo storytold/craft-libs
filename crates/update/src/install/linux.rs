@@ -309,17 +309,22 @@ pub fn migrate_user_bundle(app: &App, id: &str, expected: &super::version::Versi
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     };
     let run = |args: &[&str]| flatpak(args, true);
+    // Only an install from a bundle moves: one already on a repository stays where it is.
+    if !run(&["info", "--show-origin", id])?.trim().ends_with("-origin") {
+        return Ok(false);
+    }
     let reference = run(&["info", "--show-ref", id])?;
     let reference = reference.trim();
     if !reference.starts_with(&format!("app/{id}/")) || !reference.ends_with("/stable") {
         return Ok(false);
     }
     let remotes = run(&["remotes", "--show-disabled", "--columns=name,url"])?;
-    let remote = remotes.lines().find_map(|line| {
+    let found = remotes.lines().find_map(|line| {
         let (name, _) = line.split_once('\t')?;
         crate::packages::is_artcraft_remote(name, line).then(|| name.to_string())
     });
-    let remote = match remote {
+    let added = found.is_none();
+    let remote = match found {
         Some(remote) => remote,
         None => {
             if remotes.lines().any(|line| line.split('\t').next() == Some(crate::repo::FLATPAK_REMOTE)) {
@@ -338,26 +343,37 @@ pub fn migrate_user_bundle(app: &App, id: &str, expected: &super::version::Versi
             crate::repo::FLATPAK_REMOTE.to_string()
         }
     };
-    // The Version column comes from the remote's AppStream catalog, which Flatpak only fetches
-    // on demand; without a refresh a new remote lists refs with empty versions.
-    run(&["update", "--appstream", &remote])?;
-    let refs = run(&["remote-ls", "--app", "--columns=ref,version", &remote])?;
-    if !crate::packages::oci_ref_available(reference, expected, &refs)? {
-        return Ok(false);
-    }
-    stop.check()?;
-    if let Err(e) = flatpak(&["install", "--reinstall", "-y", "--noninteractive", &remote, reference], false) {
-        // The bundle origin has no repository to restore from, so point at the bundle itself.
-        if flatpak(&["info", id], false).is_err() {
-            return Err(format!("{e}. {} is no longer installed; reinstall it from the .flatpak bundle at {}", app.name, app.releases_url()));
+    let switch = || -> Result<bool, String> {
+        // The Version column comes from the remote's AppStream catalog, which Flatpak only
+        // fetches on demand; without a refresh a new remote lists refs with empty versions.
+        run(&["update", "--appstream", &remote])?;
+        let refs = run(&["remote-ls", "--app", "--columns=ref,version", &remote])?;
+        if !crate::packages::oci_ref_available(reference, expected, &refs)? {
+            return Ok(false);
         }
-        return Err(e);
+        stop.check()?;
+        if let Err(e) = flatpak(&["install", "--reinstall", "-y", "--noninteractive", &remote, reference], false) {
+            // The bundle origin has no repository to restore from, so point at the bundle itself.
+            if flatpak(&["info", id], false).is_err() {
+                return Err(format!("{e}. {} is no longer installed; reinstall it from the .flatpak bundle at {}", app.name, app.releases_url()));
+            }
+            return Err(e);
+        }
+        let origin = run(&["info", "--show-origin", id])?;
+        if origin.trim() != remote {
+            return Err("Flatpak did not switch the installed app to the ArtCraft OCI remote".into());
+        }
+        Ok(true)
+    };
+    let moved = switch();
+    if added && !matches!(moved, Ok(true)) {
+        // Nothing moved: take back the remote this added, so the installation is as it was.
+        // Flatpak refuses while anything is installed from it (another app's migration).
+        if let Err(e) = flatpak(&["remote-delete", &remote], false) {
+            log::info!("kept the {remote} remote: {e}");
+        }
     }
-    let origin = run(&["info", "--show-origin", id])?;
-    if origin.trim() != remote {
-        return Err("Flatpak did not switch the installed app to the ArtCraft OCI remote".into());
-    }
-    Ok(true)
+    moved
 }
 
 /// Puts a downloaded bundle's release in place on the system-wide (`--system`) or a named
