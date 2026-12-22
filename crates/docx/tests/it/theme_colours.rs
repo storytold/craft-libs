@@ -716,3 +716,28 @@ fn a_paragraphs_shading_set_to_automatic_or_to_inherit_is_saved_as_set() {
         assert_eq!(shown, [None, None, Some(Rgb(0xF2, 0xE6, 0xA0))]);
     }
 }
+
+/// Invalid input isn't read as "no shading" on a paragraph, with a theme colour beside it
+/// either: the style's shading shows, before and after a save, as it does without the theme
+/// colour.
+#[test]
+fn an_invalid_paragraph_shading_with_a_theme_colour_shows_the_styles() {
+    let styles = format!(
+        r#"{STYLES}<w:style w:type="paragraph" w:styleId="SyntheticShaded"><w:name w:val="Synthetic Shaded"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F2E6A0"/></w:pPr></w:style>"#
+    );
+    for shd in [
+        r#"<w:shd w:val="clear" w:themeColor="accent1" w:fill="ZZZZZZ"/>"#,
+        r#"<w:shd w:val="clear" w:themeColor="accent1" w:themeFill="unknown"/>"#,
+        r#"<w:shd w:themeColor="accent1"/>"#,
+    ] {
+        let body = format!(r#"<w:p><w:pPr><w:pStyle w:val="SyntheticShaded"/>{shd}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#);
+        for with_theme in [true, false] {
+            let first = craft_docx::read(&package(&body, &styles, with_theme)).unwrap();
+            let again = craft_docx::read(&craft_docx::write(&first).unwrap()).unwrap();
+            for d in [first, again] {
+                let p = d.body.iter().find_map(|b| b.as_para()).unwrap();
+                assert_eq!(d.styles.resolve_para(&p.props).shading, Some(Rgb(0xF2, 0xE6, 0xA0)), "{shd}, theme: {with_theme}");
+            }
+        }
+    }
+}

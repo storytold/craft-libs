@@ -487,11 +487,15 @@ impl PropCtx {
                     p.edit_color_sources(|s| s.borders = sources);
                 }
                 "w:shd" => {
-                    if let Some((color, automatic)) = self.paragraph_shading(k) {
+                    let given = self.paragraph_shading(k);
+                    if let Some((color, automatic)) = given {
                         p.shading = color;
                         p.shading_auto = automatic;
                     }
+                    // Invalid input gives nothing, so it keeps no record, which would set the
+                    // shading to none; a `nil` shading and a pattern not shown yet keep theirs.
                     let (_, source) = self.shading(k);
+                    let source = source.filter(|s| given.is_some() || s.pattern.as_deref().is_some_and(|v| v != "clear"));
                     p.edit_color_sources(|s| s.shading = source);
                 }
                 "w:tabs" => {
