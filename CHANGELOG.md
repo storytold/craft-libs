@@ -59,6 +59,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
 
+### craft-ui-patterns: a range alert that names its bounds without the unit
+
+- `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
+  unit stays beside the field. Rows that do not opt in keep their wording.
+
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
 - `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
