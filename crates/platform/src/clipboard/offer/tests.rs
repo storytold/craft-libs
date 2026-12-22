@@ -1160,8 +1160,9 @@ fn wayland_data_device_keeps_explicit_text_beside_files() {
     let text_first = [Flavor::text("hello"), Flavor::files(&paths)];
     let text_first_plan = Plan::new(&text_first, None);
     let (tf_first, tf_offer) = data_control_offer(&text_first_plan, b"owner").unwrap().unwrap();
-    assert_eq!(tf_first, 1, "data-control must report the files index when text is omitted");
-    assert_eq!(tf_offer, vec![(URI_LIST, list.clone()), (GNOME_COPIED_FILES, gnome.clone()), (OWNER, b"owner".to_vec())]);
+    assert_eq!(tf_first, 0, "data-control must preserve text-first copies and their returned index");
+    let tf_names: Vec<&str> = tf_offer.iter().map(|(mime, _)| *mime).collect();
+    assert_eq!(tf_names, vec![UTF8_TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT", URI_LIST, GNOME_COPIED_FILES, OWNER]);
 
     let with_html = [Flavor::files(&paths), Flavor::new(HTML, b"<b>hi</b>".to_vec()), Flavor::text("hello")];
     let with_html_plan = Plan::new(&with_html, None);

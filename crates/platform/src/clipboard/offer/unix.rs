@@ -679,11 +679,11 @@ pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<
     wayland_offer_with(plan, owner, false)
 }
 
-/// The `data-control` Wayland offer: for a copy that includes files, `data-control` still omits
-/// plain-text entries while preserving other non-text parts and reporting the first offered index.
+/// The `data-control` Wayland offer: for a files-primary copy, `data-control` still omits
+/// plain-text entries while preserving other non-text parts; text-first copies keep their text.
 pub(super) fn data_control_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
-    let has_files = plan.parts.iter().any(|part| matches!(part.content, Content::Files(_)));
-    wayland_offer_with(plan, owner, has_files)
+    let files_first = plan.parts.first().is_some_and(|part| matches!(part.content, Content::Files(_)));
+    wayland_offer_with(plan, owner, files_first)
 }
 
 /// Clears the Wayland `wl_data_device` selection when that backend is active.
