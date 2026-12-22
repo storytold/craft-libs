@@ -18,6 +18,8 @@ pub type Lister = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 /// How deep the scan goes below a font folder.
 const MAX_DEPTH: usize = 12;
+/// How deep the font store's folders are walked.
+const MAX_STORE_DEPTH: usize = 16;
 /// The most folder entries one scan looks at.
 const MAX_ENTRIES: usize = 200_000;
 /// The most bytes the scan reads from one file (its tables, or a suitcase's resource fork).
@@ -1708,7 +1710,12 @@ impl Catalog {
         let mut store_dirs = Vec::new();
         for (root, source) in &roots {
             let first = walk.dirs.len();
+            // The store has its own entry limit, so a large system font tree can't use it up.
+            let others = (*source == Source::Store).then(|| std::mem::take(&mut walk.entries));
             walk.dir(root, *source, 0, Found { named: false, held: *source == Source::App && held_app_dirs.contains(root) });
+            if let Some(others) = others {
+                walk.entries = others;
+            }
             if *source == Source::Store {
                 store_dirs.extend(walk.dirs.iter().skip(first).cloned());
             }
@@ -1963,7 +1970,8 @@ impl Walk {
             let held = path.file_name().is_some_and(|name| self.confined(&real.join(name)));
             let found = Found { named, held };
             if is_dir {
-                if depth < MAX_DEPTH {
+                let max_depth = if source == Source::Store { MAX_STORE_DEPTH } else { MAX_DEPTH };
+                if depth < max_depth {
                     self.dir(&path, source, depth + 1, found);
                 }
             } else {
