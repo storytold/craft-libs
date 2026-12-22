@@ -252,7 +252,7 @@ fn hostile_ply_is_refused_without_a_panic() {
     endless.resize((1 << 20) + 64, b'c');
     endless.extend(b"\nend_header\n");
     assert!(parse(&endless).is_err());
-    for good in [binary(false), binary(true), FULL.as_bytes().to_vec()] {
+    for good in [binary(false), binary(true), FULL.as_bytes().to_vec(), FACE_COLORS.as_bytes().to_vec()] {
         hammer(&good, &parse);
     }
 }
@@ -318,4 +318,61 @@ fn per_corner_texcoords_and_the_texture_file_comment() {
     assert!(tight(6, 3).is_ok());
     assert!(matches!(tight(5, 3), Err(Error::TooLarge(_))));
     hammer(WEDGE_UVS.as_bytes(), &parse);
+}
+
+/// Three triangles in a row, the first two red and the last a see-through blue.
+const FACE_COLORS: &str = "ply\nformat ascii 1.0\nelement vertex 6\nproperty float x\nproperty float y\nproperty float z\n\
+property float nx\nproperty float ny\nproperty float nz\nelement face 3\nproperty list uchar int vertex_indices\n\
+property uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\nend_header\n\
+0 0 0 0 0 1\n1 0 0 0 1 0\n0 1 0 1 0 0\n1 1 0 0 0 1\n2 1 0 0 1 0\n9 9 9 0 0 1\n\
+3 0 1 2 255 0 0 255\n3 1 3 2 255 0 0 255\n3 1 4 3 0 0 255 51\n";
+
+#[test]
+fn faces_keep_their_own_colours() {
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.2]);
+    let plain = parse(FACE_COLORS.replace("property uchar red", "property uchar other").as_bytes()).unwrap();
+    let s = parse(FACE_COLORS.as_bytes()).unwrap();
+    s.validate().unwrap();
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    let look = |s: &Scene| {
+        let m = &s.meshes[0];
+        let place = |c: &Corner| (m.positions[c.position as usize], m.normals[c.normal as usize]);
+        m.parts[0].faces().map(|f| f.iter().map(place).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    assert_eq!(look(&s), look(&plain), "the colours move nothing");
+    let m = &s.meshes[0];
+    for (face, want) in m.parts[0].faces().zip([red, red, blue]) {
+        assert!(face.iter().all(|c| m.colors[c.position as usize] == want), "{face:?} {want:?}");
+    }
+    // The two vertices between red and blue are there twice; the file's own stay in place.
+    let before = &plain.meshes[0].positions;
+    assert_eq!(m.positions.len(), before.len() + 2);
+    assert!(m.positions.starts_with(before));
+
+    // Written with colours per vertex, it reads back the same.
+    let again = parse(&write_binary(&s, None, &Limits::default()).unwrap()).unwrap();
+    let colors = |s: &Scene| s.meshes[0].parts[0].corners.iter().map(|c| s.meshes[0].colors[c.position as usize]).collect::<Vec<_>>();
+    assert_eq!(colors(&again), colors(&s));
+}
+
+#[test]
+fn face_colours_give_way_to_vertex_colours_textures_and_limits() {
+    let coloured = FACE_COLORS
+        .replace("property float nx\nproperty float ny\nproperty float nz", "property float red\nproperty float green\nproperty float blue");
+    let s = parse(coloured.as_bytes()).unwrap();
+    assert_eq!((s.meshes[0].positions.len(), s.meshes[0].colors[2]), (6, [1.0, 0.0, 0.0, 1.0]));
+
+    let s = parse(FACE_COLORS.replace("element vertex", "comment TextureFile t.png\nelement vertex").as_bytes()).unwrap();
+    assert!(s.meshes[0].colors.is_empty() && s.materials[0].base_color_texture.is_some());
+
+    // No room for the two more positions: the shape still opens, and a warning says what is missing.
+    let s = read(FACE_COLORS.as_bytes(), &Limits { max_vertices: 7, ..Limits::default() }).unwrap();
+    assert_eq!((s.meshes[0].positions.len(), s.meshes[0].parts[0].triangle_count()), (6, 3));
+    assert!(s.meshes[0].colors.is_empty() && s.warnings.iter().any(|w| w.contains("colours")), "{:?}", s.warnings);
+
+    // A face that is left out takes its colour with it.
+    let s = parse(FACE_COLORS.replace("0 0 0 0 0 1\n", "nan 0 0 0 0 1\n").as_bytes()).unwrap();
+    let m = &s.meshes[0];
+    let colors: Vec<_> = m.parts[0].faces().map(|f| m.colors[f[0].position as usize]).collect();
+    assert_eq!(colors, [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.2]]);
 }

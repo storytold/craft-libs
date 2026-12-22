@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh: PLY face colours
+
+- `ply::read` reads the faces' own `red`, `green`, `blue` and `alpha`, which trimesh and MeshLab write, when the vertices have no colours and there is no texture. They were passed over without a warning, and the model came in white. A vertex between faces of different colours becomes one position per colour.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

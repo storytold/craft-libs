@@ -74,7 +74,9 @@ any order; scalar and list properties of every type. From the `vertex` element: 
 `nx ny nz`, `s t` / `u v` / `texture_u texture_v`, `red green blue alpha` (also `r g b a` and
 `diffuse_*`), integer colours scaled by their type. From the `face` element: `vertex_indices` or
 `vertex_index`, polygons kept whole, and a `texcoord` list of a `u v` per corner, which then is
-the UV set instead of the vertices' own. A `comment TextureFile <name>` line gives the mesh a
+the UV set instead of the vertices' own. The faces' own `red green blue alpha` (trimesh, MeshLab)
+are read when the vertices have no colours and there is no texture; a vertex between faces of
+different colours becomes one position per colour. A `comment TextureFile <name>` line gives the mesh a
 material whose base colour texture is that file (named, never opened). A file without faces is a
 point cloud (positions, no parts).
 `ply::parse_header` and `ply::Rows` are public for callers that need every property as a column,

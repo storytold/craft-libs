@@ -5,12 +5,15 @@
 //! `vertex` element (`x`, `y`, `z` of any numeric type; `nx`, `ny`, `nz`; `s`/`t`, `u`/`v` or
 //! `texture_u`/`texture_v`; `red`, `green`, `blue` and `alpha`) and the `face` element's
 //! `vertex_indices` list, polygons kept whole, with its `texcoord` list (a `u v` per corner,
-//! which then is the UV set instead of the vertices' own). A `comment TextureFile <name>` line
+//! which then is the UV set instead of the vertices' own) and, when neither the vertices nor a
+//! texture give the colour, its `red`, `green`, `blue` and `alpha`: a vertex between faces of
+//! different colours becomes one position per colour. A `comment TextureFile <name>` line
 //! gives the mesh a material whose base colour texture is that file: named in [`Image::uri`]
 //! and [`Scene::external`], never opened. Every other element and property is passed over. A
 //! file without faces is a point cloud: a mesh with positions and no parts.
 //!
-//! Positions are kept as stored, so the indices of a point cloud stay the file's; a face that
+//! Positions are kept as stored, with those that face colours add at the end, so the indices
+//! of a point cloud stay the file's; a face that
 //! names a vertex that is not there, or one whose position is not finite, is left out and
 //! counted in a warning.
 //!
@@ -20,6 +23,8 @@
 
 mod write;
 pub use write::write_binary;
+
+use std::collections::HashMap;
 
 use crate::{Corner, Image, Limits, Material, Mesh, Part, Result, Scene, TextureRef, count_warning, malformed, too_large};
 
@@ -372,13 +377,36 @@ impl<'a> Rows<'a> {
     }
 }
 
+/// Where an element keeps its colour.
+struct ColorColumns {
+    rgb: [(usize, Scalar); 3],
+    alpha: Option<(usize, Scalar)>,
+}
+
+impl ColorColumns {
+    fn of(e: &Element) -> Option<ColorColumns> {
+        let rgb = [e.find(&["red", "r", "diffuse_red"])?, e.find(&["green", "g", "diffuse_green"])?, e.find(&["blue", "b", "diffuse_blue"])?];
+        Some(ColorColumns { rgb, alpha: e.find(&["alpha", "a"]) })
+    }
+
+    fn has(&self, column: usize) -> bool {
+        self.rgb.iter().chain(&self.alpha).any(|(i, _)| *i == column)
+    }
+
+    /// The colour in a row whose scalars are `slots`.
+    fn color(&self, slots: &[f64]) -> [f32; 4] {
+        let unit = |(i, t): (usize, Scalar)| t.unit(slots.get(i).copied().unwrap_or(0.0));
+        let [r, g, b] = self.rgb.map(unit);
+        [r, g, b, self.alpha.map_or(1.0, unit)]
+    }
+}
+
 /// Where the vertex element keeps what a mesh takes.
 struct VertexColumns {
     xyz: [usize; 3],
     normal: Option<[usize; 3]>,
     uv: Option<[usize; 2]>,
-    rgb: Option<[(usize, Scalar); 3]>,
-    alpha: Option<(usize, Scalar)>,
+    color: Option<ColorColumns>,
 }
 
 impl VertexColumns {
@@ -387,9 +415,7 @@ impl VertexColumns {
         let three = |a: &[&str], b: &[&str], c: &[&str]| Some([at(a)?, at(b)?, at(c)?]);
         let xyz = three(&["x"], &["y"], &["z"]).ok_or_else(|| malformed(KIND, "the vertices have no `x`, `y` and `z`"))?;
         let uv = (|| Some([at(&["s", "u", "texture_u"])?, at(&["t", "v", "texture_v"])?]))();
-        let rgb =
-            (|| Some([e.find(&["red", "r", "diffuse_red"])?, e.find(&["green", "g", "diffuse_green"])?, e.find(&["blue", "b", "diffuse_blue"])?]))();
-        Ok(VertexColumns { xyz, normal: three(&["nx"], &["ny"], &["nz"]), uv, rgb, alpha: e.find(&["alpha", "a"]) })
+        Ok(VertexColumns { xyz, normal: three(&["nx"], &["ny"], &["nz"]), uv, color: ColorColumns::of(e) })
     }
 }
 
@@ -420,9 +446,8 @@ fn vertices(e: &Element, rows: &mut Rows<'_>, mesh: &mut Mesh, limits: &Limits) 
             // PLY texture coordinates have their origin at the bottom left.
             uvs.push([v(s) as f32, 1.0 - v(t) as f32]);
         }
-        if let Some(rgb) = w.rgb {
-            let c = rgb.map(|(i, t)| t.unit(v(i)));
-            mesh.colors.push([c[0], c[1], c[2], w.alpha.map_or(1.0, |(i, t)| t.unit(v(i)))]);
+        if let Some(color) = &w.color {
+            mesh.colors.push(color.color(&slots));
         }
     }
     if w.uv.is_some() {
@@ -435,6 +460,8 @@ struct Faces {
     part: Part,
     /// A UV per face corner, from the faces' `texcoord` lists.
     uvs: Vec<[f32; 2]>,
+    /// The colour of each face of `part`, or empty when the faces have none.
+    colors: Vec<[f32; 4]>,
     triangles: usize,
     bad: usize,
 }
@@ -442,11 +469,14 @@ struct Faces {
 fn faces(e: &Element, list: usize, rows: &mut Rows<'_>, vertex_count: u64, out: &mut Faces, limits: &Limits) -> Result<()> {
     rows.check(e)?;
     let texcoord = e.properties.iter().position(|p| p.name == "texcoord" && matches!(p.kind, Kind::List(..)));
+    let color = ColorColumns::of(e);
+    let mut slots = vec![0.0f64; e.properties.len()];
     let (mut face, mut coords): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     for _ in 0..e.count {
         coords.clear();
-        for (i, p) in e.properties.iter().enumerate() {
+        for ((i, p), slot) in e.properties.iter().enumerate().zip(&mut slots) {
             match p.kind {
+                Kind::Scalar(t) if color.as_ref().is_some_and(|c| c.has(i)) => *slot = rows.value(t)?,
                 Kind::Scalar(t) => rows.skip(t, 1)?,
                 Kind::List(c, t) if i == list => {
                     let n = rows.count(c, limits.max_face_corners)?;
@@ -492,8 +522,67 @@ fn faces(e: &Element, list: usize, rows: &mut Rows<'_>, vertex_count: u64, out: 
         }
         out.part.face_sizes.push(corners.len() as u32);
         out.part.corners.extend(corners);
+        if let Some(color) = &color {
+            out.colors.push(color.color(&slots));
+        }
     }
     Ok(())
+}
+
+/// Give each face of `part` its colour in `colors`. The mesh has colours per position, so a
+/// vertex keeps the colour of its first face and gets another position for every other one.
+/// Leaves the mesh as it is and returns false when that takes more positions than the limit.
+fn color_faces(mesh: &mut Mesh, part: &mut Part, colors: &[[f32; 4]], limits: &Limits) -> bool {
+    let key = |position: u32, c: &[f32; 4]| (position, c.map(f32::to_bits));
+    let mut first: Vec<Option<[f32; 4]>> = vec![None; mesh.positions.len()];
+    let mut added: HashMap<(u32, [u32; 4]), u32> = HashMap::new();
+    // Where the added positions come from, and their colours.
+    let mut copies: Vec<(u32, [f32; 4])> = Vec::new();
+    for (face, color) in part.faces().zip(colors) {
+        for position in face.iter().map(|c| c.position) {
+            let Some(slot) = first.get_mut(position as usize) else { continue };
+            if slot.get_or_insert(*color) == color || added.contains_key(&key(position, color)) {
+                continue;
+            }
+            let at = mesh.positions.len().saturating_add(copies.len());
+            let (true, Ok(index)) = (at < limits.max_vertices, u32::try_from(at)) else { return false };
+            added.insert(key(position, color), index);
+            copies.push((position, *color));
+        }
+    }
+    let mut corners = part.corners.iter_mut();
+    for (size, color) in part.face_sizes.iter().zip(colors) {
+        for corner in corners.by_ref().take(*size as usize) {
+            corner.position = added.get(&key(corner.position, color)).copied().unwrap_or(corner.position);
+        }
+    }
+    mesh.colors = first.into_iter().map(|c| c.unwrap_or([1.0; 4])).collect();
+    for (from, color) in copies {
+        let position = mesh.positions.get(from as usize).copied().unwrap_or_default();
+        mesh.positions.push(position);
+        mesh.colors.push(color);
+    }
+    true
+}
+
+/// Leave out the faces that name a vertex whose position is not a number.
+fn drop_faces_without_a_place(mesh: &Mesh, out: &mut Faces) {
+    if mesh.positions.iter().flatten().all(|x| x.is_finite()) {
+        return;
+    }
+    let finite = |c: &Corner| mesh.positions.get(c.position as usize).is_some_and(|p| p.iter().all(|x| x.is_finite()));
+    let (mut kept, mut colors) = (Part::default(), Vec::new());
+    for (i, f) in out.part.faces().enumerate() {
+        if f.iter().all(finite) {
+            kept.face_sizes.push(f.len() as u32);
+            kept.corners.extend(f);
+            colors.extend(out.colors.get(i));
+        } else {
+            out.bad += 1;
+        }
+    }
+    out.part = kept;
+    out.colors = colors;
 }
 
 /// Read a PLY file into a scene of one mesh (unnamed: PLY has no names). The elements may come
@@ -503,7 +592,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
     let vertex_count = h.elements.iter().find(|e| e.name == "vertex").ok_or_else(|| malformed(KIND, "no `vertex` element"))?.count;
     let mut rows = Rows::new(&h, bytes);
     let mut mesh = Mesh::default();
-    let mut out = Faces { part: Part::default(), uvs: Vec::new(), triangles: 0, bad: 0 };
+    let mut out = Faces { part: Part::default(), uvs: Vec::new(), colors: Vec::new(), triangles: 0, bad: 0 };
     let (mut seen_vertices, mut seen_faces) = (false, false);
     for e in &h.elements {
         let list = e.properties.iter().position(|p| matches!(p.name.as_str(), "vertex_indices" | "vertex_index") && matches!(p.kind, Kind::List(..)));
@@ -523,21 +612,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
             break;
         }
     }
-    // Faces that name a vertex whose position is not a number are left out.
-    let finite = |c: &Corner| mesh.positions.get(c.position as usize).is_some_and(|p| p.iter().all(|x| x.is_finite()));
+    drop_faces_without_a_place(&mesh, &mut out);
     let mut part = out.part;
-    if !mesh.positions.iter().flatten().all(|x| x.is_finite()) {
-        let mut kept = Part::default();
-        for f in part.faces() {
-            if f.iter().all(finite) {
-                kept.face_sizes.push(f.len() as u32);
-                kept.corners.extend(f);
-            } else {
-                out.bad += 1;
-            }
-        }
-        part = kept;
-    }
     if !mesh.normals.is_empty() {
         part.corners.iter_mut().for_each(|c| c.normal = c.position);
     }
@@ -546,9 +622,6 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
         mesh.uv_sets = vec![std::mem::take(&mut out.uvs)];
     } else if !mesh.uv_sets.is_empty() {
         part.corners.iter_mut().for_each(|c| c.uv = c.position);
-    }
-    if part.face_sizes.iter().all(|n| *n == 3) {
-        part.face_sizes.clear();
     }
     // `comment TextureFile <name>` (MeshLab and others): the image the UVs are for.
     let texture = h.comments.iter().find_map(|c| {
@@ -559,6 +632,11 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
     if textured {
         part.material = Some(0);
     }
+    // The vertices' own colours and a texture are finer than a colour per face.
+    let uncolored = !textured && mesh.colors.is_empty() && !out.colors.is_empty() && !color_faces(&mut mesh, &mut part, &out.colors, limits);
+    if part.face_sizes.iter().all(|n| *n == 3) {
+        part.face_sizes.clear();
+    }
     if !part.corners.is_empty() {
         mesh.parts.push(part);
     }
@@ -568,6 +646,9 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
         scene.materials.push(Material { base_color_texture: Some(texture), ..Material::plain("", [1.0; 4]) });
         scene.images.push(Image { uri: Some(name.clone()), ..Image::default() });
         scene.external.push(name);
+    }
+    if uncolored {
+        scene.warnings.push(format!("the colours of the faces were left out: they need more than {} vertices", limits.max_vertices));
     }
     count_warning(&mut scene.warnings, out.bad, "face(s) could not be read and were left out");
     Ok(scene)
