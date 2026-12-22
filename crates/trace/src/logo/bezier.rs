@@ -153,6 +153,39 @@ mod tests {
     use super::*;
     use crate::logo::geom::sample_cubics;
 
+    #[test]
+    fn in_place_reparam_matches_allocating_parameter_updates() {
+        let samples = [Point::new(-2.0, 0.0), Point::new(0.7, 1.5), Point::new(1.5, -0.5), Point::new(2.3, 0.3), Point::new(5.0, 0.0)];
+        let initial = [0.0, 0.125, 0.5, 0.875, 1.0];
+        let curves = [
+            [Point::ZERO, Point::new(0.5, 4.0), Point::new(2.0, -3.0), Point::new(3.0, 0.0)],
+            [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 0.0), Point::new(3.0, 0.0)],
+            [Point::new(1.0, 1.0); 4],
+        ];
+        for c in curves {
+            let mut expected = initial.to_vec();
+            let mut actual = initial;
+            for _ in 0..3 {
+                // Retain the allocation-based update as the reference for the in-place one.
+                expected = samples
+                    .iter()
+                    .zip(&expected)
+                    .map(|(q, &t)| {
+                        let s = 1.0 - t;
+                        let d = bez(&c, t) - *q;
+                        let (v0, v1, v2) = (c[1] - c[0], c[2] - c[1], c[3] - c[2]);
+                        let d1 = (v0 * (s * s) + v1 * (2.0 * s * t) + v2 * (t * t)) * 3.0;
+                        let d2 = ((v1 - v0) * s + (v2 - v1) * t) * 6.0;
+                        let den = d1.dot(d1) + d.dot(d2);
+                        if den.abs() > 1e-12 { (t - d.dot(d1) / den).clamp(0.0, 1.0) } else { t }
+                    })
+                    .collect();
+                reparam(&c, &samples, &mut actual);
+                assert_eq!(actual.map(f64::to_bits).as_slice(), expected.iter().map(|p| p.to_bits()).collect::<Vec<_>>().as_slice());
+            }
+        }
+    }
+
     fn dev(cs: &[Cubic], pts: &[Point]) -> f64 {
         let s = sample_cubics(cs, 0.01);
         pts.iter().map(|p| s.iter().map(|q| q.distance(*p)).fold(f64::MAX, f64::min)).fold(0.0, f64::max)
