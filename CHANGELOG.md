@@ -61,7 +61,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   each other and not with the paper, so a Screen or Difference object over bare paper keeps its color; Difference and
   Exclusion act as Normal on spot inks; and an ink that an overprinting paint leaves alone keeps its amount over
   partly transparent art. The default, `Blending::OnPaper`, is the output of before.
-=======
+
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
@@ -69,7 +69,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   hidden run drew the widget disabled and egui dropped its focus, for example in a resizable dialog whose least size
   changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
   the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
->>>>>>> prepress-flatten-policy
 
 ### craft-font-marks: the user's font library data, read only
 
