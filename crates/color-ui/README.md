@@ -7,3 +7,14 @@ Stories: `patterns/color/{picker-dialog, panel, swatches, eyedropper-bar, sample
 Without `ui`: `CmykModel` (CMYK through a craft-cms profile), swatch files (`palette`: `.aco`, `.act`, `.ase`, `.gpl`, `.css`), the display transform and its caches (`display`), and colour harmonies (`harmony`).
 
 The colour model and conversions are in `craft-theme`; profiles and transforms in `craft-cms`.
+
+`ColorPanel::edited` can supply a colour's native components. Editing one channel preserves the other components,
+even when the host renders the colour through a different working-space transform. Current host components take
+precedence over the panel's remembered values. Canceling a channel or ramp gesture restores the host's complete opening
+color, including its display color, alpha and native components. The `before` of an edit from the channels, the ramp,
+a hex field, the readout, the out-of-gamut chip, the Black and White wells or a Recent Colors chip is that complete
+color, so Undo returns to it.
+
+CMYK and Grayscale channels show whole percents by default. An app that sets `InkDecimals::Hundredths` at its root
+(`RootEnv::values`) shows and takes up to two decimals in the Color panel, the Color Picker dialog and the picker. A
+channel row the app builds itself reads the same choice through `ChannelRule::in_scope`.

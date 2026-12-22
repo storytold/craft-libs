@@ -26,6 +26,24 @@ use icu_properties::{CodePointMapData, CodePointSetData};
 
 use crate::scripts::{Direction, direction};
 
+/// `text` in upper case for display: [`str::to_uppercase`], with Georgian left as written. Georgian has no capitals in
+/// ordinary writing, and Unicode maps Mkhedruli (`U+10D0`..) to Mtavruli (`U+1C90`..), a display style that many Georgian
+/// fonts lack, so it would draw as boxes. Every other character, including one that grows (`ß` to `SS`), goes to upper
+/// case as `str::to_uppercase` does it.
+pub fn to_display_upper(text: &str) -> String {
+    let mut upper = String::with_capacity(text.len());
+    text.chars().for_each(|c| push_display_upper(&mut upper, c));
+    upper
+}
+
+fn push_display_upper(out: &mut String, c: char) {
+    if c.to_uppercase().all(|u| ('\u{1C90}'..='\u{1CBF}').contains(&u)) {
+        out.push(c);
+    } else {
+        out.extend(c.to_uppercase());
+    }
+}
+
 /// Folds text for one locale. Cheap to build and copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Folder {
@@ -55,6 +73,23 @@ impl Folder {
     /// Whether the locale is Turkic (`tr`, `az`): `I` folds to `ı` and `İ` to `i`.
     pub fn turkic(&self) -> bool {
         self.turkic
+    }
+
+    /// `text` in upper case for the folder's locale, as [`to_display_upper`] does: in a Turkic locale `i` maps to `İ` and `ı`
+    /// to `I` first.
+    pub fn to_upper(&self, text: &str) -> String {
+        if !self.turkic() {
+            return to_display_upper(text);
+        }
+        let mut upper = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                'i' => upper.push('İ'),
+                'ı' => upper.push('I'),
+                other => push_display_upper(&mut upper, other),
+            }
+        }
+        upper
     }
 
     /// Whether the locale writes right to left, by its main script ([`direction`]); a locale with no script data is
@@ -226,6 +261,19 @@ fn prefix_links(n: &[u8]) -> Vec<usize> {
     links
 }
 
+// Each step of `Folded::matches` through the haystack on this thread: one per byte read and one
+// per failure link followed.
+#[cfg(test)]
+std::thread_local! {
+    static SEARCH_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_search_step() {
+    #[cfg(test)]
+    SEARCH_STEPS.with(|steps| steps.set(steps.get().saturating_add(1)));
+}
+
 /// Folded text and where each part came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folded {
@@ -296,7 +344,9 @@ impl Folded {
                 return Some(0..0);
             }
             while let Some(&b) = hay.get(at) {
+                count_search_step();
                 while k > 0 && n[k] != b {
+                    count_search_step();
                     k = links[k - 1];
                 }
                 if n[k] == b {
@@ -330,10 +380,15 @@ mod tests {
         let haystack = format!("{}a", "a\u{301}".repeat(100_000));
         let needle = format!("{}a", "a\u{301}".repeat(50_000));
         let folded = f.fold(&haystack);
-        let start = std::time::Instant::now();
-        let found = folded.find(&f.fold(&needle));
+        let folded_needle = f.fold(&needle);
+        SEARCH_STEPS.with(|steps| steps.set(0));
+        let found = folded.find(&folded_needle);
         assert_eq!(found, Some(haystack.len() - needle.len()..haystack.len()));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        // One pass reads each haystack byte once and follows at most as many links as it read
+        // bytes; searching again from each turned-down occurrence rereads the needle each time.
+        let steps = SEARCH_STEPS.with(std::cell::Cell::get);
+        let bound = 2 * folded.as_str().len();
+        assert!(steps <= bound, "{steps} search steps for a {}-byte haystack", folded.as_str().len());
     }
     #[test]
     fn source_ranges_round_trip() {
@@ -384,6 +439,33 @@ mod tests {
                 assert!(f.contains(&format!("{dotted}STANBUL"), "istanbul"), "{locale} {dotted:?}");
                 assert!(!f.contains(&format!("{dotted}STANBUL"), "ıstanbul"), "{locale} {dotted:?}");
             }
+        }
+    }
+
+    #[test]
+    fn turkish_upper_case_keeps_the_dotted_i() {
+        // In a Turkic locale `i` keeps its dot as `İ` and `ı` becomes the dotless `I`; elsewhere both become `I`.
+        let word = "Altyazılar ve Grafikler";
+        for locale in ["tr", "az-AZ"] {
+            let upper = Folder::new(locale).to_upper(word);
+            assert_eq!(upper.matches('İ').count(), word.matches('i').count(), "{locale} {upper}");
+            assert_eq!(upper.matches('I').count(), word.matches('ı').count(), "{locale} {upper}");
+            assert!(!upper.chars().any(char::is_lowercase), "{locale} {upper}");
+        }
+        let english = Folder::new("en").to_upper(word);
+        assert!(!english.contains('İ'), "{english}");
+        assert_eq!(english.matches('I').count(), word.matches(['i', 'ı']).count(), "{english}");
+    }
+
+    #[test]
+    fn upper_case_keeps_georgian_as_written() {
+        // Mkhedruli would become Mtavruli (U+1C90..), which many Georgian fonts do not draw; the rest goes to capitals.
+        let text = "Straße ფაილი ﬁle 12 ა";
+        assert_eq!(to_display_upper(text), "STRASSE ფაილი FILE 12 ა");
+        for locale in ["en", "ka", "tr"] {
+            let upper = Folder::new(locale).to_upper(text);
+            assert!(!upper.chars().any(|c| ('\u{1C90}'..='\u{1CBF}').contains(&c)), "{locale} {upper}");
+            assert!(upper.contains("ფაილი ") && upper.starts_with("STRASSE"), "{locale} {upper}");
         }
     }
 }

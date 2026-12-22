@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::chord::foreign::{Flavor, ForeignError, ReadNote, read_foreign};
-use crate::chord::{Chord, PressKind, Trigger};
+use crate::chord::{Chord, Trigger};
 use crate::command::CommandRef;
 use crate::keymap::{Binding, CommandDef, CommandKind, Keymap, MAX_BINDINGS, Policy};
 use crate::scope::Scope;
@@ -29,7 +29,7 @@ pub const MAX_IMPORT_TEXT: usize = 1024;
 /// Most path segments read per entry; the label (last segment) is always kept.
 pub const MAX_PATH_SEGMENTS: usize = 32;
 /// Most unmatched entries [`ImportOptions::suggest`] looks for commands for; the rest are counted
-/// in [`ImportReport::truncated`]. Entries without keys get no suggestion and do not count.
+/// in [`ImportReport::suggestions_omitted`]. Entries without keys get no suggestion and do not count.
 pub const MAX_SUGGESTIONS: usize = 200;
 /// The fewest matched commands that must vote for a code before agreement decodes it.
 const MIN_VOTES: usize = 2;
@@ -555,8 +555,12 @@ pub struct ImportReport {
     pub approximated: Vec<Approximated>,
     /// Likely commands for unmatched entries; never applied.
     pub suggestions: Vec<Suggestion>,
-    /// Entries, keys, path segments, bindings and text fields cut at the caps, unmatched entries
-    /// past [`MAX_SUGGESTIONS`] that got no suggestion, and [`ForeignSet::truncated`].
+    /// Unmatched entries still in the review for which the suggestion search was skipped at
+    /// [`MAX_SUGGESTIONS`].
+    #[serde(default)]
+    pub suggestions_omitted: usize,
+    /// Entries, keys, path segments, bindings and text fields cut at the caps, including
+    /// [`ForeignSet::truncated`].
     pub truncated: usize,
     /// Undecided key and modifier codes the plan decoded or was answered, with the first entries that
     /// use each.
@@ -646,7 +650,7 @@ pub fn plan(set: &ForeignSet, keymap: &Keymap, options: &ImportOptions) -> Impor
                     let label = entry.path.last().cloned().unwrap_or_default();
                     to_suggest.push(ToSuggest { item: item.clone(), line: entry.line, label, tool: entry.is_tool });
                 } else {
-                    cut += 1;
+                    report.suggestions_omitted += 1;
                 }
             }
             report.unmatched.push(Unmatched { item, line: entry.line, keys: keys_text(keys.into_iter()), reason });
@@ -745,6 +749,8 @@ impl ImportPlan {
     /// earlier entry stays with that entry. That includes taking a chord from another command,
     /// or from a command whose own change failed: both commands keep the bindings they had. With
     /// [`Start::Defaults`] that cannot happen.
+    /// All conflicts removed from one command are saved together, so only its final binding
+    /// list must fit in the overrides, rather than each intermediate list.
     pub fn apply(&self, keymap: &mut Keymap) -> ImportReport {
         let before: Vec<Vec<Binding>> = self.commands.iter().map(|p| keymap.bindings(&p.command)).collect();
         // Dropping every entry leaves room for all of them: each catalog command takes at most one
@@ -802,7 +808,9 @@ impl ImportPlan {
             // A command that cannot take a chord from another command is dropped, so both keep
             // the bindings they had. That includes a command whose own change failed: freeing an
             // entry later must not take its chord away.
-            let mut unbind_failed = false;
+            let mut removals: Vec<(CommandRef, Vec<Binding>, Vec<usize>)> = Vec::new();
+            let mut removal_index = HashMap::new();
+            let mut cleared = Vec::new();
             for (c, (p, list)) in self.commands.iter().zip(&accepted).enumerate() {
                 if list.is_empty() || !decided.contains(&p.command.key()) {
                     continue;
@@ -811,12 +819,27 @@ impl ImportPlan {
                     if decided.contains(&h.command.key()) {
                         continue;
                     }
-                    let home = home_of(keymap, &h.command);
-                    let label = label_of(keymap, &h.command);
-                    let shortcut = h.binding.text(&home);
-                    if !failed_here.contains(&h.command.key()) && keymap.remove(&h.command, &h.binding) {
-                        report.conflicts_cleared.push(Cleared { command: h.command, label, shortcut });
-                    } else {
+                    let index = *removal_index.entry(h.command.key()).or_insert_with(|| {
+                        removals.push((h.command.clone(), Vec::new(), Vec::new()));
+                        removals.len() - 1
+                    });
+                    let Some((_, bindings, claimants)) = removals.get_mut(index) else { continue };
+                    if !claimants.contains(&c) {
+                        claimants.push(c);
+                    }
+                    if !bindings.contains(&h.binding) {
+                        bindings.push(h.binding.clone());
+                        cleared.push(h);
+                    }
+                }
+            }
+            let mut unbind_failed = false;
+            for (command, bindings, claimants) in removals {
+                let remaining = keymap.bindings(&command).into_iter().filter(|binding| !bindings.contains(binding)).collect();
+                if failed_here.contains(&command.key()) || keymap.set_bindings(&command, remaining, Policy::Keep).is_err() {
+                    for c in claimants {
+                        let Some(p) = self.commands.get(c) else { continue };
+                        let Some(list) = accepted.get(c) else { continue };
                         let home = home_of(keymap, &p.command);
                         let list = in_default_order(keymap, &p.command, list);
                         let shortcuts = list.iter().map(|b| b.text(&home)).collect();
@@ -824,14 +847,20 @@ impl ImportPlan {
                             c,
                             Failed { command: p.command.clone(), label: label_of(keymap, &p.command), change: FailedChange::Bind, shortcuts },
                         );
-                        unbind_failed = true;
-                        break;
                     }
+                    unbind_failed = true;
+                    break;
                 }
             }
             if unbind_failed {
                 *keymap = start.clone();
                 continue 'attempt;
+            }
+            for h in cleared {
+                let home = home_of(keymap, &h.command);
+                let label = label_of(keymap, &h.command);
+                let shortcut = h.binding.text(&home);
+                report.conflicts_cleared.push(Cleared { command: h.command, label, shortcut });
             }
 
             for (p, from) in self.commands.iter().zip(&before) {
@@ -875,7 +904,7 @@ impl ImportPlan {
             let shortcut = || pb.binding.text(&home_of(&p.command));
             let skip =
                 |reason| Skipped { command: p.command.clone(), item: pb.item.clone(), line: pb.line, shortcut: shortcut(), kept_by: None, reason };
-            if keymap.is_reserved(&pb.binding.trigger.chord) {
+            if keymap.reserves(&pb.binding.trigger) {
                 report.skipped.push(skip(SkipReason::Reserved));
                 continue;
             }
@@ -973,7 +1002,7 @@ fn key_codes(k: &ForeignKey) -> Vec<(String, bool)> {
 /// The first unscoped single-press default of command `i` as (modifiers text, key text), the forms codes decode to.
 fn default_parts(keymap: &Keymap, i: usize) -> Option<(String, String)> {
     let command = &keymap.catalog().get(i)?.command;
-    let chord = keymap.default_bindings(command).into_iter().find(|b| b.scope.is_none() && b.trigger.press == PressKind::Single)?.trigger.chord;
+    let chord = keymap.default_bindings(command).into_iter().find_map(|b| if b.scope.is_none() { b.trigger.single_chord() } else { None })?;
     let (key, full) = (chord.key.name(), chord.to_string());
     let mods = full.strip_suffix(key).unwrap_or_default().trim_end_matches('+');
     Some((mods.to_string(), key.to_string()))

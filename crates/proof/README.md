@@ -14,12 +14,13 @@ craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "<commit>
 | Language | Spelling | Grammar | Hyphenation |
 |---|---|---|---|
 | English (en-US, en-CA, en-AU, en-GB and the British-spelling Englishes such as en-NZ) | SCOWL 2026 Hunspell dictionary per English + `en-extra.txt`, dialect policy (`en-variants.txt`); a dictionaries-folder English first; without SCOWL the installed Hunspell English, else the built-in Moby list ([below](#english-is-always-checked)) | yes | Moby list, our patterns, heuristic |
-| Polish, Portuguese, Italian | the installed Hunspell dictionary | yes | TeX patterns (embedded, or a Language pack) |
+| Polish, Portuguese (pt-BR; pt-PT and the regions that write like Portugal, such as pt-AO and pt-MZ, read `pt_PT`), Italian | the installed Hunspell dictionary | yes | TeX patterns (embedded, or a Language pack) |
 | Croatian, Turkish, Russian, Czech, Indonesian, Spanish (es, es-MX, es-419, es-UY) | the installed Hunspell dictionary (Russian also `ru-extra.txt`) | yes | Turkish and Russian rules; English fallback otherwise |
 | French (fr-FR, fr-CA and other French pack locales) | the installed Language pack or Hunspell dictionary; dictionary-driven elisions and accent-oriented suggestions | conservative typography and basic checks, with Quebec punctuation spacing in fr-CA | the Language pack (generic fr fallback) |
 | German | — | — | TeX patterns (embedded, or a Language pack) |
 | Bulgarian | — | — | syllable rules |
-| Gujarati, Hindi | the installed Hunspell dictionary (Hindi: nukta letters spelled either way) | generic checks | akshara rules (or a Language pack) |
+| Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way) | generic checks | akshara rules (a Language pack's exception words first) |
+| Marathi (mr), Nepali (ne), Sanskrit (sa), Maithili (mai), Bhojpuri (bho), Konkani (kok), Goan Konkani (gom), Kashmiri in Devanagari (ks-Deva), Bengali (bn), Assamese (as), Punjabi in Gurmukhi (pa), Odia (or), Tamil (ta), Telugu (te), Kannada (kn), Malayalam (ml) | its Language pack or Hunspell dictionary, as any pack language | — | akshara rules (a Language pack's exception words first) |
 
 Grammar rules, suggestion tuning and the rule-based hyphenation are code: they work in every
 build.
@@ -139,8 +140,8 @@ locale (`nl`, `pt-br`, `sr-latn`):
 **Lookup order.** Spelling: the dictionaries folder, then an installed pack, then the system's
 Hunspell dictionaries, then (English only) the built-in core list. A slot's Hunspell names map to
 pack locales (`pt_BR` → `pt-br`, then `pt`, then any other `pt-*` pack). Hyphenation, every
-language but English: an installed pack's patterns for a word in the language's script (Russian,
-Bulgarian, Turkish: their script; others: letters the patterns know), then the embedded ones, then the language's rules or the English fallback as before.
+language but English and the Indic ones: an installed pack's patterns for a word in the language's script (Russian,
+Bulgarian, Turkish: their script; others: letters the patterns know), then the embedded ones, then the language's rules or the English fallback as before. An Indic word takes its pack's exception word if there is one, and the akshara rules otherwise, never the pack's patterns.
 
 **Hostile packs.** Every file is read only if it is a regular file (never through a symbolic
 link), size-capped (`pack.toml` 1 MB, licences 4 MB, dictionaries and patterns 64 MB), and a pack

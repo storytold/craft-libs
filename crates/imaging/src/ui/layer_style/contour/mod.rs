@@ -15,12 +15,13 @@ use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{PickerField, PresetEvent, PresetFns, PresetFooterEvent, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft_ui::primitives::{ContentPainterCx, FacePaint};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::DataChannel;
 use egui::{Rect, Response, Ui};
 
 pub use editor::ContourEditorDialog;
 
 use crate::layer_style::{Contour, ContourPoint};
-use crate::ui::curve::{Curve, PlotLook, paint_preview};
+use crate::ui::curve::{Curve, CurveDomain, PlotLook, paint_preview};
 use crate::ui::histogram::ChannelColor;
 
 craft_ui::words! {
@@ -206,7 +207,7 @@ fn paint_thumbnail(painter: &ContentPainterCx<'_>, rect: Rect, curve: &Curve, sa
     // Inset by the curve's half width only, so its ends stay inside the frame.
     let cx = painter.style_cx();
     let look = PlotLook::new(&cx).with_pad(cx.tokens.stroke.medium / 2.0);
-    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Neutral);
+    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Channel(DataChannel::Luma), CurveDomain::Tone);
 }
 
 /// The contour as a curve in levels.
@@ -227,6 +228,8 @@ pub fn from_curve(curve: &Curve, name: &str) -> Option<Contour> {
 /// browser, and, with [`anti_alias`](ContourField::anti_alias), the Anti-aliased check box.
 ///
 /// A pick reports an edit of the contour. A built-in contour keeps its name; the one the editor made is "Custom".
+/// A contour that is no built-in or user contour (one the editor made, or one a file brought) shows its own curve in
+/// the thumbnail.
 /// Deleting a user's contour from the browser, or New in its footer, reports a [`ContourAction`].
 #[must_use = "show the field with `show`"]
 #[derive(Pattern)]
@@ -236,6 +239,7 @@ pub struct ContourField<'a> {
     source: &'a PresetSource<'a, ContourKey>,
     state: Bind<'a, PresetState<ContourKey>>,
     user: &'a [Contour],
+    sampler: Option<ContourSampler>,
     anti_alias: Option<Bind<'a, Option<bool>>>,
 }
 
@@ -248,12 +252,19 @@ impl<'a> ContourField<'a> {
         source: &'a PresetSource<'a, ContourKey>,
         state: Bind<'a, PresetState<ContourKey>>,
     ) -> Self {
-        Self { label: label.into(), contour, source, state, user: &[], anti_alias: None }
+        Self { label: label.into(), contour, source, state, user: &[], sampler: None, anti_alias: None }
     }
 
     /// The user's contours, the targets of [`ContourKey::User`].
     pub fn user(mut self, user: &'a [Contour]) -> Self {
         self.user = user;
+        self
+    }
+
+    /// The interpolation the thumbnail of a contour that is no preset draws with, the one given to
+    /// [`contour_source`]; without it the thumbnail uses a monotone cubic.
+    pub fn sampler(mut self, sampler: Option<ContourSampler>) -> Self {
+        self.sampler = sampler;
         self
     }
 
@@ -265,7 +276,7 @@ impl<'a> ContourField<'a> {
 
     /// Shows the field and returns this pass's edit and requests.
     pub fn show(self, ui: &mut Ui) -> ContourFieldOutput {
-        let Self { label, mut contour, source, mut state, user, mut anti_alias } = self;
+        let Self { label, mut contour, source, mut state, user, sampler, mut anti_alias } = self;
         let env = Env::of(ui);
         let words = env.words::<ContourWords>();
         let presets = Contour::presets();
@@ -281,12 +292,20 @@ impl<'a> ContourField<'a> {
             let mut edit_contour = None;
             let mut anti_events = EditEvents::new();
             let mut picked = None;
+            let unlisted = key.is_none();
             Row::new().show(ui, |ui, root| {
-                let picker = PresetPicker::new(label.clone(), Bind::bound(&mut key), source, state.reborrowed())
+                let mut picker = PresetPicker::new(label.clone(), Bind::bound(&mut key), source, state.reborrowed())
                     .field(PickerField::Thumbnail)
                     .columns(4)
-                    .edit_face()
-                    .show(ui);
+                    .edit_face();
+                if unlisted {
+                    // No row draws this contour, so the field draws it as the rows draw theirs.
+                    let curve = to_curve(&held);
+                    picker = picker.face_thumb(FacePaint::new(thumbnail_key(&held, sampler), move |painter, rect| {
+                        paint_thumbnail(painter, rect, &curve, sampler);
+                    }));
+                }
+                let picker = picker.show(ui);
                 for event in &picker.events {
                     match event {
                         PresetEvent::Delete(ContourKey::User(at)) => action = Some(ContourAction::Delete(*at)),

@@ -60,11 +60,12 @@
 //! **Customization.** [`Customization`] drops the rows the user hid and tints the ones they
 //! coloured, before [`from_items`].
 //!
-//! **Appearance.** [`ThemeMenu`] builds the Appearance submenu and the quick favourites rows, as
+//! **Appearance.** [`ThemeMenu`] builds the Appearance submenu, favourites included, as
 //! [`LanguageMenu`] does for languages.
 //!
 //! The labels the layout writes itself are English unless the app passes its translations in
-//! [`LayoutOptions::label`].
+//! [`LayoutOptions::label`]. `mac::install_app_menu_with` takes the same translations for the
+//! minimal app menu.
 //!
 //! **Keys stay with egui.** AppKit runs a menu's key equivalents before the window sees the key,
 //! which would skip the app's own key rules (a focused text field keeps ⌘C, ⌘V and ⌘Z, dialogs
