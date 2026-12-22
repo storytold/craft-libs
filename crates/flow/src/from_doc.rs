@@ -697,6 +697,19 @@ fn shown_text(o: &InlineObject) -> &str {
     }
 }
 
+/// Whether an object is Word's horizontal line (a shape marked `o:hr`), in a format without shapes.
+fn is_drawn_rule(o: Option<&InlineObject>, opts: FlowOpts) -> bool {
+    !opts.boxes && matches!(o, Some(InlineObject::Shape { extra, .. }) if extra.hr.is_some())
+}
+
+/// Makes a paragraph that showed nothing but Word's horizontal line (`drawn`) a rule, since the
+/// format would drop the shape.
+fn rule_from_line(p: &mut Para, drawn: bool) {
+    if drawn && p.kind == Kind::Normal && p.list.is_none() && p.is_empty() {
+        (p.kind, p.borders) = (Kind::Rule, None);
+    }
+}
+
 pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
     flow_paras_in(doc, p, FlowOpts::default(), &mut DrawingLinks::default())
 }
@@ -708,6 +721,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
     let (kind, list) = para_kind(doc, p);
     let list = flow_list(doc, kind, list, p, opts);
     let mut done: Vec<Para> = Vec::new();
+    let mut drawn_rule = false;
     // A side of width 0 (a DOCX border without `w:sz`) is drawn at the thinnest line here: no
     // format below has a border that is drawn and still takes no room (storytold/wordcraft#5065).
     let borders = if kind == Kind::Rule { None } else { p.props.borders.map(|b| b.as_drawn()).filter(|b| b.takes_room()) };
@@ -821,6 +835,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             if hidden_obj || obj.and_then(InlineObject::frame).is_some_and(|(_, _, f)| f.hidden) {
                 continue;
             }
+            drawn_rule |= is_drawn_rule(obj, opts);
             let from = out.inlines.len();
             if let Some(items) = obj.and_then(|o| rich_inlines(doc, o, &f, opts, links)) {
                 if !buf.is_empty() {
@@ -894,6 +909,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         }
     }
     control.finish(&mut out);
+    rule_from_line(&mut out, drawn_rule);
     if tracked {
         let (ins, del) = rev_marks(doc, &p.mark);
         (out.mark_ins, out.mark_del) = (ins.map(Box::new), del.map(Box::new));

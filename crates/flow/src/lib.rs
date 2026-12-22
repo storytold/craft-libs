@@ -247,6 +247,40 @@ mod tests {
         assert_eq!(p.inlines, vec![Inline::Text("a ".into(), i), Inline::Text("b".into(), b)]);
     }
 
+    /// Word's horizontal line is a shape, so HTML, Markdown and the other formats without shapes
+    /// lost it. A deleted one still goes, and a format with shapes still gets the shape.
+    #[test]
+    fn a_word_horizontal_line_is_a_rule_where_there_are_no_shapes() {
+        use craft_wordmodel::connector::{HorizontalRule, ShapeExtra};
+        use craft_wordmodel::para::{Float, ShapeKind};
+        let line = craft_wordmodel::para::InlineObject::Shape {
+            kind: ShapeKind::Rectangle,
+            w: 0.0,
+            h: 1.5,
+            fill: None,
+            stroke: None,
+            stroke_width: 0.0,
+            float: Float::default(),
+            story: None,
+            freeform: None,
+            effects: Default::default(),
+            extra: ShapeExtra { hr: Some(HorizontalRule { pct: 100.0, align: Align::Center, standard: true }), ..Default::default() },
+        };
+        let kind = |text: &str, props: CharProps, opts: FlowOpts| {
+            let mut p = Paragraph::with_text(text, Default::default());
+            p.insert_object(0, line.clone(), &props).unwrap();
+            let mut doc = Document::new();
+            doc.body = vec![para_block(p)];
+            let FBlock::Para(p) = from_doc_with(&doc, opts).blocks.remove(0) else { panic!("a paragraph") };
+            p.kind
+        };
+        assert_eq!(kind("", CharProps::default(), FlowOpts::default()), Kind::Rule);
+        assert_eq!(kind("text", CharProps::default(), FlowOpts::default()), Kind::Normal);
+        assert_eq!(kind("", CharProps { del: Some(0), ..Default::default() }, FlowOpts::default()), Kind::Normal);
+        assert_eq!(kind("", CharProps { hidden: Some(true), ..Default::default() }, FlowOpts::default()), Kind::Normal);
+        assert_eq!(kind("", CharProps::default(), FlowOpts { boxes: true, ..Default::default() }), Kind::Normal);
+    }
+
     /// Paragraphs of `text` in order, each with its props set by `set`.
     fn doc_of(paras: &[(&str, &dyn Fn(&mut craft_wordmodel::ParaProps))]) -> craft_wordmodel::Document {
         let mut doc = craft_wordmodel::Document::new();
