@@ -124,12 +124,15 @@ pub struct BoxAllow {
     pub distort: bool,
     /// Warping is allowed.
     pub warp: bool,
+    /// Where distorting is refused, ⌘ on a corner in Free Transform shears: the corner and its neighbour on the top or
+    /// bottom edge move together. Off, that drag scales, as a box shown only while ⌘ is held needs.
+    pub corner_shear: bool,
 }
 
 impl BoxAllow {
     /// What the content allows: turning, skewing and distorting.
     pub const fn new(rotate: bool, skew: bool, distort: bool) -> Self {
-        BoxAllow { rotate, skew, distort, warp: true }
+        BoxAllow { rotate, skew, distort, warp: true, corner_shear: false }
     }
 
     /// Whether the content allows warping.
@@ -137,11 +140,18 @@ impl BoxAllow {
         self.warp = warp;
         self
     }
+
+    /// Whether ⌘ on a corner shears a box that refuses distorting ([`corner_shear`](Self::corner_shear)).
+    #[must_use]
+    pub const fn with_corner_shear(mut self, shear: bool) -> Self {
+        self.corner_shear = shear;
+        self
+    }
 }
 
 impl Default for BoxAllow {
     fn default() -> Self {
-        BoxAllow { rotate: true, skew: true, distort: true, warp: true }
+        BoxAllow { rotate: true, skew: true, distort: true, warp: true, corner_shear: false }
     }
 }
 
@@ -157,7 +167,7 @@ pub enum BoxDrag {
     Rotate,
     /// Scales the box from a corner or an edge.
     Scale,
-    /// Moves one corner freely.
+    /// Moves one corner freely; its neighbour goes along where the content [shears](BoxAllow::corner_shear) instead.
     Distort,
     /// Moves a corner along its dominant axis and its neighbour the opposite way.
     Perspective,
@@ -342,8 +352,15 @@ impl BoxRules {
         by_mode && (self.allow.rotate || part != BoxPart::Outside) && self.shows(part)
     }
 
+    /// Whether a ⌘ corner drag shears the box instead of distorting it: in Free Transform, with neither ⇧ nor ⌥, over
+    /// content that refuses distorting, allows skewing and asks for it ([`BoxAllow::corner_shear`]).
+    fn shears_corner(&self, mods: Mods) -> bool {
+        let BoxAllow { skew, distort, corner_shear, .. } = self.allow;
+        corner_shear && skew && !distort && self.effective_mode() == TransformMode::Free && mods.cmd && !mods.shift && !mods.alt
+    }
+
     /// The modifiers a drag of `part` acts on, from the keys held: ⌘ is dropped on a corner or
-    /// edge the content refuses to distort or skew, the legacy scale rule ([`ScaleRule::Free`])
+    /// edge the content refuses to distort or skew (a corner that [shears](Self::shears_corner) keeps it), the legacy scale rule ([`ScaleRule::Free`])
     /// or an unlinked aspect ratio turns ⇧ over on corners and edges, the shape rule
     /// ([`ScaleRule::Shape`]) sets ⇧ by the part alone, and the corners rule ([`ScaleRule::Corners`]) sets ⇧ on
     /// edges only. Mode keys ([`TransformMode::Distort`],
@@ -354,7 +371,7 @@ impl BoxRules {
         // ⌘-drags the content or Scale mode refuses scale like plain drags, ⌥ and ⇧ keeping their meaning.
         let scale_mode = self.effective_mode() == TransformMode::Scale;
         match part {
-            BoxPart::Corner(_) if scale_mode || !self.allow.distort => mods.cmd = false,
+            BoxPart::Corner(_) if scale_mode || !(self.allow.distort || self.shears_corner(mods)) => mods.cmd = false,
             BoxPart::Edge(_) if scale_mode || !self.allow.skew => mods.cmd = false,
             _ => {}
         }
@@ -547,6 +564,15 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
             q[i] = q0[i] + m;
             q[j] = q0[j] - m;
             let quad = keep_convex(q0, q);
+            BoxState { quad, pivot: carry_pivot(q0, quad, c) }
+        }
+        BoxPart::Corner(i) if rules.shears_corner(mods) => {
+            // The corner follows the pointer and its neighbour on the top or bottom edge goes along, so the box stays a
+            // parallelogram: a skew and a scale about the opposite edge.
+            let i = usize::from(i) % 4;
+            let mut quad = q0;
+            quad[i] += d;
+            quad[[1, 0, 3, 2][i]] += d;
             BoxState { quad, pivot: carry_pivot(q0, quad, c) }
         }
         BoxPart::Corner(i) if mods.cmd => {
