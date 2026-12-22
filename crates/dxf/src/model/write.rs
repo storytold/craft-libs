@@ -15,6 +15,7 @@
 //! entity follow the DXF Reference, as CADCraft's `dxf_write` writes them.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use super::entity::{Attrib, Common, Dimension, Entity, EntityKind, Image, Insert, Leader, LwPolyline, Polyline, Spline, Text, Viewport};
 use super::hatch::{Hatch, HatchEdge, HatchPath};
@@ -97,7 +98,8 @@ impl From<Version> for Format {
 }
 
 /// The handles of the objects every drawing has. Handles given with the content are kept when
-/// they are [`fixed::FIRST_FREE`] or more and not taken; anything else gets a new one.
+/// they are [`fixed::FIRST_FREE`] or more and not taken; anything else gets a new one, and so
+/// does a handle in the last 2^32 of the range, which leaves room to number the rest.
 pub mod fixed {
     pub const LAYER_TABLE: u64 = 0x1;
     pub const LTYPE_TABLE: u64 = 0x2;
@@ -1296,31 +1298,42 @@ fn heavy(p: &LwPolyline) -> Polyline {
     }
 }
 
+/// The largest handle a drawing's content keeps. New handles are numbered above the kept ones, so
+/// those must leave room: 2^32 is more records than a drawing in memory can have.
+const LAST_KEPT: u64 = u64::MAX - (1 << 32);
+
 /// Handles: those given are kept when free, the rest are numbered after them.
 struct Ids {
     used: HashSet<u64>,
     /// The handle tried next for content without one.
     next: u64,
-    /// The least handle that content may keep.
-    floor: u64,
+    /// The handles that content may keep.
+    kept: RangeInclusive<u64>,
+    /// Content without a handle was left without one: `next` reached the end of the range.
+    exhausted: bool,
 }
 
 impl Ids {
     fn new(given: impl Iterator<Item = u64>) -> Ids {
         let mut next = fixed::FIRST_FREE;
-        for h in given {
-            next = next.max(h.saturating_add(1));
+        for h in given.filter(|h| *h <= LAST_KEPT) {
+            next = next.max(h + 1);
         }
-        Ids { used: (0..fixed::FIRST_FREE).collect(), next, floor: fixed::FIRST_FREE }
+        Ids { used: (0..fixed::FIRST_FREE).collect(), next, kept: fixed::FIRST_FREE..=LAST_KEPT, exhausted: false }
     }
     fn take(&mut self, given: Option<u64>) -> u64 {
-        if let Some(h) = given.filter(|h| *h >= self.floor && self.used.insert(*h)) {
+        if let Some(h) = given.filter(|h| self.kept.contains(h) && self.used.insert(*h)) {
             return h;
         }
-        while !self.used.insert(self.next) {
-            self.next = self.next.saturating_add(1);
+        // The largest number is never given out: a counter there means none are left.
+        while self.next < u64::MAX {
+            if self.used.insert(self.next) {
+                return self.next;
+            }
+            self.next += 1;
         }
-        self.next
+        self.exhausted = true;
+        0
     }
 
     /// One entity with what follows it (vertices, attributes, SEQEND); `false` when its kind
@@ -1384,13 +1397,14 @@ impl Ids {
 /// The tags of one entity (with its vertices or attributes and their SEQEND) for `format`, owned
 /// by `owner`: for a caller that writes its own file around them. Its handle is the entity's, or
 /// one from `next_handle`; followers get handles from `next_handle` too, which is moved past
-/// those used. Empty for [`EntityKind::Other`], and a MULTILEADER before 2007 or an ACAD_TABLE before 2004.
+/// those used. Empty for [`EntityKind::Other`], and a MULTILEADER before 2007 or an ACAD_TABLE before 2004,
+/// and when `next_handle` is too close to `u64::MAX` to number the entity.
 pub fn entity_tags(e: &Entity, format: Format, owner: u64, next_handle: &mut u64) -> Vec<Tag> {
     let mut w = W { v: format, t: Vec::new(), blocks: HashMap::new() };
-    let mut ids = Ids { used: HashSet::new(), next: *next_handle, floor: 0 };
+    let mut ids = Ids { used: HashSet::new(), next: *next_handle, kept: 0..=u64::MAX, exhausted: false };
     let written = ids.entity(&mut w, e, owner);
     *next_handle = ids.next.saturating_add(1);
-    if written { w.t } else { Vec::new() }
+    if written && !ids.exhausted { w.t } else { Vec::new() }
 }
 
 /// A block definition to write.
