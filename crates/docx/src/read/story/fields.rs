@@ -36,10 +36,12 @@ fn is_result_marker(item: &Item) -> bool {
     matches!(item, Item::Obj { value: o, .. } if o.is_marker() && !matches!(**o, InlineObject::FieldStart { .. } | InlineObject::FieldEnd))
 }
 
-/// Which pieces before the first visible one should precede the compact field? Keep
-/// an opening whose range ends partway through the text after the field, but don't
-/// move an independent end with it. Record interior ends even without a local start:
-/// an enclosing field may hold the start and see only the compacted child.
+/// Which pieces of the result should precede the compact field? Of those before the first
+/// visible one, keep an opening whose range ends partway through the text after the
+/// field, but don't move an independent end with it. Record interior ends even without a
+/// local start: an enclosing field may hold the start and see only the compacted child.
+/// Without a local start, an editable range's interior end precedes the field: the range
+/// must not grow over protected text.
 fn leading_markers(buf: &mut [(Item, CharProps)], first: usize, last: usize) -> Vec<bool> {
     #[derive(PartialEq, Eq, Hash)]
     enum Range<'a> {
@@ -48,7 +50,8 @@ fn leading_markers(buf: &mut [(Item, CharProps)], first: usize, last: usize) -> 
         Permission(u32),
     }
     let mut before = vec![true; first];
-    let mut open = std::collections::HashMap::new();
+    before.resize(buf.len(), false);
+    let mut open: std::collections::HashMap<Range, Vec<usize>> = std::collections::HashMap::new();
     let mut leading_end = false;
     for (i, (item, _)) in buf.iter_mut().enumerate() {
         let Item::Obj { value, interior_end } = item else { continue };
@@ -61,24 +64,25 @@ fn leading_markers(buf: &mut [(Item, CharProps)], first: usize, last: usize) -> 
             InlineObject::PermEnd { id } => (Range::Permission(*id), false),
             _ => continue,
         };
-        if i < first {
-            if start {
-                open.insert(range, i);
-            } else {
-                // A comment or permission at this edge has a position even if collapsed.
-                let paired = open.remove(&range).is_some();
-                leading_end |= !paired || !matches!(range, Range::Bookmark(_));
-            }
-        } else if !start {
+        if start {
+            open.entry(range).or_default().push(i);
+        } else if i < first {
+            // A comment or permission at this edge has a position even if collapsed.
+            let paired = open.get_mut(&range).and_then(Vec::pop).is_some();
+            leading_end |= !paired || !matches!(range, Range::Bookmark(_));
+        } else {
             *interior_end |= i < last;
-            if *interior_end && let Some(at) = open.remove(&range) {
-                before[at] = false;
+            if *interior_end {
+                match open.get_mut(&range).and_then(Vec::pop) {
+                    Some(at) => before[at] = false,
+                    None => before[i] = matches!(range, Range::Permission(_)),
+                }
             }
         }
     }
     // Empty bookmarks and empty controls alone still follow a compact field.
-    if !leading_end && open.is_empty() {
-        before.clear();
+    if !leading_end && open.values().flatten().all(|at| *at >= first) {
+        before[..first].fill(false);
     }
     before
 }
@@ -285,7 +289,7 @@ impl Reader<'_> {
         let props = props.clone();
         let mut pieces = f.buf;
         let mut before = leading_markers(&mut pieces, first, last).into_iter();
-        let leading = pieces.extract_if(..first, |_| before.next().unwrap_or(false));
+        let leading = pieces.extract_if(.., |_| before.next().unwrap_or(false));
         self.emit_result_markers(sc, pb, leading);
         self.emit_obj(sc, pb, obj, &props);
         self.emit_result_markers(sc, pb, pieces.into_iter());

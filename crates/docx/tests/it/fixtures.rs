@@ -5179,19 +5179,45 @@ mod field_markers {
         }
     }
 
-    /// Compacting a nested field moves an interior end past its text. The parent must
-    /// still distinguish that end from one that really followed the whole result.
+    /// Compacting a nested field moves a bookmark's interior end past its text. The parent
+    /// must still distinguish that end from one that really followed the whole result. An
+    /// editable range's interior end goes before the nested field instead.
     #[test]
-    fn a_partial_editable_range_in_a_nested_result_does_not_expand() {
-        let start = r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#;
-        let end = r#"<w:permEnd w:id="3"/>"#;
+    fn a_partial_range_in_a_nested_result_does_not_expand() {
+        let bookmark = (r#"<w:bookmarkStart w:id="3" w:name="part"/>"#, r#"<w:bookmarkEnd w:id="3"/>"#);
+        let editable = (r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#, r#"<w:permEnd w:id="3"/>"#);
         let (one, six) = (t("1"), t("6"));
-        for (result, from) in [(format!("{one}{end}{six}"), "16"), (format!("{one}{six}{end}"), "")] {
-            let inner = format!(r#"<w:fldSimple w:instr="NUMPAGES" w:fldLock="1">{result}</w:fldSimple>"#);
-            let mut doc = read_body(&format!(r#"<w:p><w:fldSimple w:instr="QUOTE 16" w:fldLock="1">{start}{inner}</w:fldSimple></w:p>"#));
+        for ((start, end), partial) in [(bookmark, ["16", "16"]), (editable, ["", ""])] {
+            for (result, span) in [(format!("{one}{end}{six}"), partial), (format!("{one}{six}{end}"), ["", "16"])] {
+                let inner = format!(r#"<w:fldSimple w:instr="NUMPAGES" w:fldLock="1">{result}</w:fldSimple>"#);
+                let mut doc = read_body(&format!(r#"<w:p><w:fldSimple w:instr="QUOTE 16" w:fldLock="1">{start}{inner}</w:fldSimple></w:p>"#));
+                for cycle in 0..=2 {
+                    let found = markers(doc.body[0].as_para().unwrap());
+                    assert_eq!(found.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), span, "{start}{result}, save {cycle}");
+                    if cycle < 2 {
+                        doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A compact field can't hold the end of an editable range. A range that starts before the
+    /// field and ends partway through its result leaves the field out: covering all of it would
+    /// make protected text editable.
+    #[test]
+    fn an_editable_range_ending_inside_a_compact_field_leaves_it_out() {
+        let start = r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let (page, link, a) = (complex("PAGE"), complex(r#"HYPERLINK \l "target""#), t("A"));
+        let ends_in = format!(r#"{page}{}<w:permEnd w:id="3"/>{}{END}"#, t("1"), t("6"));
+        for body in [format!("{start}{a}{ends_in}"), format!("{start}{link}{a}{ends_in}{END}"), format!("{link}{start}{a}{ends_in}{END}")] {
+            let mut doc = read_body(&format!("<w:p>{body}</w:p>"));
             for cycle in 0..=2 {
-                let p = doc.body[0].as_para().unwrap();
-                assert_eq!(markers(p), [("permission+", from.into()), ("permission-", "16".into())], "{result}, save {cycle}");
+                assert_eq!(
+                    markers(doc.body[0].as_para().unwrap()),
+                    [("permission+", "".into()), ("permission-", "A".into())],
+                    "{body}, save {cycle}"
+                );
                 if cycle < 2 {
                     doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
                 }
