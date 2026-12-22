@@ -2,6 +2,7 @@
 //! GIF, BMP, TGA, ICO, QOI, Radiance HDR, and AVIF encode (feature `avif`). Targa is written by
 //! [`super::tga`] and only read here.
 
+use std::borrow::Cow;
 use std::io::{Cursor, Read};
 
 use image::{DynamicImage, ImageDecoder, ImageFormat};
@@ -199,11 +200,69 @@ fn ico_png_profiles_fit(b: &[u8], limits: &Limits) -> Result<(), CodecError> {
     Ok(())
 }
 
+/// The interlaced first frame of a GIF, which is decoded in the order its rows are stored and
+/// put in order afterwards. The `gif` crate reads an interlaced frame row by row, and its LZW
+/// decoder then takes a run longer than the row for the end of the data.
+struct InterlacedFrame {
+    /// Offset of the image descriptor.
+    at: usize,
+    top: usize,
+    height: usize,
+}
+
+impl InterlacedFrame {
+    /// `None` when the first frame is not interlaced, or reaches past the bottom of the screen
+    /// (the decoder cuts it there, before its rows could be put in order).
+    fn first(b: &[u8]) -> Option<Self> {
+        let at = gif_first_descriptor(b)?;
+        let u16_at = |at: usize| b.get(at..at + 2).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes).map(usize::from);
+        let (top, height) = (u16_at(at + 3)?, u16_at(at + 7)?);
+        (b.get(at + 9)? & GIF_INTERLACED != 0 && top + height <= u16_at(8)?).then_some(Self { at, top, height })
+    }
+
+    /// The file with the frame marked as stored from top to bottom.
+    fn in_stored_order(&self, b: &[u8]) -> Result<Vec<u8>, CodecError> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(b.len()).map_err(|_| CodecError::LimitExceeded("cannot allocate a copy of the GIF".into()))?;
+        out.extend_from_slice(b);
+        if let Some(flags) = out.get_mut(self.at + 9) {
+            *flags &= !GIF_INTERLACED;
+        }
+        Ok(out)
+    }
+
+    /// Moves the frame's rows from the order they are stored in to their places.
+    fn deinterlace(&self, screen: &mut image::RgbaImage) {
+        let row = screen.width() as usize * 4;
+        let mut place = crate::web::interlaced_rows(self.height);
+        let Some(rows) = screen.get_mut(self.top * row..(self.top + self.height) * row) else { return };
+        for i in 0..self.height {
+            // Each swap puts the row at `i` in its place, so this ends once every row is there.
+            while let Some(&to) = place.get(i).filter(|&&to| to != i) {
+                let (low, high) = (i.min(to), i.max(to));
+                let (head, tail) = rows.split_at_mut(high * row);
+                if let (Some(a), Some(b)) = (head.get_mut(low * row..(low + 1) * row), tail.get_mut(..row)) {
+                    a.swap_with_slice(b);
+                }
+                place.swap(i, to);
+            }
+        }
+    }
+}
+
 pub(crate) fn decode(f: Format, bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
-    let mut dec = open(f, bytes, limits)?;
+    let interlaced = if f == Format::Gif { InterlacedFrame::first(bytes) } else { None };
+    let stored = match &interlaced {
+        Some(frame) => Cow::Owned(frame.in_stored_order(bytes)?),
+        None => Cow::Borrowed(bytes),
+    };
+    let mut dec = open(f, &stored, limits)?;
     let icc = dec.icc_profile().ok().flatten();
     let exif = dec.exif_metadata().ok().flatten();
-    let dynimg = DynamicImage::from_decoder(dec).map_err(|e| map_err(f, e))?;
+    let mut dynimg = DynamicImage::from_decoder(dec).map_err(|e| map_err(f, e))?;
+    if let (Some(frame), DynamicImage::ImageRgba8(screen)) = (&interlaced, &mut dynimg) {
+        frame.deinterlace(screen);
+    }
     let mut img = from_dynamic(f, dynimg)?;
     img.icc = icc;
     img.meta.exif = exif;
@@ -237,16 +296,24 @@ fn bmp_is_rle(b: &[u8]) -> bool {
     u32_at(14).is_some_and(|n| n >= 40) && matches!(u32_at(30), Some(1 | 2))
 }
 
-/// The width and height of a GIF's first image descriptor, if the blocks reach one.
-fn gif_first_frame(b: &[u8]) -> Option<(u32, u32)> {
+/// The bit of an image descriptor's packed fields that marks an interlaced frame.
+const GIF_INTERLACED: u8 = 0x40;
+
+/// The offset of a GIF's first image descriptor, if the blocks reach one.
+fn gif_first_descriptor(b: &[u8]) -> Option<usize> {
     let mut at = None;
     gif_walk(b, |i| {
         at = Some(i);
         false
     });
+    at
+}
+
+/// The width and height of a GIF's first image descriptor, if the blocks reach one.
+fn gif_first_frame(b: &[u8]) -> Option<(u32, u32)> {
     let u16_at = |at: usize| b.get(at..at + 2).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes);
     // Descriptor: separator, left, top, width, height (little-endian u16s), packed fields.
-    let i = at?;
+    let i = gif_first_descriptor(b)?;
     Some((u32::from(u16_at(i + 5)?), u32::from(u16_at(i + 7)?)))
 }
 

@@ -86,7 +86,7 @@ pub fn lzw_encode(indices: &[u8], min_code_size: u8) -> Vec<u8> {
 
 /// Rows in GIF interlaced order (passes every 8th from 0, every 8th from 4, every 4th from 2,
 /// every 2nd from 1).
-fn interlaced_rows(h: usize) -> Vec<usize> {
+pub(crate) fn interlaced_rows(h: usize) -> Vec<usize> {
     let mut v = Vec::with_capacity(h);
     for (start, step) in [(0, 8), (4, 8), (2, 4), (1, 2)] {
         v.extend((start..h).step_by(step));
@@ -423,6 +423,35 @@ mod tests {
                 assert_eq!(&px[i * 4..i * 4 + 3], &pal[*k as usize], "pixel {i} of {w}x{h} interlaced={interlaced}");
             }
         }
+    }
+
+    /// Flat colors make LZW codes that stand for more pixels than a row, which the `gif` crate
+    /// loses in an interlaced picture of an unlucky size.
+    #[test]
+    fn an_interlaced_gif_decodes_like_the_same_picture_stored_in_order() {
+        let pal = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]];
+        for w in 1..=70u32 {
+            for h in [1, 5, 9, 37] {
+                // One color, and a new one every five rows.
+                for band in [h, 5] {
+                    let idx: Vec<u8> = (0..w * h).map(|i| ((i / w / band) % 4) as u8).collect();
+                    let gif = |interlaced| encode_gif_indexed(w, h, &idx, &pal, None, interlaced).unwrap();
+                    assert!(decode_rgba(&gif(true)) == decode_rgba(&gif(false)), "{w}x{h}, a color every {band} rows");
+                }
+            }
+        }
+        // The frame inside a bigger screen: (3, 2) from its top left.
+        let idx: Vec<u8> = (0..20 * 11).map(|i| (i / 20 % 4) as u8).collect();
+        let inside = |interlaced| {
+            let mut gif = encode_gif_indexed(20, 11, &idx, &pal, None, interlaced).unwrap();
+            (gif[6], gif[8]) = (30, 16);
+            // Header, screen descriptor, four colors, then the image descriptor.
+            let at = 13 + 12;
+            (gif[at + 1], gif[at + 3]) = (3, 2);
+            decode_rgba(&gif)
+        };
+        assert_eq!((inside(true).0, inside(true).1), (30, 16));
+        assert!(inside(true) == inside(false));
     }
 
     #[test]

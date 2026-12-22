@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: interlaced GIFs with flat areas
+
+- An interlaced GIF with large areas of one color opens. At some sizes, such as 61 × 37 in one color, it was refused as
+  truncated, which also hit interlaced GIFs that `web::encode_gif_indexed` had written.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
