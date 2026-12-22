@@ -64,6 +64,7 @@ pub struct PropCtx {
     /// Keep no record of the theme colours colours come from ([`CharProps::color_sources`]): set
     /// where the save would give the references other colours (no theme colour scheme, or a
     /// nested `altChunk` document whose theme isn't its container's). The colours stay as shown.
+    /// Only a shading that paints nothing keeps its record ([`PropCtx::shading`]).
     pub drop_color_sources: bool,
     /// Style id renames (e.g. a localized default paragraph style id → `Normal`).
     pub alias: HashMap<String, String>,
@@ -238,12 +239,16 @@ impl PropCtx {
     }
 
     /// `w:shd`: the shading shown ([`Self::shd_fill`]) and, when the element gives either of its
-    /// colours as a theme colour, all of it as the file gives it (§17.3.5), kept for saving.
+    /// colours as a theme colour, all of it as the file gives it (§17.3.5), kept for saving. A
+    /// clear pattern over an automatic fill paints nothing but replaces the inherited shading, so
+    /// it is kept where theme colours are dropped too ([`Self::drop_color_sources`]): its theme
+    /// colour is on the pattern colour, which it doesn't paint.
     pub fn shading(&self, e: &El) -> (Option<Rgb>, Option<ShadingSource>) {
         let shown = self.shd_fill(e);
         let color_theme = theme_ref(e, "w:themeColor", "w:themeTint", "w:themeShade");
         let fill_theme = theme_ref(e, "w:themeFill", "w:themeFillTint", "w:themeFillShade");
-        if self.drop_color_sources || (color_theme.is_none() && fill_theme.is_none()) {
+        let paints_nothing = e.attr("w:val") == Some("clear") && shown.is_none() && fill_theme.is_none();
+        if (self.drop_color_sources && !paints_nothing) || (color_theme.is_none() && fill_theme.is_none()) {
             return (shown, None);
         }
         let source = ShadingSource {

@@ -582,3 +582,49 @@ fn word_2003_xml_keeps_a_table_style_part_whose_only_shading_paints_nothing() {
     assert_eq!(shd("firstRow"), Some(Some(attrs(&[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")]))), "no shading, stated");
     assert_eq!(shd("lastRow"), None, "left out: a record left behind");
 }
+
+/// Where theme colours aren't kept (a document without a theme, and a nested one under another
+/// theme), a shading that paints nothing still replaces the inherited one, through each save: its
+/// theme colour is on the pattern colour, which a clear pattern doesn't paint, so it can't show
+/// another theme's colour and is saved as read. A theme colour that is painted, and one beside a
+/// fixed fill, aren't kept there, and every run looks the same after each save.
+#[test]
+fn a_shading_that_paints_nothing_replaces_the_inherited_one_where_theme_colours_are_not_kept() {
+    let styles = format!(
+        r#"{STYLES}<w:style w:type="character" w:styleId="SyntheticShadedText"><w:name w:val="Synthetic Shaded Text"/><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="F2E6A0"/></w:rPr></w:style>"#
+    );
+    let shadings = [
+        ("Cleared", r#"<w:shd w:val="clear" w:color="auto" w:themeColor="accent1" w:fill="auto"/>"#),
+        ("Theme fill", r#"<w:shd w:val="clear" w:color="auto" w:themeFill="accent1"/>"#),
+        ("Solid", r#"<w:shd w:val="solid" w:color="auto" w:themeColor="accent1" w:fill="auto"/>"#),
+        ("Fixed fill", r#"<w:shd w:val="clear" w:color="auto" w:themeColor="accent1" w:fill="345678"/>"#),
+    ];
+    let body: String = shadings
+        .iter()
+        .map(|(text, shd)| format!(r#"<w:p><w:r><w:rPr><w:rStyle w:val="SyntheticShadedText"/>{shd}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#))
+        .collect();
+    let nested = package_with(&body, &styles, Some(&theme_with("993366")), "", None);
+    let outer = r#"<w:p><w:r><w:t>Outer</w:t></w:r></w:p><w:altChunk r:id="rChunk"/><w:sectPr/>"#;
+    let contexts = [
+        ("without a theme", package(&body, &styles, false)),
+        ("nested under another theme", package_with(outer, STYLES, Some(&theme()), "", Some(&nested))),
+    ];
+    for (context, input) in contexts {
+        let mut d = craft_docx::read(&input).unwrap();
+        let shown = |d: &mut Document| {
+            shadings.map(|(text, _)| {
+                let props = run_props(d, text).clone();
+                d.styles.resolve_char(None, &props).shading
+            })
+        };
+        let before = shown(&mut d);
+        assert_eq!(before[0], None, "{context}: the run shows no shading");
+        for save in 1..=2 {
+            let out = craft_docx::write(&d).unwrap();
+            let themed = |text: &str| saved(&out, text, "w:shd").keys().any(|k| k.starts_with("w:theme"));
+            assert_eq!(shadings.map(|(text, _)| themed(text)), [true, false, false, false], "{context}, save {save}: theme colours saved");
+            d = craft_docx::read(&out).unwrap();
+            assert_eq!(shown(&mut d), before, "{context}, save {save}: shown as before");
+        }
+    }
+}
