@@ -543,6 +543,8 @@ impl<'a> Crate<'a> {
             ty::STRING | ty::TOKEN | ty::ASSET_PATH => {
                 let mut c = self.at(payload)?;
                 let ids = self.array_header(&mut c, 4)?;
+                // A single asset path is a token index; those of an array are string indexes.
+                let t = if t == ty::ASSET_PATH { ty::STRING } else { t };
                 Val::Tok(self.strings_from_ids(t, (0..ids).map(|_| c.u32()).collect::<Result<_>>()?, budget)?)
             }
             ty::SPECIFIER | ty::VARIABILITY | ty::PERMISSION => Val::Num(vec![f64::from(payload as u32)]),
@@ -697,7 +699,8 @@ impl<'a> Crate<'a> {
 }
 
 /// A numeric value stored in the rep itself: 32-bit scalars (doubles as floats, 64-bit ints as
-/// 32-bit), vectors as int8 components and matrices as int8 diagonals.
+/// 32-bit), two halves as they are, other vectors as int8 components and matrices as int8
+/// diagonals.
 fn inline_numeric(t: u8, s: Scalar, comps: usize, payload: u64) -> Vec<f64> {
     let bytes = payload.to_le_bytes();
     let i8s = |n: usize| bytes.iter().take(n).map(|b| f64::from(*b as i8)).collect::<Vec<f64>>();
@@ -714,6 +717,7 @@ fn inline_numeric(t: u8, s: Scalar, comps: usize, payload: u64) -> Vec<f64> {
             Scalar::F16 => f64::from(half::f16::from_bits(payload as u16).to_f32()),
             Scalar::F32 | Scalar::F64 => f64::from(f32::from_bits(payload as u32)),
         }],
+        (ty::VEC2H, _) => bytes.chunks_exact(s.size()).take(comps).map(|b| scalar(s, b)).collect(),
         _ => i8s(comps),
     }
 }
@@ -809,6 +813,38 @@ mod tests {
         let mut bad = b.clone();
         bad[lut_at as usize + 8] = b'x';
         assert!(crate_over(&bad, (0, 8, 0)).numeric_array(ty::DOUBLE, Scalar::F64, 1, lut_at, true, &mut budget).is_err());
+    }
+
+    #[test]
+    fn asset_path_arrays_time_codes_and_inlined_halves() {
+        // After the magic: three asset paths, a time code and an array of two time codes.
+        let mut b = codec::MAGIC.to_vec();
+        let assets_at = b.len() as u64;
+        b.extend_from_slice(&3u64.to_le_bytes());
+        for i in [1u32, 0, 1] {
+            b.extend_from_slice(&i.to_le_bytes());
+        }
+        let time_at = b.len() as u64;
+        b.extend_from_slice(&7.5f64.to_le_bytes());
+        let times_at = b.len() as u64;
+        b.extend_from_slice(&2u64.to_le_bytes());
+        for v in [3.0f64, -1.5] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut c = crate_over(&b, (0, 9, 0));
+        c.tokens = ["xform", "a.png", "b.png"].map(String::from).to_vec();
+        c.strings = vec![2, 1];
+        let mut budget = Budget::new();
+        let rep = |t: u8, flags: u64, payload: u64| flags | (u64::from(t) << 48) | payload;
+        // One asset path is a token index, an array holds string indexes.
+        let tok = |v: &[&str]| Some(Val::Tok(v.iter().map(|s| (*s).to_string()).collect()));
+        assert_eq!(c.value(rep(ty::ASSET_PATH, codec::IS_INLINED, 1), &mut budget).unwrap(), tok(&["a.png"]));
+        assert_eq!(c.value(rep(ty::ASSET_PATH, codec::IS_ARRAY, assets_at), &mut budget).unwrap(), tok(&["a.png", "b.png", "a.png"]));
+        assert_eq!(c.value(rep(ty::TIME_CODE, 0, time_at), &mut budget).unwrap(), Some(Val::Num(vec![7.5])));
+        assert_eq!(c.value(rep(ty::TIME_CODE, codec::IS_ARRAY, times_at), &mut budget).unwrap(), Some(Val::Num(vec![3.0, -1.5])));
+        let half = |v: f32| u64::from(half::f16::from_f32(v).to_bits());
+        let halves = rep(ty::VEC2H, codec::IS_INLINED, half(0.5) | (half(-200.0) << 16));
+        assert_eq!(c.value(halves, &mut budget).unwrap(), Some(Val::Num(vec![0.5, -200.0])));
     }
 
     #[test]

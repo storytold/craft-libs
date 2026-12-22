@@ -40,6 +40,7 @@ pub mod ty {
     pub const QUATH: u8 = 18;
     pub const VEC2D: u8 = 19;
     pub const VEC2F: u8 = 20;
+    pub const VEC2H: u8 = 21;
     pub const VEC3F: u8 = 24;
     pub const VEC4F: u8 = 28;
     pub const VEC4I: u8 = 30;
@@ -53,6 +54,7 @@ pub mod ty {
     pub const VARIABILITY: u8 = 44;
     pub const TIME_SAMPLES: u8 = 46;
     pub const DOUBLE_VECTOR: u8 = 48;
+    pub const TIME_CODE: u8 = 56;
 }
 
 /// Scalar kind of numeric Crate types.
@@ -90,7 +92,7 @@ pub fn numeric(t: u8) -> Option<(Scalar, usize)> {
         ty::UINT64 => (Scalar::U64, 1),
         ty::HALF => (Scalar::F16, 1),
         ty::FLOAT => (Scalar::F32, 1),
-        ty::DOUBLE => (Scalar::F64, 1),
+        ty::DOUBLE | ty::TIME_CODE => (Scalar::F64, 1),
         ty::MATRIX2D => (Scalar::F64, 4),
         ty::MATRIX3D => (Scalar::F64, 9),
         ty::MATRIX4D => (Scalar::F64, 16),

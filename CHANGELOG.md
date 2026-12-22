@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-usd: values read wrongly from `.usdc`
+
+- An array of asset paths gives its paths. Its indexes were looked up in the wrong table, so the paths were other words of the file.
+- `timecode` and `timecode[]` values are read. They had no value.
+- A `half2` value stored in place of its offset gives its two numbers. Its bytes were taken for two whole numbers.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
