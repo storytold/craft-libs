@@ -903,9 +903,14 @@ impl PathData {
             sp.reverse();
         }
     }
+    /// Stream the same segments as `to_bezpath().segments()` without constructing that path.
+    pub(crate) fn path_segments(&self) -> impl Iterator<Item = PathSeg> + '_ {
+        kurbo::segments(self.subpaths.iter().flat_map(SubPath::path_elements))
+    }
+
     /// Total length of all segments.
     pub fn length(&self) -> f64 {
-        kurbo::segments(self.subpaths.iter().flat_map(SubPath::path_elements)).map(|s| measured_arclen(&s, 1e-6)).sum()
+        self.path_segments().map(|s| measured_arclen(&s, 1e-6)).sum()
     }
 }
 
@@ -1434,6 +1439,7 @@ mod tests {
         expected.move_to(start);
         expected.curve_to(h_out, h_in, end);
         assert_eq!(path.to_bezpath().elements(), expected.elements());
+        assert_eq!(path.path_segments().collect::<Vec<_>>(), expected.segments().collect::<Vec<_>>());
         let old_length: f64 = expected.segments().map(|s| measured_arclen(&s, 1e-6)).sum();
         assert_eq!(path.length().to_bits(), old_length.to_bits());
     }
