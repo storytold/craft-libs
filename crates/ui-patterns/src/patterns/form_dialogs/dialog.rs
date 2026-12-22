@@ -3,7 +3,7 @@
 
 use super::fields::{DialogFields, FieldValue};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetKind, PresetPicker, PresetRow, PresetSource,
+    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetKind, PresetPicker, PresetRow, PresetSource,
 };
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, ListingRequest, PathRequest};
 
@@ -1090,6 +1090,18 @@ fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: 
                 }
             }
             event @ (NamedPresetEvent::Create { .. } | NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => events.push(event),
+            _ => {}
+        }
+    }
+    // Browser actions identify their row by name even when it cannot be applied.
+    for event in shown.picker {
+        match event {
+            PresetEvent::Rename { key, text, .. } if !presets.built_in.contains(&key) => {
+                events.push(NamedPresetEvent::Rename { key, text });
+            }
+            PresetEvent::Delete(key) if !presets.built_in.contains(&key) => {
+                events.push(NamedPresetEvent::Delete(key));
+            }
             _ => {}
         }
     }
