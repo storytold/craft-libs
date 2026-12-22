@@ -1,5 +1,7 @@
 """Black-box probe harness: build one-frame Bink files and decode them with ffmpeg."""
 import struct, subprocess, os, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from localpath import local_path
 
 def sample_path():
     """The sample the probes are built on: a 180x139 revision-i file whose frames 0 and 1 are black (BINK_PROBE_SAMPLE)."""
@@ -7,15 +9,8 @@ def sample_path():
     if not p: raise SystemExit('set BINK_PROBE_SAMPLE to the path of the probe sample (see README.md)')
     return p
 
-def local_path(path):
-    """`path` resolved, which must name a place inside the working directory: the scripts read and write only there."""
-    base = os.path.realpath(os.getcwd())
-    full = os.path.realpath(path)
-    if os.path.commonpath([base, full]) != base: raise SystemExit('%s is outside the working directory %s' % (path, base))
-    return full
-
 def parse(path):
-    d = open(local_path(path), 'rb').read()
+    d = open(path, 'rb').read()
     size, frames, largest, frames2, w, h, fn, fd, flags, ntr = struct.unpack_from('<10I', d, 4)
     p = 44 + 12 * ntr
     idx = struct.unpack_from('<%dI' % (frames + 1), d, p)
@@ -61,7 +56,7 @@ def planes(yuv, w, h, i=0):
     return f[:w * h], f[w * h:w * h + cw * ch], f[w * h + cw * ch:]
 
 if __name__ == '__main__':
-    f = parse(sys.argv[1]); w, h = f['w'], f['h']
+    f = parse(local_path(sys.argv[1])); w, h = f['w'], f['h']
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     ref, err = decode(f['d'])
     pk = [video_packet(f, i) for i in range(n)]

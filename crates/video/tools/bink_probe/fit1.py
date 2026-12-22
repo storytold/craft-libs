@@ -29,7 +29,7 @@ def make(cbits, qbits, qshift, final_bias, final_shift, order, qround, mround):
         return [[((cols[c][r] + final_bias) >> final_shift) & 255 for c in range(8)] for r in range(8)]
     return decode
 if __name__ == '__main__':
-    from probe import local_path
+    from localpath import local_path
     # the table in make() is quantiser 0's (its scale is 1), so only its rows can be compared
     rows = [r for r in json.load(open(local_path(sys.argv[1]))) if r['q'] == 0]
     if not rows: raise SystemExit('no row of quantiser 0: collect them with dataset.py and a fixed quantiser of 0')
