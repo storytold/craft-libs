@@ -7,7 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-automation: a malformed accessibility tree can't hang `ui.find`
 
 - `ui.find`, and input aimed at a control, visit each node of the accessibility tree once, as `ui.inspect` does. A tree that lists a control twice no longer counts it as two matches, and one with a loop no longer keeps the search running.
-- craft-ui: `AccessTree::parent_of_key` ends on a tree with a loop, with no parent.
+- craft-ui: `AccessTree::parent_of_key` bounds its internal climb through generic containers to the tree's node count and returns `None` when that bound is exhausted without reaching a non-generic parent.
 
 ### craft-pathops: a point inside a thin curved wall
 
