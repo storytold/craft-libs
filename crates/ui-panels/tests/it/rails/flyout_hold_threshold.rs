@@ -11,6 +11,7 @@ use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::pen::PenSource;
 use craft_ui::runtime::pointer::with_pass_pointer;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
+use craft_ui::testing::windows::set_os;
 use craft_ui::testing::{Frames, install_spec, trial};
 use egui::{Event, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase};
 
@@ -87,10 +88,8 @@ fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mo
 
 #[trial]
 fn on_linux_a_tool_slot_held_200_ms_opens_no_flyout_and_350_ms_does() {
-    if !matches!(Os::current(), Os::Linux) {
-        return;
-    }
     let mut frames = Frames::new();
+    set_os(&frames.ctx, Os::Linux);
     frames.still_clock();
     let mut selected = Vec::new();
     let mut rect = Rect::NOTHING;
@@ -108,6 +107,26 @@ fn on_linux_a_tool_slot_held_200_ms_opens_no_flyout_and_350_ms_does() {
     rail_frame(&mut frames, vec![], false, &mut selected);
     rail_frame(&mut frames, vec![], false, &mut selected);
     assert!(!frames.tree().with_role(Role::MENU).is_empty(), "a press held 350 ms opens the flyout");
+}
+
+/// The deadline follows the system egui reports, which in a browser is not the one the build targets.
+#[trial]
+fn on_a_mac_a_tool_slot_held_200_ms_opens_the_flyout() {
+    let mut frames = Frames::new();
+    set_os(&frames.ctx, Os::Mac);
+    frames.still_clock();
+    let mut selected = Vec::new();
+    let mut rect = Rect::NOTHING;
+    for _ in 0..3 {
+        rect = rail_frame(&mut frames, vec![], false, &mut selected);
+    }
+    let at = rect.center();
+    rail_frame(&mut frames, vec![moved(at)], false, &mut selected);
+    rail_frame(&mut frames, vec![press(at)], false, &mut selected);
+    frames.advance(0.2);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "a press held 200 ms opens the flyout");
 }
 
 #[trial]

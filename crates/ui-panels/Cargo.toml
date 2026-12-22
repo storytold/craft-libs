@@ -27,7 +27,7 @@ craft-keymap = { workspace = true, features = ["egui"] }
 craft-theme = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
-craft-host = { workspace = true }
+craft-host = { workspace = true, features = ["ui"] }
 # `dialog::UnsavedChangesDialog` answers a `craft_quit` close.
 craft-quit = { workspace = true }
 craft-i18n = { workspace = true, features = ["collate"] }
