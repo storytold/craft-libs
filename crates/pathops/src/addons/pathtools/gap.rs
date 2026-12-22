@@ -547,6 +547,17 @@ mod tests {
         assert!((g.distance - 50.0_f64.sqrt()).abs() < 1e-9 && close(g.to, Point::new(505.0, 495.0)), "{g:?}");
     }
 
+    #[test]
+    fn translated_long_slanted_sides_keep_their_gap() {
+        let o = 1_000_000.0;
+        let a = poly(&[(o, o), (o + 1000.0, o + 1000.0)], false);
+        let b = poly(&[(o + 30.0, o), (o + 1030.0, o + 1000.0)], false);
+        let g = closest_points(&a, &b).unwrap();
+        assert!((g.distance - 30.0 / 2.0_f64.sqrt()).abs() < SLACK, "{g:?}");
+        assert!((g.from.x - g.from.y).abs() < SLACK, "{g:?}");
+        assert!((g.to.x - g.to.y - 30.0).abs() < SLACK, "{g:?}");
+    }
+
     /// A path of one anchor is measured as that point, and every subpath of a compound path counts.
     #[test]
     fn points_and_every_subpath_count() {
