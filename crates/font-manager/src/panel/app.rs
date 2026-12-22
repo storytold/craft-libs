@@ -460,6 +460,8 @@ pub struct FontsPanel {
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) installer: Arc<dyn Installer>,
     pub(crate) catalogue: Result<Catalogue, String>,
+    /// Scopes controls whose positions belong to one index.
+    pub(crate) index_generation: u64,
     pub(crate) query: Query,
     pending_language_id: Option<String>,
     pub(crate) show: ShowFilter,
@@ -599,6 +601,7 @@ impl FontsPanel {
             installer: options.installer,
             shared_at_start: false,
             catalogue,
+            index_generation: 0,
             query: Query::default(),
             pending_language_id: None,
             show: ShowFilter::All,
@@ -669,6 +672,7 @@ impl FontsPanel {
             index.languages().iter().position(|language| language.id == id)
         });
         self.catalogue = index.map(|index| Catalogue { search: Search::new(&index), index: Arc::new(index) });
+        self.index_generation = self.index_generation.wrapping_add(1);
         self.results_for = None;
         self.detail = None;
         self.asking = None;

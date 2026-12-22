@@ -11,6 +11,7 @@ use super::{
 };
 use craft_ui::primitives::RectSide;
 
+use crate::Source;
 use crate::panel::lines;
 
 /// What a family card asks the panel for.
@@ -545,6 +546,15 @@ pub struct FamilyCards {
     items: CollectionProps,
 }
 
+/// The family of a card.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CardKey {
+    /// The family at this position in the index.
+    Index(usize),
+    /// The installed family of this name, in lowercase, and source.
+    Installed(String, Source),
+}
+
 impl FamilyCards {
     /// A list named `label`.
     pub fn new(label: impl Into<Label>) -> Self {
@@ -560,7 +570,7 @@ impl FamilyCards {
 impl Component for FamilyCards {
     const ROLE: Role = Role::LIST;
     type Style = FamilyCardsStyle;
-    type Output = CollectionResponse<usize, CardEvent>;
+    type Output = CollectionResponse<CardKey, CardEvent>;
 
     fn style(_: &StyleCx<'_>, _: FamilyCardsStyleKey) -> FamilyCardsStyle {
         FamilyCardsStyle::default()
@@ -572,9 +582,9 @@ impl Component for FamilyCards {
 }
 
 impl Collection for FamilyCards {
-    type Key = usize;
+    type Key = CardKey;
     type ItemLayout = SpanLayout;
-    type Selection = Selection<usize>;
+    type Selection = Selection<CardKey>;
     type Item<'r> = FamilyCard;
     type ItemEvent = CardEvent;
 
@@ -582,39 +592,41 @@ impl Collection for FamilyCards {
         &self.items
     }
 
-    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
+    fn item_layout(&self, source: &dyn ItemSource<CardKey>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         SpanLayout::sized(source, width, cx.control().height)
     }
 }
 
-/// The cards of a list in display order: each key is a position in the index or in the installed families.
+/// The cards of a list in display order.
 pub struct CardKeys<'a> {
-    keys: &'a [usize],
+    /// Positions in the index or in the installed families.
+    at: &'a [usize],
+    key: Box<dyn Fn(usize) -> CardKey + 'a>,
     name: Box<dyn Fn(usize) -> Option<&'a str> + 'a>,
 }
 
 impl<'a> CardKeys<'a> {
-    /// The cards of `keys`; `name` gives a key's family name for type-ahead.
-    pub fn new(keys: &'a [usize], name: impl Fn(usize) -> Option<&'a str> + 'a) -> Self {
-        CardKeys { keys, name: Box::new(name) }
+    /// The cards of the families at `at`; `key` gives the key of one, and `name` its name for type-ahead.
+    pub fn new(at: &'a [usize], key: impl Fn(usize) -> CardKey + 'a, name: impl Fn(usize) -> Option<&'a str> + 'a) -> Self {
+        CardKeys { at, key: Box::new(key), name: Box::new(name) }
     }
 }
 
-impl DisplayOrder<usize> for CardKeys<'_> {
+impl DisplayOrder<CardKey> for CardKeys<'_> {
     fn len(&self) -> usize {
-        self.keys.len()
+        self.at.len()
     }
 
-    fn key(&self, at: usize) -> usize {
-        self.keys[at]
+    fn key(&self, at: usize) -> CardKey {
+        (self.key)(self.at[at])
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        (self.name)(self.keys[at]).map(Cow::Borrowed)
+        (self.name)(self.at[at]).map(Cow::Borrowed)
     }
 }
 
-impl ItemSource<usize> for CardKeys<'_> {}
+impl ItemSource<CardKey> for CardKeys<'_> {}
 
 impl CardData {
     /// A card for a key the index no longer holds.

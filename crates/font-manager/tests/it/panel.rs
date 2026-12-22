@@ -3048,6 +3048,40 @@ fn apply_reports_the_installed_face_to_the_host() {
     assert!(rig.fx.by_label("Apply").is_none());
 }
 
+/// A background removal can move the focused Apply button up the Installed list.
+#[trial]
+fn installed_apply_keeps_focus_when_the_previous_family_is_removed() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("installed-apply-focus", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    deferred.runner()();
+    {
+        let mut panel = rig.panel.borrow_mut();
+        panel.set_tab(Tab::Installed);
+        panel.offer_apply(true);
+    }
+    rig.fx.settle();
+    rig.click("Remove");
+
+    let before = rig.named(Role::LIST_ITEM, "Ubuntu").rect;
+    let apply = rig.named(Role::BUTTON, "Apply");
+    assert!(before.contains(apply.rect.center()));
+    rig.fx.access(AccessActionKind::Focus, &apply).settle();
+    assert_eq!(rig.fx.tree().focused_key(), apply.node);
+
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.named(Role::LIST_ITEM, "Ubuntu").rect.top() < before.top());
+    let moved = rig.named(Role::BUTTON, "Apply");
+    assert_eq!(rig.fx.tree().focused_key(), moved.node);
+    rig.key(Key::Enter);
+    assert_eq!(rig.applied.borrow().len(), 1);
+    assert_eq!(rig.applied.borrow()[0].0, "Ubuntu");
+}
+
 /// A font whose removal is queued can't be applied, on its card or in its sheet: its file is about to go.
 #[trial]
 fn a_font_being_removed_cannot_be_applied() {

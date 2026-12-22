@@ -4,7 +4,7 @@ use craft_ui::contract::ShowCollection as _;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
 use egui::Ui;
 
-use super::{CardData, CardKeys, CardState, FamilyCard, FamilyCards};
+use super::{CardData, CardKey, CardKeys, CardState, FamilyCard, FamilyCards};
 use crate::panel::jobs::Kind;
 
 const SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
@@ -74,10 +74,10 @@ fn family_card_not_curated(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 fn cards(ui: &mut Ui, keys: &[usize]) -> StoryOutput {
     FamilyCards::new("Families")
-        .show_items(ui, &CardKeys::new(keys, |_| None), &mut |key, _| {
-            let state =
-                if key % 2 == 0 { CardState::Installed } else { CardState::Offer { preview: true, destinations: true, installed_from: None } };
-            FamilyCard::new(data(&format!("Family {key}"), state))
+        .show_items(ui, &CardKeys::new(keys, CardKey::Index, |_| None), &mut |key, _| {
+            let CardKey::Index(n) = key else { return FamilyCard::new(CardData::empty()) };
+            let state = if n % 2 == 0 { CardState::Installed } else { CardState::Offer { preview: true, destinations: true, installed_from: None } };
+            FamilyCard::new(data(&format!("Family {n}"), state))
         })
         .into()
 }

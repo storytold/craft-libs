@@ -119,7 +119,7 @@ impl<'a> FontSources<'a> {
                 for added in &user {
                     let source = sources().find(|src| src.user_url.as_deref() == Some(added.url.as_str()));
                     let problem = index.iter().flat_map(|i| i.problems().iter()).find(|p| p.source == added.url);
-                    Stack::new().show(ui, |ui, _| {
+                    Stack::new().id_salt(("user-source", added.url.as_str())).show(ui, |ui, _| {
                         Row::new().show(ui, |ui, _| {
                             Text::new(source.map_or(added.url.clone(), |src| src.name.clone())).show(ui);
                             let button = Button::new(words.remove.clone())

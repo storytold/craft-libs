@@ -36,7 +36,7 @@ use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
 use crate::index::{Category, Family, Index, ProblemKind, source_label};
-use crate::installed::same_family_name;
+use crate::installed::{InstalledFamily, same_family_name};
 use crate::panel::app::{
     Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
@@ -56,7 +56,7 @@ pub(crate) fn issued_date(unix: u64) -> String {
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;
 
-pub use cards::{CardData, CardEvent, CardKeys, CardState, FamilyCard, FamilyCards};
+pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCards};
 
 craft_ui::words! {
     /// The words of the panel's tabs, filters, toolbar, notes and family cards.
@@ -507,19 +507,24 @@ impl FontsPanel {
         let results = self.results.clone();
         let shown = {
             let me = &*self;
-            let keys = CardKeys::new(&results, |i| index.families().get(i).map(|f| f.family.as_str()));
-            FamilyCards::new(browse.cards.clone()).show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.catalogue_card(&index, *key, texts)))
+            let keys = CardKeys::new(&results, CardKey::Index, |i| index.families().get(i).map(|f| f.family.as_str()));
+            FamilyCards::new(browse.cards.clone()).id_salt(("catalogue-cards", me.index_generation)).show_items(ui, &keys, &mut |key, _| {
+                FamilyCard::new(match key {
+                    CardKey::Index(i) => me.catalogue_card(&index, *i, texts),
+                    CardKey::Installed(..) => CardData::empty(),
+                })
+            })
         };
         for event in shown.events {
             match event {
-                CollectionEvent::Activate(i) => self.open_detail(Detail::Family(i)),
-                CollectionEvent::Item(i, CardEvent::Install(share)) => self.ask(host, Pending::Install(i, share)),
-                CollectionEvent::Item(i, CardEvent::Preview) => self.ask(host, Pending::Preview(i)),
+                CollectionEvent::Activate(CardKey::Index(i)) => self.open_detail(Detail::Family(i)),
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Install(share)) => self.ask(host, Pending::Install(i, share)),
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Preview) => self.ask(host, Pending::Preview(i)),
                 CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
-                CollectionEvent::Item(i, CardEvent::Apply) => {
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Apply) => {
                     self.applied = index.families().get(i).and_then(|f| regular(&self.installs.faces(&f.source, &f.family)).cloned());
                 }
-                CollectionEvent::Item(i, CardEvent::Retry) => {
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Retry) => {
                     let retry = index
                         .families()
                         .get(i)
@@ -634,13 +639,14 @@ impl FontsPanel {
         }
         let events = {
             let me = &*self;
-            let keys = CardKeys::new(&shown, |i| me.installed.get(i).map(|f| f.name.as_str()));
-            FamilyCards::new(browse.cards.clone()).show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.installed_card(*key, texts))).events
+            let key = |i: usize| me.installed.get(i).map_or(CardKey::Index(i), |f| CardKey::Installed(f.name.to_lowercase(), f.source));
+            let keys = CardKeys::new(&shown, key, |i| me.installed.get(i).map(|f| f.name.as_str()));
+            FamilyCards::new(browse.cards.clone()).show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.installed_card(key, texts))).events
         };
         for event in events {
             match event {
-                CollectionEvent::Activate(i) => {
-                    if let Some(family) = self.installed.get(i).cloned() {
+                CollectionEvent::Activate(key) => {
+                    if let Some(family) = self.installed_family(&key).cloned() {
                         // Use the recorded owner when known. Older stores can only match by the displayed name.
                         let owner = family.faces.iter().find_map(|f| self.installs.owner(f));
                         let in_index = self.index().and_then(|index| {
@@ -656,17 +662,24 @@ impl FontsPanel {
                     }
                 }
                 CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
-                CollectionEvent::Item(i, CardEvent::Remove) => {
-                    if let Some(family) = self.installed.get(i).cloned() {
+                CollectionEvent::Item(key, CardEvent::Remove) => {
+                    if let Some(family) = self.installed_family(&key).cloned() {
                         self.remove(host, &family.name, &family.faces, true);
                     }
                 }
-                CollectionEvent::Item(i, CardEvent::Apply) => {
-                    self.applied = self.installed.get(i).and_then(|family| regular(&family.faces).cloned());
+                CollectionEvent::Item(key, CardEvent::Apply) => {
+                    self.applied = self.installed_family(&key).and_then(|family| regular(&family.faces).cloned());
                 }
                 _ => {}
             }
         }
+    }
+
+    fn installed_family(&self, key: &CardKey) -> Option<&InstalledFamily> {
+        let CardKey::Installed(name, source) = key else { return None };
+        // The families are in the order of their lowercase names.
+        let start = self.installed.partition_point(|family| family.name.to_lowercase() < *name);
+        self.installed[start..].iter().take_while(|family| family.name.to_lowercase() == *name).find(|family| family.source == *source)
     }
 
     fn empty(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, title: &Label, hint: &Label, clear: bool) {
@@ -733,8 +746,8 @@ impl FontsPanel {
     }
 
     /// What an installed family's card shows.
-    fn installed_card(&self, i: usize, texts: &Texts<'_>) -> CardData {
-        let Some(family) = self.installed.get(i) else { return CardData::empty() };
+    fn installed_card(&self, key: &CardKey, texts: &Texts<'_>) -> CardData {
+        let Some(family) = self.installed_family(key) else { return CardData::empty() };
         let meta = [texts.styles(family.faces.len()), source_name(texts.panel, family.source).as_str().to_owned()].join(" · ");
         let job = self.jobs.related(&family.faces, |job| self.installs.installed_job(family, job)).next();
         let state = match job {
