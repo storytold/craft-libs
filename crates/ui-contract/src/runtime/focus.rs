@@ -350,6 +350,11 @@ pub(crate) struct State {
     pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
+    /// The first menu whose level ran in each open scope of the running pass (`note_menu`), by the scope.
+    pub(super) menus: FastMap<Id, Id>,
+    /// The menu that last took the focus itself (`hold_menu`), and the stop the focus goes back to from it: none where
+    /// nothing had the focus.
+    pub(super) held_menu: Option<(Id, Option<StopKey>)>,
     pub(crate) press: press::PressState,
     /// The frame whose begin hook ran last; a move in the end hook belongs to the next frame.
     pub(super) frame: u64,
@@ -1235,9 +1240,20 @@ pub(crate) fn bar_return_of(ctx: &Context, focused: Id) -> Option<StopKey> {
 /// bar took it from that stop: a shortcut pressed there matches at that stop, and a text part keeps its selection for
 /// the menus' picks. `None` when the focus is in neither, or a menu opened with nothing focused.
 pub(crate) fn returning(ctx: &Context, focused: Id) -> Option<(StopKey, bool)> {
-    match focused_rec(ctx).and_then(|rec| out_of_menus(ctx, rec.scope)) {
+    let mut rec = focused_rec(ctx);
+    let mut from = None;
+    // From a menu that has the focus itself, the keyboard goes back to where the menu took it from (`hold_menu`), while
+    // that stop is shown.
+    if let Some((_, held)) = with(ctx, |state| state.held_menu.filter(|(menu, _)| *menu == focused)) {
+        let held = held?;
+        if let Some(shown) = stop_rec(ctx, held) {
+            rec = Some(shown);
+            from = Some(held);
+        }
+    }
+    match rec.and_then(|rec| out_of_menus(ctx, rec.scope)) {
         Some(out) => Some((out.to, out.bar)),
-        None => bar_return_of(ctx, focused).map(|held| (held, true)),
+        None => bar_return_of(ctx, from.map_or(focused, |(id, _)| id)).map(|held| (held, true)).or(from.map(|from| (from, false))),
     }
 }
 
@@ -1445,10 +1461,60 @@ pub(crate) fn request_now(ctx: &Context, target: FocusTarget) {
     apply(ctx, acts);
 }
 
-/// Whether egui key focus is on the widget `root` for another component's stop: an arena member, whose stop's widget
-/// is its root's (`Stop::root`).
-pub(crate) fn held_for_member(ctx: &Context, root: Id) -> bool {
-    egui_focus::focused(ctx) == Some(root) && focused_stop(ctx).is_some_and(|(id, _)| id != root)
+/// Whether egui key focus is on the widget `root` though the component there senses no focus itself: it holds it for an
+/// arena member, whose stop's widget is its root's (`Stop::root`), or it is a menu that none of its rows takes the focus
+/// from (`hold_menu`).
+pub(crate) fn held_by_root(ctx: &Context, root: Id) -> bool {
+    egui_focus::focused(ctx) == Some(root)
+        && (focused_stop(ctx).is_some_and(|(id, _)| id != root) || with(ctx, |state| state.held_menu.is_some_and(|(menu, _)| menu == root)))
+}
+
+/// Notes the menu level `id` whose rows run next in the innermost open scope: the menu `hold_menu` gives the focus.
+pub(crate) fn note_menu(ctx: &Context, id: Id) {
+    with(ctx, |state| {
+        if let Some((scope, _)) = state.open.last().copied() {
+            state.menus.entry(scope).or_insert(id);
+        }
+    });
+}
+
+/// Gives the focus to the menu in the innermost open scope, a menu layer's that opens in this pass and whose body
+/// registered no stop: every row is disabled, or there is none. The menu is a stop itself then, which the scope's opening
+/// focuses as it does a first row, so Escape and the other keys are the menu's and not those of the control below it. It
+/// stays one while it has the focus, also once a row can take it.
+///
+/// `opener` is the scope's opener. The focus goes back there from a submenu, to its row, and from a menu a press opened
+/// (`by_press`). From any other menu it goes back to where it was as the menu opened: the stop that had it, or none. The
+/// scope keeps its opener, which the commands of the menu's rows resolve from.
+pub(crate) fn hold_menu(ctx: &Context, opener: Option<StopKey>, by_press: bool) {
+    take_app_widgets(ctx, None);
+    let focused = focused_stop(ctx);
+    let acts = with(ctx, |state| {
+        let Some((scope, first)) = state.open.last().copied() else { return Vec::new() };
+        let before = state.held_menu.filter(|(menu, _)| focused == Some((*menu, None)));
+        let shown = |menu: &Id| state.last_stops.iter().any(|rec| rec.stop.id == *menu && rec.scope == Some(scope));
+        let menu = if let Some(menu) = before.map(|(menu, _)| menu).filter(shown) {
+            menu
+        } else {
+            let opens = state.scopes.get(&scope).is_some_and(|rec| rec.entering == Some(true)) && state.stops.len() == first;
+            let Some(menu) = state.menus.get(&scope).copied().filter(|_| opens) else { return Vec::new() };
+            let row = |key: &StopKey| state.find_stop(*key).is_some_and(|rec| state.row_menu(&rec).is_some());
+            let opener = opener.filter(|key| by_press || row(key));
+            // A menu that opens while another one still has the focus takes over where that one gives it back.
+            let from = opener.or(before.map_or(focused, |(_, from)| from));
+            state.held_menu = Some((menu, from));
+            menu
+        };
+        state.push_stop(Stop::new(menu, KeyUse::of(craft_behavior::Input::Pointer).with_moves()).role(craft_behavior::KeyRole::new().moves(true)))
+    });
+    apply(ctx, acts);
+}
+
+/// The stop the focus goes back to from the menu that has it itself (`hold_menu`). `None` when no such menu has the
+/// focus, or it took it while nothing had it.
+pub(crate) fn held_from(ctx: &Context) -> Option<StopKey> {
+    let focused = egui_focus::focused(ctx)?;
+    with(ctx, |state| state.held_menu.filter(|(menu, _)| *menu == focused).and_then(|(_, from)| from))
 }
 
 /// Whether `at` (screen points) lies in a popup layer opened above the layer of the widget that holds egui focus: a

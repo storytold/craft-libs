@@ -237,6 +237,9 @@ pub(crate) fn pick_values_from<T: Value + 'static>(ui: &mut Ui, label: impl Into
 /// - Opener: [`opened_by`](Menu::opened_by) names the control it hangs from and the trigger that opens it; focus
 ///   returns to it on a close by key. A context menu hangs from the pointer ([`context`](Menu::context)), a submenu
 ///   from its row ([`submenu`](Menu::submenu)), whose `MenuItemOutput::submenu_open` says when it shows.
+/// - Focus: the menu opens with the focus on its first row that can take it, or on its checked entry in a value menu.
+///   When none can (every row is disabled with no reason to read, or there is none) the menu has the focus itself, so
+///   its keys are its own whatever it opened over, and once it closes the focus is back where it was.
 /// - Every row of the body registers with the menu's level: the level gives each its mnemonic and runs the row a
 ///   typed letter names, with or without a focused row.
 /// - The body is one column group: the rows directly in it share the widest lead column (marks and icons), so their
@@ -559,6 +562,36 @@ impl<'a> Menu<'a> {
         self
     }
 
+    /// The moves and the Enter routed to the menu itself, from a field that drives it or while it has the focus itself.
+    fn take_keys(cx: &mut Cx<'_, Self>, level: &MenuLevel) {
+        let focused = cx.is_focused();
+        let (mut back, mut forward) = (false, false);
+        while let Some((mv, _)) = cx.intents().take_move() {
+            match mv {
+                NavMove::Back if focused => back = true,
+                NavMove::Forward if focused => forward = true,
+                _ if level.step_active(mv) => {
+                    if focused && let Some(row) = level.active() {
+                        crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
+                    }
+                    frame::request_repaint(&cx.core.ctx);
+                }
+                _ => {}
+            }
+        }
+        leave_level(&cx.core.ctx, level, cx.flow.is_rtl(), back, forward);
+        // Enter arrives as the menu's own activation by key: the row it names runs, and the run closes the menus, not the
+        // activation.
+        let row = if focused { level.active_enabled() } else { level.active_or_first() };
+        if cx.activation().is_some_and(|activation| activation.by_key) && (focused || row.is_some()) {
+            cx.keep_open();
+            if let Some(row) = row {
+                level.run(row);
+                frame::request_repaint(&cx.core.ctx);
+            }
+        }
+    }
+
     /// Shows one row per entry (a rule for a separator) and reports the value of the entry that ran. In a value menu
     /// the checked entry carries the radio mark.
     pub fn pick<T: Value + 'static>(self, ui: &mut Ui, entries: &[Entry<T>]) -> MenuPick<T> {
@@ -594,25 +627,15 @@ impl Component for Menu<'_> {
     ///
     /// A field that drives the menu (Help's search) hands it Up, Down, Page keys, Home and End, which move the active
     /// row, and Enter, which runs the active row, or else the first enabled one; the focus stays in the field.
+    ///
+    /// A menu no row of which can take the focus has it itself: Left and Right leave the level as they do from a row, and
+    /// Enter does nothing. Once a row can run, the other moves put the focus on it, and Enter runs only a lit row.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let level = MenuLevel::of(cx.memory::<LevelMemory>());
         // A menu in a layer opens when its layer shows first; an inline menu never closes.
         let opening = matches!(self.props.mount, Mount::Layer(_)) && crate::runtime::overlay::opening(&cx.core.ctx, cx.core.id);
         level.resume(opening);
-        while let Some((mv, _)) = cx.intents().take_move() {
-            if level.step_active(mv) {
-                frame::request_repaint(&cx.core.ctx);
-            }
-        }
-        // Enter routed from the field arrives as the menu's own activation by key: the row it names runs, and the run
-        // closes the menus, not the activation.
-        if cx.activation().is_some_and(|activation| activation.by_key)
-            && let Some(row) = level.active_or_first()
-        {
-            cx.keep_open();
-            level.run(row);
-            frame::request_repaint(&cx.core.ctx);
-        }
+        Self::take_keys(cx, &level);
         // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
         if crate::runtime::pointer::position_changed(&cx.core.ctx) {
             let ctx = cx.core.ctx.clone();

@@ -887,7 +887,10 @@ fn prepare(
         Some(place) if !enabled => crate::style::rgba_color(place.tokens.color.text.disabled),
         _ => ink,
     };
-    let held = core.popup(EDIT_MENU).is_open_in(core);
+    // A menu that has the focus itself (`focus::hold_menu`) took it from the part and can run nothing, so the part keeps
+    // its typing run under it as under its own edit menu. Asked where the part had the focus, as `returns_here` is.
+    let under_menu = (state.focused || state.held_selection.is_some()) && crate::runtime::focus::held_from(&ctx).is_some_and(|(from, _)| from == id);
+    let held = core.popup(EDIT_MENU).is_open_in(core) || under_menu;
     // The text the part shows now: its resting text while it is idle and has one, else the value's own.
     let current = decl.options.resting.as_deref().filter(|_| !focused && !held && state.draft.is_none()).unwrap_or(&decl.shown);
     // A menu bar or a menu the keyboard goes back to the part from has the focus: their Cut and Copy act on the

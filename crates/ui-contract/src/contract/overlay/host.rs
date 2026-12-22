@@ -15,7 +15,7 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{self, Driver};
 use crate::runtime::overlay::{self, Backdrop, CloseReason, OpenEntry, Rank};
 use crate::runtime::windows::{self, LiftOpen, PopupOpen, PopupRoom, WindowSpec};
-use craft_behavior::{MotionKind, Playback};
+use craft_behavior::{MotionKind, Playback, ScopeKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 /// What the host reads for one layer.
@@ -262,12 +262,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     // the frame that opens the layer, so the stop focused then is the previous one. A layer the app opens from a recorded
     // opener (a button whose click the app answers) returns focus to that opener's stop, or to the stop inside it that
     // held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back.
+    // A pointer press that opened the layer gives the focus back where the press leaves it: on the stop it takes the
+    // focus for, or where the focus is when the press keeps it (`PressKeepsFocus`). Any other opening, by the
+    // keyboard or by a press that leaves the focus to the layer, returns to the opener.
+    let by_press = overlay.opener.as_ref().is_some_and(|first| first.fired && first.pressed);
     let opener = *memory.opener_stop.get_or_insert_with(|| {
         let owned = (overlay.focus.initial == focus::Initial::KeepAnchor).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
-        // A pointer press that opened the layer gives the focus back where the press leaves it: on the stop it takes the
-        // focus for, or where the focus is when the press keeps it (`PressKeepsFocus`). Any other opening, by the
-        // keyboard or by a press that leaves the focus to the layer, returns to the opener.
-        let by_press = overlay.opener.as_ref().is_some_and(|first| first.fired && first.pressed);
         let pressed = by_press.then(|| focus::pressed_stop(ctx)).flatten();
         let kept = by_press && focus::press_keeps(ctx);
         let recorded = overlay.opener.as_ref().filter(|_| !kept).and_then(|first| {
@@ -336,6 +336,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
             access::report_modal(ctx, layer.id);
         }
         if real {
+            if overlay.focus.kind == ScopeKind::Menu && matches!(overlay.focus.initial, focus::Initial::First | focus::Initial::Default) {
+                focus::hold_menu(ctx, opener, by_press);
+            }
             focus::pop_scope(ctx);
         }
         Env::restore(ctx, installed);
