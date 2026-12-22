@@ -228,7 +228,7 @@ fn image(picture: &DragPicture) -> Result<Retained<NSImage>, DragError> {
 /// primary button is down ([`primary_button_is_down`]). Several items go as several objects, in order.
 ///
 /// The drag goes on after this returns. `ended` is called once when it ends, on the main thread, with whether another
-/// app took the items. The window gets no release of the button that began the drag. Nothing catches a panic in `ended`,
+/// app accepted the items, which it may read later. The window gets no release of the button that began the drag. Nothing catches a panic in `ended`,
 /// so it must not panic.
 pub fn begin(
     window: &dyn HasWindowHandle,
@@ -237,9 +237,6 @@ pub fn begin(
     ended: impl FnOnce(bool) + 'static,
 ) -> Result<(), DragError> {
     let mtm = MainThreadMarker::new().ok_or(DragError::NotMainThread)?;
-    if ACTIVE.with(|active| active.borrow().is_some()) {
-        return Err(DragError::Busy);
-    }
     let handle = window.window_handle().map_err(|_| DragError::NoWindow)?;
     let RawWindowHandle::AppKit(raw) = handle.as_raw() else { return Err(DragError::NoWindow) };
     // SAFETY: a `WindowHandle` holds a valid `NSView` for as long as it is borrowed, which is this whole call, and this
@@ -282,6 +279,10 @@ pub fn begin(
     )
     .ok_or(DragError::NoEvent)?;
 
+    // None of the caller's code runs between this check and the drag's own entry.
+    if ACTIVE.with(|active| active.borrow().is_some()) {
+        return Err(DragError::Busy);
+    }
     let source = Source::new(mtm, Box::new(ended));
     ACTIVE.with(|active| active.replace(Some(source.clone())));
     let session =
@@ -293,9 +294,16 @@ pub fn begin(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use super::*;
+
+    /// Held by each test that makes pasteboard items. AppKit keeps the type names it refused in one set with no lock of
+    /// its own, and tests run on several threads.
+    fn pasteboard_turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// A window with no handle.
     struct NoHandle;
@@ -352,6 +360,7 @@ mod tests {
     // read. A type with data is read once; a type with nothing to give leaves the others readable.
     #[test]
     fn a_type_is_made_when_it_is_read_and_once() {
+        let _turn = pasteboard_turn();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let types = ["public.svg-image", "not a type", "com.example.empty", "public.utf8-plain-text"].map(str::to_owned);
         let provide: Provide = {
@@ -385,12 +394,14 @@ mod tests {
 
     #[test]
     fn an_item_with_no_type_the_pasteboard_takes_is_none() {
+        let _turn = pasteboard_turn();
         assert!(typed_item(&["not a type".to_owned()], Box::new(|_| None)).is_none());
         assert!(typed_item(&[], Box::new(|_| None)).is_none());
     }
 
     #[test]
     fn refused_items_leave_usable_items() {
+        let _turn = pasteboard_turn();
         std::thread::spawn(|| {
             let refused = || DragItem::Typed { types: vec!["not a type".to_owned()], provide: Box::new(|_| None) };
             let file = DragItem::File(PathBuf::from("/tmp/drag-file.svg"));

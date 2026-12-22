@@ -16,6 +16,10 @@
 //! so their list is made when the drag starts. Copied files must stay in place after the drag has ended, since the
 //! receiver may still be reading them.
 //!
+//! The formats are listed when the drag starts, before the parts are made. A part that then makes nothing, or a PNG
+//! the app's decoder can't read, has already been offered and gives the receiver no data, where a clipboard write
+//! leaves it out.
+//!
 //! | Platform | `SystemDragSource` |
 //! |---|---|
 //! | macOS | `NSDraggingSession`, with the clipboard's pasteboard types |
@@ -43,7 +47,7 @@ pub use system::SystemDragSource;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DragEnd {
-    /// Another app took a copy.
+    /// Another app accepted the drop. It may still ask for formats or read the files after this.
     Dropped,
     /// Nothing took it: the user pressed Escape, or let go where nothing accepts it.
     Canceled,
