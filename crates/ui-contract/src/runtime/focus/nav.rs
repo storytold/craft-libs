@@ -1155,7 +1155,8 @@ impl State {
 
     /// Registers the menu of the innermost open scope (`menus`) as a stop when the layer registered none: every row is
     /// disabled with no reason to read, or there is none. It stands in for the first row: the scope's opening focuses it,
-    /// so Escape and the other keys are the menu's, and the focus returns from it as from a row. It stays a stop while it has the focus, also once a row can take it. A
+    /// so Escape and the other keys are the menu's, and the focus returns from it as from a row. It takes over the focus
+    /// of a row that was the last to take it, and stays a stop while it has the focus, also once a row can take it. A
     /// layer that shows no menu container gets no stop. `focused` is the widget that holds egui focus.
     pub(super) fn register_menu(&mut self, focused: Option<Id>) -> Vec<Act> {
         if self.passive_stops > 0 {
@@ -1174,7 +1175,13 @@ impl State {
         if self.stops.len() != first && !held {
             return Vec::new();
         }
-        self.push_stop(Stop::new(menu, KeyUse::of(craft_behavior::Input::Pointer).with_moves()).in_body(Some(group)).menu())
+        // A menu that gave the focus up in this pass, as its Enter does, does not take it back.
+        let lost = !held && was.is_some_and(|rec| !rec.stop.menu || focused.is_some());
+        let mut acts = self.push_stop(Stop::new(menu, KeyUse::of(craft_behavior::Input::Pointer).with_moves()).in_body(Some(group)).menu());
+        if lost && let Some(rec) = self.stops.last().cloned() {
+            acts.extend(self.focus_stop_from(rec, FocusOrigin::Removal));
+        }
+        acts
     }
 
     /// The stop focus returns to when the scope `scope` closes. A scope opened while nothing held focus records its own
