@@ -36,6 +36,8 @@ fn a_cmd_corner_drag_shears_a_box_that_refuses_distorting() {
         (0, (100.0, 50.0), top),
         (0, (30.0, 100.0), left),
         (0, (60.0, 80.0), left),
+        // Past the opposite side the box mirrors; the drag does not stop there (measured).
+        (0, (260.0, 300.0), left),
         (1, (-60.0, 20.0), top),
         (1, (20.0, -60.0), right),
         (2, (80.0, -20.0), bottom),
