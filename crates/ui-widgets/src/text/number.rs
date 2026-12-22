@@ -13,8 +13,8 @@ use super::words::TextWords;
 use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, LeastWidth, MeasureCx, Numeric, OverlayUi, Overlays as _,
+    PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
 };
 use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
@@ -153,7 +153,7 @@ pub enum NumberFace {
     /// The edit uses the fraction's text role and tighter side padding leaves room for the full step strip.
     /// Pair with `Sizing::Content` to hold the range without the usual minimum cell width.
     ToolbarSplitFraction,
-    /// A display you drag: one centred run of the display text in a sunken well with no step arrows. A press focuses
+    /// A display you drag: one run of the display text, centred by default, in a sunken well with no step arrows. A press focuses
     /// without text edit, a body drag scrubs and Up and Down step; typing, click and double click never enter edit.
     /// Unlike a typed face it is a member of a roving group around it.
     Readout,
@@ -400,6 +400,16 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[style_key]
     #[prop]
     face: NumberFace,
+    /// The text role for a readout, by default the label role.
+    #[prop]
+    readout_role: TypeRole,
+    /// The alignment of a readout in its well, centred by default.
+    #[prop]
+    readout_align: HAlign,
+    /// A minimum width including the field padding, even for a content-sized field.
+    #[style_key]
+    #[prop]
+    least_width: Option<LeastWidth>,
     /// The axis a scrub drag reads; `Axis::Y` raises the value on upward travel.
     #[prop]
     scrub_axis: craft_behavior::Axis,
@@ -740,6 +750,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             unit_placement: UnitPlacement::Inside,
             step_arrows: StepArrows::Hidden,
             face: NumberFace::Plain,
+            readout_role: READOUT,
+            readout_align: HAlign::Center,
+            least_width: None,
             scrub_axis: craft_behavior::Axis::X,
             desktop_scrub: false,
             format: None,
@@ -1005,7 +1018,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.options.role = match self.face {
                 NumberFace::SplitFraction => SPLIT_WHOLE,
                 NumberFace::ToolbarSplitFraction => SPLIT_FRACTION,
-                _ => READOUT,
+                _ => self.readout_role,
             };
             self.options.tabular = true;
             self.options.ink = split.then_some(Ink::Accent);
@@ -1130,7 +1143,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         };
         match self.face {
             NumberFace::Plain => cx.field_text(&run(sample, self.value_role())),
-            NumberFace::Readout => cx.field_text(&run(sample, READOUT)),
+            NumberFace::Readout => cx.field_text(&run(sample, self.readout_role)),
             NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => {
                 let (whole, fraction) = split_fraction(sample, decimal);
                 let whole = cx.field_text(&run(whole, SPLIT_WHOLE));
@@ -1166,8 +1179,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         draw.galley(egui::pos2(start + whole.size().x, baseline - fraction.first_baseline), &fraction);
     }
 
-    /// Paints `text` as the readout face: one centred run in a well on the sunken surface.
-    fn paint_readout(ui: &PaintUi<'_>, cx: &Cx<'_, Self>, text: &str) {
+    /// Paints `text` as the readout face: one run in a well on the sunken surface.
+    fn paint_readout(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, text: &str) {
         let draw = ui.draw();
         let rect = cx.content_rect;
         // Framed fields already supply their own well. A second fill across the full content
@@ -1175,9 +1188,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if cx.style.surface.kind != Some(crate::style::SurfaceKind::Well) {
             draw.fill(&PaintShape::Rect(rect, cx.style.surface.radius), cx.resolve(&cx.style.well));
         }
-        let run =
-            TextRun::spans(vec![Span::new(text.to_owned()).tabular()]).role(READOUT).align(HAlign::Center).color(cx.resolve(&cx.style.readout_ink));
-        draw.text_on_line(rect, &run, READOUT);
+        let run = TextRun::spans(vec![Span::new(text.to_owned()).tabular()])
+            .role(self.readout_role)
+            .align(self.readout_align)
+            .color(cx.resolve(&cx.style.readout_ink));
+        draw.text_on_line(rect, &run, self.readout_role);
     }
 
     /// A derived value as it reads at rest: the [`derived_word`](Self::derived_word) in parentheses when there is one,
@@ -1906,11 +1921,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         let faint = cx.color(cx.tokens.color.text.faint);
         let handle = cx.color(key.handle_ink.color(&cx.tokens.color.text));
+        // The value and its adornments set the width unless the host asks for a wider target.
+        let mut metrics = field.clone().sized_by_content().metrics;
+        if let Some(least) = key.least_width {
+            let width = least.points(cx.tokens);
+            metrics.min_size.x = metrics.min_size.x.max(width);
+            metrics.least_width = Some(metrics.least_width.unwrap_or_default().max(width));
+        }
         NumberStyle {
             surface,
-            // The width is the value area, at most a number cell, and the adornments beside it, at least a cell
-            // (`measure`); the style's minimum is only the height.
-            metrics: field.clone().sized_by_content().metrics,
+            metrics,
             unit: TextLook::new(
                 TypeRole::Caption,
                 Stateful::new(faint).off(States::new(faint, faint, faint, cx.color(cx.tokens.color.text.disabled))),
@@ -2343,7 +2363,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => {
                     self.paint_split(ui, cx, placed.text, &text, ruled.inner.reader().decimal_separator())
                 }
-                NumberFace::Readout => Self::paint_readout(ui, cx, &text),
+                NumberFace::Readout => self.paint_readout(ui, cx, &text),
                 NumberFace::Plain => {}
             }
         }

@@ -141,3 +141,34 @@ fn a_formatted_range_is_sized_by_the_text_of_both_ends() {
     assert!(formatted + SLACK >= alone, "the range holds the format's text of its high end: {formatted} against {alone}");
     assert!(formatted > plain + SLACK, "the format's text sizes the range, not its digits: {formatted} against {plain}");
 }
+
+/// Widening a readout must leave the larger digits at the reading end in either direction.
+#[trial]
+fn a_readout_can_hold_a_wider_target_with_a_larger_value_at_the_reading_end() {
+    use craft_i18n::Direction;
+    use craft_ui::contract::LeastWidth;
+    use craft_ui::primitives::HAlign;
+    use craft_ui::style::TypeRole;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(|ui| {
+            let field = |name: &'static str| {
+                NumberField::new(name, Bind::given(Some(17.0)))
+                    .id_salt(name)
+                    .face(NumberFace::Readout)
+                    .fixed_decimals(0)
+                    .range(0.0..=99.0)
+                    .sizing(Sizing::Content)
+            };
+            field("Default").show(ui);
+            field("Route").readout_role(TypeRole::Title).readout_align(HAlign::End).least_width(LeastWidth::Points(64)).show(ui);
+        });
+        fixture.direction(direction).settle();
+        let plain = fixture.by_label("Default").expect("the ordinary readout").rect;
+        let wide = fixture.by_label("Route").expect("the wider readout").rect;
+        let value = |area: Rect| fixture.texts().iter().find(|run| run.text == "17" && area.contains_rect(run.rect)).expect("the whole value").rect;
+        assert!(wide.width() > plain.width() && value(wide).height() > value(plain).height());
+        let digits = value(wide);
+        let (left, right) = (digits.left() - wide.left(), wide.right() - digits.right());
+        assert!(if direction == Direction::Ltr { left > right } else { right > left });
+    }
+}

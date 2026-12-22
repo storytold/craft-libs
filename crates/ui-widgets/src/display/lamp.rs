@@ -48,12 +48,16 @@ pub struct Lamp {
     /// A small round light for a passive indicator beside a square switch.
     #[prop(flag)]
     dot: bool,
+    /// A round light the diameter of a small handle, with no surrounding icon space.
+    #[style_key]
+    #[prop(flag)]
+    pin: bool,
 }
 
 impl Lamp {
     /// A lamp named `label`, lit to `level` (0 to 1).
     pub fn new(label: impl Into<Label>, level: f32) -> Self {
-        Lamp { common: Common::new(), level, tone: Tone::Neutral, dot: false }.label(label).read_only(true)
+        Lamp { common: Common::new(), level, tone: Tone::Neutral, dot: false, pin: false }.label(label).read_only(true)
     }
 
     /// The level as shown and reported: clamped to 0 to 1, and 0 when it is not a number.
@@ -74,7 +78,8 @@ impl Component for Lamp {
 
     fn style(cx: &StyleCx<'_>, key: LampStyleKey) -> LampStyle {
         // A disabled lamp fades as a whole (`DisabledLook::Faded`), so the tone has no disabled shade of its own.
-        LampStyle { metrics: Metrics::new(), lit: Stateful::new(cx.tone(key.tone)), side: cx.tokens.size.icon.sm }
+        let side = if key.pin { cx.tokens.size.handle.sm } else { cx.tokens.size.icon.sm };
+        LampStyle { metrics: Metrics::new(), lit: Stateful::new(cx.tone(key.tone)), side }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -97,10 +102,11 @@ impl Component for Lamp {
         let face = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.side));
         let draw = ui.draw();
         let lit = cx.resolve(&cx.style.lit);
-        if self.dot {
+        if self.dot || self.pin {
             // Leave space around the lamp and grow it as it lights. A lit dot has both a
             // different size and a different tone, even when its neighbours are checked.
-            let radius = (face.width() / 2.0 - draw.width(StrokeWidth::Medium)).max(0.0);
+            let inset = if self.pin { 0.0 } else { draw.width(StrokeWidth::Medium) };
+            let radius = (face.width() / 2.0 - inset).max(0.0);
             let disc = PaintShape::Circle(face.center(), radius * (0.75 + 0.25 * level));
             draw.fill(&disc, draw.role(|c| c.surface.sunken));
             draw.faded(level, |draw| draw.fill(&disc, lit));
