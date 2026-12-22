@@ -6,14 +6,13 @@
 //! [conditional comments]: https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/compatibility/ms537512(v=vs.85)
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
-use craft_flow::{Affix, Label, ListInfo};
+use craft_flow::{Affix, Inline, Label, ListInfo};
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::symbol_fonts::{is_symbol_font, symbol_char};
 
 use super::builder::decls;
-use super::import::collapse_ws;
 
 #[cfg(test)]
 mod tests;
@@ -46,40 +45,43 @@ pub(super) fn level_at(left: f32) -> u8 {
     ((left / 36.0).round() - 1.0).clamp(0.0, 8.0) as u8
 }
 
-/// An item's written-out bullet or number: its text, from the first that shows, and that text's font.
-#[derive(Default)]
+/// An item's written-out bullet or number while it is read. It goes into its paragraph as anything
+/// else does, and only leaves it when a list label can stand for it.
 pub(super) struct Marker {
-    pub(super) text: String,
-    font: Option<Arc<str>>,
+    /// How many of the paragraph's inlines come before it.
+    pub(super) from: usize,
+    /// The alternative text of a picture in it, which stands there when the picture can't be shown.
+    pub(super) picture: Option<String>,
 }
 
 impl Marker {
-    pub(super) fn push(&mut self, text: &str, font: Option<Arc<str>>) {
-        if self.text.is_empty() {
-            if text.trim().is_empty() {
-                return;
-            }
-            self.font = font;
-        }
-        self.text.push_str(text);
-    }
-
-    /// The item on `level` that the marker stands for: bulleted for a symbol, else numbered.
-    /// `None` when no list label reads as it does: it is blank, has no number (`Note:`), or has one
-    /// that a label can't show.
-    pub(super) fn item(&self, level: u8) -> Option<ListInfo> {
-        let text = collapse_ws(&self.text);
+    /// The item on `level` that the marker, `written` in its paragraph, stands for: bulleted for a
+    /// symbol or a picture, else numbered. `None` when no list label reads as it does: it is blank,
+    /// has no number (`Note:`), or has one that a label can't show.
+    pub(super) fn item(&self, written: &[Inline], level: u8) -> Option<ListInfo> {
+        let bulleted = |bullet| ListInfo { level, label: Some(Label::bulleted(bullet)), ..Default::default() };
+        let texts = written.iter().filter_map(|inline| match inline {
+            Inline::Text(text, fmt) => Some((text.as_str(), fmt)),
+            _ => None,
+        });
+        let text: String = texts.clone().map(|(text, _)| text).collect();
         // No-break spaces fill the room up to the item's text.
         let text = text.trim();
+        // A label holds no picture: one by itself is the usual round bullet.
+        if let Some(alt) = &self.picture {
+            return (text.is_empty() || text == alt.trim()).then(|| bulleted(Some('•')));
+        }
         let first = text.chars().next()?;
-        let bullet = match self.font.as_deref().filter(|font| is_symbol_font(font)) {
+        // The font is that of the first character to show.
+        let font = texts.clone().find(|(text, _)| !text.trim().is_empty()).and_then(|(_, fmt)| fmt.font.as_deref());
+        let bullet = match font.filter(|font| is_symbol_font(font)) {
             Some(font) => symbol_char(font, first),
             // A small letter o by itself is a hollow round bullet drawn with a letter.
             None if text == "o" => Some('○'),
             None if !text.contains(char::is_alphanumeric) => Some(first),
             None => return numbered(text, level),
         };
-        Some(ListInfo { level, label: Some(Label::bulleted(bullet)), ..Default::default() })
+        Some(bulleted(bullet))
     }
 }
 

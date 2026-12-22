@@ -1,7 +1,11 @@
+use craft_flow::{FBlock, Inline};
 use craft_wordmodel::numbering::Counters;
 use craft_wordmodel::{Block, Document, Paragraph};
 
-use crate::doc::import;
+use crate::doc::{import, parse};
+
+/// A picture as far as the reader looks: a GIF's signature.
+const DOT: &str = "data:image/gif;base64,R0lGODlh";
 
 /// `marker` written out in `font` before an item's text, with the space that follows it.
 fn marker(font: &str, marker: &str) -> String {
@@ -58,8 +62,10 @@ fn a_bullet_keeps_its_symbol() {
     {
         assert_eq!(shown(&import(&item("l0 level1 lfo1", &marker(font, written), "x"))), [format!("{symbol} | x")], "{written} in {font}");
     }
-    // A picture can't be a list's bullet here: the item gets the usual one.
-    assert_eq!(shown(&import(&item("l0 level1 lfo1", &marker("Symbol", "<img src='b.gif' alt='*'>"), "x"))), ["• | x"]);
+    // A picture can't be a list's bullet here: the item gets the usual one, whether the picture is there or not.
+    for source in ["b.gif", DOT] {
+        assert_eq!(shown(&import(&item("l0 level1 lfo1", &marker("Symbol", &format!("<img src='{source}' alt='*'>")), "x"))), ["• | x"]);
+    }
 }
 
 /// Each marker is the first of a list, then the next one: the list has to count on as written.
@@ -118,6 +124,35 @@ fn a_marker_that_no_label_reads_like_stays_text() {
     }
     // One that never ends takes no other paragraph's text.
     assert_eq!(shown(&import("<p><![if !supportLists]>one</p><p>two</p>")), ["one", "two"]);
+}
+
+/// Such a marker, and one that never ends, reads as it does without its signs: in place, with its
+/// formatting, line breaks and pictures, in a paragraph with its indents.
+#[test]
+fn what_becomes_no_label_stays_as_written() {
+    let read = |marker: &str| parse(&format!("<p style='margin-left:.5in'>{marker}x</p>"));
+    let picture = format!("Note: <img src='{DOT}' alt='dot'>");
+    let mut changed = Vec::new();
+    for written in ["Note:", "<b>Note:</b>", "Note:<br>", "&nbsp;<span>Note:</span>", picture.as_str()] {
+        for signed in [
+            format!("<![if !supportLists]>{written}<![endif]>"),
+            format!("<![if !supportLists]>{written}"),
+            format!("<span style='mso-list:Ignore'>{written}</span>"),
+        ] {
+            if read(&signed) != read(written) {
+                changed.push(signed);
+            }
+        }
+    }
+    assert!(changed.is_empty(), "{changed:#?}");
+}
+
+/// A link's target in a marker is no part of the label.
+#[test]
+fn a_bookmark_in_a_marker_stays() {
+    let flow = parse(&item("l0 level1 lfo1", &marker("Calibri", "<a name=here></a>1."), "x"));
+    let FBlock::Para(p) = &flow.blocks[0] else { panic!("{flow:?}") };
+    assert!(p.list.is_some() && p.text() == "x" && p.inlines.contains(&Inline::Anchor("here".into())), "{p:?}");
 }
 
 #[test]

@@ -744,7 +744,11 @@ impl<'r> Builder<'r> {
     }
 
     fn open_marker(&mut self) {
-        self.marker.get_or_insert_default();
+        let before = self.para.as_ref().map_or(&[][..], |p| p.inlines.as_slice());
+        // A marker comes before its item's text: right after text there is none.
+        if self.marker.is_none() && !matches!(before.last(), Some(Inline::Text(..))) {
+            self.marker = Some(Marker { from: before.len(), picture: None });
+        }
     }
 
     /// The marker is read: its paragraph is an item of the list `mso-list` names, else of the one
@@ -757,8 +761,9 @@ impl<'r> Builder<'r> {
             Some(MsoList::Item { level, .. }) => level,
             _ => list_marker::level_at(own.and_then(|e| e.spacing.left).unwrap_or(0.0)),
         };
-        // A marker that no label reads like stays text.
-        let Some(mut item) = marker.item(level) else { return self.text(&marker.text) };
+        let written = self.para.as_ref().and_then(|p| p.inlines.get(marker.from..)).unwrap_or_default();
+        // A marker that no label reads like stays as it is.
+        let Some(mut item) = marker.item(written, level) else { return };
         if let Some(MsoList::Item { list, numbering, .. }) = named {
             if let Some(number) = self.mso_lists.get(&(list, numbering)) {
                 item.list = *number;
@@ -773,14 +778,16 @@ impl<'r> Builder<'r> {
                 self.mso_lists.insert((list, numbering), item.list);
             }
         }
-        self.start_para().list = Some(item);
+        let p = self.start_para();
+        p.list = Some(item);
+        // The label stands for its text or picture; anything else in it (a bookmark) stays.
+        let written = p.inlines.split_off(marker.from.min(p.inlines.len()));
+        p.inlines.extend(written.into_iter().filter(|i| !matches!(i, Inline::Text(..) | Inline::Image(_))));
     }
 
     fn flush(&mut self) {
         // A marker that is still open at the end of its paragraph is none.
-        if let Some(marker) = self.marker.take() {
-            self.text(&marker.text);
-        }
+        self.marker = None;
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {
@@ -862,11 +869,6 @@ impl<'r> Builder<'r> {
             return;
         }
         if t.is_empty() {
-            return;
-        }
-        if let Some(mut marker) = self.marker.take() {
-            marker.push(t, self.fmt().font);
-            self.marker = Some(marker);
             return;
         }
         let inside_table_only = matches!(
@@ -1215,10 +1217,11 @@ impl<'r> Builder<'r> {
                     t.pending_colgroup = Some((span, w, false));
                 }
             }
-            // A picture as an item's bullet: a list label holds none, so it is the round one.
-            "img" if self.marker.is_some() => self.text("•"),
             "img" => {
                 let alt = attr(attrs, "alt").unwrap_or("").to_string();
+                if let Some(marker) = &mut self.marker {
+                    marker.picture = Some(alt.clone());
+                }
                 let dim = |key: &str| attr(attrs, key).and_then(|v| v.trim().trim_end_matches("px").trim().parse::<f32>().ok()).map(|p| p * 0.75);
                 let mut width = dim("width");
                 let mut height = dim("height");
