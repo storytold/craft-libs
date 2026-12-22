@@ -333,8 +333,12 @@ struct StyleInfo {
     tabs: Option<Vec<TabStop>>,
 }
 
-/// Most tab stops a paragraph style keeps (Word's limit).
-pub(super) const MAX_TABS: usize = 64;
+/// Most tab stops a paragraph or paragraph style keeps of its own (Word's limit).
+pub(super) const MAX_OWN_TABS: usize = 64;
+
+/// Most tab stops in one `style:tab-stops`. It replaces the inherited list (§17.7), so next to
+/// its own stops it repeats the inherited ones it keeps.
+pub(super) const MAX_TABS: usize = 2 * MAX_OWN_TABS;
 
 /// A `style:tab-stop` (ODF 1.3 §17.8), its position from where the style measures; `None` when
 /// it has no usable position.

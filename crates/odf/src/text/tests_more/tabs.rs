@@ -151,7 +151,9 @@ fn a_stop_added_to_a_full_inherited_list_survives_reopening() {
             ..Default::default()
         });
     };
-    upsert(&mut d, "Full", "Normal", (1..=64).map(|i| stop(i as f32 * 10.0)).collect());
+    // Two styles fill the 128 stops of one list, so the added stop is one too many.
+    upsert(&mut d, "Half", "Normal", (1..=64).map(|i| stop(i as f32 * 10.0)).collect());
+    upsert(&mut d, "Full", "Half", (1..=64).map(|i| stop(i as f32 * 10.0 - 5.0)).collect());
     upsert(&mut d, "More", "Full", vec![stop(650.0)]);
     d.body = ["Full", "More"]
         .iter()
@@ -166,12 +168,65 @@ fn a_stop_added_to_a_full_inherited_list_survives_reopening() {
         d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
         for (i, style) in ["Full", "More"].iter().enumerate() {
             let resolved = d.styles.resolve_para(&d.body[i].as_para().unwrap().props).tabs;
-            assert!(resolved.len() <= 64, "{style}: {}", resolved.len());
+            assert!(resolved.len() <= 128, "{style}: {}", resolved.len());
             assert!(resolved.iter().any(|t| (t.pos - 650.0).abs() < 0.5), "{style} lost the added stop");
             assert!(resolved.iter().any(|t| (t.pos - 10.0).abs() < 0.5), "{style} lost its first inherited stop");
         }
         let more = d.styles.resolve_para(&ParaProps { style: Some("More".into()), ..Default::default() }).tabs;
         assert!(more.iter().any(|t| (t.pos - 650.0).abs() < 0.5), "the child style lost its added stop");
+    }
+}
+
+/// A document with paragraph styles `styles` (name, parent, own stops) and a paragraph in each
+/// style of `paras`, with its own stops. With an `indent` the paragraphs have it, and the file
+/// measures the stops from it.
+fn styled(styles: &[(&str, &str, Vec<TabStop>)], paras: &[(&str, Vec<TabStop>)], indent: Option<f32>) -> Document {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut d = Document::new();
+    d.settings.odf = indent.map(|_| craft_wordmodel::OdfLayout { tabs_from_indent: true });
+    for (id, parent, tabs) in styles {
+        std::sync::Arc::make_mut(&mut d.styles).upsert(Style {
+            id: (*id).into(),
+            name: (*id).into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some((*parent).into()),
+            para: ParaProps { tabs: Some(tabs.clone()), ..Default::default() },
+            ..Default::default()
+        });
+    }
+    let para = |(style, own): &(&str, Vec<TabStop>)| {
+        let mut p = Paragraph::with_text("A\tB", Default::default());
+        p.props = ParaProps { style: Some((*style).into()), tabs: Some(own.clone()), indent_left: indent, ..Default::default() };
+        para_block(p)
+    };
+    d.body = paras.iter().map(para).collect();
+    d
+}
+
+/// The stops that each paragraph of the body ends up with.
+fn resolved(d: &Document) -> Vec<Vec<TabStop>> {
+    d.body.iter().map(|b| d.styles.resolve_para(&b.as_para().unwrap().props).tabs).collect()
+}
+
+#[test]
+fn a_full_inherited_list_and_the_stops_added_to_it_come_back_whole() {
+    let stop = |i: i32| TabStop { pos: i as f32 * 4.96, align: TabAlign::Left, leader: TabLeader::None };
+    let full = |from: i32| (from..from + 64).map(stop).collect::<Vec<_>>();
+    // To a tenth of a point: a stop measured from another indent may come back a rounding step off.
+    let rounded = |tabs: &Vec<TabStop>| tabs.iter().map(|t| ((t.pos * 10.0).round() as i32, t.align, t.leader)).collect::<Vec<_>>();
+    // Paragraphs that change two stops and add one, add 64, take a child style's 65, clear one of those.
+    let changed = vec![TabStop { align: TabAlign::Right, ..stop(2) }, TabStop { leader: TabLeader::Dot, ..stop(3) }, stop(65)];
+    let cleared = vec![TabStop { align: TabAlign::Clear, ..stop(1) }];
+    let styles = [("Full", "Normal", full(1)), ("More", "Full", vec![stop(65)])];
+    let paras = [("Full", changed), ("Full", full(65)), ("More", vec![]), ("More", cleared)];
+    for indent in [None, Some(14.17)] {
+        let mut d = styled(&styles, &paras, indent);
+        let made: Vec<_> = resolved(&d).iter().map(rounded).collect();
+        assert_eq!(made.iter().map(Vec::len).collect::<Vec<_>>(), [65, 128, 65, 64]);
+        for _ in 0..2 {
+            d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+            assert_eq!(resolved(&d).iter().map(rounded).collect::<Vec<_>>(), made);
+        }
     }
 }
 
