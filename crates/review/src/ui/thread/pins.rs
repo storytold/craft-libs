@@ -132,7 +132,7 @@ pub(crate) struct PinStyle {
     edge: StyleColor,
     dot: StyleColor,
     cluster: StyleColor,
-    on_strong: StyleColor,
+    on_fill: StyleColor,
     resolved: StyleColor,
     resolved_ink: StyleColor,
     side: f32,
@@ -182,9 +182,9 @@ impl Component for PinBubble {
             fill: cx.color(color.surface.raised),
             fill_hot: cx.color(color.accent.soft),
             edge: cx.color(color.line.border),
-            dot: cx.color(color.accent.strong),
-            cluster: cx.color(color.accent.strong),
-            on_strong: cx.color(color.text.on_strong),
+            dot: cx.color(color.accent.indicator),
+            cluster: cx.color(color.accent.fill),
+            on_fill: cx.color(color.text.on_accent_fill),
             resolved: cx.color(color.surface.sunken),
             resolved_ink: cx.color(color.text.muted),
             side: cx.control().height,
@@ -248,7 +248,7 @@ impl Component for PinBubble {
             }
             Face::Cluster { count } => {
                 draw.fill(&PaintShape::Rect(inner, CornerRadius::same((inner.height() / 2.0) as u8)), st.cluster);
-                let run = TextRun::new(count.to_string()).role(TypeRole::Caption).color(st.on_strong).align(HAlign::Center);
+                let run = TextRun::new(count.to_string()).role(TypeRole::Caption).color(st.on_fill).align(HAlign::Center);
                 let at = Rect::from_min_size(Pos2::new(inner.left(), inner.center().y - self.line / 2.0), Vec2::new(inner.width(), self.line));
                 draw.text(at, &run);
             }

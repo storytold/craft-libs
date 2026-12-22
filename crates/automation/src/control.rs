@@ -9,6 +9,13 @@
 //! held OK ([`Reply::AfterHeldOk`]), or when a screenshot completes ([`Reply::Screenshot`], through
 //! [`crate::screenshot::Captures`]).
 //!
+//! Before the frame, the app can also take the synthetic input requests at the front of the queue
+//! with [`ControlChannel::next_request_if`] and [`crate::synthetic::is_input_method`]; their input
+//! then starts in the frame about to run. That frame replies to a request whose input is one step
+//! (a wheel turn where the pointer already is, with the same modifiers); input of several steps (a
+//! wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes one
+//! frame per step, and a move with `rest` replies once its wait ends.
+//!
 //! Deadlines: a request still queued when its [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
@@ -101,6 +108,11 @@ impl Dispatch {
         self.settle(DISPATCHED) == DISPATCHED
     }
 
+    /// Whether the transport gave up on the request, read without claiming it.
+    fn abandoned(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == ABANDONED
+    }
+
     /// The transport stops waiting: [`expired_error`] when the command can no longer run,
     /// [`timeout_error`] when it was dispatched and may still apply.
     pub fn give_up(&self) -> String {
@@ -124,6 +136,8 @@ pub enum Reply {
         path: Option<String>,
         /// The part of the window to capture, in points; `None` captures the whole window.
         region: Option<egui::Rect>,
+        /// How the reply carries the image.
+        form: crate::screenshot::ScreenshotForm,
         /// The viewport to capture.
         viewport: egui::ViewportId,
     },
@@ -157,9 +171,10 @@ impl Reply {
     }
 
     /// A `ui.screenshot` reply for `token` of `viewport` with what [`ScreenshotParams::from_params`] read: the PNG
-    /// goes to `params.path` or is inlined when `None`, and shows `params.region` or the whole window.
+    /// goes to `params.path` or is inlined when `None`, shows `params.region` or the whole window, and is carried as
+    /// `params.form` says.
     pub fn screenshot(token: u64, params: ScreenshotParams, viewport: egui::ViewportId) -> Self {
-        Self::Screenshot { token, path: params.path, region: params.region, viewport }
+        Self::Screenshot { token, path: params.path, region: params.region, form: params.form, viewport }
     }
 
     /// `Done` with the [`result_reply`] of a method's result.
@@ -224,6 +239,36 @@ impl ControlChannel {
         None
     }
 
+    /// The request at the front of the queue when `wanted` takes it, claimed as [`Self::next_request`] claims it.
+    /// `None` when the queue is empty or the front request is not wanted: that request stays first, and
+    /// [`Self::next_request`] returns it next. An expired or abandoned request at the front is replied with
+    /// [`expired_error`] and skipped.
+    ///
+    /// Call it before the frame (eframe's `App::raw_input_hook`) with [`crate::synthetic::is_input_method`]: input a
+    /// request queues there starts in the frame about to run. When that input is one step (a wheel turn where the
+    /// pointer already is, with the same modifiers), its [`Reply::AfterInput`] goes out at the end of that frame; input
+    /// of several steps (a wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes
+    /// one frame per step, and a move with `rest` replies once its wait ends. Input queued from the logic phase starts in the next
+    /// frame, and a client that waits for each reply then gets one single-step request through every two frames.
+    pub fn next_request_if(&mut self, wanted: impl Fn(&ControlRequest) -> bool) -> Option<ControlRequest> {
+        while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
+            if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || req.dispatch.abandoned() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            if !wanted(&req) {
+                self.held = Some(req);
+                return None;
+            }
+            if !req.dispatch.start() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            return Some(req);
+        }
+        None
+    }
+
     /// Reply now, or park the reply on input, a job or a screenshot. `settle_ms` is the
     /// screenshot settle delay ([`crate::screenshot::settle_ms`] of the animation time);
     /// `document` the identity a screenshot is attributed to. A screenshot is admitted at
@@ -256,8 +301,8 @@ impl ControlChannel {
                 }
                 self.held_waiters.push((dialog, open, reply));
             }
-            Reply::Screenshot { token, path, region, viewport } => {
-                let request = ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms };
+            Reply::Screenshot { token, path, region, form, viewport } => {
+                let request = ScreenshotRequest { token, path, region, form, viewport, reply, document, settle_ms };
                 if let Err((reply, e)) = self.captures.admit(request, now) {
                     let _ = reply.send(json!({"ok": false, "error": e}));
                 }
@@ -398,7 +443,7 @@ impl ControlChannel {
     pub fn finish_captures(&mut self, finished: Vec<Finished>, write: &mut crate::screenshot::PngWriter<'_>) {
         for f in finished {
             let reply = match f.result {
-                Ok(image) => screenshot_reply(f.token, image, f.region, f.geometry, f.path.as_deref(), write),
+                Ok(image) => screenshot_reply(f.token, image, f.region, f.geometry, f.path.as_deref(), f.form, write),
                 Err(e) => json!({"ok": false, "error": e}),
             };
             if let Some(tx) = f.reply {

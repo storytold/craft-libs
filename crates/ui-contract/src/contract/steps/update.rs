@@ -6,9 +6,9 @@ use crate::contract::cx::CxCore;
 use crate::contract::{Component, Cx, EscapeEdit, Resolved};
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef, PressCancel};
+use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
 
-/// Whether the component takes activations (a click, a key, AccessKit `Click`): a disabled or read-only one drops them.
+/// Whether the component takes edit activations (a click, a key, AccessKit `Click`): disabled and read-only ones refuse them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
     resolved.enabled && !resolved.read_only
 }
@@ -22,8 +22,17 @@ pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
-    if core.intents.take(craft_behavior::Intent::Activate) && takes_activation(core.resolved) {
-        core.activation = Some(key_activation(&core.ctx));
+    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+        core.activation = None;
+        core.response.flags.remove(egui::response::Flags::CLICKED);
+    }
+    if let Some(mods) = core.intents.take_activation() {
+        let activation = crate::contract::Activation { by_key: true, mods };
+        if takes_activation(core.resolved) {
+            core.activation = Some(activation);
+        } else if core.resolved.enabled && core.resolved.read_only {
+            core.selection_activation = Some(activation);
+        }
     }
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.
@@ -40,7 +49,8 @@ pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
 
 /// [`gesture_gate`] apart from the component type.
 fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
-    let held = v.core_ref().press_held() || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down());
+    let held = v.core_ref().press_held()
+        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
     v.revive_gesture(held);
 }
 
@@ -58,8 +68,11 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
         let core = v.core();
         // Typing in a dialog whose Escape closes it ends with the dialog: the typing is cancelled and the Escape is
         // left for the dialog, so one Escape cancels both (`focus::escape_closes_dialog`).
-        let dialog_escape =
-            !core.escape_to_list && matches!(input, Input::Text) && core.intents.untaken(&Intent::Cancel) && focus::escape_closes_dialog(&core.ctx);
+        let dialog_escape = !core.escape_to_list
+            && matches!(input, Input::Text)
+            && core.intents.untaken(&Intent::Cancel)
+            && focus::escape_closes_dialog(&core.ctx)
+            && !focus::escape_leaves_dialog_fields(&core.ctx);
         let escapes = !core.escape_to_list && !crate::runtime::keys::focus_in_modal_dialog(&core.ctx);
         let reason = if dialog_escape {
             // A dialog that keeps typing on Escape (`FocusPolicy::escape_keeps_typing`) commits it instead.
@@ -72,12 +85,7 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
         } else if escapes && core.intents.take(Intent::Cancel) {
             Some(CancelReason::Escape)
         } else {
-            core.press_cancelled().map(|reason| match reason {
-                PressCancel::Escape => CancelReason::Escape,
-                PressCancel::Removed => CancelReason::Removed,
-                PressCancel::Host => CancelReason::HostChanged,
-                _ => CancelReason::Blur,
-            })
+            core.press_cancelled().map(CancelReason::from)
         };
         match reason {
             Some(CancelReason::Escape) if escape == EscapeEdit::Commit => v.commit(),
@@ -104,12 +112,14 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
 /// A second press of a double click went down on the component's root (`Some(None)`) or one of its value parts
 /// (`Some(Some(part))`) this pass (10.2).
 fn double_click(core: &CxCore<'_>) -> Option<Option<PartRef>> {
-    if core.press.double_pressed() {
+    if core.press.double_pressed() && !super::label::scrub_press_blocked(core, core.press) {
         return Some(None);
     }
     core.value_parts
         .iter()
-        .find(|key| core.results.get(key).is_some_and(|result| result.press.double_pressed()))
+        .find(|key| {
+            core.results.get(key).is_some_and(|result| result.press.double_pressed() && !super::label::scrub_press_blocked(core, result.press))
+        })
         .map(|&(key, index)| Some(PartRef { key, index }))
 }
 
@@ -126,11 +136,14 @@ pub(crate) fn secondary_click(core: &CxCore<'_>) -> bool {
 
 /// Step 9, after `update`: a secondary release on the component (its text part included, which is a widget of its
 /// own over it), or a `ContextMenu` intent it did not take, records a context request that the overlay step and the
-/// popups shown after it read in this pass (9.2 rule 3). The request is at the part under the pointer for a release,
-/// at the active part for the intent, else at the component.
+/// popups shown after it read in this pass (9.2 rule 3), as does an AccessKit `ShowContextMenu` on a part's node it did
+/// not take. The request is at the part under the pointer for a release, at the active part for the intent, at the
+/// named part for the AccessKit request, else at the component.
 pub(crate) fn record_context(core: &CxCore<'_>) {
     let part = if core.intents.untaken(&Intent::ContextMenu) {
         focus::active_part(&core.ctx, core.id)
+    } else if let Some(part) = core.intents.access_context() {
+        Some(part)
     } else if secondary_click(core) {
         core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index })
     } else {

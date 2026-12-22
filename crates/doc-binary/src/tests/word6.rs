@@ -725,6 +725,16 @@ fn the_full_fixture_reads() {
     assert_eq!(style_names(&doc)[0], "Mine");
 }
 
+#[test]
+fn word6_character_cap_refuses_overrun_instead_of_truncating() {
+    let f = cfb_file(&[("WordDocument", &full_stream())]);
+    // `full_stream` has 12 characters (`Hello\rДа\rx\r\r`).
+    let at_cap = crate::read_with_limits(&f, None, crate::Limits { max_chars: 12, ..crate::Limits::default() }).expect("at cap opens");
+    assert_eq!(body_texts(&at_cap), ["Hello", "Да", "x", ""]);
+    let over = crate::read_with_limits(&f, None, crate::Limits { max_chars: 11, ..crate::Limits::default() });
+    assert!(matches!(over, Err(DocbinError::Limit(_))), "{over:?}");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 

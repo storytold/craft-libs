@@ -16,6 +16,7 @@ const MM_PER_PT: f64 = 25.4 / 72.0;
 
 /// A product-neutral input family supported by this reader registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImportFormat {
     Svg,
     Svgz,
@@ -23,6 +24,8 @@ pub enum ImportFormat {
     Pdf,
     Eps,
     Raster,
+    /// Embroidery stitch files (DST, EXP, JEF, PES), read as stitch runs per thread.
+    Embroidery,
 }
 
 /// Reader and writer capabilities for one family in the shared registry.
@@ -94,12 +97,51 @@ pub const CAPABILITIES: &[Capability] = &[
             craft_file_formats::Format::Gif,
             craft_file_formats::Format::Tiff,
             craft_file_formats::Format::WebP,
+            #[cfg(feature = "heif")]
+            craft_file_formats::Format::Heif,
         ],
-        extensions: &["png", "jpg", "jpeg", "jls", "bmp", "gif", "tif", "tiff", "webp"],
+        extensions: &[
+            "png",
+            "jpg",
+            "jpeg",
+            "jls",
+            "bmp",
+            "gif",
+            "tif",
+            "tiff",
+            "webp",
+            #[cfg(feature = "heif")]
+            "heic",
+            #[cfg(feature = "heif")]
+            "heif",
+            #[cfg(feature = "heif")]
+            "hif",
+        ],
         write_extensions: &["png", "jpg", "jpeg"],
-        mime_types: &["image/png", "image/jpeg", "image/jls", "image/bmp", "image/gif", "image/tiff", "image/webp"],
+        mime_types: &[
+            "image/png",
+            "image/jpeg",
+            "image/jls",
+            "image/bmp",
+            "image/gif",
+            "image/tiff",
+            "image/webp",
+            #[cfg(feature = "heif")]
+            "image/heic",
+            #[cfg(feature = "heif")]
+            "image/heif",
+        ],
         raster: true,
         vector: false,
+    },
+    Capability {
+        format: ImportFormat::Embroidery,
+        detected_formats: &[],
+        extensions: &["dst", "exp", "jef", "pes"],
+        write_extensions: &[],
+        mime_types: &[],
+        raster: false,
+        vector: true,
     },
 ];
 
@@ -111,7 +153,8 @@ pub struct SceneShape {
     pub tag: Option<String>,
     pub class: Option<String>,
     pub stroke: Option<String>,
-    /// Parsed RGB stroke color when the source stroke is a concrete CSS color.
+    /// Parsed RGB stroke color: the source stroke when it is a concrete CSS color, or a color the
+    /// importer assigned itself (embroidery threads have no `stroke`).
     pub stroke_rgb: Option<[u8; 3]>,
     pub layer: Option<String>,
 }
@@ -134,6 +177,8 @@ pub struct RasterImage {
     pub height: u32,
     /// Straight-alpha RGBA pixels, row-major.
     pub rgba: Vec<u8>,
+    /// Embedded physical resolution in dots per inch `(x_dpi, y_dpi)`, when present.
+    pub dpi: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -191,7 +236,41 @@ impl From<craft_pdf::write::WriteError> for Error {
 /// the PDF path reader; PostScript-family files use the EPS/PostScript interpreter.
 pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     use craft_file_formats::Format as F;
-    match craft_file_formats::detect(name, bytes)? {
+    // Stitch files have no entry in the shared detector. PES has a signature; DST, EXP and JEF
+    // are named by their extension unless the content has another format's signature. EXP data
+    // has no header, so its first stitch can spell a short signature ("BM", "%!", "8BPS", JPEG's
+    // `FF D8 FF`, ...): a short signature only counts as another format when more than the
+    // signature is there, and a format with nothing more to check yields to the extension.
+    let stitch = craft_embroidery::Format::detect(name, bytes);
+    if stitch == Some(craft_embroidery::Format::Pes) {
+        return Some(ImportFormat::Embroidery);
+    }
+    let detected = craft_file_formats::detect(name, bytes);
+    let bmp_header =
+        || matches!(bytes.get(6..10), Some([0, 0, 0, 0])) && matches!(bytes.get(14..18), Some(&[12 | 40 | 52 | 56 | 64 | 108 | 124, 0, 0, 0]));
+    let postscript_header = || bytes.starts_with(b"%!PS-Adobe") || bytes.starts_with(b"%PDF-") || bytes.starts_with(&[0xC5, 0xD0, 0xD3, 0xC6]);
+    let short_signature = |format: F| match format {
+        F::Bmp => !bmp_header(),
+        F::Eps | F::PostScript | F::Illustrator => !postscript_header(),
+        F::Jpeg | F::JpegLs => !jpeg_segments(bytes),
+        F::Psd | F::Ase | F::Pdn | F::Tiff | F::OpenExr | F::Affinity => true,
+        _ => false,
+    };
+    if stitch.is_some() && detected.is_none_or(short_signature) {
+        return Some(ImportFormat::Embroidery);
+    }
+    let detected = detected?;
+    route(detected, bytes).or_else(|| match detected {
+        // HEIF and AVIF brands are detected even in builds that do not route them. Such a file
+        // goes by its name instead; the raster decoder identifies the codec from the bytes.
+        F::Heif | F::Avif => route(craft_file_formats::detect(name, &[])?, bytes),
+        _ => None,
+    })
+}
+
+fn route(detected: craft_file_formats::Format, bytes: &[u8]) -> Option<ImportFormat> {
+    use craft_file_formats::Format as F;
+    match detected {
         F::Svg => Some(ImportFormat::Svg),
         F::Svgz => Some(ImportFormat::Svgz),
         F::Dxf => Some(ImportFormat::Dxf),
@@ -199,8 +278,39 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
         F::Illustrator if bytes.starts_with(b"%PDF-") => Some(ImportFormat::Pdf),
         F::Eps | F::PostScript | F::Illustrator => Some(ImportFormat::Eps),
         F::Png | F::Jpeg | F::JpegLs | F::Bmp | F::Gif | F::Tiff | F::WebP => Some(ImportFormat::Raster),
+        #[cfg(feature = "heif")]
+        F::Heif => Some(ImportFormat::Raster),
         _ => None,
     }
+}
+
+/// Whether the bytes after a JPEG start-of-image marker are marker segments that lead to a frame
+/// or scan header (or an SOF55 JPEG-LS header), as a real JPEG's do. Three bytes of stitch data
+/// can spell `FF D8 FF`; a chain of segments with valid lengths is not likely to follow.
+fn jpeg_segments(bytes: &[u8]) -> bool {
+    let mut pos = 2;
+    for _ in 0..64 {
+        let (Some(&0xFF), Some(&marker)) = (bytes.get(pos), bytes.get(pos + 1)) else {
+            return false;
+        };
+        match marker {
+            // A frame header (not DHT, JPG or DAC), a scan header, or an SOF55 JPEG-LS header.
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDA | 0xF7 => return true,
+            // DHT, DQT, DNL, DRI, DHP, EXP, APPn and COM carry a big-endian length.
+            0xC4 | 0xDB..=0xDF | 0xE0..=0xEF | 0xFE => {
+                let Some(&[hi, lo]) = bytes.get(pos + 2..pos + 4).and_then(|len| <&[u8; 2]>::try_from(len).ok()) else {
+                    return false;
+                };
+                let length = usize::from(u16::from_be_bytes([hi, lo]));
+                if length < 2 {
+                    return false;
+                }
+                pos += 2 + length;
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Return supported extensions in the same registry used by [`format_for`].
@@ -236,6 +346,7 @@ pub fn import(name: &str, bytes: &[u8], limits: Limits) -> Result<Imported, Erro
         ImportFormat::Pdf => import_pdf(bytes, format, limits),
         ImportFormat::Eps => import_eps(bytes, format, limits),
         ImportFormat::Raster => import_raster(bytes, format, limits),
+        ImportFormat::Embroidery => import_embroidery(name, bytes, format, limits),
     }?;
     if let Imported::Vector(scene) = &imported
         && (!(scene.width_mm.is_finite() && scene.height_mm.is_finite() && scene.width_mm > 0.0 && scene.height_mm > 0.0)
@@ -290,6 +401,62 @@ fn import_svg(name: &str, bytes: &[u8], format: ImportFormat, limits: Limits) ->
     }))
 }
 
+/// A distinct colour for thread block `index` (hues a golden angle apart), since stitch files
+/// name their threads by vendor palette entries this reader does not carry.
+fn thread_colour(index: usize) -> [u8; 3] {
+    let hue = (index as f64 * 137.508).rem_euclid(360.0) / 60.0;
+    let (s, v) = (0.75, 0.85);
+    let c = v * s;
+    let x = c * (1.0 - (hue.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match hue as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let channel = |value: f64| ((value + v - c) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [channel(r), channel(g), channel(b)]
+}
+
+fn import_embroidery(name: &str, bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
+    let kind = craft_embroidery::Format::detect(name, bytes).ok_or(Error::Unsupported)?;
+    let design = craft_embroidery::read(kind, bytes).map_err(|error| Error::Decode(error.to_string()))?;
+    if design.runs.len() > limits.max_shapes {
+        return Err(Error::ShapeLimit);
+    }
+    let bounds = design
+        .runs
+        .iter()
+        .flat_map(|run| run.points.iter())
+        .fold(None::<kurbo::Rect>, |acc, p| Some(acc.map_or(kurbo::Rect::from_points(*p, *p), |r| r.union_pt(*p))));
+    let Some(bounds) = bounds else {
+        return Err(Error::Decode("the stitch file has no stitches".into()));
+    };
+    let to_origin = Affine::translate((-bounds.x0, -bounds.y0));
+    let shapes = design
+        .runs
+        .iter()
+        .map(|run| SceneShape {
+            path: to_origin * run.path(),
+            tag: None,
+            class: None,
+            stroke: None,
+            stroke_rgb: Some(thread_colour(run.colour)),
+            layer: Some(format!("Thread {}", run.colour + 1)),
+        })
+        .collect();
+    Ok(Imported::Vector(VectorScene {
+        format,
+        width_mm: bounds.width().max(1.0),
+        height_mm: bounds.height().max(1.0),
+        shapes,
+        warnings: vec!["Thread colours are not read from stitch files; generated colours are shown.".to_string()],
+        dropped_warnings: 0,
+    }))
+}
+
 fn import_dxf(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
     let imported = craft_dxf::paths::import(bytes).map_err(|error| Error::Decode(error.to_string()))?;
     if imported.paths.len() > limits.max_shapes {
@@ -323,7 +490,7 @@ pub fn render_pdf_page(bytes: &[u8], page: usize, dpi: f64, limits: Limits) -> R
     }
     let doc = craft_pdf::open_slice(bytes, None).map_err(|error| Error::Decode(error.to_string()))?;
     let pages = doc.pages();
-    let page = pages.get(page).ok_or_else(|| Error::Decode(format!("the PDF has no page {}", page + 1)))?;
+    let page = pages.get(page).ok_or_else(|| Error::Decode(format!("the PDF has no page {}", page as u128 + 1)))?;
     // In 1/72..=1200/72, so the cast keeps its value.
     let scale = (dpi / 72.0) as f32;
     let options = craft_pdf::raster::Options { scale: [scale, scale], background: [255; 4], ..Default::default() };
@@ -342,7 +509,13 @@ pub fn render_pdf_page(bytes: &[u8], page: usize, dpi: f64, limits: Limits) -> R
         craft_pdf::raster::render(page, &craft_pdf::raster::RenderCache::new(), &craft_pdf::interpret::InterpreterSettings::default(), &options)
             .map_err(|error| Error::Decode(error.to_string()))?;
     // Opaque over the white background, so premultiplied and straight alpha agree.
-    Ok(RasterImage { format: ImportFormat::Pdf, width: raster.width, height: raster.height, rgba: raster.bytes().to_vec() })
+    Ok(RasterImage {
+        format: ImportFormat::Pdf,
+        width: raster.width,
+        height: raster.height,
+        rgba: raster.bytes().to_vec(),
+        dpi: Some((dpi as f32, dpi as f32)),
+    })
 }
 
 fn import_pdf(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
@@ -401,7 +574,7 @@ fn import_eps(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Impo
 }
 
 fn import_raster(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
-    let rgba = craft_raster_codecs::common::decode_rgba(
+    let (rgba, dpi) = craft_raster_codecs::common::decode_rgba_with_dpi(
         bytes,
         craft_raster_codecs::common::DecodeLimits {
             max_file_bytes: limits.max_input_bytes,
@@ -413,7 +586,7 @@ fn import_raster(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<I
     )
     .map_err(|error| Error::Decode(error.to_string()))?;
     let (width, height) = rgba.dimensions();
-    Ok(Imported::Raster(RasterImage { format, width, height, rgba: rgba.into_raw() }))
+    Ok(Imported::Raster(RasterImage { format, width, height, rgba: rgba.into_raw(), dpi }))
 }
 
 fn path_is_finite(path: &BezPath) -> bool {
@@ -430,6 +603,55 @@ fn path_is_finite(path: &BezPath) -> bool {
 
 #[cfg(test)]
 mod format_tests {
+
+    #[test]
+    fn embroidery_files_import_as_stitch_runs_per_thread() {
+        // An EXP file: two stitches, a colour change, two more.
+        let exp = [100u8, 0, 0, 100, 0x80, 0x01, 0, 0, 50, 0, 50, 0];
+        let Imported::Vector(scene) = import("rose.exp", &exp, Limits::default()).unwrap() else { panic!("a vector scene") };
+        assert_eq!(scene.format, ImportFormat::Embroidery);
+        assert_eq!(scene.shapes.len(), 2);
+        assert_eq!(scene.shapes[0].layer.as_deref(), Some("Thread 1"));
+        assert_eq!(scene.shapes[1].layer.as_deref(), Some("Thread 2"));
+        assert_ne!(scene.shapes[0].stroke_rgb, scene.shapes[1].stroke_rgb);
+        assert!((scene.width_mm - 20.0).abs() < 1e-9, "{}", scene.width_mm);
+        assert!(!scene.warnings.is_empty(), "generated thread colours are reported");
+        // A PES file is recognised by its signature whatever its name, and imports.
+        let mut pes = b"#PES0001".to_vec();
+        pes.extend_from_slice(&12u32.to_le_bytes());
+        pes.resize(12 + 528, 0);
+        pes.extend_from_slice(&[10, 0x7B, 20, 0x7B, 0xFF, 0x00]);
+        assert_eq!(format_for("design.bin", &pes), Some(ImportFormat::Embroidery));
+        let Imported::Vector(scene) = import("design.pes", &pes, Limits::default()).unwrap() else { panic!("a vector scene") };
+        assert_eq!(scene.format, ImportFormat::Embroidery);
+        assert_eq!(scene.shapes.len(), 1);
+        // A DST whose first record ends the design has nothing to import.
+        let mut empty = vec![b' '; 512];
+        empty.extend_from_slice(&[0, 0, 0xF3]);
+        assert!(matches!(import("empty.dst", &empty, Limits::default()), Err(Error::Decode(_))));
+    }
+
+    #[test]
+    fn stitch_extensions_do_not_take_files_with_other_signatures() {
+        // A JPEG-LS start (SOI, then SOF55) named like an EXP file stays a raster image.
+        assert_eq!(format_for("scan.exp", &[0xFF, 0xD8, 0xFF, 0xF7, 0, 0]), Some(ImportFormat::Raster));
+        // EXP stitch data whose first stitch is (0x42, 0x4D), "BM", is still a stitch file.
+        assert_eq!(format_for("rose.exp", &[b'B', b'M', 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        let mut bmp = b"BM".to_vec();
+        bmp.resize(14, 0);
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        assert_eq!(format_for("scan.exp", &bmp), Some(ImportFormat::Raster));
+        // First stitches that spell "%!", "8BPS" or a TIFF header are still stitch data...
+        assert_eq!(format_for("rose.exp", &[b'%', b'!', 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.dst", b"8BPS\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.jef", b"II*\0\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.exp", &[0xFF, 0xD8, 0xFF, 0x20, 10, 10]), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.exp", b"\0\xffKA\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.exp", &[0x76, 0x2f, 0x31, 0x01, 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        // ...while a real JPEG (segments leading to a scan) and a real PostScript header keep their reader.
+        assert_eq!(format_for("scan.exp", &[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xDA, 0, 2]), Some(ImportFormat::Raster));
+        assert_eq!(format_for("figure.exp", b"%!PS-Adobe-3.0 EPSF-3.0\n"), Some(ImportFormat::Eps));
+    }
 
     #[test]
     fn a_pdf_page_renders_as_a_picture_of_everything_on_it() {
@@ -460,6 +682,10 @@ mod format_tests {
         assert_eq!(at(20.0, 20.0), [255, 0, 0], "the square");
         assert_eq!(at(40.0, 40.0), [255, 255, 255], "the white page");
         assert!(render_pdf_page(&pdf, 3, 72.0, Limits::default()).is_err(), "no such page");
+        let Err(Error::Decode(message)) = render_pdf_page(&pdf, usize::MAX, 72.0, Limits::default()) else {
+            panic!("the last possible page index is an error");
+        };
+        assert_eq!(message, format!("the PDF has no page {}", usize::MAX as u128 + 1));
         assert!(render_pdf_page(&pdf, 0, f64::NAN, Limits::default()).is_err());
         let tight = Limits { max_raster_pixels: 100, ..Limits::default() };
         assert!(render_pdf_page(&pdf, 0, 72.0, tight).is_err(), "over the raster limit");
@@ -494,5 +720,61 @@ mod format_tests {
         }
         assert!(supported_formats(ImportFormat::Raster).contains(&craft_file_formats::Format::JpegLs));
         assert!(supported_extensions().contains(&"jls"));
+    }
+
+    #[test]
+    fn heif_artwork_is_advertised_and_imported_only_with_the_decoder() {
+        use craft_heif::testdata::{Prop, Spec, build};
+        let sample = |x, _| [if x < 16 { 30 } else { 210 }, 128, 128];
+        let spec = Spec { props: vec![Prop::Nclx(1, 13, 6, true)], ..Spec::new(32, 32, &sample) };
+        let bytes = build(&spec);
+        for name in ["artwork.heic", "artwork.heif", "artwork.hif", "artwork"] {
+            #[cfg(feature = "heif")]
+            {
+                assert_eq!(format_for(name, &bytes), Some(ImportFormat::Raster));
+                let Ok(Imported::Raster(raster)) = import(name, &bytes, Limits::default()) else {
+                    panic!("{name} imports as a raster image");
+                };
+                assert_eq!((raster.width, raster.height), (32, 32));
+                let (rows, remainder) = raster.rgba.as_chunks::<{ 32 * 4 }>();
+                assert!(remainder.is_empty());
+                assert_eq!(rows.len(), 32);
+                for row in rows {
+                    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                        let level = if x < 16 { 30 } else { 210 };
+                        assert_eq!(*pixel, [level, level, level, 255]);
+                    }
+                }
+            }
+            #[cfg(not(feature = "heif"))]
+            {
+                assert_eq!(format_for(name, &bytes), None);
+                assert!(matches!(import(name, &bytes, Limits::default()), Err(Error::Unsupported)));
+            }
+        }
+        // A picker built from the registry offers this file exactly when the reader takes it, and
+        // never offers to write one.
+        for extension in ["heic", "heif", "hif"] {
+            let imports = import(&format!("artwork.{extension}"), &bytes, Limits::default()).is_ok();
+            assert_eq!(supported_extensions().contains(&extension), imports, "{extension}");
+            assert!(!supports_write_extension(extension), "{extension}");
+        }
+        let detected = craft_file_formats::detect("artwork", &bytes);
+        assert_eq!(
+            detected.is_some_and(|format| supported_formats(ImportFormat::Raster).contains(&format)),
+            import("artwork", &bytes, Limits::default()).is_ok()
+        );
+    }
+
+    #[test]
+    fn unrouted_heif_and_avif_brands_go_by_a_raster_name() {
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+        let avif = b"\0\0\0\x18ftypavif\0\0\0\0mif1avif";
+        for bytes in [heic, avif] {
+            for name in ["photo.jpg", "photo.png"] {
+                assert_eq!(format_for(name, bytes), Some(ImportFormat::Raster), "{name}");
+            }
+        }
+        assert_eq!(format_for("photo.avif", avif), None);
     }
 }

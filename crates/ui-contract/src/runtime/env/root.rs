@@ -3,7 +3,8 @@
 use super::app_values::AppValues;
 use super::values::{AltCodeKeys, AltCodePages, Scale, WheelSpeed};
 use crate::runtime::egui::memory::Service;
-use crate::runtime::focus::TabReach;
+use crate::runtime::focus::{DialogFocus, TabReach};
+use crate::style::{AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::CalendarDate;
 use craft_i18n::Direction;
@@ -11,7 +12,7 @@ use craft_theme::{
     AppSizes, Appearance, ComponentSet, Contrast, ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SystemAppearance, TextSize, ThemeDef, ThemeId,
 };
 use egui::Context;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// The app's root values each frame.
 #[derive(Clone)]
@@ -42,11 +43,18 @@ pub struct RootEnv {
     /// closes it, modal or modeless, the field keeps the focus, and an Escape it does not take for its typing closes
     /// the dialog.
     pub escape_leaves_fields: bool,
-    /// Whether a held key's repeats run the command its chord binds again (`FirePhase::Repeat`), as a held Cmd+= keeps
-    /// zooming in. A key with a hold binding, and a key held down while a modal layer opened or closed, repeat nothing.
+    /// Whether held shortcuts repeat by default in viewports without a `CommandInput::shortcut_repeats` override.
+    ///
+    /// When true, a held key can run the command its chord binds again (`FirePhase::Repeat`), as a held Cmd+= keeps
+    /// zooming in. The default is false. A non-empty viewport override can enable repeats for its listed commands
+    /// even when this is false, and an empty override disables repeats in that viewport. A key with a hold binding,
+    /// and a key held down while a modal layer opened or closed, repeat nothing.
     pub shortcuts_repeat: bool,
     /// Which Tab stops a dialog's Tab order visits.
     pub dialog_tab: TabReach,
+    /// Where a dialog with the default first focus puts the focus when it opens: its first field, or nothing
+    /// ([`DialogFocus`]). A dialog that asks for its field (`Initial::Field`) takes it either way.
+    pub dialog_focus: DialogFocus,
     /// Whether the canvas surround shows the theme's pattern.
     pub canvas_pattern: bool,
     /// Whether painted cursor images scale with the interface zoom.
@@ -59,8 +67,14 @@ pub struct RootEnv {
     /// The definition of `theme` when it is a library theme: no built-in has its id, so the tokens resolve from this.
     /// Set only with `theme`, by `library_theme`; `theme(id)` clears it.
     pub(super) theme_def: Option<Arc<ThemeDef>>,
-    /// The user's accent over the theme (`ThemeDef::with_accent`); `None` keeps the theme's own.
-    pub(super) accent: Option<craft_theme::Rgba>,
+    /// The user's accent over the theme (`ThemeDef::with_accents`); `None` keeps the theme's own.
+    pub(super) accent: Option<craft_theme::AccentSeeds>,
+    /// The library icon packs a theme may name, here and in every theme scope under the root. Private, so it changes
+    /// only through its setter, which keeps the held `Arc` the token cache compares by.
+    pub(super) icon_packs: Arc<IconPacks>,
+    /// The library app-icon sets a theme may name, here and in every theme scope under the root. Private, so it changes
+    /// only through its setter, which keeps the held `Arc` the token cache compares by.
+    pub(super) app_icon_sets: Arc<AppIconSets>,
     /// Root app values.
     pub values: AppValues,
     /// Today's date in the host's time zone; the runtime reads no wall clock.
@@ -84,8 +98,11 @@ pub struct RootEnv {
 
 impl Default for RootEnv {
     fn default() -> Self {
+        // The runtime keys token and hit-size caches by the allocation's identity.
+        static DEFAULT_SIZES: LazyLock<Arc<AppSizes>> = LazyLock::new(|| Arc::new(AppSizes::default()));
+
         RootEnv {
-            sizes: Arc::new(AppSizes::default()),
+            sizes: Arc::clone(&DEFAULT_SIZES),
             text_size: TextSize::default(),
             direction: Direction::Ltr,
             motion: MotionChoice::Full,
@@ -98,12 +115,15 @@ impl Default for RootEnv {
             escape_leaves_fields: false,
             shortcuts_repeat: false,
             dialog_tab: TabReach::Root,
+            dialog_focus: DialogFocus::FirstField,
             canvas_pattern: true,
             cursor_follows_zoom: true,
             tooltips: true,
             theme: ThemeId::suite_default(),
             theme_def: None,
             accent: None,
+            icon_packs: Arc::default(),
+            app_icon_sets: Arc::default(),
             values: AppValues::default(),
             today: None,
             wheel: WheelSpeed::default(),
@@ -175,16 +195,69 @@ impl RootEnv {
 
     /// Sets a library theme: `def` is the theme and its id the root's theme.
     pub fn library_theme(mut self, def: Arc<ThemeDef>) -> Self {
+        self.set_library_theme(def);
+        self
+    }
+
+    /// Sets a library theme in place: `def` is the theme and its id the root's theme. The root keeps its value when
+    /// it already holds this very `def`, so a repeat costs its readers nothing.
+    pub fn set_library_theme(&mut self, def: Arc<ThemeDef>) {
+        if self.theme_def.as_ref().is_some_and(|held| Arc::ptr_eq(held, &def)) {
+            return;
+        }
         self.theme = def.id.clone();
         self.theme_def = Some(def);
+    }
+
+    /// Sets the library icon packs a theme may name ([`IconPacks::follow`] builds them from what the host loaded).
+    pub fn icon_packs(mut self, packs: Arc<IconPacks>) -> Self {
+        self.icon_packs = packs;
         self
+    }
+
+    /// Sets the library icon packs in place. The root keeps its value when it already holds this very `packs`, so a
+    /// repeat costs its readers nothing.
+    pub fn set_icon_packs(&mut self, packs: &Arc<IconPacks>) {
+        if !Arc::ptr_eq(&self.icon_packs, packs) {
+            self.icon_packs = Arc::clone(packs);
+        }
+    }
+
+    /// The library icon packs a theme may name.
+    pub fn loaded_icon_packs(&self) -> &Arc<IconPacks> {
+        &self.icon_packs
+    }
+
+    /// Sets the library app-icon sets a theme may name ([`AppIconSets::follow`] builds them from what the host loaded).
+    pub fn app_icon_sets(mut self, sets: Arc<AppIconSets>) -> Self {
+        self.app_icon_sets = sets;
+        self
+    }
+
+    /// Sets the library app-icon sets in place. The root keeps its value when it already holds this very `sets`, so a
+    /// repeat costs its readers nothing.
+    pub fn set_app_icon_sets(&mut self, sets: &Arc<AppIconSets>) {
+        if !Arc::ptr_eq(&self.app_icon_sets, sets) {
+            self.app_icon_sets = Arc::clone(sets);
+        }
+    }
+
+    /// The library app-icon sets a theme may name.
+    pub fn loaded_app_icon_sets(&self) -> &Arc<AppIconSets> {
+        &self.app_icon_sets
     }
 
     /// Overrides `seeds.accent` of whichever theme resolves, built-in or library, in both modes; the accent ramp derives
     /// from the seed, and the theme's fixed accent colours give way to it ([`ThemeDef::with_accent`]). `None` keeps the
     /// theme's own.
-    pub fn accent(mut self, seed: Option<craft_theme::Rgba>) -> Self {
-        self.accent = seed;
+    pub fn accent(self, seed: Option<craft_theme::Rgba>) -> Self {
+        self.accents(seed.map(craft_theme::AccentSeeds::same))
+    }
+
+    /// Overrides the accent of whichever theme resolves with one seed per mode: an accent family with a deeper shade for
+    /// light panels and a brighter one for dark ones ([`ThemeDef::with_accents`]). `None` keeps the theme's own.
+    pub fn accents(mut self, seeds: Option<craft_theme::AccentSeeds>) -> Self {
+        self.accent = seeds;
         self
     }
 

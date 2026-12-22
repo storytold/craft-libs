@@ -11,7 +11,9 @@ use craft_ui::display::Badge;
 use craft_ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, SubmitKey, TextRun, Wrap};
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::style::{ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, TypeRole, UiTokens};
+use craft_ui::style::{
+    ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TypeRole, UiTokens,
+};
 use craft_ui::text::TextField;
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2, vec2};
 
@@ -31,10 +33,8 @@ pub(crate) struct CommentRowStyle {
     muted: StyleColor,
     highlight: StyleColor,
     bar: StyleColor,
-    /// The surface of a balloon card.
-    card: StyleColor,
-    /// The border of a balloon card.
-    border: StyleColor,
+    /// The surface of a balloon card: the raised surface with square corners.
+    card: SurfaceStyle,
     avatar: StyleColor,
     avatar_ink: StyleColor,
     /// The author's face on an inline card, and its initials.
@@ -203,6 +203,9 @@ pub(crate) struct CommentRow<'r> {
     #[prop(vis = "pub(crate)")]
     lead: bool,
     editable: bool,
+    /// Whether the card offers a reply field and its actions.
+    #[prop(vis = "pub(crate)")]
+    can_reply: bool,
     now: i64,
     editing: Option<(usize, &'r str)>,
     reply: &'r str,
@@ -248,6 +251,7 @@ impl<'r> CommentRow<'r> {
             selected: false,
             lead: false,
             editable: false,
+            can_reply: true,
             now: 0,
             editing: None,
             reply: "",
@@ -467,17 +471,24 @@ impl CommentRow<'_> {
             y = bottom + gap;
         }
         if self.lead && self.editable {
-            let field = sink.field(Slot::ReplyField, strip(Pos2::new(name_at, y), under.room), &words.reply, self.reply, REPLY_LINES);
-            y += field + gap;
-            let button = sink.push_size(Slot::ReplyPost, &words.post);
-            let post = Rect::from_min_size(Pos2::new(width - pad - button.x, y), button);
-            sink.push(Slot::ReplyPost, post, &words.post, !self.reply.trim().is_empty());
-            y += button.y + gap;
+            // While a message of the card is in its editor (a new comment not yet saved among them) the card offers no
+            // reply: the reply box, its Post and the Reply button that focuses it come back once the edit ends. An edit
+            // of a message the thread no longer has (a reply deleted while edited) shows no editor, so it hides nothing.
+            let replying = self.can_reply && !self.editing.is_some_and(|(index, _)| index < thread.messages.len());
+            if replying {
+                let field = sink.field(Slot::ReplyField, strip(Pos2::new(name_at, y), under.room), &words.reply, self.reply, REPLY_LINES);
+                y += field + gap;
+                let button = sink.push_size(Slot::ReplyPost, &words.post);
+                let post = Rect::from_min_size(Pos2::new(width - pad - button.x, y), button);
+                sink.push(Slot::ReplyPost, post, &words.post, !self.reply.trim().is_empty());
+                y += button.y + gap;
+            }
             if !menu {
                 let resolve = if thread.resolved { &words.reopen } else { &words.resolve };
                 let mut x = pad;
                 let mut tallest = 0.0_f32;
-                for (slot, label) in [(Slot::Reply, &words.reply_button), (Slot::Resolve, resolve), (Slot::Delete, &words.delete)] {
+                let buttons = [(Slot::Reply, &words.reply_button), (Slot::Resolve, resolve), (Slot::Delete, &words.delete)];
+                for (slot, label) in buttons.into_iter().filter(|&(slot, _)| replying || slot != Slot::Reply) {
                     let size = sink.push_size(slot, label);
                     sink.push(slot, Rect::from_min_size(Pos2::new(x, y), size), label, true);
                     x += size.x + gap;
@@ -923,13 +934,12 @@ impl Component for CommentRow<'_> {
             normal: cx.ink(Ink::OnPanel),
             muted: cx.color(color.text.muted),
             highlight: cx.color(color.surface.raised),
-            bar: cx.color(color.accent.solid),
-            card: cx.color(color.surface.raised),
-            border: cx.color(color.line.border),
+            bar: cx.color(color.accent.indicator),
+            card: SurfaceStyle { radius: CornerRadius::ZERO, ..cx.surface(SurfaceKind::Raised) },
             avatar: cx.color(color.line.border),
             avatar_ink: cx.color(color.text.normal),
-            face: cx.color(color.accent.strong),
-            face_ink: cx.color(color.text.on_strong),
+            face: cx.color(color.accent.fill),
+            face_ink: cx.color(color.text.on_accent_fill),
             tile: Stateful::new(cx.color(color.surface.chrome)).when(Flags::SELECTED, cx.color(color.state.selected)),
             corners: UiTokens::corner(cx.tokens.shape.radius.surface),
             thread_line: cx.color(color.line.divider),
@@ -990,9 +1000,7 @@ impl Component for CommentRow<'_> {
         let rtl = cx.env.direction().is_rtl();
         // A balloon card sits over the page, so it carries its own surface and border.
         if self.actions == CardActions::Buttons {
-            let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
-            ui.draw().fill(&shape, st.card);
-            ui.draw().stroke(&shape, StrokeWidth::Thin, st.border);
+            ui.draw().surface_styled(rect, &st.card);
         }
         // An inline card is a chrome-filled tile above the gap to the next card; the selected one takes the selection
         // fill, outlined in the accent.
