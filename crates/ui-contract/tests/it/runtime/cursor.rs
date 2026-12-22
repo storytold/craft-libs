@@ -655,7 +655,8 @@ fn the_badged_arrow_and_its_mark_are_black_edged_in_white_in_every_theme() {
                         }
                     }
                 }
-                assert!(dark > 0 && white > 0, "{light} {look:?} {size:?}: {dark} black and {white} white pixels in the mark");
+                // The outline runs along both sides of the lines, so it covers more than they do.
+                assert!(dark > 0 && white > dark, "{light} {look:?} {size:?}: {dark} black and {white} white pixels in the mark");
             }
         }
     }
