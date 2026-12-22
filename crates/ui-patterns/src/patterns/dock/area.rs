@@ -2119,7 +2119,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// ([`float_follow_ups`]).
     fn float_open(&mut self, panel: &P, action: Action<P>) {
         let scene = self.scene;
-        let then = float_follow_ups(scene.layout, &action, panel, &|panel| scene.permissions(panel));
+        // The unpruned layout is the one the action applies to: its group's active tab may be one the host hides.
+        let then = float_follow_ups(scene.unpruned, &action, panel, &|panel| scene.permissions(panel));
         self.report.actions.push(Proposed { action, then, on_root: false });
     }
 

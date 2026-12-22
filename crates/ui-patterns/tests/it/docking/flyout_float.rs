@@ -6,18 +6,21 @@
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, Workspace};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, Tracked, Validity};
-use craft_ui::docking::{DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::docking::{DockConfig, DockEvent, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 const PANEL: usize = 21;
 const OTHER: usize = 22;
+/// A panel the host hides.
+const HIDDEN: usize = 23;
 
 #[derive(PlainData)]
 struct Named;
@@ -125,18 +128,22 @@ fn a_tab_dragged_out_of_a_flyout_floats_its_panel_expanded() {
     assert_floats_open(&workspace, &events, "tab drag");
 }
 
-/// A collapsed column with one group and a flyout the host opens on `PANEL`.
-fn bound_flyout(group: Group<usize>) -> (Fixture, Held, Events) {
-    let column = Column::new(vec![group]).with_width(300.0).with_iconic(true);
+/// A collapsed column with one group of `panels`, its first tab active, and a flyout the host opens on `PANEL`. The
+/// host hides the panels other than `PANEL` and `OTHER`.
+fn bound_flyout(panels: &[usize]) -> (Fixture, Held, Events) {
+    let column = Column::new(vec![Group::new(panels.to_vec(), 0)]).with_width(300.0).with_iconic(true);
     let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![column])), Vec::new());
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let events: Events = Rc::default();
     let (held, heard, specs) = (Rc::clone(&workspace), Rc::clone(&events), Tracked::new(Named));
     let mut open = Some(PANEL);
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&PANEL), PanelKey::of(&OTHER)]));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let config = DockConfig::default().panel_menu_always(true);
-        let out = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Body, config).flyout(Bind::bound(&mut open)).show(ui);
+        let mut body = Body;
+        let area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut body, config).hide(HidePanels::Except(&keep));
+        let out = area.flyout(Bind::bound(&mut open)).show(ui);
         heard.borrow_mut().extend(out.events);
         *held.borrow_mut() = workspace;
     });
@@ -164,7 +171,7 @@ fn assert_group_floats_open(workspace: &Held, events: &Events, from: &str) {
 /// Dragging the band beside the flyout's tabs floats the group with the tab the host opened.
 #[trial]
 fn a_group_dragged_out_of_a_bound_flyout_keeps_its_shown_tab() {
-    let (mut fixture, workspace, events) = bound_flyout(Group::new(vec![OTHER, PANEL], 0));
+    let (mut fixture, workspace, events) = bound_flyout(&[OTHER, PANEL]);
     drag_group_out(&mut fixture);
     assert_group_floats_open(&workspace, &events, "band drag");
 }
@@ -172,9 +179,17 @@ fn a_group_dragged_out_of_a_bound_flyout_keeps_its_shown_tab() {
 /// The menu floats the entire group and selects the flyout's tab even when another tab was active.
 #[trial]
 fn float_group_in_a_bound_flyouts_menu_keeps_its_shown_tab() {
-    let (mut fixture, workspace, events) = bound_flyout(Group::new(vec![OTHER, PANEL], 0));
+    let (mut fixture, workspace, events) = bound_flyout(&[OTHER, PANEL]);
     pick_menu_row(&mut fixture, "Float Tab Group");
     assert_group_floats_open(&workspace, &events, "Float Tab Group row");
+}
+
+/// The group's active tab is one the host hides: the floated group still selects the flyout's tab, not the hidden one.
+#[trial]
+fn a_group_floated_from_a_flyout_selects_its_shown_tab_over_a_hidden_one() {
+    let (mut fixture, workspace, events) = bound_flyout(&[HIDDEN, PANEL, OTHER]);
+    pick_menu_row(&mut fixture, "Float Tab Group");
+    assert_group_floats_open(&workspace, &events, "Float Tab Group row beside a hidden tab");
 }
 
 /// Picks the row `name` of the flyout's panel menu.
