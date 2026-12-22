@@ -363,20 +363,29 @@ impl<'a> Container<'a> {
         if total > limit {
             return Err("Bento value exceeds the decoded-value budget".into());
         }
+        // Every range is checked before anything is copied: a refused value spends none of the caller's
+        // budget, so one bad range after large valid ones must not cost their copy each time it is read.
+        for s in &p.segs {
+            self.seg_bytes(s)?;
+        }
         let mut out = Vec::new();
         out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
         for s in &p.segs {
-            match s {
-                Seg::Imm(b) => out.extend_from_slice(b),
-                Seg::At(off, len) => {
-                    let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
-                    let b =
-                        self.data.get(start..start.checked_add(*len as usize).ok_or("bad value length")?).ok_or("a value lies outside the file")?;
-                    out.extend_from_slice(b);
-                }
-            }
+            out.extend_from_slice(self.seg_bytes(s)?);
         }
         Ok(out)
+    }
+
+    /// The bytes of one segment, refused when its range is not in the file.
+    fn seg_bytes<'s>(&'s self, seg: &'s Seg) -> Result<&'s [u8], String> {
+        match seg {
+            Seg::Imm(b) => Ok(b),
+            Seg::At(off, len) => {
+                let start = usize::try_from(*off).map_err(|_| "value offset too large")?;
+                let end = start.checked_add(*len as usize).ok_or("bad value length")?;
+                Ok(self.data.get(start..end).ok_or("a value lies outside the file")?)
+            }
+        }
     }
 
     /// The id registered for `name`, if any.
