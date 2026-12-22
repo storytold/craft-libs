@@ -683,18 +683,18 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, 
 }
 
 /// How much taller a wrapping label makes an inline face whose content is `width` wide than the face's least measure
-/// counts, which takes the label on one line at its readable least: 0 for a label that keeps to one line.
-pub(crate) fn label_growth<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, width: f32) -> f32 {
+/// counts, which takes the label on one line at its readable least: 0 for a label that keeps to one line. `icon_side`
+/// is the one `measure` takes.
+pub(crate) fn label_growth<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, icon_side: f32, width: f32) -> f32 {
     let spec = &spec.at(cx.env.get::<GroupLevel>());
     if spec.wrapped_lines().is_none() || spec.label.is_empty() {
         return 0.0;
     }
-    let icon = measured_icon(cx);
-    let trail = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon);
-    let fixed = spec.icons_width(icon, trail) + cx.gap() * spec.gaps() as f32;
+    let trail = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon_side);
+    let fixed = spec.icons_width(icon_side, trail) + cx.gap() * spec.gaps() as f32;
     let run = spec.run();
-    let one = cx.least(&run).size().y.max(icon);
-    let wrapped = cx.layout_at(&run, (width - fixed).max(0.0)).size().y.max(icon);
+    let one = cx.least(&run).size().y.max(icon_side);
+    let wrapped = cx.layout_at(&run, (width - fixed).max(0.0)).size().y.max(icon_side);
     (wrapped - one).max(0.0)
 }
 

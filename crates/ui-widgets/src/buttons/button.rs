@@ -573,7 +573,7 @@ impl Component for Button<'_> {
             if let Some(detail) = spec.detail_run().filter(|run| run.wrap == Wrap::Wrap) {
                 size.y += cx.layout_at(&detail, width).size().y - cx.least(&detail).size().y;
             }
-            size.y += face::label_growth(cx, &spec, width);
+            size.y += face::label_growth(cx, &spec, icon_side, width);
         }
         size
     }

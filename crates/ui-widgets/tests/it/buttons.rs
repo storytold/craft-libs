@@ -153,7 +153,7 @@ pub(crate) mod detail_wrapping {
 }
 
 pub(crate) mod label_wrapping {
-    use super::{Button, DELAY, Fixture, Frames, Rect, moved, vec2};
+    use super::{Button, ControlPlace, DELAY, Fixture, Frames, IconId, Rect, moved, vec2, with_env};
     use craft_behavior::Proposal;
     use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
     use craft_ui::layout_components::Row;
@@ -204,14 +204,36 @@ pub(crate) mod label_wrapping {
     fn a_wrapping_label_measures_at_a_given_width_and_its_least_height_follows_its_least_width() {
         let mut frames = Frames::new();
         frames.idle(1, |ui| {
-            let mut button = Button::new(LABEL).label_lines(3);
+            // Every word fits the least width: a wider one would end the label on its line.
+            let mut button = Button::new("Mow the lawn, feed the hens and dig up the beds").label_lines(3);
             let [ideal, unbounded, given] =
                 [Proposal::Ideal, Proposal::Width(f32::INFINITY), Proposal::Width(134.0)].map(|p| button.measure_in(ui, p));
             assert_eq!(ideal, unbounded, "an unbounded width keeps the label on one line");
             assert!(given.y > ideal.y && given.x <= 134.5, "a given width wraps the label inside it: {given:?}, one line {ideal:?}");
             let minimum = button.measure_in(ui, Proposal::Min);
             let at_width = button.measure_in(ui, Proposal::Width(minimum.x));
+            assert!(minimum.y > ideal.y, "the least width wraps the label: {minimum:?}, one line {ideal:?}");
             assert!((minimum.y - at_width.y).abs() < 0.5, "the least height follows the least width: {minimum:?}, {at_width:?}");
+        });
+    }
+
+    /// At its least a button lays its wrapping label out beside the icon its place paints: a rack paints it smaller than
+    /// a control's icon, so a label that is its own least still fits on one line.
+    #[trial]
+    fn a_wrapping_labels_least_height_counts_the_icon_its_place_paints() {
+        let mut frames = Frames::new();
+        frames.idle(1, |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ControlPlace::Rack);
+                },
+                |ui| {
+                    let mut button = Button::new("To do").icon(IconId::new("copy")).label_lines(2);
+                    let [ideal, minimum] = [Proposal::Ideal, Proposal::Min].map(|p| button.measure_in(ui, p));
+                    assert_eq!(minimum, ideal, "the label keeps to one line at its least");
+                },
+            );
         });
     }
 
