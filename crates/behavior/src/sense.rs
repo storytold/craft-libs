@@ -70,6 +70,9 @@ bitflags! {
         /// The whole wheel, taken only while a primary press on the component is captured: at rest the wheel over the
         /// shape goes to what is around it (a pad that scales what it drags).
         const WHEEL_HELD = 2097152;
+        /// Restrict `DRAG` to primary presses. A middle press can still pan the canvas beneath
+        /// the part. An explicit middle or secondary click keeps its own click sense.
+        const PRIMARY_DRAG_ONLY = 4194304;
     }
 }
 
