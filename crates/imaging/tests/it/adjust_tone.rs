@@ -456,6 +456,15 @@ fn the_picker_column_arms_by_click_and_tabs_before_the_thumbs() {
     let button = gray(&panel);
     panel.click(&button).settle();
     assert_eq!(armed.get(), None, "a click on the armed picker disarms it");
+    assert_eq!(pressed(&panel), Some(Mixed::Same(false)), "disarmed again, the button reports not pressed");
+    let group = panel.by_label(adjust.eyedroppers.as_str()).expect("the column keeps the group's name");
+    let tree = panel.tree();
+    for name in [&adjust.set_black_point, &adjust.set_gray_point, &adjust.set_white_point] {
+        let button = panel.by_label(name.as_str()).unwrap_or_else(|| panic!("the {} button", name.as_str()));
+        let inside = std::iter::successors(tree.parent_of_key(button.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node);
+        assert!(inside, "the named group holds the {} button in the access tree", name.as_str());
+        assert!(group.rect.contains_rect(button.rect), "the named group {:?} holds the {} button", group.rect, name.as_str());
+    }
 
     let mut visited = Vec::new();
     for _ in 0..12 {
@@ -511,7 +520,7 @@ fn the_unavailable_note_shows_under_the_properties_controls() {
 }
 
 /// A Properties panel narrower than the picker column and the editor's own width cuts neither: the histogram ends
-/// inside the panel and the pickers stay in it, above the histogram.
+/// inside the panel and fills its width, and the pickers stay in it, above the histogram.
 #[trial]
 fn a_narrow_properties_panel_keeps_the_levels_editor_inside_it() {
     let words = LevelsWords::default();
@@ -521,8 +530,14 @@ fn a_narrow_properties_panel_keeps_the_levels_editor_inside_it() {
     // Narrower than the histogram alone takes beside the column in a wide panel.
     let room = plot(&wide).width() * 0.6;
     let narrow = levels_with_pickers(true, false, room, &armed);
+    // A dialog in the same room shows the histogram over the panel's whole width, inset by the panel's padding.
+    let whole = plot(&levels_with_pickers(false, false, room, &armed));
     let plot = plot(&narrow);
     assert!(plot.left() >= 0.0 && plot.right() <= room, "the histogram {plot:?} stays inside a room {room} wide");
+    assert!(
+        (plot.left() - whole.left()).abs() < 1.0 && (plot.right() - whole.right()).abs() < 1.0,
+        "the histogram {plot:?} fills the narrow panel's width, as a dialog's {whole:?} does"
+    );
     for button in picker_buttons(&narrow) {
         assert!(button.left() >= 0.0 && button.right() <= room, "the picker {button:?} stays inside a room {room} wide");
         assert!(button.bottom() <= plot.top(), "the picker {button:?} lies above the histogram {plot:?}");
