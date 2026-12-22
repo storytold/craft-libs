@@ -15,7 +15,7 @@ workspace = true
 default = ["watch-events"]
 # `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion), and both systems'
 # caret blink.
-appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:craft-appkit", "dep:rustix"]
+appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:blocking", "dep:web-sys", "dep:windows", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:craft-appkit", "dep:rustix"]
 # `browser`: downloads, and the file picker and save through `rfd`.
 browser = ["js", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
 # `js`: the page's JavaScript on wasm32-unknown-unknown, for `clock` and the log's time (craft-host's
@@ -75,6 +75,8 @@ futures-lite = { version = "2", optional = true }
 async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
 async-process = { version = "2", optional = true }
+# The version async-process already pulls in: reads the settings files off the worker that hears the portal.
+blocking = { version = "1", optional = true }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
 x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
 getrandom = { version = "0.3", optional = true }

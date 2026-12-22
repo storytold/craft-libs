@@ -4195,6 +4195,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
+ "blocking",
  "clipboard-win",
  "craft-appkit",
  "craft-atomic",

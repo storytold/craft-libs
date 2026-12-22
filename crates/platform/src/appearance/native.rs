@@ -107,7 +107,8 @@ fn caret_period(object: &objc2_foundation::NSObject) -> Option<i64> {
     use objc2_foundation::{NSNumber, NSString};
     if let Some(number) = object.downcast_ref::<NSNumber>() {
         let millis = number.as_f64();
-        return millis.is_finite().then_some(millis.ceil() as i64);
+        // Rounding up would turn a negative fraction into 0, a caret that doesn't blink.
+        return (millis.is_finite() && millis >= 0.0).then_some(millis.ceil() as i64);
     }
     object.downcast_ref::<NSString>()?.to_string().parse().ok()
 }
@@ -133,6 +134,7 @@ mod tests {
         assert_eq!(caret_period(&NSNumber::new_i64(700)), Some(700));
         assert_eq!(caret_period(&NSNumber::new_i64(0)), Some(0));
         assert_eq!(caret_period(&NSNumber::new_f64(0.5)), Some(1));
+        assert_eq!(caret_period(&NSNumber::new_f64(-0.5)), None);
         assert_eq!(caret_period(&NSNumber::new_f64(f64::INFINITY)), None);
         assert_eq!(caret_period(&NSString::from_str("300")), Some(300));
         assert_eq!(caret_period(&NSString::from_str("0")), Some(0));

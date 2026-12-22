@@ -185,9 +185,11 @@ impl GnomeCaret {
         self.known.set(caret.or(self.known.get()));
         self.fill(shared, gsettings).await;
     }
-    /// Clears session answers and reads the fallback if the first attempt ends without answers.
+    /// Clears session answers and reads the fallback if the first attempt ends without answers. A fallback read still
+    /// running no longer counts: with the session's answers gone, it could replace a newer one of theirs.
     async fn ended(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
         self.portal.set(Caret::default());
+        self.fallback_read.set(self.fallback_read.get().wrapping_add(1));
         if !self.asked.replace(true) {
             self.fill(shared, gsettings).await;
         }
@@ -358,10 +360,12 @@ pub(super) async fn watch(shared: Arc<Shared>) {
     };
     zip(caret, watch_portal(&shared, &gnome_caret)).await;
 }
-/// Publishes the caret blink of the settings files now and each time the app becomes active.
+/// Publishes the caret blink of the settings files now and each time the app becomes active. The files are read on
+/// another thread, so a slow disk doesn't hold up the portal's changes.
 async fn follow_caret_files(shared: &Shared, config_home: &Path) {
     loop {
-        shared.publish_caret(caret_blink_from_files(config_home));
+        let config_home = config_home.to_path_buf();
+        shared.publish_caret(blocking::unblock(move || caret_blink_from_files(&config_home)).await);
         if shared.activated.1.recv().await.is_err() {
             return;
         }
@@ -597,23 +601,27 @@ async fn watch_connection(
             return None;
         }
     }
-    // Read after the theme is published so `wait_first` never waits for the layout.
-    match read_with(&connection, WM, LAYOUT_KEY, layout_reply).await {
+    read_after_theme(shared, gnome_caret, fallbacks, &connection, text_scale.is_none()).await;
+    follow(shared, &connection, &mut settings, &mut owners, &mut answers).await
+}
+/// Reads the settings `wait_first` never waits for, once the theme is published: the window layout, the icon theme and
+/// GNOME's caret. `scale_missing`: the portal gave no text scale, so its fallback is read too.
+async fn read_after_theme(shared: &Shared, gnome_caret: &GnomeCaret, fallbacks: &mut Fallbacks, connection: &zbus::Connection, scale_missing: bool) {
+    match read_with(connection, WM, LAYOUT_KEY, layout_reply).await {
         Some(layout) => shared.publish_layout(layout),
         None => fallbacks.layout(shared).await,
     }
-    match read_with(&connection, GNOME, ICONS_KEY, icons_reply).await {
+    match read_with(connection, GNOME, ICONS_KEY, icons_reply).await {
         Some(icons) => shared.publish_icons(icons),
         None => fallbacks.icons(shared).await,
     }
     // A portal without GNOME's keys answered nothing for the text scale either.
-    if text_scale.is_none() {
+    if scale_missing {
         fallbacks.text_scale(shared).await;
     }
     if shared.gnome {
-        gnome_caret.answered(shared, read_caret(&connection).await, gsettings_caret).await;
+        gnome_caret.answered(shared, read_caret(connection).await, gsettings_caret).await;
     }
-    follow(shared, &connection, &mut settings, &mut owners, &mut answers).await
 }
 /// Follows the settings after the first read until the portal's owner goes away or a stream ends.
 async fn follow(
@@ -780,6 +788,17 @@ mod tests {
         send_older.try_send(Caret { blink: Some(false), cycle: Some(1200) }).unwrap();
         assert_eq!(block_on(poll_once(older.as_mut())), Some(()));
         assert_eq!(caret(&shared), latest);
+
+        // The portal's own change while a read runs stands, also once its session ends.
+        let (send, answer) = async_channel::bounded(1);
+        let gsettings = async || answer.recv().await.unwrap();
+        let mut pending = std::pin::pin!(gnome_caret.fill(&shared, gsettings));
+        assert_eq!(block_on(poll_once(pending.as_mut())), None);
+        gnome_caret.changed(&shared, CARET_KEY, &Value::Bool(false));
+        block_on(gnome_caret.ended(&shared, gsettings));
+        send.try_send(Caret { blink: Some(true), cycle: Some(1600) }).unwrap();
+        assert_eq!(block_on(poll_once(pending.as_mut())), Some(()));
+        assert_eq!(caret(&shared), Some(CaretBlink::STEADY));
     }
     // The settings files are read at the start and again each time the app becomes active.
     #[test]
