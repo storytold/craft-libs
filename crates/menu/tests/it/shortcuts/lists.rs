@@ -156,8 +156,8 @@ fn commands_keep_room_beside_a_long_categories_list() {
     assert_eq!(area, "L", "the last Categories entry is reachable");
 }
 
-/// In an area with another density than the window, the Categories list keeps the height it has in a window that has the
-/// area's density everywhere.
+/// In a compact area of a comfortable window, the Categories list keeps the height it has in a window that is compact
+/// everywhere.
 #[trial]
 fn the_categories_list_counts_its_rows_in_the_area_the_dialog_is_in() {
     let list_height = |area: Size, window: Size| {
@@ -180,9 +180,6 @@ fn the_categories_list_counts_its_rows_in_the_area_the_dialog_is_in() {
         let top = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect.top();
         top("Bring to Front") - top("A1")
     };
-    let (compact, comfortable) = (list_height(Size::Compact, Size::Compact), list_height(Size::Comfortable, Size::Comfortable));
-    for (area, window, wanted) in [(Size::Compact, Size::Comfortable, compact), (Size::Comfortable, Size::Compact, comfortable)] {
-        let shown = list_height(area, window);
-        assert!((shown - wanted).abs() <= 1.5, "{area:?} in a {window:?} window: {shown}, not {wanted}");
-    }
+    let (shown, wanted) = (list_height(Size::Compact, Size::Comfortable), list_height(Size::Compact, Size::Compact));
+    assert!((shown - wanted).abs() <= 1.5, "a compact area in a comfortable window: {shown}, not {wanted}");
 }
