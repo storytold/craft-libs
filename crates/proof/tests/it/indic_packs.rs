@@ -1,0 +1,60 @@
+//! An installed Language pack doesn't change where Indic words break: the akshara rules decide,
+//! and only a pack's exception words override them (#9950).
+
+use craft_proof::ProofLang;
+use craft_proof::hyphen::{Limits, Source, hyphenate_word_in, installed_run_breaks, word_breaks_in};
+use std::path::{Path, PathBuf};
+
+struct Packs(PathBuf);
+impl Drop for Packs {
+    fn drop(&mut self) {
+        craft_proof::packs::set_packs_dir(None);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pack(dir: &Path, locale: &str, hyphenation: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("pack.toml"), format!("locale = '{locale}'\nlicence = 'MIT'\n")).unwrap();
+    std::fs::write(dir.join("hyphenation.pat"), hyphenation).unwrap();
+}
+
+/// #9950: patterns that know every letter of a Gujarati, Hindi or Tamil word and break after its
+/// virama, inside the conjunct, leave the word's breaks as they are without the pack. A pack's
+/// exception word still wins, and `installed_run_breaks` reports only those exception words. The
+/// pattern files are invented for this test.
+#[test]
+fn installed_indic_packs_keep_the_akshara_breaks() {
+    let _lock = crate::packs_lock();
+    let root = std::env::temp_dir().join(format!("craft-indic-packs-{}", std::process::id()));
+    let _packs = Packs(root.clone());
+    std::fs::create_dir_all(&root).unwrap();
+    craft_proof::packs::set_packs_dir(Some(root.clone()));
+
+    let lim = Limits::default();
+    let cases = [
+        (ProofLang::Gu, "gu", "પુસ્તક", "્1 પ ુ સ ત ક ગ જ ર ા ી \\hyphenation{ગુજ-રાતી પુસ્\u{200D}તક પુસ્\u{200D}ત-x}"),
+        (ProofLang::Hi, "hi", "विद्यार्थी", "्1 व ि द य ा र थ ी"),
+        (ProofLang::from_tag(Some("ta")), "ta", "அக்ஷரம்", "்1 அ க ஷ ர ம"),
+    ];
+    let without: Vec<_> = cases.iter().map(|(lang, _, word, _)| (hyphenate_word_in(word, &lim, *lang), word_breaks_in(word, *lang))).collect();
+    for (_, locale, _, patterns) in &cases {
+        pack(&root.join(locale), locale, patterns);
+    }
+    craft_proof::packs::reload();
+    for ((lang, _, word, _), (shown, breaks)) in cases.iter().zip(&without) {
+        assert_eq!(breaks.1, Source::Rules, "{word}");
+        assert_eq!(&hyphenate_word_in(word, &lim, *lang), shown, "{word}");
+        assert_eq!(&word_breaks_in(word, *lang), breaks, "{word}");
+        assert_eq!(installed_run_breaks(word, *lang), None, "{word}");
+    }
+
+    // The exception word, not the rules (`ગુ-જ-રા-તી`).
+    assert_eq!(word_breaks_in("ગુજરાતી", ProofLang::Gu), (vec![3], Source::Dictionary));
+    assert_eq!(installed_run_breaks("ગુજરાતી", ProofLang::Gu), Some(vec![3]));
+    // Also with a joiner in its conjunct (here: no break at all), through both entry points.
+    assert_eq!(word_breaks_in("પુસ્\u{200D}તક", ProofLang::Gu), (vec![], Source::Dictionary));
+    assert_eq!(installed_run_breaks("પુસ્\u{200D}તક", ProofLang::Gu), Some(vec![]));
+    // A run mixing the script with Latin is not a Gujarati word, even when the pack lists it.
+    assert_eq!(installed_run_breaks("પુસ્\u{200D}તx", ProofLang::Gu), None);
+}

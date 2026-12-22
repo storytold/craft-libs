@@ -16,20 +16,21 @@ use crate::contract::overlay::{PlacementChange, PlacementKind, Popup, ResizeEdge
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderEdge, HeaderParts, HeaderRegion, Inner, MeasureCx,
     Mount, NoValue, OsFiles, Outcome, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
-    WordSetCx as _,
+    WindowKeys, WordSetCx as _,
 };
 use crate::display::Icon;
 use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind, UiTokens};
 use craft_behavior::dock::DockEdge;
-use craft_behavior::{GesturePhase, IconId, Metrics, Sense};
+use craft_behavior::{GesturePhase, IconId, Metrics, Proposal, Sense};
 use craft_ui_widgets::popover::WholeWindow;
-use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
+use egui::{Event, Id, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::RefCell;
 use std::hash::Hash;
 
@@ -45,6 +46,18 @@ pub(crate) fn title_row(tokens: &UiTokens) -> f32 {
 /// title bar has beside its double arrow; the menu opens from the band.
 const ACTIONS: [HeaderAction; 1] = [HeaderAction::Close];
 
+/// The frame around a floating dock group. An app chooses the palette frame for its tool windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum FloatingGroupLook {
+    /// The theme's floating window corners and shadow.
+    #[default]
+    Window,
+    /// A square palette with a small shadow.
+    Palette,
+}
+
 /// The style of a floating group: the surface and padding come from the container, and the ring from the theme.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -57,7 +70,7 @@ pub struct FloatingGroupStyle {
 }
 
 /// The column a dock's floating window holds. The window's title row is the column's bar: it shows the column's
-/// double arrow at the end on `edge`, and a collapsed column shows against that edge of the window's rect.
+/// double arrow at its end, and a collapsed column shows against the `edge` of the window's rect.
 ///
 /// A column whose content fixes its height ([`held`](Self::held)) shows at that height whatever the rect's, and the
 /// rect keeps its own height for when the content no longer fixes it: a column collapsed to icons, and one whose
@@ -197,6 +210,15 @@ pub struct FloatingGroupOutput {
     pub collapsed_width: Option<f32>,
     /// The files dropped on the group's window that no target there took.
     pub files: Vec<OsFile>,
+    /// The key, text and clipboard events (`Key`, `Text`, `Copy`, `Cut`, `Paste`, `PasteImage`) of the group's own OS window that
+    /// nothing took this pass, for an app that runs shortcuts of its own: the key stage and the window's widgets took
+    /// theirs, and so did a command the shortcut dispatcher fired. egui hands each OS window only its own input, so
+    /// the app's main window never sees these. Empty while a component of the window has keyboard focus, and for a
+    /// group that shows in the app window, whose keys are the app window's.
+    pub forwarded_events: Vec<Event>,
+    /// The modifiers held in the window when `forwarded_events` is not empty. A clipboard event stands for its chord
+    /// without the key, so these tell Ctrl+C from the keyboard's own Copy key.
+    pub forwarded_modifiers: Option<Modifiers>,
     /// The band the group is moved by this pass, with the id of its accessibility node; `None` when it has none.
     pub grip: Option<(Rect, Id)>,
     /// The grips the group is resized by this pass, each with the edge or corner it moves and the id of its
@@ -204,7 +226,18 @@ pub struct FloatingGroupOutput {
     pub resize: Vec<(ResizeEdge, Rect, Id)>,
     /// Where `files` were dropped, in the group's layer space, when the drop session knew the pointer.
     pub files_at: Option<Pos2>,
+    /// A move of the group's window is still running after this pass: its `Begin` has been reported in `placed`, and
+    /// its `Commit` or `Cancel` has not. The passes between two steps report no `placed`.
+    pub moving: bool,
 }
+
+/// Whether a move of the group's window is running: set by its `Begin` and `Update` steps, cleared by its `Commit`
+/// or `Cancel` and by any step of a resize.
+#[derive(Clone, Copy, Default)]
+struct WindowMoving(bool);
+
+/// The memory slot of [`WindowMoving`] under the group's id.
+const GESTURE: &str = "window_gesture";
 
 impl Outcome for FloatingGroupOutput {
     type Value = NoValue;
@@ -225,7 +258,7 @@ impl Outcome for FloatingGroupOutput {
 /// - Minimized: only the title row shows, at the width of the rect, and the edges do not resize. The rect given to
 ///   `new` keeps the height the group has when restored.
 /// - Column: a dock window holds one column ([`column`](FloatingGroup::column)); its title row is the column's bar,
-///   with the double arrow at the end the window keeps to. While the column is collapsed the group shows at the
+///   with the double arrow at its end. While the column is collapsed the group shows at the
 ///   collapsed size against that edge of the rect, its title row shows no actions (the band and the double arrow;
 ///   a context request on the band opens the menu), its sides resize its width within the column's widths (reported
 ///   in [`FloatingGroupOutput::collapsed_width`]) while its height stays the icons', and the rect keeps its size. A
@@ -261,6 +294,9 @@ pub struct FloatingGroup<'a> {
     /// Whether only the title row shows.
     #[prop]
     minimized: bool,
+    /// Whether the floating window's edge grips can resize it.
+    #[prop]
+    resizable: bool,
     /// The column the window holds, whose bar the title row is.
     #[prop]
     column: Option<WindowColumn>,
@@ -278,6 +314,12 @@ pub struct FloatingGroup<'a> {
     /// column arrow and no rule under it: a quick-action strip's look.
     #[prop]
     grip: bool,
+    /// The title row is a compact band with no rule under it, as a tool strip's window shows
+    /// (`PanelSpec::compact_window`): the actions and the column's double arrow, and before them the grip mark while the
+    /// band has room for it ([`compact_band_holds_grip`](Self::compact_band_holds_grip)). The band moves the window and
+    /// opens the menu as the title row does. A [`grip`](Self::grip) title row takes precedence.
+    #[prop]
+    compact: bool,
     /// The surfaces the body paints keep to the window's rounded lower corners (`frame_surfaces`), and the window's
     /// edge is drawn again over the body, which covers it along the sides: the window reads as one rounded piece.
     #[prop]
@@ -290,6 +332,8 @@ pub struct FloatingGroup<'a> {
     /// The double arrow was declared this pass, and whether it was clicked.
     chevron_declared: bool,
     chevron: bool,
+    /// The compact band shows the grip mark this pass ([`compact_band_holds_grip`](Self::compact_band_holds_grip)).
+    band_grip: bool,
     /// The title row's height, the height above the body (`DockSizes::window_chrome`) and the layout direction, read
     /// when the group shows.
     header: f32,
@@ -355,12 +399,14 @@ impl<'a> FloatingGroup<'a> {
             limits: SizeLimits::default(),
             opacity: 1.0,
             minimized: false,
+            resizable: true,
             column: None,
             sized: Sizing::Content,
             native: None,
             menu: None,
             actions: ACTIONS.to_vec(),
             grip: false,
+            compact: false,
             rounded_body: false,
             open: Bind::given(true),
             taken: None,
@@ -368,6 +414,7 @@ impl<'a> FloatingGroup<'a> {
             toggled: false,
             chevron_declared: false,
             chevron: false,
+            band_grip: false,
             header: 0.0,
             chrome: 0.0,
             rtl: false,
@@ -384,6 +431,21 @@ impl<'a> FloatingGroup<'a> {
             files_at: None,
         }
         .label(title)
+    }
+
+    /// The script names of the window's move band and resize grips, which a dock area resolves from its host
+    /// (`DockPanels::source_key`): the body step keys the nodes of the parts it stands; without them they carry none.
+    /// The move band reports its named node only with a key to carry: a window without keys (a `PaneArea` pane) keeps
+    /// its band a bare drag part, so its title row's only buttons are its actions.
+    #[must_use]
+    pub fn keys(mut self, keys: WindowKeys) -> Self {
+        if keys.band.is_some()
+            && let Some(word) = <DockWords as craft_i18n::WordSet>::word("floatingGroup.move")
+        {
+            self.props = self.props.move_name(Label::from(word));
+        }
+        self.props = self.props.window_keys(keys);
+        self
     }
 
     /// The group is the floating window of the dock model that holds `anchor`: a move by its title starts a
@@ -420,6 +482,18 @@ impl<'a> FloatingGroup<'a> {
         self
     }
 
+    /// Whether the compact title band ([`compact`](Self::compact)) of a window `width` wide, in the scope of `ui`, has
+    /// room for the grip mark before `actions` action squares and, with `arrow`, the column's double arrow: the band's
+    /// line keeps the double arrow's square and a tight gap at its end, then the actions' squares, a control gap and
+    /// the mark.
+    pub fn compact_band_holds_grip(ui: &Ui, width: f32, actions: usize, arrow: bool) -> bool {
+        let env = Env::of(ui);
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let (row, control) = (title_row(cx.tokens), cx.control());
+        let end = if arrow { row + cx.tokens.space.gap.tight } else { 0.0 };
+        end + actions as f32 * control.height.min(row) + control.gap + control.icon <= width + 0.5
+    }
+
     /// Shows the group; `body` fills the area under the title row unless the group is minimized.
     pub fn show_group<R>(mut self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<FloatingGroupOutput, R> {
         let env = Env::of(ui);
@@ -427,25 +501,47 @@ impl<'a> FloatingGroup<'a> {
         // grip; an OS window's grips lie over its title row. The rule under the title row takes a band of its own.
         let sizes = DockSizes::style(&StyleCx::of_env(ui.ctx(), &env));
         let sizes = self.scale.map_or(sizes, |scale| sizes.at_scale(scale));
-        // A grip title row has no rule under it, so the chrome keeps no band for one.
-        (self.header, self.chrome, self.rtl) =
-            (sizes.title_row, sizes.window_chrome_ruled(self.native.is_none(), !self.grip), env.direction.is_rtl());
-        if self.grip {
+        // A grip title row and a compact one have no rule under them, so the chrome keeps no band for one.
+        let ruled = !(self.grip || self.compact);
+        (self.header, self.chrome, self.rtl) = (sizes.title_row, sizes.window_chrome_ruled(self.native.is_none(), ruled), env.direction.is_rtl());
+        if !ruled {
             self.props = self.props.header(HeaderRegion::new().band(DragBand::Move).rule(false));
         }
+        // A compact band shows the grip mark at the widths that leave it room: a window its column's content fits
+        // decides at the width the dock measured that content at.
+        let actions = if self.column.is_some_and(|column| column.collapsed.is_some()) { 0 } else { self.actions.len() };
+        self.band_grip = self.compact && Self::compact_band_holds_grip(ui, self.shown_width(), actions, self.chevron_edge().is_some());
         let mount = self.mount();
         self.props = self.props.mount(mount);
         let minimized = self.minimized;
         // The window's lower corners: its body ends at the window's foot and sides.
-        let window = UiTokens::corner(env.tokens.shape.radius.window);
+        let kind = match env.get::<FloatingGroupLook>() {
+            FloatingGroupLook::Window => SurfaceKind::Floating,
+            FloatingGroupLook::Palette => SurfaceKind::ToolPalette,
+        };
+        self.props.surface = Some(kind);
+        let window = StyleCx::of_env(ui.ctx(), &env).surface(kind).radius;
         let lower = egui::CornerRadius { nw: 0, ne: 0, sw: window.sw, se: window.se };
         let rounded = self.rounded_body;
-        let shown = self.show(ui, |ui, cx| {
+        // A group in an OS window runs its body in the window's own pass; one that fell back to a layer, or an
+        // embedded window, runs in this one, whose keys are not the window's.
+        let (viewport, native) = (ui.ctx().viewport_id(), self.native.is_some());
+        let (mut keys, mut shown_modifiers) = (Vec::new(), None);
+        let mut shown = self.show(ui, |ui, cx| {
             if rounded {
                 crate::primitives::frame_surfaces(ui, cx.rect, lower);
             }
-            (!minimized).then(|| body(ui, cx))
+            let inner = (!minimized).then(|| body(ui, cx));
+            if native && !ui.is_sizing_pass() && ui.ctx().viewport_id() != viewport {
+                keys.extend(crate::runtime::keys::leftover_events(ui.ctx()));
+                if !keys.is_empty() {
+                    shown_modifiers = Some(ui.input(|input| input.modifiers));
+                }
+            }
+            inner
         });
+        shown.output.forwarded_events = keys;
+        shown.output.forwarded_modifiers = shown_modifiers;
         Inner { output: shown.output, inner: shown.inner.flatten(), settle: shown.settle }
     }
 
@@ -462,11 +558,12 @@ impl<'a> FloatingGroup<'a> {
             None => (frame.min.x, frame.max.map_or(f32::INFINITY, |max| max.x)),
         });
         let held = self.held_rect().zip(widths);
-        let mut overlay = Overlay::floating().movable(true).resizable(!self.minimized).opacity(self.opacity).body_scroll(false);
+        let resizable = self.resizable && !self.minimized;
+        let mut overlay = Overlay::floating().movable(true).resizable(resizable).opacity(self.opacity).body_scroll(false);
         overlay = if let Some((shown, (least, most))) = held {
             // The sides resize the column's width; its content fixes its height.
             let height = shown.height();
-            let edges = if self.minimized { ResizeEdges::NONE } else { ResizeEdges::LEFT.union(ResizeEdges::RIGHT) };
+            let edges = if resizable { ResizeEdges::LEFT.union(ResizeEdges::RIGHT) } else { ResizeEdges::NONE };
             overlay.placed(shown).resize_edges(edges).size_limits(SizeLimits::new(Vec2::new(least, height), Vec2::new(most.max(least), height)))
         } else if let Some(size) = self.column.and_then(|column| column.fitted) {
             // The host turns a resize into the column's steps, and the window takes the size they make.
@@ -505,6 +602,15 @@ impl<'a> FloatingGroup<'a> {
         column.shown(rect, self.chrome, self.rtl)
     }
 
+    /// The width the window shows at: its column's content's for a window that content fits (`WindowColumn::fitted`),
+    /// else the collapsed or minimized column's, else the rect's within the panels' limits.
+    fn shown_width(&self) -> f32 {
+        match self.column.and_then(|column| column.fitted) {
+            Some(size) => size.x,
+            None => self.held_rect().unwrap_or_else(|| self.within_limits()).width(),
+        }
+    }
+
     /// The window's size limits: the body's with the chrome on top.
     fn frame_limits(&self) -> SizeLimits {
         self.limits.around(Vec2::new(0.0, self.chrome))
@@ -516,10 +622,10 @@ impl<'a> FloatingGroup<'a> {
         Rect::from_min_size(self.rect.min, self.frame_limits().clamp(self.rect.size()))
     }
 
-    /// The double arrow's square at the end of the title row the window keeps to.
+    /// The end of the title row that holds the double arrow's square. `None`: the row shows no double arrow.
     fn chevron_edge(&self) -> Option<HeaderEdge> {
-        let column = self.column.filter(|column| column.arrow.shown() && !self.grip)?;
-        Some(if column.edge == DockEdge::End { HeaderEdge::End } else { HeaderEdge::Start })
+        self.column.filter(|column| column.arrow.shown() && !self.grip)?;
+        Some(HeaderEdge::End)
     }
 }
 
@@ -565,7 +671,7 @@ impl Component for FloatingGroup<'_> {
     /// The double arrow, over the title row's surface.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if self.rounded_body {
-            ui.draw().surface_edge(cx.rect, SurfaceKind::Floating);
+            ui.draw().surface_edge(cx.rect, self.props.surface.unwrap_or(SurfaceKind::Floating));
         }
         let Some(column) = self.column.filter(|_| self.chevron_declared) else { return };
         paint_chevron(ui, column.edge, column.arrow, column.collapsed.is_none(), cx.flow.is_rtl(), &cx.words::<DockWords>());
@@ -592,6 +698,11 @@ impl Component for FloatingGroup<'_> {
         // A dock window's band double click collapses or expands its column, as a dock column's bar does.
         let collapsed = self.column.map(|column| column.collapsed.is_some());
         let iconic = collapsed.filter(|_| self.chevron || self.toggled).map(|collapsed| !collapsed);
+        let gesture = &mut cx.core.memory.shown::<WindowMoving>(sub(cx.core.id, GESTURE)).0;
+        if let Some(change) = self.placed {
+            *gesture = change.kind == PlacementKind::Move && matches!(change.phase, GesturePhase::Begin | GesturePhase::Update);
+        }
+        let moving = *gesture;
         let output = FloatingGroupOutput {
             response: cx.response.clone(),
             placed: self.placed,
@@ -600,9 +711,12 @@ impl Component for FloatingGroup<'_> {
             iconic,
             collapsed_width: self.collapsed_width,
             files: self.files,
+            forwarded_events: Vec::new(),
+            forwarded_modifiers: None,
             grip: cx.move_band(),
             resize: cx.resize_grips(),
             files_at: self.files_at,
+            moving,
         };
         native::raise(&cx.core.ctx, &output, self.raise);
         native::fade(&cx.core.ctx, &output);
@@ -611,11 +725,10 @@ impl Component for FloatingGroup<'_> {
 }
 
 impl Container for FloatingGroup<'_> {
-    /// The double arrow's square at the end of the title row the window keeps to.
+    /// The double arrow's square at the end of the title row.
     fn header_parts(&self, _: &MeasureCx<'_, Self>) -> HeaderParts {
         match self.chevron_edge() {
-            Some(HeaderEdge::End) => HeaderParts::NONE.end(self.header),
-            Some(_) => HeaderParts::NONE.start(self.header),
+            Some(_) => HeaderParts::NONE.end(self.header),
             None => HeaderParts::NONE,
         }
     }
@@ -642,7 +755,13 @@ impl Container for FloatingGroup<'_> {
             return;
         }
         let actions = if collapsed { &[][..] } else { &self.actions[..] };
-        let shown = TitleRow::new("").strength(HeaderStrength::Bar).actions(actions.iter().copied()).show(ui);
+        // A compact band with room for the grip mark keeps that room before its actions and shows the mark there.
+        let mut grip = self.band_grip.then(|| Icon::new(IconSpec::svg(IconId::new("grip"))).label(cx.words::<DockWords>().move_window.clone()));
+        let side = grip.as_mut().map_or(0.0, |grip| grip.measure_in(ui, Proposal::Ideal).x);
+        let shown = TitleRow::new("").strength(HeaderStrength::Bar).actions(actions.iter().copied()).end_room(side).show(ui);
+        if let (Some(grip), Some(room)) = (grip, shown.room) {
+            let _ = grip.show_at(ui, Rect::from_center_size(room.center(), Vec2::splat(side.min(room.width()).min(room.height()))));
+        }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
             self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone());

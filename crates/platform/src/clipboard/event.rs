@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::backend::ClipboardBackend;
-use super::convert::{parse_uri_list, rgba8_image};
-use super::types::{BITMAP, ClipboardError, ClipboardImage, Flavor, RGBA8, URI_LIST};
+use super::convert::{copied_files, rgba8_image};
+use super::types::{BITMAP, ClipboardError, ClipboardImage, Flavor, GNOME_COPIED_FILES, RGBA8, URI_LIST};
 
 /// A clipboard fed by the app from paste events: the browser's (its Paste event carries text,
 /// pictures and files; a page can't read the clipboard on its own) and any host that delivers
@@ -109,12 +109,16 @@ impl ClipboardBackend for EventClipboard {
         Ok(Some(image))
     }
 
-    // new: an offered text/uri-list, one file:// URI per line
+    // new: an offered text/uri-list, one file:// URI per line, or GNOME Files' own list
     fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        let Some(flavor) = self.offered(&[URI_LIST]) else { return Ok(None) };
-        let files = parse_uri_list(&String::from_utf8_lossy(&flavor.data));
+        let uri_list = self.offered(&[URI_LIST]).map(|flavor| flavor.data.as_slice());
+        let gnome = self.offered(&[GNOME_COPIED_FILES]).map(|flavor| flavor.data.as_slice());
+        if uri_list.is_none() && gnome.is_none() {
+            return Ok(None);
+        }
+        let files = copied_files(uri_list, gnome, limit);
         if files.len() > limit {
-            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+            return Err(ClipboardError::TooManyFiles { limit });
         }
         Ok((!files.is_empty()).then_some(files))
     }

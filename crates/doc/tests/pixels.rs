@@ -5,7 +5,7 @@
 use super::common;
 
 use common::{store, zip};
-use craft_doc::{LayerPixels, Limits, Samples, pcraft_layer_rgba};
+use craft_doc::{Error, LayerPixels, Limits, Samples, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel};
 
 const TILE: usize = 256;
 
@@ -77,6 +77,31 @@ fn read(bytes: &[u8], path: &[usize]) -> LayerPixels {
     pcraft_layer_rgba(bytes, path, &Limits::default()).unwrap().unwrap()
 }
 
+#[test]
+fn layer_pixels_can_cancel_during_canvas_assembly() {
+    use std::cell::Cell;
+
+    let surface = surface("Rgb", "U8", false, &[12, 34, 56], &[]);
+    let layer = layer(&raster(&surface), None);
+    let small = bundle(1, 1, "Rgb", std::slice::from_ref(&layer), &[]);
+    let large = bundle(1024, 1024, "Rgb", &[layer], &[]);
+    let limits = Limits::default();
+    let polls = Cell::new(0);
+    let small_result = pcraft_layer_rgba_with_cancel(&small, &[0], &limits, &|| {
+        polls.set(polls.get() + 1);
+        false
+    });
+    assert_eq!(small_result, pcraft_layer_rgba(&small, &[0], &limits));
+
+    let stop_after = polls.get() + 4;
+    polls.set(0);
+    let canceled = pcraft_layer_rgba_with_cancel(&large, &[0], &limits, &|| {
+        polls.set(polls.get() + 1);
+        polls.get() >= stop_after
+    });
+    assert_eq!(canceled, Err(Error::Cancelled));
+}
+
 fn u8s(s: &Samples) -> &[u8] {
     match s {
         Samples::U8(v) => v,
@@ -105,11 +130,24 @@ fn eight_bit_tiles_land_on_the_canvas_and_missing_tiles_hold_the_default_pixel()
     assert_eq!((p.width, p.height, p.rgba.len()), (300, 260, 300 * 260 * 4));
     assert_eq!(rgba_at(&p, 0, 0), [0, 0, 7, 255]);
     assert_eq!(rgba_at(&p, 255, 3), [255, 3, 7, 255]);
+    assert_eq!(rgba_at(&p, 255, 255), [255, 255, 7, 255]);
     assert_eq!(rgba_at(&p, 256, 0), [10, 20, 30, 40]);
     assert_eq!(rgba_at(&p, 0, 256), [10, 20, 30, 40]);
     assert_eq!(rgba_at(&p, 299, 259), [200, 100, 50, 128]);
     assert_eq!(rgba_at(&p, 256, 256), [200, 100, 50, 128]);
     assert_eq!(p.mask, None);
+}
+
+#[test]
+fn a_tile_one_decoded_byte_over_its_size_is_refused() {
+    let mut tile = solid(&[1, 2, 3, 4]);
+    tile.push(0);
+    let s = surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&tile))]);
+    let file = bundle(256, 256, "Rgb", &[layer(&raster(&s), None)], &[&tile]);
+    assert!(matches!(
+        pcraft_layer_rgba(&file, &[0], &Limits::default()),
+        Err(craft_doc::Error::Malformed(message)) if message.contains("more than 262144 bytes")
+    ));
 }
 
 #[test]

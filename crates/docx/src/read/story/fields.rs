@@ -25,6 +25,11 @@ fn is_range_instr(instr: &str) -> bool {
     crate::read::is_toc(instr) || instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
 }
 
+/// `ASK` and `SET` only assign text to a bookmark: their result is never shown (ECMA-376 §17.16.5.4, §17.16.5.60).
+fn shows_nothing(instr: &str) -> bool {
+    instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("ASK") || name.eq_ignore_ascii_case("SET"))
+}
+
 /// Whether a cached result mixes a symbol (`w:sym`, in a font of its own) with ordinary text.
 /// One run's text can't hold both: written with the symbol's font, the text and an ordinary
 /// `w:noBreakHyphen` or `w:softHyphen` next to it go out as symbols in that font; written with the
@@ -87,7 +92,9 @@ impl Reader<'_> {
         f.phase = Phase::Result;
         if !f.spilled && !nested_in_instr && is_range_instr(&f.instr) {
             f.range = true;
-            let (obj, props) = (InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, f.props.clone());
+            let obj =
+                InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: std::mem::take(&mut f.form) };
+            let props = f.props.clone();
             self.emit_obj(sc, pb, obj, &props);
         }
     }
@@ -106,9 +113,19 @@ impl Reader<'_> {
         if f.spilled {
             return;
         }
-        if f.phase == Phase::Instr && !nested_in_instr && is_range_instr(&f.instr) {
+        // A `HYPERLINK` field with no result has no characters to carry its link (LibreOffice writes a link to
+        // an anchor in another file this way, with the link's text after the field). Keep it as an empty range
+        // too, so the field stays in the document and is saved again.
+        let empty_link =
+            !nested_in_instr && hyperlink_target(&f.instr).is_some() && f.buf.iter().all(|(it, _)| matches!(it, Item::Text(t) if t.is_empty()));
+        if (f.phase == Phase::Instr && !nested_in_instr && is_range_instr(&f.instr)) || empty_link {
             // A range field with no result yet.
-            self.emit_obj(sc, pb, InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
+            self.emit_obj(
+                sc,
+                pb,
+                InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: f.form },
+                &f.props,
+            );
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
@@ -145,10 +162,25 @@ impl Reader<'_> {
         // So does a symbol next to ordinary text ([`symbols_mixed`]) in literal text: each piece
         // keeps its own font.
         let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
-        let framed = f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some()));
+        // A uniform result needs one formatting revision; a mix needs independent runs.
+        let mixed_format_changes = f.buf.windows(2).any(|pair| pair[0].1.fmt_change != pair[1].1.fmt_change);
+        // A text result keeps no run properties of its own: a break clearing floats keeps its run,
+        // except in a result that is never shown, which a range would put in the visible text.
+        let clearing_break = !shows_nothing(&f.instr) && f.buf.iter().any(|(_, p)| p.break_clear.is_some());
         let mixed_symbols = crate::is_literal_text(&f.instr, &f.form) && symbols_mixed(&f.buf, &props);
-        if !nested_in_instr && (tracked_inside || framed || mixed_symbols) {
-            self.emit_obj(sc, pb, InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
+        if !nested_in_instr
+            && (tracked_inside
+                || mixed_format_changes
+                || clearing_break
+                || mixed_symbols
+                || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
+        {
+            self.emit_obj(
+                sc,
+                pb,
+                InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: f.form },
+                &f.props,
+            );
             for (it, p) in f.buf {
                 match it {
                     Item::Text(t) => self.emit_text(sc, pb, &t, &p),

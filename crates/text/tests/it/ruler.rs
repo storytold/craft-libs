@@ -3,8 +3,10 @@
 
 use craft_behavior::GesturePhase;
 use craft_text::ui::DocUnit;
-use craft_text::ui::ruler::{GapDrag, GapEdge, RulerItem, RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
-use craft_theme::ComponentSet;
+use craft_text::ui::ruler::{
+    GapDrag, GapEdge, ParagraphModel, RulerItem, RulerNumbers, RulerValues, TabAlign, TabLeader, TabStop, TextRuler, TextRulerWords,
+};
+use craft_theme::{ComponentSet, Size};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::Rulers;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _};
@@ -50,6 +52,109 @@ fn the_ruler_is_one_tab_stop_whose_page_keys_pick_and_arrows_move() {
     assert_eq!(focused(&fixture, &labels), Some("Hanging Indent"), "Right keeps the focus on the marker");
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
     assert_eq!(focused(&fixture, &labels), Some("After"), "Tab leaves the ruler: its markers and stops are one stop");
+}
+
+/// A marker's press area is a least size, centred on the drawn marker, and the strip is taller than a Caption line.
+#[trial]
+fn markers_press_areas_are_at_least_the_grab_size_and_the_strip_is_taller_than_a_caption_line() {
+    let values = Rc::new(RefCell::new(RulerValues { stops: vec![TabStop::new(72.0, TabAlign::Left, TabLeader::None)], ..Default::default() }));
+    let mut fixture = Fixture::new(move |ui| {
+        TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), 300.0).show(ui);
+    });
+    fixture.idle(4);
+    let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard);
+    let grab = tokens.size.hit.grab;
+    for name in ["First Line Indent", "Hanging Indent"] {
+        let rect = fixture.by_label(name).expect("the marker is a part").rect;
+        assert!(rect.width() >= grab && rect.height() >= grab, "{name} is {:?}, less than {grab} px", rect.size());
+    }
+    assert!(ruler_rect(&fixture).height() > tokens.typography.get(craft_ui::style::TypeRole::Caption).line_height);
+}
+
+/// The model controls the selector's cycle and the one list used by paint, parts, hits and keyboard focus.
+#[trial]
+fn a_text_box_ruler_cycles_four_kinds_and_has_neither_the_right_marker_nor_its_part() {
+    let model = Rc::new(Cell::new(ParagraphModel::Document));
+    let kind = Rc::new(Cell::new(TabAlign::Left));
+    let values = Rc::new(RefCell::new(RulerValues { left_indent: 35.0, first_line_indent: 20.0, right_indent: 80.0, ..Default::default() }));
+    let corner = Rc::new(Cell::new(None::<egui::Rect>));
+    let words = Rc::new(RefCell::new(None::<std::sync::Arc<TextRulerWords>>));
+    let discard = Rc::new(Cell::new(false));
+    let (shown_model, shown_kind, shown_values) = (model.clone(), kind.clone(), values.clone());
+    let (shown_corner, shown_words, shown_discard) = (corner.clone(), words.clone(), discard.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if shown_discard.take() {
+            ui.ctx().request_discard("the selector release reruns its frame");
+        }
+        *shown_words.borrow_mut() = Some(craft_ui::runtime::env::Env::of(ui).words::<TextRulerWords>());
+        let stage = craft_ui::testing::stage(ui);
+        let (strip, _, corner) = Rulers::strips(ui, stage);
+        shown_corner.set(Some(corner));
+        let out = TextRuler::new("Ruler", Bind::bound(&mut *shown_values.borrow_mut()), 300.0)
+            .model(shown_model.get())
+            .kind(shown_kind.get())
+            .corner(corner)
+            .scale(1.0)
+            .show_at(ui, strip.union(corner));
+        if let Some(next) = out.kind {
+            shown_kind.set(next);
+        }
+    });
+    fixture.settle();
+    let words = words.borrow().clone().unwrap();
+    let right = fixture.by_label(words.right_indent.as_str()).expect("the document model has a right marker").rect;
+    let has_triangle = |shapes: Vec<egui::Shape>| {
+        shapes.iter().any(|shape| match shape {
+            egui::Shape::Path(path) => path.closed && path.points.len() == 3 && path.points.iter().all(|point| right.contains(*point)),
+            _ => false,
+        })
+    };
+    assert!(has_triangle(fixture.frame_shapes()), "the document's right marker is painted");
+    let click_corner = |fixture: &mut Fixture, back: bool| {
+        let at = corner.get().unwrap().center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![if back { pointer::secondary(at, true) } else { pointer::press(at) }]);
+        discard.set(true);
+        fixture.frame(vec![if back { pointer::secondary(at, false) } else { pointer::release(at) }]).settle();
+    };
+    for expected in [TabAlign::Center, TabAlign::Right, TabAlign::Decimal, TabAlign::Bar, TabAlign::Left] {
+        click_corner(&mut fixture, false);
+        assert_eq!(kind.get(), expected, "the document cycle includes the bar");
+    }
+
+    model.set(ParagraphModel::TextBox);
+    fixture.settle();
+    assert!(fixture.by_label(words.right_indent.as_str()).is_none(), "the right-indent accessibility part is absent");
+    assert!(!has_triangle(fixture.frame_shapes()), "the right triangle is absent too");
+    let labels = [words.first_line_indent.as_str(), words.hanging_indent.as_str(), words.left_indent.as_str()];
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture, &labels), Some(labels[0]));
+    for expected in [labels[1], labels[2], labels[2]] {
+        fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        assert_eq!(focused(&fixture, &labels), Some(expected), "Page Down stops after the left box");
+    }
+    for expected in [TabAlign::Center, TabAlign::Right, TabAlign::Decimal, TabAlign::Left] {
+        click_corner(&mut fixture, false);
+        assert_eq!(kind.get(), expected, "the text-box cycle wraps before the bar");
+    }
+    for expected in [TabAlign::Decimal, TabAlign::Right, TabAlign::Center, TabAlign::Left] {
+        click_corner(&mut fixture, true);
+        assert_eq!(kind.get(), expected, "the secondary button reverses the same cycle");
+    }
+    for back in [false, true] {
+        kind.set(TabAlign::Bar);
+        fixture.settle();
+        click_corner(&mut fixture, back);
+        assert_eq!(kind.get(), TabAlign::Left, "an unlisted kind starts at the first in either direction");
+    }
+    let before = values.borrow().clone();
+    fixture.click_at(right.center()).settle();
+    assert_eq!(values.borrow().right_indent, before.right_indent, "the old marker's position cannot edit the right indent");
+    assert!(values.borrow().stops.len() > before.stops.len(), "that position is bare strip and places a stop");
+    model.set(ParagraphModel::Document);
+    fixture.settle();
+    assert!(fixture.by_label(words.right_indent.as_str()).is_some());
+    assert!(has_triangle(fixture.frame_shapes()));
 }
 
 /// While a column border drag runs, holding Alt writes the widths of the columns between the borders.
@@ -270,6 +375,41 @@ fn ruler_numbers_skip_margins_and_markers_thin_out_mirror_for_rtl_and_keep_clear
     }
 }
 
+/// Document numbers count from a zero ahead of the column (a slide's edge) across the whole strip: numbers stand in
+/// the margins too, and the number at the column's start edge is the zero's distance, not 0.
+#[trial]
+fn document_numbers_count_from_the_zero_across_the_whole_strip() {
+    const ORIGIN: f32 = 150.0;
+    const WIDTH: f32 = 150.0;
+    let show = |numbers: RulerNumbers| {
+        let values = Rc::new(RefCell::new(RulerValues::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let stage = craft_ui::testing::stage(ui);
+            let (strip, _, _) = Rulers::strips(ui, stage);
+            TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), WIDTH)
+                .unit(DocUnit::new(UnitKind::Inches, 96.0))
+                .origin(strip.min.x + ORIGIN)
+                .scale(1.0)
+                .numbers(numbers)
+                .show_at(ui, strip);
+        });
+        fixture.settle();
+        fixture
+    };
+    let in_margins = |fixture: &Fixture| {
+        let ruler = ruler_rect(fixture);
+        numbers(fixture).iter().filter(|number| number.max.x < ruler.min.x + ORIGIN || number.min.x > ruler.min.x + ORIGIN + WIDTH).count()
+    };
+    assert_eq!(in_margins(&show(RulerNumbers::Column)), 0, "column numbers stay in the column");
+    // The zero at the strip's start, the column's origin ahead of the column.
+    let document = show(RulerNumbers::document(ORIGIN));
+    assert!(in_margins(&document) > 0, "document numbers stand in the margins too");
+    let labels = |fixture: &Fixture| -> Vec<f64> { fixture.texts().iter().filter_map(|text| text.text.trim().parse::<f64>().ok()).collect() };
+    let column_top = labels(&show(RulerNumbers::Column)).into_iter().fold(0.0, f64::max);
+    let document_top = labels(&document).into_iter().fold(0.0, f64::max);
+    assert!(document_top > column_top, "the numbers count from the zero, past the column's own width: {document_top} against {column_top}");
+}
+
 /// A ruler cut to an extent (a page's x range) paints its ticks over that extent only: the tick rule's labelled step
 /// beyond each end stays off the strip, as nothing of the ruler shows past the page.
 #[trial]
@@ -392,6 +532,37 @@ fn a_tab_stop_gesture_is_primary_only_cancellable_and_a_drag_off_the_ruler_clear
     let at = stop(&fixture);
     fixture.drag_at(at, Vec2::new(0.0, 80.0));
     assert!(values.borrow().stops.is_empty(), "a release well away from the strip clears the stop");
+}
+
+/// A double click on a stop asks for the Tabs dialog; a second press that goes on to drag the stop moves it and asks
+/// for no dialog.
+#[trial]
+fn a_double_click_on_a_stop_opens_the_tabs_dialog_and_a_double_press_that_drags_does_not() {
+    let ruler = || {
+        let values = Rc::new(RefCell::new(RulerValues { stops: vec![TabStop::new(100.0, TabAlign::Left, TabLeader::None)], ..Default::default() }));
+        let opened = Rc::new(Cell::new(false));
+        let (shown, seen) = (values.clone(), opened.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = TextRuler::new("Ruler", Bind::bound(&mut *shown.borrow_mut()), 300.0).scale(1.0).show(ui);
+            seen.set(seen.get() || out.open_tabs_dialog);
+        });
+        fixture.settle();
+        (fixture, values, opened)
+    };
+
+    let (mut fixture, values, opened) = ruler();
+    let stop = stop_centres(&fixture)[0];
+    let first = values.borrow().clone();
+    fixture.click_at(stop).click_at(stop).settle();
+    assert!(opened.get(), "a double click on a stop opens the Tabs dialog");
+    assert_eq!(*values.borrow(), first, "a double click moves no stop");
+
+    let (mut fixture, values, opened) = ruler();
+    let stop = stop_centres(&fixture)[0];
+    let first = values.borrow().clone();
+    fixture.click_at(stop).drag_at(stop, Vec2::new(24.0, 0.0)).settle();
+    assert_ne!(*values.borrow(), first, "the second press dragged the stop");
+    assert!(!opened.get(), "a double press that drags opens no dialog");
 }
 
 /// What one frame of a page-wide ruler painted: its strip, its tick marks and its numbers.
@@ -523,4 +694,132 @@ fn a_component_set_change_restyles_the_ruler_in_one_pass_and_then_rests() {
     fixture.idle(1);
     assert_eq!(fixture.passes(), 1);
     assert!(!fixture.repaint_requested(), "an idle frame after the change asks for no repaint");
+}
+
+/// The corner selector's mark stands well inside its box at both densities, whatever the kind, and each kind draws its own.
+#[trial]
+fn the_corner_tab_selector_mark_stands_well_inside_its_box_and_differs_per_kind() {
+    // Clear air each side of the mark in points: the old Left/Right mark left under 3, the pre-port one about 4.
+    const INSET: f32 = 3.5;
+    // The mark is at least this share of the box tall, so its stem reads.
+    const STEM: f32 = 0.3;
+    for density in [Size::Compact, Size::Comfortable] {
+        let mut marks = Vec::new();
+        for kind in [TabAlign::Left, TabAlign::Center, TabAlign::Right, TabAlign::Decimal, TabAlign::Bar] {
+            let values = Rc::new(RefCell::new(RulerValues::default()));
+            let corner_at: Rc<RefCell<Option<egui::Rect>>> = Rc::new(RefCell::new(None));
+            let seen = corner_at.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let stage = craft_ui::testing::stage(ui);
+                let (top, _, corner) = Rulers::strips(ui, stage);
+                *seen.borrow_mut() = Some(corner);
+                TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), 300.0)
+                    .kind(kind)
+                    .corner(corner)
+                    .scale(1.0)
+                    .show_at(ui, top.union(corner));
+            });
+            fixture.density(density);
+            fixture.settle();
+            let shapes = fixture.frame_shapes();
+            let corner = corner_at.borrow().expect("the ruler showed");
+            let boxed = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.corner_radius != egui::CornerRadius::ZERO && corner.contains_rect(r.rect) => Some(r.rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{kind:?}: a rounded box in the corner"));
+            let mut mark: Vec<egui::Rect> =
+                shapes.iter().map(egui::Shape::visual_bounding_rect).filter(|r| r.is_finite() && boxed.contains_rect(*r) && *r != boxed).collect();
+            assert!(!mark.is_empty(), "{density:?} {kind:?}: a mark is painted");
+            let all = mark.iter().fold(mark[0], |a, r| a.union(*r));
+            let inset = (all.min - boxed.min).min(boxed.max - all.max).min_elem();
+            assert!(all.height() >= STEM * boxed.height(), "{density:?} {kind:?}: the mark {all:?} is too short for the box {boxed:?}");
+            if kind == TabAlign::Decimal {
+                let dot = shapes.iter().find_map(|shape| {
+                    matches!(shape, egui::Shape::Circle(_)).then(|| shape.visual_bounding_rect()).filter(|r| boxed.contains_rect(*r))
+                });
+                let dot = dot.expect("a decimal mark has a dot");
+                for other in mark.iter().filter(|r| **r != dot) {
+                    let gap = (other.min.x - dot.max.x).max(dot.min.x - other.max.x).max(other.min.y - dot.max.y).max(dot.min.y - other.max.y);
+                    assert!(gap >= 0.5, "{density:?}: the dot {dot:?} is clear of the stroke {other:?} (gap {gap})");
+                }
+            }
+            assert!(inset >= INSET, "{density:?} {kind:?}: the mark {all:?} stands only {inset} inside the box {boxed:?}");
+            mark.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(a.min.y.total_cmp(&b.min.y)));
+            marks.push(mark.iter().map(|r| format!("{:.1?} {:.1?}", r.min - boxed.min, r.size())).collect::<Vec<_>>());
+        }
+        for (i, a) in marks.iter().enumerate() {
+            assert!(marks.iter().skip(i + 1).all(|b| a != b), "{density:?}: each kind paints a distinct mark: {marks:?}");
+        }
+    }
+}
+
+/// A corner the caller clips to no more than the tight gap leaves the selector no room: it is not painted, a click there
+/// does not cycle the kind and no button is announced. The whole corner does all three, so painting, the press and the
+/// accessibility node agree.
+#[trial]
+fn a_corner_clipped_to_the_tight_gap_is_neither_painted_nor_clickable_nor_announced() {
+    // The share of the tight gap the caller leaves of the corner's width; `None` leaves the whole corner.
+    let keep = Rc::new(Cell::new(None::<f32>));
+    let kind = Rc::new(Cell::new(TabAlign::Left));
+    let values = Rc::new(RefCell::new(RulerValues::default()));
+    let corner_at = Rc::new(Cell::new(None::<egui::Rect>));
+    let words = Rc::new(RefCell::new(None::<std::sync::Arc<TextRulerWords>>));
+    let discard = Rc::new(Cell::new(false));
+    let (shown_keep, shown_kind, shown_corner, shown_words, shown_discard) =
+        (keep.clone(), kind.clone(), corner_at.clone(), words.clone(), discard.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if shown_discard.take() {
+            ui.ctx().request_discard("the selector release reruns its frame");
+        }
+        let tight = {
+            let env = craft_ui::runtime::env::Env::of(ui);
+            *shown_words.borrow_mut() = Some(env.words::<TextRulerWords>());
+            env.tokens.space.gap.tight
+        };
+        let stage = craft_ui::testing::stage(ui);
+        let (strip, _, corner) = Rulers::strips(ui, stage);
+        let mut band = strip.union(corner);
+        // The caller's rect cuts the corner down to a sliver beside the strip.
+        if let Some(share) = shown_keep.get() {
+            if corner.center().x < strip.center().x {
+                band.min.x = corner.max.x - share * tight;
+            } else {
+                band.max.x = corner.min.x + share * tight;
+            }
+        }
+        shown_corner.set(Some(corner.intersect(band)));
+        let out =
+            TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), 300.0).kind(shown_kind.get()).corner(corner).scale(1.0).show_at(ui, band);
+        if let Some(next) = out.kind {
+            shown_kind.set(next);
+        }
+    });
+    for share in [None, Some(1.0), Some(0.5)] {
+        keep.set(share);
+        kind.set(TabAlign::Left);
+        fixture.settle();
+        let corner = corner_at.get().expect("the ruler showed");
+        assert!(corner.is_positive(), "{share:?}: the clipped corner is still there");
+        // The corner's own fill is a plain rect over it; anything else inside it is the selector's box or mark.
+        let painted = fixture.frame_shapes().iter().any(|shape| {
+            let bounds = shape.visual_bounding_rect();
+            !matches!(shape, egui::Shape::Rect(r) if r.corner_radius == egui::CornerRadius::ZERO)
+                && bounds.is_finite()
+                && corner.contains_rect(bounds)
+        });
+        let words = words.borrow().clone().expect("the ruler showed");
+        let announced = fixture.by_label(&words.tab_selector.fill(&[("kind", words.left_tab.as_str())])).is_some();
+        let at = corner.center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at)]);
+        discard.set(true);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        let cycled = kind.get() != TabAlign::Left;
+        assert_eq!(painted, share.is_none(), "{share:?}: the selector is painted only in the whole corner");
+        assert_eq!(cycled, painted, "{share:?}: a click cycles the kind exactly where the selector is painted");
+        assert_eq!(announced, painted, "{share:?}: the selector is announced exactly where it is painted");
+    }
 }
