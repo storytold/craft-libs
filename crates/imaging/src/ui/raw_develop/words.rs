@@ -92,6 +92,9 @@ craft_ui::words! {
         /// The title's subject with several raws selected; `{name}` the raw shown, `{k}` how many are selected,
         /// `{count}` how many raws the filmstrip holds.
         title_selected: template "rawDevelop.titleSelected" = "{name} ({k}/{count} Selected)";
+        /// The title's subject with the raw's format after it; `{subject}` the name with its place or the selection
+        /// count, `{format}` the raw's file extension in capitals.
+        title_format: template "rawDevelop.titleFormat" = "{subject} - {format}";
         /// The announcement when the selection in the filmstrip changes; `{k}` how many raws are selected, `{count}`
         /// how many the filmstrip holds.
         selected_count: template "rawDevelop.selectedCount" = "{k} of {count} selected";
