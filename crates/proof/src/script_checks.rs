@@ -117,7 +117,8 @@ fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
 /// neither, for those of the word as typed.
 fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
     let in_user = |w: &str| crate::in_user_dictionary(&w.to_lowercase());
-    let variants = variants && !forbids_spelling(script, d, w);
+    // A direct dictionary hit must respect a ban on the same spelling in another encoding too.
+    let allowed = !forbids_spelling(script, d, w);
     let by_variant = |x: &str| {
         let read = d.normalize(x);
         let slip = (script.is_slip)(&read);
@@ -126,7 +127,7 @@ fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
         let listed = |v: &str| d.check(v) && !forbids_spelling(script, d, v);
         (script.variants)(&read).iter().any(|v| listed_read(v)) || (script.variants)(x).iter().any(|v| in_user(v) || (!slip && listed(v)))
     };
-    let spelled = |x: &str| d.check(x) || in_user(x) || (variants && by_variant(x));
+    let spelled = |x: &str| (allowed && d.check(x)) || in_user(x) || (allowed && variants && by_variant(x));
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
 }
 

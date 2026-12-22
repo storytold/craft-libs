@@ -82,6 +82,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forbidden_nukta_encoding_overrides_the_other_listed_encoding() {
+        let composed = "\u{095B}रा";
+        let decomposed = "ज\u{093C}रा";
+        for (listed, forbidden) in [(composed, decomposed), (decomposed, composed)] {
+            let dic = format!("3\n{listed}\n{forbidden}/F\nजरा\n");
+            let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &dic, &[]).unwrap();
+            assert!(!is_correct_with(&d, listed), "{listed:?}");
+            assert!(!is_correct_with(&d, forbidden), "{forbidden:?}");
+            assert!(is_correct_with(&d, "जरा"));
+        }
+    }
+
+    #[test]
     fn dictionary_lookup_accepts_hindi_file_names() {
         let dir = std::env::temp_dir().join(format!("wordcraft-hi-aliases-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
