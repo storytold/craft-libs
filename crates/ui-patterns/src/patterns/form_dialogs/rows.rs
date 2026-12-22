@@ -184,6 +184,7 @@ pub struct ParamRows<'a> {
     preview_colors: &'a [(String, Srgba)],
     drawn_colors: Option<&'a DrawnColors>,
     field_refusals: &'a [(String, Label)],
+    focus_row: Option<&'a str>,
     sliders: SliderFieldLayout,
     after_slider: AfterSlider,
     labels: Option<LabelScheme>,
@@ -221,6 +222,7 @@ impl<'a> ParamRows<'a> {
             preview_colors: &[],
             drawn_colors: None,
             field_refusals: &[],
+            focus_row: None,
             sliders: SliderFieldLayout::Inline,
             after_slider: AfterSlider::Stay,
             labels: None,
@@ -290,6 +292,13 @@ impl<'a> ParamRows<'a> {
         self
     }
 
+    /// Moves the focus to the control of the row `key` in this pass, as after a refusal of its value. Give it in one pass
+    /// only: a later pass takes the focus back. A key no shown row has, and a disabled row, leave the focus where it is.
+    pub fn focus_row(mut self, key: &'a str) -> Self {
+        self.focus_row = Some(key);
+        self
+    }
+
     /// The state of the Random button's sequence: each press reads it and writes the next.
     pub fn seed(mut self, seed: Bind<'a, u64>) -> Self {
         self.seed = Some(seed);
@@ -349,6 +358,7 @@ impl<'a> ParamRows<'a> {
             preview_colors,
             drawn_colors,
             field_refusals,
+            focus_row,
             sliders,
             after_slider,
             labels,
@@ -367,6 +377,7 @@ impl<'a> ParamRows<'a> {
         pass.previews = preview_colors;
         pass.drawn = drawn_colors;
         pass.refusals = field_refusals;
+        pass.focus = focus_row;
         pass.sliders = sliders;
         pass.after_slider = after_slider;
         pass.radios = radios;
@@ -520,6 +531,8 @@ struct Pass<'p> {
     drawn: Option<&'p DrawnColors>,
     /// The values the host refuses, by row key (`ParamRows::field_refusals`).
     refusals: &'p [(String, Label)],
+    /// The row to focus, by its key (`ParamRows::focus_row`).
+    focus: Option<&'p str>,
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
     /// What takes focus when a range row's slider is released (`ParamRows::after_slider`).
@@ -755,6 +768,7 @@ impl<'p> Pass<'p> {
             previews: &[],
             drawn: None,
             refusals: &[],
+            focus: None,
             sliders: SliderFieldLayout::Inline,
             after_slider: AfterSlider::Stay,
             radios: RadioLayout::Line,
@@ -1060,6 +1074,7 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
+        let wants_focus = self.focus == Some(line.key);
         if self.access_keys {
             // The row takes its place before the rows nested in its control (a radio option's), and focus on a nested
             // row is that row's.
@@ -1070,6 +1085,9 @@ impl<'p> Pass<'p> {
             if stops.focused && self.focused_row.is_none() {
                 self.focused_row = Some(at);
             }
+            if let Some(target) = stops.first.filter(|_| wants_focus) {
+                crate::runtime::focus::request(&ctx, target);
+            }
             let scope = Env::of(ui);
             if let Some((letter, _)) = param.access().filter(|_| line.enabled && scope.enabled && !scope.read_only) {
                 let check = match param.kind {
@@ -1077,6 +1095,12 @@ impl<'p> Pass<'p> {
                     _ => None,
                 };
                 self.keyed.push(Keyed { letter: letter.to_ascii_uppercase(), param: param.clone(), at, first: stops.first, check });
+            }
+        } else if wants_focus {
+            let ctx = ui.ctx().clone();
+            let ((), stops) = crate::runtime::focus::stops_in(&ctx, || param.with_draft_owner(ui, |ui| self.show_row(ui, &line)));
+            if let Some(target) = stops.first {
+                crate::runtime::focus::request(&ctx, target);
             }
         } else {
             param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
