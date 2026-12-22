@@ -55,7 +55,7 @@ fn current(host: &Rc<RefCell<DialogHost>>) -> SaveForWebOptions {
 
 #[trial]
 fn image_size_can_unlink_and_preserves_exact_pixels() {
-    let document = PixelSize::new(50_001, 100);
+    let document = PixelSize::new(8_001, 100);
     let mut preset_options = SaveForWebOptions::default();
     preset_options.format = WebFormat::Png24;
     let preset = WebPreset::new("PNG exact", preset_options);
@@ -67,13 +67,13 @@ fn image_size_can_unlink_and_preserves_exact_pixels() {
         fixture.click(&field).idle(2);
         fixture.key(Key::A, Modifiers::COMMAND).type_text(value).key(Key::Tab, Modifiers::NONE).idle(4);
     };
-    field(&mut fixture, "Width", "22501");
-    assert_eq!(current(&host).percent, 45.0);
+    field(&mut fixture, "Width", "3601");
+    assert_eq!(current(&host).percent, 45.01);
 
     let link = fixture.by_label("Constrain proportions").expect("the proportions check box");
     fixture.click(&link).idle(2);
     field(&mut fixture, "Height", "37");
-    assert_eq!(current(&host).size, Some(PixelSize::new(22_501, 37)));
+    assert_eq!(current(&host).size, Some(PixelSize::new(3_601, 37)));
 
     let select = fixture.by_label("Preset").expect("the Preset list");
     fixture.click(&select).idle(2);
@@ -82,23 +82,23 @@ fn image_size_can_unlink_and_preserves_exact_pixels() {
     let current = current(&host);
     assert!(preset.is_set_in(&current), "the preset remains selected after editing the size");
     assert!(!current.constrain_proportions);
-    assert_eq!(current.size, Some(PixelSize::new(22_501, 37)));
+    assert_eq!(current.size, Some(PixelSize::new(3_601, 37)));
 
     let mut host = host.borrow_mut();
     let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
     let wanted = web.wanted_variants();
-    assert_eq!(wanted[0].request.options.size, Some(PixelSize::new(22_501, 37)));
+    assert_eq!(wanted[0].request.options.size, Some(PixelSize::new(3_601, 37)));
     web.answer_path(SAVE_PATH_KEY, PathBuf::from("wide.png"));
     let result = web.confirm(fixture.ctx()).expect("Save returns the exact unlinked size");
-    assert_eq!((result.width, result.height), (22_501, 37));
+    assert_eq!((result.width, result.height), (3_601, 37));
 }
 
 #[trial]
-fn initial_exact_size_respects_the_document_side_limits() {
+fn initial_exact_size_respects_save_for_webs_side_limit() {
     let mut options = SaveForWebOptions::default();
-    options.size = Some(PixelSize::new(300_001, 0));
+    options.size = Some(PixelSize::new(8_193, 0));
     let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
-    let normalized = Some(PixelSize::new(300_000, 1));
+    let normalized = Some(PixelSize::new(8_192, 1));
 
     let mut host = host.borrow_mut();
     let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
@@ -106,25 +106,25 @@ fn initial_exact_size_respects_the_document_side_limits() {
     assert_eq!(wanted[0].request.options.size, normalized);
     assert_eq!(web.current().size, normalized);
     let fields = web.json_fields().expect("the dialog fields");
-    assert_eq!(fields["width"], 300_000);
+    assert_eq!(fields["width"], 8_192);
     assert_eq!(fields["height"], 1);
 
     web.answer_path(SAVE_PATH_KEY, PathBuf::from("poster.jpg"));
     let result = web.confirm(fixture.ctx()).expect("Save returns the preview size");
-    assert_eq!((result.width, result.height), (300_000, 1));
+    assert_eq!((result.width, result.height), (8_192, 1));
     assert_eq!(result.options.size, normalized);
 
-    let input = serde_json::json!({ "width": 0, "height": 300_001 });
+    let input = serde_json::json!({ "width": 0, "height": 8_193 });
     web.set_json_field(fixture.ctx(), "size", input).expect("the automation accepts supplied dimensions");
     let result = web.confirm(fixture.ctx()).expect("Save uses the new dimensions before the next frame");
-    assert_eq!((result.width, result.height), (1, 300_000));
-    assert_eq!(result.options.size, Some(PixelSize::new(1, 300_000)));
+    assert_eq!((result.width, result.height), (1, 8_192));
+    assert_eq!(result.options.size, Some(PixelSize::new(1, 8_192)));
 }
 
 #[trial]
 fn bound_exact_size_matches_preview_size() {
     let mut options = SaveForWebOptions::default();
-    options.size = Some(PixelSize::new(300_001, 0));
+    options.size = Some(PixelSize::new(8_193, 0));
     let options = Rc::new(RefCell::new(options));
     let bound = Rc::clone(&options);
     let size = Rc::new(RefCell::new(None));
@@ -138,7 +138,7 @@ fn bound_exact_size_matches_preview_size() {
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(10);
 
-    let expected = PixelSize::new(300_000, 1);
+    let expected = PixelSize::new(8_192, 1);
     assert_eq!(*size.borrow(), Some((expected, Some(expected))));
     assert_eq!(options.borrow().size, Some(expected));
 }
@@ -1471,4 +1471,118 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
+}
+
+/// Types `value` in the field named `label` and moves on with Tab.
+fn type_in(fixture: &mut Fixture, label: &str, value: &str) {
+    let field = fixture.by_label(label).expect("the Image Size field");
+    fixture.click(&field).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(value).key(Key::Tab, Modifiers::NONE).idle(4);
+}
+
+/// The output size the dialog reports.
+fn output_size(host: &Rc<RefCell<DialogHost>>) -> (u64, u64) {
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the dialog is open");
+    (fields["width"].as_u64().expect("a width"), fields["height"].as_u64().expect("a height"))
+}
+
+/// The text the Percent field shows, as a number.
+fn shown_percent(fixture: &Fixture) -> f64 {
+    let field = fixture.by_label("Percent").expect("the Percent field").rect;
+    let text = fixture.texts().iter().find(|run| field.contains(run.rect.center())).expect("the percent shows").text.clone();
+    text.trim_end_matches('%').trim().parse().expect("a percentage")
+}
+
+/// Width and Height take 1 to 8192 pixels in Save for Web, as in the reference application: a typed 9000 stops at
+/// 8192 with the other side in proportion and Percent at 4096, and a typed 0 gives 1 pixel (photocraft#26477).
+#[trial]
+fn typed_sides_stay_within_8192_pixels() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    type_in(&mut fixture, "Width", "9000");
+    let (width, height) = output_size(&host);
+    assert_eq!(width, 8192, "the width stops at the limit");
+    assert_eq!(width, height * 2, "the height follows in proportion");
+    assert_eq!(current(&host).percent, 4096.0);
+
+    // A height within the range whose width would pass the limit: the width stops there and the height follows.
+    type_in(&mut fixture, "Height", "5000");
+    let (width, height) = output_size(&host);
+    assert_eq!(width, 8192, "the scaled width stops at the limit");
+    assert_eq!(width, height * 2, "the typed height keeps the proportions");
+
+    type_in(&mut fixture, "Height", "0");
+    assert_eq!(output_size(&host).1, 1, "a typed 0 gives 1 pixel");
+
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+    web.set_json_field(fixture.ctx(), "width", serde_json::json!(9000)).expect("the automation sets the width");
+    let fields = web.json_fields().expect("the dialog fields");
+    assert_eq!(fields["width"], 8192, "the automation stops at the same limit");
+    web.set_json_field(fixture.ctx(), "height", serde_json::json!(5000)).expect("the automation sets the height");
+    let fields = web.json_fields().expect("the dialog fields");
+    assert_eq!(fields["width"].as_u64(), fields["height"].as_u64().map(|height| height * 2), "and keeps the proportions");
+}
+
+/// Percent takes 0.01 to 4096: a typed 0 reads 0.01 % and makes a 1 x 1 pixel image, a typed 5000 stops with the
+/// width at 8192 (photocraft#26477).
+#[trial]
+fn percent_stays_within_its_range() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    type_in(&mut fixture, "Percent", "0");
+    assert_eq!(output_size(&host), (1, 1));
+    assert_eq!(shown_percent(&fixture), 0.01);
+
+    type_in(&mut fixture, "Percent", "5000");
+    let (width, height) = output_size(&host);
+    assert_eq!(width, 8192, "the width stops at the limit");
+    assert_eq!(width, height * 2, "the height follows in proportion");
+
+    // The automation's percent is held to the same range, so it reads back what the Percent row shows.
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+    web.set_json_field(fixture.ctx(), "percent", serde_json::json!(5000)).expect("the automation sets the percent");
+    assert_eq!(web.json_fields().expect("the dialog fields")["percent"], 4096.0);
+    web.set_json_field(fixture.ctx(), "percent", serde_json::json!(0)).expect("the automation sets the percent");
+    assert_eq!(web.json_fields().expect("the dialog fields")["percent"], 0.01);
+}
+
+/// A document over 8192 pixels on a side opens at the largest size that fits, proportions kept, with Percent at the
+/// fitted scale; one within the limit opens at its own size (photocraft#26477).
+#[trial]
+fn a_document_over_the_limit_opens_reduced_to_fit() {
+    let (host, fixture) = open(HostedSaveForWeb::new("large.psd", PixelSize::new(9000, 9000), texture()));
+    assert_eq!(output_size(&host), (8192, 8192));
+    let shown = shown_percent(&fixture);
+    assert_eq!(shown, 91.02);
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+    assert_eq!(web.json_fields().expect("the dialog fields")["percent"], shown, "the automation reads the fitted percent too");
+    web.answer_path(SAVE_PATH_KEY, PathBuf::from("large.jpg"));
+    let result = web.confirm(fixture.ctx()).expect("Save returns the fitted size");
+    assert_eq!((result.width, result.height), (8192, 8192));
+
+    let (host, _) = open(HostedSaveForWeb::new("wide.psd", PixelSize::new(12_000, 3000), texture()));
+    let (width, height) = output_size(&host);
+    assert_eq!(width, 8192, "the longer side fits the limit");
+    assert_eq!(width, height * 4, "the shorter side keeps the proportions");
+
+    // A document one pixel wide: its width stays 1 pixel at any percent, and Percent still reads the fitted scale.
+    let (host, fixture) = open(HostedSaveForWeb::new("tall.psd", PixelSize::new(1, 9000), texture()));
+    assert_eq!(output_size(&host), (1, 8192));
+    assert_eq!(shown_percent(&fixture), 91.02);
+
+    // A percent in range that would pass the limit: the automation reads back the percent the size is written at.
+    let (host, mut fixture) = open(HostedSaveForWeb::new("photo.psd", PixelSize::new(4000, 3000), texture()));
+    assert_eq!(output_size(&host), (4000, 3000));
+    let set = |host: &Rc<RefCell<DialogHost>>, ctx: &egui::Context| {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+        web.set_json_field(ctx, "percent", serde_json::json!(4096)).expect("the automation sets the percent");
+        web.json_fields().expect("the dialog fields")["percent"].as_f64().expect("a percent")
+    };
+    let read = set(&host, fixture.ctx());
+    fixture.idle(4);
+    assert_eq!(output_size(&host).0, 8192);
+    assert_eq!(read, shown_percent(&fixture), "the automation and the Percent row agree");
+    assert!(read < 4096.0, "the percent read back is the fitted one, {read}");
 }
