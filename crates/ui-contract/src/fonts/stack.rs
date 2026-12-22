@@ -485,6 +485,11 @@ impl Stack {
     /// with a few of its common letters. A served face counts for the scripts it is tagged with,
     /// fetched or not, since it is fetched when text needs it.
     pub fn covers_language(&self, language: &str, with_system: bool) -> bool {
+        self.missing_letters(language, with_system).is_empty()
+    }
+
+    /// The letters [`Self::covers_language`] checks that the stack can't draw.
+    pub(in crate::fonts) fn missing_letters(&self, language: &str, with_system: bool) -> Vec<char> {
         let scripts = match self.language_scripts.iter().find(|(l, _)| l == language) {
             Some((_, scripts)) => scripts.clone(),
             None => chain::expand(&I18nScripts.scripts(language)),
@@ -492,7 +497,8 @@ impl Stack {
         let mut probe = self.probe(with_system);
         let proportional = FontRef::proportional();
         let served = |script: &str| self.served.iter().any(|face| chain::covers(face.scripts, script));
-        scripts.iter().filter(|s| !served(s)).filter_map(|s| script_sample(s)).flat_map(str::chars).all(|c| probe.has(&proportional, c))
+        let letters = scripts.iter().filter(|s| !served(s)).filter_map(|s| script_sample(s)).flat_map(str::chars);
+        letters.filter(|c| !probe.has(&proportional, *c)).collect()
     }
 
     /// The stack as one set of definitions, without providers: each family's chain followed by the

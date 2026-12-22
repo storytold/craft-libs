@@ -17,7 +17,7 @@ use skrifa::MetadataProvider as _;
 use skrifa::raw::{FileRef, TableProvider as _};
 
 use super::CjkRows;
-use super::faces::{baseline_fallback, font_is_drawable_at_weight, is_text_face, set_weight};
+use super::faces::{baseline_fallback, font_is_drawable_at_weight, has_char, is_text_face, set_weight};
 use super::script::{EMOJI, MATH, SYMBOLS, script_of};
 use super::stack::{cjk_ink_extent, fitted_name, into_row, is_cjk, row_face};
 use crate::runtime::egui::fonts as egui_fonts;
@@ -370,6 +370,27 @@ impl OnDemandFonts {
 }
 
 impl OnDemandFonts {
+    /// Whether a loader over these candidates that has read nothing yet, as after an install, finds a face for each of
+    /// `letters`. It goes through them as [`Self::scan`] does, one after the other, but registers nothing.
+    fn finds(&mut self, ctx: &Context, letters: &[char]) -> bool {
+        let mut trial = OnDemandFonts::new(self.candidates.clone(), self.han);
+        trial.waiting = self.waiting;
+        let mut found: Vec<FontData> = Vec::new();
+        let all = letters.iter().all(|c| {
+            if found.iter().any(|face| has_char(face, *c)) {
+                return true;
+            }
+            let Some((path, mut data)) = face_script(*c).and_then(|script| trial.next_face(ctx, *c, script)) else { return false };
+            set_weight(&mut data, REGISTER_WEIGHT);
+            let (name, base_name, index) = (String::new(), String::new(), data.index);
+            trial.registered.push(RegisteredFace { name, base_name, path, index, copies: Vec::new(), baseline: None, rows: Vec::new() });
+            found.push(data);
+            true
+        });
+        self.waiting = trial.waiting;
+        all
+    }
+
     /// What a pass leaves to do: registers one face for the first drawn character without a glyph.
     fn scan(&mut self, ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
         if std::mem::take(&mut self.skip_pass) {
@@ -420,6 +441,15 @@ fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
             slot.0 = Some(loader);
         }
     });
+}
+
+/// Whether the loader installed in `ctx` finds a face for each of `letters` once the stack is installed again and text
+/// draws them. `false` without a loader. A background lookup is started as for drawn text: what it may still add
+/// doesn't count until it ends, and then a frame is requested.
+pub(super) fn finds(ctx: &Context, letters: &[char]) -> bool {
+    let mut found = false;
+    with_loader(ctx, |loader| found = loader.finds(ctx, letters));
+    found
 }
 
 /// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.

@@ -3,7 +3,8 @@
 //! lookup keeps its script waiting; registered faces are drawn at regular weight; a CJK face keeps each family's
 //! rows, and served documents get its baseline copy; the Han preference follows the UI language and then the OS
 //! locale; the deflated defaults are egui's default faces, led by Inter; the deflated egui definitions are those
-//! defaults without Inter; and an installed Ethiopic face (macOS Kefa III) is found.
+//! defaults without Inter; an installed Ethiopic face (macOS Kefa III) is found; and a language counts as covered when
+//! the loader finds its letters.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use craft_i18n::Han;
 use craft_ui::fonts::{
     CjkRows, FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, NoCandidates, OnDemandFonts, SEMIBOLD, SystemCandidates, SystemFonts, UiFonts,
-    deflated_default_definitions, deflated_egui_definitions, han_for_locale, load, set_weight,
+    covers_language, deflated_default_definitions, deflated_egui_definitions, han_for_locale, load, set_weight,
 };
 use craft_ui::testing::{Frames, trial};
 use egui::epaint::text::FallbackAlign;
@@ -146,6 +147,36 @@ fn a_candidate_is_read_once_per_install() {
     assert!(draws(&frames, 'ع'));
     assert_eq!(registered(&frames).len(), 1);
     assert_eq!(files.checks(), 4, "one more read of each readable candidate per install");
+}
+
+/// An app asks this before it switches its language, when no text of the language has loaded a face yet.
+#[trial]
+fn a_language_is_covered_when_the_loader_finds_its_letters() {
+    let cjk = write("language.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk.clone()]), ("Kana", vec![cjk])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    assert!(covers_language(&frames.ctx, "ja", true), "the candidates have Japanese");
+    assert!(!covers_language(&frames.ctx, "ja", false), "the stack's own faces don't");
+    assert!(!covers_language(&frames.ctx, "ko", true), "no candidate has Hangul");
+
+    show(&mut frames, "日ファ");
+    assert!("日ファ".chars().all(|c| draws(&frames, c)), "and Japanese text is drawn");
+}
+
+/// A file that is read again for another letter counts against the script's bound again, so the last file isn't reached.
+#[trial]
+fn a_language_is_not_covered_when_the_read_bound_ends_before_its_last_letter() {
+    let mut candidates = non_covering("language-bound", MAX_SCRIPT_READS - 2);
+    candidates.push(write("language-one-letter.ttf", &remap_one_glyph(ARABIC, 'ع', 'ع')));
+    candidates.push(write("language-arabic.ttf", ARABIC));
+    let files = Files::new(vec![("Arab", candidates)]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    assert!(!covers_language(&frames.ctx, "ar", true));
+
+    show(&mut frames, "عربي");
+    assert!(draws(&frames, 'ع') && !draws(&frames, 'ر'), "nor does the loader draw it");
 }
 
 /// A collection of `faces`, with each face's table directory rewritten for offsets from the start of the collection.

@@ -7,6 +7,7 @@ use egui::{Context, FontData, FontDefinitions, FontFamily, FontProvider};
 
 use super::{CjkRows, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, row_face};
 use crate::fonts::faces::{Installed, RowFaces, on_baseline};
+use crate::fonts::on_demand;
 use crate::fonts::served::loader;
 use crate::fonts::system::installed_system_font_provider;
 use crate::fonts::system::ui_face::{self, SYSTEM_UI_REGULAR, SYSTEM_UI_SEMIBOLD, SystemUiFace};
@@ -88,10 +89,12 @@ pub(in crate::fonts) fn record_facts(ctx: &Context, definitions: &FontDefinition
 }
 
 /// Whether the stack installed in `ctx` last covers `language` ([`Stack::covers_language`]); `false` before any
-/// install. The stack is cloned out of the context's memory so the glyph probe runs without holding it.
+/// install. `with_system` also counts the faces the on-demand loader finds for the letters the stack lacks. The stack
+/// is cloned out of the context's memory so the glyph probe runs without holding it.
 pub(crate) fn installed_covers(ctx: &Context, language: &str, with_system: bool) -> bool {
-    let stack = memory::with::<State, _>(ctx, |state| state.stack.clone());
-    stack.is_some_and(|stack| stack.covers_language(language, with_system))
+    let Some(stack) = memory::with::<State, _>(ctx, |state| state.stack.clone()) else { return false };
+    let missing = stack.missing_letters(language, with_system);
+    missing.is_empty() || with_system && on_demand::finds(ctx, &missing)
 }
 
 /// Installs the stack kept for `ctx` once the OS face has resolved: the first pass after it resolves.
