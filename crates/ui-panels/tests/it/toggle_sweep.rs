@@ -1,21 +1,26 @@
 //! What stays out of the check boxes one drag sets under a container with `toggle_sweep`: a titled section, a list's
-//! rows, a table's header, a layer opened from inside and a nested container with a sweep of its own.
+//! rows and members, a table's header, a layer opened from inside and a nested container with a sweep of its own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::{ColumnKey, ColumnWidth, keyed};
+use craft_behavior::{ColumnKey, ColumnWidth, ItemSource, Selection, SpanLayout, keyed};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::overlay::{Dismiss, Outside};
-use craft_ui::contract::{Bind, ColumnSpec, Props as _, Role, SetPosition, Show as _, ShowCollection as _, ShowContainer as _, show_item_in_flow};
+use craft_ui::contract::{
+    Bind, Collection, CollectionProps, CollectionResponse, ColumnSpec, Common, Component, ContainerProps, Cx, ItemOutput, MeasureCx, NoValue,
+    Outcome, PaintUi, Props as _, Role, SetPosition, Show as _, ShowCollection as _, ShowContainer as _, show_item_in_flow,
+};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
 use craft_ui::popover::Popover;
 use craft_ui::sections::Section;
+use craft_ui::style::StyleCx;
 use craft_ui::table::Table;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Ui, Vec2};
+use craft_ui_test_kit::contract::PlainStyle;
+use egui::{Response, Ui, Vec2};
 
 /// Shows `inside`, holding the second value's check box, under a check box "Outside" in one `toggle_sweep` stack, and
 /// drags from one box to the other in each direction. Neither drag may change either value.
@@ -83,6 +88,117 @@ fn a_list_row_inside_a_swept_stack_keeps_its_check_box_apart() {
         if let Some(on) = next.into_inner() {
             *held = on;
         }
+    });
+}
+
+/// The output of a [`CheckMember`]: its response alone, with no event of its own.
+struct MemberOut(Response);
+
+/// The member reports no event.
+enum NoEvent {}
+
+impl Outcome for MemberOut {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.0
+    }
+}
+
+impl ItemOutput<NoEvent> for MemberOut {
+    fn into_event(self) -> Option<NoEvent> {
+        None
+    }
+}
+
+/// An item that is a member of its collection's run and shows a check box from its own paint.
+#[derive(Component)]
+struct CheckMember {
+    #[common]
+    common: Common,
+    on: Rc<Cell<bool>>,
+}
+
+impl Component for CheckMember {
+    const ROLE: Role = Role::LIST_ITEM;
+    type Style = PlainStyle;
+    type Output = MemberOut;
+
+    fn style(_: &StyleCx<'_>, _: CheckMemberStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(120.0, MEMBER_H)
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let mut on = self.on.get();
+        ui.child("check", cx.rect, Checkbox::new(Bind::bound(&mut on)).label("Inside"));
+        self.on.set(on);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> MemberOut {
+        MemberOut(cx.response.clone())
+    }
+}
+
+/// The height of a [`CheckMember`].
+const MEMBER_H: f32 = 24.0;
+
+/// A collection whose items are members of its run (`Collection::MEMBERS`), as a tab strip's are.
+#[derive(Component)]
+#[component(collection)]
+struct CheckMembers {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+}
+
+impl Component for CheckMembers {
+    const ROLE: Role = Role::LIST;
+    type Style = PlainStyle;
+    type Output = CollectionResponse<usize, NoEvent>;
+
+    fn style(_: &StyleCx<'_>, _: CheckMembersStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl Collection for CheckMembers {
+    const MEMBERS: bool = true;
+    type Key = usize;
+    type ItemLayout = SpanLayout;
+    type Selection = Selection<usize>;
+    type Item<'r> = CheckMember;
+    type ItemEvent = NoEvent;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
+        SpanLayout::new(source, width, MEMBER_H)
+    }
+}
+
+#[trial]
+fn a_member_of_a_collection_inside_a_swept_stack_keeps_its_check_box_apart() {
+    assert_kept_apart(|ui, held| {
+        let on = Rc::new(Cell::new(*held));
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        CheckMembers { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
+            .label("Members")
+            .id_salt("members")
+            .show_items(ui, &source, &mut |_, _| CheckMember { common: Common::new(), on: Rc::clone(&on) }.label("Member"));
+        *held = on.get();
     });
 }
 
