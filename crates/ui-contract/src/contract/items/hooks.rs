@@ -509,9 +509,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (id, ctx) = (cx.core.id, cx.core.ctx.clone());
         let rect = self.rows_rect(cx);
         // The surface the props name lies under the header and the rows, as a container's lies under its regions.
-        let surface = comp.props(Internal::new()).surface;
+        let props = comp.props(Internal::new());
+        let surface = props.surface;
         if let Some(kind) = surface {
-            SurfaceSlot::reserve(ui, false).paint(&env.tokens, kind, cx.core.rect, env.direction);
+            SurfaceSlot::reserve(ui, false).paint(&env.tokens, kind, cx.core.rect, env.direction, props.framed_surface);
         }
         let rtl = env.direction.is_rtl();
         let node = matches!(C::ROLE, Role::Node(_));

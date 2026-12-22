@@ -2672,7 +2672,7 @@ impl BodyHooks<'_> {
         }
         // The surface at the final rect, then the rules.
         if let Some(kind) = props.surface {
-            plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction);
+            plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction, props.framed_surface);
         }
         if let Some(fill) = props.header.and_then(|header| header.fill).and_then(|fill| band_color(&env.tokens, fill)) {
             let style = surface_style(&env.tokens, props.surface.unwrap_or(SurfaceKind::Panel));

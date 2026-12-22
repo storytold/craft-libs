@@ -1128,6 +1128,8 @@ pub struct ContainerProps {
     pub mount: Mount,
     /// The surface the container paints; `None` for sections, stacks and rows.
     pub surface: Option<SurfaceKind>,
+    /// Paint the surface's fill inside a theme frame instead of using its own edge, corners and shadow.
+    pub framed_surface: bool,
     /// The padding tier.
     pub pad: Pad,
     /// The edges the padding tier applies to; a collection pads every edge.
@@ -1307,6 +1309,7 @@ impl ContainerProps {
         ContainerProps {
             mount: Mount::Inline,
             surface: None,
+            framed_surface: false,
             pad: Pad::None,
             pad_edges: PadEdges::All,
             sizing: Sizing::Content,
@@ -1376,6 +1379,14 @@ impl ContainerProps {
     /// The surface the container paints.
     pub const fn surface(mut self, surface: SurfaceKind) -> Self {
         self.surface = Some(surface);
+        self.framed_surface = false;
+        self
+    }
+
+    /// Keep the fill and ink of `surface` inside the theme's frame, without changing the body's layout.
+    pub const fn framed_surface(mut self, surface: SurfaceKind) -> Self {
+        self.surface = Some(surface);
+        self.framed_surface = true;
         self
     }
 
