@@ -253,8 +253,9 @@ struct Builder<'a> {
 /// The items of each list the source numbers ([`ListInfo::list`]), in order.
 type ListItems = std::collections::HashMap<u32, Vec<ListInfo>>;
 
-/// Adds the items in `blocks`, those in table cells too, to `lists`.
-fn list_items(blocks: &[FBlock], lists: &mut ListItems) {
+/// Adds the items in `blocks` to `lists`, those in table cells too: in the rows and cells that
+/// [`Builder::table`] has room for, or in all where [`Builder::blocks_of`] flattens the table.
+fn list_items(blocks: &[FBlock], depth: usize, lists: &mut ListItems) {
     for b in blocks {
         match b {
             FBlock::Para(p) => {
@@ -262,7 +263,13 @@ fn list_items(blocks: &[FBlock], lists: &mut ListItems) {
                     lists.entry(li.list).or_default().push(li);
                 }
             }
-            FBlock::Table(t) => t.rows.iter().flatten().for_each(|c| list_items(&c.blocks, lists)),
+            FBlock::Table(t) => {
+                let (rows, cols) =
+                    if depth < MAX_DEPTH { (craft_wordmodel::table::MAX_ROWS, craft_wordmodel::table::MAX_COLS) } else { (usize::MAX, usize::MAX) };
+                for c in t.rows.iter().filter(|r| !r.is_empty()).take(rows).flat_map(|r| r.iter().take(cols)) {
+                    list_items(&c.blocks, depth + 1, lists);
+                }
+            }
         }
     }
 }
@@ -821,7 +828,7 @@ impl<'a> Builder<'a> {
         // Each list the source numbers, all of it in these blocks and their tables: a run of it
         // after a paragraph it doesn't number, or in a cell, may be the first to use a level.
         let mut of_list = ListItems::new();
-        list_items(blocks, &mut of_list);
+        list_items(blocks, depth, &mut of_list);
         self.blocks_of(blocks, depth, &mut of_list)
     }
 
