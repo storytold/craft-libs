@@ -1385,7 +1385,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
             } else {
                 craft_theme::TypeRole::Label
             };
-            super::tab::compact_document_height(cx.tokens, cx.tokens.typography.get(role).line_height)
+            super::tab::compact_document_height(cx.tokens, cx.tokens.typography.get(role).line_height, look == super::DocumentTabLook::Underline)
         } else {
             cx.tokens.size.bar.tab
         };

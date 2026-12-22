@@ -1332,6 +1332,37 @@ fn compact_document_height_keeps_large_and_panel_tabs_unchanged() {
     assert_eq!(rects(&fixture), standard, "turning compact height off restores the original document tabs");
 }
 
+/// Compact underlined document tabs retain room below a large title for the underline stroke.
+#[trial]
+fn a_compact_underlined_document_tab_keeps_its_underline_inside() {
+    use craft_theme::TextSize;
+    use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
+    let mut fixture = Fixture::new(|ui| {
+        let tabs = [DocumentTab::new(0, "Document with an underline")];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture
+        .root_value(DocumentTabLook::Underline)
+        .root_value(DocumentTabHeight::Compact)
+        .text_size(TextSize::Large)
+        .room(egui::vec2(600.0, 100.0))
+        .settle();
+    let rect = fixture.by_label("Document with an underline").expect("document tab").rect;
+    let shapes = fixture.frame_shapes();
+    let underline = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Path(path) if path.points.len() == 2 => {
+                let (left, right) = (path.points[0], path.points[1]);
+                (left.y == right.y && left.y > rect.center().y && left.x >= rect.left() && right.x <= rect.right())
+                    .then_some(left.y + path.stroke.width / 2.0)
+            }
+            _ => None,
+        })
+        .expect("the selected document's underline is painted");
+    assert!(underline <= rect.bottom() + 0.5, "underline {underline} fits within tab {rect:?}");
+}
+
 /// Under `TabTitleWidth::Regular` a standard-size semibold document tab's title draws in the label's semibold face even
 /// where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and their tabs
 /// as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed face.
