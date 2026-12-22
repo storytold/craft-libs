@@ -931,8 +931,9 @@ pub(super) fn settings_of<'s>(page: usize, settings: &'s FlattenSettings, per_pa
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::CmsConversion;
     use crate::flatten::FillItem;
-    use crate::ink::{Alternate, CmsConversion, Ink, Spot};
+    use crate::ink::{Alternate, Ink, Spot};
 
     #[test]
     fn a_page_with_too_much_art_to_compare_lists_all_that_overprints() {

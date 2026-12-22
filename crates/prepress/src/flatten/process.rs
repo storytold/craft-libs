@@ -254,7 +254,10 @@ fn refine(item: &mut Item, process: &InkSet, cms: &dyn CmykConversion) {
         Item::Fill(f) => &mut f.paint,
         Item::Text(t) => &mut t.paint,
         Item::Image(_) => return,
-        Item::Group(g) => return g.children.iter_mut().for_each(|c| refine(c, process, cms)),
+        Item::Group(g) => {
+            let mask = g.mask.iter_mut().flat_map(|m| &mut m.group.children);
+            return g.children.iter_mut().chain(mask).for_each(|c| refine(c, process, cms));
+        }
     };
     if let Paint::Gradient { stops, .. } = paint {
         *stops = refined_stops(stops, process, cms);
@@ -448,5 +451,37 @@ fn paper(rect: Rect) -> ImageItem {
         smask: None,
         overprint: Overprint::default(),
         jpeg: None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::CmsConversion;
+    use crate::ink::{Alternate, Ink, Spot};
+
+    /// Two spots of cyan that grow while a third fades: the cyan crosses the straight line in the
+    /// middle, and is off at the quarters.
+    #[test]
+    fn a_curve_that_crosses_the_line_in_the_middle_gets_stops() {
+        let mut inks = InkSet::new();
+        let spots: Vec<InkId> = (0..3)
+            .map(|i| {
+                inks.add(Ink::Spot(Spot { name: format!("Cyan {i}"), alternate: Alternate::Cmyk([1.0, 0.0, 0.0, 0.0]), solidity: None })).unwrap()
+            })
+            .collect();
+        let color = |tints: [f32; 3]| InkColor::Tints(spots.iter().copied().zip(tints).collect());
+        let (process, cms) = (all_process(&inks), CmsConversion::fogra39());
+        let cyan = |color: &InkColor| process.resolve(color, &cms).as_cmyk().unwrap()[0];
+        let at = |t: f32| color([t, t, 2.0 / 3.0 * (1.0 - t)]);
+        let stops = refined_stops(&[(0.0, at(0.0)), (1.0, at(1.0))], &process, &cms);
+        for i in 0..=100_u8 {
+            let t = f32::from(i) / 100.0;
+            let next = stops.iter().position(|(o, _)| *o >= t).unwrap().max(1);
+            let ((a, from), (b, to)) = (&stops[next - 1], &stops[next]);
+            let drawn = cyan(from) + (cyan(to) - cyan(from)) * (t - a) / (b - a);
+            assert!((drawn - cyan(&at(t))).abs() <= 2.0 * STOP_TOLERANCE, "at {t}: {drawn}, expected {}", cyan(&at(t)));
+        }
     }
 }
