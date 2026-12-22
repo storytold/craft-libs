@@ -3,7 +3,7 @@
 
 use crate::text::tests::{NS_T, package};
 use crate::text::{export, import};
-use craft_wordmodel::Document;
+use craft_wordmodel::{Document, Rgb};
 
 fn open() -> Document {
     let styles = format!(
@@ -88,4 +88,38 @@ fn a_character_style_based_on_a_missing_one_keeps_its_own_look() {
         [("aa", Some("Orphan"), true, false), ("bb", Some("Tilted"), false, true)]
     );
     assert!(d.styles.get("Nowhere").is_none(), "no style for the missing parent");
+}
+
+#[test]
+fn the_text_background_of_a_style_is_written() {
+    // Of a character style, of a paragraph style and of a built-in one, in a document that has no
+    // ODT file's own styles to keep.
+    use craft_wordmodel::props::{CharProps, ParaProps};
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let [marked, tinted, heading] = [Rgb(0xFF, 0xEE, 0), Rgb(0xAB, 0xCD, 0xEF), Rgb(0x11, 0x22, 0x33)];
+    let mut d = Document::new();
+    let sheet = std::sync::Arc::make_mut(&mut d.styles);
+    for (id, kind, color) in [("Marked", StyleKind::Character, marked), ("Tinted", StyleKind::Paragraph, tinted)] {
+        let chr = CharProps { shading: Some(color), ..Default::default() };
+        sheet.styles.push(Style { id: id.into(), name: id.into(), kind, chr, ..Default::default() });
+    }
+    sheet.styles.iter_mut().find(|s| s.id == "Heading1").unwrap().chr.shading = Some(heading);
+    let para = |style: &str, chr: Option<&str>| {
+        let mut p = craft_wordmodel::Paragraph::with_text("text", CharProps { style: chr.map(Into::into), ..Default::default() });
+        p.props = ParaProps { style: Some(style.into()), ..Default::default() };
+        std::sync::Arc::new(craft_wordmodel::Block::Para(p))
+    };
+    d.body = vec![para("Normal", Some("Marked")), para("Normal", None), para("Tinted", None), para("Heading1", None)];
+    let saved = export(&d).unwrap();
+    let back = import(&saved).unwrap();
+    let paras = back.body.iter().filter_map(|b| b.as_para());
+    let shown: Vec<_> = paras.map(|p| back.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(0)).shading).collect();
+    assert_eq!(shown, [Some(marked), None, Some(tinted), Some(heading)]);
+    // In the styles, so that text typed in them later has it too.
+    let s = crate::text::tests::entry(&saved, "styles.xml");
+    for name in ["Marked", "Tinted", "Heading_20_1"] {
+        let style = s.split(&format!(r#"style:name="{name}""#)).nth(1).and_then(|r| r.split("</style:style>").next()).unwrap_or("missing");
+        let text = style.split("<style:text-properties").nth(1).unwrap_or("missing");
+        assert!(text.contains("fo:background-color="), "{style}");
+    }
 }

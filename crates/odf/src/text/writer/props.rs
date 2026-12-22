@@ -77,6 +77,8 @@ pub(in crate::text) fn props_text(cp: &craft_wordmodel::props::CharProps) -> Str
             Some(TextColor::Rgb(c)) => Some(c),
             _ => None,
         },
+        // A highlight is over the shading, as in the flow model.
+        background: cp.highlight.and_then(|h| h.rgb()).or(cp.shading),
         size: cp.size,
         font: cp.font.as_deref().map(std::sync::Arc::from),
         // A style's own properties, with its text border at the width it is drawn at: the flow
