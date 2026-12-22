@@ -173,17 +173,11 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         } else if pp.shading_auto {
             attrs.push_str(" fo:background-color=\"transparent\"");
         }
-        let tabs = pp
-            .tabs
-            .as_deref()
-            .map(|tabs| {
-                // From the style's indent where the document measures them so (as they are read).
-                let indent = if model::tabs_from_indent(doc) { pp.indent_left.unwrap_or(0.0) } else { 0.0 };
-                let tabs: Vec<_> =
-                    tabs.iter().map(|t| craft_wordmodel::props::TabStop { pos: (t.pos - indent).clamp(-1584.0, 1584.0), ..*t }).collect();
-                super::writer::tab_stops(&tabs)
-            })
-            .unwrap_or_default();
+        let tabs = if pp.tabs.is_some() {
+            super::writer::style_tabs(&doc.styles, &id, model::tabs_from_indent(doc), None, &[], true)
+        } else {
+            String::new()
+        };
         let parent = odf_parent(doc, st.based_on.as_deref());
         let outline = pp.outline_level.filter(|l| *l < 9).map(|l| outline_attrs(doc, l + 1, pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
@@ -986,6 +980,56 @@ fn whole_groups(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
 /// read (theirs keep the names they were read with).
 const KEPT_PREFIX: &str = "wc";
 
+/// The definitions `k` keeps, the lists of tab stops in automatic paragraph styles up to date. Such
+/// a list replaces the stops of the named style (ODF 1.3 §17.7), so it is written anew once `doc`
+/// has that style give others than when read, or another indent to measure them from. The rest of
+/// the definition, and what names it, stays as read.
+fn with_current_tabs(doc: &Document, k: &craft_wordmodel::kept::KeptXml) -> std::collections::BTreeMap<String, std::sync::Arc<str>> {
+    use super::styles::{Styles, style_id};
+    use craft_wordmodel::{ParaProps, StyleSheet};
+    let mut defs = k.defs.clone();
+    let Some(then) = k.styles.as_ref().filter(|then| !std::sync::Arc::ptr_eq(then, &doc.styles)) else { return defs };
+    let relative = model::tabs_from_indent(doc);
+    // The stops a named style gives, and where they are measured from.
+    let gives = |s: &StyleSheet, id: &str| {
+        let p = s.resolve_para(&ParaProps { style: Some(id.into()), ..Default::default() });
+        (p.tabs, if relative { p.indent_left } else { 0.0 })
+    };
+    let changed: std::collections::HashSet<&String> = k.style_ids.values().filter(|id| gives(then, id) != gives(&doc.styles, id)).collect();
+    if changed.is_empty() {
+        return defs;
+    }
+    // The styles as the import read them, in the file's order: of two by one name (a character
+    // style's too) the later one counts.
+    let section = |el: &str, group: &str| {
+        let kept: String = k.order.iter().filter(|key| key.starts_with(group)).filter_map(|key| k.defs.get(key)).map(|d| &**d).collect();
+        format!("<{el}>{kept}</{el}>")
+    };
+    let mut styles = Styles::default();
+    styles.read(format!("<x>{}</x>", section("office:styles", "common")).as_bytes(), false);
+    // The automatic styles of styles.xml, then those of content.xml, which may have the same names
+    // (§19.502.2): each file's are looked up before the next one's are read over them.
+    for (group, content) in [("sauto:", false), ("auto:", true)] {
+        styles.read(format!("<x>{}</x>", section("office:automatic-styles", group)).as_bytes(), content);
+        for (key, def) in &mut defs {
+            let Some(look) = key.strip_prefix(group).map(|name| styles.para(name)) else { continue };
+            let Some(id) = look.named.as_deref().map(style_id).filter(|id| changed.contains(id)) else { continue };
+            let (Some(mut tabs), Some((from, to))) = (look.tabs, super::kept::element(def, "style:tab-stops")) else { continue };
+            // Its own stops, told from the named style's as the import does; then the list they make now.
+            let ((was, _), (_, indent)) = (gives(then, &id), gives(&doc.styles, &id));
+            let (from_then, from_now) = if relative { (look.tab_origin, look.spacing.left.unwrap_or(indent)) } else { (0.0, 0.0) };
+            tabs.iter_mut().for_each(|t| t.pos = (t.pos + from_then).clamp(-1584.0, 1584.0));
+            super::import::replace_tabs(&was, &mut tabs);
+            tabs.iter_mut().for_each(|t| t.pos = (t.pos - from_now).clamp(-1584.0, 1584.0));
+            let list = super::writer::style_tabs(&doc.styles, &id, relative, look.spacing.left, &tabs, false);
+            if let (Some(head), Some(tail)) = (def.get(..from), def.get(to..)) {
+                *def = format!("{head}{list}{tail}").into();
+            }
+        }
+    }
+    defs
+}
+
 /// `content` and `styles` with the definitions kept paragraphs need (`used`: automatic, common,
 /// font faces), each where it goes and only where its name isn't defined already.
 fn with_kept_defs(
@@ -1130,12 +1174,13 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
     let kept = doc.kept.of("odt");
     let mut w = if kept.is_some() { Writer::with_prefix(KEPT_PREFIX) } else { Writer::default() };
+    w.tab_styles = Some((std::sync::Arc::clone(&doc.styles), model::tabs_from_indent(doc)));
     w.stacking = super::frames::stacking(doc)?;
     w.note_numbers = Some([false, true].map(|endnote| {
         let o = doc.note_options(&doc.last_section, endnote);
         (o.num_fmt, o.num_start)
     }));
-    w.kept_defs = std::sync::Arc::new(kept.map(|k| k.defs.clone()).unwrap_or_default());
+    w.kept_defs = std::sync::Arc::new(kept.map(|k| with_current_tabs(doc, k)).unwrap_or_default());
     w.reserved = std::sync::Arc::new(kept.map(|k| k.files.keys().cloned().collect()).unwrap_or_default());
     let ours = |id: &str| super::writer::odf_name(id);
     w.read_names = std::sync::Arc::new(kept.map(|k| super::kept::read_names(&k.defs, &k.style_ids, &ours)).unwrap_or_default());
@@ -1265,6 +1310,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });
     // Headers' and footers' new pictures and objects skip the kept files' names too.
     hw.reserved = std::sync::Arc::clone(&w.reserved);
+    hw.tab_styles = w.tab_styles.clone();
     hw.read_names = std::sync::Arc::clone(&w.read_names);
     hw.stacking = w.stacking;
     hw.accents = accents;
@@ -1352,7 +1398,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let styles = styles_as_read(doc, kept, styles, &mut w.kept_used);
     // Page setup as read while nobody changed it: the file's own page layouts and master pages.
     let styles = match kept.filter(|k| k.pages_as_read(doc)) {
-        Some(k) => super::kept::with_pages_as_read(&styles, &k.defs, &k.order),
+        Some(k) => super::kept::with_pages_as_read(&styles, &w.kept_defs, &k.order),
         None => styles,
     };
     let (content, styles) = with_kept_defs(content, styles, &w.kept_used, &w.kept_defs);

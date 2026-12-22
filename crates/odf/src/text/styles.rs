@@ -340,8 +340,13 @@ struct StyleInfo {
     tabs: Option<Vec<TabStop>>,
 }
 
-/// Most tab stops a paragraph style keeps (Word's limit).
-const MAX_TABS: usize = 64;
+/// Most tab stops a paragraph or paragraph style keeps of its own (Word's limit).
+pub(super) const MAX_OWN_TABS: usize = 64;
+
+/// Most tab stops read of one `style:tab-stops`. It replaces the inherited list (§17.7), so next
+/// to its own stops it repeats the inherited ones it keeps; one more shows that it may go on. Of a
+/// longer list these are the first [`MAX_OWN_TABS`] and the nearest of the others.
+pub(super) const MAX_TABS: usize = 2 * MAX_OWN_TABS + 1;
 
 /// A `style:tab-stop` (ODF 1.3 §17.8), its position from where the style measures; `None` when
 /// it has no usable position.
@@ -677,10 +682,14 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
             s.drop_cap = Some(((lines.min(10) as u8), distance)).filter(|(l, _)| *l > 1);
         }
         "tab-stop" => {
-            if let Some(t) = s.tabs.as_mut().filter(|t| t.len() < MAX_TABS)
+            if let Some(t) = s.tabs.as_mut()
                 && let Some(stop) = tab_stop(a)
             {
-                t.push(stop);
+                if t.len() < MAX_TABS {
+                    t.push(stop);
+                } else if let Some(far) = t.iter_mut().skip(MAX_OWN_TABS).max_by(|a, b| a.pos.total_cmp(&b.pos)).filter(|far| stop.pos < far.pos) {
+                    *far = stop;
+                }
             }
         }
         "table-properties" => {
@@ -1807,12 +1816,21 @@ impl Styles {
             shading_auto: shading == Some(None),
             contextual: s.contextual,
             rtl: s.rtl,
+            tab_origin: self.tab_origin(&self.chain(odt)),
             ..Default::default()
         };
         let name = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " "));
         let off = [s.fmt.bold, s.fmt.italic, s.fmt.underline, s.fmt.strike].map(|v| v == Some(false));
         let outline = s.outline.filter(|o| (1..=10).contains(o));
         Some(NamedStyle { name: name.chars().take(craft_flow::MAX_FONT_NAME).collect(), parent, look, off, outline })
+    }
+
+    /// Where LibreOffice measures the tab stops of a paragraph or style from, `chain` being its
+    /// style chain: the indent it ends up with, whichever style in the chain gives it, else the
+    /// default style's (ODF 1.3 §16.4; Standard's counts only for a style based on it).
+    fn tab_origin(&self, chain: &[(&str, &StyleInfo)]) -> f32 {
+        let left = chain.iter().find_map(|(_, s)| s.spacing.left).or(self.default_spacing.left);
+        left.filter(|v| v.is_finite()).unwrap_or(0.0)
     }
 
     pub(super) fn para(&self, name: &str) -> ParaLook {
@@ -1888,9 +1906,7 @@ impl Styles {
         // A page break after the paragraph: its own style's (automatic or common).
         let break_after = own().take(1).any(|(_, s)| s.break_after);
         let hyphenate = chain.iter().find_map(|(_, s)| s.hyphenate);
-        // Where LibreOffice measures the tab stops from: the indent the paragraph ends up with,
-        // whichever style in the chain gives it.
-        let tab_origin = chain.iter().find_map(|(_, s)| s.spacing.left).filter(|v| v.is_finite()).unwrap_or(0.0);
+        let tab_origin = self.tab_origin(&chain);
         ParaLook {
             kind,
             align,

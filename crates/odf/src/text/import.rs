@@ -257,6 +257,30 @@ fn custom_styles(blocks: &mut [FBlock], styles: &Styles, odt: Vec<String>) -> (V
     (odt, defs)
 }
 
+/// An explicit `style:tab-stops` (ODF 1.3 §17.7) replaces the whole list, even when empty.
+/// The model merges by position instead, in margin coordinates. A stop of the style, `base`
+/// ([`stops_of`]), that the list repeats stays inherited, so a later change of the style reaches
+/// it; one missing from the list is cleared. At most [`super::styles::MAX_OWN_TABS`] of each kind.
+pub(super) fn replace_tabs(base: &[craft_wordmodel::props::TabStop], tabs: &mut Vec<craft_wordmodel::props::TabStop>) {
+    use super::styles::{MAX_OWN_TABS, MAX_TABS};
+    use craft_wordmodel::props::{TAB_POS_EPS, TabAlign, TabStop};
+    let same = |a: &TabStop, b: &TabStop| (a.pos - b.pos).abs() < TAB_POS_EPS;
+    // Written with two decimals from another indent, a repeated stop is up to 0.02 pt off.
+    let repeats = |a: &TabStop, b: &TabStop| (a.pos - b.pos).abs() < 0.05 && (a.align, a.leader) == (b.align, b.leader);
+    // The reader takes `MAX_TABS` stops of a longer list, after the first ones the nearest. From
+    // the farthest of those on, inherited stops stay, though the file may clear some of them.
+    let end = if tabs.len() < MAX_TABS { f32::INFINITY } else { tabs.iter().skip(MAX_OWN_TABS).fold(f32::NEG_INFINITY, |end, t| end.max(t.pos)) };
+    let missing: Vec<_> = base.iter().filter(|stop| stop.pos < end && !tabs.iter().any(|t| same(t, stop))).take(MAX_OWN_TABS).collect();
+    tabs.retain(|t| !base.iter().any(|stop| repeats(t, stop)));
+    tabs.truncate(MAX_OWN_TABS);
+    tabs.extend(missing.iter().map(|stop| TabStop { pos: stop.pos, align: TabAlign::Clear, leader: Default::default() }));
+}
+
+/// The tab stops that paragraph style `style` (Normal without one) gives.
+fn stops_of(styles: &craft_wordmodel::styles::StyleSheet, style: Option<&str>) -> Vec<craft_wordmodel::props::TabStop> {
+    styles.resolve_para(&craft_wordmodel::props::ParaProps { style: style.map(Into::into), ..Default::default() }).tabs
+}
+
 /// Add the custom styles `named` (ODF names `odt`, parents first) to the document: each with its
 /// name, the style it is based on and its own formatting. A style WordCraft has under the same id
 /// takes the file's definition.
@@ -291,11 +315,11 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             // margin.
             tabs: look.tabs.clone().map(|mut tabs| {
                 if tabs_from_indent {
-                    let indent = sp.left.unwrap_or(0.0);
                     for t in &mut tabs {
-                        t.pos = (t.pos + indent).clamp(-1584.0, 1584.0);
+                        t.pos = (t.pos + look.tab_origin).clamp(-1584.0, 1584.0);
                     }
                 }
+                replace_tabs(&stops_of(&doc.styles, Some(&based_on)), &mut tabs);
                 tabs
             }),
             contextual_spacing: look.contextual,
@@ -1165,6 +1189,18 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     }
     doc.last_section = last;
     page_parts::add(&mut doc, parts);
+    // All stories and their styles are now present. Add cancellations after the flow reader's
+    // limit on real stops, so a full replacement list cannot crowd out its clears. Each style's
+    // stops are looked up once, however many paragraphs name it.
+    let mut inherited = HashMap::new();
+    for blocks in std::iter::once(&mut doc.body).chain(doc.parts.values_mut().map(|part| &mut part.blocks)) {
+        each_body_para(blocks, 0, &mut |p| {
+            if let Some(tabs) = &mut p.props.tabs {
+                let base = inherited.entry(p.props.style.clone()).or_insert_with_key(|style| stops_of(&doc.styles, style.as_deref()));
+                replace_tabs(base, tabs);
+            }
+        });
+    }
     one_size_for_all_scripts(&mut doc);
     if let Some(t) = track {
         doc.settings.track_changes = t;
@@ -1192,6 +1228,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     let (prints, pages) = (super::package::style_prints(&doc), craft_wordmodel::kept::pages_fingerprint(&doc));
     if let Some(k) = doc.kept.get_mut() {
         (k.style_prints, k.pages_fp) = (prints, Some(pages));
+        k.styles = Some(Arc::clone(&doc.styles));
     }
     Ok(doc)
 }
