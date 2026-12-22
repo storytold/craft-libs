@@ -547,8 +547,8 @@ impl TipStyle {
         crate::style::resolve_style(&cx, TipTextStyleKey, ctx, <TipText<'static> as Component>::style)
     }
 
-    /// Shows the content an app gives a tooltip on the card, which takes its size from what the content took. Content
-    /// that shows nothing gets no card.
+    /// Shows the content an app gives a tooltip on the card, which takes its size from what the content took and is at
+    /// least as high as the card of one line, with lower content in its middle. Content that shows nothing gets no card.
     fn show_content(&self, ui: &mut Ui, env: &Env, content: TipFn<'_>) {
         let state = crate::style::StateSet::default();
         let pad = self.card.padding;
@@ -568,7 +568,10 @@ impl TipStyle {
         if !took.is_positive() {
             return;
         }
-        let card = Rect::from_min_max(took.min - before, took.max + after);
+        let size = took.size() + before + after;
+        let card = Rect::from_min_size(took.min - before, size.max(self.card.min_size));
+        // A tooltip takes no pointer, so its content can move after it ran.
+        slot.move_content(Vec2::new(0.0, (card.height() - size.y) / 2.0));
         slot.paint_look(&env.tokens, &self.surface, &state, card, env.direction);
         alloc::advance_past(ui, card);
     }

@@ -2,7 +2,7 @@
 
 use crate::style::{Corners, StateSet, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle, UiTokens, ring_width, surface_style};
 use craft_i18n::Direction;
-use egui::emath::GuiRounding as _;
+use egui::emath::{GuiRounding as _, TSTransform};
 use egui::epaint::{Mesh, RectShape};
 use egui::layers::ShapeIdx;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, StrokeKind, Ui, Vec2, vec2};
@@ -207,6 +207,19 @@ impl SurfaceSlot {
     /// Paints `look` in `state` over `rect`, as `Draw::surface_look` does, kept to its layer's frame.
     pub(crate) fn paint_look(&self, tokens: &UiTokens, look: &SurfaceLook, state: &StateSet, rect: Rect, direction: Direction) {
         self.fill(super::draw::surface_look_shapes(tokens, look, state, rect, direction, self.painter.pixels_per_point()));
+    }
+
+    /// Moves what the layer painted over the slot by `by`, rounded to the pixel grid. Only the picture moves: a widget
+    /// in it keeps the place it takes the pointer at.
+    pub(crate) fn move_content(&self, by: Vec2) {
+        let by = by.round_to_pixels(self.painter.pixels_per_point());
+        if by == Vec2::ZERO {
+            return;
+        }
+        self.painter.ctx().graphics_mut(|layers| {
+            let list = layers.entry(self.painter.layer_id());
+            list.transform_range(ShapeIdx(self.slot.0 + 1), list.next_idx(), TSTransform::from_translation(by));
+        });
     }
 
     fn fill(&self, mut shapes: Vec<Shape>) {

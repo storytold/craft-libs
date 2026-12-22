@@ -876,8 +876,7 @@ fn a_tooltip_with_its_own_content_stands_on_the_card_of_a_plain_one() {
 
     let one = card_behind(&[LINE], |ui| Button::new("Keep").show_with_tip(ui, |ui| drop(Text::new(LINE).show(ui))).rect);
     assert_eq!((&one.0, &one.1), (&fills, &strokes), "one line of an app's own stands on a card of the same look");
-    assert_eq!(one.2.min, plain.min, "and that card stands where the plain one does");
-    assert!((one.2.height() - plain.height()).abs() <= 1.0, "about as high: {} and {}", one.2.height(), plain.height());
+    assert_eq!((one.2.min, one.2.height()), (plain.min, plain.height()), "and that card stands where the plain one does, as high");
 
     let two = card_behind(&["Keep", LINE], |ui| {
         let tip = |ui: &mut Ui| {
@@ -900,21 +899,23 @@ fn a_tooltip_whose_content_shows_nothing_paints_no_card() {
     assert!(!fixture.frame_shapes().iter().any(below), "nothing is painted under the button");
 }
 
-/// The room above and below content an app gives a tooltip stays the same however low the content is: a least height
-/// would leave the rest below it.
+/// Content lower than a line stands in the middle of a card as high as that of a plain tooltip.
 #[trial]
-fn the_card_of_a_tooltips_own_content_is_as_much_lower_as_the_content() {
-    let card = |content: f32| {
-        let tip = move |ui: &mut Ui| {
-            let _ = ui.allocate_space(Vec2::new(40.0, content));
-        };
-        let (mut fixture, button) = hovered(move |ui| Button::new("Keep").show_with_tip(ui, tip).rect);
-        let shapes = fixture.frame_shapes();
-        let mut cards = shapes.iter().filter_map(|shape| match shape {
-            Shape::Rect(rect) if rect.blur_width == 0.0 && rect.rect.top() >= button.bottom() => Some(rect.rect.height()),
-            _ => None,
-        });
-        cards.next().expect("the content stands on a card")
+fn low_content_of_a_tooltip_stands_in_the_middle_of_a_card_of_the_usual_height() {
+    let usual = card_behind(&["Keep it"], |ui| Button::new("Keep").tooltip("Keep it").show(ui).rect).2.height();
+    let mark = Color32::from_rgb(1, 2, 3);
+    let tip = move |ui: &mut Ui| {
+        let (_, rect) = ui.allocate_space(Vec2::new(40.0, 6.0));
+        ui.painter().rect_filled(rect, 0.0, mark);
     };
-    assert_eq!(card(16.0) - card(6.0), 10.0);
+    let (mut fixture, button) = hovered(move |ui| Button::new("Keep").show_with_tip(ui, tip).rect);
+    let shapes = fixture.frame_shapes();
+    let below = shapes.iter().filter_map(|shape| match shape {
+        Shape::Rect(rect) if rect.blur_width == 0.0 && rect.rect.top() >= button.bottom() => Some(rect),
+        _ => None,
+    });
+    let (content, card): (Vec<_>, Vec<_>) = below.partition(|rect| rect.fill == mark);
+    let (content, card) = (content[0].rect, card[0].rect);
+    assert_eq!(card.height(), usual);
+    assert!((content.center().y - card.center().y).abs() <= 0.5, "{content:?} in the middle of {card:?}");
 }
