@@ -182,7 +182,7 @@ pub(super) struct Parser<'a> {
     ctx: Ctx,
     /// Text that followed an optional argument's `]` in the same token, emitted next. A slice
     /// of the token, so reading `[]` after `[]` copies nothing.
-    pending: Option<&'a str>,
+    pub(super) pending: Option<&'a str>,
     /// Open lists: ordered?
     lists: Vec<bool>,
     page_break: bool,

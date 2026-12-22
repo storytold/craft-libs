@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-latex: row spacing and rule lengths in a table are not text
+
+- The space after a row (`\\[2pt]`) and the length of a rule (`\midrule[1pt]`, `\specialrule{1pt}{2pt}{3pt}`) no longer show up at the start of the next row's first cell.
+- `\addlinespace[2pt]` no longer removes the text of the cell after it.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

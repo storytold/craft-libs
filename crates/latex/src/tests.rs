@@ -700,3 +700,33 @@ fn a_starred_line_break_shows_no_star() {
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
 }
+
+/// The space below a row and the length of a rule are layout. They showed up as text in the next
+/// row's first cell, and `\addlinespace[2pt]` took that cell's text with it.
+#[test]
+fn lengths_between_table_rows_are_not_text() {
+    for between in [
+        "\\\\[2pt]",
+        "\\\\ [-0.5ex]",
+        "\\\\*[2pt]",
+        "\\\\[2pt]\\hline",
+        "\\tabularnewline[2pt]",
+        "\\\\ \\midrule[1pt]",
+        "\\\\[2pt] \\midrule[1pt]\n",
+        "\\\\ \\addlinespace[2pt]",
+        "\\\\ \\cmidrule[1pt](lr){1-2}",
+        "\\\\ \\specialrule{1pt}{2pt}{3pt}",
+        "\\\\ \\hhline{|-|-|}",
+        "\\\\ \\noalign{\\vskip 2pt}",
+    ] {
+        let flow = parse(&format!("\\begin{{tabular}}{{ll}}\\toprule[1.5pt] a & b {between} c d & e \\\\[1ex] \\bottomrule[1.5pt]\\end{{tabular}}"));
+        let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("{:?}", flow.blocks) };
+        let rows: Vec<Vec<String>> = t.rows.iter().map(|r| r.iter().map(|c| c.text().trim().to_string()).collect()).collect();
+        assert_eq!(rows, [["a", "b"], ["c d", "e"]], "{between}");
+    }
+    // A spanning cell after a space is still one, and a bracket in braces is text.
+    let flow = parse("\\begin{tabular}{ll}a & b \\\\[2pt] \\multicolumn{2}{c}{x} \\\\ {[}y] & z\\end{tabular}");
+    let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("{:?}", flow.blocks) };
+    assert_eq!((t.rows[1][0].colspan, t.rows[1][0].text().trim()), (2, "x"));
+    assert_eq!(t.rows[2][0].text().trim(), "[y]");
+}
