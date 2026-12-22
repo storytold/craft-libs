@@ -5283,17 +5283,20 @@ mod field_markers {
     /// result has no change of its own and doesn't count as a second one.
     #[test]
     fn a_bookmark_in_a_tracked_result_leaves_the_field_compact() {
-        let two = r#"<w:r><w:rPr><w:b/><w:rPrChange w:id="9" w:author="Reviewer"><w:rPr/></w:rPrChange></w:rPr><w:t>2</w:t></w:r>"#;
-        let result = format!(r#"<w:bookmarkStart w:id="2" w:name="number"/>{two}<w:bookmarkEnd w:id="2"/>"#);
-        let mut doc = read_body(&format!("<w:p>{}{result}{END}</w:p>", complex("PAGE")));
-        for cycle in 0..=2 {
-            let objects = &doc.body[0].as_para().unwrap().objects;
-            assert!(
-                matches!(objects.as_slice(), [InlineObject::BookmarkStart { .. }, InlineObject::Field { .. }, InlineObject::BookmarkEnd { .. }]),
-                "save {cycle}: {objects:?}"
-            );
-            if cycle < 2 {
-                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        let ins = |runs: &str| format!(r#"<w:ins w:id="8" w:author="Reviewer">{runs}</w:ins>"#);
+        let formatted = r#"<w:r><w:rPr><w:b/><w:rPrChange w:id="9" w:author="Reviewer"><w:rPr/></w:rPrChange></w:rPr><w:t>2</w:t></w:r>"#;
+        for (begin, two, end) in [(complex("PAGE"), formatted.to_string(), END.to_string()), (ins(&complex("PAGE")), ins(&t("2")), ins(END))] {
+            let result = format!(r#"<w:bookmarkStart w:id="2" w:name="number"/>{two}<w:bookmarkEnd w:id="2"/>"#);
+            let mut doc = read_body(&format!("<w:p>{begin}{result}{end}</w:p>"));
+            for cycle in 0..=2 {
+                let objects = &doc.body[0].as_para().unwrap().objects;
+                assert!(
+                    matches!(objects.as_slice(), [InlineObject::BookmarkStart { .. }, InlineObject::Field { .. }, InlineObject::BookmarkEnd { .. }]),
+                    "{result}, save {cycle}: {objects:?}"
+                );
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
             }
         }
     }

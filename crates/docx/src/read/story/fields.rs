@@ -194,8 +194,9 @@ impl Reader<'_> {
         // stays in the document and is saved again. The linked source is never read.
         // A tracked insertion or deletion inside the result (one the field itself isn't wrapped
         // in) keeps the field a range too: a cached text result has one revision at most, so
-        // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037).
-        let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
+        // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037). A marker
+        // between such wrappers isn't a run.
+        let tracked_inside = f.buf.iter().any(|(it, p)| !is_result_marker(it) && (p.ins, p.del) != (f.props.ins, f.props.del));
         // So does a content control's boundary among the result's text or objects. With the
         // control markers after a compact field a control begun in the result would lose its
         // content, and one begun before the field would gain the text after its end. Markers
