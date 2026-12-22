@@ -181,7 +181,7 @@ pub struct Img {
     /// The embedded object this picture shows, kept whole (ODT only; see [`OdfObject`]).
     pub object: Option<Arc<OdfObject>>,
     /// How much is cut off its left, top, right and bottom, fractions of its size (0..1), for
-    /// formats that keep it (ODT).
+    /// formats that keep it (ODT, RTF).
     pub crop: [f32; 4],
     /// This picture's own hyperlink target, when it is a paragraph drawing.
     pub link: Option<String>,
@@ -503,6 +503,9 @@ pub struct FlowOpts {
     /// [`ListLabels`](crate::ListLabels) needs to write the labels as the document's numbering
     /// shows them.
     pub numbering: bool,
+    /// What a picture's crop cuts off ([`Img::crop`]), which `paras` keeps too: without either a
+    /// cropped picture is all of it, squeezed into the size of the part that shows.
+    pub crops: bool,
     /// A heading numbered through its style stays a list paragraph, for a format without
     /// heading numbering of its own (HTML: the browser numbers the list).
     pub numbered_headings: bool,

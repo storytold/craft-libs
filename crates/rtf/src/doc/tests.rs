@@ -39,6 +39,37 @@ fn basic_reader() {
     assert!(matches!(&l.inlines[0], Inline::Text(_, f) if f.link.as_deref() == Some("http://a.b")));
 }
 
+/// A cropped picture shows the same part of it at the same size after a save.
+#[test]
+fn a_cropped_picture_stays_cropped() {
+    let picture = |d: &Document| match &d.body[0].as_para().unwrap().objects[..] {
+        [InlineObject::Image { w, h, crop, .. }] => (*w, *h, *crop),
+        o => panic!("{o:?}"),
+    };
+    let same = |(w, h, crop): (f32, f32, [f32; 4]), want: (f32, f32, [f32; 4])| {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01 * b.max(0.1);
+        assert!(near(w, want.0) && near(h, want.1) && crop.iter().zip(want.2).all(|(a, b)| near(*a, b)), "{w} {h} {crop:?} {want:?}");
+    };
+    let rtf = |words: &str| {
+        let png = "89504e470d0a1a0a0000000d4948445200000001000000010806000000";
+        import(format!(r"{{\rtf1\ansi {{\pict\picwgoal2000\pichgoal1000{words}\pngblip {png}}}\par}}").as_bytes()).unwrap()
+    };
+    // 100 by 50 points, twice as wide, less a tenth and two tenths of the width and half the height.
+    let d = rtf(r"\picscalex200\picscaley100\piccropl200\piccropr400\piccropt0\piccropb500");
+    same(picture(&d), (140.0, 25.0, [0.1, 0.0, 0.2, 0.5]));
+    same(picture(&import(export(&d).as_bytes()).unwrap()), picture(&d));
+    // Room added round a picture and a crop that leaves nothing are not cropping.
+    for words in [r"\piccropl-300\piccropt-20", r"\piccropl1500\piccropr1500\piccropt2000000000\piccropb2000000000"] {
+        same(picture(&rtf(words)), (100.0, 50.0, [0.0; 4]));
+    }
+    // A small part of a picture: the whole of it is larger than a page can be.
+    let mut d = d;
+    let Block::Para(p) = Arc::make_mut(&mut d.body[0]) else { panic!() };
+    let InlineObject::Image { w, crop, .. } = p.objects.first_mut().unwrap() else { panic!() };
+    (*w, *crop) = (400.0, [0.5, 0.0, 0.4, 0.0]);
+    same(picture(&import(export(&d).as_bytes()).unwrap()), picture(&d));
+}
+
 #[test]
 fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
     use craft_wordmodel::para::NoteKind;

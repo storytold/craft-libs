@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-rtf, craft-flow: a cropped picture stays cropped
+- RTF import and export keep a picture's cropping (`\piccropl` …). Before, a cropped picture was squeezed: all of it was shown in the size of the part that should show.
+- `FlowOpts::crops` keeps a picture's crop in the flow without the rest of what `paras` keeps.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

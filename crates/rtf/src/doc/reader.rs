@@ -79,6 +79,9 @@ pub(super) struct Reader {
     pub(super) pict_nat: (i32, i32),
     /// The mapping mode `N` of `\wmetafileN`.
     pub(super) pict_mm: i32,
+    /// `\piccropl`, `\piccropt`, `\piccropr`, `\piccropb`: what is cut off of the picture at its
+    /// `\picwgoal` and `\pichgoal` size, twips.
+    pub(super) pict_crop: [i32; 4],
     pub(super) bkmk: Option<BookmarkCapture>,
     /// Starts in the current story, keyed by name, and whether their first end was kept.
     bookmark_starts: HashMap<String, bool>,

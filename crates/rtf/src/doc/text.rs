@@ -9,6 +9,15 @@ fn multibyte_encoding(code_page: u16) -> Option<&'static encoding_rs::Encoding> 
     encoding_rs::Encoding::for_label(label.as_bytes())
 }
 
+/// What `before` and `after` twips cut off of a side `goal` points long, as shares of it. Nothing
+/// when the side isn't known or nothing would be left; a negative cut (room added) is none.
+fn cuts(goal: Option<f32>, before: i32, after: i32) -> (f32, f32) {
+    let Some(goal) = goal.filter(|g| *g > 0.0) else { return (0.0, 0.0) };
+    let share = |v: i32| v.max(0) as f32 / 20.0 / goal;
+    let (a, b) = (share(before), share(after));
+    if a + b < 0.99 { (a, b) } else { (0.0, 0.0) }
+}
+
 impl Reader {
     pub(super) fn commit_font(&mut self) {
         let name = std::mem::take(&mut self.font_name).trim().to_string();
@@ -165,8 +174,11 @@ impl Reader {
         }
         let sx = if self.pict_sx > 0.0 { self.pict_sx / 100.0 } else { 1.0 };
         let sy = if self.pict_sy > 0.0 { self.pict_sy / 100.0 } else { 1.0 };
-        let w = self.pict_w.map(|v| v * sx);
-        let h = self.pict_h.map(|v| v * sy);
+        // The goal size is the whole picture's; what shows is less when some of it is cut off.
+        let [left, top, right, bottom] = self.pict_crop;
+        let ((cut_l, cut_r), (cut_t, cut_b)) = (cuts(self.pict_w, left, right), cuts(self.pict_h, top, bottom));
+        let w = self.pict_w.map(|v| v * sx * (1.0 - cut_l - cut_r));
+        let h = self.pict_h.map(|v| v * sy * (1.0 - cut_t - cut_b));
         // The control word only says "a metafile": the bytes decide what it is (#4259).
         let img = if matches!(self.pict_kind, 3 | 4) && craft_metafile::is_metafile(&data) {
             // An EMF starts with its header record, type 1.
@@ -188,7 +200,8 @@ impl Reader {
         } else {
             make_img(data, w, h, "")
         };
-        if let Some(img) = img {
+        if let Some(mut img) = img {
+            img.crop = [cut_l, cut_t, cut_r, cut_b];
             self.para.inlines.push(Inline::Image(img));
             self.para_has = true;
         }

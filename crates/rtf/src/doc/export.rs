@@ -615,8 +615,11 @@ impl Writer {
     }
 
     fn picture(&mut self, img: &model::Img, out: &mut String) {
+        // The sizes written are the whole picture's; the crop words say what of it is cut off.
+        let [left, top, right, bottom] = img.crop;
+        let (x, y) = (whole_side(img.w, left, right), whole_side(img.h, top, bottom));
         // A metafile's `\picw`/`\pich` are its size in 0.01 mm (#4259).
-        let hundredths = ((img.w * 2540.0 / 72.0).round() as i64, (img.h * 2540.0 / 72.0).round() as i64);
+        let hundredths = ((x.0 * 2540.0 / 72.0).round() as i64, (y.0 * 2540.0 / 72.0).round() as i64);
         let (data, blip) = match img.ext.as_str() {
             "png" => (img.data.to_vec(), "\\pngblip"),
             "jpeg" | "jpg" => (img.data.to_vec(), "\\jpegblip"),
@@ -643,10 +646,18 @@ impl Writer {
             "\\emfblip" | "\\wmetafile8" => hundredths,
             _ => model::image_px(&data).map(|(a, b)| (i64::from(a), i64::from(b))).unwrap_or((1, 1)),
         };
+        // 96 pixels to the inch; a metafile's are its size already.
+        let natural = match blip {
+            "\\emfblip" | "\\wmetafile8" => (x.0, y.0),
+            _ => (pw as f32 * 0.75, ph as f32 * 0.75),
+        };
+        let (x, y) = (Cropped::new(x, natural.0), Cropped::new(y, natural.1));
         out.push_str(&format!(
-            "{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}\n",
-            (img.w * 20.0).round() as i64,
-            (img.h * 20.0).round() as i64
+            "{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}{}{}\n",
+            x.goal(),
+            y.goal(),
+            x.words(['x', 'l', 'r']),
+            y.words(['y', 't', 'b'])
         ));
         for chunk in data.chunks(64) {
             for b in chunk {
@@ -1008,7 +1019,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     });
     let doc = shown.as_ref().unwrap_or(doc);
     // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
-    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, crops: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer {
         styles: doc.styles.clone(),
@@ -1108,6 +1119,64 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
     out.push_str(body);
     out.push_str("}\n");
     out
+}
+
+/// One side of a picture some of which may be cut off, as its size, scale and crop words say it.
+struct Cropped {
+    /// The size written, points: the whole picture's before the scale.
+    goal: f32,
+    /// Percent; 100 is left out.
+    scale: f32,
+    /// The points of `goal` cut off before and after.
+    cut: [f32; 2],
+}
+
+/// The whole length of a picture's side that shows `shown` of it, and the shares cut off before
+/// and after. A crop that leaves next to nothing is none.
+fn whole_side(shown: f32, before: f32, after: f32) -> (f32, [f32; 2]) {
+    let cut = [before, after].map(|c| if c.is_finite() { c.max(0.0) } else { 0.0 });
+    let left = 1.0 - cut[0] - cut[1];
+    if left < 0.01 { (shown, [0.0; 2]) } else { (shown / left, cut) }
+}
+
+impl Cropped {
+    /// The side `whole` points long with the shares `cut`, of a picture `natural` points long.
+    /// A cropped one is written near its natural size and scaled, as Word does: LibreOffice
+    /// measures the crop on that size, and leaves it out of the size shown at 100%.
+    fn new((whole, cut): (f32, [f32; 2]), natural: f32) -> Cropped {
+        if cut == [0.0; 2] {
+            return Cropped { goal: whole, scale: 100.0, cut };
+        }
+        // RTF bounds the size and the reader the scale.
+        let least = (whole / 1584.0 * 100.0).ceil().clamp(1.0, 1000.0);
+        let mut scale = (whole / natural.max(1.0) * 100.0).round().clamp(least, 1000.0);
+        if scale == 100.0 {
+            scale = 101.0;
+        }
+        let goal = whole / scale * 100.0;
+        Cropped { goal, scale, cut: cut.map(|c| c * goal) }
+    }
+
+    /// `\picwgoal` or `\pichgoal`, twips.
+    fn goal(&self) -> i64 {
+        (self.goal * 20.0).round() as i64
+    }
+
+    /// The scale and crop words, when they say something; the ends of their names are `[scale,
+    /// before, after]`.
+    fn words(&self, names: [char; 3]) -> String {
+        let mut out = String::new();
+        if self.scale != 100.0 {
+            out.push_str(&format!("\\picscale{}{}", names[0], self.scale as i64));
+        }
+        for (name, cut) in names.iter().skip(1).zip(self.cut) {
+            let twips = (cut * 20.0).round() as i64;
+            if twips > 0 {
+                out.push_str(&format!("\\piccrop{name}{twips}"));
+            }
+        }
+        out
+    }
 }
 
 /// Most pixels a picture is decoded with to re-encode it as PNG.
