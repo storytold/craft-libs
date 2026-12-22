@@ -294,6 +294,28 @@ fn each_filter_type_lists_its_matches() {
     }
 }
 
+/// A layer in a hidden group is not visible while its own eye is on, two groups deep too: Visible leaves it out and Not
+/// Visible lists it with the group.
+#[trial]
+fn a_layer_in_a_hidden_group_is_not_visible() {
+    let mut rig = rig(|filter| (filter.by, filter.attribute) = (FilterBy::Attribute, LayerAttribute::NotVisible));
+    let (cover, trees) = (rig.id("Cover"), rig.id("Trees"));
+    assert!(rig.rows().is_empty(), "every eye is on: {:?}", rig.rows());
+
+    let hide = |rig: &mut Rig, id: u32, hidden: bool| {
+        rig.tree.borrow_mut().layer_mut(id).info.visible = !hidden;
+        rig.fixture.idle(3);
+    };
+    hide(&mut rig, trees, true);
+    assert_eq!(rig.rows(), ["Trees", "Oak", "Pine"], "the inner group and its layers");
+    hide(&mut rig, trees, false);
+    hide(&mut rig, cover, true);
+    assert_eq!(rig.rows(), ["Cover", "Title", "Trees", "Oak", "Pine"], "two groups deep too");
+
+    rig.filter_by(|filter| filter.attribute = LayerAttribute::Visible);
+    assert_eq!(rig.rows(), ["Back", "Grass", "Shapes", "Circle", "Linked Logo", "Loose", "Background"], "Visible lists the others");
+}
+
 /// With Objects on Paths, a closed group holding a path is listed at its own depth above the path, and a group holding
 /// none is not; a Kind filter lists no holder.
 #[trial]

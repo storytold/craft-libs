@@ -25,6 +25,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
 
+### craft-layers: the Visible attribute filter counts a layer in a hidden group as not visible
+
+- `LayerFilter::lists` with the Attribute type on Visible or Not Visible looks at the eyes of the groups around a
+  layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
+  `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

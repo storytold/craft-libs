@@ -335,7 +335,8 @@ impl EffectKind {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum LayerAttribute {
-    /// The layer's own eye is on.
+    /// The layer's eye is on, and so is that of every group around it ([`LayerFilter::lists`];
+    /// [`shows`](Self::shows) sees the layer's own eye only).
     #[default]
     Visible,
     /// Any lock is on, the Background's too.
@@ -615,7 +616,8 @@ impl LayerFilter {
     /// artboard. It reads the selection for each layer, so an app with large trees computes the
     /// artboards once in its own `listed`. Selected: the layer is selected now; an app that keeps
     /// the layers selected when the type was picked (so a click on a listed row does not
-    /// change what is listed), answers from that set in its own `listed`. Every other type:
+    /// change what is listed), answers from that set in its own `listed`. Attribute Visible and Not
+    /// Visible: a layer in a hidden group is not visible, however deep. Every other type:
     /// [`LayerFilter::shows`].
     pub fn lists<T: LayerTree + ?Sized>(&self, tree: &T, id: &T::Id) -> bool {
         // pc: crates/ui-egui/src/panels/layer_filter_ui/group.rs `listed`, layer_filter_ui.rs `board_rows`.
@@ -638,6 +640,10 @@ impl LayerFilter {
                 }
             }
             FilterBy::Selected => tree.selection().layers.contains(id),
+            FilterBy::Attribute if self.attribute.base().0 == LayerAttribute::Visible => {
+                let hidden = std::iter::successors(Some(id.clone()), |at| tree.parent(at)).any(|at| !tree.info(&at).visible);
+                hidden == (self.attribute == LayerAttribute::NotVisible)
+            }
             _ => self.shows(&tree.info(id)),
         }
     }
