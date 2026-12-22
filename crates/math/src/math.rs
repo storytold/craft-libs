@@ -594,6 +594,25 @@ fn lin_base(a: &[MNode], s: &mut String, depth: usize) {
     }
 }
 
+/// What an accent or a limit goes on. The parser puts the mark on the last character of a number set
+/// in an alphabet (`𝟏𝟐`), which is no longer digits to it, so such a number gets invisible brackets.
+fn lin_marked(a: &[MNode], s: &mut String, depth: usize) {
+    if let [MNode::Run(r)] = a
+        && is_number(&r.text)
+        && r.text.chars().nth(1).is_some()
+    {
+        let mut rendered = String::new();
+        lin_run(r, &mut rendered);
+        if rendered != r.text {
+            s.push('〖');
+            s.push_str(&rendered);
+            s.push('〗');
+            return;
+        }
+    }
+    lin_operand(a, s, depth);
+}
+
 /// A script or limit operand. The parser reads a run of letters and digits up to the next space or
 /// operator, so `V_dd` is written bare as Word's Linear format shows it (`V_(dd)` reads back the same).
 fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
@@ -724,12 +743,12 @@ fn lin_node(n: &MNode, s: &mut String, depth: usize) {
             lin_operand(e, s, depth);
         }
         MNode::Lim { upper, e, lim } => {
-            lin_operand(e, s, depth);
+            lin_marked(e, s, depth);
             s.push(if *upper { '┴' } else { '┬' });
             lin_script(lim, s, depth);
         }
         MNode::Acc { chr, e } => {
-            lin_operand(e, s, depth);
+            lin_marked(e, s, depth);
             s.push(*chr);
         }
         MNode::Bar { top, e } => {
@@ -968,6 +987,21 @@ mod tests {
         assert_eq!(linear, "x^(𝟏𝟐)");
         let Some(MNode::Script { sup, .. }) = parse_linear(&linear).first().cloned() else { panic!("not a script: {linear}") };
         assert_eq!(to_linear(&sup).chars().count(), 2, "the whole exponent kept");
+        // So does a number under an accent or over a limit; one digit and a plain number stay bare.
+        for (text, sty, shown) in [("12", Some(MSty::Bold), "〖𝟏𝟐〗"), ("1", Some(MSty::Bold), "𝟏"), ("12", None, "12")] {
+            let mut num = MRun::new(text);
+            num.sty = sty;
+            let e = vec![MNode::Run(num)];
+            let accent = to_linear(&[MNode::Acc { chr: '\u{302}', e: e.clone() }]);
+            assert_eq!(accent, format!("{shown}\u{302}"));
+            let limit = to_linear(&[MNode::Lim { upper: false, e, lim: vec![run("x")] }]);
+            assert_eq!(limit, format!("{shown}┬x"));
+            for linear in [accent, limit] {
+                let nodes = parse_linear(&linear);
+                let [MNode::Acc { e, .. } | MNode::Lim { e, .. }] = nodes.as_slice() else { panic!("not one node: {linear}") };
+                assert_eq!(to_linear(e).chars().count(), text.len(), "{linear}: the whole number kept");
+            }
+        }
         // Greek has no way back to ASCII LaTeX, so it is not moved into the bold block.
         let mut alpha = MRun::new("α");
         alpha.sty = Some(MSty::Bold);

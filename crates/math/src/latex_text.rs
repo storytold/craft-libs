@@ -3,6 +3,7 @@
 //! same two syntaxes through the equation tree.
 
 use crate::math::{MScr, math_alnum};
+use crate::math_linear::is_combining;
 
 /// Nesting limit for groups and arguments (hostile input).
 const MAX_NEST: usize = 32;
@@ -220,63 +221,101 @@ fn math_alphabet(name: &str) -> Option<(MScr, bool)> {
     MATH_ALPHABETS.iter().find(|(n, _, _)| *n == name).map(|(_, scr, bold)| (*scr, *bold))
 }
 
-/// Export-only alphabets. `\mathtt` keeps only its argument on import, so it stays out of
-/// `MATH_ALPHABETS`; its monospace characters still need a command on export.
+/// Export-only alphabets. `\mathtt` and `\mathit` keep only their argument on import, so they stay
+/// out of `MATH_ALPHABETS`; monospace and italic characters still need a command on export.
 /// The bold script, Fraktur and sans-serif letters have no pdfLaTeX command of their own, so they
 /// export as the plain alphabet (the bold is lost, but the file stays ASCII).
-const EXPORT_ALPHABETS: &[(&str, MScr, bool)] =
-    &[("mathtt", MScr::Monospace, false), ("mathcal", MScr::Script, true), ("mathfrak", MScr::Fraktur, true), ("mathsf", MScr::SansSerif, true)];
+const EXPORT_ALPHABETS: &[(&str, MScr, bool)] = &[
+    ("mathtt", MScr::Monospace, false),
+    ("mathit", MScr::Roman, false),
+    ("mathcal", MScr::Script, true),
+    ("mathfrak", MScr::Fraktur, true),
+    ("mathsf", MScr::SansSerif, true),
+];
 
-/// `s` in an alphabet's own characters. The parser reads a number only in ASCII digits, so a number
-/// that is a script or a script's base is bracketed first: `x^12` would become `𝐱^𝟏𝟐` and leave `𝟐` on
-/// the baseline, and `12^3` would raise only `𝟐`.
-fn set_in_alphabet(s: &str, scr: MScr, bold: bool) -> String {
-    let set = |c: char| if c.is_ascii_alphanumeric() { math_alnum(c, bold, false, scr) } else { c };
-    let mut out = String::new();
-    let chars: Vec<char> = s.chars().collect();
-    let mut rest = chars.as_slice();
-    while let Some((&c, tail)) = rest.split_first() {
-        let script = matches!(c, '^' | '_');
-        let len = if script { tail.iter().take_while(|d| d.is_ascii_digit()).count() } else { number_len(rest) };
-        if script {
-            out.push(c);
-            rest = tail;
-        } else if len == 0 {
-            out.push(set(c));
-            rest = tail;
+/// The tokens with each alphabet command's argument in the alphabet's own characters and the command
+/// gone (`\mathbb{N}` is `{ℕ}`). Set here, before the conversion, so the names it writes itself (`sin`
+/// for `\sin`) stay the plain words the parser knows. The innermost alphabet wins.
+fn set_alphabets(toks: Vec<MTok>) -> Vec<MTok> {
+    let mut out = Vec::with_capacity(toks.len());
+    // The alphabet around each open group, the one in force, and the one a command gives its argument.
+    let (mut outer, mut current, mut next) = (Vec::new(), None, None);
+    for tok in toks {
+        match tok {
+            MTok::Cmd(name) => {
+                next = math_alphabet(&name);
+                if next.is_none() {
+                    out.push(MTok::Cmd(name));
+                }
+            }
+            MTok::Char(' ') if next.is_some() => {}
+            // A character alone after the command is an argument too, apart from a digit before it.
+            MTok::Char(c) if c.is_ascii_alphanumeric() => match (next.take(), current) {
+                (Some((scr, bold)), _) => out.extend([MTok::Open, MTok::Char(math_alnum(c, bold, false, scr)), MTok::Close]),
+                (None, Some((scr, bold))) => out.push(MTok::Char(math_alnum(c, bold, false, scr))),
+                (None, None) => out.push(MTok::Char(c)),
+            },
+            MTok::Char(c) => {
+                next = None;
+                out.push(MTok::Char(c));
+            }
+            MTok::Open => {
+                outer.push(current);
+                current = next.take().or(current);
+                out.push(MTok::Open);
+            }
+            MTok::Close => {
+                next = None;
+                current = outer.pop().flatten();
+                out.push(MTok::Close);
+            }
+            MTok::OptOpen | MTok::OptClose => {
+                next = None;
+                out.push(tok);
+            }
         }
-        let (number, after) = rest.split_at(len);
-        let brackets = match after.first() {
-            _ if len < 2 => None,
-            _ if script => Some(('(', ')')),
-            Some('^' | '_') => Some(('〖', '〗')),
-            _ => None,
-        };
-        out.extend(brackets.map(|(open, _)| open));
-        out.extend(number.iter().copied().map(set));
-        out.extend(brackets.map(|(_, close)| close));
-        rest = after;
     }
     out
 }
 
-/// The length of the number `c` starts with, by the linear parser's rule (`12`, `1.5`, `.5`, `1,000`).
-fn number_len(c: &[char]) -> usize {
-    let digit = |k: usize| c.get(k).is_some_and(char::is_ascii_digit);
-    if !digit(0) && !(c.first() == Some(&'.') && digit(1)) {
-        return 0;
+/// Brackets a number of several characters set in an alphabet that `o` ends with, looking back no
+/// further than `from`. The parser reads a number only in ASCII digits, so a script or an accent
+/// written after `𝟏𝟐` would go on `𝟐` alone; after `〖𝟏𝟐〗` it goes on the number.
+fn group_number(o: &mut String, from: usize) {
+    // The digits of the five alphabets that have them follow each other, ten by ten.
+    let alphabet = |c: char| matches!(c, '\u{1D7CE}'..='\u{1D7FF}').then(|| (c as u32 - 0x1D7CE) / 10);
+    let Some(last) = o.chars().next_back().and_then(alphabet) else { return };
+    let (mut start, mut after_digit) = (o.len(), false);
+    // The linear parser's rule for a number: `12`, `1.5`, `.5`, `1,000`.
+    for (k, c) in o.get(from..).unwrap_or_default().char_indices().rev() {
+        let digit = alphabet(c) == Some(last);
+        if !digit && !(after_digit && matches!(c, '.' | ',')) {
+            break;
+        }
+        if c != ',' {
+            start = from + k;
+        }
+        after_digit = digit;
     }
-    (0..c.len()).find(|&k| !(digit(k) || matches!(c.get(k), Some('.' | ',')) && digit(k + 1))).unwrap_or(c.len())
+    if o.get(start..).is_some_and(|number| number.chars().nth(1).is_some()) {
+        o.insert(start, '〖');
+        o.push('〗');
+    }
 }
 
 /// The command and plain letter or digit of a math alphanumeric (`ℕ` is `\mathbb` and `N`), so
-/// the export names the alphabet rather than writing a character pdfLaTeX cannot typeset.
+/// the export names the alphabet rather than writing a character pdfLaTeX cannot typeset. A slanted
+/// bold or sans-serif letter exports as the upright one, which has a command.
 fn math_alphabet_of(c: char) -> Option<(&'static str, char)> {
     if !matches!(c, '\u{2100}'..='\u{214F}' | '\u{1D400}'..='\u{1D7FF}') {
         return None;
     }
     MATH_ALPHABETS.iter().chain(EXPORT_ALPHABETS).find_map(|(name, scr, bold)| {
-        ('A'..='Z').chain('a'..='z').chain('0'..='9').find(|p| math_alnum(*p, *bold, false, *scr) == c).map(|p| (*name, p))
+        ('A'..='Z')
+            .chain('a'..='z')
+            .chain('0'..='9')
+            .find(|p| [false, true].iter().any(|italic| math_alnum(*p, *bold, *italic, *scr) == c))
+            .map(|p| (*name, p))
     })
 }
 
@@ -360,7 +399,14 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
                         o.push_str(&format!("{{{}}}", sub(&inner)));
                         i = end;
                     }
-                    None => i += 1,
+                    None => {
+                        i += 1;
+                        // A command with its argument is one operand only in braces.
+                        if let Some((name, plain)) = chars.get(i).copied().and_then(math_alphabet_of) {
+                            o.push_str(&format!("{{\\{name}{{{plain}}}}}"));
+                            i += 1;
+                        }
+                    }
                 }
                 continue;
             }
@@ -475,7 +521,7 @@ fn escape_math_text(s: &str) -> String {
 
 /// LaTeX math as a linear-format equation.
 pub fn latex_to_linear(src: &str) -> String {
-    let toks = math_tokens(src);
+    let toks = set_alphabets(math_tokens(src));
     let mut pos = 0;
     let s = math_seq(&toks, &mut pos, 0, false);
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -565,6 +611,13 @@ fn math_arg(t: &[MTok], pos: &mut usize, depth: usize) -> String {
     }
 }
 
+/// The argument of an accent, which goes on the whole of a number.
+fn accent_base(t: &[MTok], pos: &mut usize, depth: usize) -> String {
+    let mut a = math_arg(t, pos, depth);
+    group_number(&mut a, 0);
+    a
+}
+
 /// An optional `[…]` argument.
 fn math_opt(t: &[MTok], pos: &mut usize, depth: usize) -> Option<String> {
     if t.get(*pos) != Some(&MTok::OptOpen) {
@@ -586,12 +639,15 @@ fn wrap_part(s: &str) -> String {
 
 fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
     let mut o = String::new();
+    // Where the last group, or what follows the last script, starts: `{0},{1}^2` squares only the 1.
+    let mut base = 0;
     while let Some(tok) = t.get(*pos) {
         match tok {
             MTok::Close => break,
             MTok::OptClose if in_opt => break,
             MTok::Open => {
                 *pos += 1;
+                base = o.len();
                 if depth < MAX_NEST {
                     o.push_str(&math_seq(t, pos, depth + 1, false));
                 }
@@ -606,13 +662,20 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                 let c = if *tok == MTok::Char('^') { '^' } else { '_' };
                 *pos += 1;
                 let a = if depth < MAX_NEST { math_arg(t, pos, depth) } else { String::new() };
+                group_number(&mut o, base);
                 o.push(c);
                 o.push_str(&wrap_part(&a));
+                base = o.len();
                 continue;
             }
             MTok::Char('&') => o.push(' '),
             MTok::Char('~') => o.push(' '),
-            MTok::Char(c) => o.push(*c),
+            MTok::Char(c) => {
+                if is_combining(*c) {
+                    group_number(&mut o, base);
+                }
+                o.push(*c);
+            }
             MTok::Cmd(name) => {
                 *pos += 1;
                 let name = name.as_str();
@@ -652,25 +715,16 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                             o.push_str(&a);
                         }
                     }
-                    // The argument in the alphabet's own characters (`\mathbb{N}` is ℕ), which is what
-                    // tells it from the plain letter.
-                    n if math_alphabet(n).is_some() => {
-                        let a = math_arg(t, pos, depth);
-                        match math_alphabet(n) {
-                            Some((scr, bold)) => o.push_str(&set_in_alphabet(&a, scr, bold)),
-                            None => o.push_str(&a),
-                        }
-                    }
                     "overline" | "bar" => o.push_str(&format!("{}¯", wrap_part(&math_arg(t, pos, depth)))),
-                    "hat" | "widehat" => o.push_str(&format!("{}̂", math_arg(t, pos, depth))),
-                    "tilde" | "widetilde" => o.push_str(&format!("{}̃", math_arg(t, pos, depth))),
-                    "vec" => o.push_str(&format!("{}⃗", math_arg(t, pos, depth))),
-                    "dot" => o.push_str(&format!("{}̇", math_arg(t, pos, depth))),
-                    "ddot" => o.push_str(&format!("{}̈", math_arg(t, pos, depth))),
-                    "acute" => o.push_str(&format!("{}́", math_arg(t, pos, depth))),
-                    "grave" => o.push_str(&format!("{}̀", math_arg(t, pos, depth))),
-                    "breve" => o.push_str(&format!("{}̆", math_arg(t, pos, depth))),
-                    "check" => o.push_str(&format!("{}̌", math_arg(t, pos, depth))),
+                    "hat" | "widehat" => o.push_str(&format!("{}̂", accent_base(t, pos, depth))),
+                    "tilde" | "widetilde" => o.push_str(&format!("{}̃", accent_base(t, pos, depth))),
+                    "vec" => o.push_str(&format!("{}⃗", accent_base(t, pos, depth))),
+                    "dot" => o.push_str(&format!("{}̇", accent_base(t, pos, depth))),
+                    "ddot" => o.push_str(&format!("{}̈", accent_base(t, pos, depth))),
+                    "acute" => o.push_str(&format!("{}́", accent_base(t, pos, depth))),
+                    "grave" => o.push_str(&format!("{}̀", accent_base(t, pos, depth))),
+                    "breve" => o.push_str(&format!("{}̆", accent_base(t, pos, depth))),
+                    "check" => o.push_str(&format!("{}̌", accent_base(t, pos, depth))),
                     "pmod" => {
                         let a = math_arg(t, pos, depth);
                         o.push_str(&format!(" (mod {a})"));
@@ -798,6 +852,116 @@ mod tests {
         // Empty argument, and plain `\text` still keeps the letters as they are.
         assert_eq!(latex_to_linear(r"\mathbb{}x"), "x");
         assert_eq!(latex_to_linear(r"\text{N}"), "N");
+    }
+
+    /// The import of `tex` is `linear`, and saving and opening that again changes nothing.
+    fn reopens_as(tex: &str, linear: &str) {
+        assert_eq!(latex_to_linear(tex), linear, "{tex}");
+        let saved = linear_to_latex(linear);
+        assert_eq!(latex_to_linear(&saved), linear, "{tex}, saved as {saved}");
+    }
+
+    /// The export braces an alphabet command that is a script: `x^\mathbf{2}` read back as `x^()2`.
+    #[test]
+    fn a_script_in_an_alphabet_is_exported_in_braces() {
+        assert_eq!(linear_to_latex("x^𝟐"), r"x^{\mathbf{2}}");
+        assert_eq!(linear_to_latex("x_ℕ^𝒰+1"), r"x_{\mathbb{N}}^{\mathcal{U}}+1");
+        // Only the operand, and only a command: plain and parenthesised scripts and a bare `^` stay.
+        assert_eq!(linear_to_latex("x^𝟐𝐲"), r"x^{\mathbf{2}}\mathbf{y}");
+        assert_eq!(linear_to_latex("x^2+x^(𝟐)+x^"), r"x^2+x^{\mathbf{2}}+x^");
+        for (tex, linear) in [
+            (r"x^{\mathbf{2}}", "x^𝟐"),
+            (r"x_{\mathbf{2}}", "x_𝟐"),
+            (r"x_{\mathbb{N}}^{\mathfrak{g}}", "x_ℕ^𝔤"),
+            (r"x^{\mathsf{ab}}", "x^(𝖺𝖻)"),
+            // LaTeX takes the command and its argument without braces too.
+            (r"x^\mathbf{2}+y_\mathbf z", "x^𝟐+y_𝐳"),
+        ] {
+            reopens_as(tex, linear);
+        }
+    }
+
+    /// Italic characters pdfLaTeX cannot typeset export as commands; the slant of a bold or
+    /// sans-serif letter is lost. `\mathit` still keeps only its argument on import.
+    #[test]
+    fn italic_letters_are_exported_as_commands() {
+        for (linear, tex) in [
+            ("𝑥", r"\mathit{x}"),
+            ("𝐴𝑧", r"\mathit{A}\mathit{z}"),
+            ("ℎ", r"\mathit{h}"),
+            ("y^𝑛", r"y^{\mathit{n}}"),
+            ("𝒙", r"\mathbf{x}"),
+            ("𝘢", r"\mathsf{a}"),
+            ("𝙖", r"\mathsf{a}"),
+            ("xh1ℏ", r"xh1\hbar"),
+        ] {
+            assert_eq!(linear_to_latex(linear), tex, "{linear}");
+        }
+        assert_eq!(latex_to_linear(r"\mathit{x}"), "x");
+    }
+
+    /// An alphabet leaves the names of functions and unknown commands alone: `𝐬𝐢𝐧` is three letters
+    /// to the parser. Letters the source writes (`\mathsf{min}`) are set in the alphabet.
+    #[test]
+    fn an_alphabet_keeps_function_names() {
+        use crate::math::{MNode, parse_linear, to_linear};
+        for (tex, linear) in [
+            (r"\mathbf{\sin^2 x}", "sin ^𝟐 𝐱"),
+            (r"\mathbf{\sin}", "sin"),
+            (r"\mathbf{\frac{\sin x}{2}}", "(sin 𝐱)/𝟐"),
+            (r"\mathbf{\unknowncmd x}", r"\unknowncmd 𝐱"),
+            (r"\mathsf{min}", "𝗆𝗂𝗇"),
+        ] {
+            assert_eq!(latex_to_linear(tex), linear, "{tex}");
+        }
+        let nodes = parse_linear(&latex_to_linear(r"\mathbf{\sin^2 x}"));
+        let Some(MNode::Script { base, .. }) = nodes.first() else { panic!("not a script: {nodes:?}") };
+        assert_eq!(to_linear(base), "sin");
+        // The innermost alphabet wins, and the outer one is back after it.
+        assert_eq!(latex_to_linear(r"\mathbf{a\mathsf{b}c}d"), "𝐚𝖻𝐜d");
+        assert_eq!(latex_to_linear(r"\mathbf {a} \mathbf b \mathbf"), "𝐚 𝐛");
+    }
+
+    /// A number in an alphabet is one base for a script or an accent written after it, whichever of
+    /// the two commands is outside, and stays one when the file is saved and opened again.
+    #[test]
+    fn a_number_in_an_alphabet_is_one_base() {
+        use crate::math::{MNode, parse_linear, to_linear};
+        for (tex, linear, base) in [
+            (r"\mathbf{12}^3", "〖𝟏𝟐〗^3", "𝟏𝟐"),
+            (r"\mathbf{12}_{3}", "〖𝟏𝟐〗_3", "𝟏𝟐"),
+            (r"\mathbf{12^3}", "〖𝟏𝟐〗^𝟑", "𝟏𝟐"),
+            (r"\mathbf{1,000.5}^3", "〖𝟏,𝟎𝟎𝟎.𝟓〗^3", "𝟏,𝟎𝟎𝟎.𝟓"),
+            (r"a+\mathbf{.5}^3", "a+〖.𝟓〗^3", ".𝟓"),
+            (r"\text{\mathsf{12}}^3", "〖𝟣𝟤〗^3", "𝟣𝟤"),
+            (r"\mathbf{x12}^3", "𝐱〖𝟏𝟐〗^3", "𝟏𝟐"),
+            (r"\mathbf{\hat{12}}", "〖𝟏𝟐〗\u{302}", "𝟏𝟐"),
+            (r"\hat{\mathbf{12}}", "〖𝟏𝟐〗\u{302}", "𝟏𝟐"),
+            (r"\mathbb{\vec{12}}", "〖𝟙𝟚〗\u{20D7}", "𝟙𝟚"),
+            (r"\vec{\mathbb{12}}", "〖𝟙𝟚〗\u{20D7}", "𝟙𝟚"),
+            // One digit needs no brackets, nor does a digit that only stands beside the base.
+            (r"\mathbf{2}^3", "𝟐^3", "𝟐"),
+            (r"\hat{\mathbf{2}}", "𝟐\u{302}", "𝟐"),
+            (r"\mathbf{\hat{2}}", "𝟐\u{302}", "𝟐"),
+            (r"\mathbf{1}\mathbf{2}^3", "𝟏𝟐^3", "𝟐"),
+            (r"\mathbf1\mathbf2^3", "𝟏𝟐^3", "𝟐"),
+            (r"\mathbf{0},\mathbf{1}^3", "𝟎,𝟏^3", "𝟏"),
+            (r"\mathbf{1}\mathsf{2}^3", "𝟏𝟤^3", "𝟤"),
+            (r"12^3", "12^3", "12"),
+        ] {
+            reopens_as(tex, linear);
+            let nodes = parse_linear(linear);
+            let read = nodes.iter().find_map(|n| match n {
+                MNode::Script { base, .. } | MNode::Acc { e: base, .. } => Some(to_linear(base)),
+                _ => None,
+            });
+            assert_eq!(read.as_deref(), Some(base), "{tex}");
+        }
+        // The digits of a script before it are not part of the base, and without a script or an accent
+        // nothing is bracketed.
+        assert_eq!(latex_to_linear(r"\mathbf{x^{1}2^3}"), "𝐱^𝟏𝟐^𝟑");
+        assert_eq!(latex_to_linear(r"x^{\mathbf{12}}_{\mathbf{34}}"), "x^(𝟏𝟐)_(𝟑𝟒)");
+        assert_eq!(latex_to_linear(r"\mathbf{12}+\hat{}\mathbf{}^3"), "𝟏𝟐+\u{302}^3");
     }
 
     /// #4076: every delimiter-sizing command is dropped on import with its delimiter kept, so a
