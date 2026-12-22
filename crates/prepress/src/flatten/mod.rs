@@ -24,7 +24,9 @@ pub use document::{
 };
 pub use geom::FillRule;
 pub use pages::{FlattenPagesOptions, analyze_pages, flatten_pages};
-pub use policy::{FlatRegion, FlattenSettings, OverLimit, PageRegions, RasterRegion, Reach, RegionKind, SpotConversion, SpotOverlaps};
+pub use policy::{
+    ConvertedOverprint, FlatRegion, FlattenSettings, OverLimit, PageRegions, RasterRegion, Reach, RegionKind, SpotConversion, SpotOverlaps,
+};
 pub use raster::{FlattenPageError, FlattenPageOptions, FlattenPageReport, flatten_page, flatten_page_with_limits};
 
 mod compose;
