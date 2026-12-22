@@ -1554,10 +1554,31 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
+            let accepted_name = editor.events.iter().rev().find_map(|event| match event {
+                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
+                _ => None,
+            });
+            if let Some(proposal) = accepted_name.or_else(|| editor.submitted.then_some(self.renaming.draft.as_str()))
+                && let Some(message) = comp.rename_problem(key, proposal)
+            {
+                self.renaming.draft = proposal.to_owned();
+                self.renaming.focused = false;
+                self.refocus = false;
+                crate::runtime::access::announce(ctx, message.as_str(), crate::contract::Politeness::Polite);
+                editor.response.show_tooltip_text(message.as_str());
+                focus::request_now(ctx, focus::FocusTarget::Id(editor.response.id));
+                return;
+            }
             let gesture = self.renaming.gesture;
             let shifted = editor.submitted && editor.submit_mods.shift;
             let before = Mixed::Same(Rename { key: key.clone(), name: self.renaming.original.clone().unwrap_or_default() });
             let (end, escaped) = rename_input(ctx, &editor, rtl, &mut self.renaming.focused, &mut self.refocus);
+            if !escaped
+                && focus::is_focused(ctx, editor.response.id)
+                && let Some(message) = comp.rename_problem(key, &self.renaming.draft)
+            {
+                editor.response.show_tooltip_text(message.as_str());
+            }
             // A pass that only measures keeps no focus, so it neither opens nor ends the hold.
             let real = !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx);
             let has_focus = focus::is_focused(ctx, editor.response.id);

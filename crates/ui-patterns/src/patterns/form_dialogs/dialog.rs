@@ -1090,11 +1090,18 @@ fn show_presets(
     struct Listed<'a> {
         rows: &'a [PresetRow<String>],
         built_in: &'a [String],
+        name_taken: Label,
     }
     let editable = |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key);
+    let rename_problem = |listed: &Listed<'_>, key: &String, name: &str| {
+        let name = name.trim().to_lowercase();
+        let used = listed.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+            || listed.rows.iter().any(|row| row.key != *key && row.label.trim().to_lowercase() == name);
+        used.then(|| listed.name_taken.clone())
+    };
     let source = PresetSource::new(
-        Listed { rows: presets.rows, built_in: presets.built_in },
-        PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable),
+        Listed { rows: presets.rows, built_in: presets.built_in, name_taken: Env::of(ui).words::<PresetWords>().name_taken.clone() },
+        PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable).rename_problem(rename_problem),
     );
     let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
     let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
