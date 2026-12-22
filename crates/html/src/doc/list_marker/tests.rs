@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use craft_flow::{FBlock, Inline};
 use craft_wordmodel::numbering::Counters;
 use craft_wordmodel::{Block, Document, Paragraph};
@@ -20,19 +22,25 @@ fn item(list: &str, marker: &str, text: &str) -> String {
     format!("<p class=MsoListParagraph style='margin-left:.5in;text-indent:-.25in;mso-list:{list}'>{marker}{text}</p>\n")
 }
 
-fn paras(doc: &Document) -> impl Iterator<Item = &Paragraph> {
-    doc.body.iter().filter_map(|block| match &**block {
-        Block::Para(p) => Some(p),
-        Block::Table(_) => None,
-    })
+/// The paragraphs in order, those in the cells of a table too.
+fn paras(blocks: &[Arc<Block>]) -> Vec<&Paragraph> {
+    let mut out = Vec::new();
+    for block in blocks {
+        match &**block {
+            Block::Para(p) => out.push(p),
+            Block::Table(t) => t.rows.iter().flat_map(|row| &row.cells).for_each(|cell| out.extend(paras(&cell.blocks))),
+        }
+    }
+    out
 }
 
 /// The paragraphs as a reader sees them: the label its list gives each one, and its text.
 fn shown(doc: &Document) -> Vec<String> {
     let mut counters = Counters::default();
     let label = |p: &Paragraph| counters.next_label(&doc.numbering, p.props.numbering?.num, p.props.numbering?.level);
-    let labels: Vec<_> = paras(doc).map(label).collect();
-    paras(doc).zip(labels).map(|(p, label)| label.map_or(p.text.clone(), |(label, _)| format!("{label} | {}", p.text))).collect()
+    let paras = paras(&doc.body);
+    let labels: Vec<_> = paras.iter().copied().map(label).collect();
+    paras.iter().zip(labels).map(|(p, label)| label.map_or(p.text.clone(), |(label, _)| format!("{label} | {}", p.text))).collect()
 }
 
 /// The labels of the items with these markers, each `(list, marker)`, all in a text font.
@@ -49,7 +57,7 @@ fn a_written_out_bullet_becomes_the_items_own_among_other_paragraphs() {
     // The marker is in no text any more, neither its character nor the space after it.
     assert_eq!(shown(&doc), ["Before", "• | First", "• | Second bold", "After"]);
     // The rest of the paragraph is as it was: its indents and the formatting of its text.
-    let second = paras(&doc).nth(2).unwrap();
+    let second = paras(&doc.body)[2];
     assert_eq!((second.props.indent_left, second.props.indent_first), (Some(36.0), Some(-18.0)));
     let bold: Vec<(&str, bool)> = second.run_ranges().map(|(range, props)| (&second.text[range], props.bold == Some(true))).collect();
     assert_eq!(bold, [("Second ", false), ("bold", true)]);
@@ -94,6 +102,20 @@ fn levels_and_separate_lists_count_as_written() {
     assert_eq!(labels(&written), written.map(|(_, marker)| marker));
 }
 
+/// Rows of a table can number on, so a cell may be the first place where a list uses a level.
+#[test]
+fn a_list_keeps_its_labels_from_one_table_cell_to_the_next() {
+    let (top, sub) = ("l0 level1 lfo1", "l0 level2 lfo1");
+    let written = [(top, "1."), (sub, "1.1."), (sub, "1.2."), (top, "2.")];
+    let items = written.map(|(list, text)| item(list, &marker("Calibri", text), "x"));
+    // The list begins in the table, or before it, and goes on after it.
+    for before in 0..2 {
+        let rows: String = items[before..3].iter().map(|item| format!("<tr><td>{item}</td></tr>")).collect();
+        let html = format!("{}<table>{rows}</table>{}", items[..before].concat(), items[3]);
+        assert_eq!(shown(&import(&html)), written.map(|(_, text)| format!("{text} | x")), "{html}");
+    }
+}
+
 /// Written to HTML without a document between, a list that other text breaks goes on from the number it showed.
 #[test]
 fn an_item_after_other_text_starts_its_list_at_its_own_number() {
@@ -116,7 +138,7 @@ fn a_marker_is_found_by_either_of_its_signs_and_an_unnamed_lists_level_by_the_in
     ] {
         let doc = import(&format!("<p style='margin-left:.5in'>{marker}one</p><p style='margin-left:1.0in'>{marker}sub</p>"));
         assert_eq!(shown(&doc), ["1. | one", "1. | sub"], "{marker}");
-        assert_eq!(paras(&doc).map(|p| p.props.numbering.map(|n| n.level)).collect::<Vec<_>>(), [Some(0), Some(1)], "{marker}");
+        assert_eq!(paras(&doc.body).iter().map(|p| p.props.numbering.map(|n| n.level)).collect::<Vec<_>>(), [Some(0), Some(1)], "{marker}");
     }
 }
 
