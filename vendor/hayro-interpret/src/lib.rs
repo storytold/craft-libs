@@ -32,12 +32,20 @@ This crate has one optional feature:
 mod log;
 
 mod cache;
+mod cmyk_group;
+mod cmyk_inverse;
 mod context;
 mod convert;
 mod device;
 mod function;
 mod interpret;
+#[cfg(test)]
+mod marked_content_tests;
 mod ocg;
+#[cfg(test)]
+mod path_tests;
+#[cfg(test)]
+mod self_draw_tests;
 mod soft_mask;
 mod types;
 mod x_object;
@@ -53,9 +61,10 @@ pub mod shading;
 pub mod util;
 
 pub use cache::CacheKey;
+pub use cmyk_group::CmykGroup;
 pub use context::*;
 pub use device::*;
-pub use function::Function;
+pub use function::{Function, StitchingLimits};
 pub use hayro_cmap;
 pub use hayro_syntax;
 pub use interpret::*;

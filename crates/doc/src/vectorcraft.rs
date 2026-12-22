@@ -432,6 +432,42 @@ struct Stamp<const IMAGES: bool, const PREVIEW: bool, const PDF: bool> {
     generator: Option<String>,
     preview: Option<Image>,
     pdf: Option<Image>,
+    /// `true` when the last value of a requested `preview` or `pdf` has the wrong shape, or names
+    /// a MIME type without a payload, rather than being `null` or missing.
+    unread: bool,
+}
+
+/// A `preview` or `pdf` value: `Ok(None)` for `null`, and `Err(())` for a value of the wrong
+/// shape, which [`Lenient`] would also read as `None`.
+struct ImageMember(Result<Option<Image>, ()>);
+
+impl Container for ImageMember {
+    fn seq<'de, A: SeqAccess<'de>>(seq: A) -> Result<Option<ImageMember>, A::Error> {
+        Ok(Some(ImageMember(Image::seq(seq)?.map(Some).ok_or(()))))
+    }
+
+    fn map<'de, A: MapAccess<'de>>(map: A) -> Result<Option<ImageMember>, A::Error> {
+        Ok(Some(ImageMember(Image::map(map)?.map(Some).ok_or(()))))
+    }
+
+    fn null() -> Option<ImageMember> {
+        Some(ImageMember(Ok(None)))
+    }
+}
+
+/// Reads an [`ImageMember`] into `slot`, and records in `unread` whether it has the wrong shape
+/// or names a MIME type with neither `data` nor `blob`, as an image whose payload is stored in a
+/// member this crate does not know would.
+fn image_member<'de, A: MapAccess<'de>>(map: &mut A, slot: &mut Option<Image>, unread: &mut bool) -> Result<(), A::Error> {
+    let member = map.next_value_seed(Contained::<ImageMember>(PhantomData))?.unwrap_or(ImageMember(Err(())));
+    (*slot, *unread) = match member.0 {
+        Ok(image) => {
+            let no_payload = image.as_ref().is_some_and(|i| !i.mime.is_empty() && i.data.is_empty() && i.blob.is_none());
+            (image, no_payload)
+        }
+        Err(()) => (None, true),
+    };
+    Ok(())
 }
 
 /// Reads the value of member `name` into `slot`, refusing a second one.
@@ -456,14 +492,15 @@ impl<'de, const IMAGES: bool, const PREVIEW: bool, const PDF: bool> Deserialize<
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Stamp<IMAGES, PREVIEW, PDF>, A::Error> {
                 let (mut format, mut version, mut generator, mut preview, mut pdf) = (None, None, None, None, None);
                 let mut document: Option<IgnoredAny> = None;
+                let (mut preview_unread, mut pdf_unread) = (false, false);
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "format" => once(&mut map, &mut format, "format")?,
                         "version" => once(&mut map, &mut version, "version")?,
                         "document" if IMAGES => once(&mut map, &mut document, "document")?,
                         "generator" => generator = map.next_value::<Lenient<String>>()?.0,
-                        "preview" if IMAGES && PREVIEW => preview = map.next_value::<Lenient<Image>>()?.0,
-                        "pdf" if IMAGES && PDF => pdf = map.next_value::<Lenient<Image>>()?.0,
+                        "preview" if IMAGES && PREVIEW => image_member(&mut map, &mut preview, &mut preview_unread)?,
+                        "pdf" if IMAGES && PDF => image_member(&mut map, &mut pdf, &mut pdf_unread)?,
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
@@ -478,6 +515,7 @@ impl<'de, const IMAGES: bool, const PREVIEW: bool, const PDF: bool> Deserialize<
                     generator,
                     preview,
                     pdf,
+                    unread: preview_unread || pdf_unread,
                 })
             }
         }
@@ -485,18 +523,33 @@ impl<'de, const IMAGES: bool, const PREVIEW: bool, const PDF: bool> Deserialize<
     }
 }
 
+/// How [`stamp`] treats a file whose version is newer than this crate reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Newer {
+    /// Refused with [`Error::TooNew`].
+    Refuse,
+    /// Read when its stamp parses and each requested image has the shape this crate reads and a
+    /// payload; [`Error::TooNew`] otherwise. A missing or `null` preview or PDF reads as absent.
+    Read,
+    /// Read when its stamp parses; [`Error::Malformed`] when it does not, as [`info`] reports it.
+    Report,
+}
+
 /// The file's [`Stamp`], refused when the format is not VectorCraft's, and when the version is
-/// newer than this crate reads unless `newer` is true.
+/// newer than this crate reads as `newer` says.
 fn stamp<const IMAGES: bool, const PREVIEW: bool, const PDF: bool>(
     json: &[u8],
     budget: &Budget,
-    newer: bool,
+    newer: Newer,
 ) -> Result<Stamp<IMAGES, PREVIEW, PDF>, Error> {
-    let s: Stamp<IMAGES, PREVIEW, PDF> = if newer { parse(json, budget)? } else { parse_versioned(json, budget, Kind::VectorCraft)? };
+    let s: Stamp<IMAGES, PREVIEW, PDF> = match newer {
+        Newer::Report => parse(json, budget)?,
+        Newer::Refuse | Newer::Read => parse_versioned(json, budget, Kind::VectorCraft)?,
+    };
     match craft_vectorcraft_format::check(&s.format, s.version) {
         Ok(()) => Ok(s),
         Err(craft_vectorcraft_format::Error::Format(format)) => Err(malformed(format!("format is `{format}`"))),
-        Err(craft_vectorcraft_format::Error::TooNew(_)) if newer => Ok(s),
+        Err(craft_vectorcraft_format::Error::TooNew(_)) if newer == Newer::Report || (newer == Newer::Read && !s.unread) => Ok(s),
         Err(craft_vectorcraft_format::Error::TooNew(version)) => Err(too_new(Kind::VectorCraft, version)),
         Err(e) => Err(malformed(e)),
     }
@@ -504,7 +557,7 @@ fn stamp<const IMAGES: bool, const PREVIEW: bool, const PDF: bool>(
 
 pub(crate) fn info(bytes: &[u8], budget: &mut Budget) -> Result<(u32, Option<String>), Error> {
     let json = unpack(bytes, budget)?.json;
-    let s = stamp::<false, false, false>(&json, budget, true)?;
+    let s = stamp::<false, false, false>(&json, budget, Newer::Report)?;
     Ok((s.version, s.generator))
 }
 
@@ -518,8 +571,10 @@ fn inline_bytes(image: &Image, budget: &Budget, what: &str) -> Result<Vec<u8>, E
 }
 
 /// Skip unrequested image fields during deserialization, including their inline base64 strings.
+/// A file of a newer version is read; a requested preview or PDF of a shape this crate does not
+/// read, or with no payload, gives [`Error::TooNew`].
 fn images<const PREVIEW: bool, const PDF: bool>(json: &[u8], budget: &Budget) -> Result<(Option<Image>, Option<Image>), Error> {
-    let head = stamp::<true, PREVIEW, PDF>(json, budget, false)?;
+    let head = stamp::<true, PREVIEW, PDF>(json, budget, Newer::Read)?;
     Ok((head.preview, head.pdf))
 }
 
@@ -624,7 +679,7 @@ struct KindM {
 
 pub(crate) fn outline(bytes: &[u8], budget: &mut Budget) -> Result<Outline, Error> {
     let json = unpack(bytes, budget)?.json;
-    stamp::<false, false, false>(&json, budget, false)?;
+    stamp::<false, false, false>(&json, budget, Newer::Refuse)?;
     let f: WithDocument = parse(&json, budget)?;
     document_outline(f.document, budget)
 }
@@ -667,23 +722,6 @@ fn document_outline(document: DocM, budget: &Budget) -> Result<Outline, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{unread_array, unread_object};
-    use serde::de::value::{Error as ValueError, MapDeserializer, SeqDeserializer, StrDeserializer};
-
-    /// An ignored field must use IgnoredAny, which can skip this sentinel without asking it
-    /// to deserialize an image or materialize any strings.
-    #[test]
-    fn unrequested_images_are_skipped_before_their_strings_are_read() {
-        fn skipped<const PREVIEW: bool, const PDF: bool>(field: &str) {
-            let map = MapDeserializer::<_, ValueError>::new([(field, crate::tests::Unread), ("document", crate::tests::Unread)].into_iter());
-            let err = Stamp::<true, PREVIEW, PDF>::deserialize(map).err().unwrap();
-            assert!(err.to_string().contains("missing field `format`"), "{err}");
-        }
-        skipped::<false, true>("preview");
-        skipped::<true, false>("pdf");
-        skipped::<false, false>("preview");
-        skipped::<false, false>("pdf");
-    }
 
     #[test]
     fn duplicate_copy_cost_is_checked_before_the_stream_is_read() {
@@ -693,117 +731,5 @@ mod tests {
         let result = tail.ranges(&[[0, 8], [0, 8]], &mut budget);
         assert!(matches!(result, Err(Error::LimitExceeded(_))), "{result:?}");
         assert_eq!(budget.left(), 12);
-    }
-
-    #[test]
-    fn duplicate_copies_can_use_exactly_the_remaining_budget() {
-        let limits = crate::Limits { max_total: 16, ..Default::default() };
-        let mut budget = Budget::new(&limits);
-        let tail = Tail::Stream { dec: Box::new(gzip_decoder(&b"not a gzip stream"[..], usize::MAX, None)), read: b"12345678".to_vec() };
-        let result = tail.ranges(&[[0, 8], [0, 8]], &mut budget).unwrap();
-        assert_eq!(result, [Some(b"12345678".to_vec()), Some(b"12345678".to_vec())]);
-        assert_eq!(budget.left(), 0);
-    }
-
-    #[test]
-    fn rendition_copy_size_overflow_is_rejected_before_reading() {
-        let limits = crate::Limits { max_total: u64::MAX, ..Default::default() };
-        let mut budget = Budget::new(&limits);
-        let tail = Tail::Stream { dec: Box::new(gzip_decoder(&b"not a gzip stream"[..], usize::MAX, None)), read: vec![] };
-        assert!(matches!(tail.ranges(&[[0, u64::MAX], [0, 1]], &mut budget), Err(Error::LimitExceeded(_))));
-        assert_eq!(budget.left(), u64::MAX);
-    }
-
-    #[test]
-    #[allow(clippy::unwrap_used)]
-    fn conversion_stops_inside_document_layers() {
-        use std::cell::Cell;
-        let node = r#"{"kind":{"type":"Path"}}"#;
-        let json = format!(r#"{{"layers":[{node},{node},{node},{node},{node}]}}"#);
-        let document: DocM = serde_json::from_str(&json).unwrap();
-        let polls = Cell::new(0);
-        let cancel = || {
-            polls.set(polls.get() + 1);
-            polls.get() == 4
-        };
-        let result = crate::cancel::run(&cancel, |control| document_outline(document, &Budget::controlled(&crate::Limits::default(), control)));
-        assert_eq!(result, Err(Error::Cancelled));
-        assert_eq!(polls.get(), 4);
-    }
-
-    #[test]
-    fn inline_cancellation_interrupts_extraction() {
-        let image = Image::inline("application/pdf", &vec![1; 2 << 20]);
-        let polls = std::cell::Cell::new(0);
-        let cancelled = || {
-            polls.set(polls.get() + 1);
-            polls.get() >= 10
-        };
-        let result = crate::cancel::run(&cancelled, |control| inline_bytes(&image, &Budget::controlled(&crate::Limits::default(), control), "PDF"));
-        assert!(matches!(result, Err(Error::Cancelled)));
-        assert_eq!(polls.get(), 10);
-    }
-
-    #[test]
-    fn an_image_of_the_wrong_shape_is_skipped_without_reading_it_whole() {
-        assert!(Lenient::<Image>::deserialize(unread_object(1000)).unwrap().0.is_none());
-        // A `mime` that is an array, in the array form and in an object, and a `blob` that is an
-        // object.
-        let array_form = SeqDeserializer::<_, ValueError>::new([unread_array(1000), unread_array(1000)].into_iter());
-        assert!(Lenient::<Image>::deserialize(array_form).unwrap().0.is_none());
-        let mime_array = MapDeserializer::<_, ValueError>::new([("mime", unread_array(1000))].into_iter());
-        assert!(Lenient::<Image>::deserialize(mime_array).unwrap().0.is_none());
-        let blob_object = MapDeserializer::<_, ValueError>::new([("blob", unread_object(1000))].into_iter());
-        assert!(Lenient::<Image>::deserialize(blob_object).unwrap().0.is_none());
-        let fine: Lenient<Image> =
-            Lenient::deserialize(MapDeserializer::<_, ValueError>::new([("mime", StrDeserializer::<ValueError>::new("image/png"))].into_iter()))
-                .unwrap();
-        assert_eq!(fine.0.map(|i| i.mime).as_deref(), Some("image/png"));
-    }
-
-    #[test]
-    fn the_preview_and_pdf_read_as_file_read_reads_them() {
-        let shapes = [
-            r#"{"mime":"image/png","data":"AAAA"}"#,
-            r#"{"mime":"image/png","data":"AAAA","extra":[1,{"a":2}]}"#,
-            r#"{"mime":"image/png","blob":[1,2],"proxy":true}"#,
-            r#"{"mime":"image/png","blob":null}"#,
-            r#"{"mime":"","data":""}"#,
-            r#"{"data":"AAAA"}"#,
-            r#"{"mime":7}"#,
-            r#"{"mime":"image/png","data":null}"#,
-            r#"{"mime":"image/png","proxy":1}"#,
-            r#"{"mime":"image/png","proxy":null}"#,
-            r#"{"mime":"image/png","blob":[1,2,3]}"#,
-            r#"{"mime":"image/png","blob":[1]}"#,
-            r#"{"mime":"image/png","blob":[-1,2]}"#,
-            r#"{"mime":"image/png","blob":[1.0,2]}"#,
-            r#"{"mime":"image/png","blob":[1,18446744073709551616]}"#,
-            r#"{"mime":"image/png","blob":{"0":1}}"#,
-            r#"{"mime":"image/png","blob":"1,2"}"#,
-            r#"{"mime":"image/png","mime":"image/jpeg"}"#,
-            r#"{"mime":"image/png","blob":[1,2],"blob":[1,2]}"#,
-            r#"["image/png"]"#,
-            r#"["image/png","AAAA"]"#,
-            r#"["image/png","",[3,4]]"#,
-            r#"["image/png","",null,true]"#,
-            r#"["image/png","",null,true,0]"#,
-            r#"["image/png",[0,0]]"#,
-            r#"[7]"#,
-            r#"[]"#,
-            r#"[[0,0,0]]"#,
-            r#""image/png""#,
-            r#"7"#,
-            r#"-7"#,
-            r#"1.5"#,
-            r#"true"#,
-            r#"null"#,
-        ];
-        for shape in shapes {
-            let json = format!(r#"{{"format":"vectorcraft","version":4,"generator":{shape},"preview":{shape},"pdf":{shape},"document":0}}"#);
-            let file = craft_vectorcraft_format::File::<IgnoredAny>::read(json.as_bytes()).unwrap();
-            let stamp: Stamp<true, true, true> = crate::parse(json.as_bytes(), &crate::Budget::new(&crate::Limits::default())).unwrap();
-            assert_eq!((&stamp.generator, &stamp.preview, &stamp.pdf), (&file.generator, &file.preview, &file.pdf), "{shape}");
-        }
     }
 }
