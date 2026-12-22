@@ -602,10 +602,13 @@ impl Installer for FakeStore {
 
     fn available_to_all_supported(&self) -> bool {
         #[cfg(feature = "suite")]
-        if self.no_os_fonts {
-            return false;
+        {
+            !self.no_os_fonts
         }
-        true
+        #[cfg(not(feature = "suite"))]
+        {
+            true
+        }
     }
 
     fn is_available_to_all(&self, family: &str, _files: &[PathBuf]) -> bool {
@@ -642,10 +645,13 @@ impl Installer for FakeStore {
 
     fn tracks_installed_sources(&self) -> bool {
         #[cfg(feature = "suite")]
-        if self.hide_removal_target {
-            return false;
+        {
+            !self.hide_removal_target
         }
-        true
+        #[cfg(not(feature = "suite"))]
+        {
+            true
+        }
     }
 
     fn available_to_all_choice(&self, family: &str, _files: &[PathBuf]) -> Option<bool> {

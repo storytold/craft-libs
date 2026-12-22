@@ -204,7 +204,12 @@ impl Rig {
                 craft_ui::testing::access::name(self.fx.tree(), target.node)
                     .is_some_and(|found| found == name || found.starts_with(&format!("{name},")))
             })
-            .unwrap_or_else(|| panic!("no {role:?} named `{name}` on screen"))
+            .unwrap_or_else(|| panic!("no {role:?} named `{name}` on screen: {:?}", self.shown_texts()))
+    }
+
+    /// The texts on screen, for the message of a failed lookup.
+    fn shown_texts(&self) -> Vec<String> {
+        self.fx.texts().iter().map(|painted| painted.text.to_string()).collect()
     }
 
     /// Presses the notice action named `name`: a link beside the message, a button when the actions stack.
@@ -220,8 +225,9 @@ impl Rig {
     }
 
     /// Presses the control named `name`.
+    #[track_caller]
     fn click(&mut self, name: &str) {
-        let target = self.fx.by_label(name).unwrap_or_else(|| panic!("no control `{name}` on screen"));
+        let Some(target) = self.fx.by_label(name) else { panic!("no control `{name}` on screen: {:?}", self.shown_texts()) };
         self.fx.click(&target);
         self.fx.settle();
     }
@@ -356,6 +362,7 @@ fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
     assert!(rig.store.calls().is_empty());
     assert!(rig.present(ONLY_THE_USER));
 
+    // The prompt that was answered is still fading out.
     rig.click_injected("Install");
     assert!(rig.present("Download from Google Fonts?"));
     rig.panel.borrow_mut().allow_injected_installs(false);
@@ -375,6 +382,7 @@ fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
 
     rig.panel.borrow_mut().allow_injected_installs(true);
     rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.fx.settle();
     assert!(!rig.store.craft_apps_only(), "the default shares fonts");
     rig.click_injected("Install");
     rig.click("Download");
@@ -669,14 +677,28 @@ fn installs_are_copied_to_the_system_fonts_folder_unless_kept_in_craft_apps() {
 
     rig.store.fail_next_withdrawal("Folder is busy");
     rig.click("Keep in Craft apps only");
-    let withdrawal = "Couldn't remove copies from your system's fonts folder: Folder is busy";
-    assert!(rig.present(withdrawal));
+    assert!(rig.present("Couldn't remove copies from your system's fonts folder: Folder is busy"));
     assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
+}
+
+/// Copies that stay in the system's fonts folder are named until they are gone.
+#[trial]
+fn copies_left_in_the_system_fonts_folder_stay_reported() {
+    let mut rig = setup("os-copy-left");
+    rig.allow();
+    let conflict = Conflict { postscript: Some("Hack-Regular".into()), path: PathBuf::from("/fonts/Hack-Regular.ttf") };
+    let refusal = "Not copied to your system's fonts folder: /fonts/Hack-Regular.ttf already has the font name Hack-Regular";
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    rig.open("Hack");
+    rig.store.fail_next_withdrawal("Folder is busy");
+    rig.click("Keep in Craft apps only");
+    let withdrawal = "Couldn't remove copies from your system's fonts folder: Folder is busy";
     rig.key(Key::Escape);
     rig.named(Role::ALERT, withdrawal);
     rig.open("Hack");
     assert!(rig.present(withdrawal));
-    let copies = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("panel/os-copy");
+    let copies = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("panel/os-copy-left");
     let first = copies.join("first.ttf");
     let second = copies.join("second.ttf");
     std::fs::write(&first, b"changed").unwrap();
@@ -895,7 +917,7 @@ fn startup_copy_failures_share_one_notice_in_a_narrow_panel() {
 
     let summary = "The fonts for Amiri, Hack, Ubuntu and 1 more couldn't be updated in your system's fonts folder. Open a family to see why.";
     let warning = format!("Left in your system's fonts folder because the copies changed: {}, {}", leftovers[0].display(), leftovers[1].display());
-    rig.named(Role::ALERT, &format!("{summary}\n{warning}"));
+    rig.named(Role::ALERT, &format!("{summary} {warning}"));
     assert_eq!(rig.fx.by_role(Role::ALERT).len(), 1);
     assert!(!rig.cards().is_empty(), "the notice leaves space for family cards");
 }
@@ -944,17 +966,24 @@ fn an_install_that_loses_its_family_reports_an_explicit_sharing_choice_failure()
     assert!(rig.present("Hack is no longer installed"));
 }
 
-#[trial]
-fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
-    let root = root("copy-failure-after-injected-style");
+/// A panel whose index has Hack with an upright and an italic file, with downloads allowed.
+fn two_style_rig(name: &str) -> Rig {
+    let root = root(name);
     let files = HashMap::from([
         ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
         ("ofl/varia/Varia[wght].ttf".to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
     ]);
     let store = Arc::new(FakeStore::new(root.join("store"), files));
     let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Hack"))));
-    let mut rig = show(panel, store.clone(), host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
     rig.allow();
+    rig
+}
+
+#[trial]
+fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
+    let mut rig = two_style_rig("copy-failure-after-injected-style");
+    let store = rig.store.clone();
     let conflict = "Not copied to your system's fonts folder: /fonts/Hack.ttf is in the way";
     store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack.ttf") }]);
     rig.open("Hack");
@@ -985,10 +1014,16 @@ fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
     rig.open("Hack");
     rig.click("Keep in Craft apps only");
     assert!(!store.is_available_to_all("Hack", &[]));
+}
 
-    rig.click("Remove all");
+#[trial]
+fn a_craft_only_install_names_the_copies_that_changed() {
+    let name = "changed-copies-after-craft-only-install";
+    let mut rig = two_style_rig(name);
+    let store = rig.store.clone();
+    rig.open("Hack");
     rig.click_in_sheet("Install");
-    let changed = root.join("changed.ttf");
+    let changed = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("panel").join(name).join("changed.ttf");
     std::fs::write(&changed, b"changed").unwrap();
     let warning = &format!("Left in your system's fonts folder because the copies changed: {}", changed.display());
     store.leave_on_next_withdrawal(vec![changed.clone()]);
@@ -1017,9 +1052,15 @@ fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
     rig.click_injected("Install all");
     assert!(rig.present("Kept in Craft apps only"));
     assert!(!rig.present(warning));
+}
 
+#[trial]
+fn a_sharing_choice_that_was_not_saved_is_reported_until_the_next_change() {
+    let mut rig = two_style_rig("unsaved-sharing-choice");
+    let store = rig.store.clone();
+    let conflict = "Not copied to your system's fonts folder: /fonts/Hack.ttf is in the way";
     let choice = "Couldn't save where this family should be available: Settings are busy";
-    rig.click("Remove all");
+    rig.open("Hack");
     store.fail_next_sharing_choice("Settings are busy");
     rig.click("Install all");
     assert!(rig.present(choice));
@@ -1053,8 +1094,8 @@ fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
     rig.named(Role::ALERT, choice);
     rig.open("Hack");
     rig.click_in_sheet("Install");
-    assert!(rig.present("Kept in Craft apps only"));
-    assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
+    assert!(rig.present("Available to all apps"), "{:?}", rig.shown_texts());
+    assert_eq!(store.available_to_all_choice("Hack", &[]), Some(true));
     assert!(!rig.present(choice));
     rig.key(Key::Escape);
     assert!(!rig.present(choice));
@@ -1920,6 +1961,7 @@ fn a_same_name_install_asks_and_replace_leaves_one() {
     assert_eq!(rig.store.calls().len(), before, "neither answer changed anything");
 
     rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.fx.settle();
     rig.click_injected("Install");
     rig.panel.borrow_mut().allow_injected_installs(false);
     rig.click("Replace");
@@ -1938,6 +1980,7 @@ fn a_same_name_install_asks_and_replace_leaves_one() {
     rig.only("google/fonts");
     let before = rig.store.calls().len();
     rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.fx.settle();
     rig.click("Install");
     rig.click_injected("Replace");
     rig.click("Download");
@@ -2635,7 +2678,7 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     let cancel = rig.fx.by_label("Cancel").expect("the queued style can still be canceled").rect;
     let progress = rig.fx.texts().iter().find(|run| run.text.starts_with("Installing")).expect("the card shows progress").rect;
     let bar = rig.fx.by_role(Role::PROGRESS_INDICATOR).into_iter().find(|target| card.contains(target.rect.center())).expect("the progress bar").rect;
-    assert!(card.expand(0.5).contains_rect(apply), "Apply fits inside the narrow card");
+    assert!(card.expand(0.5).contains_rect(apply), "Apply {apply:?} fits inside the narrow card {card:?}");
     for part in [cancel, progress, bar] {
         assert!(card.expand(0.5).contains_rect(part), "the progress and Cancel fit inside the narrow card");
         assert!(!apply.shrink(0.5).intersects(part.shrink(0.5)), "Apply does not overlap progress or Cancel");
@@ -2974,7 +3017,10 @@ fn browse_retry_finds_the_style_in_the_refreshed_index() {
     rig.fx.settle();
     assert!(rig.present("Remove"), "the installed style can still be removed");
     assert!(!rig.present("Retry"));
-    rig.open("Hack");
+    let card = rig.named(Role::LIST_ITEM, "Hack").rect;
+    rig.fx.click_at(Pos2::new(card.left() + 4.0, card.top() + 4.0));
+    rig.fx.settle();
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Väria"), "the sheet of the family the style came from");
     rig.click_in_sheet("Remove");
     rig.key(Key::Escape);
     rig.panel.borrow_mut().set_tab(Tab::Catalogue);
@@ -3316,10 +3362,13 @@ fn a_narrow_style_row_puts_its_buttons_under_the_name() {
         button.translate(-row.min.to_vec2())
     };
     let beside = in_row(&rig, "Apply");
-    rig.fx.room(Vec2::new(220.0, 700.0));
+    rig.fx.window(Vec2::new(220.0, 700.0));
     rig.fx.settle();
     let (apply, remove) = (in_row(&rig, "Apply"), in_row(&rig, "Remove"));
-    assert!(apply.center().y > beside.center().y + beside.height() / 2.0, "the buttons are on a line of their own");
+    assert!(
+        apply.center().y > beside.center().y + beside.height() / 2.0,
+        "the buttons are on a line of their own: {beside:?}, {apply:?}, {remove:?}"
+    );
     assert!(!apply.shrink(0.5).intersects(remove.shrink(0.5)), "the buttons don't overlap");
 }
 

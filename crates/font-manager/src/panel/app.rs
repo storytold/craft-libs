@@ -1789,7 +1789,13 @@ impl FontsPanel {
         let common = env.words::<CommonWords>();
         let answers =
             [FooterButton::new(words.consent_allow.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
-        let out = Prompt::new(Label::from(title), Label::from(text)).paragraph(words.consent_note.clone()).answers(answers).show(ui);
+        // The waiting download decides whether the prompt shows, so it opens again for the next one.
+        let mut open = true;
+        let out = Prompt::new(Label::from(title), Label::from(text))
+            .paragraph(words.consent_note.clone())
+            .answers(answers)
+            .opened(Bind::bound(&mut open))
+            .show(ui);
         match out.picked {
             Some(0) => {
                 self.asking = None;
@@ -1801,6 +1807,7 @@ impl FontsPanel {
                 }
             }
             Some(_) => self.asking = None,
+            None if !open => self.asking = None,
             None => {}
         }
     }

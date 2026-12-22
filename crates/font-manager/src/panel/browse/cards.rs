@@ -443,8 +443,8 @@ impl Component for FamilyCard {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let width = match cx.room {
-            Some(room) => room,
+        let width = match lines::given_width(cx.proposal, cx.room) {
+            Some(width) => width,
             None => {
                 let ideal = self.plan(cx, 0.0);
                 2.0 * style.pad + ideal.name.x + ideal.end.iter().map(|(_, size)| size.x + style.gap).sum::<f32>()
@@ -547,6 +547,7 @@ pub struct FamilyCards {
 }
 
 /// The family of a card.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CardKey {
     /// The family at this position in the index.

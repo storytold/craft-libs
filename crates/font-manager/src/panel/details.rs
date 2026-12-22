@@ -517,7 +517,7 @@ impl<'a> DetailsSheet<'a> {
         let [failure, leftovers] = detail_key.as_deref().map_or([None, None], |key| panel.system_font_messages(&words, key));
         let mut todo: Vec<Do> = Vec::new();
         let mut open = true;
-        let cancel_focus = CancelFocus::new(ui.make_persistent_id("font-details-cancel"));
+        let cancel_focus = CancelFocus::new(ui.scope_id().with("font-details-cancel"));
         let cancels = || {
             sheet.run.iter().filter_map(|run| run.cancel).chain(sheet.lines.iter().filter_map(|line| match line.action {
                 Action::Downloading(job, _) => Some(job),

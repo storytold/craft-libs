@@ -407,7 +407,7 @@ impl Component for StyleRow<'_> {
             })
             .collect();
         let line = name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
-        let room = cx.room.unwrap_or(line);
+        let room = lines::given_width(cx.proposal, cx.room).unwrap_or(line);
         // Half a point of slack: a row shown at its own ideal width keeps the one line it was measured with.
         let beside = line <= room + 0.5;
         self.under = if beside { Vec::new() } else { lines::wrapped(pieces.iter().map(|(_, width)| *width), room, style.gap) };
@@ -424,7 +424,7 @@ impl Component for StyleRow<'_> {
         for (piece, slot) in &slots {
             let slot = *slot;
             let id = ("end", *piece as u8);
-            let action = |button: ButtonOutput| button.clicked().then_some(Pressed::Action);
+            let action = |button: ButtonOutput| clicked(&button).then_some(Pressed::Action);
             let answer = match piece {
                 Piece::Apply => clicked(&ui.child(id, slot, self.apply_button())).then_some(Pressed::Apply),
                 Piece::Install => action(ui.child(id, slot, self.install_button())),
