@@ -674,8 +674,12 @@ impl Component for AngleDial<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let side = rect.width().min(rect.height());
         let mut sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
-        if self.drag == DialDrag::Relative && cx.env.get::<DialDragThreshold>() == DialDragThreshold::Desktop {
-            sense |= Sense::DESKTOP_DRAG;
+        if self.drag == DialDrag::Relative {
+            // A click on a relative dial leaves its angle alone, so a long hold may start the drag.
+            sense |= Sense::HOLD_DRAGS;
+            if cx.env.get::<DialDragThreshold>() == DialDragThreshold::Desktop {
+                sense |= Sense::DESKTOP_DRAG;
+            }
         }
         cx.part(FACE, HitShape::circle(rect.center(), side / 2.0)).sense(sense).value_part().pointer_only("the arrow keys step the angle");
     }

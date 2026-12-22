@@ -44,6 +44,7 @@ pub(crate) mod segmented;
 pub(crate) mod semibold_tab_look;
 
 pub(crate) mod shrinking_tab_look;
+pub(crate) mod slow_press;
 pub(crate) mod status_card_title;
 pub(crate) mod suite_rtl;
 pub(crate) mod suite_rules;

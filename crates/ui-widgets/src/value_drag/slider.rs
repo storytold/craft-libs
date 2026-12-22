@@ -593,7 +593,12 @@ impl Component for Slider<'_> {
             drag |= Sense::DESKTOP_DRAG;
         }
         let sense = Sense::CLICK | drag;
-        let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
+        let sense = match self.track_press {
+            TrackPress::OnPress => sense | Sense::SETS_ON_PRESS,
+            TrackPress::OnRelease => sense,
+            // A click changes nothing here, so a long hold may start the drag, as it does on the thumb.
+            TrackPress::DragOnly | TrackPress::DesktopDragOnly => sense | Sense::HOLD_DRAGS,
+        };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
         let thumb = cx
             .part(Self::THUMB, thumb)

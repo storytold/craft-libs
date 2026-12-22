@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior: a slow click on a part that also drags is a click
+
+- A press held within slop for longer than `press::MAX_CLICK_TIME` (0.8 s) used to start a drag on every part that
+  senses one, so a slow click on a checkbox, a list row, a tab, a swatch or a canvas did nothing. A part that senses
+  `CLICK | DRAG` now keeps the click however long the press lasts, and a slow secondary or middle click stays a click
+  too.
+- A long hold still starts the drag where no click is lost: on a part that senses no `CLICK`, on one that senses
+  `SETS_ON_PRESS`, and on one that asks with the new `Sense::HOLD_DRAGS`. Slider thumbs, the rail of a slider with
+  `TrackPress::DragOnly` or `DesktopDragOnly`, relative dials and relative point pickers move by a slow small drag as
+  before. An app's own part that senses `CLICK | DRAG`, and whose click changes nothing, adds `HOLD_DRAGS` for that.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
