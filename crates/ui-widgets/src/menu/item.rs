@@ -100,6 +100,9 @@ pub(crate) struct RowInput {
     /// as it opened, while the pointer had not lit it: the row does not run on it and is not made active by it.
     /// [`RowInput::of`] answers the key instead.
     pub withheld: bool,
+    /// The row is in a submenu that opened over its parent's rows as the pointer passed, too short a time ago for the
+    /// person to have seen it: a click was aimed at the row beneath, so it does not run this one.
+    pub covering: bool,
     keyboard: bool,
     gained: bool,
     started: bool,
@@ -144,7 +147,8 @@ impl RowInput {
                 }
             }
         }
-        RowInput { moving, hovered, focused, withheld, keyboard, gained, started }
+        let covering = level.just_covered(frame::clock(&cx.core.ctx), AIM_REST);
+        RowInput { moving, hovered, focused, withheld, covering, keyboard, gained, started }
     }
 
     /// Makes the row `id` the level's active row when it `runs` and the keyboard landed on it. The pointer's row is
@@ -241,7 +245,7 @@ impl MenuItemOutput {
 
     /// A submenu row's menu was shown at `rect` (`open`), or closed itself (`!open`).
     pub(crate) fn note_submenu(&self, open: bool, rect: Rect) {
-        self.level.note_submenu(self.id, open, rect);
+        self.level.note_submenu(self.id, open, self.response.rect, rect);
     }
 }
 
@@ -843,6 +847,7 @@ impl Component for MenuItem<'_> {
         }
         // The first key in a menu the pointer opened, on a row the pointer did not light, is answered by `RowInput::of`.
         let first_key = input.withheld;
+        let withheld = first_key || (input.covering && cx.activation().is_some_and(|activation| !activation.by_key));
         // The focused row of a menu that the pointer opened is not active: the keyboard makes it so when focus lands on
         // it or the keyboard starts driving the menu.
         input.activate(&ctx, cx.id, &level, enabled);
@@ -855,8 +860,8 @@ impl Component for MenuItem<'_> {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
         }
         let typed = enabled && level.take_run(cx.id);
-        self.withheld = first_key;
-        let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
+        self.withheld = withheld;
+        let asked = enabled && (typed || (cx.activation().is_some() && !withheld));
         if self.submenu {
             // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
             if !enabled && takes_over && level.clear_submenu() {
@@ -871,7 +876,7 @@ impl Component for MenuItem<'_> {
             self.opens = asked || (enabled && forward) || pointed;
             if self.opens {
                 let replaces_sibling = level.sibling_submenu_open(cx.id);
-                if level.open_submenu(cx.id) {
+                if level.open_submenu(cx.id, (!asked && !forward).then_some(now)) {
                     // An earlier row may already have drawn the old submenu in this pass.
                     if replaces_sibling && frame::discardable(&ctx) {
                         frame::discard_pass(&ctx, "menu: a sibling replaced the open submenu");
