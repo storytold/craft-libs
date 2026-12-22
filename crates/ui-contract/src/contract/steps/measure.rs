@@ -56,7 +56,7 @@ pub(crate) fn whole(style: &dyn StyleView, content: Vec2, extent: Vec2, resolved
 }
 
 /// `content` plus the padding of the style and the props.
-fn padded(style: &dyn StyleView, content: Vec2, resolved: &Resolved<'_>) -> Vec2 {
+pub(crate) fn padded(style: &dyn StyleView, content: Vec2, resolved: &Resolved<'_>) -> Vec2 {
     let padding = padding(style.metrics().padding, resolved.pad);
     content + Vec2::new(padding.start + padding.end, padding.top + padding.bottom)
 }
@@ -93,13 +93,18 @@ pub(crate) fn measure_cx<'a, C: Component>(
 }
 
 /// The size guard: finite and at most `MAX_EXTENT` on both sides. A leaf or collection also needs both sides
-/// above zero; a zero size from a leaf means nothing to show.
-pub(crate) fn guard(size: Vec2, shape: ShapeKind) -> bool {
+/// above zero; a zero size from a leaf means nothing to show. A text editor (`caret`) needs one side above zero: its
+/// caret is a line across the other, as in a text box at a point before its first character.
+pub(crate) fn guard(size: Vec2, shape: ShapeKind, caret: bool) -> bool {
     let sane = size.x.is_finite()
         && size.y.is_finite()
         && size.x >= 0.0
         && size.y >= 0.0
         && size.x <= crate::contract::MAX_EXTENT
         && size.y <= crate::contract::MAX_EXTENT;
-    sane && (shape == ShapeKind::Body || size.x > 0.0 && size.y > 0.0)
+    sane && match shape {
+        ShapeKind::Body => true,
+        _ if caret => size.x > 0.0 || size.y > 0.0,
+        _ => size.x > 0.0 && size.y > 0.0,
+    }
 }

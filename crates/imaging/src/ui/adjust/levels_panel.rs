@@ -1,5 +1,6 @@
 //! [`LevelsPanel`]: the Levels adjustment around the [`LevelsEditor`]: the point pickers, the
-//! Channel select, Auto and the editor over the shown channel's histogram.
+//! Channel select, Auto and the editor over the shown channel's histogram. A host dialog with a button column takes
+//! Auto ([`LevelsPanel::auto_button`]) and the pickers there, and the editor stands in a group box.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -7,20 +8,22 @@ pub(crate) mod stories;
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, Mixed};
+use craft_keymap::Trigger;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
-    Bind, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, clicked,
+    Bind, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, clicked,
 };
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{ChordWrite, DisplayWords, Kbd, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::Env;
-use craft_ui::style::TypeRole;
+use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::{DataChannel, SurfaceKind, TypeRole};
 use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
 use super::{AdjustContext, AdjustWords, Levels, LevelsClip, LevelsEditor, ToneChannelCommands, ToneChannels, TonePicker, TonePickerRow};
-use crate::ui::histogram::{ChannelColor, HistogramData};
+use crate::ui::histogram::{ChannelColor, HistogramData, HistogramScale};
 
 impl Levels {
     /// Photoshop's Auto: the black and white inputs clip 0.1 % of the pixels at each end of
@@ -28,9 +31,13 @@ impl Levels {
     ///
     /// PhotoCraft's rule, copied exactly: `clip = total / 1000` (integer); from the bottom, add
     /// bins while `lo < 253` and the running sum plus the next bin stays `<= clip`; from the top
-    /// likewise while `hi > lo + 2`. The loops alone decide: an all-empty histogram gives 253
-    /// and 255.
+    /// likewise while `hi > lo + 2`. A histogram with no sample ([`has_samples`](Self::has_samples):
+    /// a selection or mask that excludes every pixel) has nothing to measure, and the levels come back
+    /// unchanged (the loops alone would put the inputs at 253 and 255 whatever they were).
     pub fn auto(&self, counts: &[u32; 256]) -> Levels {
+        if !Self::has_samples(counts) {
+            return *self;
+        }
         // pc: crates/ui-egui/src/dialogs/adjust_editors/levels.rs:42-57 `auto_levels`, :78-85 (gamma
         // to 1).
         let total: u64 = counts.iter().map(|&n| u64::from(n)).sum();
@@ -46,6 +53,14 @@ impl Levels {
             hi -= 1;
         }
         Levels { in_black: lo as f64, gamma: 1.0, in_white: hi as f64, ..*self }
+    }
+}
+
+impl Levels {
+    /// Whether `counts` holds any sample: an all-zero histogram (a selection or mask that excludes every pixel) has nothing
+    /// for [`auto`](Self::auto) to measure. [`LevelsPanel`] disables its Auto button without.
+    pub fn has_samples(counts: &[u32; 256]) -> bool {
+        counts.iter().any(|&n| n > 0)
     }
 }
 
@@ -87,10 +102,16 @@ impl Outcome for LevelsPanelOutput {
 ///    a [`stale`](Self::stale) histogram shows the stale mark.
 ///
 /// - **Auto** sets the shown channel to [`Levels::auto`] of its histogram as one `Set`; without a
-///   histogram it is disabled.
+///   histogram, or with one that holds no sample ([`Levels::has_samples`]), it is disabled and does nothing,
+///   so the levels stay as they were.
 /// - **Edits**: the editor's events pass through for the shown channel, mapped onto the per-channel
 ///   values.
-/// - **Keyboard**: Tab visits the pickers, the Channel select, Auto, then the editor.
+/// - **In a dialog with a button column** the host shows Auto among its buttons ([`auto_button`](Self::auto_button),
+///   its press back through [`footer_auto`](Self::footer_auto)) and the pickers under them (a
+///   [`TonePickerRow::uncaptioned`] row, the panel given no [`pickers`](Self::pickers)); with
+///   [`framed`](Self::framed) the editor stands in a group box under the Channel select.
+/// - **Keyboard**: Tab visits the pickers, the Channel select, Auto, then the editor. In a dialog with a button column
+///   the panel has the Channel select and the editor; Auto and the pickers are stops of the column.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct LevelsPanel<'a> {
@@ -123,6 +144,14 @@ pub struct LevelsPanel<'a> {
     /// Whether the whole panel takes input.
     #[prop]
     enabled: bool,
+    /// Auto is the host dialog's button ([`LevelsPanel::auto_button`]), in the dialog's button column: the Channel row
+    /// shows no Auto, and `pressed` is the button's press from the last pass.
+    #[prop]
+    footer_auto: Option<bool>,
+    /// Frames the editor (the input and the output levels) in a group box under the Channel row, as the Levels dialog
+    /// has it. The Properties panel shows it unframed.
+    #[prop(flag)]
+    framed: bool,
 }
 
 impl<'a> LevelsPanel<'a> {
@@ -141,7 +170,18 @@ impl<'a> LevelsPanel<'a> {
             pickers_unavailable: false,
             context: AdjustContext::dialog(true),
             enabled: true,
+            footer_auto: None,
+            framed: false,
         }
+    }
+
+    /// The Auto button for a host dialog's buttons, over the host's `histograms` with `channel` shown: enabled while
+    /// that channel's histogram holds a sample ([`Levels::has_samples`]). Its press goes back to the panel with
+    /// [`footer_auto`](LevelsPanel::footer_auto).
+    pub fn auto_button(ui: &Ui, histograms: &[[u32; 256]], channel: usize) -> FooterButton {
+        let words = Env::of(ui).words::<AdjustWords>();
+        let measurable = histograms.get(channel).is_some_and(Levels::has_samples);
+        FooterButton::new(words.auto.clone(), DialogRole::Other).key("auto").stays_open(true).enabled(measurable)
     }
 
     /// Enables or disables one picker ([`TonePicker::supported`] for the document's mode).
@@ -168,9 +208,11 @@ impl<'a> LevelsPanel<'a> {
             pickers_unavailable,
             context,
             enabled,
+            footer_auto,
+            framed,
         } = self;
         let words = Env::of(ui).words::<AdjustWords>();
-        let entries: Vec<Entry<usize>> = channels.as_slice().iter().enumerate().map(|(at, channel)| Entry::new(at, channel.label(&words))).collect();
+        let (os, key_words) = (Env::of(ui).view().os(), Env::of(ui).words::<DisplayWords>());
         let (mut edit, mut picker, mut clipping) = (EditEvents::new(), None, None);
         let mut shown = 0;
         let stack = Stack::new().label(label).enabled(enabled);
@@ -207,30 +249,63 @@ impl<'a> LevelsPanel<'a> {
             let channel = commanded.min(channels.len().saturating_sub(1));
             let value = all.get(channel).copied().unwrap_or_else(|| Levels::identity(0.0..=255.0));
             let counts = histograms.get(channel);
-            let color = channels.as_slice().get(channel).map_or(ChannelColor::Neutral, |c| c.color());
-            let data = counts.map(|counts| HistogramData::tone(counts, color));
+            // Nothing to measure in an all-zero histogram: Auto would only move the inputs to 253 and 255.
+            let measurable = counts.filter(|counts| Levels::has_samples(counts));
+            let color = channels.as_slice().get(channel).map_or(ChannelColor::Channel(DataChannel::Luma), |c| c.color());
+            let data = counts.map(|counts| HistogramData::tone(counts, color).scale(HistogramScale::ClipSpikes));
             let name = channels.as_slice().get(channel).map(|c| c.label(&words)).unwrap_or(craft_ui::runtime::env::Label::Empty);
 
-            let mut picked = channel;
-            let mut auto = false;
-            Row::new().show(ui, |ui, _| {
-                // No channels (an action whose target is unresolved): no Channel select.
-                if !entries.is_empty() {
-                    Text::new(words.channel.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
-                    let select = Select::new(words.channel.clone(), Bind::given(channel), &entries).sizing(Sizing::Content).show(ui);
-                    if let Some(&at) = select.value() {
-                        picked = at;
+            // In a dialog an entry shows the key that picks it: its command's binding in the platform's key names, so
+            // a rebound key shows its new binding and an unbound one shows none. A screen reader hears the spoken
+            // names, not macOS's modifier glyphs.
+            let keys = |at: usize| {
+                let command = channels.command_of(at).filter(|_| context.is_dialog())?;
+                let chord = cx.resolve_command(command)?.chord?;
+                Some((Kbd::text(&Trigger::from(chord), os, &key_words, ChordWrite::default()), chord.spoken(os)))
+            };
+            let entries: Vec<Entry<usize>> = (channels.as_slice().iter().enumerate())
+                .map(|(at, channel)| {
+                    let entry = Entry::new(at, channel.label(&words));
+                    match keys(at) {
+                        Some((shown, spoken)) => entry.shortcut(shown).spoken_shortcut(spoken),
+                        None => entry,
                     }
-                }
-                auto = clicked(&Button::new(words.auto.clone()).enabled(counts.is_some()).show(ui));
-            });
+                })
+                .collect();
 
-            let mut editor = LevelsEditor::new(name, Bind::given(value)).channel(color).stale(stale);
-            if let Some(data) = &data {
-                editor = editor.histogram(data);
+            let mut picked = channel;
+            // The host's Auto acts as the row's would: only on a panel that takes input, over a histogram with samples.
+            let mut auto = footer_auto == Some(true) && enabled && ui.is_enabled() && measurable.is_some();
+            // No channels (an action whose target is unresolved): no Channel select, and with the host's Auto no row.
+            if !entries.is_empty() || footer_auto.is_none() {
+                Row::new().show(ui, |ui, _| {
+                    if !entries.is_empty() {
+                        Text::new(words.channel.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+                        let select = Select::new(words.channel.clone(), Bind::given(channel), &entries).sizing(Sizing::Content).show(ui);
+                        if let Some(&at) = select.value() {
+                            picked = at;
+                        }
+                    }
+                    if footer_auto.is_none() {
+                        auto = clicked(&Button::new(words.auto.clone()).enabled(measurable.is_some()).show(ui));
+                    }
+                });
             }
-            let shown_edit = editor.show(ui);
-            clipping = shown_edit.clipping;
+
+            // A frame may run its body more than once in a pass: each run shows the editor anew.
+            let editor = || {
+                let editor = LevelsEditor::new(name.clone(), Bind::given(value)).channel(color).stale(stale);
+                match &data {
+                    Some(data) => editor.histogram(data),
+                    None => editor,
+                }
+            };
+            let shown_edit = if framed {
+                Stack::new().surface(SurfaceKind::Frame).pad(Pad::Regular).show(ui, |ui, _| editor().show(ui)).inner
+            } else {
+                Some(editor().show(ui))
+            };
+            clipping = shown_edit.as_ref().and_then(|shown| shown.clipping);
             let mapped = |one: Levels| {
                 let mut next = all.clone();
                 if let Some(slot) = next.get_mut(channel) {
@@ -238,8 +313,8 @@ impl<'a> LevelsPanel<'a> {
                 }
                 next
             };
-            let mut events = shown_edit.edit.events.map(mapped);
-            if let (true, Some(counts)) = (auto, counts) {
+            let mut events = shown_edit.map_or_else(EditEvents::new, |shown| shown.edit.events.map(mapped));
+            if let (true, Some(counts)) = (auto, measurable) {
                 events = EditEvent::set(Mixed::Same(all.clone()), mapped(value.auto(counts)), Arc::from("Auto"), None).into();
             }
             for event in &events {

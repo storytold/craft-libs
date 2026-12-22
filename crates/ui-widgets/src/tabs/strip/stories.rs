@@ -101,11 +101,64 @@ fn tab_strip_panel_pill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Pill), &TITLES, 4, TabKind::Panel)
 }
 
+/// Panel tabs in the pill caption look (`PanelTabLook::PillCaption`): the pill look with each label in the section
+/// caption role, upper case at the caption size.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_pill_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::PillCaption), &TITLES, 4, TabKind::Panel)
+}
+
 /// Panel tabs in the block look (`PanelTabLook::Block`, a dock's `DockConfig::tab_look`): the shown tab a square
 /// `surface.control` block as tall as the strip, the others bare until the pointer rests on one.
 #[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
 fn tab_strip_panel_block(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Block), &TITLES, 4, TabKind::Panel)
+}
+
+/// Panel tabs in the underline look (`PanelTabLook::Underline`, a dock's `DockConfig::tab_look`): bare labels, the
+/// shown tab's in the text colour and underlined, a tab under the pointer in the text colour.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_underline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Underline), &TITLES, 4, TabKind::Panel)
+}
+
+/// Text tabs in the accent look (`TextTabLook::Accent`, set around the strip): the shown label semibold over an accent
+/// underline, the others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Accent);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(1), &TITLES, 3, TabKind::Text),
+    )
+}
+
+/// Text tabs in the strong look (`TextTabLook::Strong`, set around the strip): the shown label semibold over an
+/// underline in the text colour, the others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_strong(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Strong);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(1), &TITLES, 3, TabKind::Text),
+    )
+}
+
+/// Even text tabs (`TabWidth::Even`) in the accent look: every tab as wide as the widest, each label centred in its
+/// tab, the shown tab's underline across the whole tab, the strip set in from its start.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_even(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Accent);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(0).width(crate::tabs::TabWidth::Even), &TITLES, 2, TabKind::Text),
+    )
 }
 
 /// The width the narrow panel story's room is held to: the shown tab whole, the others at their first letters.
@@ -198,6 +251,31 @@ fn tab_strip_ribbon_end_buttons(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
         StripEnd::command("Share", IconId::new("link").into(), EditCommands::Copy).variant(craft_theme::Variant::PRIMARY),
     ];
     ribbon(ui, data, TabStrip::new("Ribbon").trailing(&items), &PLAIN)
+}
+
+/// The sizes the select end item of the select story offers.
+const SIZES: [&str; 4] = ["512 px", "1024 px", "2048 px", "4096 px"];
+
+/// A document strip with a value box at its end: it shows the picked size, and a press opens the sizes with the
+/// picked one checked. With no icon, it keeps its label and the tabs overflow first.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never, title = "Strip with a select end")]
+fn tab_strip_select_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let size = *data.value("size", 1_usize);
+    let entries: Vec<Entry<String>> = SIZES.iter().enumerate().map(|(at, text)| Entry::new((*text).to_owned(), *text).checked(at == size)).collect();
+    let items = [StripEnd::select("Output size", SIZES[size], &entries)];
+    let open = data.value("open", (0..4).collect::<Vec<usize>>());
+    let out = TabStrip::new("Documents").shown(0).trailing(&items).kind(TabKind::Document).show_items(
+        ui,
+        &Documents { open, titles: &TITLES },
+        &mut |key, _| Tab::new(TITLES[*key]),
+    );
+    open.retain(|key| !out.closed.contains(key));
+    if let Some((_, value)) = &out.end_picked
+        && let Some(at) = SIZES.iter().position(|text| text == value)
+    {
+        *data.value("size", 1_usize) = at;
+    }
+    out.into()
 }
 
 /// The contextual tab is listed for the first frames and then dropped by the source: it fades out at its slot. The

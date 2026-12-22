@@ -59,30 +59,36 @@ pub struct LayeredImage<'a> {
     image: &'a dyn RasterSource,
     backdrop: &'a dyn RasterSource,
     layering: BackdropLayering,
+    source_key: (u64, Option<u64>),
 }
 
 impl<'a> LayeredImage<'a> {
     /// `image` laid out as `layering` says over and under `backdrop`.
     pub fn new(image: &'a dyn RasterSource, backdrop: &'a dyn RasterSource, layering: BackdropLayering) -> Self {
-        Self { image, backdrop, layering }
+        Self { image, backdrop, layering, source_key: (0, None) }
+    }
+
+    /// A different host source or selected backdrop can have the same raster revisions.
+    pub(in crate::ui::liquify) fn with_source_key(mut self, source_key: (u64, Option<u64>)) -> Self {
+        self.source_key = source_key;
+        self
     }
 }
 
-/// `texel` (sRGBA, unmultiplied) with its alpha scaled by `opacity`.
+/// `texel` (sRGBA, premultiplied) with its opacity scaled: every channel, so the colour stays
+/// premultiplied. Scaling only the alpha would leave the colour channels above the alpha, which
+/// draws the layer additively over what is under it instead of blending it.
 fn faded(texel: Color32, opacity: u8) -> Color32 {
-    let alpha = (u16::from(texel.a()) * u16::from(opacity) + 127) / 255;
-    Color32::from_rgba_premultiplied(texel.r(), texel.g(), texel.b(), alpha as u8)
+    let scale = |c: u8| ((u16::from(c) * u16::from(opacity) + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(scale(texel.r()), scale(texel.g()), scale(texel.b()), scale(texel.a()))
 }
 
-/// `top` over `bottom`, both sRGBA unmultiplied.
+/// `top` over `bottom`, both sRGBA premultiplied: `top + bottom × (1 − top.a)`, which needs no
+/// division and keeps the result premultiplied.
 fn over(bottom: Color32, top: Color32) -> Color32 {
-    let (ta, ba) = (f32::from(top.a()) / 255.0, f32::from(bottom.a()) / 255.0);
-    let alpha = ta + ba * (1.0 - ta);
-    if alpha <= 0.0 {
-        return Color32::TRANSPARENT;
-    }
-    let mix = |t: u8, b: u8| ((f32::from(t) * ta + f32::from(b) * ba * (1.0 - ta)) / alpha).round() as u8;
-    Color32::from_rgba_premultiplied(mix(top.r(), bottom.r()), mix(top.g(), bottom.g()), mix(top.b(), bottom.b()), (alpha * 255.0).round() as u8)
+    let inverse = 255 - u16::from(top.a());
+    let mix = |t: u8, b: u8| (u16::from(t) + (u16::from(b) * inverse + 127) / 255).min(255) as u8;
+    Color32::from_rgba_premultiplied(mix(top.r(), bottom.r()), mix(top.g(), bottom.g()), mix(top.b(), bottom.b()), mix(top.a(), bottom.a()))
 }
 
 impl RasterSource for LayeredImage<'_> {
@@ -92,7 +98,7 @@ impl RasterSource for LayeredImage<'_> {
 
     fn revision(&self) -> Revision {
         let layering = (self.layering.image, self.layering.behind, self.layering.front);
-        Revision::of(&(self.image.revision(), self.backdrop.revision(), layering))
+        Revision::of(&(self.image.revision(), self.backdrop.revision(), layering, self.source_key))
     }
 
     fn damage(&self, _: Revision) -> Option<PixelRect> {
@@ -102,17 +108,31 @@ impl RasterSource for LayeredImage<'_> {
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         out.pixels.fill(Color32::TRANSPARENT);
         let backdrop_fits = self.backdrop.size() == self.image.size();
-        let mut layer = ColorImage::filled(out.size, Color32::TRANSPARENT);
         let layers = [
             self.layering.behind.filter(|_| backdrop_fits).map(|opacity| (self.backdrop, opacity)),
             Some((self.image, self.layering.image)),
             self.layering.front.filter(|_| backdrop_fits).map(|opacity| (self.backdrop, opacity)),
         ];
-        for (source, opacity) in layers.into_iter().flatten() {
+        let mut layers = layers.into_iter().flatten().filter(|(_, opacity)| *opacity != 0);
+        let Some((bottom, opacity)) = layers.next() else { return };
+
+        // Over transparent black, a faded input is the result. Read it into the output and
+        // allocate a temporary layer only if there is another input to blend over it.
+        let source_size = out.source_size;
+        bottom.read(region, factor, out);
+        out.source_size = source_size;
+        if opacity != OPAQUE {
+            for texel in &mut out.pixels {
+                *texel = faded(*texel, opacity);
+            }
+        }
+        let mut layer = None;
+        for (source, opacity) in layers {
+            let layer = layer.get_or_insert_with(|| ColorImage::filled(out.size, Color32::TRANSPARENT));
             layer.pixels.fill(Color32::TRANSPARENT);
-            source.read(region, factor, &mut layer);
+            source.read(region, factor, layer);
             for (below, above) in out.pixels.iter_mut().zip(&layer.pixels) {
-                *below = over(*below, faded(*above, opacity));
+                *below = over(*below, if opacity == OPAQUE { *above } else { faded(*above, opacity) });
             }
         }
     }

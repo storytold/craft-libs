@@ -23,11 +23,11 @@ impl InstalledFamily {
 }
 
 /// System and font store faces by family, sorted by name ignoring case. Fonts other sources
-/// add (documents, the app's own) and private system families are left out.
+/// add (documents, the app's own), private system families and hidden faces ([`FaceInfo::is_hidden`]) are left out.
 pub fn group(faces: &[FaceInfo]) -> Vec<InstalledFamily> {
     let mut families: Vec<InstalledFamily> = Vec::new();
     let mut sorted: Vec<&FaceInfo> =
-        faces.iter().filter(|f| matches!(f.source, Source::System | Source::Store) && !is_private_family(&f.family)).collect();
+        faces.iter().filter(|f| matches!(f.source, Source::System | Source::Store) && !is_private_family(&f.family) && !f.is_hidden()).collect();
     sorted.sort_by_cached_key(|f| (f.family.to_lowercase(), f.source == Source::Store));
     for face in sorted {
         match families.last_mut() {

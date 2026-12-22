@@ -2,8 +2,8 @@
 
 use super::view_words::{EventWords, FindingsWords, UndoWords};
 use super::{
-    EventLevel, EventList, EventLog, EventLogState, Finding, Findings, FindingsList, FindingsSummary, List, ListRow, LogEvent, OpenSet, RowEvent,
-    RowInk, Severity, ThumbSize, ThumbTarget, ToggleCell, UndoList, UndoMark, UndoRows, footer_text,
+    EventLevel, EventList, EventListLayout, EventLog, EventLogState, Finding, Findings, FindingsList, FindingsSummary, List, ListRow, LogEvent,
+    OpenSet, RowEvent, RowInk, Severity, ThumbSize, ThumbTarget, ToggleCell, UndoList, UndoMark, UndoRows, footer_text,
 };
 use crate::buttons::{Button, ControlPlace};
 use crate::contract::{
@@ -13,7 +13,7 @@ use crate::contract::{
 use crate::layout_components::Stack;
 use crate::menu::Menu;
 use crate::popover::Popover;
-use crate::primitives::{ContentPainterCx, IconSpec, Span};
+use crate::primitives::{ContentPainterCx, IconSpec, Span, Wrap};
 use crate::runtime::env::{Env, Label, with_env};
 use crate::style::{Corners, SurfaceKind};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, ValueAt, story};
@@ -178,6 +178,25 @@ fn list_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         }
     }
     StoryOutput::from(out).readout(last.clone())
+}
+
+const PATH: ColumnKey = ColumnKey::new("path");
+
+/// A list with a path column cut at its start: each path is longer than its column and keeps its end, the file name.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never)]
+fn list_start_elided_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let columns = vec![
+        ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
+        ColumnSpec::new(PATH, Label::Empty, ColumnWidth::fill(1.0)).elide(Wrap::ElideStart),
+    ];
+    let names: Vec<String> = ["Bricks", "Gravel", "Oak planks", "Rusted iron"].map(String::from).to_vec();
+    let paths: Vec<String> =
+        names.iter().map(|name| format!("projects/materials/outdoor/weathered/high resolution/source scans/{}.png", name.to_lowercase())).collect();
+    List::<usize>::new("Textures")
+        .header(false)
+        .columns(columns)
+        .show_items(ui, &Names(&names), &mut |key, icx| ListRow::new(names[*key].clone()).cells(icx.cells()).cell(PATH, paths[*key].clone()))
+        .into()
 }
 
 const LOCK: ColumnKey = ColumnKey::new("lock");
@@ -669,6 +688,18 @@ fn findings_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     findings_list(ui, &[])
 }
 
+/// FilmCraft's log lists (`LogListLook::Plain`, set at the app's root): the rows lie on the panel, with no well.
+#[story(FindingsList<'static>, covers = [], drive = Drive::Never, title = "Plain")]
+fn findings_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::LogListLook::Plain);
+        },
+        |ui| findings_list(ui, &findings(5)),
+    )
+}
+
 #[story(FindingsSummary<'static>, covers = [Default], drive = Drive::Never)]
 fn findings_summary(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     FindingsSummary::new(&findings(3)).show(ui).into()
@@ -678,10 +709,10 @@ fn findings_summary(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 const NOW_MS: u64 = 3_600_000;
 
 fn events(count: usize) -> Vec<LogEvent> {
-    let levels = [EventLevel::Info, EventLevel::Warning, EventLevel::Error];
+    let levels = [EventLevel::Info, EventLevel::Success, EventLevel::Warning, EventLevel::Error];
     (0..count)
         .map(|n| {
-            LogEvent::new(n as u64 + 1, levels[n % 3], "Render", format!("Event {}", n + 1), NOW_MS - (n as u64 + 1) * 60_000)
+            LogEvent::new(n as u64 + 1, levels[n % levels.len()], "Render", format!("Event {}", n + 1), NOW_MS - (n as u64 + 1) * 60_000)
                 .count(1 + (n % 2) as u32)
         })
         .collect()
@@ -704,6 +735,60 @@ fn event_list_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 12)
 }
 
+/// The console layout: one mono line per event, oldest first, in the level's tone, following the newest line.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    event_console(ui, data, &events(12), Selection::default())
+}
+
+/// A console of `events`, oldest first, with the selection held in the story's data.
+fn event_console(ui: &mut Ui, data: &mut StoryData, events: &[LogEvent], selected: Selection<u64>) -> StoryOutput {
+    let log = EventLog::new(events, &EventLogState::default()).oldest_first();
+    let selection = data.value("selection", selected);
+    EventList::new("Console")
+        .layout(EventListLayout::Console)
+        .selection(Bind::bound(selection))
+        .show_items(ui, &log, &mut |_, icx| {
+            let Some(event) = log.event(icx.at) else { return ListRow::spacer() };
+            event.console_row(&icx.words::<EventWords>(), icx.format())
+        })
+        .into()
+}
+
+/// The console with two lines selected, which Copy puts on the clipboard in display order.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    event_console(ui, data, &events(12), Selection::new(vec![3, 4], Some(4), Some(3)))
+}
+
+/// A console line wider than the list, with a carriage return and line feed in it: the line stays one unwrapped line,
+/// shows the breaks as spaces and scrolls sideways.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console_long_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut events = events(4);
+    events.push(LogEvent::new(
+        5,
+        EventLevel::Warning,
+        "Export",
+        "Texture atlas packed with padding to the next power of two on both axes;\r\nthe output is larger than the source by a wide margin and may exceed the memory budget of the target device",
+        NOW_MS,
+    ));
+    event_console(ui, data, &events, Selection::default())
+}
+
+/// A console line of each level in its ink, the success line with its result in the strong weight.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console_levels(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let saved = "Saved brick_wall.png";
+    let events = [
+        LogEvent::new(1, EventLevel::Info, "Render", "Rendering 4 channels", NOW_MS - 3_000),
+        LogEvent::new(2, EventLevel::Success, "Export", saved, NOW_MS - 2_000).strong("Saved ".len()..saved.len()),
+        LogEvent::new(3, EventLevel::Warning, "Render", "Normal map is not tileable", NOW_MS - 1_000),
+        LogEvent::new(4, EventLevel::Error, "Export", "Could not write the output folder", NOW_MS),
+    ];
+    event_console(ui, data, &events, Selection::default())
+}
+
 #[story(EventList<'static>, covers = [One], drive = Drive::Never)]
 fn event_list_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 1)
@@ -712,6 +797,18 @@ fn event_list_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(EventList<'static>, covers = [Empty], drive = Drive::Never)]
 fn event_list_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 0)
+}
+
+/// FilmCraft's log lists (`LogListLook::Plain`, set at the app's root): the rows lie on the panel, with no well.
+#[story(EventList<'static>, covers = [], drive = Drive::Never, title = "Plain")]
+fn event_list_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::LogListLook::Plain);
+        },
+        |ui| event_list(ui, 12),
+    )
 }
 
 /// An undo list of `count` actions, "Step 1" the oldest, starting with `mark`, and its footer as the readout: the
@@ -830,4 +927,41 @@ fn list_detail_body(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             ListRow::new(names[*key].clone())
         })
         .into()
+}
+
+/// Moves the entry at `from` so that it lands before the entry now at `to` once it is taken out; past the end, last.
+fn move_entry(order: &mut Vec<String>, from: usize, to: usize) {
+    if from < order.len() {
+        let moved = order.remove(from);
+        order.insert(to.min(order.len()), moved);
+    }
+}
+
+/// Rows with a six-dot grip: a drag on a grip moves its row, and a click on it opens the row's menu with Move up and
+/// Move down, as an export template's output cards are ordered.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, group = "Drag policies", title = "Grips")]
+fn list_grips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let order = data.value("grips", names(4));
+    let out =
+        List::<usize>::new("Outputs")
+            .natural_height(true)
+            .reorder(ReorderRule::new())
+            .show_items(ui, &Names(order.as_slice()), &mut |key, _| ListRow::new(order[*key].clone()).grip());
+    for event in &out.events {
+        if let CollectionEvent::Reorder(edit) = event
+            && let Some(moved) = edit.value()
+        {
+            move_entry(order, moved.key, moved.to);
+        }
+    }
+    if let Some(row) = out.menu.as_ref().map(|request| request.key) {
+        let last = order.len().saturating_sub(1);
+        let entries = [Entry::new(String::from("up"), "Move up").enabled(row > 0), Entry::new(String::from("down"), "Move down").enabled(row < last)];
+        match Menu::context("Output", &out.response).pick(ui, &entries).picked.as_deref() {
+            Some("up") => move_entry(order, row, row - 1),
+            Some("down") => move_entry(order, row, row + 1),
+            _ => {}
+        }
+    }
+    out.into()
 }
