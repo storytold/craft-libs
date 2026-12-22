@@ -128,6 +128,19 @@ impl StackDialog for PatternFillDialog {
         Ok(())
     }
 
+    /// Sets every field of `fields` or none: a refusal puts the values back as they were, a stored fractional
+    /// scale included (setting it back through [`set_json_field`](Self::set_json_field) would round it).
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let (before, changed) = (self.current.clone(), self.changed);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.current, self.changed) = (before, changed);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     /// Answers the current values, as OK does.
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<Self::Result> {
         Some(self.current.clone())

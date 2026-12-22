@@ -47,8 +47,8 @@ fn pattern_fill_automation_lists_sets_and_confirms_its_fields() {
     assert_eq!(host.set_json_field(&ctx, id, "colors", json!({ "foreground": Srgba::WHITE, "background": Srgba::BLACK })), Ok(()));
 }
 
-/// A Scale typed with a fraction commits as the nearest whole percent (50.5 becomes 51), as the reference application
-/// does, and the field shows no decimals (photocraft#25816).
+/// A Scale typed with a fraction commits as the nearest whole percent (50.5 becomes 51), and the
+/// field shows no decimals (photocraft#25816).
 #[trial]
 fn typed_scale_is_a_whole_percent() {
     let held = Rc::new(RefCell::new(PatternFillOptions::bitmap("bubbles")));
@@ -68,4 +68,18 @@ fn typed_scale_is_a_whole_percent() {
     fixture.type_text(&format!("50{mark}5"));
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(held.borrow().scale, 51.0, "50.5 is rounded to a whole percent");
+}
+
+/// A refused multi-field update puts every value back, a stored fractional scale included (photocraft#25816).
+#[trial]
+fn refused_field_list_keeps_a_stored_fractional_scale() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let mut stored = PatternFillOptions::bitmap("bubbles");
+    stored.scale = 50.5;
+    let id = host.open(PatternFillDialog::new(stored, swatches()));
+    let list = [("link".to_owned(), json!(false)), ("depth".to_owned(), json!(3))];
+    assert!(host.set_json_fields(&ctx, id, &list).is_err(), "the unknown field refuses the list");
+    assert_eq!(fields(&host, id)["scale"], json!(50.5), "the stored scale is not rounded");
+    assert_eq!(fields(&host, id)["link"], json!(true), "the set link is put back");
 }
