@@ -233,7 +233,12 @@ fn ascii85_with_limit(srcs: &mut Sources, src: usize, max: usize) -> Result<Vec<
             continue;
         }
         if c == b'~' {
-            if srcs.read(src) != Some(b'>') {
+            // Whitespace is ignored here too: a line may end between the `~` and the `>`.
+            let mut end = srcs.read(src);
+            while end.is_some_and(is_ws) {
+                end = srcs.read(src);
+            }
+            if end != Some(b'>') {
                 return Err("bad ASCII85 end".into());
             }
             break;
@@ -350,6 +355,8 @@ mod tests {
             (b"z!!~>", vec![0; 5]),
             (b"!!!!!!!!~>", vec![0; 6]),
             (b"!!!!~>", vec![0; 3]),
+            (b"!!!!~\n>", vec![0; 3]),
+            (b"z~ \0\r\n>", vec![0; 4]),
         ] {
             assert_eq!(decode(input, expected.len(), true).unwrap(), expected);
             if !expected.is_empty() {
@@ -418,7 +425,7 @@ mod tests {
 
     #[test]
     fn malformed_input_is_an_error() {
-        for bad in [&b"(open"[..], b"<4g>", b"{ 1 2", b"}", b"<~ab~x"] {
+        for bad in [&b"(open"[..], b"<4g>", b"{ 1 2", b"}", b"<~ab~x", b"<~ab~\nx>", b"<~ab~\n"] {
             let mut s = Sources::default();
             let id = s.add(Source::bytes(bad.to_vec()));
             let mut r = Ok(None);

@@ -2,6 +2,7 @@
 //! bytes as `z`, ended by `~>`.
 //!
 //! [`decode`] takes the whole text; [`Decoder`] decodes as the text is read, by the same rules.
+//! [`end_of_data`] finds where the data ends without decoding it.
 
 use std::fmt;
 use std::io::{self, BufRead, Read};
@@ -67,6 +68,23 @@ pub fn decode(text: &[u8], max: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity((text.len() / 5 * 4).min(max));
     Decoder::new(text, max).read_to_end(&mut out).ok()?;
     Some(out)
+}
+
+/// The length of the ASCII85 data `text` starts with, its `~>` end included; `None` when it has no
+/// end. Whitespace between the `~` and the `>` is ignored, as [`decode`] ignores it, so an end
+/// split over two lines is found too. `text` starts after a `<~`, if the data has one. The
+/// characters before the end are not checked.
+pub fn end_of_data(text: &[u8]) -> Option<usize> {
+    let mut tilde = false;
+    for (i, &b) in text.iter().enumerate() {
+        match b {
+            b'>' if tilde => return Some(i + 1),
+            b'~' => tilde = true,
+            _ if crate::ai_lex::is_space(b) => {}
+            _ => tilde = false,
+        }
+    }
+    None
 }
 
 /// The value of five base-85 digits; `None` past `u32::MAX`.
@@ -135,7 +153,7 @@ struct State {
 impl State {
     /// Take one character of the text.
     fn step(&mut self, b: u8) -> Result<(), DecodeError> {
-        if b.is_ascii_whitespace() {
+        if crate::ai_lex::is_space(b) {
             return Ok(());
         }
         if self.tilde {
