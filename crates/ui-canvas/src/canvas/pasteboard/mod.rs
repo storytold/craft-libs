@@ -191,7 +191,7 @@ pub struct PasteboardStyle {
     /// The same two inks moved to read on the surround.
     name_on_surround: StyleColor,
     name_active_on_surround: StyleColor,
-    /// A page name on a pasteboard colour the canvas sets, where `name` and `name_active` are too close to it.
+    /// A page name on a pasteboard colour the canvas sets, where `name_active` is too close to it.
     name_white: StyleColor,
     name_black: StyleColor,
     /// The least contrast of a page name against the pasteboard.
@@ -374,16 +374,21 @@ fn name_run<'n>(name: &'n str, color: StyleColor) -> TextRun<'n> {
 }
 
 /// The ink of a page name on the pasteboard. On the theme's surround it is the style's ink for it. On a colour the canvas
-/// sets (`fill`) it is the theme's own ink, or white or black where that does not read.
+/// sets (`fill`) it is the theme's own ink; where that does not read, the other names take the active ink if it reads,
+/// and any name white or black where the active ink does not read either.
 fn name_color(style: &PasteboardStyle, active: Option<bool>, fill: Option<DataColor>) -> StyleColor {
     let active = active == Some(true);
     let Some(fill) = fill else { return if active { style.name_active_on_surround } else { style.name_on_surround } };
     // A fill that lets something through is judged as it looks over the surround's colour.
     let ground = Rgba(style.surround.fill.blend(fill.0).to_array());
     let contrast = |ink: StyleColor| craft_theme::contrast_ratio(Rgba(ink.egui().to_array()), ground);
+    let reads = |ink: StyleColor| contrast(ink) >= style.name_contrast;
     let ink = if active { style.name_active } else { style.name };
-    if contrast(ink) >= style.name_contrast {
+    if reads(ink) {
         ink
+    } else if !active && reads(style.name_active) {
+        // The muted ink fails alone: the active ink, so no other name is stronger than the active one.
+        style.name_active
     } else if contrast(style.name_white) >= contrast(style.name_black) {
         style.name_white
     } else {

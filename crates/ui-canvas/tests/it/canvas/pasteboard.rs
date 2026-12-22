@@ -479,10 +479,17 @@ fn page_names_read_on_every_pasteboard_colour() {
     for color in greys.into_iter().chain(presets) {
         let ground = color.fill().expect("a set colour").0;
         for mode in [Mode::Light, Mode::Dark] {
-            for (name, ink) in ["One", "Two"].into_iter().zip(name_inks(color, mode)) {
-                let ratio = contrast_ratio(Rgba(ink.to_array()), Rgba(ground.to_array()));
+            let inks = name_inks(color, mode);
+            let ratios = inks.map(|ink| contrast_ratio(Rgba(ink.to_array()), Rgba(ground.to_array())));
+            for ((name, ink), ratio) in ["One", "Two"].into_iter().zip(inks).zip(ratios) {
                 assert!(ratio >= text_contrast_min(Contrast::Standard), "{mode:?}: {name} in {ink:?} on {ground:?} is {ratio:.2}:1");
             }
+            assert!(
+                ratios[1] <= ratios[0] + 1e-9,
+                "{mode:?}: the other name ({:.2}:1) is no stronger than the active one ({:.2}:1) on {ground:?}",
+                ratios[1],
+                ratios[0]
+            );
         }
     }
 }
