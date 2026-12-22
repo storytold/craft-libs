@@ -89,6 +89,9 @@ pub struct DockSizes {
     pub dense_rail_first: f32,
     /// [`rail_step`](Self::rail_step) with the buttons of a dense rail ([`RailDensity::Dense`]).
     pub dense_rail_step: f32,
+    /// The gap before each further column's button in [`rail_step`](Self::rail_step) and
+    /// [`dense_rail_step`](Self::dense_rail_step), which a scaled rail ([`RailDensity::scaled`]) keeps: `space.gap.tight`.
+    pub rail_gap: f32,
     /// The inset of a docked column shown as a card ([`column_cards`](Self::column_cards)) on its top and bottom, and
     /// on its outer side at the dock's window edge: `space.gap.stack`.
     pub card: f32,
@@ -179,6 +182,7 @@ impl DockSizes {
             rail_step,
             dense_rail_first,
             dense_rail_step,
+            rail_gap: cx.tokens.space.gap.tight,
             card: cx.tokens.space.gap.stack,
             card_gutter: cx.tokens.space.gap.tight,
             column_cards: ColumnCards::None,

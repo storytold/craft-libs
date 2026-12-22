@@ -108,6 +108,66 @@ fn a_dense_rail_and_its_grid_narrow_together() {
     assert!(dense_button.width() < regular_button.width(), "a dense button ({dense_button:?}) is smaller than a regular one ({regular_button:?})");
 }
 
+/// A scaled rail's buttons grow with its percentage, dense or not, and its dock grid with them: at the scaled grid's
+/// width of two steps the scaled rail shows two columns, as wide as that grid, and the gap between two buttons stays
+/// the unscaled rail's.
+#[trial]
+fn a_scaled_rail_and_its_grid_grow_together() {
+    let ctx = Fixture::new(|_| {}).ctx().clone();
+    let sizes = DockSizes::of(&ctx);
+    let grid = |density: RailDensity| DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
+    let shown = |density: RailDensity| {
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).density(density).show_rail(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(grid(density).width(2), 800.0)).settle();
+        assert_eq!(columns_of(&fixture), 2, "{density:?}: the rail fills its grid's two steps");
+        let rail = rect(&fixture, "Tools");
+        assert!(near(rail.width(), grid(density).width(2)), "{density:?}: the rail is as wide as its grid: {rail:?}");
+        let (first, second) = (rect(&fixture, "Move"), rect(&fixture, "Brush"));
+        (first.width(), second.left() - first.right())
+    };
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        let ((button, gap), (large, large_gap), (largest, _)) = (shown(base), shown(base.scaled(125)), shown(base.scaled(150)));
+        assert!(button < large && large < largest, "{base:?}: the button follows the percentage: {button}, {large}, {largest}");
+        assert!(near(gap, large_gap), "{base:?}: the gap keeps its size: {gap} against {large_gap}");
+        assert!(grid(base.scaled(150)).width(1) > grid(base).width(1), "{base:?}: one column widens too");
+    }
+    let (dense, regular) = (shown(RailDensity::Dense.scaled(150)).0, shown(RailDensity::Regular.scaled(150)).0);
+    assert!(dense < regular, "a dense rail stays the tighter one when both are scaled: {dense} against {regular}");
+}
+
+/// A density scaled to 100 percent is the unscaled one, scaling a scaled density starts from the unscaled side, and a
+/// percentage outside [`RailDensity::PERCENT`] becomes the nearer end.
+#[trial]
+fn a_rail_density_scales_from_its_unscaled_side_within_its_range() {
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        assert_eq!(base.scaled(150).scaled(100), base);
+        assert_eq!(base.scaled(150).scaled(125), base.scaled(125));
+        assert_eq!(base.scaled(0).percent(), *RailDensity::PERCENT.start());
+        assert_eq!(base.scaled(u16::MAX).percent(), *RailDensity::PERCENT.end());
+    }
+}
+
+/// The rows of a slot's flyout grow with the rail they open from: their larger icons make them higher.
+#[trial]
+fn a_scaled_rails_flyout_rows_grow_with_it() {
+    let row = |density: RailDensity| {
+        let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[1, 2]))]), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &1, &last).density(density).show_rail(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        let button = rect(&fixture, "Brush").center();
+        fixture.frame(vec![secondary(button, true), secondary(button, false)]);
+        fixture.settle();
+        rect(&fixture, "Pencil").height()
+    };
+    let (regular, large) = (row(RailDensity::Regular), row(RailDensity::Regular.scaled(150)));
+    assert!(large > regular, "the row's height grows: {large} against {regular}");
+}
+
 /// The measure at a width is the size the rail shows at it: exactly its rows plus the footer between equal paddings,
 /// and fewer columns need more rows.
 #[trial]

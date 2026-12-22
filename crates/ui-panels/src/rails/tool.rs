@@ -55,14 +55,57 @@ pub enum RailDensity {
     /// Buttons a control high (`size.control.md`) square: a denser step than the scope's density gives, for an app
     /// whose compact toolbar packs its tools tighter than its other controls.
     Dense,
+    /// The buttons of a regular or dense rail at a larger size, made with [`RailDensity::scaled`].
+    #[non_exhaustive]
+    Scaled {
+        /// Whether the buttons are a [`Dense`](Self::Dense) rail's instead of a [`Regular`](Self::Regular) one's.
+        dense: bool,
+        /// The button's side as a percentage of the unscaled one.
+        percent: u16,
+    },
 }
 
 impl RailDensity {
-    /// The side of a rail button at this density.
-    pub fn button(self, tokens: &UiTokens) -> f32 {
+    /// The percentages [`scaled`](Self::scaled) takes; one outside them becomes the nearer end.
+    pub const PERCENT: std::ops::RangeInclusive<u16> = 100..=300;
+
+    /// This density with its buttons at `percent` of their unscaled side: 100 is the unscaled density. The gaps between
+    /// the buttons and the rail's padding keep their size, and the rows of a slot's flyout take their icons at the same
+    /// percentage. The app sizes the glyph on the buttons itself.
+    #[must_use]
+    pub fn scaled(self, percent: u16) -> RailDensity {
+        let dense = self.is_dense();
+        match percent.clamp(*Self::PERCENT.start(), *Self::PERCENT.end()) {
+            100 if dense => RailDensity::Dense,
+            100 => RailDensity::Regular,
+            percent => RailDensity::Scaled { dense, percent },
+        }
+    }
+
+    /// The percentage of its unscaled side a button has: 100 unless the density is [`scaled`](Self::scaled).
+    pub fn percent(self) -> u16 {
         match self {
-            RailDensity::Regular => tokens.size.rail.button - tokens.space.gap.tight,
-            RailDensity::Dense => tokens.size.control.md,
+            RailDensity::Regular | RailDensity::Dense => 100,
+            RailDensity::Scaled { percent, .. } => percent,
+        }
+    }
+
+    /// Whether the buttons pack as a dense rail's, at any percentage.
+    pub fn is_dense(self) -> bool {
+        matches!(self, RailDensity::Dense | RailDensity::Scaled { dense: true, .. })
+    }
+
+    /// The side of a rail button at this density; a scaled side is in whole points.
+    pub fn button(self, tokens: &UiTokens) -> f32 {
+        let side = if self.is_dense() { tokens.size.control.md } else { tokens.size.rail.button - tokens.space.gap.tight };
+        self.scale(side)
+    }
+
+    /// `side`, an unscaled length of the rail, at this density's percentage.
+    pub(crate) fn scale(self, side: f32) -> f32 {
+        match self.percent() {
+            100 => side,
+            percent => (side * f32::from(percent) / 100.0).round(),
         }
     }
 }
