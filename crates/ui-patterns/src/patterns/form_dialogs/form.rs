@@ -253,6 +253,12 @@ pub struct FormDialog<'a, V: Value + Default> {
     automation_key: Option<Arc<str>>,
 }
 
+/// The id the dialog of the next [`FormDialog::show`] in `ui` takes: the key of what a caller keeps for that dialog
+/// before it shows. Nothing is registered, so `show` takes the same id after it.
+pub(super) fn next_dialog_id(ui: &Ui) -> egui::Id {
+    Dialog::new(Label::default()).next_id(ui)
+}
+
 impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// A dialog titled `title` over the value in `bind`.
     pub fn new(title: impl Into<Label>, bind: Bind<'a, V>) -> Self {

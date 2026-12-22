@@ -40,6 +40,31 @@ fn a_select_steps_over_its_stepped_entries_and_from_an_unstepped_one_to_an_end()
     assert_eq!(step(4, Key::ArrowUp), (3, (true, true)), "from an unstepped entry, back lands on the last stop");
 }
 
+/// The value after `key` on the focused, closed field holding 25, which is none of the entries 10, 20, 30 and 40 and
+/// sits between the entries at `back` and `forward`.
+fn step_between(back: Option<usize>, forward: Option<usize>, key: Key) -> u8 {
+    let value = Rc::new(Cell::new(25u8));
+    let seen = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(10u8, "Ten"), Entry::new(20u8, "Twenty"), Entry::new(30u8, "Thirty"), Entry::new(40u8, "Forty")];
+        let mut shown = seen.get();
+        Select::new("Pick", Bind::bound(&mut shown), &entries).unlisted_label("25").unlisted_between(back, forward).show(ui);
+        seen.set(shown);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(key, Modifiers::NONE).settle();
+    value.get()
+}
+
+#[trial]
+fn a_value_between_two_entries_steps_to_the_neighbours_it_names() {
+    assert_eq!(step_between(Some(1), Some(2), Key::ArrowDown), 30, "forward lands on the entry after the value");
+    assert_eq!(step_between(Some(1), Some(2), Key::ArrowUp), 20, "back lands on the entry before the value");
+    assert_eq!(step_between(Some(3), None, Key::ArrowDown), 25, "with no entry after it, forward holds the value");
+    assert_eq!(step_between(Some(1), Some(2), Key::End), 40, "End still reaches the last entry");
+}
+
 #[trial]
 fn tab_in_a_select_keeps_the_enabled_match_reached_by_type_ahead() {
     let story = Story::new("select_skips_disabled_option", |ui, data| {
