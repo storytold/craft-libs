@@ -41,6 +41,8 @@ pub struct FakeStore {
     files: HashMap<String, Vec<u8>>,
     allowed: AtomicBool,
     automation: AtomicBool,
+    #[cfg(feature = "suite")]
+    automation_store: Option<std::sync::Arc<FakeStore>>,
     calls: Mutex<Vec<Call>>,
     failure: Mutex<Option<Failure>>,
     #[cfg(feature = "suite")]
@@ -77,6 +79,8 @@ pub struct FakeStore {
     #[cfg(feature = "suite")]
     before_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(feature = "suite")]
+    after_install: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(feature = "suite")]
     after_download: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(feature = "suite")]
     hide_removal_target: bool,
@@ -92,6 +96,8 @@ impl FakeStore {
             files,
             allowed: AtomicBool::new(false),
             automation: AtomicBool::new(true),
+            #[cfg(feature = "suite")]
+            automation_store: None,
             calls: Mutex::new(Vec::new()),
             failure: Mutex::new(None),
             #[cfg(feature = "suite")]
@@ -119,6 +125,8 @@ impl FakeStore {
             #[cfg(feature = "suite")]
             before_write: Mutex::new(None),
             #[cfg(feature = "suite")]
+            after_install: Mutex::new(None),
+            #[cfg(feature = "suite")]
             after_download: Mutex::new(None),
             #[cfg(feature = "suite")]
             hide_removal_target: false,
@@ -135,6 +143,13 @@ impl FakeStore {
     /// Whether to provide an installer for automation.
     pub fn set_automation_installer(&self, enabled: bool) {
         self.automation.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Uses a separate store for automation operations when the automation installer is enabled.
+    #[cfg(feature = "suite")]
+    pub fn with_automation_store(mut self, store: std::sync::Arc<FakeStore>) -> FakeStore {
+        self.automation_store = Some(store);
+        self
     }
 
     /// Hides recorded families and resolves whole-family removals only when they run.
@@ -223,6 +238,12 @@ impl FakeStore {
     #[cfg(feature = "suite")]
     pub fn before_next_write(&self, before: impl FnOnce() + Send + 'static) {
         *self.before_write.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(before));
+    }
+
+    /// Runs `after` once the next install has written its files and recorded the family.
+    #[cfg(feature = "suite")]
+    pub fn after_next_install(&self, after: impl FnOnce() + Send + 'static) {
+        *self.after_install.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(after));
     }
 
     /// Runs `after` once the next preview download has read its files and passed its last cancellation check.
@@ -323,9 +344,18 @@ impl FakeStore {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
             std::fs::write(dir.join(name), &file.bytes).map_err(err)?;
         }
-        let mut installed = self.installed.lock().map_err(err)?;
-        if !installed.iter().any(|f| f.dir == dir) {
-            installed.push(StoreFamily::new(family.source.clone(), family.family.clone(), dir));
+        {
+            let mut installed = self.installed.lock().map_err(err)?;
+            if !installed.iter().any(|f| f.dir == dir) {
+                installed.push(StoreFamily::new(family.source.clone(), family.family.clone(), dir));
+            }
+        }
+        #[cfg(feature = "suite")]
+        {
+            let after = self.after_install.lock().map_err(err)?.take();
+            if let Some(after) = after {
+                after();
+            }
         }
         Ok(Some(()))
     }
@@ -343,6 +373,10 @@ impl FakeStore {
 
 impl Installer for FakeStore {
     fn for_automation(&self) -> Option<&dyn Installer> {
+        #[cfg(feature = "suite")]
+        if let Some(store) = &self.automation_store {
+            return self.automation.load(Ordering::SeqCst).then_some(store.as_ref() as &dyn Installer);
+        }
         // Installs write only to the store.
         self.automation.load(Ordering::SeqCst).then_some(self as &dyn Installer)
     }
@@ -589,6 +623,14 @@ impl Installer for FakeStore {
             return Vec::new();
         }
         self.installed.lock().map(|i| i.clone()).unwrap_or_default()
+    }
+
+    fn tracks_installed_sources(&self) -> bool {
+        #[cfg(feature = "suite")]
+        if self.hide_removal_target {
+            return false;
+        }
+        true
     }
 
     fn available_to_all_choice(&self, family: &str, _files: &[PathBuf]) -> Option<bool> {

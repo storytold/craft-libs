@@ -456,12 +456,17 @@ impl Jobs {
                 if (injected && (!save_automation_choice || existing)) || !installer.available_to_all_supported() {
                     return Ok(Finished::Installed { source: family.source.clone(), change: None });
                 }
-                let files: Vec<_> = installer
-                    .installed_families()
+                let entries = installer.installed_families();
+                let tracks_sources = !entries.is_empty() || installer.tracks_installed_sources();
+                let files: Vec<_> = entries
                     .into_iter()
                     .filter(|entry| entry.source == family.source && same_family_name(&entry.family, &family.family))
                     .map(|entry| entry.dir)
                     .collect();
+                if files.is_empty() && tracks_sources {
+                    let change = share.map(|_| SystemFontChange::ChoiceFailed(StoreError::new(format!("{} is no longer installed", family.family))));
+                    return Ok(Finished::Installed { source: family.source.clone(), change });
+                }
                 let name = &family.family;
                 let source = if files.is_empty() { String::new() } else { family.source.clone() };
                 let available = !injected && share.unwrap_or_else(|| installer.shares(name, &files));
@@ -478,7 +483,16 @@ impl Jobs {
                 };
                 Ok(Finished::Installed { source, change })
             };
-            let preflight = if injected { check_injected_removals(user_installer, &request) } else { Ok(()) };
+            let preflight = if injected { injected_removal_affects_os_fonts(user_installer, installer, &request) } else { Ok(false) };
+            let preflight = match preflight {
+                Ok(true) => {
+                    let _ = tx.send(Msg::Done(id, None, Vec::new()));
+                    wake.wake();
+                    return;
+                }
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
             let (removals, request) = match request {
                 Request::Replace(removals, install) => (removals, *install),
                 request => (Vec::new(), request),
@@ -586,18 +600,18 @@ fn refuses(injected_installs: &AtomicBool, injected: bool, personal: bool) -> bo
     injected && (personal || !injected_installs.load(Ordering::Relaxed))
 }
 
-fn check_injected_removals(installer: &dyn Installer, request: &Request) -> Result<(), StoreError> {
+fn injected_removal_affects_os_fonts(user_installer: &dyn Installer, installer: &dyn Installer, request: &Request) -> Result<bool, StoreError> {
     let removals = match request {
         Request::Replace(removals, _) => removals.as_slice(),
         Request::Remove(removal, _) => std::slice::from_ref(removal),
         _ => &[],
     };
     for removal in removals {
-        if installer.removal_affects_os_fonts(removal)? {
-            return Err(StoreError::os_font_removal_not_allowed());
+        if user_installer.removal_affects_os_fonts(removal)? || installer.removal_affects_os_fonts(removal)? {
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The work of [`Request::ShareAtStart`]: copy each family whose choice is to share it.

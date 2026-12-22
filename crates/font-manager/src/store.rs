@@ -111,18 +111,6 @@ impl Downloaded {
 pub struct StoreError(pub String);
 
 impl StoreError {
-    #[cfg(feature = "ui")]
-    pub(crate) fn os_font_removal_not_allowed() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            err(craft_font_store::Error::NotAllowed)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Self::new("only the user can do this, in the app")
-        }
-    }
-
     /// An error that reads `message`.
     pub fn new(message: impl Into<String>) -> Self {
         StoreError(message.into())
@@ -187,6 +175,9 @@ pub trait Installer: PreviewStore {
     fn remove(&self, request: &RemoveRequest) -> Result<(), StoreError>;
 
     /// Whether removing the requested files would withdraw a copy from the OS user font folder.
+    /// For injected removals, the panel asks both the user's installer and the one that would perform the
+    /// removal. The default answers for the whole family. An installer that wraps another store must
+    /// forward this method to preserve its file-level answer.
     fn removal_affects_os_fonts(&self, request: &RemoveRequest) -> Result<bool, StoreError> {
         Ok(self.is_available_to_all(&request.family, &request.files))
     }
@@ -330,6 +321,12 @@ pub trait Installer: PreviewStore {
         Vec::new()
     }
 
+    /// Whether this store can identify installed families by source. Source-aware stores return true even when
+    /// [`Installer::installed_families`] is empty.
+    fn tracks_installed_sources(&self) -> bool {
+        false
+    }
+
     /// The recorded choice for the store family `family`: available to all apps (`true`) or kept
     /// in Craft apps only (`false`). With no recorded value, [`Installer::craft_apps_only`] decides.
     fn available_to_all_choice(&self, _family: &str, _files: &[PathBuf]) -> Option<bool> {
@@ -425,11 +422,13 @@ impl SuiteStore {
     fn installed_entry(&self, family: &str, files: &[PathBuf]) -> Option<craft_font_store::InstalledFamily> {
         let dir = self.store.dir();
         let mut installed = self.store.installed();
-        let lower = family.to_lowercase();
-        let pos = installed
-            .iter()
-            .position(|f| files.iter().any(|path| path.starts_with(dir.join(&f.dir))))
-            .or_else(|| installed.iter().position(|f| f.family.to_lowercase() == lower))?;
+        let pos = installed.iter().position(|f| files.iter().any(|path| path.starts_with(dir.join(&f.dir)))).or_else(|| {
+            if files.iter().any(|path| path.starts_with(dir)) {
+                return None;
+            }
+            let lower = family.to_lowercase();
+            installed.iter().position(|f| f.family.to_lowercase() == lower)
+        })?;
         Some(installed.swap_remove(pos))
     }
 
@@ -508,9 +507,15 @@ impl Installer for SuiteStore {
     }
 
     fn removal_affects_os_fonts(&self, request: &RemoveRequest) -> Result<bool, StoreError> {
-        let Some(target) = self.removal_target(request) else { return Ok(false) };
+        let target = if request.whole {
+            self.removal_target(request).map(|target| (target.source, target.family))
+        } else {
+            self.installed_name(&request.family, &request.files)
+        };
+        let Some((source, family)) = target else { return Ok(false) };
         let files = (!request.whole).then(|| request.file_names());
-        self.store.has_copies_for_removal(&target.source, &target.family, files.as_deref()).map_err(err)
+        // Both installers read the ledger in the store directory, regardless of access to the OS font folder.
+        self.store.has_copies_for_removal(&source, &family, files.as_deref()).map_err(err)
     }
 
     fn removal_target(&self, request: &RemoveRequest) -> Option<StoreFamily> {
@@ -606,6 +611,10 @@ impl Installer for SuiteStore {
     fn installed_families(&self) -> Vec<StoreFamily> {
         let dir = self.store.dir();
         self.store.installed().into_iter().map(|f| StoreFamily { dir: dir.join(&f.dir), source: f.source, family: f.family }).collect()
+    }
+
+    fn tracks_installed_sources(&self) -> bool {
+        true
     }
 
     fn available_to_all_choice(&self, family: &str, files: &[PathBuf]) -> Option<bool> {

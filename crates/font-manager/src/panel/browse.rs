@@ -192,12 +192,14 @@ const TABS_SHARE: f32 = 2.0;
 /// The search field's share of the top bar beside the tabs.
 const SEARCH_SHARE: f32 = 1.0;
 const TOP_BAR: [ColumnWidth; 2] = [ColumnWidth::fill(TABS_SHARE), ColumnWidth::fill(SEARCH_SHARE)];
+/// Room for outward layout rounding so the Filters toggle stays beside the search field.
+const SEARCH_WIDTH_ROUNDING_ALLOWANCE: f32 = 0.5;
 
 impl FontsPanel {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         Grid::new(&TOP_BAR).fill_width().show(ui, |ui, _| {
             self.tabs(ui, browse, format);
-            self.search_field(ui, browse, search);
+            self.search_field(ui, browse, search, None);
         });
     }
 
@@ -205,8 +207,10 @@ impl FontsPanel {
     /// in place of the list. Typing in the field shows the list again.
     pub(crate) fn column_top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         self.tabs(ui, browse, format);
-        Row::new().fill_width().show(ui, |ui, _| {
-            if self.search_field(ui, browse, search) {
+        Row::new().fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+            let mut toggle = ToggleButton::new(browse.filters.clone(), Bind::given(self.filters_open));
+            let reserve = toggle.measure_in(ui, Proposal::Ideal).x + ui.spacing().item_spacing.x;
+            if self.search_field(ui, browse, search, Some(reserve)) {
                 self.filters_open = false;
             }
             ToggleButton::new(browse.filters.clone(), Bind::bound(&mut self.filters_open)).show(ui);
@@ -236,13 +240,25 @@ impl FontsPanel {
     }
 
     /// The tab's search field; whether its text changed.
-    fn search_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, search: Id) -> bool {
+    fn search_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, search: Id, reserve: Option<f32>) -> bool {
         let (text, hint) = match self.tab {
             Tab::Catalogue => (&mut self.query.text, &browse.search_catalogue),
             Tab::Installed => (&mut self.installed_text, &browse.search_installed),
         };
         let before = text.clone();
-        TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search).show(ui);
+        let mut field = TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search);
+        if let Some(reserve) = reserve {
+            let mut size = field.measure_in(ui, Proposal::Ideal);
+            let room = ui.available_rect_before_wrap().width();
+            if room.is_finite() {
+                let beside = room - reserve;
+                size.x = if beside >= size.x { beside - SEARCH_WIDTH_ROUNDING_ALLOWANCE } else { room };
+            }
+            let rect = place_in_flow(ui, size);
+            field.show_at(ui, rect);
+        } else {
+            field.show(ui);
+        }
         *text != before
     }
 
@@ -449,8 +465,8 @@ impl FontsPanel {
         if self.detail.is_some() {
             return;
         }
-        for (id, label) in self.notice_labels(ui, words, None).into_iter().flatten() {
-            Notice::new(Tone::Bad, label).id_salt(id).announce(Politeness::Assertive).show(ui);
+        for (salt, label) in self.notice_labels(ui, words, None).into_iter().flatten() {
+            Notice::new(Tone::Bad, label).id_salt(salt).announce(Politeness::Assertive).show(ui);
         }
     }
 

@@ -30,7 +30,7 @@ use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use egui::{Context, Id, Response, Ui};
+use egui::{Context, Response, Ui};
 
 use crate::axes::AxisValues;
 use crate::panel::browse::{FontsBrowseWords, Texts};
@@ -314,8 +314,8 @@ impl FontsPanel {
         Some(Label::from(template.fill(&[("error", error.as_str())])))
     }
 
-    pub(crate) fn notice_labels(&self, ui: &Ui, words: &FontsPanelWords, detail_key: Option<&str>) -> [Option<(Id, Label)>; 2] {
-        let own = self.notice_label(words).map(|label| (Id::new("panel-problem"), label));
+    pub(crate) fn notice_labels(&self, ui: &Ui, words: &FontsPanelWords, detail_key: Option<&str>) -> [Option<(&'static str, Label)>; 2] {
+        let own = self.notice_label(words).map(|label| ("panel-problem", label));
         if self.system_font_issues.is_empty() && self.left_in_place.is_empty() {
             return [own, None];
         }
@@ -360,7 +360,7 @@ impl FontsPanel {
             leftovers.dedup();
             lines.push(copies_left_in_place_text(&details, &leftovers));
         }
-        let summary = (!lines.is_empty()).then(|| (Id::new("system-font-problem"), Label::from(lines.join("\n"))));
+        let summary = (!lines.is_empty()).then(|| ("system-font-problem", Label::from(lines.join("\n"))));
         [own, summary]
     }
 
@@ -742,9 +742,10 @@ impl FontsPanel {
 
     /// Whether injected input may download, install and remove fonts or update sources, on by default. A host whose
     /// automation is confined to folders of its own turns it off, as the font store is outside them. Whatever it says,
-    /// injected input never allows downloads, adds or removes a source, or changes which apps the fonts are for.
-    /// Installs triggered by injected input keep new families in Craft apps only and preserve existing choices.
-    /// While it is off, families still to be copied to the OS user font folder are not copied when the panel opens.
+    /// injected input cannot grant download permission, add or remove a source, or change an existing sharing choice.
+    /// Injected installs skip the OS user font folder. Stores that save sharing choices record Craft apps only for
+    /// new families so they stay private after a restart, and preserve existing choices.
+    /// Setting this to false also prevents the startup copy of shared families to the OS user font folder.
     /// Subset previews are fetched and cached according to the user's settings. Reading license and NOTICE texts
     /// creates no saved copy.
     pub fn allow_injected_installs(&mut self, allow: bool) {

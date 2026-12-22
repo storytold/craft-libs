@@ -507,8 +507,8 @@ impl<'a> DetailsSheet<'a> {
             .opened(Bind::bound(&mut open))
             .show(ui, |ui, _| {
                 Stack::new().fill_width().show(ui, |ui, _| {
-                    for (id, problem) in problems.iter().flatten() {
-                        Notice::new(Tone::Bad, problem.clone()).id_salt(*id).announce(Politeness::Assertive).show(ui);
+                    for (salt, problem) in problems.iter().flatten() {
+                        Notice::new(Tone::Bad, problem.clone()).id_salt(*salt).announce(Politeness::Assertive).show(ui);
                     }
                     if let Some(failure) = &failure {
                         Notice::new(Tone::Bad, failure.clone())

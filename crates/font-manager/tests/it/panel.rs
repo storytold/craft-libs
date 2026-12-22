@@ -14,7 +14,7 @@ use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::Index;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_font_manager::store::SuiteStore;
-use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _};
+use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _, RemoveRequest};
 use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontSources, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
@@ -755,7 +755,8 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
         assert_eq!(store.available_to_all_choice("Hack", &[]), Some(true));
         let before = store.calls();
         rig.click_injected("Remove all");
-        assert!(rig.present("only the user can do this, in the app"));
+        assert!(rig.present(ONLY_THE_USER));
+        assert!(!rig.panel.borrow().is_busy());
         assert!(rig.has_installed("Hack"));
         assert_eq!(store.calls(), before);
         rig.click("Keep in Craft apps only");
@@ -765,6 +766,34 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
         assert!(!rig.has_installed("Hack"));
         assert_eq!(store.available_to_all_choice("Hack", &[]), None);
     }
+}
+
+#[trial]
+fn injected_removal_is_refused_when_only_the_user_store_reports_os_copies() {
+    let root = root("automation-removal-with-user-os-copies");
+    let dir = root.join("store");
+    let automation = Arc::new(FakeStore::new(&dir, HashMap::new()));
+    let files = HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())]);
+    let store = Arc::new(FakeStore::new(dir, files).with_automation_store(automation.clone()));
+    let mut rig = start(&root, store.clone(), Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    rig.allow();
+    rig.open("Hack");
+    rig.click("Install all");
+    let file = store.installed_families()[0].dir.join("Hack-Regular.ttf");
+    assert!(file.is_file());
+    let removal = RemoveRequest::new("Hack", vec![file.clone()], true);
+    assert!(store.removal_affects_os_fonts(&removal).unwrap());
+    assert!(!automation.removal_affects_os_fonts(&removal).unwrap());
+    let before = store.calls();
+
+    rig.click_injected("Remove all");
+
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(rig.has_installed("Hack"));
+    assert!(file.is_file());
+    assert!(store.is_available_to_all("Hack", &[]));
+    assert_eq!(store.calls(), before);
+    assert!(automation.calls().is_empty());
 }
 
 #[trial]
@@ -801,6 +830,43 @@ fn startup_copy_failures_share_one_notice_in_a_narrow_panel() {
     rig.named(Role::ALERT, &format!("{summary}\n{warning}"));
     assert_eq!(rig.fx.by_role(Role::ALERT).len(), 1);
     assert!(!rig.cards().is_empty(), "the notice leaves space for family cards");
+}
+
+#[trial]
+fn an_install_that_loses_its_family_reports_an_explicit_sharing_choice_failure() {
+    let root = root("sharing-choice-after-family-disappears");
+    let files = HashMap::from([
+        ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+        ("ofl/varia/Varia[wght].ttf".to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+    ]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Hack"))));
+    let mut rig = show(panel, store.clone(), host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.allow();
+    rig.open("Hack");
+    store.fail_next_sharing_choice("Settings are busy");
+    rig.click_in_sheet("Install");
+    let previous = "Couldn't save where this family should be available: Settings are busy";
+    assert!(rig.present(previous));
+
+    let remove_after_install = || {
+        let installed_store = store.clone();
+        store.after_next_install(move || {
+            let installed = &installed_store.installed_families()[0];
+            installed_store.remove(&RemoveRequest::new(&installed.family, vec![installed.dir.clone()], true)).unwrap();
+        });
+    };
+    remove_after_install();
+    rig.click_in_sheet("Install");
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.present(previous));
+
+    remove_after_install();
+    rig.click("More install all options");
+    rig.click("Install for Craft apps only");
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.present("Couldn't save where this family should be available: Hack is no longer installed"));
+    assert!(!rig.present("Couldn't install"));
 }
 
 #[trial]
@@ -1783,11 +1849,53 @@ fn an_injected_replacement_keeps_both_families_when_the_second_has_os_copies() {
     let before = store.calls();
     let installed = store.installed_families();
     rig.click_injected("Replace");
-    assert!(rig.present("only the user can do this, in the app"));
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(!rig.panel.borrow().is_busy());
     assert_eq!(store.calls(), before);
     assert_eq!(store.installed_families(), installed);
     assert!(installed.iter().all(|family| family.dir.is_dir()));
     assert!(store.is_available_to_all("Ubuntu", &[]));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn a_stale_store_folder_keeps_another_sources_choice_and_copies() {
+    use craft_font_store::{FontStore, sha256_hex};
+    use serde_json::json;
+
+    let root = root("stale-sharing-target");
+    let env =
+        FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), font_store: Some(root.join("store")), ..FontEnv::default() };
+    let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+    let user = FontStore::for_user(catalog.env()).unwrap();
+    let suite = SuiteStore::for_user(catalog).unwrap();
+    let index = replacement_index(index(), r#""Hack-Regular""#);
+    let family = index.family_from("google/fonts", "Hack").unwrap();
+    let stale = index.family_from(CRAFT_SOURCE, "Hack").unwrap();
+    let file = &family.files[0];
+    let bytes = epaint_default_fonts::HACK_REGULAR;
+    let dir = user.dir().join(family.dir());
+    let stale_dir = user.dir().join(stale.dir());
+    assert_ne!(dir, stale_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(file.file_name()), bytes).unwrap();
+    let manifest = json!({"version": 1, "families": [{
+        "family": family.family, "source": family.source, "dir": family.dir(), "license": "OFL",
+        "license_file": null, "files": [{
+            "name": file.file_name(), "path": file.path, "size": bytes.len(), "sha256": sha256_hex(bytes), "commit": ""
+        }]
+    }]});
+    std::fs::write(user.dir().join("manifest.json"), manifest.to_string()).unwrap();
+    let copies = user.make_available(&family.source, &family.family).unwrap();
+    suite.set_available_to_all_choice(&family.family, &[], true).unwrap();
+
+    let stale_files = [stale_dir];
+    assert!(suite.set_available_to_all_choice(&stale.family, &stale_files, false).is_err());
+    assert!(suite.withdraw(&stale.family, &stale_files).is_err());
+    assert_eq!(suite.available_to_all_choice(&family.family, &[dir]), Some(true));
+    assert_eq!(suite.available_to_all_choice(&family.family, &[root.join("outside.ttf")]), Some(true));
+    assert!(!copies.is_empty());
+    assert!(copies.iter().all(|copy| copy.is_file()));
 }
 
 #[trial]
@@ -2033,6 +2141,9 @@ fn an_automation_install_leaves_the_pending_system_copy_alone() {
         assert!(rig.panel.borrow().is_busy());
         deferred.runner()();
         rig.fx.settle();
+        assert!(rig.present(ONLY_THE_USER));
+        assert!(!rig.present("Couldn't remove"));
+        assert!(!rig.panel.borrow().is_busy());
         assert!(copies[0].is_file(), "{action} leaves the system copy in place");
         assert!(user.dir().join(&dir).join(&name).is_file(), "{action} leaves the store file in place");
     }
@@ -2863,6 +2974,30 @@ fn a_narrow_panel_swaps_the_list_and_the_filters() {
         let button = rig.named(Role::BUTTON, name).rect;
         assert!(button.left() >= 0.0 && button.right() <= width, "{name} is cut off at {button:?}");
     }
+}
+
+#[trial]
+fn the_filters_toggle_wraps_inside_a_narrow_panel_and_can_be_pressed() {
+    let mut rig = setup("filters-wrap");
+    let search = |rig: &Rig| rig.named(Role::TEXT_INPUT, "Search").rect;
+    let toggle = |rig: &Rig| rig.named(Role::BUTTON, "Filters");
+
+    rig.fx.room(Vec2::new(540.0, 700.0));
+    rig.fx.settle();
+    let field = search(&rig);
+    let button = toggle(&rig).rect;
+    assert!(field.y_range().contains(button.center().y));
+    assert!(field.width() > button.width());
+
+    let width = 135.0;
+    rig.fx.room(Vec2::new(width, 900.0));
+    rig.fx.settle();
+    let button = toggle(&rig);
+    assert!(button.rect.top() >= search(&rig).bottom());
+    assert!(button.rect.left() >= 0.0 && button.rect.right() <= width);
+    rig.fx.click(&button);
+    rig.fx.settle();
+    assert!(rig.present("Keep fonts in Craft apps only"));
 }
 
 /// A card too narrow for its name and its buttons on one line has the buttons under the name; a wide one beside it.
