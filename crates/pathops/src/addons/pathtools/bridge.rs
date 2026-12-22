@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use craft_geom::{Anchor, AnchorKind, FillRule, PathData, SubPath, shapes};
-use kurbo::{CubicBez, ParamCurve, Point, Shape, Vec2};
+use kurbo::{BezPath, CubicBez, ParamCurve, Point, Shape, Vec2};
 
 use crate::boolean::{DEFAULT_PRECISION, try_unite_all_with};
 
@@ -257,6 +257,7 @@ pub fn bridge_many(circles: &[Circle], arc: ArcRadius, reach: f64) -> Result<Bri
         parts.push(neck);
     }
     let mut out = Bridged::default();
+    let mut contour = BezPath::new();
     for (set, (mut members, parts)) in sets {
         members.sort_unstable();
         members.dedup();
@@ -272,7 +273,11 @@ pub fn bridge_many(circles: &[Circle], arc: ArcRadius, reach: f64) -> Result<Bri
         // Where three bridges' arcs nearly meet, the union leaves a speck of a hole; a contour that
         // encloses a circle is far larger than this.
         let speck = SPECK * PI * smallest * smallest;
-        outline.subpaths.retain(|sp| PathData::single(sp.clone()).to_bezpath().area().abs() >= speck);
+        outline.subpaths.retain(|sp| {
+            contour.truncate(0);
+            sp.to_bezpath_into(&mut contour);
+            contour.area().abs() >= speck
+        });
         out.joined.push(Joined { members, outline });
     }
     let joined: HashSet<usize> = necks.iter().flat_map(|&((i, j), _)| [i, j]).collect();

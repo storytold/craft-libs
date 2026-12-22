@@ -3,12 +3,12 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 
-use craft_behavior::Selection;
+use craft_behavior::{IconId, Mixed, Selection};
 use craft_cms::convert::CmykConverter;
 use craft_theme::Srgba;
 use craft_ui::choice::SwatchFace;
 use craft_ui::contract::{MemoKey, MemoProps, ReorderMove};
-use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource, PresetState, ThumbFn, ThumbInfo};
+use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource, PresetState, PresetWords, ThumbFn, ThumbInfo};
 use craft_ui::primitives::{ContentPainterCx, IconSpec};
 use craft_ui::runtime::env::Env;
 use egui::Rect;
@@ -20,7 +20,7 @@ use crate::ui::PickedColor;
 
 /// What the browser names its rows by. Swatch names are unique across the library and group names among groups, so
 /// both survive reordering.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, craft_ui::contract::MemoProps)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub enum SwatchKey {
     /// A group, by name.
@@ -188,6 +188,7 @@ pub(super) fn keep_live(groups: &[SwatchGroup], selection: &mut Selection<Swatch
 /// swatches or groups have finds the first, as [`find_swatch`] and [`group_of`] do.
 pub(super) struct RowIndex<'a> {
     groups: &'a [SwatchGroup],
+    group_view: GroupView<'a>,
     swatches: OnceCell<HashMap<&'a str, SwatchAt>>,
     group_names: OnceCell<HashMap<&'a str, usize>>,
     swatch_looked_up: Cell<bool>,
@@ -199,6 +200,7 @@ impl<'a> RowIndex<'a> {
     pub(super) fn new(groups: &'a [SwatchGroup]) -> Self {
         RowIndex {
             groups,
+            group_view: GroupView::Inline,
             swatches: OnceCell::new(),
             group_names: OnceCell::new(),
             swatch_looked_up: Cell::new(false),
@@ -209,6 +211,79 @@ impl<'a> RowIndex<'a> {
     /// The groups the index finds rows in.
     pub(super) fn groups(&self) -> &'a [SwatchGroup] {
         self.groups
+    }
+
+    pub(super) fn group_view(mut self, view: GroupView<'a>) -> Self {
+        self.group_view = view;
+        self
+    }
+
+    /// Whether the row belongs to the current navigation view.
+    pub(super) fn in_view(&self, key: &SwatchKey) -> bool {
+        match self.group_view {
+            GroupView::Inline => true,
+            GroupView::Folders => match key {
+                SwatchKey::Group(_) => true,
+                SwatchKey::Swatch(_) => self.group_of(key).is_some_and(|at| !has_header(&self.groups[at])),
+            },
+            GroupView::Contents(name) => matches!(key, SwatchKey::Swatch(_)) && self.group_of(key).is_some_and(|at| self.groups[at].name == name),
+        }
+    }
+
+    /// Reorder positions count the full library, including the swatches behind a folder tile.
+    pub(super) fn library_reorder(&self, mut edit: ReorderMove<SwatchKey>) -> ReorderMove<SwatchKey> {
+        if self.group_view == GroupView::Inline {
+            return edit;
+        }
+        let moved_groups: HashSet<_> = edit
+            .keys
+            .iter()
+            .filter_map(|key| match key {
+                SwatchKey::Group(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let moved_swatches: HashSet<_> = edit
+            .keys
+            .iter()
+            .filter_map(|key| match key {
+                SwatchKey::Swatch(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut to = edit.to;
+        let mut full = 0;
+        for group in self.groups {
+            if moved_groups.contains(group.name.as_str()) {
+                continue;
+            }
+            let entries = group.entries.iter().filter(|entry| !moved_swatches.contains(entry.name.as_str())).count();
+            let header = usize::from(has_header(group));
+            match self.group_view {
+                GroupView::Folders if matches!(edit.key, SwatchKey::Swatch(_)) && header == 0 => {
+                    full += to.min(entries);
+                    edit.parent = Some(SwatchKey::Group(group.name.clone()));
+                    break;
+                }
+                GroupView::Folders => {
+                    let visible = if header == 1 { 1 } else { entries };
+                    if to < visible {
+                        full += to;
+                        break;
+                    }
+                    to -= visible;
+                }
+                GroupView::Contents(open) if group.name == open => {
+                    full += header + to.min(entries);
+                    edit.parent = Some(SwatchKey::Group(group.name.clone()));
+                    break;
+                }
+                _ => {}
+            }
+            full += header + entries;
+        }
+        edit.to = full;
+        edit
     }
 
     /// The swatch named `name`.
@@ -802,21 +877,42 @@ impl<'a> HostThumb<'a> {
     }
 }
 
-/// The swatch list's inputs: the library's groups, each swatch's colour as drawn and the icons trailing its row, by
-/// name, and the host's thumbnail painter, which paints every swatch in place of the drawn colours.
+/// How the swatch list presents named groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui::contract::MemoProps)]
+pub(super) enum GroupView<'a> {
+    Inline,
+    Folders,
+    Contents(&'a str),
+}
+
+/// The swatch list's groups and whether it includes None swatches, its colors and trailing icons by name,
+/// and the host's thumbnail painter. A None swatch uses the No Color face with the default painter.
 #[derive(craft_ui::contract::MemoProps)]
 struct SwatchInputs<'a> {
     groups: &'a [SwatchGroup],
-    drawn: BTreeMap<&'a str, Srgba>,
+    drawn: BTreeMap<&'a str, Option<Srgba>>,
     icons: BTreeMap<&'a str, Vec<(IconSpec<'static>, String)>>,
     host: Option<HostThumb<'a>>,
+    group_view: GroupView<'a>,
+    include_none: bool,
+    labels: Option<&'a BTreeMap<SwatchKey, String>>,
 }
 
 /// The presets of the swatch list: each group at depth 0 with its count, each swatch at depth 1 with "name, value" as
-/// its tooltip and accessible name (the name alone for a swatch without a colour), painted in its colour through
-/// `cmyk`. `SwatchesPanel` and `PaintChip`'s swatches list show it.
+/// its tooltip and accessible name. A color swatch uses its color through `cmyk`, a None swatch uses the No Color
+/// face and "name, No Color", and a gradient or pattern swatch uses its name alone.
 pub fn swatch_source<'a>(groups: &'a [SwatchGroup], cmyk: &CmykConverter) -> PresetSource<'a, SwatchKey> {
-    panel_source(groups, cmyk, BTreeMap::new(), None)
+    swatch_source_with_none(groups, cmyk, true)
+}
+
+/// [`swatch_source`] that leaves None swatches out when `include_none` is off, for a paint chip without No Color.
+pub(in crate::ui) fn swatch_source_with_none<'a>(groups: &'a [SwatchGroup], cmyk: &CmykConverter, include_none: bool) -> PresetSource<'a, SwatchKey> {
+    panel_source(groups, cmyk, BTreeMap::new(), None, GroupView::Inline, include_none, None)
+}
+
+/// The entries of `group` the list shows: every entry, or every entry but the None swatches when `include_none` is off.
+pub(in crate::ui) fn visible_entries(group: &SwatchGroup, include_none: bool) -> impl Iterator<Item = &SwatchEntry> + Clone {
+    group.entries.iter().filter(move |entry| include_none || !matches!(entry.paint, SwatchPaint::None))
 }
 
 /// [`swatch_source`] with `icons` trailing the swatch rows they name and the `host` painter, if any, painting every
@@ -826,22 +922,74 @@ pub(super) fn panel_source<'a>(
     cmyk: &CmykConverter,
     icons: BTreeMap<&'a str, Vec<(IconSpec<'static>, String)>>,
     host: Option<HostThumb<'a>>,
+    group_view: GroupView<'a>,
+    include_none: bool,
+    labels: Option<&'a BTreeMap<SwatchKey, String>>,
 ) -> PresetSource<'a, SwatchKey> {
-    let entries = || groups.iter().flat_map(|g| g.entries.iter());
     let drawn = if host.is_some() {
         BTreeMap::new()
     } else {
-        entries().filter_map(|e| e.color().map(|color| (e.name.as_str(), color.to_srgb(cmyk)))).collect()
+        groups
+            .iter()
+            .flat_map(|group| visible_entries(group, include_none))
+            .filter_map(|e| match (&e.paint, e.color()) {
+                (SwatchPaint::None, _) => Some((e.name.as_str(), None)),
+                (_, color) => color.map(|color| (e.name.as_str(), Some(color.to_srgb(cmyk)))),
+            })
+            .collect()
     };
-    let fns = PresetFns::new(source_rows).thumb(paint_swatch).accepts(|_, drag, _, _| {
+    let fns = PresetFns::new(source_rows).thumb(paint_swatch).accepts(|inputs, drag, over, _| {
         let groups = matches!(drag.grabbed, SwatchKey::Group(_));
-        drag.keys.iter().all(|key| matches!(key, SwatchKey::Group(_)) == groups)
+        // Moving swatches within the root only changes the ungrouped rows. The host's onto
+        // drop handles a swatch placed over a folder.
+        let over_folder = inputs.group_view == GroupView::Folders && matches!(over, Some(SwatchKey::Group(_)));
+        (groups || !over_folder) && drag.keys.iter().all(|key| matches!(key, SwatchKey::Group(_)) == groups)
     });
-    PresetSource::new(SwatchInputs { groups, drawn, icons, host }, fns)
+    PresetSource::new(SwatchInputs { groups, drawn, icons, host, group_view, include_none, labels }, fns)
 }
 
 fn source_rows(inputs: &SwatchInputs<'_>, env: &Env) -> Vec<PresetRow<SwatchKey>> {
-    let mut rows = swatch_rows(inputs.groups, &env.words::<SwatchesWords>());
+    let words = env.words::<SwatchesWords>();
+    let mut rows = match inputs.group_view {
+        GroupView::Inline => inline_rows(inputs.groups, &words, inputs.include_none, inputs.labels),
+        GroupView::Contents(open) => inputs
+            .groups
+            .iter()
+            .filter(|g| g.name == open)
+            .flat_map(|g| group_swatch_rows(g, &words, 0, inputs.include_none, inputs.labels))
+            .collect(),
+        GroupView::Folders => {
+            let preset = env.words::<PresetWords>();
+            let format = env.format();
+            let mut rows = Vec::new();
+            for group in inputs.groups {
+                let entries = visible_entries(group, inputs.include_none);
+                if has_header(group) {
+                    let len = if inputs.include_none { group.entries.len() } else { entries.clone().count() } as u64;
+                    let count = preset.group_count.text(len, &format.integer(len));
+                    let key = SwatchKey::Group(group.name.clone());
+                    let label = shown_label(inputs.labels, &key, &group.name);
+                    let mut row = PresetRow::item(key, label, 0).tag(count.clone()).accessible_name(format!("{label}, {count}")).keywords(
+                        entries.flat_map(|entry| {
+                            let translated = inputs
+                                .labels
+                                .and_then(|labels| labels.get(&SwatchKey::Swatch(entry.name.clone())))
+                                .map(String::as_str)
+                                .filter(|label| !label.trim().is_empty() && *label != entry.name);
+                            std::iter::once(entry.name.as_str()).chain(translated)
+                        }),
+                    );
+                    if label != group.name {
+                        row.search_name = Some(group.name.clone());
+                    }
+                    rows.push(row);
+                } else {
+                    rows.extend(entries.map(|e| swatch_row(e, &words, 0, inputs.labels)));
+                }
+            }
+            rows
+        }
+    };
     if !inputs.icons.is_empty() {
         for row in &mut rows {
             if let SwatchKey::Swatch(name) = &row.key
@@ -854,37 +1002,83 @@ fn source_rows(inputs: &SwatchInputs<'_>, env: &Env) -> Vec<PresetRow<SwatchKey>
     rows
 }
 
-/// The rows the Swatches panel lists for `groups`: each group's header, then its swatches, each named by its name and
-/// colour value (the name alone for a swatch without a colour). A group with an empty name holds the swatches outside
-/// every group: its swatches show at the top level, with no header.
+/// The rows the Swatches panel lists for `groups`, with each group's header followed by its swatches.
+/// Each swatch reads by name and, when available, its color value or "No Color". Swatches in an unnamed group
+/// show at the top level.
 pub fn swatch_rows(groups: &[SwatchGroup], words: &SwatchesWords) -> Vec<PresetRow<SwatchKey>> {
+    inline_rows(groups, words, true, None)
+}
+
+fn shown_label<'a>(labels: Option<&'a BTreeMap<SwatchKey, String>>, key: &SwatchKey, name: &'a str) -> &'a str {
+    labels.and_then(|labels| labels.get(key)).map(String::as_str).filter(|label| !label.trim().is_empty()).unwrap_or(name)
+}
+
+fn inline_rows(
+    groups: &[SwatchGroup],
+    words: &SwatchesWords,
+    include_none: bool,
+    labels: Option<&BTreeMap<SwatchKey, String>>,
+) -> Vec<PresetRow<SwatchKey>> {
     let mut rows = Vec::with_capacity(groups.len() + groups.iter().map(|g| g.entries.len()).sum::<usize>());
     for group in groups {
         let header = has_header(group);
         let depth = usize::from(header);
+        let entries = visible_entries(group, include_none);
         if header {
-            rows.push(PresetRow::group(SwatchKey::Group(group.name.clone()), group.name.as_str(), 0).count(group.entries.len()));
+            let count = if include_none { group.entries.len() } else { entries.clone().count() };
+            let key = SwatchKey::Group(group.name.clone());
+            let label = shown_label(labels, &key, &group.name);
+            let mut row = PresetRow::group(key, label, 0).count(count);
+            if label != group.name {
+                row.search_name = Some(group.name.clone());
+            }
+            rows.push(row);
         }
-        for entry in &group.entries {
-            let named = match entry.color() {
-                Some(color) => format!("{}, {}", entry.name, value_text(color, words.book_color.as_str())),
-                None => entry.name.clone(),
-            };
-            rows.push(
-                PresetRow::item(SwatchKey::Swatch(entry.name.clone()), entry.name.as_str(), depth).tooltip(named.clone()).accessible_name(named),
-            );
-        }
+        rows.extend(group_swatch_rows(group, words, depth, include_none, labels));
     }
     rows
 }
 
+/// A search for a color group also matches the swatches it contains, in inline lists and open folders.
+fn group_swatch_rows<'a>(
+    group: &'a SwatchGroup,
+    words: &'a SwatchesWords,
+    depth: usize,
+    include_none: bool,
+    labels: Option<&'a BTreeMap<SwatchKey, String>>,
+) -> impl Iterator<Item = PresetRow<SwatchKey>> + 'a {
+    let stored = group.name.as_str();
+    let label = shown_label(labels, &SwatchKey::Group(group.name.clone()), stored);
+    visible_entries(group, include_none).map(move |entry| {
+        let row = swatch_row(entry, words, depth, labels);
+        if stored.is_empty() { row } else { row.keywords(std::iter::once(stored).chain((label != stored).then_some(label))) }
+    })
+}
+
+fn swatch_row(entry: &SwatchEntry, words: &SwatchesWords, depth: usize, labels: Option<&BTreeMap<SwatchKey, String>>) -> PresetRow<SwatchKey> {
+    let key = SwatchKey::Swatch(entry.name.clone());
+    let label = shown_label(labels, &key, &entry.name);
+    let named = match (&entry.paint, entry.color()) {
+        (SwatchPaint::None, _) => format!("{label}, {}", words.no_color.as_str()),
+        (_, Some(color)) => format!("{label}, {}", value_text(color, words.book_color.as_str())),
+        (_, None) => label.to_owned(),
+    };
+    let mut row = PresetRow::item(key, label, depth).tooltip(named.clone()).accessible_name(named);
+    if label != entry.name {
+        row.search_name = Some(entry.name.clone());
+    }
+    row
+}
+
 fn paint_swatch(inputs: &SwatchInputs<'_>, cx: &ContentPainterCx<'_>, rect: Rect, info: ThumbInfo<'_, SwatchKey>) {
-    if let Some(host) = &inputs.host {
+    if inputs.group_view == GroupView::Folders && matches!(info.key, SwatchKey::Group(_)) {
+        cx.with_draw(|draw| draw.icon(rect, &IconSpec::svg(IconId::new("folder"))));
+    } else if let Some(host) = &inputs.host {
         (host.paint)(cx, rect, info);
     } else if let SwatchKey::Swatch(name) = info.key
         && let Some(color) = inputs.drawn.get(name.as_str())
     {
-        SwatchFace::new(*color).selected(info.selected).paint(cx, rect);
+        SwatchFace::optional(Mixed::Same(*color)).selected(info.selected).paint(cx, rect);
     }
 }
 
@@ -895,6 +1089,46 @@ pub(crate) mod tests {
 
     fn group(name: &str, entries: &[&str]) -> SwatchGroup {
         SwatchGroup { name: name.to_owned(), entries: entries.iter().map(|n| SwatchEntry::new((*n).to_owned(), SwatchColor::Gray(0.5))).collect() }
+    }
+
+    #[trial]
+    fn translated_rows_keep_their_stored_keys_and_search_names() {
+        let groups = vec![group("Grays", &["White", "Other"])];
+        let group_key = SwatchKey::Group("Grays".into());
+        let swatch_key = SwatchKey::Swatch("White".into());
+        let labels = BTreeMap::from([
+            (group_key.clone(), "Translated group".into()),
+            (swatch_key.clone(), "Translated swatch".into()),
+            (SwatchKey::Swatch("Other".into()), "  ".into()),
+        ]);
+        let rows = inline_rows(&groups, &SwatchesWords::default(), true, Some(&labels));
+        assert_eq!(rows[0].key, group_key);
+        assert_eq!(rows[0].label, "Translated group");
+        assert_eq!(rows[0].search_name.as_deref(), Some("Grays"));
+        assert_eq!(rows[1].key, swatch_key);
+        assert_eq!(rows[1].label, "Translated swatch");
+        assert_eq!(rows[1].search_name.as_deref(), Some("White"));
+        assert!(rows[1].tooltip.as_deref().is_some_and(|tip| tip.starts_with("Translated swatch")));
+        assert!(rows[1].accessible_name.as_deref().is_some_and(|name| name.starts_with("Translated swatch")));
+        assert_eq!(rows[2].label, "Other");
+        assert_eq!(rows[2].search_name, None);
+    }
+
+    #[trial]
+    fn a_folder_reorder_counts_the_hidden_swatches_without_moving_them() {
+        let mut library = SwatchLibrary::new(vec![group("", &["Red"]), group("A", &["A1", "A2"]), group("B", &["B1"]), group("C", &["C1"])]);
+        let key = SwatchKey::Group("C".to_owned());
+        // C goes between A and B in the root view, where A's two swatches do not have rows.
+        let edit = RowIndex::new(&library.groups).group_view(GroupView::Folders).library_reorder(ReorderMove::new(key.clone(), vec![key], 2, false));
+        assert!(library.apply_reorder(&edit));
+        assert_eq!(library.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["", "A", "C", "B"]);
+
+        let key = SwatchKey::Swatch("A1".to_owned());
+        let edit =
+            RowIndex::new(&library.groups).group_view(GroupView::Contents("A")).library_reorder(ReorderMove::new(key.clone(), vec![key], 1, false));
+        assert!(library.apply_reorder(&edit));
+        assert_eq!(library.groups[1].entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["A2", "A1"]);
+        assert_eq!(library.groups[2].entries[0].name, "C1");
     }
 
     /// The swatches outside every group (the group with an empty name) have no header row, so a place below them

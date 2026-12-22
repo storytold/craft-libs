@@ -47,6 +47,36 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
     known(script, d, w, true)
 }
 
+/// [`is_correct`] for a language whose text may have a vowel letter typed in parts (`अ` + `ा` for
+/// `आ`, [`crate::vowel_letters`]): such a word is also looked up as it should be typed, since the
+/// grammar check reports the parts ([`Rules::in_parts`]) and the word should not be marked twice.
+/// It is tried as typed first, so a word added to the user dictionary (or ignored) typed in parts
+/// still matches. When composing changed the word, each part of a hyphenated word may match
+/// either way on its own, by the rule [`is_correct`] has for parts, unless the dictionary forbids
+/// the whole word, as typed or fixed. A word composing leaves as it is gets [`is_correct`]'s
+/// answer.
+pub(crate) fn is_correct_in_parts(
+    script: &Script,
+    sequences: crate::vowel_letters::Sequences,
+    d: &AffixDict,
+    word: &str,
+    opts: &crate::Options,
+) -> bool {
+    let correct = |w: &str| is_correct(script, d, w, opts);
+    let fixed = crate::vowel_letters::compose(word, sequences);
+    if correct(word) || fixed.as_deref().is_some_and(correct) {
+        return true;
+    }
+    let w = trimmed(script, word);
+    let whole_forbidden = forbidden(d, w) || fixed.as_deref().is_some_and(|f| forbidden(d, trimmed(script, f)));
+    // The rule [`is_correct`] has for a part of a hyphenated word.
+    let part_correct = |p: &str| p.chars().count() <= 1 || !p.chars().any(script.in_words) || known(script, d, p, true);
+    fixed.is_some()
+        && w.contains('-')
+        && !whole_forbidden
+        && w.split('-').all(|part| part_correct(part) || crate::vowel_letters::compose(part, sequences).is_some_and(|f| part_correct(&f)))
+}
+
 /// `word` without the punctuation around it that [`is_correct`] does not spell (quotes, and
 /// apostrophes and hyphens at its ends).
 pub(crate) fn trimmed<'a>(script: &Script, word: &'a str) -> &'a str {

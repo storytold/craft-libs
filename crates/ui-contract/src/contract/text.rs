@@ -10,14 +10,16 @@ use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf
 use crate::primitives::text_adapter::{self as adapter, End, TextState};
 use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text::{self as text_access, AccessSource, Splice};
+use crate::runtime::env::ScrubDrags;
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
+use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey,
-    PartRef, Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase,
+    Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -164,6 +166,11 @@ pub(crate) fn selection_id(id: egui::Id, part: PartRef) -> egui::Id {
     sub(id, ("selection", part.key, part.index))
 }
 
+/// Reads the selection part's primary click from its component's response in the running pass.
+pub fn selection_click_of(response: &egui::Response, part: impl Into<PartRef>) -> Option<crate::runtime::pointer::SelectionClick> {
+    crate::runtime::pointer::reported_text_click(&response.ctx, selection_id(response.id, part.into()))
+}
+
 /// Step 8b for selection parts: the focused one takes this pass's Select All, Copy and Cut.
 pub(crate) fn run_selections(core: &mut super::cx::CxCore<'_>, selections: &[SelectDecl]) {
     let ctx = core.ctx.clone();
@@ -189,8 +196,11 @@ pub(crate) struct TextPart {
     rect: Rect,
     pub shown: String,
     pub options: TextOptions,
+    arrow_only_step_separator: bool,
+    escape_leaves: bool,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
+    filter_draft: Box<dyn Fn(&str) -> String>,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     takes_key: Box<dyn Fn(char) -> bool>,
 }
@@ -304,6 +314,11 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
+        // The adapter says whether this pass's Escape restores (not in a dialog that Escape closes); a part that took
+        // the focus while mixed has no value to put back and ends its typing as a plain part does.
+        let at_focus = std::mem::take(&mut state.escape_restores)
+            .then(|| state.at_focus.as_ref().and_then(|at| at.as_ref()).and_then(|at| at.downcast_ref::<K::Value>()).cloned())
+            .flatten();
         let end = match state.end.take() {
             None if commit_now && run.is_open() => Some(End::Blur),
             end => end,
@@ -322,6 +337,20 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     committed_note = Some(note);
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
+                }
+            }
+            // A part that restores on Escape goes back to the value it had when it took the focus, past any value
+            // typed or stepped since: an open run ends and commits that value, so a host that takes each reported
+            // value (and not the cancel's) has it back too.
+            Some(End::Escape) if let Some(at_focus) = at_focus => {
+                escaped = true;
+                let open = run.is_open();
+                if open {
+                    typing.cancel(&mut run);
+                }
+                if open || at_focus != *value {
+                    state.normalised = Some(typing.codec().format(&at_focus));
+                    events.push(TextEvent::Commit(at_focus));
                 }
             }
             Some(End::Escape) => {
@@ -409,12 +438,47 @@ impl<C: Component> PartsCx<'_, C> {
         self.text.selections.push(SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap });
     }
 
+    /// Sets whether an Escape in the already registered text part leaves its key focus.
+    /// Call after `text` with the same key. The text adapter retains its normal cancellation, dialog,
+    /// disabled/read-only, open-list and IME rules; Enter and Tab are unchanged. Off by default.
+    pub fn text_escape_leaves<V>(&mut self, key: TextKey<V>, on: bool) {
+        if let Some(decl) = self.text.decl.as_mut().filter(|decl| decl.part.key == key.0) {
+            decl.part.escape_leaves = on;
+        }
+    }
+
     /// Registers the component's one text part (`INPUT = Input::Text`).
     pub fn text<K: Codec + Clone + 'static>(&mut self, key: TextKey<K::Value>, rect: Rect, codec: &K, value: &K::Value, options: &TextOptions) {
+        self.register_text(key, rect, codec, value, options, false);
+    }
+
+    /// Registers a value text part whose pending draft separates on routed Up/Down alone, rather than raw Page
+    /// presses. Key routing still comes from `TextOptions`; pointer, wheel and accessibility policies are unchanged.
+    pub fn text_with_arrow_step_separator<K: Codec + Clone + 'static>(
+        &mut self,
+        key: TextKey<K::Value>,
+        rect: Rect,
+        codec: &K,
+        value: &K::Value,
+        options: &TextOptions,
+    ) {
+        self.register_text(key, rect, codec, value, options, true);
+    }
+
+    fn register_text<K: Codec + Clone + 'static>(
+        &mut self,
+        key: TextKey<K::Value>,
+        rect: Rect,
+        codec: &K,
+        value: &K::Value,
+        options: &TextOptions,
+        arrow_only_step_separator: bool,
+    ) {
         debug_assert!(self.text.decl.is_none(), "a component registers one text part");
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
         let filters = codec.clone();
+        let drafts = codec.clone();
         let keys = codec.clone();
         let declared = TextOptions { whole_paste: Some(Arc::new(move |pasted: &str| reads.whole_paste(pasted))), ..options.clone() };
         let resolve = Box::new(resolver(codec.clone(), &declared, rect, value.clone()));
@@ -425,7 +489,10 @@ impl<C: Component> PartsCx<'_, C> {
                 caret: if options.select_on_focus { Caret::All } else { codec.caret_on_focus(&shown) },
                 shown,
                 options: declared,
+                arrow_only_step_separator,
+                escape_leaves: false,
                 filter: Box::new(move |c| filters.filter(c)),
+                filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
             },
             resolve: Some(resolve),
@@ -478,7 +545,7 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         let change_start = edits.len();
         if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request, report.as_deref()) {
             if !read_only {
-                apply_ime_before(&ctx, state, widget, &decl.shown, place, false, edits);
+                apply_ime_before(&ctx, state, widget, decl, place, false, edits);
             }
             let chars = report
                 .as_ref()
@@ -486,15 +553,15 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
                 .or_else(|| state.rows.as_ref().map(|rows| (rows.reported_chars(anchor), rows.reported_chars(focus))));
             if let Some((anchor, focus)) = chars {
                 // A selection keeps out text inserted at either of its ends; a caret goes after it.
-                // The widget selects in the draft, as the input method's edits do (`adapter::apply_ime`).
                 let (anchor, focus) = Splice::selection(edits, anchor, focus);
-                adapter::select(&ctx, widget, to_draft(state, &decl.shown, anchor), to_draft(state, &decl.shown, focus));
+                adapter::select_displayed(&ctx, state, widget, &decl.shown, anchor, focus);
                 selected = true;
             }
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
         {
-            end_composition(&ctx, state, widget, &decl.shown, place, edits);
+            end_composition(&ctx, state, widget, decl, place, edits);
+            let text = if let Some(limit) = decl.options.max_utf16_units { utf16_insert("", 0..0, &text, Some(limit)).to_owned() } else { text };
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
@@ -528,7 +595,7 @@ fn insert_access(
     edits: &mut Vec<Splice>,
     text: String,
 ) {
-    end_composition(ctx, state, widget, &decl.shown, place, edits);
+    end_composition(ctx, state, widget, decl, place, edits);
     let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
     let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
     if filtered != insert {
@@ -571,69 +638,17 @@ fn insert_access(
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
     let insert: String = filtered.chars().take(room).collect();
+    let insert = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units);
     edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-    state.draft = Some(adapter::replace_selected(ctx, widget, base, &insert));
+    state.draft = Some(adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units));
     state.dirty = true;
     state.end = Some(End::Blur);
-}
-
-/// Character `at` of the text the part shows, composing text included, in the draft: a position inside the composing
-/// text goes to its place.
-/// The composing text stands at most at the end of the draft over `shown`, as `displayed` shows it.
-fn to_draft(state: &TextState, shown: &str, at: usize) -> usize {
-    state.preedit.as_ref().map_or(at, |preedit| {
-        let place = preedit.at.min(state.draft.as_deref().unwrap_or(shown).chars().count());
-        adapter::Preedit { at: place, text: preedit.text.clone() }.draft_at(at)
-    })
 }
 
 /// The text the part shows over the draft (or `shown`, the value's own text): the composing text of the input method
 /// stands at its place, as in the rows AccessKit reads.
 fn displayed(state: &TextState, shown: &str) -> String {
-    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
-    if let Some(preedit) = &state.preedit {
-        let byte = text.char_indices().nth(preedit.at).map_or(text.len(), |(byte, _)| byte);
-        text.insert_str(byte, &preedit.text);
-    }
-    text
-}
-
-/// The change input method edit `edit` makes to the text the part shows, composing text included.
-fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str, edit: &EditorInput) -> Option<Splice> {
-    let end = draft.chars().count();
-    // The adapter edits at the selection and the composing place clamped to the draft (`adapter::apply_ime`).
-    let selection = adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)));
-    let composing = state.preedit.as_ref().map(|p| (p.at.min(end), p.text.chars().count()));
-    match edit {
-        EditorInput::Preedit { text, .. } => {
-            if state.preedit.as_ref().is_some_and(|p| p.text == text.as_ref()) {
-                return None;
-            }
-            let (start, removed) = composing.unwrap_or((selection.1, 0));
-            Some(Splice { start, removed, inserted: text.chars().count() })
-        }
-        EditorInput::Text(typed) => {
-            if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
-                return None;
-            }
-            let (start, removed) = composing.unwrap_or_else(|| {
-                let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
-                (lo, hi - lo)
-            });
-            Some(Splice { start, removed, inserted: typed.chars().count() })
-        }
-        _ => None,
-    }
-}
-
-/// The characters of the draft `draft` that an input method's surrounding delete keeps between the two stretches it
-/// removes: the place of the marked text while it composes, otherwise the selection (`adapter::apply_ime`).
-fn kept_range(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str) -> (usize, usize) {
-    let end = draft.chars().count();
-    if let Some(preedit) = &state.preedit {
-        return (preedit.at.min(end), preedit.at.min(end));
-    }
-    adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(anchor).min(end), caret.max(anchor).min(end)))
+    adapter::displayed_text(state.draft.as_deref().unwrap_or(shown), state.preedit.as_ref())
 }
 
 /// Applies the input method's edits to the text part's widget `widget` from before `place` among the frame's events to
@@ -643,7 +658,7 @@ fn apply_ime_before(
     ctx: &egui::Context,
     state: &mut TextState,
     widget: egui::Id,
-    shown: &str,
+    decl: &TextPart,
     place: Option<usize>,
     replacing: bool,
     changes: &mut Vec<Splice>,
@@ -654,23 +669,8 @@ fn apply_ime_before(
     } else {
         crate::runtime::ime::take_before(ctx, widget, place)
     };
-    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
-    let mut changed = false;
-    for edit in edits {
-        changes.extend(splice_of_ime(ctx, state, widget, &text, &edit));
-        let deleting = matches!(edit, EditorInput::DeleteSurrounding { .. }).then(|| (text.chars().count(), kept_range(ctx, state, widget, &text)));
-        changed |= adapter::apply_ime(ctx, state, &mut text, widget, vec![edit]);
-        if let Some((count, (lo, _))) = deleting {
-            let (new_lo, new_hi) = kept_range(ctx, state, widget, &text);
-            let removed = count.saturating_sub(text.chars().count());
-            let before = lo.saturating_sub(new_lo).min(removed);
-            changes.extend((before > 0).then_some(Splice { start: new_lo, removed: before, inserted: 0 }));
-            // The part shows the composing text at its place, so the stretch after it starts past that text.
-            let shown_hi = new_hi + state.preedit.as_ref().map_or(0, |preedit| preedit.text.chars().count());
-            changes.extend((removed > before).then_some(Splice { start: shown_hi, removed: removed - before, inserted: 0 }));
-        }
-    }
-    if changed {
+    let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
+    if adapter::apply_ime(ctx, state, &mut text, widget, edits, decl.options.max_utf16_units, changes) {
         state.draft = Some(text);
         state.dirty = true;
     }
@@ -680,12 +680,12 @@ fn apply_ime_before(
 /// events replaces its text: the input method's edits from before the request apply to the draft over `shown` (the
 /// value's own text), the composing text is not put into the new text, and the input method is told to end the
 /// composition. Committed text the input method sent after the request stays queued for the adapter.
-fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, shown: &str, place: Option<usize>, changes: &mut Vec<Splice>) {
-    apply_ime_before(ctx, state, widget, shown, place, true, changes);
+fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, decl: &TextPart, place: Option<usize>, changes: &mut Vec<Splice>) {
+    apply_ime_before(ctx, state, widget, decl, place, true, changes);
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
-        let start = preedit.at.min(state.draft.as_deref().unwrap_or(shown).chars().count());
+        let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
         changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }
     if dropped.is_some() || crate::runtime::ime::composing(ctx, widget) {
@@ -701,15 +701,16 @@ struct FieldFacts {
 }
 
 /// The text facts AccessKit reads this pass, built only while AccessKit runs.
-fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, rect: Rect, field: FieldFacts) {
+fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, field: FieldFacts) {
     let FieldFacts { masked, read_only, enabled } = field;
     if !text_access::exposed(&core.ctx, widget) {
         state.rows = None;
         return;
     }
-    let rows = adapter::Rows::of(&out.layout, out.layout.full(), rect.min);
+    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, out.origin);
     let text = out.layout.full().to_owned();
-    let selection = adapter::selection(&core.ctx, widget).map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
+    let selection = if state.preedit.is_some() { out.selection } else { adapter::selection(&core.ctx, widget) };
+    let selection = selection.map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
     *core.text_access.borrow_mut() = Some(text_access::TextFacts {
         editor_edits: None,
         edit_target: state.edit_target,
@@ -722,7 +723,6 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
         lines: rows.lines.clone(),
         selection,
     });
-    state.rows = Some(rows);
 }
 
 /// The component's shown copy of its value, shared.
@@ -781,6 +781,15 @@ struct AdapterSettings {
     underline: f32,
 }
 
+/// What the text step's pass starts from besides the part and its state.
+#[derive(Clone, Copy)]
+struct PassStart<'s> {
+    /// A press elsewhere or another focus loss asks the run to commit now (`TextStep::commit_now`).
+    commit_now: bool,
+    /// The sources of the component's scrub: a drag that starts on one applies a draft first (`commit_before_step`).
+    scrub: Option<&'s super::steps::ScrubSources<'s>>,
+}
+
 struct PreparedText {
     widget: egui::Id,
     out: adapter::AdapterOut,
@@ -798,7 +807,15 @@ struct PreparedText {
 }
 
 /// Run the text adapter and adjust focus before the component's typed resolver handles its value.
-fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut TextState, settings: AdapterSettings, commit_now: bool) -> PreparedText {
+fn prepare(
+    core: &mut CxCore<'_>,
+    ui: &mut Ui,
+    decl: &TextPart,
+    state: &mut TextState,
+    settings: AdapterSettings,
+    start: PassStart<'_>,
+) -> PreparedText {
+    let PassStart { commit_now, scrub } = start;
     let (ctx, id) = (core.ctx.clone(), core.id);
     let AdapterSettings { keys, rtl, ink, underline } = settings;
     let widget = adapter::text_id(id, decl.key);
@@ -810,16 +827,30 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     let caret_visible = !focused || core.blink(state.caret_moved);
     let enabled = core.resolved.enabled && decl.options.enabled;
     let focusable = super::steps::takes_focus(core.resolved) && decl.options.enabled;
-    // A component that senses a drag on its root scrubs its value by it: the field takes the pointer only once it is
-    // in edit, a press that begins in edit stays the text's (a drag selects), and a click that enters it selects as
-    // focus does (`decl.caret`).
-    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // A component that senses a drag on its root takes the press that enters the field: that press arms the wheel, and
+    // Escape cancels it. The field takes the pointer only once it is in edit, a press that begins in edit stays the
+    // text's (a drag selects), and a click that enters it selects as focus does (`decl.caret`).
+    let takes_press = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // The drag of that press scrubs the value only when the host permits body scrubs; otherwise it selects text.
+    let scrubs = takes_press && core.env.get::<ScrubDrags>() == ScrubDrags::FieldAndLabel;
     let mut in_edit_before = false;
-    if scrubs {
+    let mut drag_select = None;
+    if takes_press {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
+        if !before.0 && !scrubs {
+            drag_select = match core.press.phase {
+                PressPhase::Down { start, .. } | PressPhase::Held { start, .. } => Some((start, None)),
+                PressPhase::DragStart { start, pos, .. }
+                | PressPhase::Drag { start, pos, .. }
+                | PressPhase::Release { start, pos, click: false, .. } => Some((start, Some(pos))),
+                _ => None,
+            }
+            .filter(|(start, _)| start.button == craft_behavior::PointerButton::Primary)
+            .map(|(start, to)| (start.origin, to));
+        }
         if core.press.phase.is_drag() {
             // The root press focused the field; a press that travelled is a scrub, so the field is given back.
-            if !before.0 {
+            if !before.0 && scrubs {
                 crate::runtime::egui::focus::surrender(&ctx, widget);
                 focused = false;
             }
@@ -828,8 +859,14 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         }
         in_edit_before = before.0;
     }
-    let pointer = !scrubs || in_edit_before || (focused && !core.press.phase.is_drag());
+    let pointer = !takes_press || in_edit_before || (focused && !(scrubs && core.press.phase.is_drag()));
     core.text_takes_pointer = pointer;
+    let over_text = || crate::runtime::pointer::frame_raw(&ctx).pos.is_some_and(|at| decl.rect.contains(at));
+    if takes_press && !scrubs && !pointer && enabled && core.response.hovered() && over_text() {
+        // A drag here selects text, so the pointer shows what it shows over a field in edit.
+        let cursor = crate::runtime::cursor::text_field_cursor(&crate::runtime::env::Env::of(ui));
+        crate::runtime::cursor::request(&ctx, cursor, craft_behavior::CursorPriority::Hover);
+    }
     let read_only = core.resolved.read_only || !enabled;
     // The tokens of the place the field is shown in, read only for an ink of its own or a disabled field.
     let place = (decl.options.ink.is_some() || !enabled).then(|| crate::runtime::env::Env::of(ui));
@@ -888,12 +925,23 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     let step_press = core
         .results
         .iter()
-        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }));
+        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }))
+        // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
+        || super::steps::scrub_drag_started(scrub, core);
     let caret_at =
-        (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+        (takes_press && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
-    if arrived_before && !access_selected {
+    // The press that may select keeps the line unscrolled, so the characters stay under the pointer.
+    let may_drag = drag_select.is_some() && !select_all;
+    if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
+    }
+    // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
+    if state.select_on_click && focused && takes_press && core.press.phase.is_click() {
+        let text = state.draft.as_deref().unwrap_or(current);
+        let len = if decl.options.select_name_on_focus { name_len(text) } else { text.chars().count() };
+        adapter::select(&ctx, widget, 0, len);
+        state.select_on_click = false;
     }
     let inline_underline = decl.options.inline && scrubs && !focused && (core.response.hovered() || core.press.phase.is_drag());
     let mut out = adapter::run(
@@ -906,6 +954,9 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            arrow_only_step_separator: decl.arrow_only_step_separator,
+            escape_leaves: decl.escape_leaves,
+            filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
             read_only,
@@ -918,6 +969,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             keeps_selection: held || returns_here,
             press,
             caret_at,
+            drag_select,
             step_press,
             ink,
             intents: &mut core.intents,
@@ -966,8 +1018,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // the whole text at once; one on the text when it is released, after the widget's own word selection ran.
     let double_released = text_press.released.is_some_and(|(released, start)| released == frame_nr && start.clicks == 2);
     if decl.options.double_click_selects_all && out.focused && ((double_press && !owns_press) || double_released) {
-        let len = state.draft.as_deref().unwrap_or(current).chars().count();
-        adapter::select(&ctx, widget, 0, len);
+        select_all_after_pointer(&ctx, state, widget, current, &mut out, false);
     }
     text_press.blocked = text_press
         .blocked
@@ -998,12 +1049,19 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         crate::runtime::egui::repaint::request(&ctx);
     }
     // A select asked for in the pass that brings focus (`Cx::select_all_text`) is kept, as `select_on_focus` keeps it.
-    if out.focused && !left_for_part && !was_focused && !back_from_menu && !arrived_before {
+    if out.focused
+        && !left_for_part
+        && !was_focused
+        && !back_from_menu
+        && !arrived_before
+        && !(may_drag && arrive_under_press(&ctx, widget, decl, state))
+    {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
     if state.select_on_click {
-        if out.clicked && out.focused {
-            adapter::select(&ctx, widget, 0, decl.shown.chars().count());
+        // The component's click (`takes_press`) selects here when the focus arrived in this pass, after the typing above.
+        if (out.clicked || (takes_press && core.press.phase.is_click())) && out.focused {
+            select_all_after_pointer(&ctx, state, widget, current, &mut out, decl.options.select_name_on_focus);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
             // A drag, or a press that ended elsewhere: the pointer's caret or range stays.
@@ -1011,6 +1069,47 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         }
     }
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
+}
+
+/// How many characters of the part's text `select_on_focus` selects from its start: all of them, or with
+/// `select_name_on_focus` the name, those before its last dot ([`name_len`]).
+fn focus_selection(decl: &TextPart) -> usize {
+    if decl.options.select_name_on_focus { name_len(&decl.shown) } else { decl.shown.chars().count() }
+}
+
+/// The characters of `text` before its last dot, a file name without its extension; all of them when it has no dot
+/// past its first character (".hidden" is all name).
+fn name_len(text: &str) -> usize {
+    match text.rfind('.') {
+        Some(at) if at > 0 => text[..at].chars().count(),
+        _ => text.chars().count(),
+    }
+}
+
+/// Selects the text a pointer press focused, or all of it for a double click: all of it, or with `name_only` the name
+/// ([`name_len`]).
+fn select_all_after_pointer(
+    ctx: &egui::Context,
+    state: &mut TextState,
+    widget: egui::Id,
+    current: &str,
+    out: &mut adapter::AdapterOut,
+    name_only: bool,
+) {
+    let full = out.layout.full();
+    let len = if name_only { name_len(full) } else { full.chars().count() };
+    adapter::select_displayed(ctx, state, widget, current, 0, len);
+    let selection = Some((len, 0));
+    if out.selection != selection {
+        // Report the applied range this pass. The widget already painted, so redraw as soon as the pass budget allows.
+        out.selection = selection;
+        use crate::runtime::egui::{repaint, sizing};
+        if sizing::discardable(ctx) {
+            sizing::request_discard(ctx, sizing::Rerun::Input("craft_ui: pointer selected all text"));
+        } else {
+            repaint::request(ctx);
+        }
+    }
 }
 
 /// Where a click that brought the focus to a `pointer_caret_on_focus` part of a scrubbing field puts its caret: the
@@ -1026,6 +1125,20 @@ fn focus_by_press(ctx: &egui::Context) -> bool {
     crate::runtime::focus::focused_rec(ctx)
         .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
         .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press)
+}
+
+/// Arrives on a part whose press went to its component and may still select by a drag (`AdapterIn::drag_select`), where
+/// the part selects its whole text on focus: the line stays at its start, as it showed before the press, and the release
+/// of a plain click selects the text (`TextState::select_on_click`). Returns whether it did.
+fn arrive_under_press(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState) -> bool {
+    let options = &decl.options;
+    let selects_all = options.select_on_focus || matches!(decl.caret, Caret::All);
+    let applies = selects_all && options.caret.is_none() && !options.pointer_caret_on_focus && focus_by_press(ctx);
+    if applies {
+        adapter::select(ctx, widget, 0, 0);
+        state.select_on_click = true;
+    }
+    applies
 }
 
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over
@@ -1060,10 +1173,12 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
     // A dialog that opens on a single line selects it with the caret at the start, so a text longer than the field
     // reads from its start, as a field the user has not touched shows it; typing still replaces the whole text.
     if opened && !select_all {
-        adapter::select(ctx, widget, len, 0);
+        adapter::select(ctx, widget, focus_selection(decl), 0);
         return;
     }
     match if select_all { Caret::All } else { decl.caret } {
+        // A name field selects the name, not its extension, unless Select All asked for all of it.
+        Caret::All if !select_all => adapter::select(ctx, widget, 0, focus_selection(decl)),
         Caret::All => adapter::select(ctx, widget, 0, len),
         // A bound caret is where the app put it: focus arriving keeps it.
         _ if decl.options.caret.is_some() => {}
@@ -1080,6 +1195,7 @@ pub(crate) fn run<C: Component>(
     keys: crate::runtime::focus::KeyUse,
     rtl: bool,
     (ink, underline): (egui::Color32, f32),
+    scrub: Option<crate::contract::Scrub<ValueOf<C>>>,
 ) {
     let Some(decl) = step.decl.as_mut() else { return };
     let Some(resolve) = decl.resolve.take() else { return };
@@ -1100,9 +1216,20 @@ pub(crate) fn run<C: Component>(
         state.access_start = state.access_edits.clone();
     }
     let settings = AdapterSettings { keys, rtl, ink, underline };
-    let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, step.commit_now);
+    let scrub = scrub.as_ref().map(super::steps::ScrubSources::of);
+    let start = PassStart { commit_now: step.commit_now, scrub: scrub.as_ref() };
+    let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, start);
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
+    }
+    // The value the part took the focus with, which Escape puts back (`restore_on_escape`): recorded once per visit,
+    // mixed or not, so a value typed since never takes its place.
+    if part.options.restore_on_escape && (pass.text.out.focused || pass.text.was_focused) {
+        if pass.state.at_focus.is_none() {
+            pass.state.at_focus = Some(shown_copy(cx));
+        }
+    } else {
+        pass.state.at_focus = None;
     }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
     // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
@@ -1220,9 +1347,9 @@ fn begin_pass(
     memory: TextMemory,
     mut state: TextState,
     settings: AdapterSettings,
-    commit_now: bool,
+    start: PassStart<'_>,
 ) -> TextPass {
-    let text = prepare(core, ui, part, &mut state, settings, commit_now);
+    let text = prepare(core, ui, part, &mut state, settings, start);
     if text.window_blur && state.end == Some(End::Blur) {
         state.end = None;
     }
@@ -1260,6 +1387,11 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     let (ctx, id) = (core.ctx.clone(), core.id);
     let TextPass { mut memory, mut state, text, keeps_escape } = pass;
     let PreparedText { widget, out, read_only, list_open, caret_visible, was_focused, menu_open, left_for_part, .. } = text;
+    // A visit that ended (Tab, a click elsewhere) is forgotten in its own pass, so a focus that comes back in the next
+    // records its own value; the edit menu holding the part's editing focus does not end it.
+    if was_focused && !menu_open && (!out.focused || left_for_part) {
+        state.at_focus = None;
+    }
     if end.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field
         // lets focus go once the scopes have run.
@@ -1267,8 +1399,13 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
     }
     // An Enter the run took (it committed, or found nothing to commit) ends the edit; a rejected one is not submitted.
-    if end.submitted && part.options.enter_leaves {
+    // The visit ends in this pass too, so a focus that comes back in the next records its own value. A part that
+    // restores on Escape (an options bar's field) keeps the focus on Enter where its Escape is off: read-only (no edit
+    // to end) and in a dialog that Escape closes (the dialog keeps today's keys), as a plain field does.
+    let bar_stays = part.options.restore_on_escape && (read_only || (out.focused && crate::runtime::focus::escape_reaches_dialog(&ctx)));
+    if end.submitted && part.options.enter_leaves && !bar_stays {
         crate::runtime::focus::apply(&ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+        state.at_focus = None;
     }
     if end.refused {
         crate::runtime::frame::refuse(&ctx);
@@ -1293,12 +1430,16 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     if let Some(baseline) = out.baseline {
         core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
+    // A cut line's whole text is the field's tooltip; a masked one's never leaves the field.
+    if out.layout.elided && !part.options.mask {
+        core.paint.borrow_mut().elided.get_or_insert_with(|| out.layout.full().to_owned());
+    }
     // The edit menu holds the part's editing focus while it is open: its draft is the one a close must commit.
     if state.draft.is_some() && (out.focused || menu_open) {
         crate::runtime::focus::note_draft(&ctx, id);
     }
     let enabled = core.resolved.enabled && part.options.enabled;
-    facts(core, &mut state, widget, &out, part.rect, FieldFacts { masked: part.options.mask, read_only, enabled });
+    facts(core, &mut state, widget, &out, FieldFacts { masked: part.options.mask, read_only, enabled });
     core.text_invalid = state.invalid;
     core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
     core.escape_to_list = state.completions.open || list_open;
@@ -1348,6 +1489,13 @@ fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: boo
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// The primary click reported by `part` in this pass, after `paint` shows it. A single press can click at any
+    /// duration if it stays within slop and does not extend the selection.
+    pub fn selection_click(&self, part: impl Into<PartRef>) -> Option<crate::runtime::pointer::SelectionClick> {
+        let part = part.into();
+        self.core.paint.borrow().selection_clicks.iter().find(|(clicked, _)| *clicked == part).map(|&(_, click)| click)
+    }
+
     /// Changes the text part's draft in the next pass: `Some(text)` puts `text` in as a change of the typing run (one
     /// that begins the run when none is under way), the caret at its end; `None` ends the run with the text from
     /// before it, without the run's Escape reaching the host. A combo box's keys in its open list put the active

@@ -20,7 +20,7 @@ use crate::contract::{
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::TextRun;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
-use crate::runtime::focus::KeyUse;
+use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::runtime::memory::sub;
 use crate::runtime::windows::ResizeEdge;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
@@ -229,11 +229,13 @@ pub struct IconicColumnStyle {
 /// opens the flyout of its panel beside the column, switches it to that panel or closes it; one flyout is open at a
 /// time. A drag of an icon starts a move of its panel, a drag of the grip on top of a group a move of the group, a
 /// drag of the bar beside its button a move of the column; each starts through the drag session. Escape closes the
-/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too.
+/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too, and a primary press that closes it
+/// reaches nothing below it.
 ///
 /// A right click on an icon or its name, or the Menu key or Shift+F10 on a focused icon, opens that icon's menu under
 /// it: the host's rows for the icon's panel ([`icon_menu`](IconicColumn::icon_menu)), then Expand Panels (Collapse to
-/// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels. The picked row comes back with the panel in
+/// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels, and the host's rows after them
+/// ([`icon_menu_after`](IconicColumn::icon_menu_after)). The picked row comes back with the panel in
 /// [`IconicColumnOutput::icon_picked`].
 ///
 /// The open flyout is the bound `Option<P>` of [`new`](IconicColumn::new), owned by the host like the layout: a click
@@ -305,6 +307,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
     #[prop]
     framed: bool,
+    /// Whether a pointer that opens a flyout leaves the key focus where it was, on the icon, instead of moving it to the
+    /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
+    #[prop(must_use)]
+    pointer_keeps_focus: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
     /// The bar's rect this pass.
@@ -326,6 +332,11 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// picked there comes back in [`IconicColumnOutput::icon_picked`]. The rows are built only while the menu is open.
     #[prop]
     icon_menu: Option<IconRowsFn<'a, P>>,
+    /// The rows the host puts at the bottom of an icon's menu for the icon's panel, below the column's own rows
+    /// (Expand Panels and Auto-Collapse Iconic Panels). Command rows run by themselves; the rows are built only while
+    /// the menu is open.
+    #[prop]
+    icon_menu_after: Option<IconRowsFn<'a, P>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
 }
@@ -392,6 +403,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             tab_look: PanelTabLook::Plain,
             active_look: None,
             framed: false,
+            pointer_keeps_focus: false,
             open,
             view: None,
             bar_rect: Rect::NOTHING,
@@ -404,13 +416,15 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             rail_iconic: None,
             front: None,
             icon_menu: None,
+            icon_menu_after: None,
             icon_picked: None,
         }
         .label(label)
     }
 
     /// The rows of the menu of `panel`'s icon: the host's rows, then Expand Panels (Collapse to Icons beside a rail's
-    /// expanded column) and Auto-Collapse Iconic Panels.
+    /// expanded column) and Auto-Collapse Iconic Panels, then the host's rows after them
+    /// ([`icon_menu_after`](IconicColumn::icon_menu_after)).
     fn icon_menu_rows(&self, panel: &P, words: &MenuWords) -> Vec<PanelRow> {
         let mut rows = self.icon_menu.map_or_else(Vec::new, |rows| rows(panel));
         if !rows.is_empty() {
@@ -420,6 +434,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let auto = Label::from(words.panel_auto_collapse.as_str().to_owned());
         rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, Label::from(toggle.as_str().to_owned()))));
         rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse)));
+        if let Some(after) = self.icon_menu_after {
+            rows.extend(after(panel));
+        }
         rows
     }
 
@@ -628,7 +645,9 @@ type FlyoutView<'a, P> = Box<dyn FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<
 
 impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
     const ROLE: Role = Role::GROUP;
-    const KEYS: KeyUse = KeyUse::SPLITTER;
+    /// The edge's arrows, and Enter and Space for an icon, which toggles its flyout, and the chevron: a part stop takes
+    /// its component's keys.
+    const KEYS: KeyUse = KeyUse::SPLITTER.with_activate(ActivateKeys::Both);
     type Style = IconicColumnStyle;
     type Output = IconicColumnOutput<P>;
 
@@ -920,7 +939,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let mut resized = None;
         for (at, plan) in plans.into_iter().enumerate() {
             let Some(FlyoutPlan { group, top_left, size, fixed, growth, icons_top }) = plan else { continue };
-            let flyout = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).docked(self.framed).sized(fixed);
+            let flyout = Flyout::new(opens, size, auto_collapse)
+                .within(bounds)
+                .least(least)
+                .docked(self.framed)
+                .sized(fixed)
+                .pointer_keeps_focus(self.pointer_keeps_focus);
             let flyout = match growth {
                 Some(growth) => flyout.growth(growth),
                 None => flyout,

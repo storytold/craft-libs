@@ -168,10 +168,7 @@ pub enum JpegFormat {
     /// Baseline ("Standard"): one sequential scan with the standard Huffman tables.
     #[default]
     Baseline,
-    /// Baseline Optimized: one sequential scan with Huffman tables fitted to the image. Only at
-    /// 4:4:4 for now: a 4:2:0 (subsampled RGB) baseline scan keeps the standard tables, because
-    /// fitted tables make jpeg-encoder write one scan per component, which zune-jpeg 0.5.15 (our
-    /// decoder) reads back wrongly when chroma is subsampled (see `web::encode_jpeg_rgb8`).
+    /// Baseline Optimized: one sequential scan with Huffman tables fitted to the image.
     Optimized,
     /// Progressive: the image refines over several scans as it loads.
     Progressive,
@@ -288,7 +285,7 @@ pub struct EncodeOptions {
     /// Write an `sTER` chunk marking the image as a stereo pair (PNG Extensions 1.4.0, §3.6),
     /// so a stereo PNG keeps its mark when saved again (#6063).
     pub png_stereo: Option<PngStereo>,
-    /// WebP: lossless (VP8L, via `image-webp`) or lossy (our VP8 encoder, see
+    /// WebP: lossless (our VP8L encoder, see `codecs::vp8l`) or lossy (our VP8 encoder, see
     /// `codecs::vp8`) with [`Self::webp_quality`].
     pub webp_lossless: bool,
     /// Lossy WebP quality 0..=100 (the source application's scale; 75–85 is typical for photos).
@@ -312,7 +309,12 @@ pub struct EncodeOptions {
     pub dds: DdsOptions,
     /// Embed the ICC profile when the format supports it.
     pub embed_icc: bool,
-    /// Embed EXIF/XMP/DPI/text when the format supports it.
+    /// Embed EXIF, XMP and text when the format supports it. The resolution
+    /// ([`Metadata::dpi`](crate::Metadata::dpi)) is written whenever it is `Some` and the format
+    /// has a field for it (JPEG, PNG, TIFF), whatever this says; WebP, which only holds it in
+    /// EXIF, follows this flag. Clearing `meta.dpi` leaves out only that field: with this flag on,
+    /// the source EXIF and XMP are written with any resolution they record, and a TIFF's Photoshop
+    /// image resources (which can hold one) are written either way.
     pub embed_metadata: bool,
 }
 

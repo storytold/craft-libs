@@ -7,6 +7,7 @@ pub(crate) mod stories;
 use craft_behavior::CancelReason;
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::geometry::quad::{BoxPart, BoxRules};
+use craft_behavior::overlay::Side;
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft_ui::contract::Show as _;
@@ -28,9 +29,11 @@ use super::{
 pub struct TransformOverlayOutput<W> {
     /// The edits in the order they happened; the app applies each with [`TransformSession::apply`].
     pub edits: Vec<TransformEdit<W>>,
-    /// Enter, a click outside or a double click inside: the app calls [`TransformSession::commit`] after the edits.
+    /// Enter, a click outside, a double click inside, or Place in the [placement menu](TransformSession::placement_menu)
+    /// (as [`ApplyBy::Menu`]): the app calls [`TransformSession::commit`] after the edits.
     pub apply: Option<ApplyBy>,
-    /// Escape with no drag running: the app calls [`TransformSession::discard`] after the edits.
+    /// Escape with no drag running, or Cancel in the [placement menu](TransformSession::placement_menu): the app calls
+    /// [`TransformSession::discard`] after the edits.
     pub discard: bool,
     /// The keyboard's picked part while the box has focus.
     pub picked: Option<BoxPart>,
@@ -54,7 +57,12 @@ pub struct TransformOverlayOutput<W> {
 ///   [`discard`](TransformOverlayOutput::discard). The app answers them with [`TransformSession::commit`] and
 ///   [`discard`](TransformSession::discard) after the edits.
 /// - A secondary click on the canvas opens the session's mode menu; a pick reports as the edit it stands for.
-///   A host may limit its pointer reach with [`context_menu_reach`](Self::context_menu_reach).
+///   A host may limit its pointer reach with [`context_menu_reach`](Self::context_menu_reach). A session with the
+///   [placement menu](TransformSession::placement_menu) prefers to open that menu upward instead, its bottom-left
+///   corner flush at the pointer; like any context menu it opens below when only that side holds it, and the window
+///   may shift it sideways to keep it inside ([`Menu::side`]). Its Place reports
+///   [`ApplyBy::Menu`] as [`apply`](TransformOverlayOutput::apply) and its Cancel reports
+///   [`discard`](TransformOverlayOutput::discard), which the app answers as it answers Enter and Escape.
 /// - [`TransformReach::MoveOnly`] offers only the move reach outside the frame: no handle, side, inside, outside, key
 ///   or menu, and the box is drawn only while its drag runs. [`TransformReach::Shown`] draws the box and takes
 ///   nothing: every press and key is the host's.
@@ -121,7 +129,8 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         self
     }
 
-    /// The app's rows after Warp in the box menu; a pick is reported as [`TransformOverlayOutput::menu_row`].
+    /// The app's rows in the box menu, as their own group before Rotate Object; a pick is reported as
+    /// [`TransformOverlayOutput::menu_row`].
     #[must_use]
     pub fn menu_rows(mut self, rows: &'a [Entry<String>]) -> Self {
         self.menu_rows = rows;
@@ -223,15 +232,36 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         }
         let words = Env::of(ui).words::<TransformMenuWords>();
         let entries = splice_rows(session.menu(&words), self.menu_rows);
-        if let Some(choice) = Menu::context(self.label, &shown.edit.response).pick(ui, &entries).picked {
-            match choice {
-                TransformChoice::Mode(mode) => out.edits.push(TransformEdit::Mode(mode)),
-                TransformChoice::Warp => out.edits.push(TransformEdit::WarpRequested),
-                TransformChoice::Preset(preset) => out.edits.push(TransformEdit::Preset(preset)),
-                TransformChoice::Row(i) => out.menu_row = self.menu_rows.get(i).and_then(|row| row.value().cloned()),
-            }
+        let mut menu = Menu::context(self.label, &shown.edit.response);
+        if session.has_placement_menu() {
+            menu = menu.side(Side::Above);
+        }
+        if let Some(choice) = menu.pick(ui, &entries).picked {
+            report_choice(choice, self.menu_rows, &mut out);
         }
         out
+    }
+}
+
+/// Reports a pick in the box's menu: a mode, Warp or a preset as its edit, the app's row as its value, Place as
+/// [`ApplyBy::Menu`] and Cancel as a discard.
+fn report_choice<W>(choice: TransformChoice, rows: &[Entry<String>], out: &mut TransformOverlayOutput<W>) {
+    match choice {
+        TransformChoice::Mode(mode) => out.edits.push(TransformEdit::Mode(mode)),
+        TransformChoice::Warp => out.edits.push(TransformEdit::WarpRequested),
+        TransformChoice::Preset(preset) => out.edits.push(TransformEdit::Preset(preset)),
+        TransformChoice::Row(i) => out.menu_row = rows.get(i).and_then(|row| row.value().cloned()),
+        TransformChoice::Place => out.apply = Some(ApplyBy::Menu),
+        TransformChoice::Cancel => out.discard = true,
+        // The Warp phase's rows, and the ones always disabled: the overlay shows its menu only in the Box phase,
+        // where none of them can be picked.
+        TransformChoice::RotateObject
+        | TransformChoice::SplitWarpHorizontally
+        | TransformChoice::SplitWarpVertically
+        | TransformChoice::SplitWarpCrosswise
+        | TransformChoice::RemoveWarpSplit
+        | TransformChoice::ConvertWarpAnchorPoint
+        | TransformChoice::ToggleGuides => {}
     }
 }
 
@@ -258,14 +288,13 @@ fn far_context_click<W: TransformWarp>(
     (distance.is_finite() && distance > pixels).then_some(doc_at)
 }
 
-/// `entries` (the session's menu) with the app's `rows` after the Warp entry, set off by a separator; the presets
-/// group that follows starts with its own separator. Row `i` picks as [`TransformChoice::Row`]`(i)`.
+/// `entries` (the session's menu) with the app's `rows` as their own group before Rotate Object: the separator after
+/// Toggle Guides comes before them and one more after them. Row `i` picks as [`TransformChoice::Row`]`(i)`.
 fn splice_rows(mut entries: Vec<Entry<TransformChoice>>, rows: &[Entry<String>]) -> Vec<Entry<TransformChoice>> {
     if rows.is_empty() {
         return entries;
     }
-    let after_warp = entries.iter().position(|entry| entry.value() == Some(&TransformChoice::Warp)).map_or(entries.len(), |at| at + 1);
-    let app_rows = std::iter::once(Entry::separator()).chain(rows.iter().enumerate().map(|(i, row)| {
+    let app_rows = rows.iter().enumerate().map(|(i, row)| {
         if row.is_separator() {
             return Entry::separator();
         }
@@ -277,8 +306,13 @@ fn splice_rows(mut entries: Vec<Entry<TransformChoice>>, rows: &[Entry<String>])
             Some(reason) => entry.disabled_reason(reason.clone()),
             None => entry,
         }
-    }));
-    entries.splice(after_warp..after_warp, app_rows);
+    });
+    match entries.iter().position(|entry| entry.value() == Some(&TransformChoice::RotateObject)) {
+        Some(at) => {
+            entries.splice(at..at, app_rows.chain(std::iter::once(Entry::separator())));
+        }
+        None => entries.extend(std::iter::once(Entry::separator()).chain(app_rows)),
+    }
     entries
 }
 

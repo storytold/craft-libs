@@ -10,7 +10,7 @@
 //! read back exactly.
 
 use crate::chord::foreign::{Flavor, ForeignError, ReadNote};
-use crate::chord::{Mods, Trigger};
+use crate::chord::{Chord, Mods};
 use crate::import::{ForeignEntry, ForeignKey, ForeignSet};
 use crate::keymap::{CommandKind, Keymap};
 use craft_xml::{Doctype, Event, Limits, Options};
@@ -182,8 +182,8 @@ pub fn read(text: &str) -> Result<ForeignSet, KysError> {
             let own_shift = key.notes.contains(&ReadNote::Azerty) && key.text.trim().chars().count() == 1;
             if row.tool
                 && key.trigger.as_ref().is_ok_and(|t| {
-                    let mods = if own_shift { Mods { shift: false, ..t.chord.mods } } else { t.chord.mods };
-                    !mods.is_none() || t.press != crate::chord::PressKind::Single
+                    let mods = if own_shift { Mods { shift: false, ..t.mods() } } else { t.mods() };
+                    !mods.is_none() || t.single_chord().is_none()
                 })
             {
                 key.trigger = Err(ForeignError::UnsupportedModifier(key.text.clone()));
@@ -205,15 +205,15 @@ pub fn read(text: &str) -> Result<ForeignSet, KysError> {
 }
 
 /// A key in the spelling Photoshop's macOS sets use: `Control+Opt+Shift+Cmd+G`.
-fn photoshop_key(trigger: &Trigger) -> String {
-    let Mods { cmd, ctrl, alt, shift } = trigger.chord.mods;
+fn photoshop_key(chord: &Chord) -> String {
+    let Mods { cmd, ctrl, alt, shift } = chord.mods;
     let mut parts: Vec<&str> = Vec::new();
     for (on, word) in [(ctrl, "Control"), (alt, "Opt"), (shift, "Shift"), (cmd, "Cmd")] {
         if on {
             parts.push(word);
         }
     }
-    parts.push(trigger.chord.key.name());
+    parts.push(chord.key.name());
     parts.join("+")
 }
 
@@ -236,8 +236,9 @@ pub fn write(name: &str, keymap: &Keymap) -> String {
             let keys: Vec<String> = keymap
                 .bindings(&b.command)
                 .iter()
-                .filter(|k| k.scope.is_none() && k.trigger.press == crate::chord::PressKind::Single)
-                .map(|k| photoshop_key(&k.trigger))
+                .filter(|k| k.scope.is_none())
+                .filter_map(|k| k.trigger.single_chord())
+                .map(|chord| photoshop_key(&chord))
                 .collect();
             let Some(first) = keys.first() else { continue };
             let label = escape(&b.label.replace('…', "..."));
