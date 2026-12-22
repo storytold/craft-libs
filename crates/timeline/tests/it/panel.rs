@@ -1494,10 +1494,10 @@ fn track_select_picks_across_tracks_and_skips_locked_ones() {
     assert_eq!(panel.committed_move(), Some(vec![ClipId(6)]), "after a cancel the next press picks its own set");
 }
 
-/// A Track Select press picks across the tracks from a frame of the view, also when the pressed track has an edit grid
-/// finer than the frames: a press just before a frame leaves out a clip on another track that ends on that frame.
+/// A Track Select press picks from its own time, snapped neither to the view's frames nor to the pressed track's edit
+/// grid: a press just before a frame still picks a clip on another track that ends on that frame.
 #[trial]
-fn track_select_on_a_track_with_an_edit_grid_picks_from_a_frame() {
+fn track_select_on_a_track_with_an_edit_grid_picks_from_the_press() {
     let samples = FrameRate::new(48_000, 1);
     let frame = RATE.tick_of(120);
     let mut panel = panel();
@@ -1516,7 +1516,7 @@ fn track_select_on_a_track_with_an_edit_grid_picks_from_a_frame() {
     let before = frame.seconds() - 0.003;
     assert_eq!(RATE.snap_nearest(secs(before)), frame, "the press is nearest the frame V1's first clip ends on");
     panel.fixture.drag_at(panel.at(A1, before), Vec2::new(MOVE_TRAVEL, 0.0));
-    assert_eq!(panel.committed_move(), Some(vec![ClipId(2), ClipId(3)]), "the clip ending on that frame stays");
+    assert_eq!(panel.committed_move(), Some(vec![ClipId(1), ClipId(2), ClipId(3)]), "the clip ending after the press moves too");
 }
 
 /// A middle drag pans whatever the tool: the time by its horizontal part and the pane it began in by its vertical

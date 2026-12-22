@@ -1278,8 +1278,9 @@ impl<'a> ClipLane<'a> {
             }
             let grab = match track_select {
                 Some(backward) => {
-                    // The press picks across the tracks, so it lands on a frame of the view, not the lane's own grid.
-                    events.track_select = Some((geometry.axis.format.rate.snap_nearest(from), backward));
+                    // The press's own time: one snapped to a frame can land on the pressed clip's edge and leave it
+                    // out of the picks.
+                    events.track_select = Some((from, backward));
                     Grab::Track
                 }
                 None => geometry.grab(start.origin.x, mods),
