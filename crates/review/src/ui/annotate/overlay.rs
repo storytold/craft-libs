@@ -32,8 +32,17 @@ const ARROW_HEAD: f32 = 6.0;
 const CLOUD_BUMP: f32 = 8.0;
 /// The points a cloud scallop is drawn with.
 const SCALLOP_STEPS: u32 = 8;
+/// About the most scallops one cloud has. The corners come from the document and may be any distance apart.
+const MAX_SCALLOPS: f32 = 4096.0;
 
+/// The outline of a cloud through `corners`, with scallops about `bump` wide, or wider where the cloud would have more
+/// than [`MAX_SCALLOPS`]. A cloud with no finite length keeps its straight edges.
 fn scalloped(corners: &[Pos2], bump: f32) -> Vec<Pos2> {
+    let length: f32 = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| (*b - *a).length()).sum();
+    if !length.is_finite() {
+        return corners.to_vec();
+    }
+    let bump = bump.max(length / MAX_SCALLOPS);
     let area: f32 = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
     let outward = if area >= 0.0 { -1.0 } else { 1.0 };
     let mut out = Vec::new();
@@ -319,5 +328,24 @@ impl Component for AnnotationOverlay<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    use super::*;
+
+    #[trial]
+    fn a_cloud_of_any_size_has_a_bounded_number_of_scallops() {
+        let square = |side: f32| [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)].map(|(x, y)| egui::pos2(x, y));
+        let scallops = |side: f32| scalloped(&square(side), 8.0).len() / SCALLOP_STEPS as usize;
+        assert_eq!(scallops(80.0), 40, "an ordinary cloud keeps the width asked for");
+        // One more per corner at most, from rounding each edge.
+        assert!(scallops(1e8) <= MAX_SCALLOPS as usize + 4, "{}", scallops(1e8));
+        for side in [f32::INFINITY, f32::NAN, f32::MAX] {
+            assert_eq!(scalloped(&square(side), 8.0).len(), 4, "side {side}");
+        }
     }
 }
