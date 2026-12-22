@@ -1499,6 +1499,26 @@ fn a_paragraph_starting_a_column_starts_with_a_column_break() {
 }
 
 #[test]
+fn a_column_break_inside_a_paragraph_starts_a_column_there() {
+    let mut p = craft_wordmodel::Paragraph::new();
+    p.text = "Left\u{e}Right\u{e}Third".into();
+    p.runs = vec![craft_wordmodel::para::Run { len: p.text.len(), props: Default::default() }];
+    p.props.align = Some(craft_wordmodel::Align::Center);
+    p.section = Some(Box::default());
+    let mut after = craft_wordmodel::Paragraph::new();
+    after.text = "Next section".into();
+    after.runs = vec![craft_wordmodel::para::Run { len: after.text.len(), props: Default::default() }];
+    let mut d = Document::new();
+    d.body = vec![craft_wordmodel::para_block(p), craft_wordmodel::para_block(after)];
+    let back = import(&export(&d).unwrap()).unwrap();
+    let paras: Vec<_> = back.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["Left", "\u{e}Right", "\u{e}Third", "Next section"]);
+    // Each piece keeps the paragraph's formatting, and the last one ends the section.
+    assert!(paras.iter().take(3).all(|p| p.props.align == Some(craft_wordmodel::Align::Center)));
+    assert_eq!(paras.iter().map(|p| p.section.is_some()).collect::<Vec<_>>(), [false, false, true, false]);
+}
+
+#[test]
 fn meta_modified_date_keeps_a_negative_offset() {
     let meta = |date: &str| format!("<office:document-meta><office:meta><dc:date>{date}</dc:date></office:meta></office:document-meta>");
     // A `-hh:mm` offset is a zone: no `Z` after it (an invalid xsd:dateTime written back on save).

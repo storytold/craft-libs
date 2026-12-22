@@ -1,5 +1,6 @@
 use super::writer::{NS, Writer, align_attr, props_text, pt, spacing_props, x};
-use super::{Columns, Document, FBlock, Meta, SectionProps, SectionStart, model};
+use super::{Columns, Document, FBlock, Inline, Meta, SectionProps, SectionStart, model};
+use craft_wordmodel::para::COLUMN_BREAK;
 
 /// `style:columns` (ODF 1.3 §17.12) of equal columns with their gap and, when on, the line between.
 fn columns_xml(c: &Columns) -> String {
@@ -782,6 +783,69 @@ fn user_field_decls(props: &[craft_wordmodel::CustomProp]) -> String {
     if decls.is_empty() { String::new() } else { format!("<text:user-field-decls>{decls}</text:user-field-decls>") }
 }
 
+/// `blocks` with each paragraph cut at the column breaks inside its text: ODF has a column break
+/// only on a paragraph (`fo:break-before`), so the text after one starts a paragraph of its own.
+/// Paragraphs written as read, and those of an index, whose number is counted, stay whole.
+fn split_at_column_breaks(blocks: Vec<FBlock>) -> Vec<FBlock> {
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut index_left = 0usize;
+    for b in blocks {
+        if let FBlock::Para(p) = &b
+            && let Some(index) = &p.index
+        {
+            index_left = index_left.max(index.1);
+        }
+        match b {
+            FBlock::Para(p) if index_left == 0 && p.kept.is_none() && p.wrap.is_none() && p.group.is_none() => {
+                out.extend(columns_of(p).into_iter().map(FBlock::Para));
+            }
+            b => out.push(b),
+        }
+        index_left = index_left.saturating_sub(1);
+    }
+    out
+}
+
+/// `p` cut before each column break inside its text. The last piece has what belongs to the end
+/// of the paragraph; the pieces after the first have no list label and no drop cap.
+fn columns_of(mut p: model::Para) -> Vec<model::Para> {
+    let mut done = Vec::new();
+    let mut piece = Vec::new();
+    for inline in std::mem::take(&mut p.inlines) {
+        match inline {
+            // A deleted break moves nothing.
+            Inline::Text(text, fmt) if fmt.del.is_none() && text.contains(COLUMN_BREAK) => {
+                for (n, part) in text.split(COLUMN_BREAK).enumerate() {
+                    if n > 0 {
+                        // The break itself stays, first in its piece.
+                        if !piece.is_empty() {
+                            done.push(std::mem::take(&mut piece));
+                        }
+                        piece.push(Inline::Text(format!("{COLUMN_BREAK}{part}"), fmt.clone()));
+                    } else if !part.is_empty() {
+                        piece.push(Inline::Text(part.to_string(), fmt.clone()));
+                    }
+                }
+            }
+            inline => piece.push(inline),
+        }
+    }
+    let mut out = Vec::with_capacity(done.len() + 1);
+    for inlines in done {
+        out.push(model::Para { inlines, section: None, mark_ins: None, mark_del: None, ..p.clone() });
+        p.list = None;
+        p.page_break = false;
+        p.fmt_change = None;
+        if let Some(x) = &mut p.extra {
+            x.drop_cap = None;
+            x.drop_cap_distance = None;
+        }
+    }
+    p.inlines = piece;
+    out.push(p);
+    out
+}
+
 /// The sections of a flow: each one's setup and the top-level blocks it holds. A paragraph that
 /// carries a section's properties ends it; the document's last section follows the last such
 /// paragraph (and is left out when nothing follows it, unless it is the only one).
@@ -1107,7 +1171,7 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 }
 
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
-    let flow = model::from_doc_with(
+    let mut flow = model::from_doc_with(
         doc,
         // ODT numbers its headings through the outline levels they carry, so a heading numbered
         // through its style stays a heading (`numbered_headings` is for formats without their own
@@ -1126,6 +1190,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             ..Default::default()
         },
     );
+    flow.blocks = split_at_column_breaks(flow.blocks);
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
     let kept = doc.kept.of("odt");

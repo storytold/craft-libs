@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: column breaks inside a paragraph
+
+- Saving as ODT keeps a column break in the middle or at the end of a paragraph: the text after it starts the next column. The break was left out, and the words on both sides of it ran together.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
