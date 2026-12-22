@@ -2,6 +2,7 @@
 //! text and tooltips.
 
 use craft_behavior::{EditEvent, GesturePhase, IconId};
+use craft_theme::TextSize;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert, StackDialog as _};
@@ -16,6 +17,7 @@ use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, Scale, UnitKind};
 use craft_ui::runtime::memory::SaveKey;
+use craft_ui::testing::focus::pass_stop_groups;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::NumberLook;
@@ -1841,23 +1843,53 @@ fn fields_beside_stacked_options_share_one_column() {
     assert!((set.left() - adjust.left()).abs() < 1.0, "the fields share one column: {set:?}, {adjust:?}");
 }
 
-// An option with a field beside it is picked by a click on its radio, in the first pass and after others alike.
+// An option with a field beside it shows its radio in every pass, also in one that measures its row and shows it: the
+// pass after the options' shared column takes a new width, which it does as the form opens and as the text size changes.
+// The focus stops of each pass tell: a radio registers one where it is shown and none where it is only measured, while
+// the access tree holds a frame's last pass alone. A click needs no settled form either.
 #[trial]
-fn an_option_with_a_field_beside_it_takes_a_click() {
-    let options = vec![("all".to_string(), "All".into()), ("range".to_string(), "Range:".into())];
+fn an_option_with_a_field_beside_it_shows_its_radio_in_every_pass() {
+    let options = vec![("first".to_string(), "First:".into()), ("range".to_string(), "A range of the pages:".into())];
     let params = vec![
-        Param::new("mode", "Pages", ParamKind::radio(options, Some("all".into()))),
-        Param::new("pages", "Page list", ParamKind::text("1")).under_option("range").beside_previous().hide_caption().enabled_when("mode", "range"),
+        Param::new("mode", "Pages", ParamKind::radio(options, Some("first".into()))).stacked_options(),
+        Param::new("count", "Page count", ParamKind::text("1")).under_option("first").beside_previous().hide_caption(),
+        Param::new("pages", "Page list", ParamKind::text("2")).under_option("range").beside_previous().hide_caption(),
     ];
     let values = Rc::new(RefCell::new(DialogFields::new()));
-    let mut fixture = rows(params, &values);
-    fixture.room(Vec2::new(900.0, 600.0)).settle();
-    for (at, picked) in [(1, "range"), (0, "all"), (1, "range")] {
+    let passes: Rc<RefCell<Vec<Vec<u64>>>> = Rc::default();
+    let (shown, seen) = (values.clone(), passes.clone());
+    // Not `rows`, which settles the form.
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        seen.borrow_mut().push(pass_stop_groups(ui.ctx()).iter().map(|(id, _)| id.value()).collect());
+    });
+    fixture.room(Vec2::new(900.0, 600.0));
+    // The radios, once every pass since the last call has shown both.
+    let radios = |fixture: &Fixture, when: &str| {
         let radios = fixture.by_role(Role::RADIO_BUTTON);
-        assert_eq!(radios.len(), 2, "each option shows its radio");
-        fixture.click(&radios[at]).settle();
-        assert_eq!(values.borrow().text("mode"), Some(picked));
+        assert_eq!(radios.len(), 2, "{when}: each option shows its radio");
+        for (pass, stops) in passes.take().iter().enumerate() {
+            assert!(radios.iter().all(|radio| stops.contains(&radio.node.raw())), "{when}: pass {pass} shows both radios");
+        }
+        radios
+    };
+    for frame in 0..4 {
+        fixture.frame(Vec::new());
+        radios(&fixture, &format!("frame {frame} of the form"));
     }
+
+    let field = fixture.by_label("Page list").expect("the field beside the second option");
+    fixture.click(&field).type_text("7");
+    let range = radios(&fixture, "typing in the field")[1];
+    fixture.click(&range);
+    radios(&fixture, "the click after typing");
+    assert_eq!(values.borrow().text("mode"), Some("range"), "a click right after typing picks the option");
+
+    fixture.text_size(TextSize::Large).frame(Vec::new());
+    let first = radios(&fixture, "the frame that changes the text size")[0];
+    fixture.click(&first);
+    radios(&fixture, "the click after the text size changed");
+    assert_eq!(values.borrow().text("mode"), Some("first"), "a click right after the text size changed picks the option");
 }
 
 // Two untitled frames share one section key: before, their two stages opened under one id and the pass ended in a
