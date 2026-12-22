@@ -1395,6 +1395,9 @@ impl<'a> PrintDialog<'a> {
                                         .joined(true)
                                         .show(ui);
                                     refresh |= panel.refresh;
+                                    if panel.printer_chosen.is_some() {
+                                        printer_chosen = panel.printer_chosen;
+                                    }
                                     setup |= panel.settings_clicked;
                                     if !header.is_empty() {
                                         let rows = ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values)).joined(true);

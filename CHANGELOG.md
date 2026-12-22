@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a printer picked in the sections layout is filed for the app
+
+- `HostedPrint::take_printer_chosen` returns the printer picked in the list with `PrintLayout::Sections`, as it does with the
+  other layouts.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
