@@ -1,41 +1,58 @@
 //! Notes and comments written (ODF 1.3 §6.3, §14.1): their citations, authors, dates, replies and
 //! content, the paragraph being written put aside meanwhile.
 
-use super::{FBlock, Fmt, Inline, Writer, model, x};
+use super::{FBlock, Fmt, Inline, Para, Writer, model, x};
+
+fn walk_para_comment_ends(p: &Para, f: &mut impl FnMut(u32) -> bool) -> bool {
+    for i in &p.inlines {
+        match i {
+            Inline::CommentEnd(id) if f(*id) => return true,
+            // The writer restarts each note body at depth 1 (see `Writer::note`).
+            Inline::Note { blocks, .. } if walk_comment_ends(blocks, 1, f) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn walk_comment_ends(blocks: &[FBlock], depth: usize, f: &mut impl FnMut(u32) -> bool) -> bool {
+    if depth > model::MAX_DEPTH {
+        return false;
+    }
+    for b in blocks {
+        match b {
+            FBlock::Para(p) => {
+                if walk_para_comment_ends(p, f) {
+                    return true;
+                }
+            }
+            FBlock::Table(t) if depth < model::MAX_DEPTH => {
+                for c in t.rows.iter().flatten().filter(|c| !c.covered) {
+                    if walk_comment_ends(&c.blocks, depth + 1, f) {
+                        return true;
+                    }
+                }
+            }
+            FBlock::Table(_) => {}
+        }
+    }
+    false
+}
 
 /// Comments in `blocks` that have an `Inline::CommentEnd` (body paragraphs, notes, and emitted
 /// table cells, skipping covered cells of merged tables).
 pub(in crate::text) fn comment_ends(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
-    fn walk(blocks: &[FBlock], depth: usize, ends: &mut std::collections::HashSet<u32>) {
-        if depth > model::MAX_DEPTH {
-            return;
-        }
-        for b in blocks {
-            match b {
-                FBlock::Para(p) => {
-                    for i in &p.inlines {
-                        match i {
-                            Inline::CommentEnd(id) => {
-                                ends.insert(*id);
-                            }
-                            // The writer restarts each note body at depth 1 (see `Writer::note`).
-                            Inline::Note { blocks, .. } => walk(blocks, 1, ends),
-                            _ => {}
-                        }
-                    }
-                }
-                FBlock::Table(t) if depth < model::MAX_DEPTH => {
-                    for c in t.rows.iter().flatten().filter(|c| !c.covered) {
-                        walk(&c.blocks, depth + 1, ends);
-                    }
-                }
-                FBlock::Table(_) => {}
-            }
-        }
-    }
     let mut ends = std::collections::HashSet::new();
-    walk(blocks, 0, &mut ends);
+    walk_comment_ends(blocks, 0, &mut |id| {
+        ends.insert(id);
+        false
+    });
     ends
+}
+
+/// Whether `p` (including any note bodies inside it) contains a comment end matching `pred`.
+pub(in crate::text) fn para_has_comment_end(p: &Para, mut pred: impl FnMut(u32) -> bool) -> bool {
+    walk_para_comment_ends(p, &mut pred)
 }
 
 /// The `office:name` of comment `id` written by a writer with names prefixed `prefix`.

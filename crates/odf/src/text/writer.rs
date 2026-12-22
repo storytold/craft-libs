@@ -707,10 +707,10 @@ impl Writer {
         }
     }
 
-    /// Whether `p` closes a root comment written from the model (so its retained end markup would
-    /// mismatch the regenerated start name and skip flushing pending replies).
+    /// Whether `p` (including its note bodies) closes a root comment written from the model (so its
+    /// retained end markup would mismatch the regenerated start name and skip flushing pending replies).
     fn has_started_comment_end(&self, p: &Para) -> bool {
-        p.inlines.iter().any(|i| matches!(i, Inline::CommentEnd(id) if self.started_comments.contains(id) || self.pending_replies.contains_key(id)))
+        notes::para_has_comment_end(p, |id| self.started_comments.contains(&id) || self.pending_replies.contains_key(&id))
     }
 
     /// Paragraph `p` as it was read, when it still is and what it refers to was kept too (see

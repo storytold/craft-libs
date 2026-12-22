@@ -513,3 +513,27 @@ fn deep_note_in_table_comment_writes_reply_after_end() {
     let reply = content.find("Deep reply").unwrap();
     assert!(end < reply, "{content}");
 }
+
+#[test]
+fn regenerated_root_with_end_in_unchanged_note_body_flushes_reply() {
+    let xml = concat!(
+        r#"<text:p>Start <office:annotation office:name="c1"><dc:creator>Ada</dc:creator><text:p>Root</text:p></office:annotation>"#,
+        r#"<office:annotation loext:parent-name="c1"><dc:creator>Bob</dc:creator><text:p>Reply</text:p></office:annotation>here</text:p>"#,
+        r#"<text:p>Host<text:note text:id="ftn1" text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body>"#,
+        r#"<text:p>Note end<office:annotation-end office:name="c1"/>.</text:p>"#,
+        r#"</text:note-body></text:note></text:p>"#,
+    );
+    let mut d = import(&body(xml)).unwrap();
+    if let Some(Block::Para(p)) = d.body.first_mut().map(Arc::make_mut) {
+        p.props.style = Some("Edited".into());
+        p.touch();
+    }
+
+    let saved = export(&d).unwrap();
+    let content = entry(&saved, "content.xml");
+    let start = content.find(r#"office:name="__Annotation__wc0""#).unwrap();
+    let end = content.find(r#"<office:annotation-end office:name="__Annotation__wc0"/>"#).unwrap();
+    let reply = content.find(r#"loext:parent-name="__Annotation__wc0""#).unwrap();
+    assert!(start < end && end < reply, "{content}");
+    assert!(!content.contains(r#"office:name="c1""#), "{content}");
+}
