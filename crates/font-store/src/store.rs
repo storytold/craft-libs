@@ -686,10 +686,11 @@ impl FontStore {
             let _lock = self.lock()?;
             let mut manifest = self.read_manifest();
             let pos = manifest.families.iter().position(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
+            // The stage comes first: a removal that can't start leaves the copies in the OS folder.
+            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
             let ledger = self.withdraw_for_removal(source, name, None)?;
             let entry = manifest.families.remove(pos);
             let folder = self.dir.join(&entry.dir);
-            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
             let backup = stage.dir.join("removed");
             self.commit_removal(stage, &[(folder, backup)], ledger.as_ref(), &manifest)
         };
@@ -713,10 +714,10 @@ impl FontStore {
             if removing.is_empty() {
                 return Ok(());
             }
+            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
             let ledger = self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
             entry.files.retain(|f| !removing.contains(&f.name));
             let folder = self.dir.join(&entry.dir);
-            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
             let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| (folder.join(f), stage.dir.join(f))).collect();
             let last = entry.files.is_empty();
             if last {

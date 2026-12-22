@@ -1894,6 +1894,23 @@ mod store {
     }
 
     #[test]
+    fn a_removal_that_cannot_start_keeps_the_copies_in_the_os_folder() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (store, dir, root, _) = shared_store(&server, "os-fonts-removal-without-stage");
+        let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        let files: Vec<_> = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap().files.into_iter().map(|file| file.name).collect();
+        let before = ledger(&dir);
+        std::fs::write(dir.join(".removing"), b"blocks staging").unwrap();
+        assert!(matches!(store.remove_family(GOOGLE_FONTS, "Test Sans"), Err(Error::Io { .. })));
+        assert!(matches!(store.remove_files(GOOGLE_FONTS, "Test Sans", &files), Err(Error::Io { .. })));
+        assert!(!copies.is_empty() && copies.iter().all(|copy| copy.is_file()));
+        assert_eq!(ledger(&dir), before);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_failed_removal_rollback_keeps_the_font_for_recovery() {
         let server = Server::start();
         server.serve_fixture(&fixture());

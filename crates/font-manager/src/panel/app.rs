@@ -93,6 +93,7 @@ craft_ui::words! {
         consent_note: "fontsPanel.consentNote" = "Downloads stay allowed until you turn them off.";
         consent_allow: "fontsPanel.consentAllow" = "Download";
         download_canceled: "fontsPanel.downloadCanceled" = "Download canceled.";
+        font_installed: template "fontsPanel.fontInstalled" = "{family} is installed.";
         replace_title: template "fontsPanel.replaceTitle" = "Replace {family}?";
         replace_text: template "fontsPanel.replaceText" = "{family} is already installed from {installed}. Replace it with the {source} version?";
         replace: "fontsPanel.replace" = "Replace";
@@ -1052,6 +1053,7 @@ impl FontsPanel {
             match result {
                 Ok(Finished::Installed { source, change }) => {
                     self.failed.remove(&key);
+                    announce(ctx, words.font_installed.fill(&[("family", &job.family)]), Politeness::Polite);
                     if change.is_some() || job.share == Some(false) {
                         self.record_system_font_change(family_key(&source, &job.family), change);
                     }

@@ -2485,6 +2485,10 @@ fn the_sheet_moves_focus_from_cancel_when_installation_starts_writing() {
         .expect("the sheet shows install progress");
     let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
     assert_eq!(announcements.iter().filter(|text| text.trim_end_matches('\u{200b}') == status.text.as_str()).count(), 1);
+
+    rig.fx.settle();
+    let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
+    assert!(announcements.iter().any(|text| text.trim_end_matches('\u{200b}') == "Hack is installed."));
 }
 
 #[trial]
