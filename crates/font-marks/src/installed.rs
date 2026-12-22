@@ -169,20 +169,7 @@ impl FileFaces {
     fn id(&mut self, face: &FaceInfo, key: &FileKey, reads: &mut u64) -> Option<FaceId> {
         if !self.read.contains_key(&face.index) {
             *reads += 1;
-            // An empty file the catalog has faces of is a Mac suitcase: its fonts are in the
-            // resource fork, read once for all of them, and each is identified by all its bytes.
-            if key.stamp.len == 0 {
-                self.read.extend((0..).zip(read_suitcase_fonts(&key.path).iter().map(|font| Sfnt::of_bytes(font))));
-            } else {
-                let sfnt = open_font_file(&key.path).ok().and_then(|mut file| {
-                    // The path may have pointed to a different file when opened.
-                    if Stamp::of(&file.metadata().ok()?) != key.stamp {
-                        return None;
-                    }
-                    Sfnt::read(&mut file, face.index)
-                });
-                self.read.insert(face.index, sfnt);
-            }
+            self.read.extend(read_fonts(face.index, key));
             if !face.is_file_current() {
                 self.read.clear();
             }
@@ -190,6 +177,23 @@ impl FileFaces {
         }
         Some(self.read.get(&face.index)?.as_ref()?.face_id(&face.variations, face.postscript_name.as_deref()))
     }
+}
+
+/// Reads font `index` of the file `key` names, and what comes with it: every font of a suitcase.
+fn read_fonts(index: u32, key: &FileKey) -> Vec<(u32, Option<Sfnt>)> {
+    // An empty file the catalog has faces of is a Mac suitcase: its fonts are in the resource fork,
+    // read once for all of them, and each is identified by all its bytes.
+    if key.stamp.len == 0 {
+        return (0..).zip(read_suitcase_fonts(&key.path).iter().map(|font| Sfnt::of_bytes(font))).collect();
+    }
+    let sfnt = open_font_file(&key.path).ok().and_then(|mut file| {
+        // The path may have pointed to a different file when opened.
+        if Stamp::of(&file.metadata().ok()?) != key.stamp {
+            return None;
+        }
+        Sfnt::read(&mut file, index)
+    });
+    vec![(index, sfnt)]
 }
 
 /// An installed face of a collection, tag or the favorites.

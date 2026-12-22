@@ -240,6 +240,8 @@ fn a_file_without_permission_is_read_once_it_has_it() {
     }
     let mut reader = LibraryReader::open_at(dir.path());
     assert!(matches!(reader.library().state, LibraryState::Unreadable(_)), "{:?}", reader.library().state);
+    assert!(!reader.refresh());
+    assert_eq!(reader.reads(), 2, "it is tried again, although it looks the same");
     allow(0o600);
     assert!(reader.refresh());
     assert_eq!(reader.library().data, sample());
