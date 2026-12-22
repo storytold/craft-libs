@@ -414,8 +414,8 @@ impl<C: Component> Cx<'_, C> {
     /// toggle of the group, or the button goes up over this one. A drag that does neither is a press released
     /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
-        crate::runtime::replay::note_sweeping_toggle(&self.ctx);
         let group = self.pointer_group?;
+        crate::runtime::replay::note_sweep_group(&self.ctx, group);
         let target = crate::runtime::toggle_sweep::ToggleTarget {
             id: self.id,
             layer: self.response.layer_id,

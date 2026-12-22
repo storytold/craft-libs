@@ -177,6 +177,70 @@ fn a_checkbox_sweep_crosses_memoized_views_in_one_move() {
     assert!(values.borrow().iter().all(|value| **value), "the sweep sets all three checkboxes, including the middle one");
 }
 
+/// A sweep runs the memoized views that hold a check box of its group, and leaves one of another group to its replay.
+#[trial]
+fn a_checkbox_sweep_leaves_a_memoized_view_of_another_group_to_its_replay() {
+    let values = Rc::new(RefCell::new([false; 3].map(Tracked::new)));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [first, last, other] = &mut *shown.borrow_mut();
+        Stack::new().toggle_sweep().show(ui, |ui, _| {
+            Checkbox::new(bind_tracked!(first)).label("First").show(ui);
+            Checkbox::new(bind_tracked!(last)).label("Last").show(ui);
+        });
+        Stack::new().id_salt("other").toggle_sweep().show(ui, |ui, _| {
+            MemoView::new("other", MemoCheckbox { value: bind_tracked!(other), label: "Middle" }, memo_checkbox).show(ui);
+        });
+    });
+    MIDDLE_RUNS.with(|runs| runs.set(0));
+    fixture.settle();
+    fixture.idle(2);
+    let first = fixture.by_label("First").expect("first");
+    let last = fixture.by_label("Last").expect("last");
+    fixture.press(&first);
+    fixture.idle(2);
+    let runs = MIDDLE_RUNS.with(Cell::get);
+    assert!(runs > 0, "the view of the other group ran to show its checkbox");
+    fixture.frame(vec![pointer::moved(last.center())]);
+    fixture.idle(2);
+    assert_eq!(MIDDLE_RUNS.with(Cell::get), runs, "the view of the other group replays during the sweep");
+    fixture.release(&last);
+    fixture.idle(2);
+    assert_eq!(values.borrow().each_ref().map(|value| **value), [true, true, false], "the sweep sets its own group");
+}
+
+/// A memoized view shown under a stack that starts to ask for one sweep takes that sweep, though nothing else of the
+/// view changed.
+#[trial]
+fn a_memoized_checkbox_joins_the_sweep_its_container_starts_to_ask_for() {
+    let values = Rc::new(RefCell::new([false; 3].map(Tracked::new)));
+    let asks = Rc::new(Cell::new(false));
+    let (shown, asked) = (values.clone(), asks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let [first, middle, last] = &mut *shown.borrow_mut();
+        let group = Stack::new();
+        let group = if asked.get() { group.toggle_sweep() } else { group };
+        group.show(ui, |ui, _| {
+            Checkbox::new(bind_tracked!(first)).label("First").show(ui);
+            Stack::new().show(ui, |ui, _| {
+                MemoView::new("middle", MemoCheckbox { value: bind_tracked!(middle), label: "Middle" }, memo_checkbox).show(ui);
+            });
+            Checkbox::new(bind_tracked!(last)).label("Last").show(ui);
+        });
+    });
+    fixture.settle();
+    asks.set(true);
+    fixture.idle(2);
+    let first = fixture.by_label("First").expect("first");
+    let last = fixture.by_label("Last").expect("last");
+    fixture.press(&first);
+    fixture.frame(vec![pointer::moved(last.center())]);
+    assert!(*values.borrow()[1], "the view's checkbox takes the sweep that crosses it");
+    fixture.release(&last);
+    fixture.idle(2);
+    assert!(values.borrow().iter().all(|value| **value), "the sweep sets all three checkboxes");
+}
+
 #[derive(MemoProps)]
 struct NestedMemoCheckbox<'a> {
     value: Bind<'a, bool>,

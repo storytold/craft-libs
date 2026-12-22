@@ -332,7 +332,7 @@ pub struct Scoped {
     /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
     /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
     /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
-    /// Not part of `scope_key`: only a toggle that runs reads it, and nothing a view keeps follows from it.
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
     pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
@@ -893,6 +893,7 @@ impl Scoped {
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
             self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);

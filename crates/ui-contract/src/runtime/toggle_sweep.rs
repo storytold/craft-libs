@@ -248,15 +248,19 @@ pub(crate) struct ToggleTarget {
     pub press: PressPhase,
 }
 
-/// Whether toggles in this viewport still need to check a sweep in this pass.
-pub(crate) fn running(ctx: &Context) -> bool {
+/// Whether a drag of this pass sweeps one of `groups`, so the toggles of that group must run to take it.
+pub(crate) fn reaches(ctx: &Context, groups: &IdSet) -> bool {
+    if groups.is_empty() {
+        return false;
+    }
     let viewport = pass::current_viewport(ctx);
     let pass = pointer::pass_of(ctx);
     let input = pointer::pass_pointer(ctx);
     let cancelled = pointer::cancel_of_pass(ctx).is_some();
     PerViewport::<Record>::with_existing(ctx, viewport, |record| {
         record.advance(pass, &input, cancelled);
-        record.sweep.is_some() || record.completed.is_some()
+        let finished = record.completed.as_ref().map(|finished| &finished.sweep);
+        record.sweep.iter().chain(finished).any(|sweep| sweep.travel.dragging && groups.contains(&sweep.group))
     })
     .unwrap_or(false)
 }
