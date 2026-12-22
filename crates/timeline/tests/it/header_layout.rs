@@ -142,9 +142,10 @@ fn stack_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_actio
                     // Keyed as the panel keys its rows, so the row's parts carry `<track key>.<part>` keys.
                     let clips = if *key == clips[0].track { &clips[..] } else { &[] };
                     let lane = ClipLane::new(clips).track(*key).tool(TimelineTool::Selection);
-                    let lane =
-                        if preview.is_some() { lane.live_moves(true).snap(Some(&grid)) } else { lane.line_tool(ValueTool::Draw).lines(&line, None) };
-                    TrackRow::new(&tracks[at], icx.cells().to_vec(), lane, false, false).automation_key(format!("track.{}", tracks[at].name))
+                    let lane = if preview.is_some() { lane.snap(Some(&grid)) } else { lane.line_tool(ValueTool::Draw).lines(&line, None) };
+                    TrackRow::new(&tracks[at], icx.cells().to_vec(), lane, false, false)
+                        .live_moves(preview.is_some())
+                        .automation_key(format!("track.{}", tracks[at].name))
                 })
             });
         if let Some(out) = held.inner {

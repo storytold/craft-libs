@@ -1390,6 +1390,15 @@ impl<'r> TrackRow<'r> {
         .ltr_axis()
     }
 
+    /// Keep the source press when the host previews the clip on a different row.
+    /// The row reports vertical motion even when the proposed time is unchanged. With a grid,
+    /// it chooses the cell directly from pointer movement before any frame rounding.
+    #[must_use]
+    pub fn live_moves(mut self, enabled: bool) -> Self {
+        self.lane.live_moves = enabled;
+        self
+    }
+
     /// The header row of `group` in `cells`, the rects the item context lists: the row the host's row closure returns
     /// for a key [`TrackGroup::find`] knows. Its fold disclosure (`<row key>.fold`) and name (`<row key>.name`) are
     /// focusable parts of the row, as a track's name and buttons are, and report in [`TrackEvent::group`]; its mute

@@ -1158,11 +1158,8 @@ pub struct ClipLane<'a> {
     /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
     #[prop]
     sweep_handles: bool,
-    /// Keep the body press in its original lane when the host previews a move on another track.
-    /// A track row also reports the move while only the pointer's height changes, so its host can
-    /// resolve a new destination without waiting for a horizontal edit or a release. When a grid
-    /// is active, its cell is chosen directly from the pointer before any frame rounding.
-    #[prop]
+    // TrackRow can report an initial preview separately from the gesture baseline.
+    // A standalone lane has just one event at drag start, so it keeps its resting edit.
     pub(super) live_moves: bool,
     /// Choose clips whose ordinary Draw or Selection edge drags change speed instead of trimming.
     /// The lane keeps its body tool, gain and fade handles and value lines. The choice is latched
