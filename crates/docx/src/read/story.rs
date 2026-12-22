@@ -67,13 +67,7 @@ enum Phase {
 /// a string.
 enum Item {
     Text(String),
-    Obj {
-        value: Box<InlineObject>,
-        /// This end was between visible pieces of a nested result, not at its trailing
-        /// edge. Compacting that result put it after the child's text, or before it for an
-        /// editable range.
-        interior_end: bool,
-    },
+    Obj(Box<InlineObject>),
 }
 
 struct FieldState {

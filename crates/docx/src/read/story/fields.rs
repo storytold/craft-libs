@@ -33,16 +33,15 @@ pub(super) fn shows_nothing(instr: &str) -> bool {
 /// A bookmark's, comment's, editable range's or content control's boundary in a field's result. It
 /// shows nothing, so its run properties aren't the result's. A nested field's boundaries don't count.
 fn is_result_marker(item: &Item) -> bool {
-    matches!(item, Item::Obj { value: o, .. } if o.is_marker() && !matches!(**o, InlineObject::FieldStart { .. } | InlineObject::FieldEnd))
+    matches!(item, Item::Obj(o) if o.is_marker() && !matches!(**o, InlineObject::FieldStart { .. } | InlineObject::FieldEnd))
 }
 
 /// Which pieces of the result should precede the compact field? Of those before the first
 /// visible one, keep an opening whose range ends partway through the text after the
-/// field, but don't move an independent end with it. Record interior ends even without a
-/// local start: an enclosing field may hold the start and see only the compacted child.
-/// Without a local start, an editable range's interior end precedes the field: the range
-/// must not grow over protected text.
-fn leading_markers(buf: &mut [(Item, CharProps)], first: usize, last: usize) -> Vec<bool> {
+/// field, but don't move an independent end with it. An end partway through the text whose
+/// start isn't in this result precedes the field: the range covers only a part of the field,
+/// and must not grow over the rest.
+fn leading_markers(buf: &[(Item, CharProps)], first: usize, last: usize) -> Vec<bool> {
     #[derive(PartialEq, Eq, Hash)]
     enum Range<'a> {
         Bookmark(&'a str),
@@ -53,9 +52,9 @@ fn leading_markers(buf: &mut [(Item, CharProps)], first: usize, last: usize) -> 
     before.resize(buf.len(), false);
     let mut open: std::collections::HashMap<Range, Vec<usize>> = std::collections::HashMap::new();
     let mut leading_end = false;
-    for (i, (item, _)) in buf.iter_mut().enumerate() {
-        let Item::Obj { value, interior_end } = item else { continue };
-        let (range, start) = match &**value {
+    for (i, (item, _)) in buf.iter().enumerate() {
+        let Item::Obj(o) = item else { continue };
+        let (range, start) = match &**o {
             InlineObject::BookmarkStart { name } => (Range::Bookmark(name), true),
             InlineObject::BookmarkEnd { name } => (Range::Bookmark(name), false),
             InlineObject::CommentStart { id } => (Range::Comment(*id), true),
@@ -70,13 +69,10 @@ fn leading_markers(buf: &mut [(Item, CharProps)], first: usize, last: usize) -> 
             // A comment or permission at this edge has a position even if collapsed.
             let paired = open.get_mut(&range).and_then(Vec::pop).is_some();
             leading_end |= !paired || !matches!(range, Range::Bookmark(_));
-        } else {
-            *interior_end |= i < last;
-            if *interior_end {
-                match open.get_mut(&range).and_then(Vec::pop) {
-                    Some(at) => before[at] = false,
-                    None => before[i] = matches!(range, Range::Permission(_)),
-                }
+        } else if i < last {
+            match open.get_mut(&range).and_then(Vec::pop) {
+                Some(at) => before[at] = false,
+                None => before[i] = true,
             }
         }
     }
@@ -179,8 +175,8 @@ impl Reader<'_> {
                     // A content control's start keeps its own formatting and its end takes that
                     // of the piece before it, as they read back: a link is written inside a
                     // control, never round its start.
-                    Item::Obj { value: o, .. } if matches!(**o, InlineObject::ControlStart { .. }) => {}
-                    Item::Obj { value: o, .. } if matches!(**o, InlineObject::ControlEnd) => p.link = before,
+                    Item::Obj(o) if matches!(**o, InlineObject::ControlStart { .. }) => {}
+                    Item::Obj(o) if matches!(**o, InlineObject::ControlEnd) => p.link = before,
                     _ => {
                         p.link.get_or_insert_with(|| target.clone());
                     }
@@ -188,7 +184,7 @@ impl Reader<'_> {
                 before = p.link.clone();
                 match it {
                     Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj { value, interior_end } => self.emit_result_obj(sc, pb, *value, &p, interior_end),
+                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
                 }
             }
             return;
@@ -210,11 +206,11 @@ impl Reader<'_> {
         let controlled_result = f.form.is_empty()
             && !shows_nothing(&f.instr)
             && f.buf.iter().any(|(item, _)| match item {
-                Item::Obj { value: o, .. } if matches!(**o, InlineObject::ControlStart { .. }) => {
+                Item::Obj(o) if matches!(**o, InlineObject::ControlStart { .. }) => {
                     control_depth += 1;
                     false
                 }
-                Item::Obj { value: o, .. } if matches!(**o, InlineObject::ControlEnd) => {
+                Item::Obj(o) if matches!(**o, InlineObject::ControlEnd) => {
                     match control_depth.checked_sub(1) {
                         Some(depth) => control_depth = depth,
                         None => ended_from_before = true,
@@ -222,7 +218,7 @@ impl Reader<'_> {
                     false
                 }
                 Item::Text(text) => (control_depth > 0 || ended_from_before) && !text.is_empty(),
-                Item::Obj { value: o, .. } => (control_depth > 0 || ended_from_before) && !o.is_marker(),
+                Item::Obj(o) => (control_depth > 0 || ended_from_before) && !o.is_marker(),
             });
         // A uniform result needs one formatting revision; a mix needs independent runs. Markers
         // aren't runs of the result.
@@ -236,7 +232,7 @@ impl Reader<'_> {
                 || mixed_format_changes
                 || clearing_break
                 || controlled_result
-                || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj { value: o, .. } if o.frame().is_some())))
+                || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
         {
             self.emit_obj(
                 sc,
@@ -247,7 +243,7 @@ impl Reader<'_> {
             for (it, p) in f.buf {
                 match it {
                     Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj { value, interior_end } => self.emit_result_obj(sc, pb, *value, &p, interior_end),
+                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
                 }
             }
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
@@ -260,7 +256,7 @@ impl Reader<'_> {
         for (i, (it, p)) in f.buf.iter().enumerate() {
             let text = match it {
                 Item::Text(t) => t.as_str(),
-                Item::Obj { value: o, .. } => o.plain_text(),
+                Item::Obj(o) => o.plain_text(),
             };
             if !text.is_empty() {
                 if result.is_empty() {
@@ -288,7 +284,7 @@ impl Reader<'_> {
         // an end at the next field's leading edge need not include that field's text.
         let props = props.clone();
         let mut pieces = f.buf;
-        let mut before = leading_markers(&mut pieces, first, last).into_iter();
+        let mut before = leading_markers(&pieces, first, last).into_iter();
         let leading = pieces.extract_if(.., |_| before.next().unwrap_or(false));
         self.emit_result_markers(sc, pb, leading);
         self.emit_obj(sc, pb, obj, &props);
@@ -297,8 +293,8 @@ impl Reader<'_> {
 
     fn emit_result_markers(&mut self, sc: &mut StoryCtx, pb: &mut PB, pieces: impl Iterator<Item = (Item, CharProps)>) {
         for (item, props) in pieces.filter(|(item, _)| is_result_marker(item)) {
-            if let Item::Obj { value, interior_end } = item {
-                self.emit_result_obj(sc, pb, *value, &props, interior_end);
+            if let Item::Obj(o) = item {
+                self.emit_obj(sc, pb, *o, &props);
             }
         }
     }
@@ -320,7 +316,7 @@ impl Reader<'_> {
             for (it, p) in f.buf.drain(..) {
                 match it {
                     Item::Text(t) => pb.push_text(&t, &p),
-                    Item::Obj { value: o, .. } => pb.push_obj(*o, &p),
+                    Item::Obj(o) => pb.push_obj(*o, &p),
                 }
             }
         }

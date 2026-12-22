@@ -507,10 +507,6 @@ impl Reader<'_> {
     }
 
     pub(super) fn emit_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
-        self.emit_result_obj(sc, pb, o, props, false);
-    }
-
-    pub(super) fn emit_result_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps, interior_end: bool) {
         // A full result drops what follows. A marker lost that way would leave its partner alone,
         // so the open fields spill first and the marker goes into the paragraph.
         if o.is_marker() && Self::marker_field(sc).and_then(|i| sc.fields.get(i)).is_some_and(|f| f.buf.len() >= MAX_RESULT) {
@@ -519,7 +515,7 @@ impl Reader<'_> {
         match sink(sc) {
             Some(f) => {
                 if f.phase == Phase::Result && f.buf.len() < MAX_RESULT {
-                    f.buf.push((Item::Obj { value: Box::new(o), interior_end }, props.clone()));
+                    f.buf.push((Item::Obj(Box::new(o)), props.clone()));
                 }
             }
             _ => pb.push_obj(o, props),
