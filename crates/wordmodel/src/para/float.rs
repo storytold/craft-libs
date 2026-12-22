@@ -171,8 +171,10 @@ pub struct PictureExtent {
 }
 
 impl PictureExtent {
-    /// The extent (EMUs) of a picture that is `w` by `h` points: `None` once its size changed,
-    /// however it was changed.
+    /// The extent (EMUs) of a picture that is `w` by `h` points: `None` while its size is another,
+    /// however it was changed. A size set on the picture's fields and then set back to exactly the
+    /// one read cannot be told from a size never changed, so the extent applies again; a resize
+    /// that must not bring it back goes through `InlineObject::set_size`, which drops it.
     pub fn of(self, w: f32, h: f32) -> Option<[u32; 2]> {
         (self.frame == [w, h]).then_some(self.emu)
     }
@@ -244,8 +246,9 @@ pub struct Float {
     /// is not in here: it follows from [`Float::rot`] (see [`Float::spin_pad`]).
     pub effect: [f32; 4],
     /// A DrawingML picture's own extent (`pic:spPr/a:xfrm/a:ext`) when the file gave one that
-    /// differs from the frame's (`wp:extent`), so a save writes both back. `None` when they agree
-    /// and from other formats.
+    /// differs from the frame's (`wp:extent`), so a save writes both back. `None` when they agree,
+    /// after `InlineObject::set_size` changed the size, and from other formats; unused while the
+    /// picture's size is not the one it was read for ([`PictureExtent::of`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture_extent: Option<PictureExtent>,
     /// Rotation clockwise about the object's centre, degrees (DrawingML `a:xfrm/@rot`). Offsets

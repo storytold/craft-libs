@@ -136,3 +136,19 @@ fn a_picture_whose_size_was_set_on_its_fields_is_saved_with_that_size_in_both_pl
     assert_ne!(frame, (1_270_000, 1_270_000));
     assert_eq!(extents(&craft_docx::write(&craft_docx::read(&saved).unwrap()).unwrap()), (frame, own));
 }
+
+#[test]
+fn a_picture_resized_and_then_sized_back_is_saved_with_that_size_in_both_places() {
+    let mut d = craft_docx::read(&docx((1_270_000, 1_270_000), (1_270_000, 635_000))).unwrap();
+    let before = d.clone();
+    let Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("no paragraph") };
+    let picture = p.objects.iter_mut().find(|o| matches!(o, InlineObject::Image { .. })).expect("the picture");
+    let (w, h, _) = picture.frame().expect("its size");
+    picture.set_size(w / 2.0, h / 2.0);
+    picture.set_size(w, h);
+    let (frame, own) = extents(&craft_docx::write(&d).unwrap());
+    assert_eq!(frame, (1_270_000, 1_270_000));
+    assert_eq!(own, frame);
+    // An undo puts the object back as it was, and its extent with it.
+    assert_eq!(extents(&craft_docx::write(&before).unwrap()), ((1_270_000, 1_270_000), (1_270_000, 635_000)));
+}

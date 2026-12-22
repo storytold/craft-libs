@@ -269,7 +269,9 @@ impl InlineObject {
     }
     /// Resize a drawing (a group's members scale with it; a canvas's keep their size and place). A
     /// side whose size changes loses a share of the page or a margin it had (`Float::rel_w`,
-    /// `Float::rel_h`), which would otherwise size it instead.
+    /// `Float::rel_h`), which would otherwise size it instead. A picture whose size changes loses
+    /// the extent of its own a file gave it (`Float::picture_extent`) for good; only restoring the
+    /// object as it was, as an undo does, brings it back.
     pub fn set_size(&mut self, nw: f32, nh: f32) {
         let old = self.frame().map(|(w, h, _)| (w, h));
         if let (Some((ow, oh)), Some(f)) = (old, self.float_mut()) {
@@ -278,6 +280,11 @@ impl InlineObject {
             }
             if oh != nh {
                 f.rel_h = None;
+            }
+            // The picture's own extent described the old size, and a later resize back to that
+            // size is still a size the user chose: it does not bring the extent back.
+            if (ow, oh) != (nw, nh) {
+                f.picture_extent = None;
             }
         }
         if let InlineObject::Image { w, h, .. }
