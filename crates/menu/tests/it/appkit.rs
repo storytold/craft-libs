@@ -2,7 +2,8 @@
 //! `craft_menu::mac::install`, read AppKit's menu bar back, update it in place, then choose items the ways AppKit
 //! can: a key equivalent (a real ⌘R key-down through `-[NSMenu performKeyEquivalent:]`) must reach egui as the key
 //! press it was, a click (`-[NSMenu performActionForItemAtIndex:]`) must come back from `take_clicks`, also when the
-//! click is ↩ inside the open menu, and a click made with ⌥ held on a row with an alternate runs the alternate.
+//! click is ↩ inside the open menu, and a click made with ⌥ held on a row with an alternate runs the alternate. A mixed
+//! item shows AppKit's dash.
 
 use super::sample;
 
@@ -12,7 +13,10 @@ pub(super) fn run() {
     use craft_ui::testing::Frames;
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventSubtype, NSEventType, NSMenu};
+    use objc2_app_kit::{
+        NSApplication, NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags,
+        NSEventSubtype, NSEventType, NSMenu,
+    };
     use objc2_foundation::{NSPoint, NSString};
 
     let Some(mtm) = MainThreadMarker::new() else {
@@ -189,6 +193,49 @@ pub(super) fn run() {
     dequeue(&other(NSEventModifierFlags::empty()));
     window.performActionForItemAtIndex(rows[1]);
     assert_eq!(pass(&mut menu, &mut frames).1, [CommandRef::new("doc.1")], "choosing the second row brings that document forward");
+
+    // View › Snap To while Snap is off: the checked entries, greyed or not, show the dash, the unchecked one nothing;
+    // with Snap on they show the check mark. The Window menu, which is rebuilt on its own, shows the dash too.
+    let snapping = |snap: bool, documents: usize| {
+        let mark = |id: &'static str, label: &'static str| if snap { Item::new(id, label).check(true) } else { Item::new(id, label).mixed() };
+        let mut bar = bar(documents);
+        for m in &mut bar.menus {
+            if m.role == MenuRole::View {
+                let entries = vec![
+                    mark("snap.guides", "Guides & Rulers").into(),
+                    mark("snap.grid", "Grid").enabled(false).into(),
+                    Item::new("snap.layers", "Layers").check(false).into(),
+                ];
+                m.children.push(Node::submenu("Snap To", entries));
+            }
+            if m.role == MenuRole::Window {
+                m.children.insert(0, mark("window.panels", "Panels").into());
+            }
+        }
+        mac_layout(&bar, &options)
+    };
+    let states = || {
+        let main = main_menu();
+        let snap_to = submenu(&submenu(&main, "View"), "Snap To");
+        let window = submenu(&main, "Window");
+        [(&snap_to, "Guides & Rulers"), (&snap_to, "Grid"), (&snap_to, "Layers"), (&window, "Panels")]
+            .map(|(menu, title)| menu.itemAtIndex(index(menu, title)).expect("the item").state())
+    };
+    let (on, off, dash) = (NSControlStateValueOn, NSControlStateValueOff, NSControlStateValueMixed);
+    menu.sync_with(&3_u64, || snapping(false, 2));
+    assert_eq!(states(), [dash, dash, off, dash], "Snap off: dashes for the checked entries");
+    // AppKit flips the item when it is chosen: the next sync brings the dash back.
+    let snap_to = submenu(&submenu(&main_menu(), "View"), "Snap To");
+    dequeue(&other(NSEventModifierFlags::empty()));
+    snap_to.performActionForItemAtIndex(index(&snap_to, "Guides & Rulers"));
+    assert_ne!(states()[0], dash, "choosing the item flipped it");
+    assert_eq!(pass(&mut menu, &mut frames).1, [CommandRef::new("snap.guides")], "the click");
+    menu.sync_with(&3_u64, || snapping(false, 2));
+    assert_eq!(states(), [dash, dash, off, dash], "the dash is back after the click");
+    menu.sync_with(&4_u64, || snapping(false, 3));
+    assert_eq!(states(), [dash, dash, off, dash], "a new document rebuilt the Window menu with its dash");
+    menu.sync_with(&5_u64, || snapping(true, 3));
+    assert_eq!(states(), [on, on, off, on], "Snap on: check marks");
 
     println!("mac_appkit: ok");
 }
