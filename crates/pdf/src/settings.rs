@@ -252,6 +252,8 @@ choice! {
         None = "none", "Don't include profiles";
         #[allow(missing_docs)]
         All = "all", "Include all profiles";
+        /// The RGB profile on RGB colours, and CMYK profiles only on the CMYK images that carry one.
+        RgbAndTaggedCmyk = "rgbAndTaggedCmyk", "Include all RGB and tagged CMYK profiles";
         #[allow(missing_docs)]
         Destination = "destination", "Include destination profile";
         #[allow(missing_docs)]

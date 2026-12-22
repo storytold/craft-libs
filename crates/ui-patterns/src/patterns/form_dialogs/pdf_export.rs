@@ -1,5 +1,6 @@
 //! `PdfExportDialog`: File > Save as PDF over [`craft_pdf::settings`].
 
+mod host;
 mod hosted;
 mod sections;
 mod summary;
@@ -8,13 +9,15 @@ mod words;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use self::host::{HostGate, HostLines, NoHost};
+pub use self::host::{PdfExportHost, PdfExportPart, PdfHostDifference};
 pub use self::hosted::{HostedPdfExport, PdfExportAnswer};
-pub use self::sections::{ArtboardChoice, PasswordSwitches};
-use self::sections::{SectionPresses, Sections};
+pub use self::sections::{ArtboardChoice, NO_FLATTENER, PasswordSwitches};
+use self::sections::{SectionPresses, Sections, field};
 pub(crate) use self::summary::check_range;
 pub use self::summary::differences;
-use self::summary::warning_lines;
 pub use self::summary::{RangeError, summary_text};
+use self::summary::{difference_lines, hosted_summary_text, warning_lines};
 pub use self::words::PdfExportWords;
 use super::SectionList;
 use super::dialog::{ResetFooter, ResetPick};
@@ -38,6 +41,7 @@ use craft_pdf::settings::{ColorMode, Compatibility, PdfPreset, PdfSettings, Prof
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
 use std::borrow::Cow;
+use std::cell::Cell;
 
 /// The Save PDF window's opening size in points, shared by every section.
 const OPEN_SIZE: Vec2 = Vec2::new(720.0, 620.0);
@@ -300,6 +304,8 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 ///   description go through `preset_draft`.
 /// - **Held OK.** With `hold_ok`, OK files its answer in the output's `held` and the dialog stays open until the host
 ///   sets `finish_held` or a `refusal`.
+/// - **The app's own settings.** A [`PdfExportHost`] (`host`) adds rows to the sections, draws the marks or the artboards
+///   itself, refuses OK, disables rows with a reason and adds its lines to the Summary.
 /// - **Result.** OK answers with [`PdfExportResult`]; the app asks for the file to write.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -378,6 +384,16 @@ pub struct PdfExportDialog<'a> {
     /// Whether OK is enabled.
     #[prop]
     ok_enabled: bool,
+    /// The app's own rows, checks and Summary lines.
+    #[prop]
+    host: Option<&'a mut dyn PdfExportHost>,
+    /// Whether the flattener select starts with a None row, which sets the preset [`NO_FLATTENER`]. Off by default.
+    #[prop]
+    flattener_none: bool,
+    /// Whether Profile inclusion offers `ProfileInclusion::RgbAndTaggedCmyk`. Off by default: the list then has it only
+    /// while the settings hold it.
+    #[prop]
+    rgb_and_tagged_cmyk: bool,
 }
 
 impl<'a> PdfExportDialog<'a> {
@@ -411,6 +427,9 @@ impl<'a> PdfExportDialog<'a> {
             finish_held: false,
             refusal: None,
             ok_enabled: true,
+            host: None,
+            flattener_none: false,
+            rgb_and_tagged_cmyk: false,
         }
     }
 
@@ -443,7 +462,17 @@ impl<'a> PdfExportDialog<'a> {
             finish_held,
             refusal,
             ok_enabled,
+            host,
+            flattener_none,
+            rgb_and_tagged_cmyk,
         } = self;
+        let mut no_host = NoHost;
+        let host: &mut dyn PdfExportHost = match host {
+            Some(host) => host,
+            None => &mut no_host,
+        };
+        // Whether the host's own rows differ from the chosen preset, which turns Reset on as an edited setting does.
+        let host_modified = Cell::new(false);
         let env = Env::of(ui);
         let words = env.words::<PdfExportWords>();
         let preset_words = env.words::<PresetWords>();
@@ -486,6 +515,7 @@ impl<'a> PdfExportDialog<'a> {
                 }
             })
             .on_reset(|cx| cx.memory::<Live>().reset())
+            .kept_edited(|_| host_modified.get())
             .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);
@@ -529,17 +559,18 @@ impl<'a> PdfExportDialog<'a> {
             let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
             let selected = live.preset.as_ref().and_then(|name| presets.iter().find(|preset| preset.name == *name));
             let reference = if editor { presets.iter().find(|preset| preset.name == default_name) } else { selected };
-            // Custom flattener options also mark the chosen preset as modified.
+            // Custom flattener options and the host's own rows also mark the chosen preset as modified.
             let modified = selected.is_some_and(|preset| {
                 let mut shown = work.clone();
                 shown.clear_passwords();
                 let mut base = preset.settings.clone();
                 base.clear_passwords();
-                shown != base || custom_flattener
+                shown != base || custom_flattener || host.modified(&preset.name)
             });
             let held = selected.filter(|_| !modified).map(|preset| preset.name.clone());
             let base = reference.map(|preset| preset.settings.clone()).unwrap_or_default();
             let preset_name = reference.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
+            let compared = reference.map(|preset| preset.name.as_str());
             let mut name_refused = false;
             // Preset, Standard and Compatibility line up.
             let mut standard_picked = false;
@@ -579,6 +610,7 @@ impl<'a> PdfExportDialog<'a> {
                         NamedPresetEvent::Apply(key) => {
                             if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
                                 *work = preset.settings.clone();
+                                host.preset_applied(&key, work);
                                 live.reset();
                                 live.preset = Some(key);
                             }
@@ -610,7 +642,8 @@ impl<'a> PdfExportDialog<'a> {
                     .iter()
                     .map(|standard| Entry::new(*standard, words.choice("standard", standard.id(), standard.label())))
                     .collect();
-                Field::new(words.standard.clone()).id_salt("standard").show(ui, |ui, _| {
+                let gate = HostGate::new(&*host, work);
+                field(ui, "standard", &words.standard, gate.row("standard", true), |ui| {
                     let chosen = Select::new(words.standard.clone(), Bind::given(work.standard), &standards).show(ui);
                     if let Some(next) = chosen.value().copied() {
                         work.standard = next;
@@ -622,7 +655,7 @@ impl<'a> PdfExportDialog<'a> {
                     .iter()
                     .map(|version| Entry::new(*version, Label::from(version.label())).enabled(allowed.allows(*version)))
                     .collect();
-                Field::new(words.compatibility.clone()).id_salt("compatibility").show(ui, |ui, _| {
+                field(ui, "compatibility", &words.compatibility, gate.row("compatibility", true), |ui| {
                     let chosen = Select::new(words.compatibility.clone(), Bind::given(work.compatibility), &versions).show(ui);
                     if let Some(next) = chosen.value().copied() {
                         work.compatibility = next;
@@ -637,10 +670,11 @@ impl<'a> PdfExportDialog<'a> {
             }
 
             // What the sections show of the checks.
+            let own_range = !host.replaces(PdfExportPart::Artboards);
             let range_error = |choice: &ArtboardChoice| -> Option<String> {
                 let text = choice.range.trim();
                 let count = artboard_count?;
-                if editor || art_bounds || !choice.range_only || text.is_empty() {
+                if editor || art_bounds || !own_range || !choice.range_only || text.is_empty() {
                     return None;
                 }
                 check_range(text, count).err().map(|error| words.range_error_text(text, count, &error))
@@ -648,7 +682,8 @@ impl<'a> PdfExportDialog<'a> {
             let settings_error =
                 |settings: &PdfSettings| settings.check(catalog).and_then(|()| settings.check_destination(catalog, color_mode)).err();
             let warnings = warning_lines(&words, work, catalog, host_warnings);
-            let changed = differences(&words, work, &base);
+            let host_lines = HostLines::of(&*host, work, compared);
+            let changed = difference_lines(&words, work, &base, &host_lines.differences);
             let range_text = range_error(&live.artboards);
 
             // The section list and the shown section.
@@ -683,6 +718,10 @@ impl<'a> PdfExportDialog<'a> {
                         pressed: &mut presses,
                         draft: if editor { Some(&mut draft) } else { None },
                         art_bounds,
+                        host: &mut *host,
+                        setting_lines: &host_lines.settings,
+                        flattener_none,
+                        rgb_and_tagged_cmyk,
                     }
                     .show(ui, section);
                 },
@@ -692,22 +731,28 @@ impl<'a> PdfExportDialog<'a> {
             live.switches = switches;
             live.bleed_linked = Some(linked);
             if presses.save_summary {
-                summary = Some(summary_text(&words, work, &base, &warnings));
+                summary = Some(hosted_summary_text(&words, work, &base, &HostLines::of(&*host, work, compared), &warnings));
             }
+            host_modified
+                .set(live.preset.as_deref().filter(|name| presets.iter().any(|preset| preset.name == *name)).is_some_and(|name| host.modified(name)));
 
-            // The failing check, under the sections, and the host's refusal of the held answer while the settings are
-            // the ones it refused.
+            // The failing checks, the settings' and the host's, under the sections, and the host's refusal of the held
+            // answer while the settings are the ones it refused.
             let error = settings_error(work);
             if let Some(error) = &error {
                 Notice::new(Tone::Bad, Label::from(words.error_text(error))).layout(NoticeLayout::Inline).show(ui);
             }
+            let host_error = host.check(work);
+            if let Some(reason) = &host_error {
+                Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
+            }
             if let Some((reason, _)) = refusal.as_ref().filter(|(_, refused)| *refused == *work) {
                 Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
             }
-            let blocked = error.is_some() || name_refused || range_error(&live.artboards).is_some();
+            let blocked = error.is_some() || host_error.is_some() || name_refused || range_error(&live.artboards).is_some();
             chosen = {
                 let range = live.artboards.range.trim();
-                if live.artboards.range_only && !range.is_empty() { PdfArtboards::Range(range.to_owned()) } else { PdfArtboards::All }
+                if own_range && live.artboards.range_only && !range.is_empty() { PdfArtboards::Range(range.to_owned()) } else { PdfArtboards::All }
             };
             if hold_ok {
                 latest = Some(work.clone());
@@ -718,6 +763,15 @@ impl<'a> PdfExportDialog<'a> {
         });
 
         let pick = footer.pick(shown.picked);
+        // Reset put the chosen preset's settings back after the body ran; one no longer listed changed nothing.
+        if pick == Some(ResetPick::Reset)
+            && let Some(name) = kept.as_ref().and_then(|kept| kept.preset.as_ref())
+            && let Some(preset) = presets.iter().find(|preset| preset.name == *name)
+        {
+            let mut settings = preset.settings.clone();
+            settings.clear_passwords();
+            host.preset_applied(&preset.name, &settings);
+        }
         if let Some(kept) = kept {
             keep_bound(&mut section_bind, kept.section);
             keep_bound(&mut preset_bind, kept.preset);

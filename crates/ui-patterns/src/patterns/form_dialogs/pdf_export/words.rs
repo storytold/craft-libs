@@ -140,6 +140,7 @@ craft_ui::words! {
         convert_preserve: "pdfExportDialog.convertPreserve" = "Convert to destination (preserve numbers)";
         no_profiles: "pdfExportDialog.noProfiles" = "Don't include profiles";
         all_profiles: "pdfExportDialog.allProfiles" = "Include all profiles";
+        rgb_and_tagged_cmyk_profiles: "pdfExportDialog.rgbAndTaggedCmykProfiles" = "Include all RGB and tagged CMYK profiles";
         destination_profile: "pdfExportDialog.destinationProfile" = "Include destination profile";
         tagged_profiles: "pdfExportDialog.taggedProfiles" = "Include tagged source profiles";
         preserve: "pdfExportDialog.preserve" = "Preserve";
@@ -231,6 +232,7 @@ impl PdfExportWords {
             ("profileInclusion", craft_pdf::settings::UNSET_CHOICE) => &self.profile_default,
             ("profileInclusion", "none") => &self.no_profiles,
             ("profileInclusion", "all") => &self.all_profiles,
+            ("profileInclusion", "rgbAndTaggedCmyk") => &self.rgb_and_tagged_cmyk_profiles,
             ("profileInclusion", "destination") => &self.destination_profile,
             ("profileInclusion", "taggedSource") => &self.tagged_profiles,
             ("overprint", "preserve") => &self.preserve,

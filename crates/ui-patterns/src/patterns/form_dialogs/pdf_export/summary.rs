@@ -1,6 +1,7 @@
 //! The Summary's list of options that differ from the chosen preset, and the artboard range.
 
 use super::PdfSection;
+use super::host::{HostLines, PdfHostDifference};
 use super::words::PdfExportWords;
 use crate::runtime::env::Label;
 use craft_pdf::settings::{Choice, ImageCompression, PdfSettings, ProfileCatalog, UNSET_CHOICE};
@@ -28,8 +29,20 @@ pub(super) fn warning_lines(words: &PdfExportWords, settings: &PdfSettings, cata
 /// The Summary's lines for `settings` against `base`, then the `warnings`, with LF line breaks (CR and CRLF in values
 /// become LF) and a final LF: what the Summary section shows and Save Summary… writes.
 pub fn summary_text(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings, warnings: &[String]) -> String {
+    hosted_summary_text(words, settings, base, &HostLines::default(), warnings)
+}
+
+/// [`summary_text`] with the host's lines: its settings first, its differences among the settings'.
+pub(super) fn hosted_summary_text(
+    words: &PdfExportWords,
+    settings: &PdfSettings,
+    base: &PdfSettings,
+    host: &HostLines,
+    warnings: &[String],
+) -> String {
+    let own = host.settings.iter().map(|(label, value)| words.difference.fill(&[("setting", label.as_str()), ("value", value.as_str())]));
     let mut text = String::new();
-    for line in differences(words, settings, base).iter().chain(warnings) {
+    for line in own.chain(difference_lines(words, settings, base, &host.differences)).chain(warnings.iter().cloned()) {
         text.push_str(&line.replace("\r\n", "\n").replace('\r', "\n"));
         text.push('\n');
     }
@@ -258,15 +271,30 @@ fn value_text(words: &PdfExportWords, shown: &Shown) -> String {
 /// One "Section › Setting: value" line for every setting of `settings` that differs from `base`, in the order of the
 /// sections. Passwords are never part of the comparison.
 pub fn differences(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings) -> Vec<String> {
+    difference_lines(words, settings, base, &[])
+}
+
+/// [`differences`] with the host's, which follow the settings' in each section.
+pub(super) fn difference_lines(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings, host: &[PdfHostDifference]) -> Vec<String> {
+    let own = changed(settings, base).into_iter().map(|(path, shown)| (section_of(path), option_label(words, path), value_text(words, &shown)));
+    let hosted = host.iter().map(|line| {
+        let setting = [line.section.title(words).as_str(), line.label.as_str()].join(words.path_separator.as_str());
+        (line.section, setting, line.value.clone())
+    });
+    let mut lines: Vec<(PdfSection, String, String)> = own.chain(hosted).collect();
+    lines.sort_by_key(|(section, ..)| *section);
+    lines.iter().map(|(_, setting, value)| words.difference.fill(&[("setting", setting.as_str()), ("value", value.as_str())])).collect()
+}
+
+/// The settings that differ between `settings` and `base`, by path, with their value in `settings`.
+fn changed(settings: &PdfSettings, base: &PdfSettings) -> Vec<(&'static str, Shown)> {
     let base = leaves(base);
-    let mut diff: Vec<(&'static str, Shown)> = leaves(settings)
-        .into_iter()
-        .filter(|(path, shown)| base.iter().find(|(other, _)| other == path).is_none_or(|(_, held)| held != shown))
-        .collect();
-    diff.sort_by_key(|(path, _)| section_of(path));
-    diff.iter()
-        .map(|(path, shown)| words.difference.fill(&[("setting", option_label(words, path).as_str()), ("value", value_text(words, shown).as_str())]))
-        .collect()
+    leaves(settings).into_iter().filter(|(path, shown)| base.iter().find(|(other, _)| other == path).is_none_or(|(_, held)| held != shown)).collect()
+}
+
+/// The paths of the settings that differ between `settings` and `base`.
+pub(super) fn changed_paths(settings: &PdfSettings, base: &PdfSettings) -> Vec<&'static str> {
+    changed(settings, base).into_iter().map(|(path, _)| path).collect()
 }
 
 /// Why an artboard range was refused.
