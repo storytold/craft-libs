@@ -479,3 +479,198 @@ fn a_row_enabled_while_the_menu_is_open_is_reached_and_runs() {
     assert_eq!(fixture.tree().focused_key(), target.node, "the focus is where the menu was opened");
     assert_eq!(*text.borrow(), "12", "the field's draft is committed");
 }
+
+/// How a menu is shown. In a popup its owner shows, the layer's outermost container is not the menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    /// `Menu::context`, by a right click.
+    Context,
+    /// `Menu::new`, by a press on its opener.
+    New,
+    /// `Menu::inline` in a popup its owner shows (a split button's body menu), by a click on the arrow.
+    Popup,
+    /// A menu of a menu bar, by a click on its title.
+    Bar,
+}
+
+/// The state of a menu's one row that can be enabled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Row {
+    Enabled,
+    Dimmed,
+    /// Dimmed with a reason to read, so it can take the focus.
+    Reason,
+    Gone,
+}
+
+/// What the user sends to an open menu.
+#[derive(Clone, Debug)]
+enum Sent {
+    Key(Key, Modifiers),
+    /// The letter of the row that is always dimmed, which is also an app shortcut.
+    Letter,
+    /// A clipboard event, as the platform sends it for its chord.
+    Clip(egui::Event),
+}
+
+/// The app's shortcut on the letter B.
+const BRUSH: &str = "holdsFocus.brush";
+
+/// A menu shown as `Shown` says, over a field, with a dimmed "Background" row and a "Rename" row in the state of `row`.
+struct ShownRig {
+    fixture: Fixture,
+    row: Rc<Cell<Row>>,
+    text: Rc<RefCell<String>>,
+    cancels: Rc<Cell<usize>>,
+}
+
+/// What a user meets after an input: where the focus is, whether the menu is open, the draft the field committed, the app
+/// commands that ran and the Escapes that reached the app.
+type Met = (String, bool, String, Vec<String>, usize);
+
+impl ShownRig {
+    fn new(shown: Shown, row: Row) -> ShownRig {
+        use craft_ui::buttons::SplitButton;
+        use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+        let row = Rc::new(Cell::new(row));
+        let (text, cancels) = (Rc::new(RefCell::new(String::new())), Rc::new(Cell::new(0_usize)));
+        let (now, held, seen) = (Rc::clone(&row), Rc::clone(&text), Rc::clone(&cancels));
+        let mut fixture = Fixture::new(move |ui| {
+            let now = now.get();
+            let rows = move |ui: &mut Ui| {
+                MenuItem::new("&Background").enabled(false).show(ui);
+                match now {
+                    Row::Enabled => MenuItem::new("&Rename"),
+                    Row::Dimmed => MenuItem::new("&Rename").enabled(false),
+                    Row::Reason => MenuItem::new("&Rename").disabled_reason("The default preset keeps its name"),
+                    Row::Gone => return,
+                }
+                .show(ui);
+            };
+            TextField::new("Pages", Bind::bound(&mut *held.borrow_mut()).policy(EditPolicy::OnCommit)).show(ui);
+            match shown {
+                Shown::Context => {
+                    let target = Button::new("Preset").show(ui);
+                    Menu::context("Preset menu", &target).show(ui, |ui, _| rows(ui));
+                }
+                Shown::New => {
+                    let target = Button::new("Preset").show(ui);
+                    Menu::new("Preset menu").opened_by(&target, Trigger::Press).show(ui, |ui, _| rows(ui));
+                }
+                Shown::Popup => {
+                    let _ = SplitButton::<u8>::body("Preset menu", move |ui, _| rows(ui)).arrow_label("Preset").show(ui);
+                }
+                Shown::Bar => {
+                    let other = MenuTitle::new("&Edit", |ui| {
+                        MenuItem::new("Undo").show(ui);
+                    });
+                    MenuBar::new("Main menu", vec![MenuTitle::new("&Preset menu", rows), other]).show(ui);
+                }
+            }
+            if with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel)) {
+                seen.set(seen.get() + 1);
+            }
+        });
+        let brush = CommandDef::new(BRUSH, "Brush", Scope::app()).with_default(Binding::parse("B").expect("the chord parses"));
+        let catalog = AppCatalog::new(vec![brush], 1).expect("the trial's catalog");
+        fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog)).settle();
+        ShownRig { fixture, row, text, cancels }
+    }
+
+    /// Opens the menu with the focus in the field, which holds a draft.
+    fn open(&mut self, shown: Shown) {
+        let pages = self.fixture.by_label("Pages").expect("the field is shown");
+        self.fixture.click(&pages).settle();
+        self.fixture.type_text("12").settle();
+        assert!(self.fixture.tree().focused_key() == pages.node && self.text.borrow().is_empty(), "{shown:?}: premise: the field holds a draft");
+        let opener = self.fixture.by_label(if shown == Shown::Bar { "Preset menu" } else { "Preset" }).expect("the opener is shown");
+        if shown == Shown::Context {
+            right_click(&mut self.fixture, opener.center());
+        } else {
+            self.fixture.click(&opener).settle();
+        }
+        let _ = self.met();
+    }
+
+    fn send(&mut self, sent: &Sent) {
+        match sent {
+            Sent::Key(key, mods) => self.fixture.key(*key, *mods),
+            Sent::Letter => self.fixture.type_key(Key::B, "b"),
+            Sent::Clip(event) => self.fixture.frame(vec![event.clone()]),
+        }
+        .settle();
+    }
+
+    fn met(&self) -> Met {
+        let focus = focus(&self.fixture, ("Preset menu", "Rename"), &["Pages", "Undo", "Preset", "Preset menu"]);
+        let fired = craft_ui::runtime::frame::take_output(self.fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+        (focus, self.fixture.by_label("Background").is_some(), self.text.borrow().clone(), fired, self.cancels.take())
+    }
+}
+
+/// However a menu is shown, every key and clipboard event does in a menu with no row to focus what it does in one with an
+/// enabled row: the menu had none as it opened, or its last one is dimmed or goes away while it has the focus.
+#[trial]
+fn every_key_does_in_a_menu_of_disabled_rows_what_it_does_with_an_enabled_row() {
+    let keys = [Key::Escape, Key::Enter, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Tab];
+    let clips = [egui::Event::Copy, egui::Event::Cut, egui::Event::Paste("text".to_owned())];
+    let mut inputs: Vec<Sent> = keys.into_iter().map(|key| Sent::Key(key, Modifiers::NONE)).collect();
+    inputs.push(Sent::Key(Key::Tab, Modifiers::SHIFT));
+    inputs.push(Sent::Letter);
+    inputs.extend(clips.into_iter().map(Sent::Clip));
+    for sent in inputs.iter().filter(|sent| !matches!(sent, Sent::Key(..))) {
+        let mut rig = ShownRig::new(Shown::Context, Row::Dimmed);
+        let _ = rig.met();
+        rig.send(sent);
+        assert!(!rig.met().3.is_empty(), "{sent:?}: premise: with no menu open and nothing focused it runs a command");
+    }
+    for shown in [Shown::Context, Shown::New, Shown::Popup, Shown::Bar] {
+        for sent in &inputs {
+            let run = |before: Row, after: Row| {
+                let mut rig = ShownRig::new(shown, before);
+                rig.open(shown);
+                rig.row.set(after);
+                rig.fixture.settle();
+                let role = focused_role(&rig.fixture);
+                let open = rig.met();
+                rig.send(sent);
+                let then = rig.met();
+                rig.send(&Sent::Key(Key::Escape, Modifiers::NONE));
+                (role, [open, then, rig.met()])
+            };
+            let (role, reference) = run(Row::Enabled, Row::Enabled);
+            assert_eq!(role, Some(Role::MENU_ITEM), "{shown:?}: premise: the focus is on the enabled row");
+            for (before, after) in [(Row::Dimmed, Row::Dimmed), (Row::Enabled, Row::Dimmed), (Row::Enabled, Row::Gone)] {
+                let case = format!("{shown:?}, {before:?} then {after:?}, {sent:?}");
+                let (role, met) = run(before, after);
+                assert_eq!(role, Some(Role::MENU), "{case}: the menu itself has the focus");
+                assert_eq!(met, reference, "{case}: while open, after the input, after an Escape");
+                assert_eq!(met[0], ("in Preset menu".to_owned(), true, "12".to_owned(), Vec::new(), 0), "{case}: while open");
+                assert!(met[1].3.is_empty() && met[1].4 == 0, "{case}: the input reaches nothing of the app's: {:?}", met[1]);
+            }
+        }
+    }
+}
+
+/// A row that can take the focus by now, enabled or dimmed with a reason to read, is reached by Up and by Down from the
+/// menu that had the focus in its place, however the menu is shown.
+#[trial]
+fn the_arrows_reach_a_row_that_can_take_the_focus_while_the_menu_is_open() {
+    for shown in [Shown::Context, Shown::New, Shown::Popup, Shown::Bar] {
+        for row in [Row::Enabled, Row::Reason] {
+            for key in [Key::ArrowDown, Key::ArrowUp] {
+                let case = format!("{shown:?}, {row:?}, {key:?}");
+                let mut rig = ShownRig::new(shown, Row::Dimmed);
+                rig.open(shown);
+                rig.row.set(row);
+                rig.fixture.settle();
+                assert_eq!(focused_role(&rig.fixture), Some(Role::MENU), "{case}: the menu keeps the focus");
+                rig.send(&Sent::Key(key, Modifiers::NONE));
+                let to = rig.fixture.by_label("Rename").expect("the menu is open").node;
+                assert_eq!(rig.fixture.tree().focused_key(), to, "{case}: the focus is on the row");
+                rig.send(&Sent::Key(Key::Escape, Modifiers::NONE));
+                assert!(rig.fixture.by_label("Rename").is_none(), "{case}: Escape closes the menu");
+            }
+        }
+    }
+}
