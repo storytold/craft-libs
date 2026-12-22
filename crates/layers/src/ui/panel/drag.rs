@@ -194,18 +194,20 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     if !reorderable(owner, group) {
         return None;
     }
-    let [moved] = mv.keys.as_slice() else { return None };
-    let Some((_, Some(from))) = moved.sub_row() else { return None };
+    // The items' indices, top first; a header stays where it is.
+    let rows: Vec<usize> = mv.keys.iter().map(|key| key.sub_row().and_then(|(_, index)| index)).collect::<Option<_>>()?;
+    let from = *rows.first()?;
     let in_group = |key: &LayerRowKey<K>| key.layer() == owner && key.sub_row().is_some_and(|(of, _)| of == group);
     // The group's first slot: after its header, or at its first item when it has none. The slots are counted among the
-    // group's items left once the moved one is taken out, top first.
+    // group's items left once the moved ones are taken out, top first.
     let first = remaining.iter().position(|&key| in_group(key))?;
     let headed = matches!(remaining[first].sub_row(), Some((_, None)));
     if to < first + usize::from(headed) {
         return None;
     }
     let slot = remaining[..to].iter().filter(|&&key| in_group(key) && matches!(key.sub_row(), Some((_, Some(_))))).count();
-    (slot != from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from, to: slot, copy: mv.copy }))
+    let stays = rows.iter().enumerate().all(|(n, &row)| row == slot + n);
+    (!stays || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from, rows, to: slot, copy: mv.copy }))
 }
 
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer

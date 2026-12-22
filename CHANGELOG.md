@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: several effects of one stack selected and dragged together
+
+- `SubRows::multi_select` lets an app select several items of a layer's effects, mask effects or Smart Filters. Shift
+  and Cmd/Ctrl clicks on an item, and the keys that extend or toggle, then report `LayerSelect::row` with the item's
+  layer and the modifiers, and the app extends or toggles its own selection. The flag is off by default, and such a pick
+  then reports layers only, as before.
+- `LayerSelection::sub_rows` holds the items selected besides `sub_row`. They are highlighted, dragged, stacked and
+  deleted with it.
+- `SubRowMove::rows` lists every moved item. `from` is the first of them, and `to` counts without them. A move of one
+  item reports the same `from` and `to` as before.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

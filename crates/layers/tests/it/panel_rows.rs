@@ -1,6 +1,6 @@
 //! `LayersPanel` rows the app reads back: the hovered layer, a Smart Filter row selected on its own, its Blending
 //! Options button, a frame's masks after its content thumbnail: linked and dragged by their own index, a header-less
-//! mask-effects group, and the glyph before a blend label.
+//! mask-effects group, sub-rows selected and dragged together, and the glyph before a blend label.
 
 use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
 use craft_layers::testing;
@@ -746,6 +746,99 @@ fn a_headless_mask_effects_group_lists_its_items_reorders_top_first_and_renames_
     let events = take(&app);
     let deleted: Vec<_> = events.iter().filter_map(|event| if let LayersEvent::Delete(rows) = event { Some(rows.clone()) } else { None }).collect();
     assert_eq!(deleted, [vec![LayerRowKey::MaskEffects(rust, Some(2))]], "the remove part deletes its own item: {events:?}");
+}
+
+/// A sub-row move: the rows moved, top first, and where the first of them lands.
+type Moved = (Vec<usize>, usize);
+
+/// A drag: the leading and the other selected items, the row dragged, the row dropped on and how far down it, and the
+/// move it makes.
+type Case = (usize, &'static [usize], &'static str, &'static str, f32, Option<Moved>);
+
+/// A selection event: its change, the sub-row it names, and whether Shift and Cmd are among its modifiers.
+type Pick = (SelectionChange<u32>, Option<LayerRowKey<u32>>, bool, bool);
+
+/// The sub-row moves among `events`.
+fn moved_rows(events: &[LayersEvent<u32>]) -> Vec<Moved> {
+    let moved = |event: &LayersEvent<u32>| match event {
+        LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) => Some((mv.rows.clone(), mv.to)),
+        _ => None,
+    };
+    events.iter().filter_map(moved).collect()
+}
+
+/// [`headless`] with several of its items selectable at once and the items `lead` and `others` selected.
+fn several(lead: usize, others: &[usize]) -> (FakeLayers, u32) {
+    let (mut tree, id) = headless();
+    tree.layer_mut(id).mask_effects.as_mut().expect("the mask's effects").multi_select = true;
+    tree.selection.sub_row = Some(LayerRowKey::MaskEffects(id, Some(lead)));
+    tree.selection.sub_rows = others.iter().map(|at| LayerRowKey::MaskEffects(id, Some(*at))).collect();
+    (tree, id)
+}
+
+/// Sub-rows selected together drag as one set, from any of them, and land next to each other at the slot counted
+/// without them, also when they are dropped on one of themselves. A set that would stay as it is reports no move, and
+/// a row outside the selection drags alone.
+#[trial]
+fn sub_rows_selected_together_drag_as_one_set() {
+    let cases: [Case; 6] = [
+        (0, &[2], "Edge Wear", "Noise", 0.8, Some((vec![0, 2], 1))),
+        (0, &[2], "Invert", "Noise", 0.2, Some((vec![0, 2], 0))),
+        (0, &[2], "Edge Wear", "Invert", 0.8, Some((vec![0, 2], 1))),
+        (1, &[0], "Noise", "Edge Wear", 0.2, None),
+        (1, &[0], "Noise", "Noise", 0.8, None),
+        (0, &[1], "Invert", "Edge Wear", 0.2, Some((vec![2], 0))),
+    ];
+    for (lead, others, from, onto, down, expected) in cases {
+        let (mut fixture, app) = rig(several(lead, others).0);
+        let (start, target) = (node(&fixture, from).center(), node(&fixture, onto).rect);
+        let end = Pos2::new(target.center().x, target.top() + target.height() * down);
+        take(&app);
+        fixture.drag_hold_at(start, end - start).release_at(end).idle(2);
+        assert_eq!(moved_rows(&take(&app)), Vec::from_iter(expected), "{lead} and {others:?} selected, {from} dropped on {onto}");
+    }
+}
+
+/// In a group of which several items may be selected, a pick that extends or toggles, by the pointer or the keys, names
+/// the item, its layer and how it picks; the stacking keys then move the items the app selected together. Without the
+/// flag a toggling click still reports the layer alone.
+#[trial]
+fn a_pick_that_extends_or_toggles_names_the_item_where_several_may_be_selected() {
+    let picks = |events: &[LayersEvent<u32>]| -> Vec<Pick> {
+        let pick = |event: &LayersEvent<u32>| match event {
+            LayersEvent::Select(select) => Some((select.change.clone(), select.row.clone(), select.mods.shift, select.mods.cmd)),
+            _ => None,
+        };
+        events.iter().filter_map(pick).collect()
+    };
+    let (tree, rust) = several(0, &[]);
+    let (mut fixture, app) = rig(tree);
+    let item = |at| LayerRowKey::MaskEffects(rust, Some(at));
+    for (mods, shift, cmd) in [(Modifiers::SHIFT, true, false), (Modifiers::COMMAND, false, true)] {
+        fixture.click(&node(&fixture, "Edge Wear")).idle(2);
+        take(&app);
+        let at = node(&fixture, "Invert").center();
+        fixture.hold(mods).click_at(at).idle(2);
+        fixture.hold(Modifiers::NONE).idle(1);
+        assert_eq!(picks(&take(&app)), [(SelectionChange::Set(vec![rust]), Some(item(2)), shift, cmd)], "a click with {mods:?}");
+    }
+
+    fixture.click(&node(&fixture, "Edge Wear")).idle(2);
+    take(&app);
+    fixture.key(Key::ArrowDown, Modifiers::SHIFT).idle(2);
+    assert_eq!(picks(&take(&app)), [(SelectionChange::Set(vec![rust]), Some(item(1)), true, false)], "Shift+Down extends to the next item");
+    app.borrow_mut().tree.selection.sub_rows = vec![item(0)];
+    fixture.settle();
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
+    assert_eq!(moved_rows(&take(&app)), [(vec![0, 1], 1)], "Send Backward moves both items one down");
+
+    let (tree, rust) = headless();
+    let (mut fixture, app) = rig(tree);
+    fixture.click(&node(&fixture, "Edge Wear")).idle(2);
+    take(&app);
+    let at = node(&fixture, "Invert").center();
+    fixture.hold(Modifiers::COMMAND).click_at(at).idle(2);
+    assert_eq!(picks(&take(&app)), [(SelectionChange::Toggle(rust), None, false, true)], "without the flag the layer toggles");
 }
 
 /// A host's row tint no theme paints: photocraft#18994's measured Yellow Panel Color on a hovered row, (148, 148, 76).

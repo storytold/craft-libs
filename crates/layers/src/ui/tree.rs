@@ -593,18 +593,22 @@ pub struct LayerSelection<Id> {
     /// An effects or Smart Filter row selected on its own (PhotoCraft's selected Smart Filter, which Delete removes):
     /// highlighted beside its layer's row and holding the lead. `None` when only layers are selected.
     pub sub_row: Option<LayerRowKey<Id>>,
+    /// The other rows selected together with `sub_row`, items of the same group of the same layer
+    /// ([`SubRows::multi_select`]): highlighted with it, and dragged, stacked and deleted as one set with it. Empty
+    /// when at most one is selected.
+    pub sub_rows: Vec<LayerRowKey<Id>>,
 }
 
 impl<Id> LayerSelection<Id> {
     /// The `layers` selected, `active` the one the property rows show, edits going to `target`.
     pub fn new(layers: Vec<Id>, active: Option<Id>, target: LayerPart) -> Self {
-        Self { layers, active, target, sub_row: None }
+        Self { layers, active, target, sub_row: None, sub_rows: Vec::new() }
     }
 }
 
 impl<Id> Default for LayerSelection<Id> {
     fn default() -> Self {
-        Self { layers: Vec::new(), active: None, target: LayerPart::Pixels, sub_row: None }
+        Self { layers: Vec::new(), active: None, target: LayerPart::Pixels, sub_row: None, sub_rows: Vec::new() }
     }
 }
 
@@ -698,17 +702,21 @@ pub struct SubRows {
     /// Whether the items drag within the group, which reports a
     /// [`LayerDrop::SubRows`](super::panel::LayerDrop::SubRows); a host that wants it sets the field.
     pub reorderable: bool,
+    /// Whether several items may be selected at once, which the app keeps in [`LayerSelection::sub_rows`]: a pick of an
+    /// item that extends or toggles then names the item ([`LayerSelect::row`](super::panel::LayerSelect::row)). Off, such
+    /// a pick selects layers only.
+    pub multi_select: bool,
 }
 
 impl SubRows {
-    /// A `header` row and its `items`; not reorderable.
+    /// A `header` row and its `items`; not reorderable, one item selected at a time.
     pub fn new(header: SubRow, items: Vec<SubRow>) -> Self {
-        Self { header: Some(header), items, reorderable: false }
+        Self { header: Some(header), items, reorderable: false, multi_select: false }
     }
 
-    /// A group of `items` with no header row; not reorderable.
+    /// A group of `items` with no header row; not reorderable, one item selected at a time.
     pub fn headless(items: Vec<SubRow>) -> Self {
-        Self { header: None, items, reorderable: false }
+        Self { header: None, items, reorderable: false, multi_select: false }
     }
 }
 

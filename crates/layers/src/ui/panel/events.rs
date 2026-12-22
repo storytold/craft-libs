@@ -262,8 +262,13 @@ pub struct LayerSelect<Id> {
     pub part: Option<LayerPart>,
     /// The effects or Smart Filter row a click, a right-click or a selection key picked, which the app may select on
     /// its own ([`LayerSelection::sub_row`](crate::ui::tree::LayerSelection::sub_row)); `None` on a layer row.
+    ///
+    /// In a group with [`SubRows::multi_select`](crate::ui::tree::SubRows::multi_select) a pick that extends or toggles
+    /// names its item too, with `change` a `Set` of the item's layer: the app extends its selection of items to the row
+    /// when `mods` has Shift, else toggles the row when it has Cmd. In other groups such a pick leaves this `None`.
     pub row: Option<LayerRowKey<Id>>,
-    /// The modifiers of the press that made the change; `Mods::NONE` from keys.
+    /// The modifiers of the press that made the change; `Mods::NONE` from keys, except on an item of a `multi_select`
+    /// group, where a key that extends gives Shift and one that toggles gives Cmd, as the click does.
     pub mods: Mods,
     /// A primary-button click on the row made the change. `false` for a key, a right-click, a marquee, an access
     /// action and a select the filter bar makes, so a host can act on a row click alone (photocraft#19671).
@@ -356,7 +361,7 @@ pub enum LayerPosition {
 pub enum LayerDrop<Id> {
     /// Layers moved or copied.
     Layers(LayerMove<Id>),
-    /// A Smart Filter moved within its stack.
+    /// Effects or Smart Filters moved within their stack.
     SubRows(SubRowMove<Id>),
     /// Effects or Smart Filters moved to another layer.
     Transfer(RowTransfer<Id>),
@@ -388,7 +393,7 @@ impl<Id> LayerMove<Id> {
     }
 }
 
-/// A Smart Filter moved within one layer's stack.
+/// Effects or Smart Filters moved within one layer's stack: one, or several selected together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SubRowMove<Id> {
@@ -396,9 +401,12 @@ pub struct SubRowMove<Id> {
     pub layer: Id,
     /// The stack.
     pub group: SubRowGroup,
-    /// The index it came from.
+    /// The index it came from; the first of `rows`.
     pub from: usize,
-    /// The index it lands at once it is taken out.
+    /// The indices of every moved item, top first. More than one only when the app reports several selected
+    /// ([`LayerSelection::sub_rows`](crate::ui::tree::LayerSelection::sub_rows)); they land next to each other.
+    pub rows: Vec<usize>,
+    /// The index the first of them lands at once they are all taken out.
     pub to: usize,
     /// Alt: copy instead of move.
     pub copy: bool,
@@ -407,7 +415,17 @@ pub struct SubRowMove<Id> {
 impl<Id> SubRowMove<Id> {
     /// The sub-row at `from` of `layer`'s `group` lands at `to`.
     pub fn new(layer: Id, group: SubRowGroup, from: usize, to: usize, copy: bool) -> Self {
-        Self { layer, group, from, to, copy }
+        Self { layer, group, from, rows: vec![from], to, copy }
+    }
+
+    /// The sub-rows at `from` and `others` of `layer`'s `group` land next to each other, the first at `to`.
+    #[must_use]
+    pub fn with_rows(mut self, others: impl IntoIterator<Item = usize>) -> Self {
+        self.rows.extend(others);
+        self.rows.sort_unstable();
+        self.rows.dedup();
+        self.from = self.rows.first().copied().unwrap_or(self.from);
+        self
     }
 }
 
