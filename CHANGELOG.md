@@ -15,6 +15,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
+### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
+
+- `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
+  footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
+  buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
+  was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
