@@ -82,6 +82,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forbidden_nukta_encoding_overrides_the_other_listed_encoding() {
+        let composed = "\u{095B}रा";
+        let decomposed = "ज\u{093C}रा";
+        for (listed, forbidden) in [(composed, decomposed), (decomposed, composed)] {
+            let dic = format!("4\n{listed}\n{forbidden}/F\nजरा\nघर\n");
+            let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &dic, &[]).unwrap();
+            assert!(!is_correct_with(&d, listed), "{listed:?}");
+            assert!(!is_correct_with(&d, forbidden), "{forbidden:?}");
+            assert!(!is_correct_with(&d, &format!("घर-{listed}")), "{listed:?}");
+            assert!(is_correct_with(&d, "जरा"));
+        }
+    }
+
+    #[test]
     fn dictionary_lookup_accepts_hindi_file_names() {
         let dir = std::env::temp_dir().join(format!("wordcraft-hi-aliases-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -157,18 +171,13 @@ mod tests {
         test_dict::install();
     }
 
-    /// With both forms of ज़रा (U+095B, or ज and the nukta) listed and one forbidden, the word is
-    /// wrong typed either way, also as a part of a hyphenated word; the plain जरा, a spelling of its
-    /// own, stays right.
+    /// A word listed with a joiner stays right when only its spelling without one is forbidden: the
+    /// joiner is no other form of a nukta letter.
     #[test]
-    fn forbidding_one_form_of_a_nukta_word_forbids_the_other_listed_one() {
-        for (listed, forbidden) in [("\u{095B}रा", "ज\u{093C}रा"), ("ज\u{093C}रा", "\u{095B}रा")] {
-            let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &format!("4\n{listed}\n{forbidden}/F\nजरा\nघर\n"), &[]).unwrap();
-            for w in [listed, forbidden, &format!("घर-{listed}")] {
-                assert!(!is_correct_with(&d, w), "{w:?} with {forbidden:?} forbidden");
-            }
-            assert!(is_correct_with(&d, "जरा"));
-        }
+    fn a_listed_joiner_spelling_is_not_forbidden_by_the_plain_one() {
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nक्\u{200D}षण\nक्षण/F\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "क्\u{200D}षण"));
+        assert!(!is_correct_with(&d, "क्षण"));
     }
 
     /// A loanword's nukta (`क़ ख़ ग़ ज़ फ़`) may be written or left out, whichever way the
