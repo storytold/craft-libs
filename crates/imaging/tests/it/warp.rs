@@ -2,13 +2,14 @@
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CanvasView, EditEvent};
+use craft_host::{AppInfo, Host};
 use craft_imaging::ui::warp::{
     CylinderValues, CylinderWarp, GUIDE_LINES_MAX, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpGrid, WarpGridChoice, WarpGuides,
     WarpGuidesShow, WarpMesh, WarpSplit, WarpStyleEntry,
 };
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -712,6 +713,76 @@ fn over_type_the_group_hides_split_greys_grid_and_lists_custom_greyed() {
     assert!(custom.iter().all(|key| tree.is_disabled_key(*key)), "and greyed");
     assert!(named("Arc").iter().any(|key| !tree.is_disabled_key(*key)), "a preset stays enabled");
     assert!(named("None").is_empty(), "None is not offered over type");
+}
+
+/// The group over an Arc at Bend 50 whose host keeps what lands, with numbers written as in `region`.
+fn kept_fields(region: &str) -> (Fixture, Rc<RefCell<WarpFieldValues>>) {
+    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag(region));
+    let host = Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build();
+    let mut start = WarpFieldValues::new("arc");
+    start.bend = 50.0;
+    let values = Rc::new(RefCell::new(start));
+    let kept = Rc::clone(&values);
+    let styles = [WarpStyleEntry::new("arc", "Arc").preset(true)];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut values = kept.borrow_mut();
+        for edit in WarpFields::new(&styles, values.clone()).show(ui).edits {
+            match edit {
+                WarpFieldsEdit::Bend(event) => values.bend = event.landed().copied().unwrap_or(values.bend),
+                WarpFieldsEdit::Horizontal(event) => values.horizontal = event.landed().copied().unwrap_or(values.horizontal),
+                WarpFieldsEdit::Vertical(event) => values.vertical_distortion = event.landed().copied().unwrap_or(values.vertical_distortion),
+                _ => {}
+            }
+        }
+    });
+    fixture.host(Arc::new(host)).settle();
+    (fixture, values)
+}
+
+/// The number field named `label`, with the text it shows.
+fn number_field(fixture: &Fixture, label: &str) -> (Target, String) {
+    let tree = fixture.tree();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| tree.name_of(field.node) == Some(label));
+    let field = field.unwrap_or_else(|| panic!("the {label} field"));
+    let text = tree.value_of(field.node).unwrap_or_default().to_owned();
+    (field, text)
+}
+
+#[trial]
+fn bend_and_the_distortions_keep_and_show_one_decimal() {
+    for (region, mark) in [("en-US", "."), ("de-DE", ",")] {
+        let (mut fixture, values) = kept_fields(region);
+        let names = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .iter()
+            .map(|field| fixture.tree().name_of(field.node).unwrap_or_default().to_owned())
+            .collect::<Vec<_>>();
+        let [bend, horizontal, vertical] = names.as_slice() else { panic!("three number fields, got {names:?}") };
+        for (name, start) in [(bend, "50.0"), (horizontal, "0.0"), (vertical, "0.0")] {
+            assert!(
+                number_field(&fixture, name).1.starts_with(&start.replace('.', mark)),
+                "{region}: {name} reads {:?}",
+                number_field(&fixture, name).1
+            );
+            for (typed, kept) in [("12.5", 12.5), ("-20.5", -20.5), ("12.34", 12.3), ("30", 30.0)] {
+                let (field, _) = number_field(&fixture, name);
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed.replace('.', mark)).key(Key::Enter, Modifiers::NONE).settle();
+                let held = values.borrow();
+                let got = if name == bend {
+                    held.bend
+                } else if name == horizontal {
+                    held.horizontal
+                } else {
+                    held.vertical_distortion
+                };
+                assert_eq!(got, kept, "{region}: {typed} typed into {name}");
+                let shown = number_field(&fixture, name).1;
+                assert!(shown.contains(&format!("{:.1}", kept.abs()).replace('.', mark)), "{region}: {name} holds {kept} and reads {shown:?}");
+            }
+        }
+    }
 }
 
 /// The bend handle over a bend that starts at 50: the handle sits 1.2 units above (190, 80) per unit of Bend, the
