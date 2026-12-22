@@ -408,6 +408,37 @@ fn with_shows_outside_a_picture_shows_between_artboards_and_a_checker_page_paint
     assert!(grids.iter().all(|mesh| mesh.vertices.iter().all(|vertex| quad.contains(vertex.pos))), "the grid lies inside the page's quad only");
 }
 
+/// The soft shadow a page bordered by `border` casts under the theme `theme`; `None` when it casts none.
+fn page_shadow(border: PageBorder, theme: &str) -> Option<egui::epaint::RectShape> {
+    let pages = [PageFrame::new(ZOOM_PAGE).fill(DataColor::new(Color32::WHITE))];
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), ZOOM_CENTRE, 1.0);
+        let _ = Canvas::new("Document").view(view).show(ui, |ui, body| Pasteboard::new("Pasteboard", &pages).border(border).show_at(ui, body.rect));
+    });
+    fixture.theme_id(craft_theme::ThemeId::parse(theme).expect("a theme id")).settle();
+    fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+        Shape::Rect(rect) if rect.blur_width > 0.0 => Some(rect),
+        _ => None,
+    })
+}
+
+#[trial]
+fn a_paper_shadow_is_shorter_and_fainter_than_a_drop_shadow() {
+    let shadow = |border| page_shadow(border, "craft.artcraft").unwrap_or_else(|| panic!("{border:?}: the page casts no soft shadow"));
+    let (paper, floating) = (shadow(PageBorder::PaperShadow), shadow(PageBorder::DropShadow));
+    let (near, far) = (paper.visual_bounding_rect(), floating.visual_bounding_rect());
+    assert!(near.bottom() < far.bottom() && near.right() < far.right(), "it ends closer to the page: {near:?} against {far:?}");
+    assert!(paper.fill.a() < floating.fill.a(), "it is fainter: {:?} against {:?}", paper.fill, floating.fill);
+}
+
+/// Classic's floating surfaces cast no shadow, and the tool palette's does not follow the theme.
+#[trial]
+fn a_page_casts_no_shadow_under_a_theme_whose_floating_surfaces_cast_none() {
+    for border in [PageBorder::DropShadow, PageBorder::PaperShadow] {
+        assert_eq!(page_shadow(border, "craft.classic"), None, "{border:?}");
+    }
+}
+
 /// Pages that touch, as artboards made with no spacing, paint every shadow before any page and every line edge after
 /// all of them, so neither a page's shadow nor its fill covers the page above it along the shared edge, in a level
 /// view and in a turned one.

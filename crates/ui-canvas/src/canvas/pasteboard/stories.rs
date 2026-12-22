@@ -42,7 +42,9 @@ fn view_values(data: &mut StoryData, rotation: f64) -> impl Fn(Rect, f32) -> Can
 
 /// The border round each page, from the story's `border` value.
 fn border_of(data: &mut StoryData, init: PageBorder) -> PageBorder {
-    *data.choice("border", init, &[("Drop shadow", PageBorder::DropShadow), ("Line", PageBorder::Line), ("None", PageBorder::None)])
+    let borders =
+        [("Drop shadow", PageBorder::DropShadow), ("Paper shadow", PageBorder::PaperShadow), ("Line", PageBorder::Line), ("None", PageBorder::None)];
+    *data.choice("border", init, &borders)
 }
 
 #[story(Pasteboard<'static>, covers = [Default], drive = Drive::Custom(click_first_name))]

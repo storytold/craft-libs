@@ -73,6 +73,9 @@ pub enum PageBorder {
     /// The floating surface's soft shadow, offset down; a plain offset copy of the page while the view is turned.
     #[default]
     DropShadow,
+    /// The tool palette's short, faint shadow, for paper that lies on the pasteboard; none under a theme whose floating
+    /// surfaces cast none.
+    PaperShadow,
     /// A thin line round the page.
     Line,
     /// No border.
@@ -174,7 +177,7 @@ pub struct PasteboardStyle {
     metrics: Metrics,
     /// The pasteboard unless the canvas sets a colour, before the pattern preference is applied.
     surround: SurroundLook,
-    /// A page's drop shadow: the floating surface's shadow alone, blurred under a page of an unturned view.
+    /// A page's shadow: the border's surface shadow alone, blurred under a page of an unturned view.
     shadow: SurfaceStyle,
     /// The shadow's colour and offset, for the plain offset copy under a page of a turned view.
     turned_shadow: StyleColor,
@@ -233,6 +236,7 @@ pub struct Pasteboard<'a> {
     common: Common,
     pages: &'a [PageFrame],
     /// The border round each page; a drop shadow by default.
+    #[style_key]
     #[prop]
     border: PageBorder,
     /// How the artboards' edges show the active one; the accent by default.
@@ -420,10 +424,12 @@ impl Component for Pasteboard<'_> {
     type Style = PasteboardStyle;
     type Output = PasteboardOutput;
 
-    fn style(cx: &StyleCx<'_>, _: PasteboardStyleKey) -> PasteboardStyle {
+    fn style(cx: &StyleCx<'_>, key: PasteboardStyleKey) -> PasteboardStyle {
         let tokens = cx.tokens;
         let color = &tokens.color;
-        let cast = cx.surface(SurfaceKind::Floating).shadow;
+        let floating = cx.surface(SurfaceKind::Floating).shadow;
+        // Classic's floating surfaces cast no shadow, so paper casts none there either.
+        let cast = if key.border == PageBorder::PaperShadow { floating.and(cx.surface(SurfaceKind::ToolPalette).shadow) } else { floating };
         let (ink, offset) =
             cast.map_or((Color32::TRANSPARENT, Vec2::ZERO), |cast| (cast.color, Vec2::new(f32::from(cast.offset[0]), f32::from(cast.offset[1]))));
         PasteboardStyle {
@@ -555,7 +561,7 @@ impl Component for Pasteboard<'_> {
         let shown = |page: &PageFrame| page.name.is_some() || bounds(&view.quad(page.rect)).intersects(view.rect);
         // Every shadow paints before any page, and every page before any line edge, so a page's shadow or fill does not
         // cover a neighboring page that touches or overlaps it.
-        if self.border == PageBorder::DropShadow {
+        if matches!(self.border, PageBorder::DropShadow | PageBorder::PaperShadow) {
             for page in self.pages.iter().filter(|page| shown(page)) {
                 let quad = view.quad(page.rect);
                 if aligned {
