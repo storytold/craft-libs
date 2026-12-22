@@ -2934,6 +2934,41 @@ fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
     }
 }
 
+/// The opt-in drops the unit from the alert's bounds only: the field still shows it.
+#[trial]
+fn an_alert_without_unit_names_bare_bounds_and_keeps_the_unit_beside_the_field() {
+    let labelled: fn(Param) -> Param = |row| row.unit_label("%");
+    let kind: fn(Param) -> Param = |row| row.unit(UnitKind::Percent);
+    for unit in [labelled, kind] {
+        let mut shown_texts = Vec::new();
+        for opt_in in [false, true] {
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let alert = Rc::new(RefCell::new(None));
+            let (shown, noted) = (Rc::clone(&values), Rc::clone(&alert));
+            let mut row = unit(Param::new("opacity", "Opacity", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 0)));
+            if opt_in {
+                row = row.alert_without_unit();
+            }
+            let mut fixture = Fixture::new(move |ui| {
+                let params = [row.clone(), Param::new("next", "Next", ParamKind::bool(false))];
+                let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+                if let Some(out) = out.out_of_range {
+                    *noted.borrow_mut() = Some(out);
+                }
+            });
+            fixture.settle();
+            let field = fixture.by_label("Opacity").expect("number field");
+            shown_texts.push(fixture.tree().value_of(field.node).map(str::to_owned));
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Tab, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().number("opacity"), Some(100.0));
+            let noted = alert.borrow();
+            let alert = noted.as_ref().expect("range alert");
+            assert_eq!(alert.unit.is_none() && alert.unit_kind.is_none(), opt_in);
+        }
+        assert_eq!(shown_texts[0], shown_texts[1], "the field shows the same text either way");
+    }
+}
+
 /// Display-only clamping must keep the real model value in every lifted gesture and the dialog's undo history.
 #[trial]
 fn a_clamped_number_captures_restores_and_undoes_the_stored_value() {
