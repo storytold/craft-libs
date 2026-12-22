@@ -1,99 +1,105 @@
-//! Generic repeated-word and spacing checks with Gujarati messages.
-//! No Gujarati-specific grammar or case rules are inferred.
+//! Generic repeated-word and spacing checks, shared with the other languages proofed by their
+//! script, with Gujarati messages. No Gujarati-specific grammar or case rules are inferred.
 
-use crate::{Issue, IssueKind, ProofLang, words};
+use crate::script_checks::Rules;
+use crate::{Issue, ProofLang};
 
-fn issue(start: usize, end: usize, message: String, suggestions: Vec<String>) -> Issue {
-    Issue { start, end, kind: IssueKind::Grammar, message, suggestions, lang: ProofLang::Gu }
-}
-
-/// Checks `text` for repeated words and spacing problems, with Gujarati messages.
+/// Checks `text` for repeated words, spacing problems and vowel letters typed in parts
+/// (`અ` + `ા` for `આ`), with Gujarati messages.
 pub fn check(text: &str) -> Vec<Issue> {
-    let mut issues = Vec::new();
-    repeated_words(text, &words(text), &mut issues);
-    spaces(text, &mut issues);
-    issues.sort_by_key(|i| (i.start, i.end));
-    issues
+    crate::script_checks::check(text, &RULES)
 }
 
-/// Words Gujarati repeats on purpose (`હા હા`, `ના ના`, `ધીમે ધીમે`, `સાચે સાચે`).
-const ALLOWED_REPEATS: &[&str] = &["હા", "ના", "ધીમે", "જલ્દી", "વારંવાર", "સાચે", "રોજે", "ખરેખર", "જરા", "થોડું", "સાથે", "પાસે"];
+const RULES: Rules = Rules {
+    lang: ProofLang::Gu,
+    script: &super::SCRIPT,
+    in_parts: Some(&crate::vowel_letters::InParts {
+        sequences: crate::vowel_letters::GUJARATI, message: "સ્વર ભાગોમાં લખાયો છે"
+    }),
+    repeated_word: "પુનરાવર્તિત શબ્દ",
+    space_before_punctuation: "વિરામચિહ્ન પહેલાં જગ્યા",
+    double_space: "બેવડી જગ્યા",
+    flag_repeat,
+};
 
-fn is_digit(c: char) -> bool {
-    c.is_ascii_digit() || ('\u{0AE6}'..='\u{0AEF}').contains(&c)
-}
+/// Gujarati doubles words on purpose all the time (`ધીરે ધીરે`, `ઘર ઘર`, `નાના નાના`, `ના ના`),
+/// so a doubled Gujarati word is flagged only when it is one of these postpositions, auxiliaries
+/// and conjunctions, which are never doubled on purpose (`છે છે`, `અને અને`). A doubled word in
+/// another script is flagged as in the other languages.
+const NEVER_DOUBLED: &[&str] = &[
+    "નો",
+    "ની",
+    "નું",
+    "નાં",
+    "માં",
+    "થી",
+    "ને",
+    "પર",
+    "સુધી",
+    "માટે",
+    "છે",
+    "છો",
+    "છીએ",
+    "છું",
+    "હતો",
+    "હતી",
+    "હતું",
+    "હતા",
+    "અને",
+    "કે",
+    "અથવા",
+    "તથા",
+    "પણ",
+    "પરંતુ",
+    "કિંતુ",
+    "કિન્તુ",
+];
 
-fn repeated_words(text: &str, ws: &[(usize, usize)], v: &mut Vec<Issue>) {
-    for pair in ws.windows(2) {
-        let [(a0, b0), (a1, b1)] = pair else { continue };
-        let (Some(w0), Some(w1), Some(gap)) = (text.get(*a0..*b0), text.get(*a1..*b1), text.get(*b0..*a1)) else { continue };
-        if !gap.is_empty()
-            && gap.chars().all(char::is_whitespace)
-            && w0.chars().all(|c| c.is_alphabetic() || (super::is_gujarati_char(c) && !c.is_numeric()))
-            && w0 == w1
-            && !ALLOWED_REPEATS.contains(&w0)
-        {
-            v.push(issue(*a0, *b1, format!("પુનરાવર્તિત શબ્દ: “{w1}”"), vec![w0.to_string()]));
-        }
-    }
-}
-
-fn spaces(text: &str, v: &mut Vec<Issue>) {
-    for (i, c) in text.char_indices() {
-        if c != ' ' {
-            continue;
-        }
-        let rest = text.get(i + 1..).unwrap_or("");
-        let mut it = rest.chars();
-        let Some(p) = it.next() else { continue };
-        let after = it.next();
-        // A ratio/score keeps the spaces in digit-space-colon-space-digit (ASCII or Gujarati digits).
-        let ratio = p == ':'
-            && text.get(..i).and_then(|before| before.chars().next_back()).is_some_and(is_digit)
-            && after == Some(' ')
-            && it.next().is_some_and(is_digit);
-        let flag = !ratio
-            && match p {
-                ',' => true,
-                ';' => !matches!(after, Some(')' | '(' | '-' | 'P' | 'D')),
-                '.' => !matches!(after, Some('.')) && !after.is_some_and(|a| a.is_ascii_digit()),
-                ':' | '!' | '?' => after.is_none_or(|a| a.is_whitespace() || matches!(a, '"' | '”' | '’' | '!' | '?')),
-                _ => false,
-            };
-        if flag {
-            v.push(issue(i, i + 1 + p.len_utf8(), "વિરામચિહ્ન પહેલાં જગ્યા".into(), vec![p.to_string()]));
-        }
-    }
-    for run in crate::space_runs(text) {
-        v.push(issue(run.start, run.end, "બેવડી જગ્યા".into(), vec![" ".into()]));
-    }
+fn flag_repeat(w: &str) -> bool {
+    !w.chars().any(super::is_gujarati_char) || NEVER_DOUBLED.contains(&w)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IssueKind;
 
     #[test]
     fn intentional_repeats_are_fine() {
-        for text in ["હા હા, હું આવીશ.", "ના ના, આ નથી.", "ધીમે ધીમે ચાલ.", "સાચે સાચે બોલ."]
-        {
+        for text in [
+            "હા હા, હું આવીશ.",
+            "ના ના, આ નથી.",
+            "ધીમે ધીમે ચાલ.",
+            "સાચે સાચે બોલ.",
+            "ઘર ઘર દીવા થયા.",
+            "બધે બધે ફર્યો.",
+            "નાના નાના બાળકો",
+            "ધીરે ધીરે ચાલો.",
+            "જુદા જુદા રંગ",
+            "કોઈ કોઈ વાર",
+        ] {
             assert!(check(text).is_empty(), "{text}: {:?}", check(text));
         }
-        assert_eq!(check("પુસ્તક પુસ્તક છે.").len(), 1);
+        for text in ["આ સાચું છે છે.", "રામ અને અને સીતા", "ઘર માં માં ગયો."] {
+            assert_eq!(check(text).len(), 1, "{text}");
+        }
         assert!(check("1 1").is_empty());
         assert!(check("૧ ૧").is_empty());
     }
 
     #[test]
     fn repeated_words_and_spaces_have_gujarati_messages() {
-        let text = "ઘર ઘર ,  શાળા.";
+        let text = "આ ઘર છે છે ,  શાળા.";
         let issues = check(text);
         assert_eq!(issues.len(), 3, "{issues:?}");
-        assert_eq!(issues[0].message, "પુનરાવર્તિત શબ્દ: “ઘર”");
-        assert_eq!(issues[0].suggestions, ["ઘર"]);
+        assert_eq!(issues[0].message, "પુનરાવર્તિત શબ્દ: “છે”");
+        assert_eq!(issues[0].suggestions, ["છે"]);
+        assert_eq!(&text[issues[0].start..issues[0].end], "છે છે");
         assert!(issues.iter().any(|i| i.message == "વિરામચિહ્ન પહેલાં જગ્યા" && &text[i.start..i.end] == " ,"));
         assert!(issues.iter().any(|i| i.message == "બેવડી જગ્યા"));
         assert!(issues.iter().all(|i| i.lang == ProofLang::Gu && i.kind == IssueKind::Grammar));
+        // Latin words doubled inside Gujarati text are still flagged.
+        assert_eq!(check("આ the the છે").len(), 1);
     }
 
     #[test]

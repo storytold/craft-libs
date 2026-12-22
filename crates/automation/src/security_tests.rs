@@ -61,6 +61,34 @@ fn the_one_frame_token_auth_still_authenticates() {
     assert_eq!(repeat_auth_reply("not json"), None);
 }
 
+// An app may serve any printable token it accepts, not only the hex form this module makes: such a
+// token authenticates as given, in one frame or through the challenge, and a wrong token of its
+// length, or the token in another case, does not.
+#[trial]
+fn a_printable_token_authenticates_only_as_given() {
+    let token = "Tc-control_Token.20!";
+    assert!(!is_hex256(token));
+    assert!(one_frame(&auth_line(token), token).1, "the token as given authenticates");
+    let (lower, upper) = (token.to_ascii_lowercase(), token.to_ascii_uppercase());
+    for supplied in ["Tc-control_Token.21!", lower.as_str(), upper.as_str()] {
+        assert_eq!(supplied.len(), token.len());
+        assert!(!one_frame(&auth_line(supplied), token).1, "{supplied} is refused");
+    }
+    assert!(!token_matches("", ""), "an empty server token matches nothing");
+
+    let client_nonce = generate_nonce().unwrap();
+    let proved = |held: &str| {
+        let mut server = ServerHandshake::new();
+        let (reply, step) = server.reply(&challenge_line(&client_nonce), token);
+        assert_eq!(step, AuthStep::Challenged, "{reply}");
+        let server_nonce = reply["result"]["serverNonce"].as_str().unwrap().to_owned();
+        let proof = handshake_proof(held, ProofRole::Client, &client_nonce, &server_nonce).unwrap();
+        server.reply(&proof_line(&proof), token).1 == AuthStep::Authenticated
+    };
+    assert!(proved(token), "a proof keyed by the token authenticates");
+    assert!(!proved(&lower), "a proof keyed by the token in another case does not");
+}
+
 // A client proves it holds the token, and learns that the server does, without the token crossing
 // the wire.
 #[trial]
@@ -113,6 +141,22 @@ fn challenge_authentication_refuses_a_wrong_or_missing_proof() {
         assert_eq!(step, AuthStep::Rejected, "{nonce}: {reply}");
         assert!(reply.get("result").is_none());
     }
+}
+
+// A missing token never causes this policy to create a file.
+#[trial]
+fn given_server_token_never_generates_or_writes() {
+    assert_eq!(given_server_token(Some(&TOKEN.to_uppercase()), None).unwrap(), TOKEN);
+    assert!(given_server_token(Some("bad"), None).is_err());
+    assert!(given_server_token(None, None).is_err());
+    let dir = scratch_dir("given-token");
+    let file = dir.join("token");
+    assert!(given_server_token(None, Some(&file)).is_err());
+    assert!(!file.exists());
+    let created = server_token(None, Some(&file)).unwrap();
+    assert_eq!(given_server_token(None, Some(&file)).unwrap(), created);
+    assert!(given_server_token(Some(TOKEN), Some(&file)).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // Tokens are 64 lower-case hex; a file token is trimmed; both supplied is a conflict.
@@ -170,6 +214,37 @@ fn server_token_sources_and_validation() {
     );
 }
 
+// An unauthenticated connection's reads succeed while its deadline is ahead, however much it sends, and fail once the
+// deadline has passed even with input waiting; after `authenticated` the deadline no longer applies.
+#[trial]
+fn the_authentication_deadline_holds_whatever_the_client_sends() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let start = Instant::now();
+    let at = std::sync::Arc::new(std::sync::Mutex::new(start));
+    let read_at = std::sync::Arc::clone(&at);
+    let clock: DeadlineClock = std::sync::Arc::new(move || *read_at.lock().unwrap());
+    let mut stream = AuthDeadlineStream::with_clock(server.try_clone().unwrap(), Duration::from_secs(10), clock);
+    let mut byte = [0];
+    // Blank lines and partial frames, each read while the deadline is ahead.
+    for (step, sent) in [b"\n", b" ", b"{", b"\n"].into_iter().enumerate() {
+        *at.lock().unwrap() = start + Duration::from_secs(3 * step as u64);
+        client.write_all(sent).unwrap();
+        assert_eq!(stream.read(&mut byte).unwrap(), 1, "read {step} is before the deadline");
+    }
+    *at.lock().unwrap() = start + Duration::from_secs(10);
+    client.write_all(b"\n").unwrap();
+    let late = stream.read(&mut byte).unwrap_err();
+    assert_eq!(late.kind(), std::io::ErrorKind::TimedOut, "the input sent did not move the deadline: {late}");
+
+    stream.authenticated().unwrap();
+    *at.lock().unwrap() = start + Duration::from_secs(60);
+    assert_eq!(stream.read(&mut byte).unwrap(), 1, "an authenticated connection reads past the deadline");
+}
+
 // A token file create that runs out of time fails with its own error, even when it left a file at
 // the path: that file is not read as another process's. A create that another process beat to the
 // path reads that process's token.
@@ -189,5 +264,17 @@ fn a_token_file_create_that_runs_out_of_time_is_an_error() {
         Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists"))
     };
     assert_eq!(server_token_with(None, Some(&file), beaten).unwrap(), TOKEN);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[trial]
+fn a_token_file_failure_retains_its_io_kind_without_changing_the_public_error() {
+    let dir = scratch_dir("token-error-kind");
+    for kind in [std::io::ErrorKind::TimedOut, std::io::ErrorKind::PermissionDenied] {
+        let file = dir.join(format!("{kind:?}"));
+        let error = server_token_classified_with(None, Some(&file), |_, _| Err(std::io::Error::new(kind, "token create failed"))).unwrap_err();
+        assert_eq!(error.kind, Some(kind));
+        assert_eq!(error.error, AutomationError::Io("token create failed".into()));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
