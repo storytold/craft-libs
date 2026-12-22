@@ -285,6 +285,12 @@ impl SecurityHandler {
         !self.key.is_empty()
     }
 
+    /// Whether embedded files use a crypt filter other than the one of the other streams, so that which streams are
+    /// embedded files matters.
+    pub(crate) fn embedded_files_differ(&self) -> bool {
+        !self.dict.ef_f.is_empty() && self.dict.ef_f != self.dict.stm_f
+    }
+
     /// Whether data of `kind` is encrypted, so that reading it needs the file key.
     pub fn decrypts(&self, kind: StreamKind) -> bool {
         self.method(Some(kind)) != Method::Identity

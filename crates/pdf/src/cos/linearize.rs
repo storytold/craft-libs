@@ -38,8 +38,8 @@ use crate::cos::CosError;
 use crate::cos::document::Document;
 use crate::cos::object::{Dict, ObjRef, Object, Stream};
 use crate::cos::writer::{
-    SaveOptions, collect_refs, defines_unsupported, full_save_order, full_save_trailer, keyless_check, prepared, renumber, stamp_mod_date,
-    unsupported_stream, write_dict, write_indirect, written_object,
+    SaveOptions, collect_refs, defines_unsupported, full_save_order, full_save_trailer, keyless_check, keyless_stream_check, prepared, renumber,
+    stamp_mod_date, unsupported_stream, write_dict, write_indirect, written_object,
 };
 
 /// Catalog entries whose objects opening the document needs, followed in full: they go with the
@@ -125,6 +125,9 @@ pub fn write_linearized(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, C
     for (i, (r, is_stream)) in order.iter().enumerate() {
         let o = written_object(&mut reader, *r, *is_stream, kept.get_mut(i).and_then(Option::take))?;
         let document = &reader.document;
+        if let Object::Stream(s) = &*o {
+            keyless_stream_check(document, r.num, s)?;
+        }
         if let Object::Stream(s) = &*o
             && document.security().is_some_and(|h| h.has_key() && defines_unsupported(h))
             && document.reads_as_stored(s)
