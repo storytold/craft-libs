@@ -11,9 +11,9 @@
 //!
 //! The codecs themselves are `craft-stream-codecs`, re-exported here; this module adds Flate,
 //! the chain (stage order, limits across stages, strict and tolerant decoding) and its
-//! accounting. 1-bit samples can be encoded as CCITT Group 4 ([`encode_g4`]) or lossless JBIG2
-//! ([`encode_jbig2`]), a group of images sharing their marks through `/JBIG2Globals`
-//! ([`encode_jbig2_shared`]).
+//! accounting. 1-bit samples can be encoded as CCITT Group 4 ([`encode_g4`]), CCITT Group 3
+//! one-dimensional ([`encode_g3`]) or lossless JBIG2 ([`encode_jbig2`]), a group of images
+//! sharing their marks through `/JBIG2Globals` ([`encode_jbig2_shared`]).
 //!
 //! Every decoder is bounded by a caller-supplied `max_output` (decompression-bomb
 //! defence) and never panics on malformed input.
@@ -24,7 +24,7 @@ use std::borrow::Cow;
 
 pub use craft_stream_codecs::{
     CcittParams, CodecError as FilterError, MAX_CCITT_COLUMNS, MAX_G4_COLUMNS, MAX_JBIG2_COLUMNS, MAX_JBIG2_PIXELS, Params, SharedJbig2,
-    decode_ccitt_within, decode_jbig2_within, encode_g4, encode_jbig2, encode_jbig2_generic, encode_jbig2_shared,
+    decode_ccitt_within, decode_jbig2_within, encode_g3, encode_g4, encode_jbig2, encode_jbig2_generic, encode_jbig2_shared,
 };
 use craft_stream_codecs::{Failure, Step, pay};
 use craft_stream_codecs::{ascii85, asciihex, lzw, predictor, runlength};

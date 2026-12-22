@@ -6,7 +6,8 @@ across stages, Flate, accounting) belongs to `craft-pdf`, which builds on this c
 reader can use the same LZW, predictor, CCITT and JBIG2 code.
 
 - **Licence:** MIT OR Apache-2.0. Written from ISO 32000-2 §7.4, TIFF 6.0 §14 (predictor 2) and
-  RFC 2083 §6 (PNG filters). CCITT Group 4 encoding (ITU-T T.6) is the `fax` crate's (MIT). CCITT
+  RFC 2083 §6 (PNG filters). CCITT Group 4 encoding (ITU-T T.6) is the `fax` crate's (MIT), and
+  one-dimensional Group 3 encoding (T.4) is written here on that crate's code tables. CCITT
   decoding (T.4 and T.6) is `hayro-ccitt`'s (MIT OR Apache-2.0), bounded here: this crate has
   no CCITT decoder of its own. JBIG2 decoding is `hayro-jbig2`'s (MIT OR Apache-2.0), bounded
   here the same way. JBIG2 encoding
@@ -35,6 +36,7 @@ predictor::decode(&params, data, name, rows) -> Step; predictor::encode(&params,
 pub struct CcittParams { k, columns, rows, end_of_line, encoded_byte_align, end_of_block, black_is_1 }
 decode_ccitt_within(data, &params, max_rows, work: &mut u64) -> Result<Vec<u8>, CodecError>
 encode_g4(data, columns, rows) -> Result<Vec<u8>, CodecError>
+encode_g3(data, columns, rows) -> Result<Vec<u8>, CodecError>
 
 decode_jbig2_within(data, globals, columns, rows, max, work: &mut u64) -> Result<Vec<u8>, CodecError>
 encode_jbig2_generic(data, columns, rows) -> Result<Vec<u8>, CodecError>
@@ -55,7 +57,7 @@ each row on a new byte.
 | ASCIIHex | white space ignored, odd digit padded with 0, `>` ends (optional), other characters are `Corrupt` | upper case, newline every 64 digits, `>` |
 | ASCII85 | `<~` prefix, `z`, white space, `~>` (or bare `~`, or none), final partial group; `z` inside a group, a 1-character final group, overflow or bad characters are `Corrupt` | `z` for zero groups, newline every 75 characters, `~>` |
 | RunLength | 0–127 literal, 129–255 repeat, 128 ends (optional); a truncated run is `Corrupt` | runs of 2 or more repeat, literals up to 128, 128 |
-| CCITT fax | Group 3 (1-D and 2-D) and Group 4 through `hayro-ccitt`, as rows of 1-bit samples, black 0 unless `black_is_1`, at most `max_rows` rows (fewer with `rows`), the rows before any damage, up to `MAX_CCITT_COLUMNS` (1,048,576) samples a row; the rows are paid for from `work` before they are decoded | `encode_g4`: Group 4 with an end-of-block mark, 0 bits coded black; up to `MAX_G4_COLUMNS` (32,767) samples a row |
+| CCITT fax | Group 3 (1-D and 2-D) and Group 4 through `hayro-ccitt`, as rows of 1-bit samples, black 0 unless `black_is_1`, at most `max_rows` rows (fewer with `rows`), the rows before any damage, up to `MAX_CCITT_COLUMNS` (1,048,576) samples a row; the rows are paid for from `work` before they are decoded | `encode_g4`: Group 4 with an end-of-block mark, 0 bits coded black; up to `MAX_G4_COLUMNS` (32,767) samples a row. `encode_g3`: one-dimensional Group 3 (`/K 0`) without end-of-line codes or byte alignment, ended by an RTC, 0 bits coded black; up to `MAX_CCITT_COLUMNS` samples a row |
 | JBIG2 | `decode_jbig2_within`: the embedded organisation through `hayro-jbig2`, with the decoded globals if any, as rows of 1-bit samples, black 0; the page has to be `columns` × `rows`, within `max` bytes and `MAX_JBIG2_PIXELS` (2^28), checked before it is decoded; reading and decoding spend from `work`, in the decoder's steps | `encode_jbig2_generic`: one immediate lossless generic region (template 0, typical prediction, MQ coder). `encode_jbig2`: the smaller of that and symbol coding (exact copies only, so the stream decodes to the same bits). `encode_jbig2_shared`: a group of images sharing one symbol dictionary (the PDF `/JBIG2Globals` data) |
 
 The limits of the JBIG2 encoder (symbols per plan, instances per text region, marks, runs) are
@@ -65,8 +67,9 @@ those `hayro-jbig2` reads back; they are documented on the constants in `src/jbi
 
 - Unit tests per codec with hand-computed vectors (the ISO 32000-2 LZW example, PNG and TIFF rows).
 - LZW is cross-checked against `weezl` (dev-dependency) in both directions for both early-change settings.
-- `ccitt.rs`: decoding gives back the rows `encode_g4` was given; Group 3 layouts over seeded
-  pictures; Group 4 output decoded by `hayro-ccitt` matches the input bits, with property tests
+- `ccitt.rs`: decoding gives back the rows `encode_g4` and `encode_g3` were given, for `encode_g3`
+  over every run code in both colours and seeded pictures of many widths; Group 3 layouts over
+  seeded pictures; Group 4 output decoded by `hayro-ccitt` matches the input bits, with property tests
   over bitmaps of noise and of runs; any input returns rather than panics.
 - `mq.rs`: the arithmetic coder reproduces Annex H.2's 30 bytes from its 256 decisions.
 - `jbig2.rs`, `jbig2/symbols.rs`: output decoded by `hayro-jbig2` matches the input bits for
@@ -78,5 +81,5 @@ those `hayro-jbig2` reads back; they are documented on the constants in `src/jbi
 
 ## Not here
 
-Flate (a container's choice of zlib settings and tolerances), DCT and JPEG 2000, CCITT Group 3
-encoding.
+Flate (a container's choice of zlib settings and tolerances), DCT and JPEG 2000,
+two-dimensional CCITT Group 3 encoding.

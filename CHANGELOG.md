@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-stream-codecs, craft-pdf: CCITT Group 3 encoding
+
+- `encode_g3` encodes rows of 1-bit samples as one-dimensional CCITT Group 3 for `CCITTFaxDecode` with `/K 0` and
+  `/Columns`, the other parameters at their defaults. `craft_pdf::filters` re-exports it beside `encode_g4`.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
