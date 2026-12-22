@@ -169,12 +169,13 @@ fn keeps_fixed<D: PartialEq>(tabs: &[DocumentTab<D>], moved: &[D], to: usize) ->
     if tabs.iter().any(|tab| !tab.movable && moved.contains(&tab.id)) {
         return false;
     }
-    let mut order: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.contains(id)).collect();
-    let at = to.min(order.len());
-    for (n, id) in moved.iter().enumerate() {
-        order.insert(at + n, id);
-    }
-    tabs.iter().enumerate().filter(|(_, tab)| !tab.movable).all(|(place, tab)| order.get(place) == Some(&&tab.id))
+    let remaining: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.contains(id)).collect();
+    let at = to.min(remaining.len());
+    let mut order = remaining[..at].iter().copied().chain(moved).chain(remaining[at..].iter().copied());
+    tabs.iter().all(|tab| {
+        let id = order.next();
+        tab.movable || id == Some(&tab.id)
+    })
 }
 
 /// What the tabs of a group did this pass, in the order they happened.
@@ -572,11 +573,8 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 CollectionEvent::DragStarted(key) => events.push(DocumentTabsEvent::DragStarted(key)),
                 CollectionEvent::Reorder(edit) => {
                     if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
-                        let remaining: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.keys.contains(id)).collect();
-                        events.push(DocumentTabsEvent::Reordered {
-                            documents: moved.keys.clone(),
-                            before: remaining.get(moved.to).map(|id| (*id).clone()),
-                        });
+                        let before = tabs.iter().filter(|tab| !moved.keys.contains(&tab.id)).nth(moved.to).map(|tab| tab.id.clone());
+                        events.push(DocumentTabsEvent::Reordered { documents: moved.keys.clone(), before });
                     }
                 }
                 CollectionEvent::Dropped { at: DropAt::Gap { key, insert, .. }, payload, .. } => {

@@ -341,6 +341,7 @@ pub struct StripLayout {
     /// The tabs share the room in equal pitches where the pitch allows (`equal_pitch`), ahead of the kind's fit.
     pitch: Option<Pitch>,
     measured_height: bool,
+    height_cache_key: Option<u64>,
     fitting: Fitting,
     shown: Vec<bool>,
     left: Vec<f32>,
@@ -365,6 +366,7 @@ impl StripLayout {
             even: false,
             pitch: None,
             measured_height: false,
+            height_cache_key: None,
             fitting,
             shown: Vec::new(),
             left: Vec::new(),
@@ -600,6 +602,10 @@ impl ItemLayout for StripLayout {
 
     fn is_auto(&self, _: usize) -> bool {
         true
+    }
+
+    fn height_cache_key(&self) -> Option<u64> {
+        self.height_cache_key
     }
 
     fn measured(&mut self, heights: &dyn Fn(usize) -> Option<f32>) {
@@ -1509,7 +1515,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         let gap = tab_gap(self.kind, self.width, look, cx.tokens);
         let measuring = crate::runtime::measure::active(cx.frame_ctx());
         let trail = strip_trail(self.kind, cx.tokens, self.trailing.len());
-        let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, trail, fitting, self.report.clone(), measuring);
+        let document_height =
+            if self.kind == TabKind::Document && !self.large { cx.env::<super::DocumentTabHeight>() } else { super::DocumentTabHeight::Standard };
+        let height = document_height.resolve(cx.tokens, look);
+        let mut layout = StripLayout::new(count, Vec2::new(width, height), gap, trail, fitting, self.report.clone(), measuring);
+        layout.height_cache_key = (document_height == super::DocumentTabHeight::Compact).then_some(u64::from(height.to_bits()));
         let pitch = pitch(self.kind, self.width, cx.tokens);
         let fill = pitch == Some(Pitch::Fill);
         if even(self.kind, self.width) || fill {

@@ -582,18 +582,17 @@ pub fn recognise_with_order(path: &PathData) -> Option<(ParametricShape, Vec<usi
     let unit = |kind| ParametricShape { count: n as u32, ..ParametricShape::new(kind, Point::ZERO, 2.0, 2.0) };
     // The path read from each anchor in turn, either way round.
     for reversed in [false, true] {
-        let mut sp = sp.clone();
+        let mut candidate = PathData::single(sp.clone());
         let mut order: Vec<usize> = (0..n).collect();
         if reversed {
-            sp.reverse();
+            candidate.subpaths[0].reverse();
             order.reverse();
         }
         for _ in 0..n {
-            let candidate = PathData::single(sp.clone());
             if let Some(s) = kinds.iter().find_map(|k| unit(*k).recover(&candidate)) {
                 return Some((s, order));
             }
-            sp.anchors.rotate_left(1);
+            candidate.subpaths[0].anchors.rotate_left(1);
             order.rotate_left(1);
         }
     }

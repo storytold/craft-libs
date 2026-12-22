@@ -1332,6 +1332,109 @@ fn a_semibold_document_tab_title_draws_in_the_tab_title_face() {
     assert!((whole - whole_with).abs() < 0.01, "a default tab's title keeps its face: {whole} vs {whole_with}");
 }
 
+/// A document-only compact height refits mounted tabs, keeps their width, and leaves Large Tabs and panel tabs alone.
+#[trial]
+fn compact_document_height_keeps_large_and_panel_tabs_unchanged() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
+    let mut fixture = Fixture::new(|ui| {
+        let tabs = [DocumentTab::new(0, "Standard document")];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        let large = [DocumentTab::new(1, "Large document")];
+        let _ = DocumentTabs::new("Large Documents", &large).selected(1).large(true).show(ui);
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Panels").kind(TabKind::Panel).shown(0).show_items(ui, &source, &mut |_, _| Tab::new("Panel heading"));
+    });
+    fixture.root_value(DocumentTabLook::Semibold).room(egui::vec2(600.0, 200.0)).settle();
+    let rects =
+        |fixture: &Fixture| ["Standard document", "Large document", "Panel heading"].map(|label| fixture.by_label(label).expect("tab").rect.size());
+    let standard = rects(&fixture);
+    fixture.root_value(DocumentTabHeight::Compact).settle();
+    let compact = rects(&fixture);
+    assert!(compact[0].y < standard[0].y, "standard document tab becomes shorter: {standard:?} -> {compact:?}");
+    assert_eq!(compact[0].x, standard[0].x, "compact height keeps the title and close button width");
+    assert_eq!(compact[1..], standard[1..], "Large Tabs and panel tabs keep their original dimensions");
+    fixture.root_value(DocumentTabHeight::Standard).settle();
+    assert_eq!(rects(&fixture), standard, "turning compact height off restores the original document tabs");
+}
+
+#[trial]
+fn an_overflowed_document_tab_does_not_restore_standard_height_in_compact_mode() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
+    let mut fixture = Fixture::new(|ui| {
+        let tabs = [
+            DocumentTab::new(0, "Selected document"),
+            DocumentTab::new(1, "Second document"),
+            DocumentTab::new(2, "Third document"),
+            DocumentTab::new(3, "Overflow document"),
+        ];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture.root_value(DocumentTabLook::Semibold).room(egui::vec2(800.0, 100.0)).settle();
+    assert!(fixture.by_label("Overflow document").is_some(), "the last tab is measured before it overflows");
+    fixture.room(egui::vec2(155.0, 100.0)).settle();
+    assert!(fixture.by_label("Overflow document").is_none(), "the last tab overflows the narrow strip");
+    let selected_height = |fixture: &Fixture| fixture.by_label("Selected document").expect("the selected document tab stays visible").rect.height();
+    let standard = selected_height(&fixture);
+    fixture.root_value(DocumentTabHeight::Compact).settle();
+    let compact = selected_height(&fixture);
+    assert!(compact < standard, "the visible tab shrinks: {standard} -> {compact}");
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(selected_height(&fixture), compact, "the overflowed tab does not restore its old height in later frames");
+}
+
+#[trial]
+fn a_compact_icon_only_document_tab_keeps_its_width() {
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::tabs::{DocumentTabHeight, TabShows};
+
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Documents")
+            .shown(0)
+            .show_items(ui, &source, &mut |_, _| Tab::new("Icon document").closable(false).icon(IconSpec::disc()).shows(TabShows::Icon));
+    });
+    let size = |fixture: &Fixture| fixture.by_label("Icon document").expect("document tab").rect.size();
+    fixture.settle();
+    let standard = size(&fixture);
+    fixture.root_value(DocumentTabHeight::Compact).settle();
+    let compact = size(&fixture);
+    assert!(compact.y < standard.y, "compact mode shortens the tab");
+    assert_eq!(compact.x, standard.x, "compact mode preserves the icon button width");
+}
+
+/// Compact underlined document tabs retain room below a large title for the underline stroke.
+#[trial]
+fn a_compact_underlined_document_tab_keeps_its_underline_inside() {
+    use craft_theme::TextSize;
+    use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
+    let mut fixture = Fixture::new(|ui| {
+        let tabs = [DocumentTab::new(0, "Document with an underline")];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture
+        .root_value(DocumentTabLook::Underline)
+        .root_value(DocumentTabHeight::Compact)
+        .text_size(TextSize::Large)
+        .room(egui::vec2(600.0, 100.0))
+        .settle();
+    let rect = fixture.by_label("Document with an underline").expect("document tab").rect;
+    let shapes = fixture.frame_shapes();
+    let underline = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Path(path) if path.points.len() == 2 => {
+                let (left, right) = (path.points[0], path.points[1]);
+                (left.y == right.y && left.y > rect.center().y && left.x >= rect.left() && right.x <= rect.right())
+                    .then_some(left.y + path.stroke.width / 2.0)
+            }
+            _ => None,
+        })
+        .expect("the selected document's underline is painted");
+    assert!(underline <= rect.bottom() + 0.5, "underline {underline} fits within tab {rect:?}");
+}
+
 /// Under `TabTitleWidth::Regular` a standard-size semibold document tab's title draws in the label's semibold face even
 /// where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and their tabs
 /// as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed face.
