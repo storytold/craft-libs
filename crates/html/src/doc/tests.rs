@@ -2856,7 +2856,8 @@ fn a_bottom_captioned_table_starts_a_page_without_text_in_its_first_cell() {
     for (inner, order) in [
         // The empty cell takes the break. In the next cell it would not move the table.
         ("<caption>N</caption><tr><td></td><td>C</td></tr>", "| C N Z"),
-        ("<caption>N</caption><tr><td><table><tr><td>C</td></tr></table></td></tr>", "|C N Z"),
+        // Nor would it in a nested table: the break comes before that one.
+        ("<caption>N</caption><tr><td><table><tr><td>C</td></tr></table></td></tr>", "| C N Z"),
         // Without rows, the caption takes it, or what comes next.
         ("<caption>N</caption>", "|N Z"),
         ("<caption></caption>", "|Z"),
@@ -2879,5 +2880,33 @@ fn a_page_break_asked_for_twice_is_used_once() {
         ),
     ] {
         assert_eq!(page_starts(html), order, "{html}");
+    }
+}
+
+#[test]
+fn nested_blocks_that_each_ask_for_a_page_break_give_one() {
+    let html = "<div style='break-before:page'><div style='break-before:page'><p>A</p><p>B</p></div></div>";
+    assert_eq!(page_starts(html), "|A B");
+}
+
+#[test]
+fn a_page_break_before_a_table_stays_there_when_its_bottom_caption_comes_after_the_rows() {
+    let caption = "<caption style='caption-side:bottom'>N</caption>";
+    for (rows, order) in [
+        // Nothing in the row can take the break.
+        ("<tr><td></td></tr>", "A | N Z"),
+        // A later cell, a nested table or the text after a rule takes it, which doesn't move the table.
+        ("<tr><td></td><td>C</td></tr>", "A | C N Z"),
+        ("<tr><td><table><tr><td>C</td></tr></table></td><td>D</td></tr>", "A | C D N Z"),
+        ("<tr><td><hr>C</td></tr>", "A | C N Z"),
+        // A break after the row is another one.
+        ("<tr style='break-after:page'><td>C</td></tr>", "A |C N |Z"),
+        // A second caption leaves the breaks in the rows after the first alone.
+        ("<tr><td>C</td></tr><caption style='caption-side:bottom'>M</caption><tr><td><p style='break-before:page'>D</p></td></tr>", "A |C |D M N Z"),
+        // A row without cells: the caption takes it.
+        ("<tr></tr>", "A |N Z"),
+    ] {
+        let html = format!("<p style='break-after:page'>A</p><table>{rows}{caption}</table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
     }
 }

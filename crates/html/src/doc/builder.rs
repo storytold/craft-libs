@@ -70,6 +70,9 @@ struct TableB {
     break_before: bool,
     /// A page break is due after this caption.
     break_after_caption: bool,
+    /// Whether a page break was due when the first cell started (`None`: no cell yet). The cells
+    /// may use it up; a bottom caption after them gives it back to the table.
+    break_before_cells: Option<bool>,
 }
 
 impl TableB {
@@ -269,17 +272,29 @@ fn caption_bottom(parent: bool, align: Option<&str>, css: &str) -> bool {
 }
 
 /// Makes the first of `blocks` start a page. For a table, its first cell does: a break in a later
-/// cell doesn't move the table, so an empty first cell gets a paragraph for it.
+/// cell or in a nested table doesn't move the table, so a first cell that is empty or starts with
+/// another table gets a paragraph for it.
 fn start_page(blocks: &mut Vec<FBlock>) {
     match blocks.first_mut() {
         Some(FBlock::Para(p)) => p.page_break = true,
         Some(FBlock::Table(t)) => {
             if let Some(cell) = t.rows.iter_mut().flatten().next() {
+                if matches!(cell.blocks.first(), Some(FBlock::Table(_))) {
+                    cell.blocks.insert(0, FBlock::Para(Para::default()));
+                }
                 start_page(&mut cell.blocks);
             }
         }
         None => blocks.push(FBlock::Para(Para { page_break: true, ..Default::default() })),
     }
+}
+
+/// The page break of the first paragraph in `rows` that has one, nested tables included.
+fn first_break(rows: &mut [Vec<Cell>]) -> Option<&mut bool> {
+    rows.iter_mut().flatten().flat_map(|cell| &mut cell.blocks).find_map(|block| match block {
+        FBlock::Para(p) => Some(&mut p.page_break).filter(|page_break| **page_break),
+        FBlock::Table(t) => first_break(&mut t.rows),
+    })
 }
 
 /// Closes an open `p` (HTML's "close a p element" on block starts).
@@ -743,8 +758,9 @@ impl<'r> Builder<'r> {
             } else {
                 self.para_cont = false;
             }
-            let pb_before = self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| std::mem::take(&mut e.page_break));
-            // The pending break is used up even if the paragraph has its own: the next gets none.
+            // Every break that is due here is used up, not only the first one found: the next paragraph gets none.
+            let pb_before =
+                self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).fold(false, |any, e| std::mem::take(&mut e.page_break) | any);
             p.page_break = std::mem::take(&mut self.pending_page_break) || pb_before;
             let block_shading = self
                 .stack
@@ -1400,6 +1416,7 @@ impl<'r> Builder<'r> {
                 bottom_caption: Vec::new(),
                 break_before: false,
                 break_after_caption: false,
+                break_before_cells: None,
             }),
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
@@ -1423,6 +1440,9 @@ impl<'r> Builder<'r> {
                         t.rows.push(r);
                     }
                     t.row = Some(Vec::new());
+                }
+                if let Some(t) = self.tables.last_mut() {
+                    t.break_before_cells.get_or_insert(self.pending_page_break);
                 }
                 let num = |k: &str| attr(attrs, k).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 63));
                 let colspan = num("colspan").unwrap_or(1);
@@ -1491,8 +1511,14 @@ impl<'r> Builder<'r> {
                 self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).fold(false, |any, e| std::mem::take(&mut e.page_break) | any);
             if let Some(t) = self.tables.last_mut() {
                 t.break_before |= before;
+                let before_cells = t.break_before_cells.replace(false);
+                if before_cells == Some(true) {
+                    // The first paragraph in the cells has taken it. If they have none, it is still pending.
+                    let page_break = first_break(&mut t.rows).unwrap_or(&mut self.pending_page_break);
+                    t.break_before |= std::mem::take(page_break);
+                }
                 // A break after rows that are read already is due behind the caption.
-                let due = if t.rows.is_empty() { &mut t.break_before } else { &mut t.break_after_caption };
+                let due = if before_cells.is_none() { &mut t.break_before } else { &mut t.break_after_caption };
                 *due |= std::mem::take(&mut self.pending_page_break);
             }
             self.containers.push(Vec::new());
