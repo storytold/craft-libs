@@ -412,7 +412,7 @@ fn icon_face(icon: IconId, label: impl Into<Label>, look: TransportLook) -> Icon
 
 /// The face of a toggle entry: its icon alone, named by its label; Record says what it switches, so an app that lights
 /// Record in its own tone (`SwitchTones::Status`) shows it so.
-fn toggle_face(entry: &TransportEntry, on: bool, look: TransportLook) -> ToggleButton<'static> {
+fn toggle_face(entry: &TransportEntry, on: bool, look: TransportLook, tall_capsule: bool) -> ToggleButton<'static> {
     let face = ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only();
     if look == TransportLook::Standard {
         return match entry.button {
@@ -425,7 +425,10 @@ fn toggle_face(entry: &TransportEntry, on: bool, look: TransportLook) -> ToggleB
         return match entry.button {
             TransportButton::Record => face.meaning(SwitchMeaning::Record).active_look(ActiveLook::Solid),
             // Play keeps its triangle while the lit tile shows that playback is running.
-            TransportButton::PlayStop => face.active_look(ActiveLook::Solid),
+            TransportButton::PlayStop => {
+                let play = face.active_look(ActiveLook::Solid);
+                if tall_capsule { play.glyphs(GlyphRole::PrimaryTransport) } else { play }
+            }
             _ => face,
         };
     }
@@ -529,11 +532,16 @@ impl TransportItems {
         }
     }
 
+    fn entry_icon(&self, entry: &TransportEntry) -> IconButton<'static> {
+        let face = icon_face(entry.icon.clone(), entry.label.clone(), self.look);
+        if self.tall_capsule && entry.button == TransportButton::Stop { face.glyphs(GlyphRole::PrimaryTransport) } else { face }
+    }
+
     fn face_size(&self, cx: &MeasureCx<'_, Self>, at: usize) -> Vec2 {
         let Some(entry) = self.entries.get(at) else { return Vec2::ZERO };
         if self.is_switch(at) {
             // As high as a button, or as the two stacked words need; as wide as the wider word with room beside it.
-            let button = cx.face(icon_face(entry.icon.clone(), entry.label.clone(), self.look));
+            let button = cx.face(self.entry_icon(entry));
             let pattern = cx.layout(&switch_run(&self.switch.pattern)).size();
             let song = cx.layout(&switch_run(&self.switch.song)).size();
             let inset = cx.style.switch_inset;
@@ -541,11 +549,8 @@ impl TransportItems {
             let height = button.y.max(pattern.y + song.y + 2.0 * inset.y);
             return Vec2::new(width, height.max(cx.style.capsule_height));
         }
-        let mut size = if let Some(on) = entry.toggle {
-            cx.face(toggle_face(entry, on, self.look))
-        } else {
-            cx.face(icon_face(entry.icon.clone(), entry.label.clone(), self.look))
-        };
+        let mut size =
+            if let Some(on) = entry.toggle { cx.face(toggle_face(entry, on, self.look, self.tall_capsule)) } else { cx.face(self.entry_icon(entry)) };
         if in_capsule(&entry.button) {
             size.y = size.y.max(cx.style.key_height);
         }
@@ -569,9 +574,13 @@ impl Component for TransportItems {
         TransportItemsStyle {
             metrics: Metrics::new().gap(gap),
             tight,
-            well: cx.color(color.surface.sunken),
+            well: cx.color(if key.tall_capsule { color.surface.canvas } else { color.surface.sunken }),
             well_corner: UiTokens::corner(cx.tokens.shape.radius.control),
-            divider: cx.color(color.line.control_edge),
+            divider: cx.color(if key.tall_capsule && cx.contrast() == craft_theme::Contrast::Standard {
+                color.line.border
+            } else {
+                color.line.control_edge
+            }),
             thin: cx.tokens.stroke.thin,
             divider_inset: if key.tall_capsule { pad } else { cx.tokens.space.gap.inline },
             lit: {
@@ -734,9 +743,9 @@ impl Component for TransportItems {
             }
             let entry = &self.entries[at];
             if let Some(on) = entry.toggle {
-                ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on, self.look));
+                ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on, self.look, self.tall_capsule));
             } else {
-                ui.face(TRANSPORT_ITEM.at(at as u64), icon_face(entry.icon.clone(), entry.label.clone(), self.look));
+                ui.face(TRANSPORT_ITEM.at(at as u64), self.entry_icon(entry));
             }
         }
         if self.more.is_some() {
@@ -807,7 +816,8 @@ pub struct TransportBar<'a> {
     #[prop]
     song: bool,
     /// In the sequencer look, let the stacked switch use the options bar height and inset Play and Stop
-    /// vertically within it. The bar keeps only its end padding. Widths, glyphs and Record stay the same.
+    /// vertically within it. The bar keeps only its end padding. Play and Stop use full contrast on the canvas
+    /// surface. Widths, glyph sizes and Record stay the same.
     #[prop]
     tall_capsule: bool,
     /// Buttons for which the host supplies a context menu via [`TransportBarOutput::menu`].

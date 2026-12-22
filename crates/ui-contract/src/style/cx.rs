@@ -55,6 +55,8 @@ pub enum GlyphRole {
     /// resting in `text.faint` and in the variant's ink under the pointer, on a button of a header's quick action's
     /// square (`size.icon.md` with `space.pad.control` round it).
     Transport,
+    /// The same size as [`Self::Transport`], with normal text contrast at rest for primary playback controls.
+    PrimaryTransport,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.
