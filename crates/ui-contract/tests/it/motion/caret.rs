@@ -2,7 +2,7 @@
 //! asks for that.
 
 use craft_behavior::{MotionMode, Sense};
-use craft_ui::contract::{Animate as _, Common, Component, Cx, MemoProps, MemoView, Role, Show as _};
+use craft_ui::contract::{Animate as _, Common, Component, Cx, LiveRoom, MemoProps, MemoView, Role, Show as _};
 use craft_ui::runtime::env::{CaretBlink, RootEnv};
 use craft_ui::runtime::measure::{MemoRun, last_frame_memo_runs};
 use craft_ui::style::StyleCx;
@@ -177,4 +177,37 @@ fn a_changed_system_blink_runs_the_views_that_show_a_caret_and_no_others() {
     report_os_caret_blink(&frames.ctx, CaretBlink::from_millis(500, 500));
     frames.advance(0.75);
     assert_eq!(show(&mut frames), (Some(false), false, true));
+}
+
+/// The room of the live room trial.
+fn caret_room() -> LiveRoom {
+    LiveRoom::new("caret trial room")
+}
+
+/// The caret of a live room blinks at the system's rate in the pass it runs in, while the memoized view that left the
+/// room replays because it showed no caret itself.
+#[trial]
+fn a_live_rooms_caret_follows_a_changed_system_blink_while_its_view_replays() {
+    let (mut frames, restart) = still_frames(Some(CaretBlink::STEADY));
+    let show = |frames: &mut Frames| {
+        let mut shown = None;
+        frames.frame(Vec::new(), |ui| {
+            MemoView::new("caret room", Watched { restart }, |watched: &mut Watched, ui: &mut Ui| {
+                let _ = caret_room().reserve(ui, |ui| caret_at(watched.restart, ui));
+            })
+            .show(ui);
+            shown = caret_room().show(ui, |ui| caret_at(restart, ui));
+        });
+        let runs: Vec<_> = last_frame_memo_runs(&frames.ctx).into_iter().map(|(_, _, run)| run).collect();
+        assert!(!runs.is_empty(), "the view was shown");
+        (shown, runs.into_iter().all(|run| run == MemoRun::Replayed))
+    };
+    for _ in 0..8 {
+        show(&mut frames);
+    }
+    assert_eq!(show(&mut frames), (Some(true), true), "the view replays while nothing changes");
+
+    report_os_caret_blink(&frames.ctx, CaretBlink::from_millis(500, 500));
+    frames.advance(0.75);
+    assert_eq!(show(&mut frames), (Some(false), true), "the room's caret hides in the new blink's second half");
 }
