@@ -157,6 +157,20 @@ mod tests {
         test_dict::install();
     }
 
+    /// With both forms of ज़रा (U+095B, or ज and the nukta) listed and one forbidden, the word is
+    /// wrong typed either way, also as a part of a hyphenated word; the plain जरा, a spelling of its
+    /// own, stays right.
+    #[test]
+    fn forbidding_one_form_of_a_nukta_word_forbids_the_other_listed_one() {
+        for (listed, forbidden) in [("\u{095B}रा", "ज\u{093C}रा"), ("ज\u{093C}रा", "\u{095B}रा")] {
+            let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &format!("4\n{listed}\n{forbidden}/F\nजरा\nघर\n"), &[]).unwrap();
+            for w in [listed, forbidden, &format!("घर-{listed}")] {
+                assert!(!is_correct_with(&d, w), "{w:?} with {forbidden:?} forbidden");
+            }
+            assert!(is_correct_with(&d, "जरा"));
+        }
+    }
+
     /// A loanword's nukta (`क़ ख़ ग़ ज़ फ़`) may be written or left out, whichever way the
     /// dictionary lists the word, in text as well; `ड़` and `ढ़` keep theirs, and a forbidden
     /// spelling stays wrong.

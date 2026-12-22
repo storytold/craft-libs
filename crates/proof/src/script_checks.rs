@@ -96,17 +96,23 @@ pub(crate) fn forbidden(d: &AffixDict, w: &str) -> bool {
     d.forbids(w) || (w.contains(crate::indic::is_joiner) && d.forbids(&w.replace(crate::indic::is_joiner, "")))
 }
 
+/// Does the dictionary forbid the spelling of `w` in other characters ([`Script::same_spelling`])?
+/// Then `w` is wrong too, even listed. The other characters are those of the word as the dictionary
+/// reads it, after its `ICONV` and `IGNORE`, and those of the word as typed, which the dictionary
+/// converts itself.
+pub(crate) fn forbids_other_form(script: &Script, d: &AffixDict, w: &str) -> bool {
+    (script.same_spelling)(&d.normalize(w)).iter().any(|s| d.is_forbidden(s)) || (script.same_spelling)(w).iter().any(|s| d.forbids(s))
+}
+
 /// Does the dictionary forbid `w` ([`forbidden`]) or the same spelling in other characters
-/// ([`Script::same_spelling`]), as typed or without its joiners? The other characters are those of
-/// the word as the dictionary reads it, after its `ICONV` and `IGNORE`, and those of the word as
-/// typed, which the dictionary converts itself.
+/// ([`forbids_other_form`]), as typed or without its joiners?
 fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
-    let same =
-        |x: &str| (script.same_spelling)(&d.normalize(x)).iter().any(|s| d.is_forbidden(s)) || (script.same_spelling)(x).iter().any(|s| d.forbids(s));
+    let same = |x: &str| forbids_other_form(script, d, x);
     forbidden(d, w) || same(w) || (w.contains(crate::indic::is_joiner) && same(&w.replace(crate::indic::is_joiner, "")))
 }
 
-/// Is one word (no hyphens) in the dictionary or the user dictionary, spelled as it is or, when
+/// Is one word (no hyphens) in the dictionary or the user dictionary, spelled as it is (and, in the
+/// dictionary, not forbidden in other characters, [`forbids_other_form`]) or, when
 /// `variants` allows and the dictionary forbids the word in none of its characters
 /// ([`forbids_spelling`]), as one of the script's [`Script::variants`]? A word with a zero-width
 /// joiner or non-joiner (`પુસ્` U+200D `તક`) is tried as typed, then without its joiners, as a
@@ -126,7 +132,7 @@ fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
         let listed = |v: &str| d.check(v) && !forbids_spelling(script, d, v);
         (script.variants)(&read).iter().any(|v| listed_read(v)) || (script.variants)(x).iter().any(|v| in_user(v) || (!slip && listed(v)))
     };
-    let spelled = |x: &str| d.check(x) || in_user(x) || (variants && by_variant(x));
+    let spelled = |x: &str| (d.check(x) && !forbids_other_form(script, d, x)) || in_user(x) || (variants && by_variant(x));
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
 }
 

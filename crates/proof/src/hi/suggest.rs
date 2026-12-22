@@ -17,7 +17,8 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
 /// one the ranking takes (one word, not too long). A word with a nukta on `क ख ग ज फ` is then
 /// corrected as written without it ([`crate::devanagari::without_loan_nukta`]), for a dictionary
 /// that lists the loanword so, then as typed, for one that lists it with the nukta. The word as
-/// typed is never offered.
+/// typed is never offered, nor is a spelling the dictionary forbids in the other form of its nukta
+/// letters ([`crate::script_checks::forbids_other_form`]).
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     // The shared search trims its input, so the typed word is left out as trimmed.
     let word = word.trim();
@@ -27,18 +28,20 @@ pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     // The shared search takes only one word of bounded length; so does the plain spelling.
     let one_word = !target.contains(char::is_whitespace) && target.chars().count() <= crate::affix_suggest::MAX_LETTERS;
     let plain = crate::devanagari::without_loan_nukta(target).filter(|_| one_word);
+    let right = |s: &String| !crate::script_checks::forbids_other_form(&crate::devanagari::SCRIPT, d, s);
     if fixed.is_none() && plain.is_none() {
-        return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
+        return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT).into_iter().filter(right).collect();
     }
     if max == 0 {
         return Vec::new();
     }
     let variant = crate::devanagari::nukta_variant as fn(&str) -> Option<String>;
-    let mut out: Vec<String> = fixed.as_deref().and_then(|f| crate::vowel_letters::fixed_suggestion(d, word, f, Some(variant))).into_iter().collect();
+    let mut out: Vec<String> =
+        fixed.as_deref().and_then(|f| crate::vowel_letters::fixed_suggestion(d, word, f, Some(variant))).filter(right).into_iter().collect();
     // The shared search leaves out its own input, not the word as typed, which OCONV or REP can
     // give back, so each search asks for one more.
     let add = |out: &mut Vec<String>, s: String| {
-        if out.len() < max && s != word && !out.contains(&s) {
+        if out.len() < max && s != word && !out.contains(&s) && right(&s) {
             out.push(s);
         }
     };
@@ -110,6 +113,12 @@ mod tests {
             let s = suggest_in(&d, "ज\u{093C}रा", max);
             assert!(s.len() <= max && !s.contains(&"ज\u{093C}रा".into()), "{max}: {s:?}");
         }
+        // Not a listed spelling that is wrong because its other form is forbidden, also as the
+        // fixed form of a word typed in parts.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "4\n\u{095B}रा\nज\u{093C}रा/F\nआ\u{095B}ाद\nआज\u{093C}ाद/F\n", &[]).unwrap();
+        assert!(!suggest_in(&d, "\u{095B}राा", 8).contains(&"\u{095B}रा".into()));
+        assert!(!suggest_in(&d, "रा", 8).contains(&"\u{095B}रा".into()));
+        assert!(!suggest_in(&d, "अा\u{095B}ाद", 8).contains(&"आ\u{095B}ाद".into()));
         // Shown as the dictionary reads it (ICONV), then as it shows its words (OCONV).
         let d = AffixDict::from_hunspell("SET UTF-8\nICONV 1\nICONV x र\nOCONV 1\nOCONV x क\n", "1\nजरा\n", &[]).unwrap();
         assert_eq!(suggest_in(&d, "ज\u{093C}xा", 1), ["जरा"]);
