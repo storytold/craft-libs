@@ -675,16 +675,26 @@ fn an_overprinting_item_replaces_the_ink_of_a_converted_overlap() {
 fn spots_a_picture_does_not_show_are_not_past_its_limit() {
     let inks = inks(36);
     let at = || square(10.0, 10.0, 60.0, 60.0);
-    let mut items: Vec<Item> = (4..40).map(|i| fill(at(), solid(&inks, i, 1.0), false)).collect();
-    items.push(fill(at(), gradient(&inks, 1), false));
-    items.push(group(0.5, false, vec![fill(square(20.0, 20.0, 40.0, 40.0), gradient(&inks, 0), false)]));
-    let source = drawn(&inks, &[items]);
+    let mut hidden: Vec<Item> = (4..40).map(|i| fill(at(), solid(&inks, i, 1.0), false)).collect();
+    hidden.push(fill(at(), gradient(&inks, 1), false));
+    hidden.push(group(0.5, false, vec![fill(square(20.0, 20.0, 40.0, 40.0), gradient(&inks, 0), false)]));
+    // The picture's one item is a group that has the other spots beside it.
+    let mut beside: Vec<Item> = (0..36_u8)
+        .map(|i| {
+            let (x, y) = (10.0 + 13.0 * f64::from(i % 6), 10.0 + 13.0 * f64::from(i / 6));
+            fill(square(x, y, x + 10.0, y + 10.0), solid(&inks, 4 + usize::from(i), 1.0), false)
+        })
+        .collect();
+    beside.push(group(0.5, false, vec![fill(square(12.0, 12.0, 18.0, 18.0), gradient(&inks, 0), false)]));
+    let source = drawn(&inks, &[hidden, vec![group(0.8, false, beside)]]);
     for clip_regions in [true, false] {
         let settings = FlattenSettings { over_limit: OverLimit::ToProcess, clip_regions, ..settings() };
         let (out, report) = flattened(&source, settings);
-        assert_eq!(report.regions[0].1.spots.regions, 0);
+        assert!(report.regions.iter().all(|(_, r)| r.spots.regions == 0), "clipped: {clip_regions}");
         let [veiled] = values(&out, 0, &inks, [(30, 30)]);
         assert!(veiled[0] > 60 && veiled[1] > 60 && veiled[2..].iter().all(|v| *v == 0), "{veiled:?}");
+        let [veiled] = values(&out, 1, &inks, [(15, 15)]);
+        assert!(veiled[0] > 60 && veiled[4] > 60 && veiled[5..].iter().all(|v| *v == 0), "{veiled:?}");
     }
 }
 
