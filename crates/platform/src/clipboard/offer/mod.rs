@@ -406,7 +406,7 @@ pub(super) fn read_marked(offer: &mut Offer, mime: &str, marker: &str, limit: u6
     if ![SVG, PDF, PNG, EMF, EPS].contains(&mime) || !is_app_type(marker) {
         return Ok(None);
     }
-    platform::read_marked(&mut offer.state, mime, marker, limit).map(|bytes| bytes.map(|data| Flavor::new(mime, data)))
+    platform::read_marked(&mut offer.state, mime, marker, limit).map(|bytes| bytes.map(|data| Flavor::new(mime.to_owned(), data)))
 }
 
 /// The clipboard's bytes of the app type `mime`, as the clipboard holds them under the platform's name for it, at most
