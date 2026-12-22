@@ -176,6 +176,13 @@ fn a_rail_density_scales_from_its_unscaled_side_within_its_range() {
     }
 }
 
+/// A scaled side is in whole points and never smaller than the unscaled one: 31.1 at 101 percent is 31.4, and becomes 32.
+#[trial]
+fn a_scaled_rail_side_is_never_under_the_unscaled_one() {
+    let slight = RailDensity::Dense.scaled(101).scale(31.1);
+    assert!((slight - 32.0).abs() < 0.01, "a slightly scaled side rounds away from the unscaled one: {slight}");
+}
+
 /// While the toolbar is edited, a scaled rail's Edit Toolbar button is as large as the tool buttons beside it, and a
 /// click on it is reported once.
 #[trial]

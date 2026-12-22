@@ -98,7 +98,7 @@ impl RailDensity {
         matches!(self, RailDensity::Dense | RailDensity::Scaled { dense: true, .. })
     }
 
-    /// The side of a rail button at this density; a scaled side is in whole points.
+    /// The side of a rail button at this density; a scaled side is in whole points, and no less than the unscaled one.
     pub fn button(self, tokens: &UiTokens) -> f32 {
         let side = if self.is_dense() { tokens.size.control.md } else { tokens.size.rail.button - tokens.space.gap.tight };
         self.scale(side)
@@ -108,7 +108,7 @@ impl RailDensity {
     pub(crate) fn scale(self, side: f32) -> f32 {
         match self.percent() {
             100 => side,
-            percent => (side * f32::from(percent) / 100.0).round(),
+            percent => (side * f32::from(percent) / 100.0).round().max(side.ceil()),
         }
     }
 }

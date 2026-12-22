@@ -375,14 +375,19 @@ impl Default for MenuIconScale {
 }
 
 impl MenuIconScale {
-    /// Icons at `percent` of the control's icon.
+    /// Icons at `percent` of the control's icon, from 100 to 300; one outside them becomes the nearer end.
     pub const fn new(percent: u16) -> Self {
-        MenuIconScale(percent)
+        MenuIconScale(match percent {
+            0..=99 => 100,
+            100..=300 => percent,
+            _ => 300,
+        })
     }
 
-    /// The side of a row's icon where the control's is `side`; a scaled side is in whole points.
+    /// The side of a row's icon where the control's is `side`; a scaled side is in whole points, and no less than
+    /// `side`.
     fn side(self, side: f32) -> f32 {
-        if self.0 == 100 { side } else { (side * f32::from(self.0) / 100.0).round() }
+        if self.0 == 100 { side } else { (side * f32::from(self.0) / 100.0).round().max(side.ceil()) }
     }
 }
 

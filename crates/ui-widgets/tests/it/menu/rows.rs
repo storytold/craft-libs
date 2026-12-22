@@ -1197,6 +1197,13 @@ fn a_menus_icon_scale_widens_the_lead_column_and_keeps_the_labels_in_line() {
     assert!((new_large - rulers_large).abs() < 0.5, "the labels still line up: {new_large} against {rulers_large}");
 }
 
+/// A menu icon scale outside 100 to 300 percent becomes the nearer end, so a row's marks never draw at no size.
+#[trial]
+fn a_menu_icon_scale_stays_within_its_range() {
+    assert_eq!(MenuIconScale::new(0), MenuIconScale::new(100));
+    assert_eq!(MenuIconScale::new(u16::MAX), MenuIconScale::new(300));
+}
+
 /// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.
 fn cut_start(checkable: bool) -> f32 {
     let mut fixture = Fixture::new(move |ui| {
