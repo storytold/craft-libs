@@ -309,8 +309,9 @@ pub fn migrate_user_bundle(app: &App, id: &str, expected: &super::version::Versi
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     };
     let run = |args: &[&str]| flatpak(args, true);
-    // Only an install from a bundle moves: one already on a repository stays where it is.
-    if !run(&["info", "--show-origin", id])?.trim().ends_with("-origin") {
+    // Only an install from a bundle moves: one already on a repository stays where it is, and
+    // an app that isn't installed has nothing to move.
+    if !run(&["info", "--show-origin", id]).is_ok_and(|origin| origin.trim().ends_with("-origin")) {
         return Ok(false);
     }
     let reference = run(&["info", "--show-ref", id])?;
@@ -425,7 +426,7 @@ pub(crate) fn system_flatpak_args(
     let host: &[&str] = if sandbox { &["--host", "pkexec"] } else { &[] };
     host.iter()
         .map(OsString::from)
-        .chain(["/bin/sh", "-c", crate::repo::SYSTEM_FLATPAK_SCRIPT, "sh"].map(OsString::from))
+        .chain(["/bin/sh", "-c", crate::repo::SYSTEM_FLATPAK_SCRIPT, "sh", crate::repo::SYSTEM_FLATPAK_SCRIPT].map(OsString::from))
         .chain([flatpak.as_os_str().to_owned(), installation.into(), reference.into(), version.into(), bundle.as_os_str().to_owned(), id.into()])
         .collect()
 }

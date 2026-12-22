@@ -64,8 +64,9 @@ pub fn wrap(kind: PackageKind, command: Vec<String>) -> Vec<String> {
 }
 
 /// The root shell script that moves a system-wide (or named-installation) Flatpak bundle install
-/// onto the ArtCraft remote, with the downloaded bundle as the fallback:
-/// `sh -c SYSTEM_FLATPAK_SCRIPT sh <flatpak> <installation flag> <app ref> <version> <bundle>`.
+/// onto the ArtCraft remote, with the downloaded bundle as the fallback: `sh -c
+/// SYSTEM_FLATPAK_SCRIPT sh SYSTEM_FLATPAK_SCRIPT <flatpak> <installation flag> <app ref>
+/// <version> <bundle> <app id>` (its own text first, to run again under a private session bus).
 ///
 /// Flatpak's system helper won't add a remote without a password prompt it can't show from here,
 /// so this runs as root through `pkexec`, once. It adds the remote from the built-in descriptor

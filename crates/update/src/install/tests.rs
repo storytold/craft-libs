@@ -1370,7 +1370,8 @@ fn a_package_install_adds_the_repository_in_the_same_root_call() {
 /// Runs a repo script with `args`, `PATH` first searching `bin`. Returns its exit code and output.
 #[cfg(target_os = "linux")]
 fn run_repo_script(script: &str, args: &[&str]) -> (Option<i32>, String) {
-    let output = std::process::Command::new("/bin/sh").arg("-c").arg(script).arg("sh").args(args).output().unwrap();
+    // No private session bus: the stand-ins need none, and the test machine may have no dbus-run-session.
+    let output = std::process::Command::new("/bin/sh").arg("-c").arg(script).arg("sh").args(args).env("ARTCRAFT_NO_BUS", "1").output().unwrap();
     (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -1424,8 +1425,10 @@ fn system_migration(remotes: &str, listing: &str, remote_install_fails: bool) ->
     let flatpak = fake_system_flatpak(dir.path(), remotes, listing, remote_install_fails);
     let reference = "app/ai.storyteller.texturecraft/x86_64/stable";
     let flatpak = flatpak.to_string_lossy();
-    let (code, out) =
-        run_repo_script(crate::repo::SYSTEM_FLATPAK_SCRIPT, &[&flatpak, "--system", reference, "0.7.4", "/x.flatpak", "ai.storyteller.texturecraft"]);
+    let (code, out) = run_repo_script(
+        crate::repo::SYSTEM_FLATPAK_SCRIPT,
+        &[crate::repo::SYSTEM_FLATPAK_SCRIPT, &flatpak, "--system", reference, "0.7.4", "/x.flatpak", "ai.storyteller.texturecraft"],
+    );
     let calls_so_far = std::fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
     assert_eq!(code, Some(0), "{calls_so_far}");
     let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap().lines().map(str::to_string).collect();
@@ -1442,9 +1445,10 @@ fn a_system_bundle_moves_onto_the_remote_only_when_it_has_the_version() {
     assert!(calls.iter().any(|c| c == "--system install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.texturecraft/x86_64/stable"));
     assert!(!calls.iter().any(|c| c.contains("--bundle")));
 
-    // The remote lags behind the release: the bundle goes in.
+    // The remote lags behind the release: the remote it added is taken back, and the bundle goes in.
     let (out, calls) = system_migration("", "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.3\\n", false);
     assert_eq!(out, "ARTCRAFT-BUNDLE");
+    assert!(calls.iter().any(|c| c == "--system remote-delete artcraft-oci"), "{calls:?}");
     assert!(calls.last().unwrap().ends_with("--reinstall --bundle /x.flatpak"), "{calls:?}");
 
     // A remote someone added under another name is used as it is.
@@ -1470,9 +1474,10 @@ fn the_system_flatpak_step_runs_as_root_on_the_host() {
         linux::system_flatpak_args(true, Path::new("/usr/bin/flatpak"), "--system", "app/a/x86_64/stable", "1.2.3", Path::new("/b.flatpak"), "a");
     let args: Vec<_> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(&args[..4], ["--host", "pkexec", "/bin/sh", "-c"]);
-    assert_eq!(&args[5..], ["sh", "/usr/bin/flatpak", "--system", "app/a/x86_64/stable", "1.2.3", "/b.flatpak", "a"]);
+    assert_eq!(&args[5..7], ["sh", crate::repo::SYSTEM_FLATPAK_SCRIPT]);
+    assert_eq!(&args[7..], ["/usr/bin/flatpak", "--system", "app/a/x86_64/stable", "1.2.3", "/b.flatpak", "a"]);
     let args = linux::system_flatpak_args(false, Path::new("/usr/bin/flatpak"), "--installation=extra", "r", "1", Path::new("/b"), "a");
     assert_eq!(args[0], "/bin/sh");
-    assert_eq!(args[..5], ["/bin/sh", "-c", crate::repo::SYSTEM_FLATPAK_SCRIPT, "sh", "/usr/bin/flatpak"]);
-    assert_eq!(args[5], "--installation=extra");
+    assert_eq!(args[..6], ["/bin/sh", "-c", crate::repo::SYSTEM_FLATPAK_SCRIPT, "sh", crate::repo::SYSTEM_FLATPAK_SCRIPT, "/usr/bin/flatpak"]);
+    assert_eq!(args[6], "--installation=extra");
 }
