@@ -1,24 +1,25 @@
-//! TEMPORARY: moves an app installed for one account to an install for everyone during its own
-//! update. Remove this module two releases after the app packages become per-machine only
-//! (craft-libs#422, step 4); from then on there are no per-user copies left to move.
+//! TEMPORARY: the MSI self-update step, and a move of an app installed for one account to an
+//! install for everyone. Remove this module two releases after the app packages become
+//! per-machine only (craft-libs#422, step 4); from then on there are no per-user copies left.
 //!
-//! The released packages refuse a per-machine install while a per-user copy exists, so the move
-//! removes first and installs second:
+//! A self-update keeps the copy's install context: a per-user copy updates for its account, in
+//! the folder it has, and a per-machine copy updates for everyone. [`plan`] never moves a copy
+//! from one context to the other, because a silent move:
 //!
-//! 1. Remove the per-user copy (no permission prompt). If that fails nothing has changed.
-//! 2. Install the new version for everyone (Windows asks for permission).
-//! 3. If that fails or permission is refused, install the new version for the account again, in
-//!    the folder it had. The person always keeps a working app; settings and documents live
-//!    outside the program folder and are never touched.
+//! - asks Windows for permission to install for everyone, which the person never asked for when
+//!   they accepted an update; and
+//! - has to remove the per-user copy first, since the released packages refuse a per-machine
+//!   install while a per-user copy exists. If the install for everyone fails or is refused and
+//!   reinstalling for the account fails too, no app is left.
 //!
-//! Which copies move: one in a per-user default folder goes to `Program Files\ArtCraft\<App>`; one
-//! in a folder the person chose outside their profile moves in place; one in a chosen folder
-//! inside the profile keeps updating for the account, since program files for everyone must not
-//! live in one person's profile. The launcher's own package never moves.
+//! A move may only return as an explicit migration the person agrees to, which installs for
+//! everyone first, checks that install, and only then removes the per-user copy. The current
+//! packages refuse that order. [`Step::Move`] and [`run_move`] stay for that migration; nothing
+//! selects them now.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::msi_context::{MsiScope, scope_arguments};
 
@@ -28,67 +29,26 @@ pub(crate) enum Step {
     /// Update in place with these `msiexec` properties.
     Update(&'static [&'static str]),
     /// Remove the per-user product, install for everyone into `folder`, and fall back to the
-    /// account in `old_folder` if that fails.
+    /// account in `old_folder` if that fails. [`plan`] never selects this (see the module notes);
+    /// it is kept for an explicit migration.
+    #[allow(dead_code)]
     Move { product_code: String, folder: PathBuf, old_folder: PathBuf },
 }
 
-/// Where this account's files live. `roots` are `USERPROFILE`, `LOCALAPPDATA` and `APPDATA`, which
-/// may be redirected away from one another; `defaults` are the app's per-user default folders
-/// ([`default_folders`]). All resolved the way the exe's folder is, so links and `subst` drives
-/// compare as the same place.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Profile {
-    pub roots: Vec<PathBuf>,
-    pub defaults: Vec<PathBuf>,
-}
-
-/// The per-user default folders of `app_name` under `local_app_data`: the suite folder
-/// `Programs\ArtCraft\<App>`, then the older `Programs\<App>`.
-pub(crate) fn default_folders(local_app_data: &Path, app_name: &str) -> [PathBuf; 2] {
-    let programs = local_app_data.join("Programs");
-    [programs.join("ArtCraft").join(app_name), programs.join(app_name)]
-}
-
-/// The step for a copy whose exe is in `dir`. `resolved` is its confirmed context and product
-/// code (`None` for the launcher's own package); `program_files` is the root a new install for
-/// everyone goes under, for this package's architecture.
-pub(crate) fn plan(resolved: Option<(MsiScope, String)>, dir: &Path, app_name: &str, profile: &Profile, program_files: Option<&Path>) -> Step {
-    let Some((scope, product_code)) = resolved else { return Step::Update(&[]) };
-    if scope == MsiScope::PerMachine {
-        return Step::Update(scope_arguments(scope));
+/// The step for a copy whose confirmed install context is `scope` (`None` for the launcher's
+/// own package, which updates with the context it has). The copy always updates in its own
+/// context; a self-update never moves it.
+pub(crate) fn plan(scope: Option<MsiScope>) -> Step {
+    match scope {
+        Some(scope) => Step::Update(scope_arguments(scope)),
+        None => Step::Update(&[]),
     }
-    let stay = Step::Update(scope_arguments(MsiScope::PerUser));
-    let folder = if profile.defaults.iter().any(|default| same_path(default, dir)) {
-        match program_files {
-            Some(root) => root.join("ArtCraft").join(app_name),
-            None => return stay,
-        }
-    } else if profile.roots.iter().any(|root| is_within(dir, root)) {
-        return stay;
-    } else {
-        dir.to_path_buf()
-    };
-    Step::Move { product_code, folder, old_folder: dir.to_path_buf() }
 }
 
-/// Windows paths compare without regard to case or a trailing separator.
-fn normal(path: &Path) -> String {
-    path.as_os_str().to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    normal(a) == normal(b)
-}
-
-/// Whether `path` is `root` or inside it, by whole folder names.
-fn is_within(path: &Path, root: &Path) -> bool {
-    let (path, root) = (normal(path), normal(root));
-    !root.is_empty() && (path == root || path.strip_prefix(&root).is_some_and(|rest| rest.starts_with('\\')))
-}
-
-/// Moves a copy in the only safe order: `remove` the per-user copy (stop if that fails, nothing has
-/// changed), install `to_everyone`, and only if that fails `keep_log` of it and install
-/// `back_to_account`. The error says where the app is now.
+/// Moves a copy: `remove` the per-user copy (stop if that fails, nothing has changed), install
+/// `to_everyone`, and only if that fails `keep_log` of it and install `back_to_account`. The
+/// person has the new version when either install succeeds, so that is success; the failed
+/// move is only logged. The error says how to get the app back.
 pub(crate) fn run_move(
     remove: impl FnOnce() -> Result<(), String>,
     to_everyone: impl FnOnce() -> Result<(), String>,
@@ -98,49 +58,35 @@ pub(crate) fn run_move(
     remove()?;
     let Err(installed) = to_everyone() else { return Ok(()) };
     keep_log();
-    Err(move_failure(&installed, back_to_account()))
+    match back_to_account() {
+        Ok(()) => {
+            log::warn!("couldn't move the app to an install for everyone ({installed}); it was updated for this account instead");
+            Ok(())
+        }
+        Err(again) => Err(move_failure(&installed, &again)),
+    }
 }
 
-/// The error a failed move reports, saying where the app now is.
-pub(crate) fn move_failure(installed: &str, rollback: Result<(), String>) -> String {
-    match rollback {
-        Ok(()) => format!("couldn't move the app to an install for everyone ({installed}); it was updated for your account instead"),
-        Err(again) => format!(
-            "couldn't move the app to an install for everyone ({installed}), and reinstalling it for your account failed too ({again}). Run its installer to get it back; your settings and documents are untouched"
-        ),
-    }
+/// The error when both the install for everyone and the reinstall for the account failed.
+pub(crate) fn move_failure(installed: &str, again: &str) -> String {
+    format!(
+        "couldn't move the app to an install for everyone ({installed}), and reinstalling it for your account failed too ({again}). Run its installer to get it back; your settings and documents are untouched"
+    )
 }
 
 #[cfg(windows)]
 pub(crate) mod windows {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
-    use super::{Profile, Step, plan, run_move};
+    use super::{Step, plan, run_move};
     use crate::app::App;
     use crate::install::windows::{reinstall, remove_product};
     use crate::msi_context::{MsiScope, scope_arguments};
 
-    fn env_path(name: &str) -> Option<PathBuf> {
-        std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
-    }
-
     /// The step for `exe`'s update, asking Windows Installer for its context.
     pub(crate) fn step(app: &App, exe: &Path) -> Result<Step, String> {
         let resolved = crate::msi_copy::windows::resolve(app, exe)?;
-        let dir = exe.parent().ok_or_else(|| format!("{} isn't in a folder", app.name))?;
-        let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        // Resolved like `dir`, whole path at a time, so a profile or a default folder reached
-        // through a junction or a `subst` drive still matches.
-        let canonical = |p: PathBuf| dunce::canonicalize(&p).unwrap_or(p);
-        let profile = Profile {
-            roots: ["USERPROFILE", "LOCALAPPDATA", "APPDATA"].into_iter().filter_map(env_path).map(canonical).collect(),
-            defaults: crate::folders::data_local_dir()
-                .map(|local| super::default_folders(&local, app.name).into_iter().map(canonical).collect())
-                .unwrap_or_default(),
-        };
-        // This process has the package's architecture (the helper is a copy of the app), so its
-        // own `ProgramFiles` is the right root: `Program Files (x86)` for a 32-bit app.
-        Ok(plan(resolved, &dir, app.name, &profile, env_path("ProgramFiles").as_deref()))
+        Ok(plan(resolved.map(|(scope, _)| scope)))
     }
 
     /// Quiet is limited to in-place per-user updates; migrations retain their permission UI.
@@ -170,37 +116,73 @@ pub(crate) mod windows {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::RefCell;
+
     use super::*;
     use craft_ui::testing::trial;
 
-    const CODE: &str = "{500F5254-26F4-4AAA-B90D-6F3FD9947D14}";
-
-    fn p(s: &str) -> PathBuf {
-        PathBuf::from(s)
-    }
-
-    fn profile() -> Profile {
-        Profile {
-            roots: vec![p(r"C:\Users\Ann"), p(r"C:\Users\Ann\AppData\Local"), p(r"C:\Users\Ann\AppData\Roaming")],
-            defaults: [r"C:\Users\Ann\AppData\Local\Programs\ArtCraft\GridCraft", r"C:\Users\Ann\AppData\Local\Programs\GridCraft"].map(p).to_vec(),
-        }
-    }
-
-    fn user() -> Option<(MsiScope, String)> {
-        Some((MsiScope::PerUser, CODE.to_string()))
-    }
-
-    fn moved(folder: &str, old: &str) -> Step {
-        Step::Move { product_code: CODE.to_string(), folder: p(folder), old_folder: p(old) }
-    }
-
-    fn pf() -> Option<&'static Path> {
-        Some(Path::new(r"C:\Program Files"))
+    #[trial]
+    fn a_per_user_copy_updates_for_its_account() {
+        assert_eq!(plan(Some(MsiScope::PerUser)), Step::Update(scope_arguments(MsiScope::PerUser)));
     }
 
     #[trial]
-    fn a_folder_that_only_shares_a_prefix_with_the_profile_is_outside_it() {
-        let old = r"C:\Users\Anna\GridCraft";
-        assert_eq!(plan(user(), &p(old), "GridCraft", &profile(), pf()), moved(old, old));
+    fn a_per_machine_copy_updates_for_everyone() {
+        assert_eq!(plan(Some(MsiScope::PerMachine)), Step::Update(scope_arguments(MsiScope::PerMachine)));
+    }
+
+    #[trial]
+    fn an_unresolved_copy_updates_without_a_context() {
+        assert_eq!(plan(None), Step::Update(&[]));
+    }
+
+    /// Runs [`run_move`] with each step's result, recording the order the steps ran in.
+    fn moved(remove: Result<(), String>, everyone: Result<(), String>, back: Result<(), String>) -> (Result<(), String>, Vec<&'static str>) {
+        let calls = RefCell::new(Vec::new());
+        let result = run_move(
+            || {
+                calls.borrow_mut().push("remove");
+                remove
+            },
+            || {
+                calls.borrow_mut().push("everyone");
+                everyone
+            },
+            || calls.borrow_mut().push("keep_log"),
+            || {
+                calls.borrow_mut().push("back");
+                back
+            },
+        );
+        (result, calls.into_inner())
+    }
+
+    #[trial]
+    fn a_failed_removal_stops_the_move() {
+        let (result, calls) = moved(Err("busy".into()), Ok(()), Ok(()));
+        assert!(result.is_err());
+        assert_eq!(calls, ["remove"]);
+    }
+
+    #[trial]
+    fn an_install_for_everyone_needs_no_fallback() {
+        let (result, calls) = moved(Ok(()), Ok(()), Err("unused".into()));
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls, ["remove", "everyone"]);
+    }
+
+    #[trial]
+    fn a_reinstall_for_the_account_is_a_successful_update() {
+        let (result, calls) = moved(Ok(()), Err("refused".into()), Ok(()));
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls, ["remove", "everyone", "keep_log", "back"]);
+    }
+
+    #[trial]
+    fn when_both_installs_fail_the_error_points_to_the_installer() {
+        let (result, calls) = moved(Ok(()), Err("refused".into()), Err("disk full".into()));
+        let error = result.unwrap_err();
+        assert!(error.contains("installer"), "{error}");
+        assert_eq!(calls, ["remove", "everyone", "keep_log", "back"]);
     }
 }
