@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: unclosed arrays in a content stream are read once
+
+- A content stream with nested `[` or `<<` that never close is no longer read to its end once for each of them, so a crafted page doesn't hold up redaction or content editing. What is read from such a stream is unchanged.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -125,6 +125,24 @@ fn a_long_run_of_unclosed_brackets_is_read_once() {
 }
 
 #[test]
+fn operators_after_nested_unclosed_openers_are_read_once() {
+    // Fewer openers than the depth limit, so each reads on to the end of the stream: once for the outermost, not
+    // once for each.
+    for open in ["[", "<<", "<< /A [ "] {
+        let count = 60;
+        let src = format!("{open}{}", "q Q ".repeat(20)).repeat(count) + "[1 2] 0 d";
+        RESCANNED.with(|c| c.set(0));
+        let p = parse(src.as_bytes());
+        let rescanned = RESCANNED.with(|c| c.get());
+        assert!(rescanned <= 2 * src.len(), "{rescanned} bytes read again of {} for {open}", src.len());
+        // Every operator is still there, and the closed array among the broken ones is still an operand.
+        assert_eq!(p.ops.iter().filter(|op| op.is("q")).count(), 20 * count, "{open}");
+        let dash = p.ops.last().map(|op| (op.is("d"), op.operands.len()));
+        assert_eq!(dash, Some((true, 2)), "{open}");
+    }
+}
+
+#[test]
 fn operators_keep_operands_and_spans() {
     let src = b"q 1 0 0 1 72 720 cm BT /F1 12 Tf (Hello \\(world\\)) Tj [(A) -120 (B)] TJ ET Q";
     let p = parse(src);
