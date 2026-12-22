@@ -1151,10 +1151,24 @@ fn wayland_data_device_keeps_explicit_text_beside_files() {
     }
     assert!(!names.contains(&HTML));
 
-    // Data-control still offers only the file list and owner marker for files-and-text copies.
+    // Data-control still offers only the file list and owner marker for files-and-text copies,
+    // and reports the index of the first flavor it actually offers.
     let (dc_first, dc_offer) = data_control_offer(&plan, b"owner").unwrap().unwrap();
     assert_eq!(dc_first, 0);
     assert_eq!(dc_offer, vec![(URI_LIST, list.clone()), (GNOME_COPIED_FILES, gnome.clone()), (OWNER, b"owner".to_vec())]);
+
+    let text_first = [Flavor::text("hello"), Flavor::files(&paths)];
+    let text_first_plan = Plan::new(&text_first, None);
+    let (tf_first, tf_offer) = data_control_offer(&text_first_plan, b"owner").unwrap().unwrap();
+    assert_eq!(tf_first, 1, "data-control must report the files index when text is omitted");
+    assert_eq!(tf_offer, vec![(URI_LIST, list.clone()), (GNOME_COPIED_FILES, gnome.clone()), (OWNER, b"owner".to_vec())]);
+
+    let with_html = [Flavor::files(&paths), Flavor::new(HTML, b"<b>hi</b>".to_vec()), Flavor::text("hello")];
+    let with_html_plan = Plan::new(&with_html, None);
+    let (wh_first, wh_offer) = data_control_offer(&with_html_plan, b"owner").unwrap().unwrap();
+    assert_eq!(wh_first, 0);
+    let wh_names: Vec<&str> = wh_offer.iter().map(|(mime, _)| *mime).collect();
+    assert_eq!(wh_names, vec![URI_LIST, GNOME_COPIED_FILES, HTML, OWNER]);
 
     // Files only: exactly the file types and the marker, no text aliases.
     let flavors = [Flavor::files(&paths)];

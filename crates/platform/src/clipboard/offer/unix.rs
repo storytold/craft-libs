@@ -626,13 +626,17 @@ fn unix_offer<'a>(
     plan: &Plan<'a>,
     mut files: Option<UnixOffer<'static>>,
     aliases: &[&'static str],
+    omit_plain_text: bool,
 ) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
     let held = |wanted: &str| plan.parts.iter().find(|part| matches!(part.content, Content::Bytes { mime, .. } if mime == wanted));
     let fallbacks: &[&str] = if plan.has_picture() { &[TEXT, HTML] } else { &[TEXT, HTML, RTF, MATHML] };
-    let plain = fallbacks.iter().find_map(|&wanted| held(wanted)).map(|part| part.index);
+    let plain = (!omit_plain_text).then(|| fallbacks.iter().find_map(|&wanted| held(wanted)).map(|part| part.index)).flatten();
     let mut offer: UnixOffer<'a> = Vec::new();
     let mut first = None;
     for part in &plan.parts {
+        if omit_plain_text && matches!(part.content, Content::Bytes { mime, .. } if mime == TEXT) {
+            continue;
+        }
         let mut entries = offer_part(&part.content, &mut files)?;
         if Some(part.index) == plain
             && let Some((_, data)) = entries.first().cloned()
@@ -654,7 +658,7 @@ fn unix_offer<'a>(
 
 /// The plan as one Wayland offer with the owner marker, and the index of the first flavour written ([`unix_offer`]):
 /// the file list goes as `text/uri-list` and as GNOME Files' list.
-pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
+fn wayland_offer_with<'a>(plan: &Plan<'a>, owner: &[u8], omit_plain_text: bool) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
     let files = plan.parts.iter().find_map(|part| match &part.content {
         Content::Files(paths) => {
             let list = uri_list(paths, false);
@@ -664,19 +668,22 @@ pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<
         }
         _ => None,
     });
-    let Some((first, mut offer)) = unix_offer(plan, files, &TEXT_ALIASES)? else { return Ok(None) };
+    let Some((first, mut offer)) = unix_offer(plan, files, &TEXT_ALIASES, omit_plain_text)? else { return Ok(None) };
     offer.push((OWNER_MIME, owner.to_vec()));
     Ok(Some((first, offer)))
 }
 
-/// The `data-control` Wayland offer: for a copy that includes files, `data-control` still offers
-/// only the file list and the owner marker (never plain-text aliases beside files).
+/// The plan as one Wayland offer with the owner marker, and the index of the first flavour written ([`unix_offer`]):
+/// the file list goes as `text/uri-list` and as GNOME Files' list.
+pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
+    wayland_offer_with(plan, owner, false)
+}
+
+/// The `data-control` Wayland offer: for a copy that includes files, `data-control` still omits
+/// plain-text entries while preserving other non-text parts and reporting the first offered index.
 pub(super) fn data_control_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
-    let Some((first, mut offer)) = wayland_offer(plan, owner)? else { return Ok(None) };
-    if plan.parts.iter().any(|part| matches!(part.content, Content::Files(_))) {
-        offer.retain(|&(mime, _)| matches!(mime, URI_LIST | GNOME_COPIED_FILES | OWNER_MIME));
-    }
-    Ok(Some((first, offer)))
+    let has_files = plan.parts.iter().any(|part| matches!(part.content, Content::Files(_)));
+    wayland_offer_with(plan, owner, has_files)
 }
 
 /// Clears the Wayland `wl_data_device` selection when that backend is active.
@@ -746,7 +753,7 @@ pub(super) fn x11_offer<'a>(plan: &Plan<'a>) -> Result<(usize, UnixOffer<'a>, Op
         })
         .filter(|paths| !paths.is_empty());
     let files = published_files.as_ref().map(|paths| vec![(URI_LIST, x11_write::serialize(paths))]);
-    let (first, offer) = unix_offer(plan, files, &X11_TEXT_ALIASES)?.ok_or(ClipboardError::NoFormat)?;
+    let (first, offer) = unix_offer(plan, files, &X11_TEXT_ALIASES, false)?.ok_or(ClipboardError::NoFormat)?;
     Ok((first, offer, published_files))
 }
 
