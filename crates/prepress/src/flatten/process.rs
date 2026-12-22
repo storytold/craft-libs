@@ -108,8 +108,9 @@ impl<'a> Spots<'a> {
     }
 
     fn kept(&mut self, item: &mut Item) -> bool {
-        // In spot inks an overprinting item replaces the ones it names. Process color leaves them.
-        let replaced = replaced_spots(item, self.max);
+        // An overprinting item replaces every ink it names, also with none. Its process color leaves
+        // the spots, and the process inks it has none of.
+        let replaced = replaced_inks(item, self.max);
         let converted = match item {
             Item::Fill(FillItem { paint, overprint, .. }) => self.paint(paint, overprint, false),
             Item::Text(t) => self.paint(&mut t.paint, &mut t.overprint, false),
@@ -157,9 +158,9 @@ impl<'a> Spots<'a> {
     }
 }
 
-/// Fills of `item`'s shape that leave no ink of the spots it names, for an item that overprints:
+/// Fills of `item`'s shape that leave none of the inks it names, for an item that overprints:
 /// each names at most `max`.
-fn replaced_spots(item: &Item, max: usize) -> Vec<Item> {
+fn replaced_inks(item: &Item, max: usize) -> Vec<Item> {
     let mut named = BTreeSet::new();
     let (path, rule) = match item {
         Item::Fill(FillItem { path, rule, paint, overprint }) if overprint.fill => {
@@ -178,10 +179,10 @@ fn replaced_spots(item: &Item, max: usize) -> Vec<Item> {
         }
         _ => return Vec::new(),
     };
-    let spots: Vec<(InkId, f32)> = named.into_iter().filter(|id| is_spot(*id)).map(|id| (id, 0.0)).collect();
+    let named: Vec<(InkId, f32)> = named.into_iter().map(|id| (id, 0.0)).collect();
     let overprint = Overprint { fill: true, stroke: true, nonzero: false };
-    let clear = |spots: &[(InkId, f32)]| FillItem { path: path.clone(), rule, paint: Paint::Solid(InkColor::Tints(spots.to_vec())), overprint };
-    spots.chunks(max.max(1)).map(|spots| Item::Fill(clear(spots))).collect()
+    let clear = |inks: &[(InkId, f32)]| FillItem { path: path.clone(), rule, paint: Paint::Solid(InkColor::Tints(inks.to_vec())), overprint };
+    named.chunks(max.max(1)).map(|inks| Item::Fill(clear(inks))).collect()
 }
 
 fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
