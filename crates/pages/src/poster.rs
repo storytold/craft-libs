@@ -30,8 +30,8 @@ const EPS: f64 = 1e-6;
 impl PosterGrid {
     /// Cover an artwork of `extent` with sheets of printable size `tile`. If supplied,
     /// `origin` anchors the grid to a point on the artwork instead of its top-left corner.
-    /// An artwork that passes a whole number of tiles by less than a millionth of a step gets no
-    /// further tile.
+    /// Without an origin, an artwork that passes a whole number of tiles by no more than a
+    /// millionth of a step gets no further tile. With one, the same tolerance applies at each edge.
     /// The limit applies to this poster, before any individual sheets are selected.
     pub fn new(extent: [f64; 2], tile: [f64; 2], overlap: f64, origin: Option<[f64; 2]>, limit: usize) -> Result<Self, PosterError> {
         if tile.iter().any(|v| !v.is_finite() || *v <= 0.0)
