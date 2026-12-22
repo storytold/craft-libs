@@ -366,7 +366,8 @@ impl ViewTarget {
         let half_width = (shown.width() / 2.0).max(centre.x - area.x0).max(area.x1 - centre.x);
         let half_height = (shown.height() / 2.0).max(centre.y - area.y0).max(area.y1 - centre.y);
         let grown = Rect::new(centre.x - half_width, centre.y - half_height, centre.x + half_width, centre.y + half_height);
-        if grown.is_finite() { grown } else { bounds }
+        // An area so far away that the sums overflow or round the document off centre is ignored (a NaN distance too).
+        if grown.center().distance(centre) < 0.01 { grown } else { bounds }
     }
 
     /// Print Size's device zoom: the screen resolution over the document's.

@@ -283,8 +283,11 @@ fn fit_on_screen_shows_the_fit_area_around_the_centred_document() {
     for ignored in [Rect::new(100.0, 100.0, 400.0, 300.0), Rect::new(f64::NAN, 0.0, 2400.0, 1500.0), Rect::new(0.0, 0.0, f64::INFINITY, 1500.0)] {
         assert_eq!(fitted(ViewTarget::new(size).fit_area(ignored)), plain, "{ignored:?}: inside the document, or not finite");
     }
-    let far = ViewTarget::new(size).fit_area(Rect::new(-f64::MAX, 0.0, 0.0, 1.0));
-    assert!(far.fitted_bounds().is_finite(), "an area too far away to grow to is ignored");
+    for edge in [-f64::MAX, -1e300] {
+        let far = ViewTarget::new(size).fit_area(Rect::new(edge, 0.0, 0.0, 1.0));
+        assert_eq!(far.fitted_bounds(), far.bounds(), "{edge}: an area too far away to grow to is ignored");
+        assert_eq!(fitted(far), plain, "{edge}: the document alone is fitted");
+    }
     let extent = Rect::new(0.0, 0.0, 4000.0, 3000.0);
     assert_eq!(ViewTarget::unbounded(extent).fitted_bounds(), extent, "a document with no edges fits its extent");
 }
