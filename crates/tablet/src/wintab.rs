@@ -404,17 +404,17 @@ pub(crate) fn retry_in() -> Option<std::time::Duration> {
     waiting.then_some(crate::wintab_feed::RETRY)
 }
 
-/// The mouse moves the thread took from its queue and the pen's places since the last call, oldest first, and the
-/// client origin of the last move before them.
+/// The mouse moves the thread took from its queue and the pen's places since the last call, oldest first, the client
+/// origin of the last move before them, and whether the pen was mapped another way since.
 #[cfg(feature = "egui")]
-pub(crate) fn take_path() -> (Vec<Move>, Vec<Place>, Option<(i32, i32)>) {
+pub(crate) fn take_path() -> crate::pen_path::Taken {
     PATH.with_borrow_mut(PenPath::take)
 }
 
 /// Forgets the window's moves and the pen's places, for a context that maps the pen another way.
 #[cfg(feature = "egui")]
 fn clear_path() {
-    let _ = PATH.try_with(|path| path.try_borrow_mut().map(|mut path| *path = PenPath::new()));
+    let _ = PATH.try_with(|path| path.try_borrow_mut().map(|mut path| path.remap()));
 }
 
 /// Puts back the pen's places a frame did not use, for the next one.

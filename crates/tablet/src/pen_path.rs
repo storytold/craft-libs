@@ -30,6 +30,18 @@ pub(crate) struct Place {
     pub contact: bool,
 }
 
+/// What a frame takes from a [`PenPath`].
+#[derive(Debug, Default)]
+pub(crate) struct Taken {
+    pub moves: Vec<Move>,
+    pub places: Vec<Place>,
+    /// The client origin of the last move before them.
+    pub origin: Option<(i32, i32)>,
+    /// The pen was mapped to the screen another way since the last take: a place from before, kept by the frame,
+    /// is not where the pen is in the new mapping.
+    pub remapped: bool,
+}
+
 /// The window's moves and the pen's places since a frame last took them.
 #[derive(Debug, Default)]
 pub(crate) struct PenPath {
@@ -39,6 +51,8 @@ pub(crate) struct PenPath {
     origin: Option<(i32, i32)>,
     /// [`Self::origin`] at the last [`Self::take`].
     taken_origin: Option<(i32, i32)>,
+    /// See [`Taken::remapped`].
+    remapped: bool,
 }
 
 fn bounded<T>(list: &mut Vec<T>, item: T) {
@@ -50,7 +64,13 @@ fn bounded<T>(list: &mut Vec<T>, item: T) {
 
 impl PenPath {
     pub const fn new() -> Self {
-        Self { moves: Vec::new(), places: Vec::new(), origin: None, taken_origin: None }
+        Self { moves: Vec::new(), places: Vec::new(), origin: None, taken_origin: None, remapped: false }
+    }
+
+    /// The pen is mapped to the screen another way: the moves and places so far are forgotten, and the next take says
+    /// so.
+    pub fn remap(&mut self) {
+        *self = Self { remapped: true, ..Self::new() };
     }
 
     /// The window got a move.
@@ -65,9 +85,13 @@ impl PenPath {
     }
 
     /// The moves and places since the last call, oldest first, and the client origin of the last move before them.
-    pub fn take(&mut self) -> (Vec<Move>, Vec<Place>, Option<(i32, i32)>) {
-        let before = std::mem::replace(&mut self.taken_origin, self.origin);
-        (std::mem::take(&mut self.moves), std::mem::take(&mut self.places), before)
+    pub fn take(&mut self) -> Taken {
+        Taken {
+            moves: std::mem::take(&mut self.moves),
+            places: std::mem::take(&mut self.places),
+            origin: std::mem::replace(&mut self.taken_origin, self.origin),
+            remapped: std::mem::take(&mut self.remapped),
+        }
     }
 
     /// Puts back the places a frame did not use, ahead of those reported since.
@@ -126,28 +150,41 @@ mod tests {
     fn the_last_window_origin_outlives_the_frame_that_took_its_move() {
         let mut path = PenPath::new();
         path.moved(Move { to: (5, 6), origin: (-900, 40) });
-        let (moves, _, origin) = path.take();
+        let Taken { moves, origin, .. } = path.take();
         assert_eq!(moves.len(), 1);
         assert_eq!(origin, None, "no move came before this frame's");
-        let (moves, _, origin) = path.take();
+        let Taken { moves, origin, .. } = path.take();
         assert!(moves.is_empty(), "each move is given once");
         assert_eq!(origin, Some((-900, 40)));
+    }
+
+    /// The driver maps the pen another way: the places from before are not where the pen was in the new mapping.
+    #[test]
+    fn a_remap_drops_the_old_places_and_is_told_once() {
+        let mut path = PenPath::new();
+        path.reported(place(1.0, 0.0));
+        path.remap();
+        path.reported(place(2.0, 0.0));
+        let taken = path.take();
+        assert!(taken.remapped);
+        assert_eq!(taken.places.iter().map(|p| p.at.0).collect::<Vec<_>>(), [2.0]);
+        assert!(!path.take().remapped);
     }
 
     #[test]
     fn unused_places_go_ahead_of_new_ones_and_stay_bounded() {
         let mut path = PenPath::new();
         path.reported(place(1.0, 0.0));
-        let (_, places, _) = path.take();
+        let places = path.take().places;
         path.reported(place(2.0, 0.0));
         path.keep(places);
-        let (_, places, _) = path.take();
+        let places = path.take().places;
         assert_eq!(places.iter().map(|p| p.at.0).collect::<Vec<_>>(), [1.0, 2.0]);
         for x in 0..MOST + 10 {
             path.reported(place(x as f64, 0.0));
         }
         path.keep(vec![place(-1.0, 0.0)]);
-        let (_, places, _) = path.take();
+        let places = path.take().places;
         assert_eq!(places.len(), MOST);
         assert_eq!(places.last().map(|p| p.at.0), Some((MOST + 9) as f64), "the newest are kept");
     }

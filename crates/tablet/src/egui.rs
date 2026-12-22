@@ -446,11 +446,13 @@ impl Tablet {
                 feed.set_reading(reading);
             });
             // Always taken, so a mouse's moves do not wait for the pen's next frame.
-            let (moves, places, origin) = crate::wintab::take_path();
-            let places = if pen.get() { places } else { Vec::new() };
+            let mut path = crate::wintab::take_path();
+            if !pen.get() {
+                path.places.clear();
+            }
             let ppp = ctx.zoom_factor() * raw.viewport().native_pixels_per_point.unwrap_or(1.0);
             let mut held = ctx.input(|i| BUTTONS.map(|b| i.pointer.button_down(b)));
-            let rest = add_places(&moves, places, origin, &mut raw.events, ppp, &mut held, &mut self.wintab_last);
+            let rest = add_places(path, &mut raw.events, ppp, &mut held, &mut self.wintab_last);
             self.wintab_stroke = held.contains(&true) && pen.get();
             if !self.wintab_stroke {
                 self.wintab_last = None;
@@ -560,22 +562,25 @@ const BUTTONS: [egui::PointerButton; 5] = [
 /// the pen to the screen another way than its context says); the places waiting then go, as a later move would draw
 /// them after it, a step back.
 ///
-/// `origin` is the client origin of the last move before this frame, for a button with no move before it. `held` is
-/// which of [`BUTTONS`] were held before `events`, and after them on return. `last` is the screen place of the pen's
-/// last place drawn, so a button after its move takes it; it carries over to the next frame. Returns the places not
-/// used yet.
+/// `path.origin` is the client origin of the last move before this frame, for a button with no move before it. `held`
+/// is which of [`BUTTONS`] were held before `events`, and after them on return. `last` is the screen place of the pen's
+/// last place drawn, so a button after its move takes it; it carries over to the next frame, unless the pen was mapped
+/// another way since. Returns the places not used yet.
 #[cfg(any(all(windows, feature = "wintab"), test))]
 fn add_places(
-    moves: &[crate::pen_path::Move],
-    mut places: Vec<crate::pen_path::Place>,
-    mut origin: Option<(i32, i32)>,
+    path: crate::pen_path::Taken,
     events: &mut Vec<egui::Event>,
     ppp: f32,
     held: &mut [bool; BUTTONS.len()],
     last: &mut Option<(f64, f64)>,
 ) -> Vec<crate::pen_path::Place> {
     use crate::pen_path::{SAME_PLACE, first_touch, nearest, this_stroke};
-    let mut moves = moves;
+    let crate::pen_path::Taken { moves, mut places, mut origin, remapped } = path;
+    // The pen's last place was in the old mapping.
+    if remapped {
+        *last = None;
+    }
+    let mut moves = moves.as_slice();
     let mut out = Vec::with_capacity(events.len());
     let screen = |pos: egui::Pos2, origin: (i32, i32)| (f64::from(pos.x * ppp) + f64::from(origin.0), f64::from(pos.y * ppp) + f64::from(origin.1));
     let client_pos = |at: (f64, f64), origin: (i32, i32)| {
@@ -1436,7 +1441,8 @@ mod reading_tests {
         down: bool,
     ) -> (bool, Vec<crate::pen_path::Place>) {
         let mut held = [down, false, false, false, false];
-        let rest = add_places(moves, places, origin, events, PPP, &mut held, &mut None);
+        let path = crate::pen_path::Taken { moves: moves.to_vec(), places, origin, remapped: false };
+        let rest = add_places(path, events, PPP, &mut held, &mut None);
         (held.contains(&true), rest)
     }
 
@@ -1586,6 +1592,21 @@ mod reading_tests {
         assert!(!down && rest.is_empty());
         assert_eq!(client(&events), [None, Some((400, 350)), Some((500, 400)), None, None, Some((400, 350)), Some((600, 450)), None]);
         assert_eq!(button_places(&events), [(300, 300), (500, 400), (300, 300), (600, 450)]);
+    }
+
+    /// The driver maps the pen another way during a stroke: the release is where the window says, not near the pen's
+    /// last place in the old mapping.
+    #[test]
+    fn a_remap_during_a_stroke_forgets_the_pens_last_place() {
+        let (mut held, mut last) = ([true, false, false, false, false], None);
+        let places = vec![place(52.7, 41.4, true), place(61.2, 45.1, true)];
+        let path = crate::pen_path::Taken { moves: vec![window_move(61, 45)], places, origin: None, remapped: false };
+        add_places(path, &mut vec![moved(61.0, 45.0)], PPP, &mut held, &mut last);
+        assert!(last.is_some(), "the stroke drew the pen's place");
+        let mut events = vec![button(61.0, 45.0, false)];
+        let path = crate::pen_path::Taken { origin: Some(ORIGIN), remapped: true, ..Default::default() };
+        add_places(path, &mut events, PPP, &mut held, &mut last);
+        assert_eq!(button_places(&events), [(610, 450)]);
     }
 
     /// A barrel button pressed and let go during a stroke does not end it.
