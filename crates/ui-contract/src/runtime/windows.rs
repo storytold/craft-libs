@@ -905,9 +905,14 @@ pub(crate) fn begin(ctx: &Context) {
         repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
     }
     let gained_focus = facts.focused && had_focus_before == Some(false);
-    if (overlay::take_dropped_press(ctx, viewport) || gained_focus)
+    let (dropped_press, refused_press) = overlay::take_dropped_press(ctx, viewport);
+    if (dropped_press || gained_focus)
         && let Some(modal) = blocking_modal(ctx)
     {
+        // A press the modal refuses does nothing but sound the alert, as an OS modal does (#6023).
+        if refused_press {
+            craft_window::mac::beep();
+        }
         act(ctx, modal, WindowAction::Focus);
     }
 }
@@ -1584,13 +1589,15 @@ fn follow_activity(ctx: &Context) {
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);
     }
-    let away = inactive || (unfocused && handoff.is_none());
+    // AppKit can report neither window focused for a pass as the blocked editor takes focus.
+    let own_modal = modal.is_some_and(|id| id != ViewportId::ROOT);
+    let away = inactive || (unfocused && handoff.is_none() && !(own_modal && active == Some(true)));
     let palettes: Vec<egui::WindowLevel> = windows.iter().filter_map(|viewport| viewport::shown_palette_level(ctx, *viewport)).collect();
     let poll = match active {
-        Some(true) => !away && palettes.contains(&egui::WindowLevel::AlwaysOnTop),
+        Some(true) => !away && (own_modal || palettes.contains(&egui::WindowLevel::AlwaysOnTop)),
         // A window still reports focus while the system reports the app inactive: the focus change that would start the
         // pass after the app is activated again may never arrive either.
-        Some(false) => !unfocused && !palettes.is_empty(),
+        Some(false) => !unfocused && (own_modal || !palettes.is_empty()),
         None => false,
     };
     if poll {
@@ -1621,7 +1628,8 @@ fn follow_activity(ctx: &Context) {
         let changed = std::mem::replace(&mut shared.app, app) != app;
         (changed || matches!(step, Raise::Due(_)), raise)
     });
-    if let Some(modal) = raise {
+    // Only mounted windows get their standing from our viewport builder.
+    if let Some(modal) = raise.filter(|id| !mounted(ctx, *id)) {
         act(ctx, modal, WindowAction::Raise);
     }
     if let Some(modal) = modal {
