@@ -266,6 +266,34 @@ fn a_music_clip_keeps_its_title_beside_its_menu() {
     assert!(arrow.y_range().contains(title.center().y) && title.right() <= arrow.left(), "the title {title:?} should sit beside the menu {arrow:?}");
 }
 
+/// Scrolling a wide music clip down to its tail keeps its menu. An equally wide short take keeps its name.
+#[trial]
+fn a_wide_music_clips_visible_tail_keeps_its_menu_beside_the_trim_edge() {
+    let clips = [clip(1, "Chords", 0.0, 2.4), clip(2, "Hat", 3.0, 3.4)];
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(TimelineLook::Music);
+            },
+            |ui| {
+                let view = Bind::given(TimeView::new(seconds(2.0), POINTS_PER_SECOND));
+                TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(30.0))
+                    .plain()
+                    .show(ui, |ui, _| ClipLane::new(&clips).panel_key(Some("timeline")).clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill).show(ui));
+            },
+        );
+    });
+    fixture.room(ROOM).settle();
+    let tail = keyed(&fixture, "timeline.clip.1").expect("the tail of the long take").rect;
+    let short = keyed(&fixture, "timeline.clip.2").expect("the short take").rect;
+    assert!((tail.width() - short.width()).abs() < 1.0, "{tail:?} and {short:?}");
+    let arrow = keyed(&fixture, "timeline.clip.1.menu").expect("the long take keeps its menu").rect;
+    assert!(tail.contains_rect(arrow) && arrow.right() < tail.right());
+    assert!(keyed(&fixture, "timeline.clip.2.menu").is_none());
+    assert!(fixture.texts().iter().any(|run| run.text == "Hat"));
+}
+
 /// Under `ClipMenu::NameBand` a click, Enter or Space on a clip's menu arrow asks for that clip's menu at the arrow's
 /// rect with no pointer, and a clip too narrow for the arrow has none.
 #[trial]

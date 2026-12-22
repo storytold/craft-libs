@@ -2407,9 +2407,7 @@ impl<'a> ClipLane<'a> {
                     } else {
                         cx.resolve_part(CLIP.at(clip.id.0), name_look)
                     };
-                    // The clip's name is its part's: cut, it is not the lane's or the row's tooltip.
-                    let name = TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide();
-                    face_draw.text(room, &name);
+                    geometry.paint_name(&face_draw, clip.name, name_color, room, arrow.is_some());
                 }
                 if let Some(arrow) = arrow {
                     let part = CLIP_MENU.at(clip.id.0);
@@ -2940,12 +2938,23 @@ impl Lane<'_> {
         (ClipHandleEdit::FadeLength { edge, length }, hit.filter(|_| length == wanted))
     }
 
+    // A cut name belongs to the clip part. Keep the menu clear even when the ellipsis
+    // itself no longer fits on a partly visible title.
+    fn paint_name(&self, draw: &Draw<'_>, title: &str, color: StyleColor, room: Rect, has_menu: bool) {
+        let name = TextRun::new(title).role(TypeRole::Caption).color(color).elide();
+        if !has_menu || room.width() >= self.title_room || draw.layout(&name, room.width()).size().x <= room.width() {
+            draw.text(room, &name);
+        }
+    }
+
     /// The menu arrow's square in `clip`'s name band, at the band's end edge a pad in from the clip's end in view: for
     /// a lane whose clips carry it, on a body that [`splits`](Self::splits) (its band is shown) and is wide enough
-    /// for the title reserve and arrow with a pad on each side; `None` on a clip too narrow for it.
+    /// for the title reserve and arrow. A wide clip can scroll partly out of view and keep its arrow if the
+    /// entire target still fits between the visible edges.
     fn menu_arrow(&self, clip: &ClipInfo<'_>, visible: Rect) -> Option<Rect> {
         let side = self.arrow?;
-        if !self.splits(self.whole(clip).height()) {
+        let whole = self.whole(clip);
+        if !self.splits(whole.height()) {
             return None;
         }
         // A docked scrollbar covers the end of the lane. Keep the whole arrow on the visible part of the title,
@@ -2955,10 +2964,22 @@ impl Lane<'_> {
         body.max.x = body.right().min(visible.right());
         let band = Rect::from_min_max(body.min, pos2(body.right(), (body.top() + self.name_band).min(body.bottom())));
         let side = side.min(band.height());
-        if !(side > 0.0 && body.width() >= self.title_room + side + 2.0 * self.pad) {
+        // Keep the name on genuinely short clips. On a long one scrolling out of sight, only the
+        // target and its padding need to remain visible. Neither trim edge may lose its hit area.
+        let target = side + 2.0 * self.pad;
+        if !(side > 0.0 && whole.width() >= self.title_room + target && body.width() >= target) {
             return None;
         }
-        let end = band.right() - self.pad;
+        let mut end = band.right() - self.pad;
+        if body.width() < self.title_room + target {
+            let edge = edge_zone(whole.width(), &self.zones)?;
+            let start = body.left().max(whole.left() + edge);
+            let stop = body.right().min(whole.right() - edge);
+            if stop - start < side {
+                return None;
+            }
+            end = end.max(start + side).min(stop);
+        }
         Some(Rect::from_center_size(pos2(end - side / 2.0, band.center().y), vec2(side, side)))
     }
 
