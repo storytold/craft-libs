@@ -1195,10 +1195,24 @@ fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemTex
     let mut paras = flow_paras_in(doc, p, opts, links);
     if let Some(n) = rp.numbering.filter(|n| n.num != 0) {
         // The paragraph's own indent, else its level's, else its style's (as Word places it).
-        let level = doc.numbering.level(n.num, n.level).map(|l| l.indent);
+        let numbering = doc.numbering.level(n.num, n.level);
+        let level = numbering.map(|l| l.indent);
         // Nonzero character indents override point indents, including an explicit zero.
         let text = if rp.indent_chars[0] != 0.0 { left } else { p.props.indent_left.or(level).unwrap_or(left) };
-        if let Some(t) = at.get_mut(usize::from(n.level)) {
+        let blank = numbering.is_some_and(|l| l.format == NumFormat::Bullet && l.text.trim().is_empty());
+        if blank {
+            // A bullet that shows nothing places a further paragraph of the item before it
+            // (pandoc writes them so). A list of its own there would end the item's list, and
+            // the next item would start again at 1.
+            if at.get(usize::from(n.level)).is_some_and(Option::is_some) {
+                for q in paras.iter_mut().filter(|q| q.list.is_some() && !matches!(q.kind, Kind::Heading(_))) {
+                    q.list = None;
+                    q.item = Some(n.level);
+                    q.spacing.left = Some(text);
+                    q.spacing.first = Some(q.spacing.first.unwrap_or(0.0).max(0.0));
+                }
+            }
+        } else if let Some(t) = at.get_mut(usize::from(n.level)) {
             *t = Some(text);
         }
     } else if let Some(l) = p.props.list_item {

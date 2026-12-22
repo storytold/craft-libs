@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow: a paragraph with a blank bullet belongs to the list item before it
+
+- pandoc gives a list item's second paragraph in a DOCX a bullet that shows nothing. HTML, Markdown and RTF showed a real bullet for it, and in HTML and Markdown the next item started again at 1. It is now a further paragraph of its item.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
