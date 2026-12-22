@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: one click closes a menu and picks a dialog's button
+
+- `Dialog::takes_press_under_menu(true)` (`Dismiss::press_under_menu` for any layer) lets the primary press that closes
+  a menu opened elsewhere also reach the dialog when it lands on it. Off by default: the press then only closes the
+  menu. A menu opened from inside the dialog still keeps its press.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

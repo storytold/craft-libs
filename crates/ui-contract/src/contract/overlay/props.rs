@@ -106,6 +106,9 @@ pub struct Dismiss {
     pub modal: bool,
     /// Seconds after opening.
     pub timeout: Option<f32>,
+    /// A primary press on the layer that closes a menu opened elsewhere ([`Outside::Absorb`]) also reaches the layer.
+    /// Off, such a press only closes the menu.
+    pub press_under_menu: bool,
 }
 
 impl Dismiss {
@@ -124,6 +127,7 @@ impl Dismiss {
             commands: true,
             modal: true,
             timeout: None,
+            press_under_menu: false,
         }
     }
 
@@ -182,6 +186,13 @@ impl Dismiss {
     /// Closes when a modal layer opens above it; off, it stays open under the modal ([`Dismiss::modal`]).
     pub const fn modal(mut self, on: bool) -> Self {
         self.modal = on;
+        self
+    }
+
+    /// Lets the primary press that closes a menu opened elsewhere also reach the layer when it lands on it
+    /// ([`Dismiss::press_under_menu`]).
+    pub const fn press_under_menu(mut self, on: bool) -> Self {
+        self.press_under_menu = on;
         self
     }
 

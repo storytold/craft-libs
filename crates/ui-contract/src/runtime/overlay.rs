@@ -185,6 +185,8 @@ pub struct OpenEntry {
     pub(crate) closes_on_commands: bool,
     /// A modal opened above it closes it (`Dismiss::modal`).
     pub(crate) closes_under_modal: bool,
+    /// The primary press that closes a menu opened elsewhere reaches the layer too (`Dismiss::press_under_menu`).
+    pub(crate) takes_press_under_menu: bool,
     /// An Escape pressed while nothing has the focus is the layer's while it is on top (`UnfocusedEscape::Layer`).
     pub(crate) takes_unfocused_escape: bool,
     /// The entry is an OS window of the integration: it takes its place in the stack's order and facts, and no egui
@@ -252,6 +254,7 @@ impl OpenEntry {
             asks: false,
             closes_on_commands: true,
             closes_under_modal: true,
+            takes_press_under_menu: false,
             takes_unfocused_escape: false,
             window: false,
             popup: false,
@@ -344,6 +347,9 @@ pub(crate) struct Persist {
     /// The screen rects a press may land in without closing the top absorbing menu chain. `None` when the top layer
     /// does not absorb outside presses.
     absorb_zone: Option<Vec<Rect>>,
+    /// The layers outside that menu chain's family that the press closing it reaches too
+    /// (`OpenEntry::takes_press_under_menu`).
+    absorb_spares: Vec<Layer>,
     /// An outside press the input hook recorded for the running pass (and removed, for a primary one).
     outside_press: Option<Pos2>,
     /// The screen rects of the top layer family and its anchors when its top layer asks its owner about outside
@@ -930,12 +936,14 @@ pub(crate) fn closed_by_activation(ctx: &Context, id: Id) -> bool {
 }
 
 /// The input hook: keeps the first press of any button that lands outside the top absorbing menu chain for the
-/// layers' dismissal, and removes the primary ones, so nothing below the menu sees them
-/// (`Outside::Absorb`). A secondary or middle press goes on to what it lands on: a right-click on another part closes
-/// the menu and opens that part's menu. The record is for the layers open when the press was made: a layer that appears
-/// in this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
+/// layers' dismissal, and removes the primary ones, so nothing below the menu sees them (`Outside::Absorb`). A
+/// secondary or middle press goes on to what it lands on: a right-click on another part closes the menu and opens that
+/// part's menu. A primary press also goes on when the topmost layer under it asks for it
+/// (`Dismiss::press_under_menu`). The record is for the layers open when the press was made: a layer that appears in
+/// this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
 pub(crate) fn absorb_presses(ctx: &Context, viewport: ViewportId, events: &mut Vec<crate::runtime::egui::input::Arrived>) -> bool {
-    let (zone, ask) = with_persist(ctx, viewport, |persist| (persist.absorb_zone.clone(), persist.ask_zone.clone()));
+    let (zone, spares, ask) =
+        with_persist(ctx, viewport, |persist| (persist.absorb_zone.clone(), persist.absorb_spares.clone(), persist.ask_zone.clone()));
     // A primary press that navigation takes is marked for the layers that close on a press beside them.
     let navigation = with_persist(ctx, viewport, |persist| persist.navigation_zone.clone());
     let press = events.iter().rev().find_map(|arrived| match &arrived.event {
@@ -962,7 +970,8 @@ pub(crate) fn absorb_presses(ctx: &Context, viewport: ViewportId, events: &mut V
     events.retain(|arrived| match &arrived.event {
         egui::Event::PointerButton { pos, button, pressed: true, .. } if !zone.iter().any(|rect| rect.contains(*pos)) => {
             first.get_or_insert(*pos);
-            *button != egui::PointerButton::Primary
+            let spared = || pointer::layer_at_in(ctx, viewport, *pos).is_some_and(|layer| spares.contains(&layer));
+            *button != egui::PointerButton::Primary || (!spares.is_empty() && spared())
         }
         _ => true,
     });
@@ -1400,7 +1409,13 @@ pub(crate) fn end_pass(ctx: &Context) {
             .iter()
             .rev()
             .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
-        persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(top, members)| absorb_zone(top, members));
+        let absorbing = top_family.filter(|(top, _)| top.absorbs);
+        persist.absorb_zone = absorbing.map(|(top, members)| absorb_zone(top, members));
+        // A menu opened from inside such a layer stands in the layer's own family, and absorbs its presses as ever.
+        persist.absorb_spares = absorbing.map_or_else(Vec::new, |(_, members)| {
+            let elsewhere = |entry: &&OpenEntry| !members.iter().any(|member| member.id == entry.id);
+            current.iter().filter(|entry| entry.takes_press_under_menu && !entry.exiting).filter(elsewhere).map(|entry| entry.layer).collect()
+        });
         // An asking layer's owner hears of a press beside its whole family and the family's anchors.
         persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {
             members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()

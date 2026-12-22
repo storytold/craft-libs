@@ -370,6 +370,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.asks = overlay.dismiss.outside == Outside::Ask;
     entry.closes_on_commands = overlay.dismiss.commands;
     entry.closes_under_modal = overlay.dismiss.modal;
+    entry.takes_press_under_menu = overlay.dismiss.press_under_menu;
     entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(ctx, layer, shown.rect, anchor, scope, &mut memory) };
