@@ -2801,3 +2801,17 @@ fn half_marked_ruby_keeps_its_preserved_spaces() {
         assert_eq!(texts(&parse(src)), [want], "{src}");
     }
 }
+
+#[test]
+fn css_pre_line_keeps_its_breaks_before_preserved_ones() {
+    let cases = [
+        // Only the final break of the paragraph goes, in half-marked ruby too.
+        ("<p style='white-space:pre-line'>A\n<span style='white-space:pre-wrap'>\n</span></p>", "NormalNone:A\n"),
+        ("<p style='white-space:pre-line'>A\n<span style='white-space:pre-wrap'><ruby>\n</ruby></span></p>", "NormalNone:A\n"),
+        // At the start, a preserved break still keeps the spaces after it.
+        ("<p style='white-space:pre-wrap'>\n<b>  A</b></p>", "NormalNone:  A"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}

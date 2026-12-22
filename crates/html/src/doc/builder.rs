@@ -866,7 +866,7 @@ impl<'r> Builder<'r> {
         }
         let mode = self.white_space();
         if mode == WhiteSpace::Preserve {
-            self.note_edge(mode);
+            self.note_edge(mode, t);
             self.start_para().push_text(t, &f);
             return;
         }
@@ -901,7 +901,7 @@ impl<'r> Builder<'r> {
         if s.is_empty() {
             return;
         }
-        self.note_edge(mode);
+        self.note_edge(mode, &s);
         self.start_para().push_text(&s, &f);
     }
 
@@ -914,11 +914,16 @@ impl<'r> Builder<'r> {
         }
     }
 
-    fn note_edge(&mut self, mode: WhiteSpace) {
+    /// Record the mode of text about to be added. Preserved line breaks alone leave the end of the
+    /// paragraph to pre-line text before them, so that only the final break goes.
+    fn note_edge(&mut self, mode: WhiteSpace, text: &str) {
         if self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) {
             self.pre_lead = mode;
         }
-        self.pre_tail = mode;
+        let only_breaks = mode == WhiteSpace::Preserve && text.trim_matches('\n').is_empty();
+        if self.pre_tail != WhiteSpace::PreLine || !only_breaks {
+            self.pre_tail = mode;
+        }
     }
 
     /// Add a `<ruby>` element's base text and reading as one inline (#1681). Half-marked ruby (no
@@ -937,7 +942,7 @@ impl<'r> Builder<'r> {
             let plain = if base.is_empty() { &ruby } else { &base };
             // Only preserved text still has spaces at its edges.
             if white_space == WhiteSpace::Preserve && !plain.is_empty() {
-                self.note_edge(white_space);
+                self.note_edge(white_space, plain);
             }
             self.start_para().push_text(plain, &f);
             return;
@@ -1170,7 +1175,7 @@ impl<'r> Builder<'r> {
                     let mode = self.white_space();
                     if mode == WhiteSpace::PreLine || self.pre_tail == WhiteSpace::PreLine {
                         self.trim_before_break();
-                        self.note_edge(mode);
+                        self.note_edge(mode, "\n");
                     }
                     self.start_para().push_text("\n", &fmt);
                 }
