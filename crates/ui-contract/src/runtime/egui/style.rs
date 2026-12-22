@@ -6,11 +6,14 @@ use egui::epaint::FontColorTransferFunction;
 use egui::{Context, Theme, Ui};
 use std::sync::Arc;
 
-/// Turns off egui's own caret blink in `ui`, and hides the caret stroke unless `visible`: the runtime blinks it.
-pub(crate) fn set_text_cursor(ui: &mut Ui, visible: bool) {
-    ui.visuals_mut().text_cursor.blink = false;
-    if !visible {
-        ui.visuals_mut().text_cursor.stroke.color = egui::Color32::TRANSPARENT;
+/// Turns off egui's own caret blink in `ui`, and hides the caret stroke unless `visible`: the runtime blinks it. A
+/// visible caret takes `ink` in place of the theme's when there is one.
+pub(crate) fn set_text_cursor(ui: &mut Ui, visible: bool, ink: Option<egui::Color32>) {
+    let cursor = &mut ui.visuals_mut().text_cursor;
+    cursor.blink = false;
+    let color = if visible { ink } else { Some(egui::Color32::TRANSPARENT) };
+    if let Some(color) = color {
+        cursor.stroke.color = color;
     }
 }
 

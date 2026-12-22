@@ -870,8 +870,9 @@ fn prepare(
     let read_only = core.resolved.read_only || !enabled;
     // The tokens of the place the field is shown in, read only for an ink of its own or a disabled field.
     let place = (decl.options.ink.is_some() || !enabled).then(|| crate::runtime::env::Env::of(ui));
-    let ink = match (decl.options.ink, &place) {
-        (Some(own), Some(place)) => crate::style::ink_color(&place.tokens, own),
+    let ink = match (decl.options.data_color, decl.options.ink, &place) {
+        (Some(data), ..) => data.0,
+        (None, Some(own), Some(place)) => crate::style::ink_color(&place.tokens, own),
         _ => ink,
     };
     let ink = match &place {

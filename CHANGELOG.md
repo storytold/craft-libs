@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a text part in a font family, line spacing and colour of the caller's own
+
+- `TextOptions::font` sets a text part in a family of the caller's own in place of the role's face, for a document
+  editor whose user picks the font. A family with no face falls back to the role's face.
+- `TextOptions::line_spacing` makes each line a multiple of the font's own row height, in whole points. A value that is
+  not finite or not above zero gives the font's own row height.
+- `TextOptions::data_color` paints the text in any colour, in place of `ink`. The caret and the underline of composed
+  text take the colour too. Selected text, `color_ranges` and the placeholder keep the theme's colours, and a disabled
+  part shows the disabled text colour.
+- `TextRun::font` and `TextRun::line_spacing` lay a run out the same way, so a component that sizes its part by its text
+  measures the height the part draws.
+- All are unset by default, and text without them is laid out as before.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,

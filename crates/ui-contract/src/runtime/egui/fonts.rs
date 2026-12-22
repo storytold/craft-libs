@@ -281,6 +281,20 @@ pub(crate) fn withdraw_faces(ctx: &Context, gone: &[String]) {
     }
 }
 
+/// Whether text laid out in `font` in this pass finds a face: always in the interface and monospace families, in
+/// another when egui's definitions bind it to a face or it is a served family (`serve_face`). A family only an app's own
+/// `FontProvider` knows counts as unknown. egui is not asked for the family itself: it would keep one it has no face for
+/// as empty, also after the family is served.
+pub(crate) fn has_family(ctx: &Context, font: &FontRef) -> bool {
+    let family = font.family();
+    let FontFamily::Name(name) = &family else { return true };
+    let bound = ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        definitions.families.get(&family).is_some_and(|faces| faces.iter().any(|face| definitions.font_data.contains_key(face)))
+    });
+    bound || (is_served(ctx) && served(ctx).families.read().unwrap_or_else(PoisonError::into_inner).contains_key(&**name))
+}
+
 /// Whether egui's definitions hold the face called `name`.
 pub(crate) fn has_face(ctx: &Context, name: &str) -> bool {
     ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(name))

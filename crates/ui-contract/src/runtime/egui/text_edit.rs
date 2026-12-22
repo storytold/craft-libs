@@ -1,8 +1,10 @@
 //! Building `TextEdit` and its state: the one caller of egui's text editing.
 
+use crate::fonts::FontRef;
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
 use crate::runtime::text_budget::utf16_insert;
+use crate::style::UiTokens;
 use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -36,9 +38,15 @@ pub(crate) struct Edit<'a> {
     pub role: TypeRole,
     /// The text size in points in place of the role's (`TextOptions::size`).
     pub size: Option<f32>,
+    /// The family the text is set in, in place of the face `role` and `mono` give (`TextOptions::font`).
+    pub font: Option<&'a FontRef>,
+    /// The height of a line as a multiple of the font's row height (`TextOptions::line_spacing`).
+    pub line_spacing: Option<f32>,
     /// A multi-line text starts at the top of the rect (`TextOptions::top`).
     pub top: bool,
     pub ink: Color32,
+    /// The caret's colour in place of the theme's.
+    pub caret_ink: Option<Color32>,
     pub filter: EventFilter,
     pub char_limit: Option<usize>,
     pub max_utf16_units: Option<usize>,
@@ -84,6 +92,72 @@ pub(crate) struct Edit<'a> {
 pub(crate) type LineCut<'a> =
     &'a dyn Fn(&LayoutJob, f32, bool, &dyn Fn(LayoutJob) -> std::sync::Arc<egui::Galley>) -> (std::sync::Arc<egui::Galley>, bool);
 
+/// The type a text is set in: its font, and the height of its lines.
+struct Typeset {
+    font: FontId,
+    /// The family is the caller's own ([`Edit::font`]), not the role's.
+    own_family: bool,
+    /// The optical size of the role's face, where it has one.
+    optical_size: Option<f32>,
+    /// The height of a line at the caller's own spacing ([`Edit::line_spacing`]); `None` is the font's row height.
+    line_height: Option<f32>,
+    /// The font egui sizes an empty row and its caret by: `font`, or at a line spacing of the caller's own the size of it
+    /// whose row is as tall as a line.
+    row_font: FontId,
+}
+
+impl Typeset {
+    fn of(ctx: &Context, tokens: &UiTokens, edit: &Edit<'_>) -> Typeset {
+        // The same font and optical size as a label of the same role: one text path.
+        let facts = crate::fonts::stack_facts(ctx);
+        let mut font = tokens.font(facts, edit.role, edit.mono);
+        // A size of the caller's own keeps the role's face; the optical size follows the size the text is set at.
+        let mut optical_size = tokens.optical_size(facts, edit.role, edit.mono).map(|role_size| edit.size.unwrap_or(role_size));
+        if let Some(size) = edit.size {
+            font.size = size;
+        }
+        let own = edit.font.filter(|own| super::fonts::has_family(ctx, own));
+        if let Some(own) = own {
+            // The optical size is the role face's; another family draws at its default, as in a measured run.
+            font.family = own.family();
+            optical_size = None;
+        }
+        let spaced = edit.line_spacing.and_then(|spacing| {
+            ctx.fonts_mut(|fonts| super::text_layout::spaced_line(fonts, &font, spacing).map(|line| (line, fonts.row_height(&font))))
+        });
+        let row_font = match spaced {
+            Some((line, row)) => FontId::new(font.size * (line - ROW_SLACK).max(0.0) / row, font.family.clone()),
+            None => font.clone(),
+        };
+        Typeset { font, own_family: own.is_some(), optical_size, line_height: spaced.map(|(line, _)| line), row_font }
+    }
+
+    /// The format of the text in `ink`.
+    fn format(&self, ink: Color32, tabular: bool) -> TextFormat {
+        let mut format = TextFormat::simple(self.font.clone(), ink);
+        if tabular {
+            format.font_features = crate::style::text_measure::tabular_features();
+        }
+        if let Some(size) = self.optical_size {
+            format.coords.push(*b"opsz", size);
+        }
+        format.line_height = self.line_height;
+        format
+    }
+
+    /// The placeholder `hint`: in the interface face at the text's size, or in the caller's own family, with the text's
+    /// line height, so it sits where the typed text will.
+    fn hint(&self, hint: &str) -> egui::RichText {
+        let font = if self.own_family { self.font.clone() } else { FontId::proportional(self.font.size) };
+        egui::RichText::new(hint).font(font).line_height(self.line_height)
+    }
+}
+
+/// How much shorter than a spaced line, in points, the row of [`Typeset::row_font`] is: egui rounds a font's row height
+/// at each size, and a row taller than the line would make a one-line text taller than its measured height, so its part
+/// would scroll.
+const ROW_SLACK: f32 = 0.25;
+
 /// What the widget did in one pass.
 pub(crate) struct Shown {
     pub edits: Vec<(usize, usize, usize)>,
@@ -106,6 +180,7 @@ pub(crate) struct Shown {
 
 /// Runs the widget at `edit.rect`, under `env`, the env of the `Ui` the caller shows the field in.
 pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) -> Shown {
+    let typeset = Typeset::of(ui.ctx(), &env.tokens, &edit);
     let Edit {
         id,
         rect,
@@ -118,13 +193,16 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         password,
         hint,
         muted_hint,
-        mono,
+        mono: _,
         tabular,
         inline_underline,
-        role,
+        role: _,
         size,
+        font: _,
+        line_spacing: _,
         top,
         ink,
+        caret_ink,
         filter,
         char_limit,
         max_utf16_units,
@@ -143,17 +221,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         idle,
     } = edit;
     let cut = cut.filter(|_| !multiline && galley.is_none());
-    // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
     // Behind selected text and the selected text itself: the selected-text roles every text surface reads.
     let selection = (tokens.color.state.text_selection, tokens.color.state.text_selection_ink);
-    let facts = crate::fonts::stack_facts(ui.ctx());
-    let mut font_id = tokens.font(facts, role, mono);
-    // A size of the caller's own keeps the role's face; the optical size follows the size the text is set at.
-    let optical_size = tokens.optical_size(facts, role, mono).map(|role_size| size.unwrap_or(role_size));
-    if let Some(size) = size {
-        font_id.size = size;
-    }
     let had_focus = ui.memory(|memory| memory.has_focus(id));
     // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
     let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
@@ -182,13 +252,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         };
         let mut job = LayoutJob::default();
         job.wrap.max_width = if multiline { wrap_width } else { f32::INFINITY };
-        let mut plain = TextFormat::simple(font_id.clone(), ink);
-        if tabular {
-            plain.font_features = crate::style::text_measure::tabular_features();
-        }
-        if let Some(size) = optical_size {
-            plain.coords.push(*b"opsz", size);
-        }
+        let plain = typeset.format(ink, tabular);
         let preedit = preedit
             .clone()
             .filter(|_| !password)
@@ -223,7 +287,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         elided.set(cut);
         galley
     };
-    let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
+    let hint_text = hint.map(|hint| typeset.hint(hint));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
     // text's baseline is `baseline`, else centred on the part's centre line. egui centres the row in the rect, whatever
     // row it allocates from the rect's top. A text whose size is the caller's own is centred on the part too: its row is
@@ -232,15 +296,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         rect
     } else {
         let probe = {
-            let mut format = TextFormat::simple(font_id.clone(), ink);
-            if tabular {
-                format.font_features = crate::style::text_measure::tabular_features();
-            }
-            if let Some(size) = optical_size {
-                format.coords.push(*b"opsz", size);
-            }
             let mut job = LayoutJob::default();
-            job.append("x", 0.0, format);
+            job.append("x", 0.0, typeset.format(ink, tabular));
             super::text_layout::layout(ui.ctx(), job)
         };
         let row = probe.size().y;
@@ -292,7 +349,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
             (true, false) => text_colors.faint,
         };
         super::style::set_hint_color(ui, crate::style::rgba_color(hint_color));
-        super::style::set_text_cursor(ui, caret_visible);
+        super::style::set_text_cursor(ui, caret_visible, caret_ink);
         super::style::set_text_selection(ui, crate::style::rgba_color(selection.0), crate::style::rgba_color(selection.1));
         let mut read = text.as_str();
         macro_rules! build {
@@ -301,7 +358,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                 edit = edit
                     .id(id)
                     // egui sizes the text row by this font: the text's own, not egui's default.
-                    .font(font_id.clone())
+                    .font(typeset.row_font.clone())
                     .interactive(focusable && pointer)
                     .frame(egui::Frame::NONE)
                     .desired_width(rect.width())
@@ -350,7 +407,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     if inline_underline && !output.galley.rows.is_empty() {
         let bounds = output.galley.rect.translate(output.galley_pos.to_vec2());
         let baseline = output.galley.rows.first().and_then(|row| row.row.glyphs.first().map(|glyph| output.galley_pos.y + row.pos.y + glyph.pos.y));
-        let y = baseline.zip(crate::fonts::descent(ui.ctx(), &font_id)).map_or(bounds.bottom(), |(baseline, descent)| baseline + descent);
+        let y = baseline.zip(crate::fonts::descent(ui.ctx(), &typeset.font)).map_or(bounds.bottom(), |(baseline, descent)| baseline + descent);
         ui.painter().line_segment([egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)], egui::Stroke::new(tokens.stroke.thin, ink));
     }
     // egui's own text cursor lives in this pass's output only, which a settled view's replay does not repeat: ask for it
