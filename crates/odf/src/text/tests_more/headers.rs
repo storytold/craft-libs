@@ -90,6 +90,38 @@ fn each_section_keeps_its_own_header() {
     assert_eq!(part_text(&back, back.last_section.headers.default), "H2");
 }
 
+/// A section that leaves out a header or footer goes on with the one before it, also when the one
+/// before it is a continuous section, which has no master page of its own.
+#[test]
+fn a_section_linked_to_the_one_before_it_shows_its_headers_and_footers() {
+    let mut d = Document::new();
+    let ends_section = |text: &str, sec: craft_wordmodel::SectionProps| {
+        let mut p = Paragraph::new();
+        p.text = text.into();
+        p.runs = vec![craft_wordmodel::para::Run { len: text.len(), props: Default::default() }];
+        p.section = Some(Box::new(sec));
+        para_block(p)
+    };
+    let mut one = d.last_section.clone();
+    one.headers.default = Some(1);
+    one.footers.default = Some(2);
+    let two = d.last_section.clone();
+    let mut three = d.last_section.clone();
+    three.start = craft_wordmodel::section::SectionStart::Continuous;
+    three.headers.default = Some(3);
+    d.body = vec![ends_section("One", one), ends_section("Two", two), ends_section("Three", three), text_para("Four", Default::default())];
+    for (id, kind, text) in [(1, PartKind::Header, "H1"), (2, PartKind::Footer, "F1"), (3, PartKind::Header, "H3")] {
+        d.parts.insert(id, part(kind, vec![text_para(text, Default::default())]));
+    }
+    let back = import(&export(&d).unwrap()).unwrap();
+    let shown: Vec<_> =
+        back.sections().into_iter().map(|(_, s)| (part_text(&back, s.headers.default), part_text(&back, s.footers.default))).collect();
+    let pair = |h: &str, f: &str| (h.to_string(), f.to_string());
+    assert_eq!(shown.first(), Some(&pair("H1", "F1")));
+    assert_eq!(shown.get(1), Some(&pair("H1", "F1")));
+    assert_eq!(shown.last(), Some(&pair("H3", "F1")));
+}
+
 #[test]
 fn header_styles_do_not_clash_with_body_styles() {
     // The header's automatic styles live in styles.xml, the body's in content.xml: their names

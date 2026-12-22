@@ -1156,7 +1156,12 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let mut pages: Vec<(String, SectionProps)> = Vec::new();
     // The columns of the page in force: a continuous section with others is a `text:section`.
     let mut page_cols = Columns::default();
+    // A master page stands alone: a section that leaves out a header or footer, which goes on with
+    // the one of the section before it, gets that one too.
+    let mut linked = SectionProps::default();
     for (k, (sec, range)) in sections.iter().enumerate() {
+        let mut page = sec.clone();
+        page.absorb(&linked);
         let new_page = k == 0 || sec.start != SectionStart::Continuous;
         if new_page {
             // The file's own master page while its pages are as read.
@@ -1168,7 +1173,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
                 None if k == 0 => "Standard".to_string(),
                 None => format!("{}Page{}", w.prefix, pages.len() + 1),
             };
-            pages.push((name.clone(), sec.clone()));
+            pages.push((name.clone(), page.clone()));
             page_cols = sec.columns.clone();
             // The first section needs its paragraph to name the page only to restart numbering
             // (or when it is the file's own other than Standard).
@@ -1176,6 +1181,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
                 w.pending_start = Some((name, sec.page_num_start));
             }
         }
+        linked = page;
         // A continuous section whose columns differ from the page's is a `text:section` (§5.4)
         // with them (one column included). A restart of page numbering isn't written for it: ODF
         // applies `style:page-number` only together with a master page.

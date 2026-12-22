@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: headers and footers of linked sections
+
+- Saving a document with several sections as ODT keeps the headers and footers of a section that is linked to the one before it, such as a landscape page in the middle of a report. They were left out from that section on.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
