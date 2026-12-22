@@ -2014,9 +2014,14 @@ impl Color {
 
     /// Return the color as an RGBA color.
     pub fn to_rgba(&self) -> AlphaColor {
-        let opacity = if self.under { 0.0 } else { self.opacity };
         self.color_space
-            .to_rgba(&self.components, opacity, false)
+            .to_rgba(&self.components, self.alpha(), false)
+    }
+
+    /// Craft patch (plate page group): the opacity the color paints with: none for a paint that
+    /// leaves the plate's ink as it is.
+    fn alpha(&self) -> f32 {
+        if self.under { 0.0 } else { self.opacity }
     }
 
     /// Craft patch (plate page group): for a paint that overprints and so leaves the plate's
@@ -2053,7 +2058,7 @@ impl Color {
             }
             _ => return None,
         };
-        Some((tints, self.opacity.clamp(0.0, 1.0)))
+        Some((tints, self.alpha().clamp(0.0, 1.0)))
     }
 
     fn ink_from_srgb(&self) -> Option<[f32; 4]> {

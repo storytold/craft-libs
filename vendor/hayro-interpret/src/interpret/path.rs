@@ -526,9 +526,12 @@ fn plate_paint<'a>(
                 .ink_use(&plate.ink, plate.spots_as_process)
             {
                 InkUse::Nothing => return untouched(),
-                // Craft patch (plate page group): as a color over the shading's whole path.
                 InkUse::Unspecified if plate.overprint && overprint => {
-                    return Paint::Color(Color::overprinted(data.alpha));
+                    // Craft patch (plate page group): it still covers the page where it paints.
+                    if !context.settings.plate_page_group {
+                        return untouched();
+                    }
+                    s.under = true;
                 }
                 InkUse::Paints | InkUse::Unspecified => {}
             }

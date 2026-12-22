@@ -11,6 +11,7 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::mem::size_of;
 use std::rc::Rc;
@@ -1994,8 +1995,25 @@ impl Renderer {
         ))
     }
 
+    /// Craft patch (plate page group): `paint` as it is drawn, and whether it goes under what the
+    /// plate holds. A paint that overprints without the ink raises the coverage there, as paper.
+    /// Where it can't ([`PlateGroup::takes_paper`]) it is transparent; so it is in a knockout
+    /// group, where it shows the group's backdrop, as without the patch.
+    fn as_drawn<'p, 'a>(&self, paint: &'p Paint<'a>) -> (Cow<'p, Paint<'a>>, bool) {
+        let Some(paper) = paint.paper_under() else { return (Cow::Borrowed(paint), false) };
+        let takes_paper = self.plate_group.as_ref().is_some_and(PlateGroup::takes_paper);
+        if takes_paper && !self.erasing && !self.in_knockout() {
+            (Cow::Owned(paper), true)
+        } else {
+            (Cow::Owned(paint.without_paper()), false)
+        }
+    }
+
     #[must_use]
     fn set_paint(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool) -> PaintSetup {
+        // Craft patch (plate page group)
+        let (paint, under) = self.as_drawn(paint);
+        let paint = paint.as_ref();
         // PdfCraft patch (22): in a knockout erase pass every paint clears what is under its
         // shape (a transparent fill with `Compose::Copy`, weighted by coverage).
         let element_mode = self.knockout_pass().map(|pass| pass.element_mode);
@@ -2014,20 +2032,11 @@ impl Renderer {
             self.knockout_shading(paint, path, is_stroke, true);
             return PaintSetup::Nothing;
         }
-        // Craft patch (plate page group): a paint that overprints without the ink raises the
-        // coverage under what the plate holds. In a knockout group it shows the group's
-        // backdrop, as without the patch.
+        // Craft patch (plate page group)
         if !self.in_knockout()
             && let Some(group) = &self.plate_group
         {
-            let paper = match paint {
-                Paint::Color(c) if group.takes_paper() => c.paper_under(),
-                _ => None,
-            };
-            self.ctx.set_blend_mode(if paper.is_some() { under_blend_mode() } else { group.blend });
-            if let Some(paper) = paper {
-                return self.paint_setup(&Paint::Color(paper), path, is_stroke);
-            }
+            self.ctx.set_blend_mode(if under { under_blend_mode() } else { group.blend });
         }
         self.paint_setup(paint, path, is_stroke)
     }
@@ -2483,6 +2492,11 @@ impl<'a> Device<'a> for Renderer {
                         // every other solid fill; baked in raw, its ink would stay at its
                         // original colour and vanish into a mapped background.
                         let paint = &self.replaced(paint, false);
+                        // Craft patch (plate page group): an image has a group of its own, which
+                        // goes under the plate's ink as a whole. A Type 3 glyph's has none.
+                        let (paint, under) = self.as_drawn(paint);
+                        let paint = paint.as_ref();
+                        let blend_mode = if under { under_blend_mode() } else { self.ctx.blend_mode() };
                         match paint {
                             Paint::Color(c) => {
                                 let color = c.to_rgba().to_rgba8();
@@ -2495,7 +2509,6 @@ impl<'a> Device<'a> for Renderer {
                                     color[3],
                                 );
 
-                                let blend_mode = self.ctx.blend_mode();
                                 let push_layer =
                                     alpha != 255 || blend_mode != peniko::BlendMode::default();
                                 self.ctx.set_transform(transform);
@@ -2573,7 +2586,6 @@ impl<'a> Device<'a> for Renderer {
                                     return;
                                 }
                                 let layer_clip = device_rect.to_path(0.1);
-                                let blend_mode = self.ctx.blend_mode();
                                 self.ctx.set_transform(Affine::IDENTITY);
                                 self.ctx.push_clip_layer(&layer_clip);
                                 // Unclipped, so isolated: a layer with only a clip draws
@@ -2673,7 +2685,9 @@ impl<'a> Device<'a> for Renderer {
     /// own CMYK), while erasing for a knockout group (the contents must clear, not paint), and
     /// for contents a pass has no tints for.
     fn draw_isolated_cmyk_group(&mut self, group: &hayro_interpret::CmykGroup<'a, '_>) -> bool {
-        if self.color_replacement.is_some() || self.ink.pass.is_some() || self.erasing {
+        // Craft patch (plate page group): declined there too. A plate holds one ink, which has
+        // nothing to convert, and the contents blend by the plate's own rules.
+        if self.color_replacement.is_some() || self.ink.pass.is_some() || self.erasing || self.plate_group.is_some() {
             return false;
         }
         let canvas = Rect::new(0.0, 0.0, f64::from(self.ctx.width()), f64::from(self.ctx.height()));

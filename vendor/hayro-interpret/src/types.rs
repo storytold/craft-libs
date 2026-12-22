@@ -1,6 +1,6 @@
 use crate::CacheKey;
 use crate::color::Color;
-use crate::pattern::Pattern;
+use crate::pattern::{Pattern, ShadingPattern};
 use crate::util::hash128;
 use crate::x_object::ImageXObject;
 use hayro_syntax::object::Stream;
@@ -311,6 +311,35 @@ pub enum Paint<'a> {
     Color(Color),
     /// A PDF pattern.
     Pattern(Box<Pattern<'a>>),
+}
+
+impl Paint<'_> {
+    /// Craft patch (plate page group): for a paint that overprints and so leaves the plate's ink
+    /// as it is, the film of no ink where it paints, to draw under what the plate holds; `None`
+    /// for any other paint.
+    pub fn paper_under(&self) -> Option<Self> {
+        match self {
+            Self::Color(c) => c.paper_under().map(Self::Color),
+            Self::Pattern(p) => match p.as_ref() {
+                Pattern::Shading(s) if s.under => {
+                    let paper = ShadingPattern { under: false, ..s.clone() };
+                    Some(Self::Pattern(Box::new(Pattern::Shading(paper))))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// Craft patch (plate page group): this paint where its [`Self::paper_under`] is not drawn:
+    /// such a paint is transparent.
+    pub fn without_paper(&self) -> Self {
+        match self {
+            Self::Pattern(_) if self.paper_under().is_some() => {
+                Self::Color(Color::overprinted(0.0))
+            }
+            paint => paint.clone(),
+        }
+    }
 }
 
 impl CacheKey for Paint<'_> {

@@ -133,12 +133,13 @@ A craft-libs patch, labeled `Craft patch (plate page group)` in code comments, a
 patch (18) has it on screen; Difference, Exclusion and the non-separable modes act as Normal on a
 spot ink (11.7.4.2); and a paint that overprints without the plate's ink raises the coverage under
 what the plate holds (`Compose::DestOver`, `Color::paper_under`, `Device::next_group_goes_under`)
-instead of being skipped, which is 11.7.4.3 for a tint of 0. Not covered: the cells of tiling
-patterns, soft masks and the elements of knockout groups are drawn as without it, a shading that
-leaves the ink alone counts as covering its whole path, and an overprinting paint with a blend mode
-of its own leaves the ink as it is. In a group that isn't isolated, a paint that overprints without
-the ink adds no coverage, so the ink's amount is right there but a later blend mode sees less of a
-backdrop. Tests: `tests/flatten_blending.rs` in craft-prepress.
+instead of being skipped, which is 11.7.4.3 for a tint of 0. An isolated `DeviceCMYK` group is
+drawn like any other group then (patch 27 declines it): a plate has nothing to convert. Not
+covered: the cells of tiling patterns, soft masks and the elements of knockout groups are drawn as
+without it, and an overprinting paint with a blend mode of its own leaves the ink as it is. In a
+group that isn't isolated, a paint that overprints without the ink adds no coverage: the ink under
+it keeps its amount, but an isolated group around both covers less of what is under it than it
+should, and a later blend mode sees less of a backdrop. Tests: `tests/flatten_blending.rs` in craft-prepress.
 
 The self-draw check of hayro-interpret patch 89 runs a soft mask's group, a tiling pattern's
 cell and a Type 3 glyph's procedure inside the forms being drawn where the mask or pattern was

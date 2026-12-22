@@ -123,6 +123,9 @@ pub struct ShadingPattern {
     pub opacity: f32,
     /// An optional transfer function to apply to the shading's output colors.
     pub transfer_function: Option<ActiveTransferFunction>,
+    /// Craft patch (plate page group): the shading overprints without the plate's ink. It is
+    /// the film of no ink, to draw under what the plate holds (see `Paint::paper_under`).
+    pub under: bool,
 }
 
 impl ShadingPattern {
@@ -151,6 +154,7 @@ impl ShadingPattern {
             opacity: 1.0,
             matrix,
             transfer_function: None,
+            under: false,
         })
     }
 }

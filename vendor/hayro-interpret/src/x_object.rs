@@ -524,7 +524,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     // Craft patch (plate page group): the same for a stencil mask, by its paint.
     if x_object.is_mask
         && context.settings.plate.is_some()
-        && matches!(get_paint(context, false), Paint::Color(c) if c.paper_under().is_some())
+        && get_paint(context, false).paper_under().is_some()
     {
         under = device.next_group_goes_under();
     }
@@ -546,11 +546,14 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     context.get_mut().graphics_state.non_stroke_alpha = 1.0;
 
     let image = if x_object.is_mask {
+        let mut paint = get_paint(context, false);
+        if under && let Some(paper) = paint.paper_under() {
+            paint = paper;
+        }
         Image::Stencil(StencilImage {
             // A pattern paint keeps the opacity it was set with: drop it too (patch 46).
-            paint: match get_paint(context, false) {
+            paint: match paint {
                 Paint::Pattern(pattern) => Paint::Pattern(Box::new(pattern.without_opacity())),
-                Paint::Color(c) if under => Paint::Color(c.paper_under().unwrap_or(c)),
                 paint => paint,
             },
             image_xobject: x_object.clone(),
