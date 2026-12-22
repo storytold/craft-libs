@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: Bento values are bounded in total
+
+- An OMF container hands out at most 256 MiB of Bento values in all (each value was already capped at 16 MiB), so
+  many objects pointing at one large range cannot add up to gigabytes of copies.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,

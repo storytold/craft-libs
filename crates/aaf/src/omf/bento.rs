@@ -78,6 +78,11 @@ enum Seg {
 /// references cannot amplify a small OMF into an enormous allocation.
 const MAX_VALUE_BYTES: usize = 16 << 20;
 
+/// Most bytes of values one container hands out in all, counting each read. Each value is capped
+/// by [`MAX_VALUE_BYTES`], but objects can point at one large shared range, so without a total a
+/// small file's values add up to as much as it has references.
+const MAX_TOTAL_VALUE_BYTES: usize = 256 << 20;
+
 /// Most bytes of global names (property and type names) kept for one container. Real files name a
 /// few hundred short strings; without a cap, many objects naming one large shared range would each
 /// retain their own copy.
@@ -235,6 +240,8 @@ pub struct Container<'a> {
     pub(crate) objects: BTreeMap<u32, Vec<Prop>>,
     names: HashMap<u32, String>,
     by_name: HashMap<String, u32>,
+    /// Bytes of values read so far ([`MAX_TOTAL_VALUE_BYTES`]).
+    read: std::cell::Cell<usize>,
 }
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
@@ -262,7 +269,7 @@ impl<'a> Container<'a> {
         let toc_at = be32(l, 16).unwrap_or(0) as usize;
         let toc_len = be32(l, 20).unwrap_or(0) as usize;
         let toc = data.get(toc_at..toc_at.checked_add(toc_len).ok_or("bad TOC size")?).ok_or("the TOC lies outside the file")?;
-        let mut c = Container { data, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new() };
+        let mut c = Container { data, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), read: std::cell::Cell::new(0) };
         let (mut obj, mut prop) = (0u32, 0u32);
         let mut i = 0;
         while i < toc.len() {
@@ -354,6 +361,11 @@ impl<'a> Container<'a> {
         if total > MAX_VALUE_BYTES {
             return Err("Bento value exceeds the decoded-value budget".into());
         }
+        let read = self.read.get().saturating_add(total);
+        if read > MAX_TOTAL_VALUE_BYTES {
+            return Err("Bento values exceed the total decoded-value budget".into());
+        }
+        self.read.set(read);
         let mut out = Vec::new();
         out.try_reserve_exact(total).map_err(|_| "cannot allocate Bento value")?;
         for s in &p.segs {
@@ -422,7 +434,19 @@ mod tests {
     #[test]
     fn repeated_segments_cannot_expand_a_value_past_its_budget() {
         let p = Prop { prop: 1, ty: 1, segs: vec![Seg::At(0, MAX_VALUE_BYTES as u32), Seg::Imm(vec![0])] };
-        let c = Container { data: &[], objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new() };
+        let c = Container { data: &[], objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), read: std::cell::Cell::new(0) };
         assert!(c.value(&p).unwrap_err().contains("budget"));
+    }
+
+    #[test]
+    fn many_values_of_one_shared_range_stop_at_a_total() {
+        let data = vec![0u8; MAX_VALUE_BYTES];
+        let c = Container { data: &data, objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new(), read: std::cell::Cell::new(0) };
+        let p = Prop { prop: 1, ty: 1, segs: vec![Seg::At(0, MAX_VALUE_BYTES as u32)] };
+        let fits = MAX_TOTAL_VALUE_BYTES / MAX_VALUE_BYTES;
+        for _ in 0..fits {
+            assert_eq!(c.value(&p).unwrap().len(), MAX_VALUE_BYTES);
+        }
+        assert!(c.value(&p).unwrap_err().contains("total"));
     }
 }
