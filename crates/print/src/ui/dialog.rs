@@ -58,6 +58,7 @@ craft_ui::words! {
         custom: "printDialog.custom" = "[Custom]";
         preset_name: "printDialog.presetName" = "Preset name";
         save_preset: "printDialog.savePreset" = "Save Preset";
+        define: "printDialog.define" = "Define…";
         previous: "printDialog.previous" = "Previous";
         next: "printDialog.next" = "Next";
         sheet_of: template "printDialog.sheetOf" = "{n} of {count}";
@@ -405,6 +406,9 @@ pub enum PrintMode {
     PresetEditor,
 }
 
+/// The id the preset row's Define… button files with `HostRequests::request_action`.
+const DEFINE_PRESETS: &str = "presetsDefine";
+
 /// The print presets a [`PrintDialog`] lists in its preset row.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -415,12 +419,39 @@ pub struct PrintPresets<'a> {
     pub held: Option<String>,
     /// The names of the built-in presets, which a typed name may not take.
     pub built_in: &'a [String],
+    /// The built-in names a typed name may take all the same.
+    overridable: &'a [String],
+    /// Whether the row has a Define… button.
+    define: bool,
 }
 
 impl<'a> PrintPresets<'a> {
     /// The presets `rows`, the `held` one and the `built_in` names.
     pub fn new(rows: &'a [PresetRow<String>], held: Option<String>, built_in: &'a [String]) -> Self {
-        PrintPresets { rows, held, built_in }
+        PrintPresets { rows, held, built_in, overridable: &[], define: false }
+    }
+
+    /// The built-in names a typed name may take all the same, for a preset of the user's that stands in for a built-in
+    /// one. The row lets such a name through where the dialog's name check says it is taken, in any case, and the Create
+    /// event carries it; the host decides what it replaces. A name refused for another reason stays refused. None by
+    /// default.
+    #[must_use]
+    pub fn overridable(mut self, names: &'a [String]) -> Self {
+        self.overridable = names;
+        self
+    }
+
+    /// Shows a Define… button after the row, for the host's list of all its presets. A press is filed as
+    /// `HostRequests::request_action("presetsDefine")`. Off by default.
+    #[must_use]
+    pub fn define(mut self, on: bool) -> Self {
+        self.define = on;
+        self
+    }
+
+    /// Whether `name` is a built-in name a preset of the user's may take.
+    fn may_take(&self, name: &str) -> bool {
+        self.overridable.iter().any(|taken| taken.to_lowercase() == name.trim().to_lowercase())
     }
 }
 
@@ -1327,6 +1358,28 @@ fn step_row(ui: &mut Ui, words: &PrintDialogWords, count: usize, index: &mut Bin
     }
 }
 
+/// The preset row and, with `define`, the button after it, whose press goes into `requests`.
+fn preset_rows(
+    ui: &mut Ui,
+    words: &PrintDialogWords,
+    presets: &PrintPresets<'_>,
+    check: Option<&NameRefuses<'_>>,
+    picker: &mut PresetState<String>,
+    events: &mut Vec<NamedPresetEvent<String>>,
+    requests: &mut HostRequests,
+) {
+    if !presets.define {
+        preset_row(ui, words, presets, check, picker, events);
+        return;
+    }
+    Row::new().show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| preset_row(ui, words, presets, check, picker, events));
+        if clicked(&Button::new(words.define.clone()).id_salt(DEFINE_PRESETS).show(ui)) {
+            requests.request_action(DEFINE_PRESETS.to_owned());
+        }
+    });
+}
+
 /// The preset row: the picker over the host's presets, `[Custom]` while the settings match none, and the row's events.
 fn preset_row(
     ui: &mut Ui,
@@ -1336,14 +1389,18 @@ fn preset_row(
     picker: &mut PresetState<String>,
     events: &mut Vec<NamedPresetEvent<String>>,
 ) {
+    let refuses = |name: &str| match check?(name) {
+        Some(PresetError::NameTaken) if presets.may_take(name) => None,
+        refusal => refusal,
+    };
     let source = PresetSource::listed(presets.rows);
     let mut pick = PresetPicker::new(words.preset.clone(), Bind::given(presets.held.clone()), &source, Bind::bound(picker)).field(PickerField::Name);
     if presets.held.is_none() {
         pick = pick.placeholder(words.custom.clone());
     }
     let mut row = NamedPresetRow::new(words.preset.clone(), pick).built_in(|key: &String| presets.built_in.contains(key));
-    if let Some(check) = check {
-        row = row.check_name(NameCheck::of_host(check));
+    if check.is_some() {
+        row = row.check_name(NameCheck::of_host(&refuses));
     }
     events.extend(row.show(ui).events);
 }
@@ -1840,7 +1897,7 @@ impl<'a> PrintDialog<'a> {
                             Stack::new().show(ui, |ui, _| {
                                 FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
                                     if let Some(presets) = &presets {
-                                        preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
+                                        preset_rows(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events, form.requests());
                                     }
                                     let panel = PrintPanel::new(settings.reborrowed(), printers)
                                         .layout(PrintPanelLayout::PrinterOnly)
@@ -1980,6 +2037,10 @@ pub struct HostedPrint {
     check_name: Option<Box<NameFn>>,
     presets: Option<HeldPresets>,
     preset_events: Vec<NamedPresetEvent<String>>,
+    /// The built-in preset names a typed name may take.
+    overridable_presets: Vec<String>,
+    /// Whether the preset row has a Define… button.
+    define_presets: bool,
     message: Option<Label>,
     /// The dialog's title in place of the default.
     title: Option<Label>,
@@ -2033,6 +2094,8 @@ impl HostedPrint {
             check_name: None,
             presets: None,
             preset_events: Vec::new(),
+            overridable_presets: Vec::new(),
+            define_presets: false,
             message: None,
             title: None,
             section: String::new(),
@@ -2090,6 +2153,21 @@ impl HostedPrint {
     /// The print presets the preset row lists, the one the settings started from, and the built-in names.
     pub fn set_presets(&mut self, rows: Vec<PresetRow<String>>, held: Option<String>, built_in: Vec<String>) {
         self.presets = Some(HeldPresets { rows, held, built_in });
+    }
+
+    /// The built-in preset names a typed name may take all the same ([`PrintPresets::overridable`]).
+    #[must_use]
+    pub fn overridable_presets(mut self, names: Vec<String>) -> Self {
+        self.overridable_presets = names;
+        self
+    }
+
+    /// Shows a Define… button after the preset row ([`PrintPresets::define`]); its press is `"presetsDefine"` from
+    /// [`take_action`](Self::take_action).
+    #[must_use]
+    pub fn define_presets(mut self, on: bool) -> Self {
+        self.define_presets = on;
+        self
     }
 
     /// What the user did to the print presets since the last call.
@@ -2436,7 +2514,8 @@ impl StackDialog for HostedPrint {
             dialog = dialog.refusal(refusal);
         }
         if let Some(held) = &self.presets {
-            dialog = dialog.presets(PrintPresets::new(&held.rows, held.held.clone(), &held.built_in));
+            let presets = PrintPresets::new(&held.rows, held.held.clone(), &held.built_in);
+            dialog = dialog.presets(presets.overridable(&self.overridable_presets).define(self.define_presets));
         }
         if let Some(check) = &self.check_name {
             dialog = dialog.check_name(move |name| check(name));

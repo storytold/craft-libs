@@ -12,7 +12,7 @@ use craft_print::ui::{
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
-use craft_ui::patterns::presets::{NamedPresetEvent, PresetRow};
+use craft_ui::patterns::presets::{NamedPresetEvent, PresetError, PresetRow};
 use craft_ui::primitives::TextureCache;
 use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::runtime::overlay::{self, CloseReason};
@@ -875,6 +875,51 @@ fn a_sheet_announces_a_change_once() {
     text.set("The page fits");
     fixture.idle(6);
     assert_eq!(heard(&fixture, "The page fits"), 1);
+}
+
+/// The preset row has a Define… button only when the host asks for one, and its press is an action of the dialog's, taken
+/// once.
+#[trial]
+fn the_define_button_files_its_action() {
+    let open = |define: bool| {
+        let sections = vec![PrintSection::new("Marks", vec![Param::number("w", "W", 0.25, 0.25, 2)])];
+        let dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).define_presets(define);
+        let (fixture, host) = hosted_dialog(dialog);
+        on_print(&host, |print| print.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new()));
+        (fixture, host)
+    };
+    let (mut fixture, _host) = open(false);
+    fixture.settle();
+    assert!(fixture.by_label("New…").is_some() && fixture.by_label("Define…").is_none(), "the row alone by default");
+
+    let (mut fixture, host) = open(true);
+    fixture.settle();
+    let define = fixture.by_label("Define…").expect("the Define… button");
+    fixture.click(&define).settle();
+    assert_eq!(on_print(&host, HostedPrint::take_action).flatten().as_deref(), Some("presetsDefine"));
+    assert_eq!(on_print(&host, HostedPrint::take_action), Some(None), "the press is taken once");
+}
+
+/// A name the host's check calls taken makes a preset only when the host lists it as one a preset of the user's may take.
+#[trial]
+fn a_typed_name_may_take_an_overridable_built_in_name_only() {
+    let built_in = || vec!["[Default]".to_owned(), "[Proof]".to_owned()];
+    for (typed, made) in [("[proof]", false), ("[default]", true)] {
+        let sections = vec![PrintSection::new("Marks", vec![Param::number("w", "W", 0.25, 0.25, 2)])];
+        let dialog = HostedPrint::new(State::default(), DialogFields::default(), sections)
+            .layout(PrintLayout::Sections)
+            .check_name(move |name| built_in().iter().any(|taken| taken.eq_ignore_ascii_case(name)).then_some(PresetError::NameTaken))
+            .overridable_presets(vec!["[Default]".to_owned()]);
+        let (mut fixture, host) = hosted_dialog(dialog);
+        on_print(&host, |print| print.set_presets(vec![PresetRow::item("[Default]".to_owned(), "[Default]", 0)], None, built_in()));
+        fixture.settle();
+        let new = fixture.by_label("New…").expect("the New… button");
+        fixture.click(&new).settle();
+        fixture.type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        let events = on_print(&host, HostedPrint::take_preset_events).unwrap_or_default();
+        let created = events.iter().any(|event| matches!(event, NamedPresetEvent::Create { name, .. } if name == typed));
+        assert_eq!(created, made, "{typed}: {events:?}");
+    }
 }
 
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that

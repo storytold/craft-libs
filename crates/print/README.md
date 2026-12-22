@@ -348,7 +348,9 @@ under the list. The shown section is the dialog's memory unless the host binds i
 
 `PrintPresets` fills the preset row: the presets, the held one (`[Custom]` shows while none is) and the built-in
 names. The dialog keeps no store: the row's Apply, Create, Rename and Delete go to `PrintDialogOutput::presets`
-(`HostedPrint::take_preset_events`) and the host answers with `HostedPrint::set_presets`.
+(`HostedPrint::take_preset_events`) and the host answers with `HostedPrint::set_presets`. `overridable`
+(`HostedPrint::overridable_presets`) lists built-in names a typed name may take although the name check calls them taken,
+and `define` (`HostedPrint::define_presets`) adds a Define… button whose press is the action `presetsDefine`.
 
 A `PrintSheet` with `count(n)` more than one shows Previous, "{n} of {count}" and Next under the preview; a step is
 `PrintDialogOutput::sheet` and `HostedPrint::sheet_index`. `outlines` draws each sheet's rectangle on the paper.
