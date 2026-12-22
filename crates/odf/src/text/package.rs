@@ -982,9 +982,36 @@ fn whole_groups(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
     seen.into_iter().filter(|(_, (n, size))| n == size).map(|(id, _)| id).collect()
 }
 
-/// The prefix of WordCraft's own automatic style names in a document with paragraphs kept as
-/// read (theirs keep the names they were read with).
+/// The prefix of WordCraft's own names (automatic styles, lists, changes, comments…) in a document
+/// with paragraphs kept as read (theirs keep the names they were read with).
 const KEPT_PREFIX: &str = "wc";
+
+/// [`KEPT_PREFIX`], with a number (`wc2-`, `wc3-`…) when names of `k`'s hold it already, an earlier
+/// save's or another program's. The names made for the text hold their save's prefix, and nothing
+/// written as read holds this one: no new name can be one of the file's. (Two kinds of ids go
+/// without: a shape's stays the same from save to save, see `Writer::conn_attrs`, and a form
+/// control's is never in what is written as read.)
+fn new_prefix(k: &craft_wordmodel::kept::KeptXml) -> String {
+    let wraps = k.wraps.values().chain(k.twin_wraps.values()).chain(k.table_wraps.values()).flat_map(|(tags, _)| tags);
+    let indexes = k.indexes.values().map(|(_, _, xml)| xml);
+    let mut held = std::collections::BTreeSet::new();
+    for xml in k.defs.values().chain(k.paras.values()).chain(k.tables.values()).chain(indexes).chain(wraps) {
+        super::kept::numbers_after(KEPT_PREFIX, xml, &mut held);
+    }
+    if held.is_empty() {
+        return KEPT_PREFIX.to_string();
+    }
+    let mut n = 2;
+    while held.contains(&n) {
+        n += 1;
+    }
+    format!("{KEPT_PREFIX}{n}-")
+}
+
+/// Whether `name` holds a prefix [`new_prefix`] numbered: a save made it for the text.
+pub(super) fn numbered(name: &str) -> bool {
+    name.split(KEPT_PREFIX).skip(1).any(|rest| rest.split_once('-').is_some_and(|(n, _)| n.parse::<u64>().is_ok()))
+}
 
 /// `content` and `styles` with the definitions kept paragraphs need (`used`: automatic, common,
 /// font faces), each where it goes and only where its name isn't defined already.
@@ -1129,13 +1156,14 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
     let kept = doc.kept.of("odt");
-    let mut w = if kept.is_some() { Writer::with_prefix(KEPT_PREFIX) } else { Writer::default() };
+    let mut w = kept.map_or_else(Writer::default, |k| Writer::with_prefix(&new_prefix(k)));
     w.stacking = super::frames::stacking(doc)?;
     w.note_numbers = Some([false, true].map(|endnote| {
         let o = doc.note_options(&doc.last_section, endnote);
         (o.num_fmt, o.num_start)
     }));
     w.kept_defs = std::sync::Arc::new(kept.map(|k| k.defs.clone()).unwrap_or_default());
+    w.draw_defs = super::strokes::DrawDefs::next_to(&w.kept_defs);
     w.reserved = std::sync::Arc::new(kept.map(|k| k.files.keys().cloned().collect()).unwrap_or_default());
     let ours = |id: &str| super::writer::odf_name(id);
     w.read_names = std::sync::Arc::new(kept.map(|k| super::kept::read_names(&k.defs, &k.style_ids, &ours)).unwrap_or_default());
@@ -1262,10 +1290,13 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             &w.radio_forms,
         )
     );
+    // (Headers and footers are written as read all together or not at all: their names need no
+    // new prefix.)
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });
     // Headers' and footers' new pictures and objects skip the kept files' names too.
     hw.reserved = std::sync::Arc::clone(&w.reserved);
     hw.read_names = std::sync::Arc::clone(&w.read_names);
+    hw.draw_defs = super::strokes::DrawDefs::next_to(&w.kept_defs);
     hw.stacking = w.stacking;
     hw.accents = accents;
     hw.variables.clone_from(&w.variables);

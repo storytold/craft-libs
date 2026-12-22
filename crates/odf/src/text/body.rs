@@ -264,6 +264,8 @@ pub(super) struct Body<'a> {
     /// sit (kind, frame relative to its anchor, turn, placement, the paragraph they are in), for
     /// connectors glued to them.
     pub(super) conn_ids: HashMap<String, u32>,
+    /// The largest of those ids.
+    pub(super) last_conn: u32,
     pub(super) shape_places: HashMap<u32, (craft_wordmodel::para::ShapeKind, [f32; 4], craft_wordmodel::para::Float, usize)>,
     /// The drawing ids of those shapes in the text box being read, the only ones a connector there
     /// is glued to: each text box starts with none (see [`OpenNote::story_shapes`]).
@@ -474,6 +476,7 @@ impl<'a> Body<'a> {
             placeholder: None,
             index_marks: Vec::new(),
             conn_ids: HashMap::new(),
+            last_conn: 0,
             shape_places: HashMap::new(),
             story_shapes: std::collections::HashSet::new(),
             para_seq: 0,

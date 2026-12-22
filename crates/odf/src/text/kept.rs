@@ -5,7 +5,7 @@
 //! list styles, data styles and font faces. They are kept as read, by name: `auto:` for
 //! `content.xml`'s automatic styles, `common:` for `styles.xml`'s common styles, `font:` for
 //! font faces. On save, the ones a written paragraph needs (and what they need in turn) go back
-//! in; WordCraft's own automatic styles take another prefix, so names can't meet.
+//! in; WordCraft's own automatic styles take a prefix that no name kept holds, so names can't meet.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -512,7 +512,16 @@ pub(super) fn changed(then: &BTreeMap<String, u64>, now: &BTreeMap<String, u64>)
 /// automatic styles as read, WordCraft's own added where the file had none by that name. For a
 /// document whose page setup is as read.
 pub(super) fn with_pages_as_read(styles: &str, defs: &BTreeMap<String, Arc<str>>, order: &[String]) -> String {
-    let keep_file = |_: &str, d: &str, _: Option<&str>| Some(d.to_string());
+    // A flat file has one list of automatic styles, for its pages and its text (`auto:`). One that
+    // an earlier save made for the text, and that no page uses, is written with the text while
+    // that uses it: here they would pile up.
+    let named = defs.iter().filter(|(k, _)| k.starts_with("master:")).flat_map(|(_, d)| names(d)).collect();
+    let of_pages = needed(defs, named, true).map(|(auto, ..)| auto).unwrap_or_default();
+    let of_text = |k: &str| {
+        k.strip_prefix("sauto:")
+            .is_some_and(|name| super::package::numbered(name) && defs.contains_key(&format!("auto:{name}")) && !of_pages.contains_key(name))
+    };
+    let keep_file = |k: &str, d: &str, _: Option<&str>| (!of_text(k)).then(|| d.to_string());
     let as_is = |_: &str, d: &str| d.to_string();
     let s = with_as_read(styles, "office:automatic-styles", "sauto", defs, order, &keep_file, &as_is);
     with_as_read(&s, "office:master-styles", "master", defs, order, &keep_file, &as_is)
@@ -536,6 +545,22 @@ pub(super) fn names(xml: &str) -> BTreeSet<String> {
         }
     });
     out
+}
+
+/// The number after each `mark` in the names and ids `xml` gives or refers to (the values of its
+/// attributes), added to `out`: 0 where none follows.
+pub(super) fn numbers_after(mark: &str, xml: &str, out: &mut BTreeSet<u64>) {
+    if !xml.contains(mark) {
+        return;
+    }
+    super::xml::events(xml.as_bytes(), |ev| {
+        if let Ev::Start(_, a) = ev {
+            for rest in a.iter().flat_map(|(_, v)| v.split(mark).skip(1)) {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                out.insert(rest.get(..digits).and_then(|n| n.parse().ok()).unwrap_or(0));
+            }
+        }
+    });
 }
 
 /// Most package files kept definitions may refer to.

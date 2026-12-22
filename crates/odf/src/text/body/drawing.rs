@@ -220,17 +220,31 @@ impl Body<'_> {
         true
     }
 
+    /// The shapes a save named in the markup being read (`wcshape7`, see `Writer::conn_attrs`)
+    /// keep their numbers, and the others are numbered after them: written anew, a shape has the
+    /// id that markup written as read names it by, and never another shape's.
+    pub(in crate::text) fn number_own_shapes(&mut self) {
+        let text = std::str::from_utf8(self.markup).unwrap_or("");
+        for n in text.split("\"wcshape").skip(1).filter_map(|rest| rest.split('"').next()?.parse::<u32>().ok()) {
+            if self.conn_ids.len() >= MAX_CONN_IDS {
+                break;
+            }
+            self.conn_ids.insert(format!("wcshape{n}"), n);
+            self.last_conn = self.last_conn.max(n);
+        }
+    }
+
     /// A shape's drawing id (its `xml:id` or `draw:id`) and, for a connector, its glued ends (§19.228
     /// `draw:start-shape`, §19.229 `draw:start-glue-point`…), their glue points as written until
     /// the paragraph ends (see [`Self::glue_connectors`]). `None` for a shape with neither.
     fn conn_of(&mut self, a: &Attrs) -> Option<model::Conn> {
         let mut id_of = |name: &str| -> u32 {
-            let next = u32::try_from(self.conn_ids.len()).unwrap_or(u32::MAX).saturating_add(1);
             match self.conn_ids.get(name) {
                 Some(id) => *id,
                 None if self.conn_ids.len() < MAX_CONN_IDS => {
-                    self.conn_ids.insert(name.to_string(), next);
-                    next
+                    self.last_conn = self.last_conn.saturating_add(1);
+                    self.conn_ids.insert(name.to_string(), self.last_conn);
+                    self.last_conn
                 }
                 None => 0,
             }

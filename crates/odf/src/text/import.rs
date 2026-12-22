@@ -952,6 +952,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     body.markup = &content;
     body.spaces_left = spaces_left;
     body.repeat_budget = repeat_budget;
+    body.number_own_shapes();
     super::xml::events_at(&content, |ev, at| body.feed_at(ev, at));
     let mut blocks = body.take_blocks();
     // The file's own definitions: what kept paragraphs refer to, and the style definitions
@@ -974,13 +975,15 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     }
     let char_defs = char_styles.iter().filter_map(|(o, _)| styles.named_text(o)).collect();
     // An open section with nothing in it (after a column section at the end) isn't one: the
-    // section before it ends the document.
+    // section before it ends the document. Its page name goes too: a save uses the file's page
+    // names only while there is one for each section.
     let mut last = body.sec;
     if blocks.len() <= body.sec_from
         && let Some(FBlock::Para(p)) = blocks.last_mut()
         && let Some(s) = p.section.take()
     {
         last = *s;
+        body.section_masters.pop();
     }
     if blocks.is_empty() {
         blocks.push(FBlock::Para(Para::default()));
