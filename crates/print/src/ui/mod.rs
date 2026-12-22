@@ -9,7 +9,7 @@ mod views;
 
 pub use dialog::{
     HostedPrint, PrintAnswer, PrintDialog, PrintDialogOutput, PrintDialogWords, PrintFinish, PrintLayout, PrintMarks, PrintMode, PrintPresets,
-    PrintSection, PrintSheet, SheetContent, SheetPage,
+    PrintPreview, PrintPreviewOutput, PrintPreviewStyle, PrintSection, PrintSheet, SheetContent, SheetPage,
 };
 pub use panel::{Destinations, DriverControls, PrintPanel, PrintPanelLayout, PrintPanelOutput, PrintWords};
 pub use views::PrintPreviewView;

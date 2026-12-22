@@ -1,8 +1,7 @@
 //! Stories of `PrintPanel` and `PrintDialog`.
 
-use super::dialog::PrintPreview;
 use super::{
-    Destination, DriverControls, Duplex, PrintDialog, PrintLayout, PrintMarks, PrintMode, PrintPanel, PrintPanelLayout, PrintPresets,
+    Destination, DriverControls, Duplex, PrintDialog, PrintLayout, PrintMarks, PrintMode, PrintPanel, PrintPanelLayout, PrintPresets, PrintPreview,
     PrintPreviewView, PrintSection, PrintSheet, Printer, Settings, SheetPage,
 };
 use craft_ui::contract::{Bind, Show as _, Validity};
@@ -253,6 +252,22 @@ fn print_dialog_preset_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         .preset_name(name_at.bind(name))
         .check_name(|name| name.eq_ignore_ascii_case("Default").then_some(PresetError::NameTaken))
         .sections(&sections)
+        .show(ui)
+        .into()
+}
+
+/// The settings of the app's sections alone, with OK and Cancel.
+#[story(PrintDialog<'static>, covers = [], drive = Drive::Never)]
+fn print_dialog_settings(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let sections = [
+        PrintSection::new("Position and Size", vec![Param::number("scale", "Scale", 100.0, 1.0, 0)]),
+        PrintSection::new("Printing Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]),
+    ];
+    PrintDialog::new(data.bind("settings", Settings::default()), &[], Bind::given(DialogFields::default()))
+        .layout(PrintLayout::Sections)
+        .mode(PrintMode::Settings)
+        .sections(&sections)
+        .ready(true)
         .show(ui)
         .into()
 }

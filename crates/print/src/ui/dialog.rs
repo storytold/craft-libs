@@ -362,8 +362,8 @@ impl PrintSheet {
         self
     }
 
-    /// Hatches the band between the paper's edges and the printable area. Off by default; nothing
-    /// is hatched while the sheet has no printable area.
+    /// Hatches the band between the paper's edges and the printable area. Off by default; nothing is hatched while the
+    /// sheet has no printable area.
     #[must_use]
     pub fn hatch_unprintable(mut self, on: bool) -> Self {
         self.hatch_unprintable = on;
@@ -404,10 +404,25 @@ pub enum PrintMode {
     Print,
     /// Edit a print preset: a name field with its refusal in place of the printer and the job.
     PresetEditor,
+    /// Edit the settings of the app's sections: the sections, and the header rows with [`PrintLayout::Sections`], with OK
+    /// and Cancel. There is no printer, no preset row, no name field and no preview. OK is enabled while the dialog is
+    /// [`ready`](PrintDialog::ready), which here says that the settings can be kept, and answers
+    /// [`PrintFinish::Done`].
+    Settings,
 }
 
 /// The id the preset row's Define… button files with `HostRequests::request_action`.
 const DEFINE_PRESETS: &str = "presetsDefine";
+
+impl PrintMode {
+    /// How the dialog finishes with its OK button: the settings alone are kept, with nothing printed.
+    fn accepts_as(self) -> PrintFinish {
+        match self {
+            PrintMode::Print | PrintMode::PresetEditor => PrintFinish::Print,
+            PrintMode::Settings => PrintFinish::Done,
+        }
+    }
+}
 
 /// The print presets a [`PrintDialog`] lists in its preset row.
 #[derive(Clone, Debug)]
@@ -432,8 +447,8 @@ impl<'a> PrintPresets<'a> {
     }
 
     /// The built-in names a typed name may take all the same, for a preset of the user's that stands in for a built-in
-    /// one. The row lets such a name through where the dialog's name check says it is taken, in any case, and the Create
-    /// event carries it; the host decides what it replaces. A name refused for another reason stays refused. None by
+    /// one. The row lets such a name through, in any case, where the dialog's name check says it is taken, and the Create or
+    /// Rename event carries it; the host decides what it replaces. A name refused for another reason stays refused. None by
     /// default.
     #[must_use]
     pub fn overridable(mut self, names: &'a [String]) -> Self {
@@ -555,7 +570,7 @@ impl PrintSection {
 pub enum PrintFinish {
     /// Print the document.
     Print,
-    /// Close, keeping the settings.
+    /// Close, keeping the settings: Done, or OK in [`PrintMode::Settings`].
     Done,
 }
 
@@ -584,7 +599,7 @@ impl Placement {
 /// The style of the preview: the room it asks for, the stand-in of a page with no picture and the text it shows.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct PrintPreviewStyle {
+pub struct PrintPreviewStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The fill of a page with no picture.
@@ -646,23 +661,27 @@ fn paint_page(painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: 
 /// The paper, its printable area, the picture in its box and the marks. The value is where the image box's top-left
 /// corner stands on the paper, in paper points; a drag of the image box reports the positions it moves the box to as
 /// one gesture, and a host check can refuse a position.
+///
+/// The print dialog shows it over its sheet; a dialog of the app's own shows a [`PrintSheet`] with it. It draws the sheet
+/// alone: the readout, the notes, the step through several sheets and the text for content that does not fit are the
+/// dialog's.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
-pub(super) struct PrintPreview<'a> {
+pub struct PrintPreview<'a> {
     #[common]
     common: Common,
     sheet: &'a PrintSheet,
     /// The image box's top-left corner on the paper, in paper points.
     position: Bind<'a, Pos2>,
     /// The preview of a job that prints in grayscale (`on`): the pictures stand tinted grey, as production's do.
-    #[prop(vis = "pub(super)")]
+    #[prop]
     grayscale: bool,
     /// The preview is a dialog column wide (`size.dialog.wrap`, `PrintLayout::Panes`) instead of the theme's plot
     /// width, so the paper stands about as tall as the settings beside it.
-    #[prop(vis = "pub(super)")]
+    #[prop]
     wide: bool,
     /// The view to show. A click on the drawing then reports the view after it in the output.
-    #[prop(vis = "pub(super)")]
+    #[prop]
     view: Option<PrintPreviewView>,
     /// The view a click asked for this pass.
     stepped: Option<PrintPreviewView>,
@@ -671,7 +690,9 @@ pub(super) struct PrintPreview<'a> {
 }
 
 impl<'a> PrintPreview<'a> {
-    pub(super) fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
+    /// The preview of `sheet`, named `label`, with the top-left corner of its image box at `position`: the box's own corner
+    /// for a sheet with one, and any point for pages or a message, which have nothing to drag.
+    pub fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
         PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false, view: None, stepped: None, details: Vec::new() }
             .label(label)
     }
@@ -1140,16 +1161,17 @@ impl Component for PrintPreview<'_> {
 
 /// What the preview reports.
 #[derive(Debug)]
-pub(super) struct PrintPreviewOutput {
+#[non_exhaustive]
+pub struct PrintPreviewOutput {
     /// The image box drag: `Begin` at the first move past the click slop, `Update` with the image box's position on the
     /// paper in paper points, `Commit` at the release.
-    edit: EditResponse<Pos2>,
+    pub edit: EditResponse<Pos2>,
     /// The page box as drawn this pass, in physical pixels (its rect times `pixels_per_point`, rounded, saturating).
     /// `None` before the preview is drawn, while the paper has no area, for a message in place of a sheet and in the
     /// Text and Paper views, which draw no picture.
-    paper_px: Option<[u32; 2]>,
+    pub paper_px: Option<[u32; 2]>,
     /// The view a click on the drawing asked for this pass: the one after the view shown.
-    view: Option<PrintPreviewView>,
+    pub view: Option<PrintPreviewView>,
 }
 
 impl Outcome for PrintPreviewOutput {
@@ -1440,6 +1462,54 @@ fn row_of_setting<'p>(layout: PrintLayout, sections: &'p [PrintSection], header:
     rows.find(|params| params.iter().any(|param| param.key == key))
 }
 
+/// The list of `sections` beside the rows of the one `shown` names, or the first, with `foot` under the list; `foot`
+/// alone without sections. A pick is written to `shown`.
+fn section_list(
+    ui: &mut Ui,
+    words: &PrintDialogWords,
+    sections: &[PrintSection],
+    shown: &mut Bind<'_, String>,
+    foot: Option<&mut dyn FnMut(&mut Ui)>,
+    values: &mut DialogFields,
+    requests: &mut HostRequests,
+) {
+    let titles: Vec<String> = sections.iter().map(|section| section.title.as_str().to_owned()).collect();
+    let current = read(shown).filter(|title| titles.contains(title)).or_else(|| titles.first().cloned());
+    let Some(current) = current else {
+        if let Some(foot) = foot {
+            foot(ui);
+        }
+        return;
+    };
+    let source = keyed(&titles, |title: &String| title.clone());
+    let list = SectionList::new(words.sections.clone(), &source, current.clone());
+    let list = match foot {
+        Some(foot) => list.foot(foot),
+        None => list,
+    };
+    let picked = list.show(
+        ui,
+        |title| ListRow::new(Label::from(title.clone())),
+        |ui| {
+            if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
+                param_rows(ui, requests, &section.title, &section.params, values);
+            }
+        },
+    );
+    if let Some(title) = picked {
+        write(shown, title);
+    }
+}
+
+/// The host's refusal of the held OK, which stays until a setting or a value changes.
+fn refusal_notice(ui: &mut Ui, settings: &mut Bind<'_, Settings>, values: &DialogFields, refusal: Option<&(Label, Settings, DialogFields)>) {
+    let now = settings.reborrow().get();
+    let refused = refusal.filter(|(_, refused, fields)| *fields == *values && matches!(&now, Some(Mixed::Same(now)) if now == refused));
+    if let Some((reason, ..)) = refused {
+        Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
+    }
+}
+
 /// `params` as rows over `values`; the colour, path and eyedropper requests they file go to `requests`.
 fn param_rows(ui: &mut Ui, requests: &mut HostRequests, title: &Label, params: &[Param], values: &mut DialogFields) {
     let mut rows = ParamRows::new(title.clone(), params, Bind::bound(values)).show(ui);
@@ -1477,7 +1547,8 @@ pub struct PrintDialog<'a> {
     /// Printer discovery is running.
     #[prop]
     discovering: bool,
-    /// A job can start: the caller's `State::ready`, the one rule for it. Print is disabled while it is false.
+    /// A job can start: the caller's `State::ready`, the one rule for it. Print is disabled while it is false, and so is OK
+    /// in [`PrintMode::Settings`], where it says that the settings can be kept.
     #[prop]
     ready: bool,
     /// The host's answers to the dialog's requests.
@@ -1674,21 +1745,28 @@ impl<'a> PrintDialog<'a> {
         let env = Env::of(ui);
         let words = env.words::<PrintDialogWords>();
         let editor = mode == PrintMode::PresetEditor;
+        let settings_only = mode == PrintMode::Settings;
         let document = layout == PrintLayout::Document;
         let grayscale = matches!(settings.reborrow().get(), Some(Mixed::Same(Settings { grayscale: true, .. })));
         let to_file = matches!(settings.reborrow().get(), Some(Mixed::Same(Settings { destination: Destination::File, .. })));
-        let title = title.unwrap_or_else(|| if document { words.title_document.clone() } else { words.title.clone() });
+        let title = title.unwrap_or_else(|| if document && !settings_only { words.title_document.clone() } else { words.title.clone() });
+        // The settings alone keep the form's own OK.
         let ok = if editor {
-            words.save_preset.clone()
+            Some(words.save_preset.clone())
+        } else if settings_only {
+            None
         } else if document && to_file {
-            env.words::<PrintWords>().save_as_pdf.clone()
+            Some(env.words::<PrintWords>().save_as_pdf.clone())
         } else {
-            words.print.clone()
+            Some(words.print.clone())
         };
         let destinations = if document { Destinations::PrintersAndFile } else { Destinations::Printers };
-        let titles: Vec<String> = sections.iter().map(|section| section.title.as_str().to_owned()).collect();
-        let mut form = FormDialog::new(title, fields).ok_label(ok).ok_enabled(editor || (ready && !busy)).accept_stays_open(hold_ok).answers(answers);
-        if !editor && !document {
+        let can_accept = ready && (settings_only || !busy);
+        let mut form = FormDialog::new(title, fields).ok_enabled(editor || can_accept).accept_stays_open(hold_ok).answers(answers);
+        if let Some(ok) = ok {
+            form = form.ok_label(ok);
+        }
+        if !editor && !settings_only && !document {
             form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true).enabled(!ok_waits)]);
         }
         if let Some(opened) = opened {
@@ -1736,6 +1814,21 @@ impl<'a> PrintDialog<'a> {
                 let mut name_bind = bound_or(&mut preset_name, own_name);
                 if editor {
                     name_row(ui, &words, check_name.as_deref(), &mut name_bind)
+                } else if settings_only {
+                    Stack::new().show(ui, |ui, _| {
+                        if layout != PrintLayout::Sections {
+                            for (at, section) in sections.iter().enumerate() {
+                                section.show(ui, at, document, values, form.requests());
+                            }
+                            return;
+                        }
+                        if !header.is_empty() {
+                            param_rows(ui, form.requests(), &words.title, header, values);
+                        }
+                        section_list(ui, &words, sections, &mut section_bind, None, values, form.requests());
+                    });
+                    refusal_notice(ui, &mut settings, values, refusal.as_ref());
+                    can_accept
                 } else {
                     announce_change(ui, &env, sheet, announced);
                     let mut views = ViewChoice { bind: preview_view.as_mut().map(|bind| bind.reborrowed()), picked: None };
@@ -1913,25 +2006,7 @@ impl<'a> PrintDialog<'a> {
                                         form.requests().absorb(&mut rows.show(ui));
                                     }
                                 });
-                                let current = read(&mut section_bind).filter(|title| titles.contains(title)).or_else(|| titles.first().cloned());
-                                let Some(current) = current else {
-                                    preview(ui);
-                                    return;
-                                };
-                                let source = keyed(&titles, |title: &String| title.clone());
-                                // PLAN: assumes `SectionList::foot(self, impl FnOnce(&mut Ui) + 'a) -> Self` (type-w6 request on ty.X70).
-                                let picked = SectionList::new(words.sections.clone(), &source, current.clone()).foot(|ui| preview(ui)).show(
-                                    ui,
-                                    |title| ListRow::new(Label::from(title.clone())),
-                                    |ui| {
-                                        if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
-                                            param_rows(ui, form.requests(), &section.title, &section.params, values);
-                                        }
-                                    },
-                                );
-                                if let Some(title) = picked {
-                                    write(&mut section_bind, title);
-                                }
+                                section_list(ui, &words, sections, &mut section_bind, Some(&mut preview), values, form.requests());
                             });
                         }
                     }
@@ -1939,22 +2014,15 @@ impl<'a> PrintDialog<'a> {
                     if let Some(step) = preview_step {
                         form.requests().request_preview_step(step);
                     }
-                    // The host's refusal of the held OK stays until a setting or a value changes.
-                    let now = settings.reborrow().get();
-                    let refused = refusal
-                        .as_ref()
-                        .filter(|(_, refused, fields)| *fields == *values && matches!(&now, Some(Mixed::Same(now)) if now == refused));
-                    if let Some((reason, ..)) = refused {
-                        Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
-                    }
-                    ready && !busy
+                    refusal_notice(ui, &mut settings, values, refusal.as_ref());
+                    can_accept
                 }
             };
             *form.memory::<Own>() = own;
             accepted
         });
         let finish = if shown.accepted.is_some() {
-            Some(PrintFinish::Print)
+            Some(mode.accepts_as())
         } else if !document && shown.picked == Some(DONE_BUTTON) {
             Some(PrintFinish::Done)
         } else {
@@ -2394,6 +2462,7 @@ impl HostedPrint {
     fn can_answer(&self) -> bool {
         match self.mode {
             PrintMode::Print => self.state.ready(),
+            PrintMode::Settings => true,
             PrintMode::PresetEditor => usable_name(&self.preset_name, self.check_name.as_ref().and_then(|check| check(&self.preset_name))),
         }
     }
@@ -2471,7 +2540,8 @@ impl StackDialog for HostedPrint {
         let answers = if craft_ui::runtime::measure::active(ui.ctx()) { Vec::new() } else { self.requests.take_answers() };
         let finish_held = self.held.is_accepted();
         let ok_waits = self.held.is_waiting();
-        let ready = self.state.ready() && self.settings_valid && !ok_waits;
+        // The settings alone need no printer.
+        let ready = (self.mode == PrintMode::Settings || self.state.ready()) && self.settings_valid && !ok_waits;
         let (busy, discovering) = (self.state.busy(), self.state.discovering());
         let refusal = self.held.refusal().map(|(reason, refused)| (reason.clone(), refused.settings.clone(), refused.fields.clone()));
         let mut dialog = PrintDialog::new(Bind::bound(&mut self.state.settings), &self.state.printers, Bind::bound(&mut self.fields))
@@ -2552,7 +2622,7 @@ impl StackDialog for HostedPrint {
             self.held.clear_refusal();
         }
         if held {
-            self.held.file(self.answer(PrintFinish::Print));
+            self.held.file(self.answer(self.mode.accepts_as()));
         }
         self.requests.extend(requests);
         match (finish, closed) {
@@ -2579,9 +2649,9 @@ impl StackDialog for HostedPrint {
         self.held.state()
     }
 
-    /// Answers Done after `choice: "done"`, else Print as the button does: none while a job cannot start (in the preset
-    /// editor, while the name cannot be saved). A held dialog files the answer for the app, as its button does, and
-    /// answers none; once the app accepted the held answer, it answers that.
+    /// Answers Done after `choice: "done"`, else as the OK button does ([`PrintMode::Settings`] answers Done): none while
+    /// a job cannot start (in the preset editor, while the name cannot be saved). A held dialog files the answer for the
+    /// app, as its button does, and answers none; once the app accepted the held answer, it answers that.
     fn confirm(&mut self, _: &egui::Context) -> Option<PrintAnswer> {
         if self.held.is_accepted() {
             return self.held.finish();
@@ -2592,7 +2662,7 @@ impl StackDialog for HostedPrint {
         let finish = if std::mem::take(&mut self.done_chosen) {
             PrintFinish::Done
         } else if self.settings_valid && self.can_answer() {
-            PrintFinish::Print
+            self.mode.accepts_as()
         } else {
             return None;
         };
@@ -2602,8 +2672,7 @@ impl StackDialog for HostedPrint {
     /// The `Settings` keys (`printer`, `copies`, `duplex`, `grayscale`, `collate`), each section parameter's value as
     /// [`DialogFields`] serializes it, and the dialog's own: `section` (the shown section), `sheet`, `sheets`, `notes`,
     /// `preset` (the held preset), `previewView` while the dialog shows the control over the views and, in the preset
-    /// editor, `name`. A `Settings` key an app's row shows in the
-    /// sections layout lists the row's value.
+    /// editor, `name`. A `Settings` key an app's row shows in the sections layout lists the row's value.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut map = match serde_json::to_value(&self.fields).ok()? {
             serde_json::Value::Object(map) => map,
@@ -2649,9 +2718,9 @@ impl StackDialog for HostedPrint {
         Some(serde_json::Value::Object(map))
     }
 
-    /// Sets a `Settings` key, the dialog's own (`section`, `sheet`, `previewView`, `name`, `preset`, and `choice` = `"done"`), or a
-    /// section parameter through the shared parameter-field rule. A `Settings` key an app's row shows in the sections
-    /// layout sets the row. `printer` takes a listed printer's name, or `null` for Save as PDF where the layout offers
+    /// Sets a `Settings` key, the dialog's own (`section`, `sheet`, `previewView`, `name`, `preset`, and `choice` =
+    /// `"done"`), or a section parameter through the shared parameter-field rule. A `Settings` key an app's row shows in
+    /// the sections layout sets the row. `printer` takes a listed printer's name, or `null` for Save as PDF where the layout offers
     /// it; the write is a choice the app takes with [`take_printer_chosen`](HostedPrint::take_printer_chosen). A
     /// section parameter's set is recorded as an edit of its row, as the user's is ([`HostRequests::set_field`]).
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {

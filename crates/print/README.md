@@ -346,6 +346,12 @@ under the list. The shown section is the dialog's memory unless the host binds i
 `PrintMode::PresetEditor` replaces the preset, printer and header rows with a Preset name field whose refusal
 (`check_name`) shows under it; OK reads "Save Preset" and there is no Done.
 
+`PrintMode::Settings` shows the sections, and the `header` rows with `PrintLayout::Sections`, with OK and Cancel and no
+printer, preset row, name field or preview. OK answers `PrintFinish::Done` with the settings and the sections' values.
+
+`PrintPreview` is the drawing of a `PrintSheet` by itself, for a dialog of the app's own. `PrintPreviewOutput` reports the
+drag of the image box, the page box in pixels and the view a click asked for.
+
 `PrintPresets` fills the preset row: the presets, the held one (`[Custom]` shows while none is) and the built-in
 names. The dialog keeps no store: the row's Apply, Create, Rename and Delete go to `PrintDialogOutput::presets`
 (`HostedPrint::take_preset_events`) and the host answers with `HostedPrint::set_presets`. `overridable`

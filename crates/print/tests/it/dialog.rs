@@ -6,8 +6,8 @@ use std::sync::mpsc::channel;
 
 use craft_behavior::EditEvent;
 use craft_print::ui::{
-    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintPreviewView, PrintSection, PrintSheet, Printer, Settings,
-    SheetPage, State,
+    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintMode, PrintPreviewView, PrintSection, PrintSheet, Printer,
+    Settings, SheetPage, State,
 };
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
@@ -920,6 +920,36 @@ fn a_typed_name_may_take_an_overridable_built_in_name_only() {
         let created = events.iter().any(|event| matches!(event, NamedPresetEvent::Create { name, .. } if name == typed));
         assert_eq!(created, made, "{typed}: {events:?}");
     }
+}
+
+/// The settings alone: the sections with OK and Cancel, and no printer, presets, name or preview. OK is enabled without a
+/// printer and answers the values as the user left them, as kept and not as a print; Cancel answers nothing.
+#[trial]
+fn the_settings_mode_answers_ok_with_the_values() {
+    let open = || {
+        let sections = vec![PrintSection::new("Marks", vec![Param::new("crop", "Crop marks", ParamKind::bool(false))])];
+        let mut dialog =
+            HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).mode(PrintMode::Settings);
+        // What the mode leaves out stays out when the app gave it all the same, the sheet of `hosted_dialog` included.
+        dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new());
+        hosted_dialog(dialog)
+    };
+    let (mut fixture, host) = open();
+    for absent in ["Printer", "Print Preset", "Preset name", "Print preview image", "Print", "Done"] {
+        assert!(fixture.by_label(absent).is_none(), "{absent} is not shown");
+    }
+    let crop = fixture.by_label("Crop marks").expect("the section's row");
+    fixture.click(&crop).settle();
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).settle();
+    let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("OK answers");
+    assert_eq!(answer.finish, PrintFinish::Done, "nothing prints");
+    assert_eq!(answer.fields.bool("crop"), Some(true), "the answer has the values");
+
+    let (mut fixture, host) = open();
+    let cancel = fixture.by_label("Cancel").expect("the Cancel button");
+    fixture.click(&cancel).settle();
+    assert!(matches!(host.borrow_mut().take::<HostedPrint>(), Some(DialogResult::Cancel)), "Cancel answers nothing");
 }
 
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that
