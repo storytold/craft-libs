@@ -15,6 +15,7 @@ pub(super) use drawing::WATERMARK_NAME;
 use indexes::index_at;
 pub(super) use indexes::{IndexKind, index_instr};
 use notes::annotation_name;
+pub(super) use props::page_rules;
 pub(super) use props::{
     align_attr, border_attrs, generated_style, generating_style, is_script, lang_attrs, odf_border, odf_name, props_text, script_attrs,
     spacing_props, tab_stops,
@@ -405,6 +406,9 @@ impl Writer {
         } else if !p.page_break && starts_column(p) {
             // A column break first (dropped from the text): the paragraph starts a column.
             props.push_str(" fo:break-before=\"column\"");
+        } else if let Some(x) = p.extra.as_ref().filter(|_| !p.page_break) {
+            // Not a page of its own, though its style starts one.
+            props.push_str(&page_rules(x.page_break_before, None, None));
         }
         if let Some(n) = start.and_then(|(_, n)| *n) {
             props.push_str(&format!(" style:page-number=\"{n}\""));
@@ -439,12 +443,8 @@ impl Writer {
         if p.extra.as_ref().and_then(|x| x.bidi) == Some(true) {
             props.push_str(" style:writing-mode=\"rl-tb\"");
         }
-        // How its lines break across pages (§20.247, §20.251, §20.250).
-        if p.extra.as_ref().and_then(|x| x.keep_lines) == Some(true) {
-            props.push_str(" fo:keep-together=\"always\"");
-        }
-        if p.extra.as_ref().and_then(|x| x.widow_control) == Some(false) {
-            props.push_str(" fo:widows=\"0\" fo:orphans=\"0\"");
+        if let Some(x) = &p.extra {
+            props.push_str(&page_rules(None, x.keep_lines, x.widow_control));
         }
         // The children go after a separator in the key; text properties (hyphenation, a text
         // property in ODF, §20.217) after another.

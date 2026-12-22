@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf, craft-flow: page breaks of paragraph styles in ODT files
+
+- A paragraph style that starts a page (a chapter heading, say), keeps its lines together or turns widow and orphan control off does so after opening or saving an ODT file. These settings were dropped from styles both ways. A paragraph that turns its style's setting off keeps that too.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

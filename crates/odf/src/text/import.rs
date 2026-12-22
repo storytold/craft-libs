@@ -299,6 +299,9 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
                 tabs
             }),
             contextual_spacing: look.contextual,
+            page_break_before: look.page_break,
+            keep_lines: look.keep_lines,
+            widow_control: look.widow_control,
             bidi: look.rtl.filter(|r| *r),
             // The document's nine levels; ODF's tenth is the last of them.
             outline_level: def.outline.map(|o| o.clamp(1, 9) - 1),
@@ -339,7 +342,7 @@ fn turned_off(mut chr: craft_wordmodel::props::CharProps, off: [bool; 4]) -> cra
 }
 
 /// Give the document's style for paragraph kind `kind` the look the file gives its own: its text
-/// formatting, spacing, alignment, keep with next and background replace WordCraft's (a heading
+/// formatting, spacing, alignment, page and line breaking rules and background replace WordCraft's (a heading
 /// the file leaves black isn't blue). Its outline level and other settings stay.
 fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaLook) {
     let id = match kind {
@@ -357,6 +360,7 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
     (p.indent_left, p.indent_right, p.indent_first) = (sp.left, sp.right, sp.first);
     p.align = look.align;
     p.keep_next = look.keep_next.then_some(true);
+    (p.page_break_before, p.keep_lines, p.widow_control) = (look.page_break, look.keep_lines, look.widow_control);
     p.shading = look.shading;
     p.shading_auto = look.shading_auto;
     if look.contextual.is_some() {

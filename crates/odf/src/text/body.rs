@@ -1132,7 +1132,8 @@ impl Body<'_> {
             self.para_seq = self.para_seq.wrapping_add(1);
         }
         let look = style.map(|s| self.styles.para(s)).unwrap_or_default();
-        let (mut kind, align, mut pb, rule, keep_next, base) = (look.kind, look.align, look.page_break, look.rule, look.keep_next, look.fmt);
+        let (mut kind, align, mut pb, rule, keep_next, base) =
+            (look.kind, look.align, look.page_break == Some(true), look.rule, look.keep_next, look.fmt);
         // The section break starts the new page; no page break besides.
         let mut new_page = false;
         if let Some(next) = style.and_then(|s| self.page_section(s))
@@ -1182,11 +1183,14 @@ impl Body<'_> {
             let x = p.extra.get_or_insert_with(Default::default);
             (x.drop_cap, x.drop_cap_distance) = (Some(lines), (distance > 0.0).then_some(distance));
         }
-        if look.keep_lines == Some(true) {
-            p.extra.get_or_insert_with(Default::default).keep_lines = Some(true);
+        if look.page_break == Some(false) && !pb {
+            p.extra.get_or_insert_with(Default::default).page_break_before = Some(false);
         }
-        if look.widow_control == Some(false) {
-            p.extra.get_or_insert_with(Default::default).widow_control = Some(false);
+        if look.keep_lines.is_some() {
+            p.extra.get_or_insert_with(Default::default).keep_lines = look.keep_lines;
+        }
+        if look.widow_control.is_some() {
+            p.extra.get_or_insert_with(Default::default).widow_control = look.widow_control;
         }
         // Hyphenated: `Some(false)` (not suppressed); the document then hyphenates (see
         // `import::hyphenation`).

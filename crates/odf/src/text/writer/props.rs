@@ -281,6 +281,28 @@ pub(in crate::text) fn spacing_props(sp: &model::Spacing) -> String {
     p
 }
 
+/// Where pages may break as a style or paragraph states it: a page break before it
+/// (§20.187), its lines kept together (§20.247), widow and orphan control (§20.251, §20.250).
+pub(in crate::text) fn page_rules(page_break: Option<bool>, keep_lines: Option<bool>, widows: Option<bool>) -> String {
+    let mut s = String::new();
+    match page_break {
+        Some(true) => s.push_str(" fo:break-before=\"page\""),
+        Some(false) => s.push_str(" fo:break-before=\"auto\""),
+        None => {}
+    }
+    match keep_lines {
+        Some(true) => s.push_str(" fo:keep-together=\"always\""),
+        Some(false) => s.push_str(" fo:keep-together=\"auto\""),
+        None => {}
+    }
+    match widows {
+        Some(true) => s.push_str(" fo:widows=\"2\" fo:orphans=\"2\""),
+        Some(false) => s.push_str(" fo:widows=\"0\" fo:orphans=\"0\""),
+        None => {}
+    }
+    s
+}
+
 /// `style:tab-stops` (ODF 1.3 §17.7) for `tabs`, measured from the margin (the package's
 /// settings say so); bar and clearing stops have no ODF form and are left out.
 pub(in crate::text) fn tab_stops(tabs: &[craft_wordmodel::props::TabStop]) -> String {

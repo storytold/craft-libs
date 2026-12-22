@@ -27,8 +27,8 @@ fn columns_xml(c: &Columns) -> String {
 /// (§16.5, §16.9); the first is the default one, "Standard".
 /// The styles WordCraft's paragraph kinds are written in (Heading 1–6, Title, Quotations,
 /// Preformatted Text), each with the look of the document's own style: font, size, bold,
-/// italic, colour and the rest of its text formatting, spacing, indents, alignment and keep with
-/// next, written out in full so other programs show them as WordCraft does.
+/// italic, colour and the rest of its text formatting, spacing, indents, alignment and how it
+/// breaks across pages, written out in full so other programs show them as WordCraft does.
 fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) -> String {
     let mut s = String::new();
     let mut kinds: Vec<(String, String, String, Option<u8>, &str)> =
@@ -68,6 +68,9 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
         if let Some(c) = pp.contextual_spacing {
             para.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
+        // The document's widow and orphan control is its default style's to state.
+        let widows = pp.widow_control.filter(|w| *w != doc.styles.resolve_para(&Default::default()).widow_control);
+        para.push_str(&super::writer::page_rules(pp.page_break_before, pp.keep_lines, widows));
         let outline = outline.map(|n| outline_attrs(doc, n, &pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
             "<style:style style:name=\"{name}\" style:display-name=\"{display}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:next-style-name=\"Standard\"{outline} style:class=\"{class}\"><style:paragraph-properties{para}/><style:text-properties{}/></style:style>",
@@ -161,6 +164,7 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         if let Some(c) = pp.contextual_spacing {
             attrs.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
+        attrs.push_str(&super::writer::page_rules(pp.page_break_before, pp.keep_lines, pp.widow_control));
         if pp.bidi == Some(true) {
             attrs.push_str(" style:writing-mode=\"rl-tb\"");
         }

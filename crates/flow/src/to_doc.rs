@@ -179,9 +179,8 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
     if sp.after_auto {
         out.space_after_auto = Some(true);
     }
-    if p.page_break {
-        out.page_break_before = Some(true);
-    }
+    // Without a page break, it may state that its style's doesn't apply.
+    out.page_break_before = if p.page_break { Some(true) } else { p.extra.as_ref().and_then(|x| x.page_break_before) };
     if let Some(st) = p.extra.as_ref().and_then(|x| x.style.clone()) {
         out.style = Some(st);
     }

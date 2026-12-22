@@ -257,7 +257,8 @@ struct StyleInfo {
     /// A common paragraph or text style's signed point offset from its parent.
     relative_size: Option<f32>,
     align: Option<Align>,
-    page_break: bool,
+    /// `fo:break-before`: whether it starts a page.
+    page_break: Option<bool>,
     /// `fo:break-before="column"`: its paragraphs start a column.
     column_break: bool,
     /// `fo:keep-with-next`: `Some(true)` for "always", `Some(false)` for "auto".
@@ -447,7 +448,8 @@ fn kind_named(n: &str) -> Option<Kind> {
 pub(super) struct ParaLook {
     pub(super) kind: Kind,
     pub(super) align: Option<Align>,
-    pub(super) page_break: bool,
+    /// It starts a page: `Some(false)` for a paragraph that doesn't though its style does.
+    pub(super) page_break: Option<bool>,
     /// It starts a column (`fo:break-before="column"`).
     pub(super) column_break: bool,
     pub(super) rule: bool,
@@ -686,7 +688,7 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
         "table-properties" => {
             // A table starting a page (§20.191 `fo:break-before`).
             if get(a, "fo:break-before").is_some_and(|b| b.trim().eq_ignore_ascii_case("page")) {
-                s.page_break = true;
+                s.page_break = Some(true);
             }
             if let Some(v) = get(a, "style:page-number") {
                 s.page_number = Some(v.trim().parse::<u32>().ok().map(|n| n.min(32_767)));
@@ -971,8 +973,8 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
     if get(a, "fo:break-before").is_some_and(|b| b.trim().eq_ignore_ascii_case("column")) {
         s.column_break = true;
     }
-    if get(a, "fo:break-before").is_some_and(|b| b.trim().eq_ignore_ascii_case("page")) {
-        s.page_break = true;
+    if let Some(b) = get(a, "fo:break-before") {
+        s.page_break = Some(b.trim().eq_ignore_ascii_case("page"));
     }
     if get(a, "fo:break-after").is_some_and(|b| b.trim().eq_ignore_ascii_case("page")) {
         s.break_after = true;
@@ -1572,7 +1574,7 @@ impl Styles {
     /// A table style's alignment, width (points) and relative width (percent), whole chain.
     /// Whether a table style starts a page (`fo:break-before="page"`, whole chain).
     pub(super) fn table_breaks(&self, name: &str) -> bool {
-        self.chain(name).iter().any(|(_, s)| s.page_break)
+        self.chain(name).iter().find_map(|(_, s)| s.page_break) == Some(true)
     }
 
     pub(super) fn table_look(&self, name: &str) -> (Option<Align>, Option<f32>, Option<f32>) {
@@ -1714,6 +1716,9 @@ impl Styles {
                         contextual,
                         shading: shading.flatten(),
                         shading_auto: shading == Some(None),
+                        page_break: chain.iter().find_map(|(_, s)| s.page_break),
+                        keep_lines: chain.iter().find_map(|(_, s)| s.keep_lines),
+                        widow_control: chain.iter().find_map(|(_, s)| s.widow_control),
                         ..Default::default()
                     },
                 )
@@ -1807,6 +1812,9 @@ impl Styles {
             shading_auto: shading == Some(None),
             contextual: s.contextual,
             rtl: s.rtl,
+            page_break: s.page_break,
+            keep_lines: s.keep_lines,
+            widow_control: s.widow_control,
             ..Default::default()
         };
         let name = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " "));
@@ -1855,8 +1863,14 @@ impl Styles {
         });
         let kind_at = named_at.unwrap_or(kind_at);
         let align = if named.is_some() { chain.iter().take(kind_at).find_map(|(_, s)| s.align) } else { chain.iter().find_map(|(_, s)| s.align) };
-        let pb = chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.page_break);
-        let column_break = !pb && chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.column_break);
+        // What the paragraph says itself, unless it is `usual` and its style says no different.
+        let own_rule = |rule: fn(&StyleInfo) -> Option<bool>, usual: bool| {
+            let (own, of_style) = chain.split_at(chain.iter().take_while(|(_, s)| s.auto).count());
+            let of_style = of_style.iter().filter(|(n, _)| *n != "Standard").find_map(|(_, s)| rule(s));
+            own.iter().find_map(|(_, s)| rule(s)).filter(|v| *v != usual || of_style == Some(!usual))
+        };
+        let page_break = own_rule(|s| s.page_break, false);
+        let column_break = page_break != Some(true) && chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.column_break);
         let rule = chain.iter().any(|(_, s)| s.border_bottom);
         let mut f = Fmt::default();
         let mut spacing = Spacing::default();
@@ -1883,8 +1897,8 @@ impl Styles {
         let contextual = own().find_map(|(_, s)| s.contextual);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
-        let keep_lines = own().find_map(|(_, s)| s.keep_lines);
-        let widow_control = own().find_map(|(_, s)| s.widow_control);
+        let keep_lines = own_rule(|s| s.keep_lines, false);
+        let widow_control = own_rule(|s| s.widow_control, true);
         // A page break after the paragraph: its own style's (automatic or common).
         let break_after = own().take(1).any(|(_, s)| s.break_after);
         let hyphenate = chain.iter().find_map(|(_, s)| s.hyphenate);
@@ -1894,7 +1908,7 @@ impl Styles {
         ParaLook {
             kind,
             align,
-            page_break: pb,
+            page_break,
             column_break,
             rule,
             keep_next,

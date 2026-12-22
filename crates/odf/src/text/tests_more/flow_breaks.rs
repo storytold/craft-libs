@@ -54,6 +54,44 @@ fn kept_lines_and_widow_control_are_read_and_written() {
     assert!(c.contains(r#"fo:keep-together="always""#) && c.contains(r#"fo:widows="0" fo:orphans="0""#), "{c}");
 }
 
+/// The page rules of a style reach its paragraphs, through a file and back, in a heading's style
+/// and in one of the document's own; a paragraph can turn them off for itself.
+#[test]
+fn a_styles_page_break_and_kept_lines_survive_a_save() {
+    use craft_wordmodel::props::ParaProps;
+    use std::sync::Arc;
+    let styled = |id: &str, own: ParaProps| {
+        let mut p = craft_wordmodel::Paragraph::with_text(id, Default::default());
+        p.props = ParaProps { style: Some(id.into()), ..own };
+        Arc::new(craft_wordmodel::Block::Para(p))
+    };
+    let rules = ParaProps { page_break_before: Some(true), keep_lines: Some(true), widow_control: Some(false), ..Default::default() };
+    let off = ParaProps { page_break_before: Some(false), keep_lines: Some(false), widow_control: Some(true), ..Default::default() };
+    let mut d = craft_wordmodel::Document::new();
+    let styles = Arc::make_mut(&mut d.styles);
+    styles.get_mut("Heading1").unwrap().para.overlay(&rules);
+    styles.upsert(craft_wordmodel::styles::Style {
+        id: "Chapter".into(),
+        name: "Chapter".into(),
+        based_on: Some("Normal".into()),
+        para: rules,
+        ..Default::default()
+    });
+    d.body = vec![
+        styled("Heading1", ParaProps::default()),
+        styled("Chapter", ParaProps::default()),
+        styled("Chapter", off),
+        styled("Heading2", ParaProps::default()),
+    ];
+    let seen = |d: &craft_wordmodel::Document| -> Vec<(bool, bool, bool)> {
+        paras(d).iter().map(|p| d.styles.resolve_para(p)).map(|p| (p.page_break_before, p.keep_lines, p.widow_control)).collect()
+    };
+    let before = seen(&d);
+    assert_eq!(before[..3], [(true, true, false), (true, true, false), (false, false, true)]);
+    assert!(!before[3].0);
+    assert_eq!(seen(&import(&export(&d).unwrap()).unwrap()), before);
+}
+
 #[test]
 fn a_hyphenated_paragraph_makes_the_document_hyphenate() {
     // Hyphenation is a paragraph's in ODF, the document's in WordCraft: the document hyphenates

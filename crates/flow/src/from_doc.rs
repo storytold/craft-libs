@@ -323,6 +323,10 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     // heading style's where the style is based on one).
     let outline_level = p.outline_level.or_else(|| style.as_ref().and_then(|_| doc.styles.resolve_para(p).outline_level));
     let shading = doc.styles.resolve_para(p);
+    // What the paragraph states itself, unless it is `usual` and its style says no different.
+    let own_rule = |own: Option<bool>, usual: bool, rule: fn(&craft_wordmodel::props::ParaProps) -> Option<bool>| {
+        own.filter(|v| *v != usual || p.style.as_deref().is_some_and(|s| rule(&doc.styles.para_style_props(s).0) == Some(!usual)))
+    };
     let x = craft_wordmodel::props::ParaProps {
         tabs,
         shading: shading.shading,
@@ -332,9 +336,11 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
         bidi: p.bidi.filter(|b| *b),
         drop_cap: p.drop_cap.filter(|l| *l > 1),
         drop_cap_distance: p.drop_cap_distance.filter(|_| p.drop_cap.is_some_and(|l| l > 1)),
-        keep_lines: p.keep_lines.filter(|k| *k),
+        // `Some(true)` is [`Para::page_break`].
+        page_break_before: own_rule(p.page_break_before, false, |s| s.page_break_before).filter(|b| !*b),
+        keep_lines: own_rule(p.keep_lines, false, |s| s.keep_lines),
         outline_level,
-        widow_control: p.widow_control.filter(|w| !*w),
+        widow_control: own_rule(p.widow_control, true, |s| s.widow_control),
         // Hyphenated (the document hyphenates and the paragraph doesn't opt out): `Some(false)`.
         suppress_hyphens: (doc.settings.auto_hyphenation && p.suppress_hyphens != Some(true)).then_some(false),
         ..Default::default()
