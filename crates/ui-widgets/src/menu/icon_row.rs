@@ -6,6 +6,7 @@ use crate::contract::{
     Access, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, SetPosition, Styled as _,
 };
 use crate::primitives::IconSpec;
+use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::runtime::focus::FocusTarget;
 use crate::runtime::frame;
@@ -70,7 +71,8 @@ pub struct MenuIconRow<'a> {
     common: Common,
     icons: &'a [MenuIcon<'a>],
     picked: Option<usize>,
-    /// The row took a key activation it does not run: the first key in a menu the pointer opened (`RowInput::of`).
+    /// The row took an activation it does not run: the first key in a menu the pointer opened, or a click in a submenu
+    /// that just opened over its menu (`RowInput::of`).
     withheld: bool,
 }
 
@@ -172,7 +174,7 @@ impl Component for MenuIconRow<'_> {
         // first key in a menu the pointer opened picks no icon of a row the pointer did not light: `RowInput::of` runs
         // the lit row instead, or closes the menu.
         input.activate(&ctx, cx.id, &level, runs);
-        self.withheld = input.withheld;
+        self.withheld = input.withheld || (input.covering && cx.activation().is_some_and(|activation| !activation.by_key));
         // The pointer on the row closes another row's open submenu, unless it is on its way into it.
         if hovered && moving && !level.aimed(cx.id) && level.clear_submenu() {
             frame::request_repaint(&ctx);
@@ -190,13 +192,13 @@ impl Component for MenuIconRow<'_> {
             .enumerate()
             .filter(|(_, icon)| runs && !input.withheld && icon.enabled)
             .map(|(at, _)| at)
-            .find(|at| cx.part_activated(Self::part(*at)).is_some());
+            .find(|at| cx.part_activated(Self::part(*at)).is_some_and(|source| !(input.covering && source == FireSource::Pointer)));
         if self.picked.is_some() {
             close_on_pick(&ctx);
         }
     }
 
-    /// A key activation the row withheld does not activate it.
+    /// An activation the row withheld does not activate it.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         !self.withheld && cx.activation().is_some()
     }

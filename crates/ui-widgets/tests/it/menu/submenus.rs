@@ -69,6 +69,58 @@ fn a_submenu_remains_clickable_when_its_parent_fills_the_window_width() {
     assert!(picked.get(), "the submenu's visible item can be selected");
 }
 
+/// In a window too narrow for a submenu beside its menu, the submenu opens over the rows below its own. A pointer that
+/// passes its row quickly and clicks a later row was aimed at that row, so no submenu command runs. Once the submenu
+/// has been up long enough to see, a click in it runs its row, and a click on the submenu's own row lifts the wait.
+#[trial]
+fn a_quick_move_past_a_submenu_row_and_a_click_run_no_submenu_command() {
+    for width in [190.0, 260.0] {
+        for target in ["Save", "Export", "Quit"] {
+            for (waits, asks) in [(false, false), (true, false), (false, true)] {
+                let ran: Rc<Cell<Option<&str>>> = Rc::default();
+                let run = Rc::clone(&ran);
+                let mut fixture = Fixture::new(move |ui| {
+                    let opener = Button::new("Open").show(ui);
+                    Menu::new("Main").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                        MenuItem::new("New document from a template").show(ui);
+                        Menu::submenu_row(ui, "Recent", |ui, _| {
+                            for name in ["Report.txt", "Notes.txt", "Plan.txt", "Budget.txt", "Draft.txt"] {
+                                if MenuItem::new(name).show(ui).ran {
+                                    run.set(Some(name));
+                                }
+                            }
+                        });
+                        for name in ["Save", "Export", "Quit"] {
+                            MenuItem::new(name).show(ui);
+                        }
+                    });
+                });
+                fixture.window(egui::vec2(width, 400.0)).settle();
+                let opener = fixture.by_label("Open").expect("the opener");
+                fixture.click(&opener).settle();
+                let recent = fixture.by_label("Recent").expect("the menu is open").center();
+                let aim = fixture.by_label(target).expect("the row").center();
+                fixture.frame(vec![pointer::moved(recent)]);
+                if asks {
+                    fixture.click_at(recent);
+                }
+                let mut at = recent;
+                while at.y < aim.y {
+                    at.y = (at.y + 24.0).min(aim.y);
+                    fixture.frame(vec![pointer::moved(at)]);
+                }
+                let report = fixture.by_label("Report.txt").expect("the submenu opened");
+                assert!(report.rect.x_range().contains(at.x), "{width}: the submenu lies over the menu: {report:?}");
+                if waits {
+                    fixture.advance(0.5).idle(1);
+                }
+                fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).idle(1);
+                assert_eq!(ran.get().is_some(), waits || asks, "{width}, {target}, waits {waits}, asks {asks}: {:?} ran", ran.get());
+            }
+        }
+    }
+}
+
 #[trial]
 fn a_tall_submenu_scrolls_within_its_vertical_fallback() {
     for opener_top in [0.0, 155.0] {

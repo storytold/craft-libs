@@ -41,6 +41,10 @@ struct Assigned {
 struct OpenSubmenu {
     row: Id,
     rect: Option<Rect>,
+    /// When the pointer opened it by moving onto its row; `None` once the row was clicked or a key asked for it.
+    passed: Option<f64>,
+    /// It lies over the rows of this level rather than beside them.
+    covers: bool,
 }
 
 /// A row's text and own letter, as the level's letters were assigned for it.
@@ -84,6 +88,8 @@ struct LevelState {
     /// The automation key the level's rows are keyed under: the menu's own, or for a submenu with none, the
     /// enclosing level's. `level_env` writes it at every run of the container, so it is never older than the pass.
     owner_key: Option<Arc<str>>,
+    /// The level a submenu's level opens from.
+    outer: Option<MenuLevel>,
     /// How many rows of `now`, from the first, are known to match the labels `letters` was assigned for.
     matched: usize,
     /// The shortcut width each row measured in the pass `widths_pass`, at the ideal and at the least proposal.
@@ -374,15 +380,29 @@ impl MenuLevel {
         self.with(|state| std::mem::take(&mut state.close))
     }
 
-    /// The submenu row `id` is the level's open submenu, in place of any other. Returns whether that changed it.
-    pub(super) fn open_submenu(&self, id: Id) -> bool {
-        self.with(|state| {
-            let changed = state.open_submenu.as_ref().map(|open| open.row) != Some(id);
-            if changed {
-                state.open_submenu = Some(OpenSubmenu { row: id, rect: None });
+    /// The submenu row `id` is the level's open submenu, in place of any other. `passed` is the time when only the
+    /// pointer moving onto the row opens it. Returns whether that changed the open submenu.
+    pub(super) fn open_submenu(&self, id: Id, passed: Option<f64>) -> bool {
+        self.with(|state| match &mut state.open_submenu {
+            Some(open) if open.row == id => {
+                if passed.is_none() {
+                    open.passed = None;
+                }
+                false
             }
-            changed
+            _ => {
+                state.open_submenu = Some(OpenSubmenu { row: id, rect: None, passed, covers: false });
+                true
+            }
         })
+    }
+
+    /// Whether this level is a submenu that the pointer opened less than `rest` seconds before `now`, on its way over
+    /// the submenu's row, and that covers the rows the pointer was heading for: a click there was aimed at those.
+    pub(super) fn just_covered(&self, now: f64, rest: f64) -> bool {
+        // Cloned out first: the two levels' locks are never held together.
+        let Some(outer) = self.with(|state| state.outer.clone()) else { return false };
+        outer.with(|state| state.open_submenu.as_ref().is_some_and(|open| open.covers && open.passed.is_some_and(|since| now - since < rest)))
     }
 
     /// Closes the open submenu: a row that is not a submenu row rested under the pointer. Returns whether one was open.
@@ -399,10 +419,13 @@ impl MenuLevel {
         self.with(|state| state.open_submenu.as_ref().is_some_and(|open| open.row != id))
     }
 
-    /// The submenu of row `id` was shown at `rect`, or closed itself.
-    pub(super) fn note_submenu(&self, id: Id, open: bool, rect: Rect) {
+    /// The submenu of the row `id`, itself at `row`, was shown at `rect`, or closed itself.
+    pub(super) fn note_submenu(&self, id: Id, open: bool, row: Rect, rect: Rect) {
         self.with(|state| match &mut state.open_submenu {
-            Some(known) if known.row == id && open => known.rect = Some(rect),
+            Some(known) if known.row == id && open => {
+                known.rect = Some(rect);
+                known.covers = rect.left() < row.right() && row.left() < rect.right();
+            }
             Some(known) if known.row == id => state.open_submenu = None,
             _ => {}
         });
@@ -492,7 +515,7 @@ impl MenuLevel {
     /// Whether the pointer heads for the open submenu, which is not the one of row `id`.
     pub(super) fn aimed(&self, id: Id) -> bool {
         self.with(|state| {
-            let Some(OpenSubmenu { row, rect: Some(rect) }) = &state.open_submenu else { return false };
+            let Some(OpenSubmenu { row, rect: Some(rect), .. }) = &state.open_submenu else { return false };
             let (Some(now), Some(from)) = (state.pointer, state.previous_pointer.or(state.pointer)) else { return false };
             *row != id && heads_toward(from, now, *rect)
         })
@@ -521,6 +544,8 @@ pub(crate) fn level_env<C: Component>(
     // The env here is the one around the container: a submenu reads the level of the menu it opens from.
     let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
     level.set_owner_key(owner_key);
+    let outer = submenu.then(|| cx.env.get::<MenuLevel>());
+    level.with(|state| state.outer = outer);
     // The env here is the one around the container: a submenu inherits the level it opens from.
     let hidden = cx.env.get::<super::item::ContextMenuShortcuts>() == super::item::ContextMenuShortcuts::Hidden
         && (context || (submenu && cx.env.get::<MenuLevel>().shortcuts_hidden()));
