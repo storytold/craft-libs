@@ -798,7 +798,8 @@ impl Scan {
         }
     }
 
-    /// A Type 3 font's glyph procedures, with the font's resources over `parent`'s.
+    /// A Type 3 font's glyph procedures, with the font's resources over `parent`'s, and a
+    /// procedure's own over those.
     fn type3(&mut self, font: &Dict<'_>, parent: &Resources<'_>, depth: usize) {
         if depth >= MAX_DEPTH {
             self.add("content was not fully checked because nested Type 3 glyphs exceed the scan limit".into());
@@ -810,6 +811,8 @@ impl Scan {
             if let Some(glyph) = procs.get::<Stream<'_>>(key.as_ref())
                 && self.seen.insert(glyph.obj_id())
             {
+                let own = glyph.dict().reached_afresh().get::<Dict<'_>>(b"Resources");
+                let res = own.map_or_else(|| res.clone(), |own| Resources::from_parent(own, res.clone()));
                 match glyph.decoded() {
                     Ok(data) => self.content(&data, &res, depth + 1),
                     Err(_) => self.add(format!("a Type 3 glyph stream could not be decoded (object {})", glyph.obj_id().obj_number)),
@@ -924,5 +927,21 @@ mod review_regressions {
         let bytes = pdf(page, compliant_info(), b"/A Do", &[("", &outer), ("", &inner), ("", shared)]);
         let issues = check_pdfx1a(&bytes);
         assert!(issues.iter().any(|issue| issue.contains("RGB")), "{issues:?}");
+    }
+
+    /// The font names a DeviceCMYK space `/CS`; its glyph's procedure has resources of its own,
+    /// where `/CS` is DeviceRGB, and they paint it.
+    #[test]
+    fn a_type3_glyph_is_checked_with_its_procedures_own_resources() {
+        let page = "/TrimBox [0 0 100 100] /Resources 7 0 R";
+        let shared = "/ColorSpace << /CS /DeviceRGB >> /Font << /T 8 0 R >>";
+        let font = "/Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] /FirstChar 97 /LastChar 97 /Widths [9]\n\
+            /Encoding << /Differences [97 /a] >> /CharProcs << /a 9 0 R >> /Resources << /ColorSpace << /CS /DeviceCMYK >> >>";
+        for own in ["7 0 R", "<< /ColorSpace << /CS /DeviceRGB >> >>"] {
+            let glyph = format!("/Resources {own} /Length 35 >>\nstream\n9 0 d0 /CS cs 1 0 0 sc 0 0 9 9 re f \nendstream\n%");
+            let bytes = pdf(page, compliant_info(), b"BT /T 9 Tf (a) Tj ET", &[("", shared), ("", font), ("", &glyph)]);
+            let issues = check_pdfx1a(&bytes);
+            assert!(issues.iter().any(|issue| issue.contains("RGB")), "{own}: {issues:?}");
+        }
     }
 }

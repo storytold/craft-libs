@@ -664,8 +664,8 @@ whose `/Resources` is the page's own resource object was found through that obje
 drawn with empty resources; LibreOffice writes see-through text this way. `Dict::reached_afresh`
 in hayro-syntax returns a dictionary whose references are read without that history, and
 hayro-interpret reads the `/Resources` of forms, tiling patterns, Type 3 fonts and their glyph
-procedures through it. `craft-prepress`'s PDF/X-1a check does so for forms, tiling patterns and Type 3
-fonts. A form or pattern can now reach itself through its own resources: patch 89 skips a form inside
-itself, and now a tiling pattern inside its own cell too. Other nested paints, such as a Type 3 glyph
-that shows itself, count against the depth and page limits. Tests:
-`self_draw_tests.rs` in hayro-interpret, and `craft-prepress`'s `pdfx1a.rs`.
+procedures through it. `craft-prepress`'s PDF/X-1a check does so for the same four. A form or pattern
+can now reach itself through its own resources: patch 89 skips a form inside itself, and now a tiling
+pattern inside its own cell too. Other nested paints, such as a Type 3 glyph that shows itself, count
+against the depth and page limits. Tests: `self_draw_tests.rs` in hayro-interpret, and
+`craft-prepress`'s `pdfx1a.rs`.
