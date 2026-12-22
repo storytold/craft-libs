@@ -1,6 +1,6 @@
 //! The overlay host: shows a layer on an egui layer, remembers it while shown and closes its family.
 
-use super::dismissal::{dismissal, popup_dismissal};
+use super::dismissal::{dismissal, popup_dismissal, popup_escape};
 use super::opener::{Opening, Trigger};
 use super::place::{OverlayFit, Place};
 use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
@@ -376,10 +376,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.closes_on_commands = overlay.dismiss.commands;
     entry.closes_under_modal = overlay.dismiss.modal;
     entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
+    entry.menu = overlay.is_escape_menu();
     overlay::record(ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(ctx, layer, shown.rect, anchor, scope, &mut memory) };
     // The layer closes after its body ran: the run shows it open, so a record of the run is not replayed.
     if dismissed.is_some() {
+        overlay::note_menu_closing(ctx, layer.id);
         crate::runtime::replay::note_unsettled(ctx);
     }
     if let Some(nudge) = &nudge {
@@ -468,9 +470,17 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     entry.window = true;
     entry.popup = true;
+    entry.menu = overlay.is_escape_menu();
     overlay::record(ctx, entry);
     let viewport = crate::runtime::egui::viewports::viewport_id(layer.id);
-    let dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, anchor, viewport)) };
+    let dismissed = if layer.exiting {
+        None
+    } else {
+        dismissed.or_else(|| popup_dismissal(ctx, layer, rect, anchor, viewport)).or_else(|| popup_escape(ctx, layer))
+    };
+    if dismissed.is_some() {
+        overlay::note_menu_closing(ctx, layer.id);
+    }
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);
     LayerOut { dismissed }
@@ -584,8 +594,12 @@ fn show_in_popup(
     entry.cover = cover;
     entry.scoped = scope.is_some();
     entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
+    entry.menu = overlay.is_escape_menu();
     overlay::record(&ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(&ctx, layer, shown.rect, Rect::NOTHING, scope, memory) };
+    if dismissed.is_some() {
+        overlay::note_menu_closing(&ctx, layer.id);
+    }
     (shown.rect.size(), dismissed)
 }
 

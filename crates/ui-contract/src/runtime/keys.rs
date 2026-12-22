@@ -111,7 +111,8 @@ pub fn key_down(ctx: &Context, key: Key) -> bool {
     current(ctx, |stage| stage.pressed.iter().any(|(held, _)| *held == key))
 }
 
-/// The places among this pass's events of the Escape presses that are not repeats, in arrival order.
+/// The places among this pass's events of the Escape presses that are not repeats, in arrival order. It lists every
+/// one the key stage took, also one that an open menu above the caller has: a reader below a menu checks that none is open.
 pub fn escape_places(ctx: &Context) -> Vec<usize> {
     current(ctx, |stage| stage.escape_places.clone())
 }
@@ -563,13 +564,13 @@ pub(crate) struct Stage {
     /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
     /// are the canvas's too, whether or not its press fired a command that holds the key.
     canvas_space_down: bool,
-    /// The open menu this pass's Escape belongs to, with the focus outside it (`FocusedRecord::escape_menu`), until the
-    /// menu takes it.
+    /// The open menu this pass's Escape belongs to, until the menu takes it: one pressed with the focus outside the menu
+    /// (`FocusedRecord::escape_menu`), or one a window opened from this one handed on.
     menu_escape: Option<Id>,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
     /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`), by their modifiers: the next
-    /// pass's `Cancel`s.
+    /// pass's `Cancel`s, or an open menu's, one in each pass.
     handed_cancels: Vec<Mods>,
     /// How many lent keys session members have taken (`lend`), counted over the viewport's life.
     lent_taken: u64,

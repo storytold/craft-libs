@@ -739,8 +739,7 @@ fn take_untaken(ctx: &Context, intent: &Intent) -> bool {
     current(ctx, |stage| take_from(stage, focused, intent))
 }
 
-/// Takes this pass's Escape for the open menu `menu`, when the focus is outside it and the Escape is the menu's
-/// (`FocusedRecord::escape_menu`).
+/// Takes this pass's Escape for the open menu `menu`, when the key stage kept it for the menu (`Stage::menu_escape`).
 pub(crate) fn take_menu_escape(ctx: &Context, menu: Id) -> bool {
     if crate::runtime::measure::active(ctx) {
         return false;

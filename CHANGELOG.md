@@ -9,9 +9,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An open menu takes Escape before whatever is below it, wherever the focus is. A menu whose rows are all disabled has
   nothing to focus, so the focus stays below it. Over a dialog, a popover or a panel, the menu then stayed open and the
   Escape went to the control with the focus or to the app, which could close the dialog. The same holds for a submenu
-  whose rows are all disabled and for a menu over the app's own canvas or egui widget. Each Escape closes one level.
-- An app's reader of the window's Escape (`with_window_intents`) gets no Escape pressed while a menu is open. A held
-  press, a drag and an input method's composition still take theirs first. No public item changes.
+  whose rows are all disabled, for a menu over the app's own canvas or egui widget, and for an Escape that the window of
+  a floated panel hands on to a window with an open menu.
+- Each Escape closes one level, also when two arrive in one frame. A menu closed by a pick, a press beside it or an
+  Escape no longer counts as open in the next frame, so an Escape there reaches what is below.
+- An app's reader of the window's Escape (`with_window_intents`) gets no Escape pressed while a menu is open. A press or
+  drag on a framework component and a composition in a framework text field still take theirs first; a drag on the app's
+  own egui canvas and a composition in its own egui editor do not, and the menu closes. No public item changes.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

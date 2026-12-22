@@ -272,7 +272,14 @@ pub(crate) fn write_open(stage: &mut MemoryStage, owner: Id) {
     for popup in registered_by(&ctx, owner) {
         let open = open_now(stage, popup);
         stage.shown::<OpenSlot>(popup).0 = open;
-        with_popups(&ctx, |popups| popups.pending.retain(|(id, _)| *id != popup));
+        let changed = with_popups(&ctx, |popups| {
+            let queued = popups.pending.len();
+            popups.pending.retain(|(id, _)| *id != popup);
+            popups.pending.len() != queued
+        });
+        if changed && !open {
+            overlay::note_menu_closing(&ctx, popup);
+        }
     }
 }
 

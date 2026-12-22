@@ -300,7 +300,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let mut cancel_mods = None;
     // With a captured press the first kept Escape is the press's; the others are the components' cancels, or the open
     // menu's: nothing below the menu gets an Escape pressed while it is open, wherever the focus is.
-    let menu_escape = record.escape_menu.filter(|_| escapes.to_components > 0);
+    let mut menu_escape = record.escape_menu().filter(|_| escapes.to_components > 0);
     let cancels = if menu_escape.is_some() { 0 } else { escapes.to_components };
     for escape in kept.iter().skip(usize::from(escapes.cancels_press)).take(cancels) {
         // A row's child that claims Escape keeps it; any other returns focus to its row. A text field in a dialog whose
@@ -319,8 +319,19 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     }
     // The Escapes the windows opened from this one handed on are the window's. A modal that opened meanwhile blocks the
     // window they were pressed in, so they reach nothing.
-    let handed = current(ctx, |stage| std::mem::take(&mut stage.handed_cancels));
+    // An open menu has them first, one in each pass: the rest wait for what the next pass has on top.
+    let mut handed = current(ctx, |stage| std::mem::take(&mut stage.handed_cancels));
     if !handed.is_empty() && overlay::app_modal_viewport(ctx).is_none() {
+        if let Some(menu) = record.open_menu {
+            if escapes.to_components == 0 {
+                menu_escape = Some(menu);
+                handed.remove(0);
+            }
+            if !handed.is_empty() {
+                current(ctx, |stage| stage.handed_cancels = std::mem::take(&mut handed));
+                crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
+            }
+        }
         for mods in handed {
             push(&mut routed, None, Intent::Cancel, false);
             cancel_mods = Some(mods);

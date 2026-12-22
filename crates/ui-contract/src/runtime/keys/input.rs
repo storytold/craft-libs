@@ -77,6 +77,8 @@ struct Strip<'a> {
     /// An open menu has the Escape before the focused stop, a claim of it and the app's own widget
     /// ([`menu_has_escape`]).
     menu_escape: bool,
+    /// A menu is open on top (`FocusedRecord::open_menu`): each Escape closes one level.
+    menu_open: bool,
     /// An Alt release in this input ended an Alt+numpad code (`raw_input::take_alt_code_ended`): the code's digits
     /// never reach this stage, so without this the release would read as a lone Alt.
     alt_code_ended: bool,
@@ -659,6 +661,8 @@ impl Strip<'_> {
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
     /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
+    /// With a menu open, a second Escape waits too: the first closes the top level, and the second is for what is on top
+    /// then.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -677,7 +681,9 @@ impl Strip<'_> {
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
+                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
+                    || (self.menu_open && *key == Key::Escape && batch.escapes.iter().any(|escape| !escape.repeat))
+                    || waits_for_access()
             }
             KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {
@@ -1013,6 +1019,7 @@ pub(crate) fn input_hook(
             alt_claimed: !stage.alt_claims.is_empty(),
             in_menu: record.menu.is_some(),
             menu_escape: !press_captured && menu_has_escape(&record, stage),
+            menu_open: record.open_menu.is_some(),
             alt_code_ended,
             bound: &bound,
             bound_any: &bound_any,
@@ -1233,7 +1240,7 @@ fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, sta
 /// window's move mode) and the menu bar's own claim (keytips) keep theirs, as they do with the focus in the menu.
 fn menu_has_escape(record: &focus::FocusedRecord, stage: &Stage) -> bool {
     let mut kept = stage.captures.iter().chain(stage.claims.iter().filter(|(owner, _)| Some(*owner) == record.menu_bar));
-    record.escape_menu.is_some() && !kept.any(|(_, chord)| chord.key == Key::Escape)
+    record.escape_menu().is_some() && !kept.any(|(_, chord)| chord.key == Key::Escape)
 }
 
 /// Whether an Alt-code candidate belongs to a claimed chord (`PressUse::Claimed`) or, for the top row, can start

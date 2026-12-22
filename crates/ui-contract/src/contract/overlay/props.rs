@@ -9,7 +9,7 @@ use crate::runtime::motion::{MotionSpec, spec};
 use crate::runtime::overlay::{Backdrop, LayerRole, Rank};
 use crate::runtime::windows::ResizeEdge;
 use craft_behavior::overlay::{Align, MinWidth, Side};
-use craft_behavior::{GesturePhase, OwnerClass};
+use craft_behavior::{CancelRule, GesturePhase, OwnerClass, ScopeKind};
 use egui::emath::TSTransform;
 use egui::{Align2, Context, Id, Pos2, Rect, Response, Vec2};
 use std::borrow::Cow;
@@ -484,6 +484,11 @@ impl Overlay {
     /// Whether the layer was made by [`Overlay::full_window`]; the rank and backdrop are not read.
     pub fn is_full_window(&self) -> bool {
         self.full_window
+    }
+
+    /// Whether the layer is a menu that Escape closes: open on top, it has the Escape wherever the focus is.
+    pub(super) fn is_escape_menu(&self) -> bool {
+        self.rank == Rank::Popup && self.focus.kind == ScopeKind::Menu && self.focus.cancel != CancelRule::Ignore
     }
 
     /// Whether the layer takes the pointer: a tooltip and a passive layer ([`Overlay::status`]) let it through, whatever

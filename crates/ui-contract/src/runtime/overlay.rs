@@ -203,6 +203,11 @@ pub struct OpenEntry {
     /// A popup that stands among the floating windows (`Overlay::among_windows`, a dock column's flyout): left to
     /// egui's area order with them, so the last of them opened or pressed is on top.
     pub(crate) among_windows: bool,
+    /// The layer is a menu that Escape closes (`Overlay::is_escape_menu`).
+    pub(crate) menu: bool,
+    /// The layer is a menu whose close this pass decided, or one opened from inside such a menu
+    /// ([`note_menu_closing`]): it showed in this pass and does not stand open in the next.
+    pub(crate) closing: bool,
 }
 
 /// A replay moves the entry's screen rects with its record; the rest stays.
@@ -259,7 +264,15 @@ impl OpenEntry {
             place: None,
             dialog: None,
             among_windows: false,
+            menu: false,
+            closing: false,
         }
+    }
+
+    /// Whether the layer stands open for the keys of the pass after the one that showed it: it is neither fading out nor
+    /// a menu that pass closed.
+    fn stays(&self) -> bool {
+        !self.exiting && !self.closing
     }
 
     /// Whether the layer is a modal over its whole window: a modal contained in a region blocks only inside it, and the
@@ -422,9 +435,28 @@ pub fn is_open(ctx: &Context, id: Id) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| entry.id == id))
 }
 
-/// The layers shown last frame, as the tracked input `Overlays` compares them: each one's id and whether it exits.
-pub(crate) fn open_state(ctx: &Context) -> Vec<(Id, bool)> {
-    with_pass(ctx, |pass| pass.last.iter().map(|entry| (entry.id, entry.exiting)).collect())
+/// The layers shown last frame, as the tracked input `Overlays` compares them: each one's id, whether it exits and
+/// whether it is a menu that frame closed.
+pub(crate) fn open_state(ctx: &Context) -> Vec<(Id, bool, bool)> {
+    with_pass(ctx, |pass| pass.last.iter().map(|entry| (entry.id, entry.exiting, entry.closing)).collect())
+}
+
+/// The close of the menu `id` is decided in this pass, after its layer showed: neither it nor a layer opened from inside
+/// it is where the next pass's Escape goes. An adopted layer does not close with its parent. Any other layer's owner may
+/// keep it open against a dismissal (a dialog that asks about unsaved changes), so it counts as open until a pass shows
+/// it closed.
+pub(crate) fn note_menu_closing(ctx: &Context, id: Id) {
+    with_pass(ctx, |pass| {
+        let mut closing: SmallVec<[Id; 4]> = SmallVec::new();
+        // Entries are recorded parent first, so one sweep finds every descendant.
+        for entry in &mut pass.current {
+            let inside = !entry.adopted && entry.parent.is_some_and(|parent| closing.contains(&parent));
+            if inside || (entry.id == id && entry.menu) {
+                entry.closing = true;
+                closing.push(entry.id);
+            }
+        }
+    });
 }
 
 /// Queues a close of the layer `id` (a popup or a container). The owner's step 9 or `OverlayUi::show` collects it and
@@ -537,10 +569,10 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
     })
 }
 
-/// Whether a popup or a modal of the running viewport was shown last frame: the layers whose rank takes keys, which the
-/// window of a dock is not.
+/// Whether a popup or a modal of the running viewport was shown last frame and keeps the Escapes it leaves: the layers
+/// whose rank takes keys, which the window of a dock is not. A menu that frame closed keeps none.
 pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
-    with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
+    with_pass(ctx, |pass| pass.last.iter().any(|entry| entry.stays() && entry.rank.takes_keys()))
 }
 
 /// The popups and modals shown last frame by rank, leaving out the layers that take keys only for their focus scope (a
@@ -573,7 +605,8 @@ pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<(Id, Rect)>) {
     })
 }
 
-/// The layer that receives Cancel: the newest member of the topmost family that takes keys.
+/// The layer that receives Cancel: the newest member of the topmost family that takes keys. A menu closed in the pass
+/// that showed it last is none.
 pub fn top(ctx: &Context) -> Option<Id> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
     top_among(ctx, &with_pass(ctx, |pass| pass.last.clone()))
@@ -582,7 +615,7 @@ pub fn top(ctx: &Context) -> Option<Id> {
 /// [`top`] of the layers `shown` of the running viewport.
 fn top_among(ctx: &Context, shown: &[OpenEntry]) -> Option<Id> {
     let raised = with_persist(ctx, pass::current_viewport(ctx), |persist| persist.raised.clone());
-    let live: Vec<OpenEntry> = shown.iter().filter(|entry| !entry.exiting).cloned().collect();
+    let live: Vec<OpenEntry> = shown.iter().filter(|entry| entry.stays()).cloned().collect();
     let families = families(&live, &raised);
     families.iter().rev().find_map(|members| members.iter().rev().find(|entry| entry.takes_keys()).map(|entry| entry.id))
 }
@@ -615,21 +648,15 @@ fn escape_reaches_among(ctx: &Context, shown: &[OpenEntry], layer: Id) -> bool {
     members.contains(&top)
         && shown
             .iter()
-            .filter(|entry| members.contains(&entry.id) && entry.id != layer && !entry.exiting && entry.takes_keys())
+            .filter(|entry| members.contains(&entry.id) && entry.id != layer && entry.stays() && entry.takes_keys())
             .all(|entry| !entry.opened && crate::runtime::focus::keeps_focus_elsewhere(ctx, entry.id))
 }
 
-/// The popup an Escape of the next pass reaches ([`escape_reaches`]), if `menu` says that its layer is a menu: read by a
-/// hook at the end of a pass, after every layer of the pass has shown. A popup shown in a window of its own is that
-/// window's to answer for.
-pub(crate) fn menu_for_escape_at_end(ctx: &Context, menu: impl Fn(Id) -> bool) -> Option<Id> {
-    let shown = with_pass(ctx, |pass| pass.current.iter().any(|entry| entry.rank == Rank::Popup).then(|| pass.current.clone()))?;
-    shown
-        .iter()
-        .rev()
-        .filter(|entry| entry.rank == Rank::Popup && !entry.exiting && !entry.window && menu(entry.id))
-        .map(|entry| entry.id)
-        .find(|id| escape_reaches_among(ctx, &shown, *id))
+/// The menu an Escape of the next pass reaches ([`escape_reaches`]), read by a hook at the end of a pass, after every
+/// layer of the pass has shown.
+pub(crate) fn menu_for_escape_at_end(ctx: &Context) -> Option<Id> {
+    let shown = with_pass(ctx, |pass| pass.current.iter().any(|entry| entry.menu).then(|| pass.current.clone()))?;
+    shown.iter().rev().filter(|entry| entry.menu && entry.stays()).map(|entry| entry.id).find(|id| escape_reaches_among(ctx, &shown, *id))
 }
 
 /// Whether `layer` is the layer of a popup open above `below` in last pass's overlay stack: `layer` belongs to a
@@ -1311,6 +1338,11 @@ fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
 /// area in the pass before, so egui raises none.
 pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
+    // A menu whose close waits in the queue (a command a key ran, the app) does not show open again.
+    let menus: Vec<Id> = with_pass(ctx, |pass| pass.current.iter().filter(|entry| entry.menu && entry.stays()).map(|entry| entry.id).collect());
+    for menu in menus.into_iter().filter(|menu| peek_close(ctx, *menu).is_some()) {
+        note_menu_closing(ctx, menu);
+    }
     let (current, last, raise, navigation) = with_pass(ctx, |pass| {
         let last = pass.last.iter().map(|entry| (entry.id, entry.exiting)).collect::<Vec<_>>();
         (pass.current.clone(), last, pass.raise.clone(), pass.navigation.clone())

@@ -154,6 +154,12 @@ pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anch
     (here || away || crate::runtime::windows::pressed_elsewhere(ctx, &family, appeared)).then_some(CloseReason::Outside)
 }
 
+/// The dismissal of a menu shown in a popup window by an Escape pressed in its opener's window: that window keeps the
+/// keys until the popup's takes the OS focus, and the Escape is the menu's there too.
+pub(super) fn popup_escape(ctx: &Context, layer: &Layer<'_>) -> Option<CloseReason> {
+    (layer.overlay.is_escape_menu() && keys::take_menu_escape(ctx, layer.id)).then_some(CloseReason::Escape)
+}
+
 /// Whether a primary press landed outside the layer, its anchor and the layers opened from inside it. A press the
 /// canvas the layer keeps open took (a colour sampled under the Color Picker) is the canvas's, not one beside the layer.
 fn press_outside(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect) -> bool {
@@ -187,7 +193,7 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
     if policy.cancel == CancelRule::Ignore || !overlay::escape_reaches(ctx, layer.id) {
         return None;
     }
-    let menu = layer.overlay.rank == Rank::Popup && policy.closes_as_menu();
+    let menu = layer.overlay.is_escape_menu();
     // A modal on top also owns Escape while the focus is in no layer (nothing focused, or a stop of the window
     // below): its card may have nothing to focus. So does a popup, whose body may have nothing to focus, and a
     // keep-anchor popup, which leaves the focus where it was.
