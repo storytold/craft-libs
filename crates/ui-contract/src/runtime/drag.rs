@@ -1110,7 +1110,8 @@ pub fn drop_modifiers(ctx: &Context) -> Mods {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let session = board(ctx, |board| {
         let session = board.session.as_ref()?;
-        Some((session.local_release.or(session.foreign_release).map(|(_, mods)| mods), (!session.os).then_some(session.button)))
+        let mods = session.local_release.map(|(_, mods)| mods).or(session.foreign_release.map(|(_, mods)| mods));
+        Some((mods, (!session.os).then_some(session.button)))
     });
     match session {
         Some((Some(mods), _)) => mods,
