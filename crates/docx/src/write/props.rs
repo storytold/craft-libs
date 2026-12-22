@@ -126,9 +126,9 @@ fn refs<'a>(a: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
 /// colour the pattern doesn't show included), else a clear pattern over the fill. A record that
 /// holds sets the shading even where theme colours aren't written (Word 2003 XML): one that
 /// paints nothing is then a clear pattern over an automatic fill, which still replaces the
-/// inherited shading.
+/// inherited shading, and a `nil` one stays `nil`, which doesn't on a run or a paragraph.
 pub(crate) fn shading(w: &mut W, shown: Option<Rgb>, source: Option<&ShadingSource>) {
-    let sets = craft_wordmodel::props::held_shading(source, shown).is_some();
+    let nothing = craft_wordmodel::props::held_shading(source, shown).map(|s| if s.is_nil() { "nil" } else { "clear" });
     match held_shading(source, shown) {
         Some(s) => {
             let pattern = s.pattern.as_deref().filter(|p| SHADING_PATTERNS.contains(p)).unwrap_or("clear");
@@ -147,10 +147,10 @@ pub(crate) fn shading(w: &mut W, shown: Option<Rgb>, source: Option<&ShadingSour
             }
             w.empty("w:shd", &refs(&a));
         }
-        None => match shown {
-            Some(fill) => w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &fill.hex())]),
-            None if sets => w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")]),
-            None => {}
+        None => match (shown, nothing) {
+            (Some(fill), _) => w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &fill.hex())]),
+            (None, Some(pattern)) => w.empty("w:shd", &[("w:val", pattern), ("w:color", "auto"), ("w:fill", "auto")]),
+            (None, None) => {}
         },
     }
 }

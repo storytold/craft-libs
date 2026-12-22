@@ -16,7 +16,8 @@
 //! of the records asks that one question ([`held`]): an overlay, `minus`, a table style's patch
 //! and the writer. So a property sets its colour when it has one or a record that holds; a record
 //! of a colour that shows nothing (a clear pattern over an automatic fill, in a theme colour)
-//! holds no colour, and still sets the property, to none.
+//! holds no colour, and still sets the property, to none. Only a `nil` shading on a run or a
+//! paragraph doesn't ([`ShadingSource::is_nil`]).
 
 use super::color::{Rgb, TextColor};
 use super::{Deserialize, Serialize};
@@ -247,6 +248,15 @@ impl ShadingSource {
     /// The record still stands for its shading, which is `now` ([`ColorSource::holds`]).
     pub fn holds(&self, now: Option<Rgb>) -> bool {
         self.shown == now
+    }
+
+    /// A `nil` shading. Word ignores it on a run or a paragraph ([MS-OI29500] §2.1.553 a, on
+    /// Part 1 §17.18.78), so its record sets nothing there: the inherited shading shows, and the
+    /// element is still saved as read. A table style's part counts it: on a table Word takes `nil`
+    /// as no shading given (the same note), and a derived style's part replaces the based-on
+    /// one's, which leaves no colour (measured for storytold/craft-libs#1291).
+    pub fn is_nil(&self) -> bool {
+        self.pattern.as_deref() == Some("nil")
     }
 }
 

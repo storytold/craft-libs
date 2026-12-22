@@ -628,3 +628,59 @@ fn a_shading_that_paints_nothing_replaces_the_inherited_one_where_theme_colours_
         }
     }
 }
+
+/// A run, a paragraph and a derived table style's first row, each over a style with a shading,
+/// with a `nil` shading of their own in a theme colour.
+fn nil_shading_package() -> Vec<u8> {
+    let nil = r#"<w:shd w:val="nil" w:color="auto" w:fill="auto" w:themeFill="accent2"/>"#;
+    let shaded = r#"<w:shd w:val="clear" w:color="auto" w:fill="F2E6A0"/>"#;
+    let first_row = |shd: &str| format!(r#"<w:tblStylePr w:type="firstRow"><w:tcPr>{shd}</w:tcPr></w:tblStylePr>"#);
+    let styles = format!(
+        r#"{STYLES}<w:style w:type="character" w:styleId="SyntheticShadedText"><w:name w:val="Synthetic Shaded Text"/><w:rPr>{shaded}</w:rPr></w:style><w:style w:type="paragraph" w:styleId="SyntheticShaded"><w:name w:val="Synthetic Shaded"/><w:pPr>{shaded}</w:pPr></w:style><w:style w:type="table" w:styleId="SyntheticShadedRow"><w:name w:val="Synthetic Shaded Row"/>{}</w:style><w:style w:type="table" w:styleId="SyntheticNilRow"><w:name w:val="Synthetic Nil Row"/><w:basedOn w:val="SyntheticShadedRow"/>{}</w:style>"#,
+        first_row(shaded),
+        first_row(nil),
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:rPr><w:rStyle w:val="SyntheticShadedText"/>{nil}</w:rPr><w:t>Run</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="SyntheticShaded"/>{nil}</w:pPr><w:r><w:t>Paragraph</w:t></w:r></w:p>"#
+    );
+    package(&body, &styles, true)
+}
+
+/// Word ignores a `nil` shading on a run or a paragraph ([MS-OI29500] §2.1.553 a), so one in a
+/// theme colour shows the shading of the style beneath, and is saved as read, through two saves.
+/// In a derived table style's part it replaces the based-on part's fill: Word shows no colour
+/// there (measured for storytold/craft-libs#1291).
+#[test]
+fn a_nil_shading_in_a_theme_colour_shows_the_styles_on_text_and_is_saved_as_read() {
+    let shown = |d: &Document| {
+        let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+        let row = d.styles.table_style("SyntheticNilRow").unwrap().parts.part(craft_wordmodel::styles::TablePart::FirstRow);
+        (d.styles.resolve_char(None, &paras[0].runs[0].props).shading, d.styles.resolve_para(&paras[1].props).shading, row.fill)
+    };
+    let written = |pkg: &[u8]| {
+        let doc = part(pkg, "word/document.xml");
+        let body = doc.child("w:body").unwrap();
+        [(0, ["w:r", "w:rPr", "w:shd"].as_slice()), (1, &["w:pPr", "w:shd"])].map(|(i, path)| nth(body, "w:p", i).path(path).map(colour_attrs))
+    };
+    let input = nil_shading_package();
+    let style = Some(Rgb(0xF2, 0xE6, 0xA0));
+    let mut d = craft_docx::read(&input).unwrap();
+    assert_eq!(shown(&d), (style, style, None), "the run, the paragraph and the table style's first row");
+    for save in 1..=2 {
+        let out = craft_docx::write(&d).unwrap();
+        assert_eq!(written(&out), written(&input), "save {save}: the run's and the paragraph's shading as read");
+        d = craft_docx::read(&out).unwrap();
+        assert_eq!(shown(&d), (style, style, None), "save {save}");
+    }
+}
+
+/// Word 2003 XML has no theme colours, but it has `nil`: a run's `nil` shading in a theme colour
+/// stays `nil` there. As a clear shading it would replace its character style's.
+#[test]
+fn word_2003_xml_keeps_a_nil_shading_as_nil() {
+    let d = craft_docx::read(&nil_shading_package()).unwrap();
+    let root = craft_xml::parse(&craft_docx::write_wordml2003(&d).unwrap()).unwrap();
+    let run = root.descendants().find(|e| e.name == "w:r" && e.child("w:t").is_some_and(|t| t.text() == "Run")).expect("the run");
+    let shd = run.path(&["w:rPr", "w:shd"]).map(colour_attrs);
+    assert_eq!(shd, Some(attrs(&[("w:val", "nil"), ("w:color", "auto"), ("w:fill", "auto")])));
+}

@@ -603,9 +603,10 @@ impl ParaProps {
         overlay_fields!(self, patch; style, align, kashida, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
             space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs);
         // The shading and the borders go with their theme colour records that count, as a run's
-        // colours do (`CharProps::overlay`); the borders replace the inherited ones whole.
+        // colours do (`CharProps::overlay`; a `nil` shading sets nothing here either); the borders
+        // replace the inherited ones whole.
         let theirs = patch.held_color_sources();
-        if patch.shading.is_some() || theirs.shading.is_some() {
+        if patch.shading.is_some() || theirs.shading.as_ref().is_some_and(|s| !s.is_nil()) {
             self.shading = patch.shading;
             put(&mut self.color_sources, |s| &mut s.shading, theirs.shading, BlockColorSources::is_empty);
         }

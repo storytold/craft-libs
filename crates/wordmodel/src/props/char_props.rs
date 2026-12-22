@@ -726,7 +726,7 @@ impl CharProps {
     /// A colour `patch` sets, or gives a theme colour record that holds for (a shading that paints
     /// nothing), replaces this one together with that record: a colour set without one clears the
     /// record (the colour was chosen), and a record left behind by a colour changed in place sets
-    /// nothing ([`super::held`]).
+    /// nothing ([`super::held`]), and neither does a `nil` shading ([`super::ShadingSource::is_nil`]).
     fn overlay_colors(&mut self, patch: &CharProps) {
         let theirs = patch.held_color_sources();
         if patch.color.is_some() || theirs.color.is_some() {
@@ -741,7 +741,7 @@ impl CharProps {
             self.border = patch.border;
             put(&mut self.color_sources, |s| &mut s.border, theirs.border, CharColorSources::is_empty);
         }
-        if patch.shading.is_some() || theirs.shading.is_some() {
+        if patch.shading.is_some() || theirs.shading.as_ref().is_some_and(|s| !s.is_nil()) {
             self.shading = patch.shading;
             put(&mut self.color_sources, |s| &mut s.shading, theirs.shading, CharColorSources::is_empty);
         }
