@@ -23,6 +23,11 @@ pub(crate) fn has_focus(ctx: &Context, id: Id) -> bool {
     ctx.memory(|memory| memory.has_focus(id))
 }
 
+/// Whether the text widget already held focus before the current pass.
+pub(crate) fn had_focus(ctx: &Context, id: Id) -> bool {
+    ctx.memory(|memory| memory.had_focus_last_frame(id))
+}
+
 pub(crate) fn focused(ctx: &Context) -> Option<Id> {
     ctx.memory(|memory| memory.focused())
 }

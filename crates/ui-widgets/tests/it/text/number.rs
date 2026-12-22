@@ -2138,6 +2138,40 @@ fn a_wheel_run_on_a_field_is_one_edit_gesture() {
     assert_eq!(gestures, ["begin", "commit", "begin", "commit"], "two edit gestures, the first committed: {:?}", steps.borrow());
 }
 
+/// The split face drops its text after focus leaves. The next drag must reach the scrub again.
+#[trial]
+fn a_split_field_scrubs_again_after_typing_focus_left_for_another_field() {
+    use craft_behavior::Axis;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberFace;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(START)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut sample = shown.get();
+        NumberField::new("Tempo", Bind::bound(&mut sample))
+            .range(1.0..=999.0)
+            .fixed_decimals(3)
+            .face(NumberFace::SplitFraction)
+            .scrub_axis(Axis::Y)
+            .desktop_scrub()
+            .show(ui);
+        shown.set(sample);
+        NumberField::new("Level", Bind::given(Some(START))).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Tempo").expect("the split field").rect.center();
+    let away = fixture.by_label("Level").expect("another field").rect.center();
+    fixture.click_at(field).settle();
+    let editing = fixture.focused().expect("click entered text edit");
+    fixture.click_at(away).settle();
+    assert_ne!(fixture.focused(), Some(editing));
+    assert_eq!(value.get(), Some(START));
+    fixture.drag_at(field, Vec2::new(0.0, -16.0)).settle();
+    assert!(value.get().is_some_and(|next| next > START), "the drag after blur should change the value");
+}
+
 /// A readout is a display you drag, as the settings dials are: with a vertical scrub axis, upward travel raises the
 /// value by the scrub step per point and sideways travel moves nothing; the drag is one edit gesture that commits once,
 /// on release; and the press that started it leaves no text edit behind, so typed digits change nothing.

@@ -841,6 +841,11 @@ fn prepare(
     let mut drag_select = None;
     if takes_press {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
+        // A split field declares text only in edit. Its stored flag can outlive the text on blur.
+        // A press that brought the text back is a fresh press, even when the field itself never left.
+        if before.0 && core.press.phase.button_down() && !crate::runtime::egui::focus::had_focus(&ctx, widget) {
+            before.0 = false;
+        }
         if !before.0 && !scrubs {
             drag_select = match core.press.phase {
                 PressPhase::Down { start, .. } | PressPhase::Held { start, .. } => Some((start, None)),
