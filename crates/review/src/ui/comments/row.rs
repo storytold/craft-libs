@@ -18,7 +18,7 @@ use craft_ui::text::TextField;
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2, vec2};
 
 use super::list::{CardEvent, RowOut};
-use super::{CommentsWords, EDIT_LINES, Line, REPLY_LINES, age_text, date_time_text, status_label};
+use super::{CommentsWords, EDIT_LINES, Line, REPLY_LINES, age_text, date_time_minutes_text, date_time_text, status_label};
 use crate::annotate::AnnotationKind;
 use crate::comments::{CommentMessage, CommentThread, ReviewStatus, ReviewerStatus, ThreadId};
 use crate::ui::avatar::paint_face;
@@ -357,7 +357,11 @@ fn strip(at: Pos2, width: f32) -> Rect {
 impl CommentRow<'_> {
     /// A message's time as the card writes it: the date and time on an inline card or a balloon card, else its age.
     fn when(&self, env: &EnvView<'_>, then: i64) -> String {
-        if matches!(self.actions, CardActions::Inline | CardActions::Buttons) { date_time_text(env, then) } else { age_text(env, then, self.now) }
+        match self.actions {
+            CardActions::Inline => date_time_text(env, then),
+            CardActions::Buttons => date_time_minutes_text(env, then),
+            CardActions::Menu => age_text(env, then, self.now),
+        }
     }
 
     /// Places every part of the row for `width` and returns the row's height. `age` writes an age.
