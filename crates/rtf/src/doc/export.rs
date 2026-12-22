@@ -800,8 +800,10 @@ impl Writer {
         out.push_str(&spacing_words(&p.spacing, p.rtl));
         // No space between paragraphs of one style, which the style gives (a list item, a title):
         // without it a reader shows the space after the writer's `\sa` between them.
-        if p.extra.as_ref().is_some_and(|x| x.contextual_spacing == Some(true)) {
-            out.push_str("\\contextualspace");
+        match p.extra.as_ref().and_then(|x| x.contextual_spacing) {
+            Some(true) => out.push_str("\\contextualspace"),
+            Some(false) => out.push_str("\\contextualspace0"),
+            None => {}
         }
         out
     }

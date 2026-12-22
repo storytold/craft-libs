@@ -3476,6 +3476,52 @@ fn contextual_spacing_a_style_gives_is_saved() {
 }
 
 #[test]
+fn explicit_contextual_spacing_off_on_numbered_paragraph_survives_reopen_and_reexport() {
+    use craft_wordmodel::props::NumRef;
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut item = Paragraph::with_text("numbered", CharProps::default());
+    item.props.style = Some("ListParagraph".into());
+    item.props.numbering = Some(NumRef { num: 1, level: 0 });
+    item.props.contextual_spacing = Some(false);
+    d.body = vec![para_block(item)];
+
+    let rtf = export(&d);
+    let line = |text: &str, s: &str| s.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line("numbered", &rtf).contains("\\contextualspace0"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].props.contextual_spacing, Some(false));
+    assert!(!back.styles.resolve_para(&paras[0].props).contextual_spacing);
+
+    let rtf2 = export(&back);
+    assert!(line("numbered", &rtf2).contains("\\contextualspace0"), "{rtf2}");
+}
+
+#[test]
+fn table_style_bidi_sets_rtlpar_with_resolved_indents() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let mut d = Document::new();
+    {
+        let styles = Arc::make_mut(&mut d.styles);
+        if let Some(grid) = styles.styles.iter_mut().find(|s| s.id == "TableGrid") {
+            grid.para.bidi = Some(true);
+            grid.para.indent_left = Some(18.0);
+        }
+    }
+    let mut tbl = Table::new(1, 1, 200.0);
+    tbl.props.style = Some("TableGrid".into());
+    tbl.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    d.body = vec![Arc::new(Block::Table(tbl))];
+
+    let rtf = export(&d);
+    let cell_line = rtf.lines().find(|l| l.contains("Cell")).unwrap_or_default();
+    assert!(cell_line.contains("\\rtlpar"), "{rtf}");
+    assert!(cell_line.contains("\\lin360"), "{rtf}");
+}
+
+#[test]
 fn zero_at_least_line_spacing_round_trips_on_normal_paragraph() {
     use craft_wordmodel::props::LineSpacing;
     use craft_wordmodel::{CharProps, Paragraph, para_block};

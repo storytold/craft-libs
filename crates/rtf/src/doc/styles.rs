@@ -1,5 +1,5 @@
 use super::export::HEAD_SIZES;
-use super::state::{Dest, ListLevel, St};
+use super::state::{ListLevel, St};
 use super::{Fmt, Kind, ListInfo, Para, Reader, model};
 
 impl Reader {

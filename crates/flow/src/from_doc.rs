@@ -755,15 +755,7 @@ pub fn table_ncols(table: &Table) -> usize {
 }
 
 /// [`flow_paras_with`] with the table-style context of one cell, given `ncols` from [`table_ncols`].
-pub fn flow_paras_in_table_cell(
-    doc: &Document,
-    p: &Paragraph,
-    opts: FlowOpts,
-    table: &Table,
-    row: usize,
-    cell: usize,
-    ncols: usize,
-) -> Vec<Para> {
+pub fn flow_paras_in_table_cell(doc: &Document, p: &Paragraph, opts: FlowOpts, table: &Table, row: usize, cell: usize, ncols: usize) -> Vec<Para> {
     let style = table.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
     let table_para = style.as_ref().map(|s| s.para.clone());
     let cell_chr = opts.spacing.then(|| cell_table_chr(table, style.as_ref(), (row, cell), ncols)).flatten();
@@ -805,6 +797,24 @@ fn continuation_para(p: &Paragraph, out: &Para, doc: &Document, table: TableCtx<
     }
 }
 
+/// Paragraph direction, including the table style's `bidi` when resolving spacing.
+fn para_rtl(doc: &Document, p: &Paragraph, table: TableCtx<'_>, opts: FlowOpts) -> bool {
+    if opts.spacing { doc.styles.resolve_para_in(&p.props, table.para).bidi } else { doc.styles.resolve_para(&p.props).bidi }
+}
+
+/// Carries resolved contextual spacing when `opts.spacing` is set, keeping an explicit off or a
+/// list item that resolves off as `Some(false)` so reopening as `ListParagraph` does not flip it.
+fn apply_contextual_spacing(doc: &Document, p: &Paragraph, table: TableCtx<'_>, opts: FlowOpts, out: &mut Para) {
+    if !opts.spacing {
+        return;
+    }
+    if doc.styles.resolve_para_in(&p.props, table.para).contextual_spacing {
+        out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(true);
+    } else if p.props.contextual_spacing == Some(false) || out.list.is_some() {
+        out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(false);
+    }
+}
+
 /// [`flow_paras`]; `tracked` keeps tracked changes: deleted text stays, and text carries its
 /// insertion and deletion marks.
 fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<'_>, links: &mut DrawingLinks) -> Vec<Para> {
@@ -812,7 +822,6 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<
     let (kind, list) = para_kind(doc, p);
     let list = flow_list(doc, kind, list, p, opts);
     let spacing = para_spacing(doc, p, list.is_some(), table, opts);
-    let contextual = opts.spacing && doc.styles.resolve_para_in(&p.props, table.para).contextual_spacing;
     let mut done: Vec<Para> = Vec::new();
     // A side of width 0 (a DOCX border without `w:sz`) is drawn at the thinnest line here: no
     // format below has a border that is drawn and still takes no room (storytold/wordcraft#5065).
@@ -822,7 +831,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<
         list,
         align: p.props.align,
         // Direction can come from the paragraph's style (`w:bidi` in the style's pPr).
-        rtl: doc.styles.resolve_para(&p.props).bidi,
+        rtl: para_rtl(doc, p, table, opts),
         page_break: p.props.page_break_before.unwrap_or(false),
         keep_next: p.props.keep_next.unwrap_or(false),
         inlines: Vec::new(),
@@ -841,11 +850,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<
         item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
     out.extra = flow_para_extra(doc, &p.props, opts);
-    // Contextual spacing the style gives is kept too: a format without the styles must say it, or
-    // its reader shows the space between items that the style hides.
-    if contextual {
-        out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(true);
-    }
+    apply_contextual_spacing(doc, p, table, opts, &mut out);
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();
