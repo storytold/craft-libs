@@ -2712,6 +2712,46 @@ fn a_held_save_keeps_the_question_open_with_its_answers_off_until_the_app_answer
     assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Don't Save answers at once on a held question");
 }
 
+/// An app's own egui text field in a modeless resizable dialog keeps the focus and takes the typing in a frame that
+/// measures the body again, here because the least size the dialog may be resized to changes for that frame.
+#[trial]
+fn an_app_field_keeps_its_focus_while_the_dialog_measures_its_body() {
+    const LEAST: f32 = 384.0;
+    let least = Rc::new(Cell::new(LEAST));
+    let text = Rc::new(RefCell::new(String::new()));
+    let field = Rc::new(Cell::new(None));
+    let measures = Rc::new(Cell::new(0_usize));
+    let (width, typed, shown, runs) = (Rc::clone(&least), Rc::clone(&text), Rc::clone(&field), Rc::clone(&measures));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let min = vec2(width.get(), 0.0);
+        Dialog::new("Tool options").opened(Bind::bound(&mut open)).modeless().resizable(true).overlay(|overlay| overlay.min_size(min)).show(
+            ui,
+            |ui, _| {
+                let response = ui.add(egui::TextEdit::singleline(&mut *typed.borrow_mut()));
+                if ui.is_sizing_pass() {
+                    runs.set(runs.get() + 1);
+                } else {
+                    shown.set(Some((response.id, response.rect)));
+                }
+            },
+        );
+    });
+    fixture.settle();
+    let Some((id, rect)) = field.get() else { panic!("the body shows the app's field") };
+    fixture.click_at(rect.center()).settle();
+    assert_eq!(fixture.focused(), Some(id), "the click focuses the field");
+    for (now, key) in [(LEAST + 1.0, "a"), (LEAST, "b")] {
+        measures.set(0);
+        least.set(now);
+        fixture.frame(vec![egui::Event::Text(key.into())]);
+        assert!(measures.get() > 0, "the frame measures the body again");
+        assert_eq!(fixture.focused(), Some(id), "the measuring run leaves the field its focus");
+    }
+    fixture.settle();
+    assert_eq!(*text.borrow(), "ab", "the field takes each key once, in the run that shows it");
+}
+
 /// Escape closes a modeless dialog with a footer while the focus is in it; with the focus on a control outside, the
 /// dialog stays open and leaves the Escape to the window.
 #[trial]
