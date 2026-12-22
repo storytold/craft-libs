@@ -141,6 +141,47 @@ fn shift_f10_on_a_focused_swatch_reports_its_context_request() {
     );
 }
 
+#[trial]
+fn context_key_lookup_ignores_pointer_but_accepts_keyboard_and_accessibility() {
+    use craft_ui::contract::overlay::{Opener, offer_context_menu};
+    use craft_ui::testing::focus::AccessActionKind;
+    let make_fixture = || {
+        let seen = Rc::new(Cell::new((false, false)));
+        let report = seen.clone();
+        let component = Rc::new(Cell::new(egui::Id::NULL));
+        let drawn = component.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let swatch = Swatch::new("Swatch", Srgba::rgb(0.2, 0.4, 0.8)).show(ui);
+            drawn.set(swatch.response.id);
+            offer_context_menu(ui.ctx(), swatch.response.id);
+            let (mut any, mut key) = report.get();
+            any |= swatch.context;
+            key |= Opener::context_key_at(&swatch.response).is_some();
+            report.set((any, key));
+        });
+        fixture.settle();
+        (fixture, seen, component)
+    };
+    let (mut fixture, seen, _) = make_fixture();
+    let target = fixture.by_label("Swatch").expect("the swatch");
+    let at = target.rect.center();
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(seen.replace((false, false)), (true, false));
+    let (mut fixture, seen, component) = make_fixture();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(component.get()));
+    fixture.key(Key::F10, Modifiers::SHIFT).settle();
+    assert_eq!(seen.get(), (true, true));
+
+    let (mut fixture, seen, component) = make_fixture();
+    use craft_ui::testing::access::Declared;
+    let root = fixture.node_of(component.get()).expect("the context opener's accessibility node");
+    assert!(fixture.tree().declares_key(root.node, Declared::ContextMenu));
+    fixture.access(AccessActionKind::ShowContextMenu, &root).settle();
+    assert_eq!(seen.get(), (true, true));
+}
+
 /// Every shape of the frame, groups opened.
 fn flat(shapes: Vec<Shape>) -> Vec<Shape> {
     shapes.into_iter().flat_map(|shape| if let Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
