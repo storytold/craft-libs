@@ -303,6 +303,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     && click
                     && let Some(at) = self.index_of(&key)
                 {
+                    self.row_pick = Some(start);
                     self.click_pick(comp, at, false, false, click_mods);
                 }
                 if click

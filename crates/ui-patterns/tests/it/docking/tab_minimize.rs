@@ -332,59 +332,130 @@ fn a_press_in_the_frame_of_the_first_release_ends_the_double_click() {
     }
 }
 
+/// The panel the open flyout shows.
+type Shown = Rc<RefCell<Option<usize>>>;
+
+/// A bed whose tabs 4 and 5, 4 in front, are in a floating window, or in the open flyout of a column collapsed to icons.
+fn bed_in(flyout: bool, config: DockConfig) -> (Fixture, Held, Shown) {
+    let layout = if flyout {
+        let column = Column::new(vec![Group::new(vec![4, 5], 0)]).with_width(300.0).with_iconic(true);
+        Layout::new(Some(Node::dock(DockEdge::End, vec![column])), Vec::new())
+    } else {
+        let window = Floating::single(100, vec![4, 5], 0, Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(300.0, 300.0)));
+        Layout::new(Some(Node::tabs(vec![3], 0)), vec![window])
+    };
+    let workspace: Held = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let open: Shown = Rc::new(RefCell::new(flyout.then_some(4)));
+    let (held, shown) = (Rc::clone(&workspace), Rc::clone(&open));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut layout, mut panel) = (held.borrow().clone(), *shown.borrow());
+        let _ = DockArea::new("Dock", Bind::bound(&mut layout), &specs, &mut Panels, config.clone()).flyout(Bind::bound(&mut panel)).show(ui);
+        *held.borrow_mut() = layout;
+        *shown.borrow_mut() = panel;
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    (fixture, workspace, open)
+}
+
+/// The middle of `panel`'s tab; a flyout's column also shows its icon under the same name.
+fn tab_at(fixture: &Fixture, panel: usize) -> Pos2 {
+    let name = format!("Panel {panel}");
+    let tabs = fixture.by_role(craft_ui::contract::Role::TAB);
+    tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name.as_str())).expect("the tab shows").rect.center()
+}
+
 /// However the events of a double click fall into frames, a plain one on a tab in front or behind minimizes the group,
-/// in a floating window and in the open flyout of a column collapsed to icons, which shows a tab behind in the flyout of
-/// its own icon after the first click. One with Shift, lifted right after the second press, leaves it open.
+/// in a floating window and in a flyout, which shows a tab behind in the flyout of its own icon after the first click.
+/// One with Shift, lifted right after the second press, leaves it open.
 #[trial]
 fn a_double_click_counts_however_its_events_fall_into_frames() {
     let mut broken = Vec::new();
-    for (place, panels) in [("window", [4, 5]), ("flyout", [21, 22])] {
-        let layout = if place == "window" {
-            let window = Floating::single(100, panels.to_vec(), 0, Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(300.0, 300.0)));
-            Layout::new(Some(Node::tabs(vec![3], 0)), vec![window])
-        } else {
-            let column = Column::new(vec![Group::new(panels.to_vec(), 0)]).with_width(300.0).with_iconic(true);
-            Layout::new(Some(Node::dock(DockEdge::End, vec![column])), Vec::new())
-        };
-        let start = Arc::new(Workspace::new(layout));
-        let workspace: Held = Rc::new(RefCell::new(Arc::clone(&start)));
-        let flyout = Rc::new(RefCell::new((place == "flyout").then_some(panels[0])));
-        let (held, open) = (Rc::clone(&workspace), Rc::clone(&flyout));
-        let specs = Tracked::new(Specs);
-        let mut fixture = Fixture::new(move |ui| {
-            let mut shown = held.borrow().clone();
-            let mut opened = *open.borrow();
-            let config = DockConfig::default().tab_double_click_minimizes(true);
-            let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, config).flyout(Bind::bound(&mut opened)).show(ui);
-            *held.borrow_mut() = shown;
-            *open.borrow_mut() = opened;
-        });
-        fixture.room(Vec2::new(1200.0, 600.0)).settle();
-        for (panel, mods) in panels.into_iter().flat_map(|panel| [(panel, Modifiers::NONE), (panel, Modifiers::SHIFT)]) {
-            // The events of two clicks, by the frames they arrive in.
-            for frames in [vec![1, 1, 1, 1], vec![2, 2], vec![1, 2, 1], vec![4]] {
-                *workspace.borrow_mut() = Arc::clone(&start);
-                *flyout.borrow_mut() = (place == "flyout").then_some(panels[0]);
+    for flyout in [false, true] {
+        let (mut fixture, workspace, open) = bed_in(flyout, DockConfig::default().tab_double_click_minimizes(true));
+        let start = workspace.borrow().clone();
+        for (panel, mods) in [(4, Modifiers::NONE), (4, Modifiers::SHIFT), (5, Modifiers::NONE), (5, Modifiers::SHIFT)] {
+            // The four events, press and release twice, by the frames they arrive in: every split.
+            for frames in [&[1, 1, 1, 1][..], &[2, 1, 1], &[1, 2, 1], &[1, 1, 2], &[2, 2], &[3, 1], &[1, 3], &[4]] {
+                *workspace.borrow_mut() = start.clone();
+                *open.borrow_mut() = flyout.then_some(4);
                 fixture.advance(1.0).idle(4);
-                let name = format!("Panel {panel}");
-                let tabs = fixture.by_role(craft_ui::contract::Role::TAB);
-                let tab = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name.as_str())).expect("the tab shows");
-                let at = tab.rect.center();
+                let at = tab_at(&fixture, panel);
                 fixture.frame(vec![pointer::moved(at)]);
-                let mut events = [true, false, true, false]
-                    .map(|pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: mods })
-                    .into_iter();
-                let mut pressed = 0;
-                for count in &frames {
+                let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: mods };
+                let mut events = [true, false, true, false].map(button).into_iter();
+                let mut played = 0;
+                for count in frames {
+                    played += count;
                     // The modifier is up again once both presses are in.
-                    fixture.hold(if pressed + count < 3 { mods } else { Modifiers::NONE });
+                    fixture.hold(if played < 3 { mods } else { Modifiers::NONE });
                     fixture.frame(events.by_ref().take(*count).collect());
-                    pressed += count;
                 }
                 fixture.hold(Modifiers::NONE).idle(6);
                 let (_, minimized, shown) = state(&workspace, panel);
                 if !shown || minimized != mods.is_none() {
-                    broken.push(format!("{place}, Panel {panel}, {mods:?}, frames {frames:?}: minimized {minimized}, shown {shown}"));
+                    broken.push(format!("flyout {flyout}, Panel {panel}, {mods:?}, frames {frames:?}: minimized {minimized}, shown {shown}"));
+                }
+            }
+        }
+    }
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+/// A double click takes no later pick of its tab away: once the app shows the other tab, a click, a right click and the
+/// wheel each show the double-clicked one again.
+#[trial]
+fn a_tab_shows_again_after_its_double_click() {
+    use craft_behavior::dock::{Action, Permissions};
+    let mut broken = Vec::new();
+    for flyout in [false, true] {
+        for pick in ["click", "right click", "wheel"] {
+            let (mut fixture, workspace, open) = bed_in(flyout, DockConfig::default().tab_double_click_minimizes(true).wheel_selects_tabs(true));
+            let at = tab_at(&fixture, 4);
+            fixture.advance(1.0).click_at(at).click_at(at).idle(4);
+            assert!(state(&workspace, 4).1, "the double click minimizes the group");
+            Arc::make_mut(&mut workspace.borrow_mut()).apply(Action::activate(5), false, |_| Permissions::ALL).expect("the app shows Panel 5");
+            *open.borrow_mut() = flyout.then_some(5);
+            fixture.advance(1.0).idle(4);
+            assert!(state(&workspace, 5).2, "Panel 5 shows");
+            let at = tab_at(&fixture, 4);
+            fixture.frame(vec![pointer::moved(at)]);
+            match pick {
+                "click" => fixture.click_at(at),
+                "right click" => fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]),
+                _ => fixture.frame(vec![pointer::wheel_lines(1.0)]),
+            };
+            fixture.idle(4);
+            let (_, minimized, shown) = state(&workspace, 4);
+            if !shown || minimized || (flyout && *open.borrow() != Some(4)) {
+                broken.push(format!("flyout {flyout}, {pick}: shown {shown}, minimized {minimized}"));
+            }
+        }
+    }
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+/// A first press that Escape or a blurred window ends is no click: the click after it shows the tab, in front or
+/// behind, and leaves the group open.
+#[trial]
+fn a_cancelled_press_starts_no_double_click() {
+    let mut broken = Vec::new();
+    for flyout in [false, true] {
+        for escape in [true, false] {
+            for panel in [4, 5] {
+                let (mut fixture, workspace, _) = bed_in(flyout, DockConfig::default().tab_double_click_minimizes(true));
+                let at = tab_at(&fixture, panel);
+                fixture.advance(1.0).frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+                if escape {
+                    fixture.key(Key::Escape, Modifiers::NONE);
+                } else {
+                    fixture.frame(vec![pointer::window_blurred()]);
+                }
+                fixture.frame(vec![pointer::release(at)]);
+                fixture.click_at(at).idle(6);
+                let (_, minimized, shown) = state(&workspace, panel);
+                if minimized || !shown {
+                    broken.push(format!("flyout {flyout}, escape {escape}, Panel {panel}: minimized {minimized}, shown {shown}"));
                 }
             }
         }

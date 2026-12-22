@@ -296,8 +296,10 @@ struct PressedTab {
     /// the double press aims for the other state from the one the first press found, not from the one it left.
     minimized: bool,
     number: u64,
-    /// The press minimized or restored the group. Its release then picks no tab: the first click did, and in a flyout
-    /// that does not show the tab yet a second pick would restore the group.
+    /// Its release picked the tab. A press that ended another way (cancelled by Escape, dragged) is no first click.
+    picked: bool,
+    /// It minimized or restored the group. The pick of its own release is dropped: the first click picked the tab, and
+    /// in a flyout that does not show the tab yet a second pick would restore the group.
     toggled: bool,
 }
 
@@ -1336,7 +1338,6 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             let slot = crate::runtime::memory::global("craft_ui_panels.dock.tab_press", ());
             crate::runtime::memory::with_session(ui.ctx(), slot, |last: &mut TabPress| change(last));
         };
-        let double_minimizes = self.tab_double_click_minimizes;
         let mut press_before = None;
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
@@ -1345,13 +1346,13 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         };
         for event in sent {
             match event {
-                TabEvent::Picked { key, by_pointer } => {
+                TabEvent::Picked { key, press } => {
                     let mut toggled = false;
-                    if double_minimizes {
+                    if press.is_some() {
                         last_press(&mut |last| {
-                            if let Some(press) = &mut last.0 {
-                                toggled = by_pointer && press.tab == key && press.toggled;
-                                press.toggled = false;
+                            if let Some(own) = last.0.as_mut().filter(|own| own.tab == key && Some(own.number) == press) {
+                                own.picked = true;
+                                toggled = own.toggled;
                             }
                         });
                     }
@@ -1379,11 +1380,12 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 TabEvent::EmptyDrag => reported.empty_drag = true,
                 TabEvent::EmptyDouble => reported.toggle_minimized = true,
                 TabEvent::Pressed(tab, number) => last_press(&mut |last| {
-                    press_before = last.0.replace(PressedTab { tab, minimized, number, toggled: false }).filter(|last| last.number + 1 == number);
+                    press_before =
+                        last.0.replace(PressedTab { tab, minimized, number, picked: false, toggled: false }).filter(|last| last.number + 1 == number);
                 }),
                 // The first click already restored the group when it showed a tab from behind: the double click is done.
                 TabEvent::TabDouble(key) => {
-                    if press_before.is_some_and(|before| before.tab == key && before.minimized == minimized) {
+                    if press_before.is_some_and(|before| before.tab == key && before.picked && before.minimized == minimized) {
                         reported.toggle_minimized = true;
                         last_press(&mut |last| {
                             if let Some(press) = &mut last.0 {
@@ -1418,9 +1420,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
 
 /// What the user did on a group's tab row, in the order the row reported it.
 enum TabEvent {
-    /// A tab was picked (a click, the wheel, the overflow menu); the last pick wins. `by_pointer`: the pick changed the
-    /// tab the strip shows, by the pointer.
-    Picked { key: PanelKey, by_pointer: bool },
+    /// A tab was picked (a click, the wheel, the overflow menu); the last pick wins. `press` is the number of the press
+    /// whose release picked it, only with [`DockGroup::tab_double_click_minimizes`].
+    Picked { key: PanelKey, press: Option<u64> },
     /// A tab's close button or a middle click closed it.
     Closed(PanelKey),
     /// A context request on a tab: the group menu opens at its point.
@@ -1636,16 +1638,18 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         plain = !(taken.mods.shift || taken.mods.cmd || taken.mods.ctrl || taken.mods.alt);
         row.sent.send(TabEvent::Pressed(*key, taken.number));
     }
+    let picked_by = strip.response.picked_by.filter(|_| row.double_minimizes);
+    let press = picked_by.and_then(|press| crate::runtime::pointer::taken_press(ui.ctx(), &press)).map(|taken| taken.number);
     // A click on the shown tab picks it too: the strip keeps key focus where it was, so the pick is the host's only
     // word that the user chose the panel.
     for event in strip.response.events {
         match event {
-            crate::contract::CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), by, .. } => {
+            crate::contract::CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } => {
                 if let Some(key) = keys.last() {
-                    row.sent.send(TabEvent::Picked { key: *key, by_pointer: by == crate::contract::LeadSource::Pointer });
+                    row.sent.send(TabEvent::Picked { key: *key, press });
                 }
             }
-            crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked { key, by_pointer: false }),
+            crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked { key, press }),
             // The strip activates a tab on Enter as well as on the second press of a double click; only the pointer's
             // double click minimizes, so a key on a tab keeps its meaning. A document's tab is no panel's.
             crate::contract::CollectionEvent::Activate(key)
@@ -1676,7 +1680,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         row.sent.send(TabEvent::DragStarted);
     }
     if let Some(key) = strip.picked {
-        row.sent.send(TabEvent::Picked { key, by_pointer: false });
+        row.sent.send(TabEvent::Picked { key, press: None });
     }
     for key in strip.closed {
         row.sent.send(TabEvent::Closed(key));

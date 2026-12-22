@@ -261,6 +261,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     activation_clicks: u8,
     /// The row a primary press went down on this pass, and the press.
     row_press: Option<(C::Key, craft_behavior::PressStart)>,
+    /// The press whose release picked a row this pass.
+    row_pick: Option<craft_behavior::PressStart>,
     /// The row the activation key activated this pass, which reads it as `RowState::activated_by_key`.
     keyed_activation: Option<C::Key>,
     visible: Range<usize>,
@@ -382,6 +384,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             events: Vec::new(),
             activation_clicks: 0,
             row_press: None,
+            row_pick: None,
             keyed_activation: None,
             visible: 0..0,
             shown: Vec::new(),

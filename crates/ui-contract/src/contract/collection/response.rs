@@ -33,6 +33,8 @@ pub struct CollectionResponse<K, E> {
     /// the one before is reported in the next pass, and not at all when it is released in that pass too with another
     /// press after it.
     pub pressed: Option<(K, PressStart)>,
+    /// The press whose release picked a row this pass; `None` for a pick by a key, the wheel or a press as it goes down.
+    pub picked_by: Option<PressStart>,
     /// While a drag is over the collection, the drop its release would make; `None` when the collection would take
     /// none. An app previews it (a layer move on the canvas); the drop itself comes as its event.
     pub pending_drop: Option<PendingDrop<K>>,
@@ -60,7 +62,7 @@ pub enum PendingDrop<K> {
 impl<K, E> CollectionResponse<K, E> {
     pub(crate) fn new(
         response: Response,
-        ItemsOut { events, shown, activation_clicks, pressed, pending_drop, hovered, menu, auto_scrolling }: ItemsOut<K, E>,
+        ItemsOut { events, shown, activation_clicks, pressed, picked_by, pending_drop, hovered, menu, auto_scrolling }: ItemsOut<K, E>,
         visible: Range<usize>,
         gestures: Gestures,
     ) -> Self {
@@ -74,6 +76,7 @@ impl<K, E> CollectionResponse<K, E> {
             reorder: gestures.reorder,
             activation_clicks,
             pressed,
+            picked_by,
             pending_drop,
             hovered,
             menu,
@@ -100,6 +103,7 @@ impl<K, E> CollectionResponse<K, E> {
             reorder: self.reorder,
             activation_clicks: self.activation_clicks,
             pressed: self.pressed,
+            picked_by: self.picked_by,
             pending_drop: self.pending_drop,
             hovered: self.hovered,
             menu: self.menu,
@@ -120,6 +124,7 @@ pub(crate) struct ItemsOut<K, E> {
     pub(crate) shown: Vec<ShownRow<K>>,
     pub(crate) activation_clicks: u8,
     pub(crate) pressed: Option<(K, PressStart)>,
+    pub(crate) picked_by: Option<PressStart>,
     pub(crate) pending_drop: Option<PendingDrop<K>>,
     pub(crate) hovered: Option<K>,
     pub(crate) menu: Option<ContextMenuRequest<K>>,
@@ -133,6 +138,7 @@ impl<K, E> Default for ItemsOut<K, E> {
             shown: Vec::new(),
             activation_clicks: 0,
             pressed: None,
+            picked_by: None,
             pending_drop: None,
             hovered: None,
             menu: None,
