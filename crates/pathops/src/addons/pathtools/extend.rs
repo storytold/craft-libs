@@ -71,7 +71,7 @@ pub fn extend_open(sp: &SubPath, at_start: bool, length: f64, mode: ExtendMode) 
         s.reverse();
     }
     let mut out = match mode {
-        _ if length < 0.0 => trim_end(&s, -length)?,
+        _ if length < 0.0 => trim_end(s, -length)?,
         _ if length == 0.0 => s,
         ExtendMode::Straight => straight_end(s, length)?,
         ExtendMode::Bezier => bezier_end(s, length)?,
@@ -105,12 +105,11 @@ pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMod
     Some((along - total).max(MIN_LEFT - total))
 }
 
-/// `sp` with `cut` pt taken off its end.
-fn trim_end(sp: &SubPath, cut: f64) -> Option<SubPath> {
-    if cut > length(sp) - MIN_LEFT {
+/// `s` with `cut` pt taken off its end.
+fn trim_end(mut s: SubPath, cut: f64) -> Option<SubPath> {
+    if cut > length(&s) - MIN_LEFT {
         return None;
     }
-    let mut s = sp.clone();
     let mut left = cut;
     while left > 0.0 {
         let c = last_segment(&s)?;
