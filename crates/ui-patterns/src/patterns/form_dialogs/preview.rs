@@ -291,8 +291,9 @@ pub struct PreviewPane<'a> {
     #[prop]
     thumbnail: bool,
     /// Optional width of a document thumbnail. The pane is this wide but capped by both dimensions of the content
-    /// area (45% of its width, and the width that keeps the page-shaped box within 35% of its height), so it can be
-    /// narrower than asked. A zero, negative or non-finite width is ignored and the pane uses the sample size.
+    /// area (45% of its width, and the width of a page-shaped box as tall as 35% of its height), so it can be
+    /// narrower than asked. The caps limit the width only: unless the pane is `fixed` or `sized`, it is still at
+    /// least the plot height tall. A zero, negative or non-finite width is ignored and the pane uses the sample size.
     #[prop(quantity = "points, from the host's document thumbnail preference")]
     thumbnail_width: Option<f32>,
     /// The view after this pass, when the user changed it.
