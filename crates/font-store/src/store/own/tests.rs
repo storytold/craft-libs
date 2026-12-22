@@ -677,24 +677,29 @@ fn a_refused_registration_puts_back_a_copy_replaced_in_place() {
     assert_eq!(f.store.pending_files("google/fonts", "Taken Sans"), [""; 0]);
 }
 
-#[test]
-fn an_update_that_stopped_puts_the_replaced_copy_back() {
-    let f = Fixture::new();
+/// Makes "Taken Sans" available, then leaves its only copy as a crash in an update does: `newer`
+/// in its place, listed as `state`, and the earlier copy beside it. Returns both paths.
+fn update_stopped(f: &Fixture, newer: &[u8], state: &str) -> (PathBuf, PathBuf) {
     f.add_indexed("google/fonts", "Taken Sans");
-    let copies = f.store.make_available("google/fonts", "Taken Sans").unwrap();
-    let old = contents(&copies);
-    // As a crash leaves it: the new copy in place and the earlier one beside it.
-    let newer = font("Taken Sans", "Regular", 600);
-    let aside = copies[0].with_file_name(".craft-Indexed.ttf.removing");
-    std::fs::rename(&copies[0], &aside).unwrap();
-    std::fs::write(&copies[0], &newer).unwrap();
+    let copy = f.store.make_available("google/fonts", "Taken Sans").unwrap().remove(0);
+    let aside = copy.with_file_name(".craft-Indexed.ttf.removing");
+    std::fs::rename(&copy, &aside).unwrap();
+    std::fs::write(&copy, newer).unwrap();
     let ledger = f.store.dir.join("os-fonts.json");
     let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
     let file = &mut json["families"][0]["files"][0];
     file["replacing"] = file["sha256"].take();
-    file["sha256"] = sha256_hex(&newer).into();
-    file["state"] = "adding".into();
+    file["sha256"] = sha256_hex(newer).into();
+    file["state"] = state.into();
     std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    (copy, aside)
+}
+
+#[test]
+fn an_update_that_stopped_puts_the_replaced_copy_back() {
+    let f = Fixture::new();
+    let (copy, aside) = update_stopped(&f, &font("Taken Sans", "Regular", 600), "adding");
+    let (copies, old) = ([copy], [std::fs::read(&aside).unwrap()]);
     assert_eq!(f.store.pending_files("google/fonts", "Taken Sans"), ["Indexed.ttf"]);
 
     // Any change settles the ledger.
@@ -708,6 +713,93 @@ fn an_update_that_stopped_puts_the_replaced_copy_back() {
     std::fs::write(&aside, b"other").unwrap();
     f.store.withdraw(SOURCE, "My Sans").unwrap();
     assert_eq!(std::fs::read(&aside).unwrap(), b"other");
+}
+
+#[test]
+fn an_update_that_stopped_keeps_a_copy_edited_since() {
+    for earlier_aside in [true, false] {
+        let f = Fixture::like_windows();
+        let (copy, aside) = update_stopped(&f, &font("Taken Sans", "Regular", 600), "adding");
+        std::fs::write(&copy, b"edited").unwrap();
+        if !earlier_aside {
+            std::fs::remove_file(&aside).unwrap();
+        }
+
+        f.install(&[&font("My Sans", "Regular", 500)]);
+        let others = f.store.make_available(SOURCE, "My Sans").unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"edited");
+        assert!(!aside.exists());
+        // The edited file isn't the store's anymore, and neither is a font value for it.
+        assert!(!f.store.is_available("google/fonts", "Taken Sans"));
+        assert_eq!(stand_in::fonts(), registered(&others));
+        f.store.withdraw(SOURCE, "My Sans").unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_copy_that_cant_be_read_doesnt_replace_a_deleted_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let (copy, aside) = update_stopped(&f, &font("Taken Sans", "Regular", 600), "active");
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&aside).is_ok() {
+        return; // Modes don't hold root back.
+    }
+
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "My Sans").unwrap();
+    assert!(!copy.exists() && aside.exists());
+    assert!(f.store.withdraw("google/fonts", "Taken Sans").unwrap().is_empty());
+    assert!(!copy.exists() && !aside.exists());
+}
+
+#[test]
+fn an_earlier_copy_kept_aside_doesnt_replace_a_deleted_copy() {
+    let f = Fixture::new();
+    let (copy, aside) = update_stopped(&f, &font("Taken Sans", "Regular", 600), "active");
+    std::fs::remove_file(&copy).unwrap();
+
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "My Sans").unwrap();
+    assert!(!copy.exists() && !aside.exists());
+    assert_eq!(f.store.pending_files("google/fonts", "Taken Sans"), ["Indexed.ttf"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_copy_that_cant_be_deleted_goes_at_a_later_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let newer = font("Taken Sans", "Regular", 600);
+    let (copy, aside) = update_stopped(&f, &newer, "active");
+    // The store has the new build too, so making it available again copies nothing.
+    std::fs::write(f.store.dir.join("indexed").join("Indexed.ttf"), &newer).unwrap();
+    let mut manifest = f.store.read_manifest();
+    manifest.families[0].files[0].sha256 = sha256_hex(&newer);
+    f.store.write_manifest(&manifest).unwrap();
+
+    let folder = copy.parent().unwrap();
+    let set_mode = |mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        set_mode(0o755);
+        return; // Modes don't hold root back.
+    }
+    // A change of another family saves the ledger, then one of this family lists its files anew.
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let other = f.store.make_available(SOURCE, "My Sans");
+    let same = f.store.make_available("google/fonts", "Taken Sans");
+    let left = aside.is_file();
+    set_mode(0o755);
+    other.unwrap();
+    assert_eq!(same.unwrap(), std::slice::from_ref(&copy));
+    assert!(left);
+
+    f.store.make_available("google/fonts", "Taken Sans").unwrap();
+    assert!(!aside.exists());
+    assert_eq!(std::fs::read(copy).unwrap(), newer);
 }
 
 #[test]

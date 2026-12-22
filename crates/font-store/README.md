@@ -329,6 +329,7 @@ A crash leaves nothing the store loses track of:
 - A copy is listed as `adding` before it is made, written to `.craft-<name>.part` (a dot-file, which fontconfig and macOS skip), checked against its sha256, and renamed into place; then the ledger lists it as `active`.
 - The next change settles every `adding` entry: the temporary file goes, a file with the new sha256 (or, while replacing a copy, the old one) stays listed as `active`, and any other is dropped from the ledger and left alone.
 - A copy being deleted is renamed to `.craft-<name>.removing`, checked there and then deleted, or renamed back if it changed. One a crash leaves aside goes back at the next change.
+- A copy being replaced in place is kept as `.craft-<name>.removing` until the update is through. After an update that stopped, it goes back at the next change, unless another program changed the file in its place since: that file stays, and the earlier copy is deleted. When the earlier copy can't be deleted, the ledger keeps its sha256 in `replacing`, and each change tries again.
 - A withdrawal deletes the files first and rewrites the ledger after, so a crash in between leaves entries whose files are gone, which the next withdrawal drops.
 
 ### Limits

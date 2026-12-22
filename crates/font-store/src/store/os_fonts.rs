@@ -8,7 +8,8 @@
 //! replacement, the old one) stays listed, as `active` where the OS has it registered or needs no
 //! registration; any other is dropped from the ledger and left alone. A copy being deleted or
 //! replaced is first kept as `.craft-<name>.removing` and checked there, so a file changed at the
-//! last moment goes back; one a crash leaves there goes back at the next change.
+//! last moment goes back; one a crash leaves there goes back at the next change, unless another
+//! program wrote its place since.
 //!
 //! An update deletes nothing before every new copy is in place, registered and listed as `active`:
 //! when a step before that fails, the new copies go and the earlier ones are what they were. A
@@ -363,7 +364,7 @@ struct LedgerFile {
     postscript: Vec<String>,
     mechanism: Mechanism,
     state: State,
-    /// While `adding` over an earlier copy: that copy's sha256.
+    /// The sha256 of the earlier copy this one replaces, until the earlier one is deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replacing: Option<String>,
     /// Windows: the per-user font value in the registry that names the copy.
@@ -409,31 +410,45 @@ impl Ledger {
             family.files.retain_mut(|f| {
                 let owned = folder.owns(&dir, f);
                 if owned {
-                    restore_removing(&f.path);
+                    if f.state == State::Active {
+                        drop_replaced(f);
+                    }
+                    // An earlier copy that can't be deleted yet never goes back.
+                    if f.state == State::Adding || f.replacing.is_none() {
+                        restore_removing(&f.path);
+                    }
                 }
                 if f.mechanism == Mechanism::Present {
                     // The system copy is gone: the next make-available copies the file.
                     return std::fs::metadata(&f.path).is_ok();
                 }
                 if f.state == State::Active {
-                    if owned {
-                        drop_replaced(f);
-                    }
                     return true;
                 }
                 if !owned {
                     return false;
                 }
                 let _ = std::fs::remove_file(aside(&f.path, "part"));
-                // An update that stopped: the copy it replaced goes back.
+                // An update that stopped: the copy it replaced goes back, but not over a file another
+                // program changed since. That one isn't the store's anymore, and stays.
                 let replaced = aside(&f.path, "removing");
                 if f.replacing.is_some() && file_sha256(&replaced) == f.replacing {
-                    let _ = std::fs::rename(&replaced, &f.path);
+                    match file_sha256(&f.path) {
+                        Some(sha) if sha != f.sha256 && f.replacing.as_ref() != Some(&sha) => {
+                            let deleted = std::fs::remove_file(&replaced).is_ok();
+                            return folder.unregister(f).is_err() || !deleted;
+                        }
+                        // It can't be checked, so the earlier copy stays aside for the next change.
+                        None if f.path.is_file() => return true,
+                        _ => {
+                            let _ = std::fs::rename(&replaced, &f.path);
+                        }
+                    }
                 }
                 match file_sha256(&f.path) {
                     Some(sha) if sha == f.sha256 => {}
                     Some(sha) if f.replacing.as_ref() == Some(&sha) => f.sha256 = sha,
-                    _ => return false,
+                    _ => return folder.unregister(f).is_err(),
                 }
                 // One the OS doesn't list yet waits for the next make-available, which registers it.
                 if folder.registry.is_none() || f.registry.is_none() || folder.lists(f) {
@@ -492,12 +507,20 @@ fn restore_removing(path: &Path) {
     }
 }
 
-/// Deletes the earlier copy an update kept aside, once the listed copy is in place.
+/// Deletes the earlier copy an update kept aside, once the update is through. While it can't be
+/// read or deleted, `replacing` stays, and the next change tries again.
 fn drop_replaced(f: &mut LedgerFile) {
-    let Some(replaced_sha) = f.replacing.take() else { return };
+    let Some(earlier) = &f.replacing else { return };
     let replaced = aside(&f.path, "removing");
-    if file_sha256(&replaced) == Some(replaced_sha) && file_sha256(&f.path).as_ref() == Some(&f.sha256) {
-        let _ = std::fs::remove_file(replaced);
+    let left = match file_sha256(&replaced) {
+        // With nothing in its place, a file of the listed build is the listed copy, which a
+        // withdrawal that stopped moved aside.
+        Some(sha) if sha == *earlier && (sha != f.sha256 || f.path.exists()) => std::fs::remove_file(&replaced).is_err(),
+        Some(_) => false,
+        None => replaced.is_file(),
+    };
+    if !left {
+        f.replacing = None;
     }
 }
 
@@ -780,7 +803,8 @@ impl FontStore {
                     postscript: p.postscript.clone(),
                     mechanism: Mechanism::Copy,
                     state,
-                    replacing: earlier_copy.filter(|_| state == State::Adding).map(|e| e.sha256.clone()),
+                    // A copy that is up to date may still have an earlier one aside to delete.
+                    replacing: earlier_copy.and_then(|e| if state == State::Adding { Some(e.sha256.clone()) } else { e.replacing.clone() }),
                     registry: p.registry.clone(),
                 });
             }
@@ -1102,7 +1126,9 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
         return Ok(false);
     }
     folder.unregister(f)?;
-    restore_removing(&f.path);
+    if f.replacing.is_none() {
+        restore_removing(&f.path);
+    }
     let _ = std::fs::remove_file(aside(&f.path, "part"));
     if std::fs::symlink_metadata(&f.path).is_err() {
         return Ok(true);
