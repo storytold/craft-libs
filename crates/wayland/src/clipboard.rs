@@ -678,11 +678,17 @@ fn handle_commands(
             }
             Command::Read { mime, marker, limit, end, reply } => {
                 drain_events(queue, state);
-                let res = if marker.as_ref().is_none_or(|marker| state.current_formats().contains(marker)) {
-                    read_offer(queue, state, display, &mime, limit, end, stop)
-                } else {
-                    Ok(None)
+                let formats = if marker.is_some() { state.current_formats() } else { Vec::new() };
+                let target = match marker {
+                    Some(marker) if formats.iter().any(|format| format.eq_ignore_ascii_case(&marker)) => formats
+                        .iter()
+                        .find(|format| format.as_str() == mime.as_str())
+                        .or_else(|| formats.iter().find(|format| format.eq_ignore_ascii_case(&mime)))
+                        .map(String::as_str),
+                    Some(_) => None,
+                    None => Some(mime.as_str()),
                 };
+                let res = target.map_or(Ok(None), |target| read_offer(queue, state, display, target, limit, end, stop));
                 let _ = reply.send(res);
             }
             Command::Write { offer, deadline, reply } => {
@@ -1847,20 +1853,27 @@ mod tests {
     fn reads_external_offer_writes_multi_mime_checks_ownership_and_stops_cleanly() {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         let shared = server::Shared::default();
-        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
-            vec![("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()), ("text/html".to_owned(), b"<b>from compositor</b>".to_vec())];
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![
+            ("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()),
+            ("TEXT/HTML".to_owned(), b"<b>uppercase offer</b>".to_vec()),
+            ("text/html".to_owned(), b"<b>from compositor</b>".to_vec()),
+        ];
         let stop = Arc::new(AtomicBool::new(false));
         let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
         let window = Arc::new(TestWindow::connect(client_end));
 
         let clip = WaylandClipboard::start("test-wl-clip", Arc::clone(&window)).unwrap().unwrap();
-        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8", "text/html"]);
+        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8", "TEXT/HTML", "text/html"]);
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"from compositor".to_vec()));
         assert_eq!(clip.read("text/html", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"<b>from compositor</b>".to_vec()));
         assert_eq!(clip.read("text/rtf", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
         assert_eq!(
             clip.read_marked("text/html", "text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
             Some(b"<b>from compositor</b>".to_vec())
+        );
+        assert_eq!(
+            clip.read_marked("Text/Html", "TEXT/PLAIN;CHARSET=UTF-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
+            Some(b"<b>uppercase offer</b>".to_vec())
         );
         assert_eq!(clip.read_marked("text/html", "text/rtf", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
         assert_eq!(clip.read("text/plain;charset=utf-8", 4, Instant::now() + READ_TIMEOUT), Err(ReadError::TooLarge));
