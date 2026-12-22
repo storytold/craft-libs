@@ -237,6 +237,8 @@ fn a_batch_stops_once_its_replies_pass_the_output_budget() {
     let call = |id: usize| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "large"}});
     let mut batch: Vec<Value> = (0..200).map(call).collect();
     batch.push(notification());
+    // A notification after the stop is not run either: it would mark the server initialized.
+    batch.push(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     batch.push(ping(200));
     // Malformed messages after the stop get the same errors as before it, without running.
     batch.push(json!(42));
@@ -245,6 +247,7 @@ fn a_batch_stops_once_its_replies_pass_the_output_budget() {
     let line = s.handle_line(&Value::Array(batch).to_string()).unwrap();
     let ran = s.tools().calls;
     assert!(ran < 200, "{ran} calls ran");
+    assert!(!s.is_initialized(), "a notification after the stop ran");
     assert!(line.len() <= MAX_BATCH_OUTPUT, "{} bytes", line.len());
     let replies: Vec<Value> = serde_json::from_str::<Value>(&line).unwrap().as_array().cloned().unwrap();
     // Every request is answered, in order, and only the ones that fitted carry a result.
