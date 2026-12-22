@@ -130,7 +130,7 @@ struct Overlay {
     id: Rc<Cell<Option<egui::Id>>>,
     log: Rc<RefCell<Vec<ArtboardEvent>>>,
     items: Rc<RefCell<Vec<craft_draw::ui::ArtboardItem>>>,
-    /// The overlay takes presses on the labels alone.
+    /// The overlay takes presses on the labels alone, with the board selected.
     labels_only: Rc<Cell<bool>>,
 }
 
@@ -157,11 +157,11 @@ fn overlay() -> Overlay {
         |room| CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0),
         move |ui, body| {
             let items = items_seen.borrow();
-            let mut overlay = ArtboardOverlay::new("Artboards", &items, &[]);
-            if labels_seen.get() {
-                overlay = overlay.labels_only(craft_behavior::CursorIcon::Grab);
-            }
-            let output = overlay.show_at(ui, body.rect);
+            let output = if labels_seen.get() {
+                ArtboardOverlay::new("Artboards", &items, &[0]).labels_only(craft_behavior::CursorIcon::Grab).show_at(ui, body.rect)
+            } else {
+                ArtboardOverlay::new("Artboards", &items, &[]).show_at(ui, body.rect)
+            };
             id_seen.set(Some(output.response.id));
             log_seen.borrow_mut().extend(output.events);
         },
@@ -274,8 +274,8 @@ fn a_label_drag_ends_when_the_label_hides_during_it() {
 }
 
 /// With the labels alone, as an app's move tool shows the overlay: the label shows the given cursor and a press on it
-/// selects its board, and once the app then shows the whole overlay the same press goes on as a drag of the board. A
-/// press on the board's content is not the overlay's (photocraft#25451).
+/// reports its board, also one already selected, and once the app then shows the whole overlay the same press goes on
+/// as a drag of the board. A press on the board's content is not the overlay's (photocraft#25451).
 #[trial]
 fn with_labels_only_a_label_press_selects_and_goes_on_as_a_drag_of_the_whole_overlay() {
     let mut rig = overlay();
