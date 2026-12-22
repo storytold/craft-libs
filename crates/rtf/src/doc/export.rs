@@ -1,4 +1,7 @@
-use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS};
+use craft_wordmodel::para::{Anchor, FloatAlign};
+use craft_wordmodel::props::TableFloat;
+
+use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS, MAX_TABLE_OFFSET};
 use super::styles::{style_fmt, styled};
 use super::{
     Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign, model,
@@ -325,6 +328,47 @@ fn style_num(k: Kind) -> Option<u32> {
         Kind::Code => Some(9),
         _ => None,
     }
+}
+
+/// The words of a row definition that float its table (RTF 1.9.1, "Positioned Wrapped Tables").
+/// Every row repeats them.
+fn float_words(f: &TableFloat) -> String {
+    let twips = |v: f32| if v.is_finite() { (v.clamp(-MAX_TABLE_OFFSET, MAX_TABLE_OFFSET) * 20.0).round() as i32 } else { 0 };
+    let h_rel = match f.h_rel {
+        Anchor::Page => "\\tphpg",
+        Anchor::Margin => "\\tphmrg",
+        _ => "\\tphcol",
+    };
+    let v_rel = match f.v_rel {
+        Anchor::Page => "\\tpvpg",
+        Anchor::Margin => "\\tpvmrg",
+        _ => "\\tpvpara",
+    };
+    // `\tposnegx` and `\tposnegy` are the specification's words for a negative offset; LibreOffice
+    // reads only the plain ones, whatever the sign.
+    let offset = |axis: char, v: f32| match twips(v) {
+        v @ ..0 => format!("\\tpos{axis}{v}\\tposneg{axis}{v}"),
+        v => format!("\\tpos{axis}{v}"),
+    };
+    let x = match f.h_align {
+        Some(FloatAlign::Start) => "\\tposxl".into(),
+        Some(FloatAlign::Center) => "\\tposxc".into(),
+        Some(FloatAlign::End) => "\\tposxr".into(),
+        Some(FloatAlign::Inside) => "\\tposxi".into(),
+        Some(FloatAlign::Outside) => "\\tposxo".into(),
+        None => offset('x', f.x),
+    };
+    let y = match f.v_align {
+        Some(FloatAlign::Start) => "\\tposyt".into(),
+        Some(FloatAlign::Center) => "\\tposyc".into(),
+        Some(FloatAlign::End) => "\\tposyb".into(),
+        Some(FloatAlign::Inside) => "\\tposyin".into(),
+        Some(FloatAlign::Outside) => "\\tposyoutv".into(),
+        None => offset('y', f.y),
+    };
+    let [left, top, right, bottom] = f.dist_from_text().map(twips);
+    let overlap = if f.overlap { "" } else { "\\tabsnoovrlp1" };
+    format!("{h_rel}{v_rel}{x}{y}\\tdfrmtxtLeft{left}\\tdfrmtxtTop{top}\\tdfrmtxtRight{right}\\tdfrmtxtBottom{bottom}{overlap}")
 }
 
 fn rtf_border_style(s: craft_wordmodel::props::BorderStyle) -> &'static str {
@@ -899,12 +943,14 @@ impl Writer {
             vec![total / cols as f32; cols]
         };
         let rtl = t.extra.as_ref().is_some_and(|x| x.rtl);
+        let float = t.extra.as_ref().and_then(|x| x.float).map(|f| float_words(&f)).unwrap_or_default();
         for row in &t.rows {
             out.push_str("\\trowd\\trgaph108\\trleft0");
             // Its cells run right to left (RTF 1.9.1 `\taprtl`, `\rtlrow`).
             if rtl {
                 out.push_str("\\rtlrow\\taprtl");
             }
+            out.push_str(&float);
             if !row.is_empty() && row.iter().all(|c| c.header) {
                 out.push_str("\\trhdr");
             }

@@ -473,3 +473,54 @@ fn a_right_to_left_table_stays_right_to_left() {
 fn a_left_to_right_table_stays_left_to_right() {
     assert!(!reopened_rtl(false));
 }
+
+/// A document of one table floating at `float`, read back from its RTF.
+#[cfg(feature = "doc")]
+fn reopened_float(float: Option<craft_wordmodel::props::TableFloat>) -> Option<craft_wordmodel::props::TableFloat> {
+    use craft_wordmodel::{Block, Document, Table};
+    let mut doc = Document::from_text("");
+    let mut t = Table::new(2, 3, 400.0);
+    t.props.float = float;
+    doc.body.push(std::sync::Arc::new(Block::Table(t)));
+    let back = craft_rtf::doc::import(craft_rtf::doc::export(&doc).as_bytes()).unwrap();
+    back.body.iter().find_map(|b| b.as_table()).expect("a table").props.float
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_floating_table_keeps_its_place() {
+    use craft_wordmodel::para::{Anchor, FloatAlign};
+    use craft_wordmodel::props::TableFloat;
+    let at = TableFloat {
+        h_rel: Anchor::Page,
+        v_rel: Anchor::Paragraph,
+        x: 72.0,
+        y: -12.5,
+        dist: [9.0, 1.0, 10.0, 2.0],
+        overlap: true,
+        ..Default::default()
+    };
+    let left = TableFloat { h_rel: Anchor::Column, v_rel: Anchor::Margin, x: -5.0, y: 30.0, overlap: false, ..at };
+    for float in [None, Some(at), Some(left)] {
+        assert_eq!(reopened_float(float), float);
+    }
+    for align in [FloatAlign::Start, FloatAlign::Center, FloatAlign::End, FloatAlign::Inside, FloatAlign::Outside] {
+        let float = Some(TableFloat { h_rel: Anchor::Margin, v_rel: Anchor::Page, x: 0.0, y: 0.0, h_align: Some(align), v_align: Some(align), ..at });
+        assert_eq!(reopened_float(float), float);
+    }
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_table_floats_only_when_its_row_places_it() {
+    let float = |words: &str| {
+        let rtf = format!("{{\\rtf1 \\trowd{words}\\cellx900\\intbl a\\cell\\row\\trowd\\cellx900\\intbl b\\cell\\row\\pard after\\par}}");
+        craft_rtf::doc::import(rtf.as_bytes()).unwrap().body.iter().find_map(|b| b.as_table()).expect("a table").props.float
+    };
+    assert_eq!(float(""), None);
+    assert_eq!(float("\\tabsnoovrlp1"), None, "a table that may not overlap others isn't thereby a floating one");
+    let placed = float("\\tabsnoovrlp1\\tposx400").expect("a floating table");
+    assert!(placed.x > 0.0 && !placed.overlap, "{placed:?}");
+    let far = float("\\tposnegx-2147483648\\tdfrmtxtLeft-9").expect("a floating table");
+    assert!(far.x < 0.0 && far.x.is_finite() && far.dist[0] == 0.0, "{far:?}");
+}

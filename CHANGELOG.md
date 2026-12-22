@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-rtf, craft-flow: a floating table's position
+
+- RTF export writes where a floating table stands (`\tposx`, `\tphpg` and the related words) and import reads it, so the
+  table stays floating with its offsets or alignment, reference frames, distances from text and overlap setting. It
+  came back in line with the text.
+- `craft_flow::TableExtra` gets `float`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

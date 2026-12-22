@@ -1,7 +1,9 @@
+use craft_wordmodel::props::TableFloat;
+
 use super::parse::column_grid;
 use super::state::{
     CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS,
-    MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
+    MAX_SECTIONS, NoteData, Output, PageGeom, RowFloat, SecFmt, St, Sub,
 };
 use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
@@ -106,6 +108,10 @@ pub(super) struct Reader {
     pub(super) row_rtl: bool,
     /// The table being read runs right to left (its first row does).
     pub(super) table_rtl: bool,
+    /// Where the row definition floats its table (`\tposx`…), and where the table being read
+    /// floats (its first row's).
+    pub(super) row_float: RowFloat,
+    pub(super) table_float: Option<TableFloat>,
     pub(super) created: Option<(u32, u32, u32, u32, u32)>,
     pub(super) rule_pending: bool,
     // Notes and comments (only when the caller wants them).
@@ -157,6 +163,8 @@ impl Reader {
         std::mem::swap(&mut o.row_header, &mut self.row_header);
         std::mem::swap(&mut o.row_rtl, &mut self.row_rtl);
         std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
+        std::mem::swap(&mut o.row_float, &mut self.row_float);
+        std::mem::swap(&mut o.table_float, &mut self.table_float);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
         o
@@ -632,6 +640,7 @@ impl Reader {
             rights.truncate(out.len());
             if self.table.is_empty() {
                 self.table_rtl = self.row_rtl;
+                self.table_float = self.row_float.get();
             }
             self.table.push(out);
             self.table_rights.push(rights);
@@ -651,7 +660,8 @@ impl Reader {
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
+            let (rtl, float) = (std::mem::take(&mut self.table_rtl), self.table_float.take());
+            let extra = (rtl || float.is_some()).then(|| Box::new(model::TableExtra { rtl, float, ..Default::default() }));
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }

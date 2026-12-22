@@ -1,3 +1,6 @@
+use craft_wordmodel::para::Anchor;
+use craft_wordmodel::props::TableFloat;
+
 use super::{Align, Cell, FBlock, Fmt, Para, Rgb, VAlign};
 
 /// Most characters kept of one list level's `\leveltext` (a length, then up to 255 characters).
@@ -204,6 +207,8 @@ pub(super) struct Output {
     pub(super) row_header: bool,
     pub(super) row_rtl: bool,
     pub(super) table_rtl: bool,
+    pub(super) row_float: RowFloat,
+    pub(super) table_float: Option<TableFloat>,
     pub(super) rule_pending: bool,
     pub(super) table_rights: Vec<Vec<i32>>,
 }
@@ -299,6 +304,34 @@ impl Default for St {
             ri: None,
             fi: None,
         }
+    }
+}
+
+/// Farthest a floating table stands from its reference frame, points: Word's limit, 22 inches.
+pub(super) const MAX_TABLE_OFFSET: f32 = 1584.0;
+
+/// A floating table's offset or distance in points, from twips.
+pub(super) fn table_offset(twips: i32) -> f32 {
+    (twips as f32 / 20.0).clamp(-MAX_TABLE_OFFSET, MAX_TABLE_OFFSET)
+}
+
+/// Where the row definition floats its table (RTF 1.9.1, "Positioned Wrapped Tables").
+#[derive(Clone, Copy, Default)]
+pub(super) struct RowFloat {
+    /// Set by the first word that places the table or gives its distance from the text.
+    place: Option<TableFloat>,
+    /// `\tabsnoovrlp`, which alone doesn't make the table float.
+    pub(super) no_overlap: bool,
+}
+
+impl RowFloat {
+    /// The place, over the reference frames RTF starts from (`\tphcol`, `\tpvmrg`).
+    pub(super) fn place(&mut self) -> &mut TableFloat {
+        self.place.get_or_insert(TableFloat { h_rel: Anchor::Column, v_rel: Anchor::Margin, ..Default::default() })
+    }
+
+    pub(super) fn get(self) -> Option<TableFloat> {
+        self.place.map(|f| TableFloat { overlap: !self.no_overlap, ..f })
     }
 }
 

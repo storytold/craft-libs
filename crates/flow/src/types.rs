@@ -1035,6 +1035,9 @@ pub struct TableExtra {
     /// Its columns run right to left: the first stands at the right edge (Word's
     /// `w:bidiVisual`, ODT's `style:writing-mode="rl-tb"` on the table, RTF's `\taprtl`).
     pub rtl: bool,
+    /// Where it floats, the text wrapping around it (Word's `w:tblpPr`, RTF's `\tposx`…);
+    /// `None`: in line with the text. ODT's writer leaves it out.
+    pub float: Option<craft_wordmodel::props::TableFloat>,
 }
 
 impl FTable {

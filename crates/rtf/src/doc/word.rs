@@ -1,4 +1,6 @@
-use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, St};
+use craft_wordmodel::para::{Anchor, FloatAlign};
+
+use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, RowFloat, St, table_offset};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
@@ -302,12 +304,37 @@ impl Reader {
                 self.def_cur = CellDef::default();
                 self.row_header = false;
                 self.row_rtl = false;
+                self.row_float = RowFloat::default();
             }
             "trhdr" => self.row_header = true,
             // RTF 1.9.1: `\taprtl`, the table's direction, and `\rtlrow`, the cells' right-to-left
             // precedence. `\ltrrow` is the default, which `\trowd` already set: it doesn't
             // undo a `\taprtl` in the same row.
             "taprtl" | "rtlrow" => self.row_rtl = true,
+            // Where a floating table stands (RTF 1.9.1, "Positioned Wrapped Tables").
+            "tphcol" => self.row_float.place().h_rel = Anchor::Column,
+            "tphmrg" => self.row_float.place().h_rel = Anchor::Margin,
+            "tphpg" => self.row_float.place().h_rel = Anchor::Page,
+            "tpvpara" => self.row_float.place().v_rel = Anchor::Paragraph,
+            "tpvmrg" => self.row_float.place().v_rel = Anchor::Margin,
+            "tpvpg" => self.row_float.place().v_rel = Anchor::Page,
+            "tposx" | "tposnegx" => self.row_float.place().x = table_offset(pv),
+            "tposy" | "tposnegy" => self.row_float.place().y = table_offset(pv),
+            "tposxl" => self.row_float.place().h_align = Some(FloatAlign::Start),
+            "tposxc" => self.row_float.place().h_align = Some(FloatAlign::Center),
+            "tposxr" => self.row_float.place().h_align = Some(FloatAlign::End),
+            "tposxi" => self.row_float.place().h_align = Some(FloatAlign::Inside),
+            "tposxo" => self.row_float.place().h_align = Some(FloatAlign::Outside),
+            "tposyt" => self.row_float.place().v_align = Some(FloatAlign::Start),
+            "tposyc" => self.row_float.place().v_align = Some(FloatAlign::Center),
+            "tposyb" => self.row_float.place().v_align = Some(FloatAlign::End),
+            "tposyin" => self.row_float.place().v_align = Some(FloatAlign::Inside),
+            "tposyoutv" | "tposyout" => self.row_float.place().v_align = Some(FloatAlign::Outside),
+            "tdfrmtxtLeft" => self.row_float.place().dist[0] = table_offset(pv).max(0.0),
+            "tdfrmtxtTop" => self.row_float.place().dist[1] = table_offset(pv).max(0.0),
+            "tdfrmtxtRight" => self.row_float.place().dist[2] = table_offset(pv).max(0.0),
+            "tdfrmtxtBottom" => self.row_float.place().dist[3] = table_offset(pv).max(0.0),
+            "tabsnoovrlp" => self.row_float.no_overlap = on,
             "clvmgf" => self.def_cur.vmerge = 1,
             "clvmrg" => self.def_cur.vmerge = 2,
             "clmgf" => self.def_cur.hmerge = 1,
