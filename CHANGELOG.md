@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dxf: mirrored blocks in `paths::import`
+
+- A block mirrored in the drawing program (an insert with the extrusion direction `0, 0, -1`) comes in at its place and mirrored. It came in unmirrored, on the other side of the Y axis.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

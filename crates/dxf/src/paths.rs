@@ -89,13 +89,16 @@ fn convert(state: &mut State<'_, '_>, record: &crate::model::EntityRecord<'_>, t
             return Ok(());
         }
         let [bx, by, _] = block.groups().point(10);
-        let [ix, iy, _] = insert.insert;
+        let [ix, iy, iz] = insert.insert;
         let [sx, sy, _] = insert.scale;
         let (columns, rows) = (insert.columns.max(1), insert.rows.max(1));
         if columns.saturating_mul(rows) > MAX_INSERT_COPIES {
             return Err(Error::TooManyPaths);
         }
-        let all_finite = [bx, by, ix, iy, sx, sy, insert.rotation, insert.column_spacing, insert.row_spacing].iter().all(|v| v.is_finite());
+        // The insertion point, scale and rotation are in the insert's own coordinate system: a
+        // mirrored block often has the scale of an unmirrored one and the normal (0, 0, -1).
+        let placed = ocs_transform(entity.common.extrusion, iz);
+        let all_finite = [bx, by, ix, iy, iz, sx, sy, insert.rotation, insert.column_spacing, insert.row_spacing].iter().all(|v| v.is_finite());
         if !all_finite {
             return Err(Error::NonFinite);
         }
@@ -103,7 +106,8 @@ fn convert(state: &mut State<'_, '_>, record: &crate::model::EntityRecord<'_>, t
             for column in 0..columns {
                 // Array offsets are along the insert's rotated axes, before scaling.
                 let offset = kurbo::Vec2::new(column as f64 * insert.column_spacing, row as f64 * insert.row_spacing);
-                let local = kurbo::Affine::translate((ix, iy))
+                let local = placed
+                    * kurbo::Affine::translate((ix, iy))
                     * kurbo::Affine::rotate(insert.rotation.to_radians())
                     * kurbo::Affine::translate(offset)
                     * kurbo::Affine::scale_non_uniform(sx, sy)
@@ -555,9 +559,14 @@ fn through(points: &[Point], closed: bool) -> Option<BezPath> {
 }
 
 fn map_ocs_path(path: BezPath, normal: crate::model::Point, z: f64) -> BezPath {
+    ocs_transform(normal, z) * path
+}
+
+/// Where the plane at elevation `z` of the object coordinate system of `normal` lies in the
+/// world's X and Y.
+fn ocs_transform(normal: crate::model::Point, z: f64) -> kurbo::Affine {
     let [x, y, n] = crate::model::ocs_axes(normal);
-    let transform = kurbo::Affine::new([x[0], x[1], y[0], y[1], n[0] * z, n[1] * z]);
-    transform * path
+    kurbo::Affine::new([x[0], x[1], y[0], y[1], n[0] * z, n[1] * z])
 }
 
 fn excessive_sweep(kind: &crate::model::EntityKind) -> bool {
@@ -1012,6 +1021,23 @@ mod insert_tests {
         let got = import(&array).unwrap();
         assert_eq!(got.paths.len(), 6);
         assert!(ends(&got).contains(&(60.0, 7.0, 70.0, 7.0)), "{:?}", ends(&got));
+    }
+
+    #[test]
+    fn mirrored_inserts_are_placed_in_their_own_coordinates() {
+        // The normal (0, 0, -1) turns the X axis around: the insertion point, the rotation and
+        // the array run the other way in the world.
+        let mirrored = |extra: &[(&'static str, &'static str)]| {
+            let mut insert = vec![("0", "INSERT"), ("8", "0"), ("2", "SEG"), ("10", "-5"), ("20", "7"), ("30", "3")];
+            insert.extend_from_slice(extra);
+            insert.extend([("210", "0"), ("220", "0"), ("230", "-1")]);
+            ends(&import(&dxf(&block("SEG", "0", "0", "10"), &insert)).unwrap())
+        };
+        assert_eq!(mirrored(&[]), vec![(-5.0, 7.0, 5.0, 7.0)]);
+        assert_eq!(mirrored(&[("50", "90")]), vec![(5.0, 7.0, 5.0, 17.0)]);
+        assert_eq!(mirrored(&[("70", "2"), ("44", "20")]), vec![(-5.0, 7.0, 5.0, 7.0), (-25.0, 7.0, -15.0, 7.0)]);
+        // Mirrored twice, by the normal and by the scale.
+        assert_eq!(mirrored(&[("41", "-1")]), vec![(5.0, 7.0, 15.0, 7.0)]);
     }
 
     #[test]
