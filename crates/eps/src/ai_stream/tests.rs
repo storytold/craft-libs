@@ -284,6 +284,46 @@ fn a_reader_that_fails_before_the_images_size_ends_with_its_error() {
 }
 
 #[test]
+fn a_reader_that_fails_past_the_counted_samples_gives_them_before_its_error() {
+    /// Fails once, then gives `after`.
+    struct FailsOnce<'a> {
+        failed: bool,
+        after: &'a [u8],
+    }
+    impl Read for FailsOnce<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if !std::mem::replace(&mut self.failed, true) {
+                return Err(io::Error::other("unplugged"));
+            }
+            self.after.read(out)
+        }
+    }
+    let unplugged = |e: &Error| matches!(e, Error::Io(e) if e.to_string() == "unplugged");
+    // The operands give more bytes than come before the failure, and the count gives `abc`.
+    let src = counted_image("64 16 64 16 1 1 0 0 1 1", 6, b"abc", false);
+    let lexer = |src| Lexer::new(Read::chain(src, FailsOnce { failed: false, after: b"%%EndData\nXH\n9\n" }));
+
+    let mut toks: Vec<_> = lexer(&src[..]).collect();
+    let last = toks.pop();
+    assert!(matches!(&last, Some(Err(e)) if unplugged(e)), "{last:?}");
+    let toks: Vec<_> = toks.into_iter().map(|t| t.expect("a token before the failure")).collect();
+    assert_eq!(toks, from_slice(&src).into_iter().map(|(t, _)| t).collect::<Vec<_>>());
+
+    // Bytes read directly after the samples end with the same error.
+    let mut l = lexer(&src[..]);
+    assert!(l.by_ref().flatten().any(|t| t.tok == Tok::Data(b"abc".to_vec())));
+    let mut rest = vec![];
+    let e = l.raw().read_to_end(&mut rest).expect_err("the reader's error");
+    assert_eq!((e.to_string().as_str(), &rest[..]), ("unplugged", &b"%%EndData\nXH\n7\n"[..]));
+
+    // A marker cut short by the failure doesn't end the samples, whatever the reader gives later.
+    let cut = src.len() - b"ta\nXH\n7\n".len();
+    let toks: Vec<_> = lexer(&src[..cut]).collect();
+    assert!(matches!(toks.last(), Some(Err(e)) if unplugged(e)), "{toks:?}");
+    assert!(!toks.iter().flatten().any(|t| matches!(t.tok, Tok::Data(_))), "{toks:?}");
+}
+
+#[test]
 fn large_samples_give_the_same_token() {
     // Past the default read size, both with the count right and with an alpha channel after it.
     let samples: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();

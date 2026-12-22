@@ -133,6 +133,9 @@ enum Step {
 pub struct Lexer<R> {
     reader: R,
     peeked: Option<u8>,
+    /// The reader's error, met while looking ahead at bytes the token did not need. The next read
+    /// gives it instead of asking the reader again.
+    late: Option<io::Error>,
     /// The bytes held, from `base` on: `buf[..filled]`. The rest of `buf` is storage already
     /// initialized for the next read.
     buf: Vec<u8>,
@@ -169,6 +172,7 @@ impl<R: Read> Lexer<R> {
         Self {
             reader,
             peeked: None,
+            late: None,
             buf: Vec::new(),
             filled: 0,
             base: 0,
@@ -294,6 +298,9 @@ impl<R: Read> Lexer<R> {
         if self.peeked.is_some() {
             return Ok(true);
         }
+        if let Some(e) = self.late.take() {
+            return Err(Error::Io(e));
+        }
         let mut byte = [0u8; 1];
         loop {
             match self.reader.read(&mut byte) {
@@ -313,6 +320,9 @@ impl<R: Read> Lexer<R> {
     /// dropped. The read asks for no more bytes than keep the offsets [`HEADROOM`] below
     /// `usize::MAX`, and is an error when no byte more fits.
     fn read_more(&mut self, room: usize) -> Result<(), Error> {
+        if let Some(e) = self.late.take() {
+            return Err(Error::Io(e));
+        }
         if self.filled >= self.buf.capacity() / 4 {
             self.low_use = 0;
         }
@@ -701,8 +711,9 @@ impl<R: Read> Lexer<R> {
         let operands = line_start.checked_sub(self.base).and_then(|at| previous_line(self.bytes(), at)).unwrap_or_default();
         let (start, stop) = samples_window(declared, n, alpha_bytes(operands), data);
         // Try the size first if its marker can fit within the token's limit. Otherwise, try the
-        // count first to avoid reading to the limit if its window has a marker. Report TooLarge
-        // from the size probe only if the count finds no marker.
+        // count first to avoid reading to the limit if its window has a marker. Report an error
+        // from the size probe only if the count finds no marker; the reader's error otherwise waits
+        // for the next read.
         let sized = sized_end(operands, declared, data);
         let limit = self.mark.saturating_add(self.max_token);
         let count_first = sized.is_some_and(|at| at.saturating_add(END_DATA.len()) > limit);
@@ -715,17 +726,19 @@ impl<R: Read> Lexer<R> {
                     return Ok(Some(Token { tok: Tok::Data(self.held(data, at + gap).to_vec()), hidden: false }));
                 }
                 Ok(AtSizedEnd::Other | AtSizedEnd::Undecided) => {}
-                Err(e @ Error::TooLarge { .. }) => refused = Some(e),
-                Err(e) => return Err(e),
+                Err(Error::Io(e)) => self.late = Some(e),
+                Err(e) => refused = Some(e),
             }
         }
         if !count_first {
             end = self.end_of_samples(start, stop)?;
         }
-        let end = match (end, refused) {
-            (Some(end), _) => end,
-            (None, Some(e)) => return Err(e),
-            (None, None) => declared,
+        let end = match end {
+            Some(end) => end,
+            None => match refused.or_else(|| self.late.take().map(Error::Io)) {
+                Some(e) => return Err(e),
+                None => declared,
+            },
         };
         self.pos = end;
         let samples = self.held(data, end);
