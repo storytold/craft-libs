@@ -365,8 +365,14 @@ impl Component for PianoKeys<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         for laid in self.laid(rect) {
             // Black keys rank above white ones, so a press where a black key stands over a white one is the black key's.
+            let mut hit = laid.rect;
+            // The grid starts exactly where its gutter ends. Rect includes both edges, so the keys,
+            // which are drawn last, would otherwise take a click on the first tick of the grid.
+            if self.rows.key_height > 0.0 && matches!(self.axis, PianoKeysAxis::Vertical) {
+                hit.max.x = hit.right().next_down().max(hit.left());
+            }
             let part = cx
-                .part(KEY.at(u64::from(laid.key)), laid.rect)
+                .part(KEY.at(u64::from(laid.key)), hit)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::FOCUS)
                 .focusable()
                 .exact_hit()

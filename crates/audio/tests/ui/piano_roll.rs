@@ -697,6 +697,25 @@ fn escape_in_the_frame_of_a_resizes_release_cancels_it() {
     assert!(edits.iter().all(|edit| edit.phase() != Some(GesturePhase::Commit)), "nothing commits: {edits:?}");
 }
 
+/// The keyboard and the first tick meet without a gap. A press on the boundary belongs to
+/// the grid even beside a black key, whose hit priority normally beats a white key's.
+#[trial]
+fn the_left_edge_of_the_note_grid_places_the_first_tick_beside_the_keys() {
+    for key in [60_u8, 61] {
+        let mut roll = Roll::new(Setup { gutter: Some(48..=72), top: 63.0, ..Setup::default() });
+        let grid = roll.part(PartKey::new("grid"));
+        let row = roll.fixture.part_rect(roll.id().with("keys"), PartKey::new("key").at(u64::from(key))).expect("a visible key");
+        let start = pos2(grid.left(), row.center().y);
+        roll.fixture.click_at(start - vec2(1.0, 0.0));
+        roll.fixture.idle(30);
+        assert!(roll.host.borrow().places.is_empty(), "inside the keyboard");
+        roll.fixture.click_at(start);
+        roll.fixture.idle(30);
+        let placed: Vec<_> = roll.host.borrow().places.iter().map(|(tick, key, _)| (*tick, *key)).collect();
+        assert_eq!(placed, [(Tick::ZERO, key)], "on the grid edge beside key {key}");
+    }
+}
+
 /// With the rows scrolled by part of a row, a press on the empty grid places its note on the row under the pointer, the
 /// row the gutter shows there (LoopCraft #130: rows stay put after scrolling).
 #[trial]
