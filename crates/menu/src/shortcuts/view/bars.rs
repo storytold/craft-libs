@@ -86,7 +86,9 @@ fn prompt(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let (text, yes, no) = match &p {
         Prompt::ResetAll => (words.restore_every_default_shortcut_in_this.as_str().to_owned(), words.reset_all.clone(), None),
         Prompt::DeleteSet(set) => (words.delete_the_set_set.fill(&[("set", set)]), words.delete.clone(), None),
-        Prompt::SaveChanges { set, .. } => (words.save_changes_to_set.fill(&[("set", set)]), words.save.clone(), Some(words.dont_save.clone())),
+        Prompt::SaveChanges { set, .. } => {
+            (words.save_changes_to_set.fill(&[("set", &env.shown_set_label(set))]), words.save.clone(), Some(words.dont_save.clone()))
+        }
     };
     let mut notice = Notice::new(Tone::Info, text).id_salt("shortcuts.prompt").layout(NoticeLayout::Inline).announce(Politeness::Polite);
     notice = notice.action(NoticeAction::new(yes).default_action());

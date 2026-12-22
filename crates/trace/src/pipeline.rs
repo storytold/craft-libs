@@ -136,15 +136,22 @@ type PixelBox = (usize, usize, usize, usize);
 /// `traced` (`labels` with Ignore Color's background [`TRANSPARENT`]). A layer is traced within its
 /// box, so a color whose background is left out is traced within the box of its remaining areas.
 pub(crate) fn label_extents(labels: &[u16], traced: &[u16], w: usize, n: usize) -> (Vec<usize>, Vec<Option<PixelBox>>) {
+    let same_labels = std::ptr::eq(labels, traced);
     let mut counts = vec![0usize; n];
-    for &l in labels {
-        if let Some(c) = counts.get_mut(l as usize) {
-            *c += 1;
+    if !same_labels {
+        for &l in labels {
+            if let Some(c) = counts.get_mut(l as usize) {
+                *c += 1;
+            }
         }
     }
     let mut boxes: Vec<Option<PixelBox>> = vec![None; n];
     for (i, &l) in traced.iter().enumerate() {
         if let Some(b) = boxes.get_mut(l as usize) {
+            // Without a separate cleared image, this same pass also counts the original labels.
+            if same_labels {
+                counts[l as usize] += 1;
+            }
             let (x, y) = (i % w, i / w);
             *b = Some(b.map_or((x, y, x + 1, y + 1), |b| (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1))));
         }
@@ -449,7 +456,7 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
     let go_on = || if steps(0, 0) { Ok(()) } else { Err(TraceError::Cancelled) };
     if params.mode == Mode::Logo {
         go_on()?;
-        return logo::trace_logo(&src, params, max_anchors).map(Begun::Done);
+        return logo::trace_logo(&src, params, max_anchors, steps).map(Begun::Done);
     }
     // The colour Ignore Color leaves out, if not white.
     let ignore = match &params.ignore_color {
@@ -535,13 +542,6 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
         clear_background(&mut labels, w, h, &ignored);
         labels
     });
-    // Whether any of a palette entry's pixels are left after the background.
-    let mut remains = vec![false; q.palette.len()];
-    for &l in cleared.iter().flatten() {
-        if let Some(r) = remains.get_mut(l as usize) {
-            *r = true;
-        }
-    }
     let (counts, boxes) = label_extents(&q.labels, cleared.as_deref().unwrap_or(&q.labels), w, q.palette.len());
     // Layers bottom → top: largest area first.
     let mut order: Vec<usize> = (0..q.palette.len()).filter(|&i| counts[i] > 0).collect();
@@ -570,8 +570,9 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
     // left out (see `Layers::ignored`).
     let left_out = left_out(&q.palette, params, ignore, &listed);
     let dropped = |ci: usize| {
-        (params.ignore_white && is_ignored(q.palette[ci], ignore) && !remains.get(ci).copied().unwrap_or(false))
-            || left_out.get(ci).copied().unwrap_or(false)
+        // The traced box is present exactly when some pixels of this color remain after clearing.
+        let remains = cleared.is_some() && boxes.get(ci).is_some_and(Option::is_some);
+        (params.ignore_white && is_ignored(q.palette[ci], ignore) && !remains) || left_out.get(ci).copied().unwrap_or(false)
     };
     let layers: Vec<(usize, usize)> = order.iter().copied().enumerate().filter(|&(_, ci)| !dropped(ci)).collect();
     // The listed colors that match none of the colors found.
@@ -584,7 +585,8 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
         .collect();
     // Every layer is left out although a listed color matches one: Ignore Color left those out.
     let keep_ignored = !listed.is_empty() && layers.is_empty() && order.iter().any(|&ci| is_kept(q.palette[ci], &listed));
-    let tones = bw_tones(img, &q);
+    // Only Black and White traces read the paper and ink tones. Color and grayscale use their palette.
+    let tones = if params.mode == Mode::BlackAndWhite { bw_tones(img, &q) } else { [255.0, 0.0] };
     let params = params.clone();
     Ok(Begun::Layers(Box::new(Prepared {
         src,

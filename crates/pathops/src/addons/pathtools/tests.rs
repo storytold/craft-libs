@@ -256,6 +256,23 @@ fn crossings_are_found_on_both_paths() {
 }
 
 #[test]
+fn a_curve_that_doubles_back_crosses_at_each_visit() {
+    let folded = PathData::single(SubPath::new(
+        vec![Anchor { h_out: pt(12.0, 0.0), ..Anchor::corner(pt(0.0, 0.0)) }, Anchor { h_in: pt(12.0, 0.0), ..Anchor::corner(pt(4.0, 0.0)) }],
+        false,
+    ));
+    let across = PathData::single(line(&[(8.0, -4.0), (8.0, 4.0)], false));
+    let hits = crossings(&[&folded, &across], false).unwrap();
+    assert_eq!((hits[0].len(), hits[1].len()), (2, 1), "{hits:?}");
+    let c = folded.subpaths[0].segment(0);
+    for (_, _, t) in &hits[0] {
+        assert!(c.eval(*t).distance(pt(8.0, 0.0)) < 1e-6);
+    }
+    assert!(hits[0][0].2 < hits[0][1].2);
+    assert_eq!(crossings_on(&folded, &[&across]).unwrap(), hits[0]);
+}
+
+#[test]
 fn a_shallow_crossing_is_placed_where_the_curves_meet() {
     // Lines square to the middle of a quarter circle of radius 100, just inside it: each crosses the
     // arc twice, at under a degree for the nearest one.
