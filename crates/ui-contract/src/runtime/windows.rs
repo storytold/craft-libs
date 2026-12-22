@@ -145,6 +145,8 @@ pub(crate) struct Shared {
     desktop: Option<Desktop>,
     /// Whether the root window had focus in the last root pass.
     root_focused: bool,
+    /// Whether any window had focus in the last root pass.
+    app_focused: bool,
     /// The app's state as the last root frame's windows reported it, which its palettes follow.
     app: AppState,
     /// The windows [`show_viewport`] showed in this root frame: with the root's, the app's windows. [`follow_activity`]
@@ -1207,9 +1209,10 @@ pub(crate) fn end(ctx: &Context) {
     shared(ctx, |shared| shared.close_requests.clear());
     lift::drop_closed_owners(ctx);
     follow_documents(ctx);
-    follow_activity(ctx);
+    let app_focused = follow_activity(ctx);
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
+    follow_system_reader(ctx, app_focused);
     // The root window's placement is the app's `main` entry; a windowless root has no window to place.
     if !root::windowless(ctx) {
         placement::observe_root_standard(ctx);
@@ -1502,8 +1505,8 @@ fn flush_store(_ctx: &Context) {}
 /// Each time a palette comes to stand lowered under an app-modal layer (the modal opens, the palette opens or shows
 /// again under it, the app gets the focus back), the modal's window is raised above it.
 /// A window that has the keyboard when a modal comes to block it drops the keys the modal needs, so the modal's window
-/// takes the keyboard from it ([`focus_modal`]).
-fn follow_activity(ctx: &Context) {
+/// takes the keyboard from it ([`focus_modal`]). Returns whether a window of the app has the focus.
+fn follow_activity(ctx: &Context) -> bool {
     let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
     let tools = tool_windows_in(ctx, &shown);
     shared(ctx, |shared| shared.tool_windows = tools);
@@ -1621,6 +1624,7 @@ fn follow_activity(ctx: &Context) {
     if repaint {
         ctx.request_repaint();
     }
+    !focused.is_empty()
 }
 
 /// Gives the window of `modal`, the app's top modal, the OS focus when one of `windows` that it blocks still has it
@@ -1725,20 +1729,23 @@ fn inline_popup_rects(ctx: &Context, popups: Vec<(Id, Rect)>) -> Option<Vec<Rect
 
 /// On the root window's focus gain, re-reads the desktop's caption layout and gives the root frame the change.
 fn follow_layout(ctx: &Context, focused: bool) {
-    let gained = shared(ctx, |shared| {
-        let gained = focused && !std::mem::replace(&mut shared.root_focused, focused);
-        if !gained {
-            return false;
-        }
-        if let Some(layouts) = &mut shared.layouts
+    shared(ctx, |shared| {
+        let was_focused = std::mem::replace(&mut shared.root_focused, focused);
+        if focused
+            && !was_focused
+            && let Some(layouts) = &mut shared.layouts
             && layouts.on_focus()
             && let Some(Frame::Integrated(captions)) = &mut shared.root_frame
         {
             captions.layout = layouts.layout().clone();
         }
-        true
     });
-    if gained {
+}
+
+/// Activates the system reader when a window takes focus after all windows were unfocused.
+fn follow_system_reader(ctx: &Context, focused: bool) {
+    let was_focused = shared(ctx, |shared| std::mem::replace(&mut shared.app_focused, focused));
+    if focused && !was_focused {
         crate::runtime::env::system::set_active(ctx, true);
     }
 }

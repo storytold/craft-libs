@@ -2,7 +2,8 @@
 // Unwrapping and expecting on failure is fine in tests, unlike in shipped code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::reduced_motion_from_files;
+use super::{caret_blink_from_files, reduced_motion_from_files};
+use crate::appearance::CaretBlink;
 use std::path::{Path, PathBuf};
 
 fn temp_config(tag: &str) -> PathBuf {
@@ -21,6 +22,19 @@ fn clear(dir: &Path) {
     for file in ["kdeglobals", "gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
         let _ = std::fs::remove_file(dir.join(file));
     }
+}
+
+#[test]
+fn a_named_pipe_is_rejected_as_a_settings_file() {
+    use craft_testkit::deadline::with_deadline;
+    use std::time::Duration;
+
+    let dir = temp_config("pipe");
+    let path = dir.join("gtk-4.0/settings.ini");
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    let answer = with_deadline(Duration::from_secs(60), "read of a named pipe", move || super::read_capped(&path));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(answer, None);
 }
 
 // Without a portal, KDE's AnimationDurationFactor=0 and GTK's gtk-enable-animations=false each ask
@@ -65,6 +79,30 @@ fn settings_files_answer_without_a_portal() {
     big.push_str(&"#".repeat(256 * 1024));
     write(&dir, "kdeglobals", &big);
     assert_eq!(reduced_motion_from_files(&dir), None, "an oversized file is ignored");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// GTK's two caret keys: each comes from the newest version's file that has a readable one, and silent
+// or unreadable files are no answer.
+#[test]
+fn gtk_files_answer_the_caret_blink() {
+    let dir = temp_config("caret");
+    assert_eq!(caret_blink_from_files(&dir), None, "no files say nothing");
+
+    write(&dir, "gtk-3.0/settings.ini", "[Settings]\ngtk-cursor-blink-time=1800\n");
+    let slow = CaretBlink::from_millis(900, 900);
+    assert_eq!(caret_blink_from_files(&dir), slow);
+    write(&dir, "gtk-4.0/settings.ini", "[Settings]\ngtk-cursor-blink=1\ngtk-cursor-blink-time=soon\n");
+    assert_eq!(caret_blink_from_files(&dir), slow, "an unreadable time leaves the older file's");
+    write(&dir, "gtk-4.0/settings.ini", "[Settings]\ngtk-cursor-blink-time=1000\n");
+    assert_eq!(caret_blink_from_files(&dir), CaretBlink::from_millis(500, 500), "the newest version's file wins");
+    write(&dir, "gtk-4.0/settings.ini", "[Settings]\ngtk-cursor-blink=false\n");
+    assert_eq!(caret_blink_from_files(&dir), Some(CaretBlink::STEADY));
+
+    clear(&dir);
+    write(&dir, "gtk-4.0/settings.ini", "[Other]\ngtk-cursor-blink=false\n");
+    assert_eq!(caret_blink_from_files(&dir), None, "another section says nothing");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

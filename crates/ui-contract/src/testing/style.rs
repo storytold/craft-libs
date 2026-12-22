@@ -170,6 +170,17 @@ pub fn report_os_text_scale(ctx: &Context, scale: Option<f32>) {
     crate::runtime::env::system::report_text_scale(ctx, scale);
 }
 
+/// Reports `blink` as the OS's caret blink on `ctx` (`None`: no setting), as a desktop source would; the next frame's
+/// carets follow it.
+pub fn report_os_caret_blink(ctx: &Context, blink: Option<crate::runtime::env::CaretBlink>) {
+    crate::runtime::env::system::report_caret_blink(ctx, blink);
+}
+
+/// Counts calls to `set_active(true)` on the context's system reader.
+pub fn os_activation_count(ctx: &Context) -> u64 {
+    crate::runtime::env::system::activation_count(ctx)
+}
+
 /// Reports `dark` as the OS's colour scheme on `ctx` through the host's reader, as a desktop source would; the
 /// integration sends no `Event::SystemTheme` (Linux without the settings portal).
 pub fn report_os_theme(ctx: &Context, dark: bool) {

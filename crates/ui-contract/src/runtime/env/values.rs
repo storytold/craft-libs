@@ -2,6 +2,7 @@
 
 use super::EnvValue;
 use craft_behavior::{ColumnKey, MotionMode};
+use craft_platform::appearance::CaretBlink;
 use craft_theme::MotionTokens;
 use egui::Id;
 use std::hash::Hash;
@@ -92,12 +93,15 @@ pub struct MotionPolicy {
     pub mode: MotionMode,
     /// The durations and curves of the theme's motions; reduced motion keeps them.
     pub tokens: MotionTokens,
+    /// How a text caret blinks where `mode` lets it: the system's setting, or [`CaretBlink::DEFAULT`] where the system
+    /// gives none. Read through `Driver::blink` only, which notes the read (`Input::Caret`).
+    pub(crate) caret: CaretBlink,
 }
 
 impl MotionPolicy {
-    /// The policy that runs animations at `mode` with `tokens`.
+    /// The policy that runs animations at `mode` with `tokens`, and blinks a caret at [`CaretBlink::DEFAULT`].
     pub const fn new(mode: MotionMode, tokens: MotionTokens) -> Self {
-        Self { mode, tokens }
+        Self { mode, tokens, caret: CaretBlink::DEFAULT }
     }
 }
 

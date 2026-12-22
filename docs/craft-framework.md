@@ -289,7 +289,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
 | Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
-Three crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle and file security calls), `craft-font-os-windows` (the Win32 font registration calls) and `craft-font-os-fontconfig` (the fontconfig calls that read its font set). The workspace lint table sets `unsafe_code = "forbid"`; the three set it to `deny` and allow it in `lib.rs`, and the design-lint rule `contract/unsafe-allow` names craft-win32 (the two font crates are not among the paths it checks). The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
+Five crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, file security and caret blink calls), `craft-appkit` (the AppKit, Core Graphics and Accessibility calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration calls) and `craft-font-os-fontconfig` (the fontconfig calls that read its font set). The workspace lint table sets `unsafe_code = "forbid"`. These five crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs`. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
 
 Services and adapters may carry a `ui` feature (`craft-keymap`, `craft-update`, `craft-dialogs`) but name no document concept. Module tables: [Appendix B](#appendix-b-crate-and-module-layout).
 
@@ -576,7 +576,7 @@ Shadow levels exist for popups, dialogs, floating panels and knobs. A bevel edge
 
 ### 5.6 Motion
 
-Durations are Fast (80 ms, hover and press feedback), Normal (150 ms, most state changes) and Slow (250 ms, large surfaces opening or moving). Easings are Standard, Enter and Exit. Reduced motion sets every duration to zero.
+Durations are Fast (80 ms, hover and press feedback), Normal (150 ms, most state changes) and Slow (250 ms, large surfaces opening or moving). Easings are Standard, Enter and Exit. `MotionMode::Reduced` runs fades, snaps travel to its end, paints a still frame for loops, and keeps the caret shown. A text caret uses the system's blink rate and stays shown when the system disables blinking.
 
 ### 5.7 Appearance and contrast
 
@@ -655,7 +655,7 @@ A component is not complete until each item has a story or test.
 - [ ] **Visible focus.** A keyboard-only focus ring, always visible.
 - [ ] **AccessKit.** Roles, names and values on every widget (button, spin button, slider, text input, combo box, list option, radio, dialog, menu item, tab, tree item).
 - [ ] **RTL.** Chrome mirrors. Sliders, number fields and key chords never mirror.
-- [ ] **Reduced motion.** Animations resolve to zero.
+- [ ] **Reduced motion.** Fades run, travel snaps, loops show a still frame, and carets stay visible.
 - [ ] **Translation.** Words come from the catalog ([7.2](#72-translation-rules)).
 - [ ] **Edit lifecycle.** Value controls report begin, update, commit, cancel and set. Esc restores the value held before the gesture. A drag or typing run is one undo step.
 
@@ -959,7 +959,7 @@ The accent fill pair (`accent.fill` under `text.on_accent_fill`) fills every acc
 | Contrast | standard, high, system (default) | Contrast minimums | Suite |
 | Size | Compact, Comfortable | Heights, padding, gaps, type, corners | Suite |
 | Text size | 0.83x, 1x, 1.17x, 1.33x | Type only | Suite |
-| Reduced motion | full, reduced, system (default) | Animations to zero | Suite |
+| Reduced motion | full, reduced, system (default) | Fades run, travel snaps, loops show a still frame, and carets stay visible | Suite |
 | Interface font | Suite face, System | UI face | App |
 | Direction | Language (default), LTR, RTL | Mirroring; sliders, number fields and key chords never mirror | App |
 | UI scaling | Auto, or 75 to 300 % (steps of 5 from 75 to 125, then 150, 175, 200, 250, 300) | Whole-interface zoom | App |
@@ -1861,7 +1861,7 @@ Release checking, downloading, installing and self-updating for the app suite an
 
 #### craft-win32
 
-The Win32 window-procedure subclassing, window-handle and file security calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the three crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 window-procedure subclassing, window-handle, file security and caret blink calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the five crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-window
 

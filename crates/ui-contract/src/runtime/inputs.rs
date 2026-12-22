@@ -1,5 +1,5 @@
 //! Tracked inputs: the framework inputs a view can read outside its props (the modifiers, the pointer, its presses, the
-//! window's facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the toast queues, the keys held,
+//! window's facts, the keyboard layout, the caret blink, the keymap, a drag, the focus, the open layers, the toast queues, the keys held,
 //! the events sent to the focus, the requests to collections), each with a generation that moves when its value
 //! changes. The accessor that reads one notes it into the records open around the running
 //! code (`replay::note_input`); a memoized view's replay is refused when an input its run read has another generation
@@ -32,7 +32,9 @@ pub(crate) enum Input {
     Shell,
     /// The keyboard layout (`EnvView::keyboard_layout`).
     Keyboard,
-    /// The keymap: the chords commands show (`commands::chord`, `bindings`, `holder`, a resolved command's chord).
+    /// The system's caret blink (`Animate::blink`).
+    Caret,
+    /// The keymap:the chords commands show (`commands::chord`, `bindings`, `holder`, a resolved command's chord).
     Keymap,
     /// A drag session and its payloads (`drag::active`, `started`).
     Drag,
@@ -54,13 +56,14 @@ pub(crate) enum Input {
 }
 
 impl Input {
-    pub(crate) const ALL: [Input; 14] = [
+    pub(crate) const ALL: [Input; 15] = [
         Input::Modifiers,
         Input::Pointer,
         Input::Press,
         Input::Keys,
         Input::Shell,
         Input::Keyboard,
+        Input::Caret,
         Input::Keymap,
         Input::Drag,
         Input::Focus,
@@ -141,8 +144,8 @@ pub(crate) fn observe<T: PartialEq + Send + Sync + 'static>(ctx: &Context, input
 
 /// The generation `input` has now. The inputs a pass can change while views run (keys, drag, focus, open layers, toast
 /// queues) are observed here, and so are the events sent to the focus, which the key stage counts; the pointer, its
-/// presses and the modifiers by the pointer's begin hook, the window facts and the layout where the frame's root env is built, the
-/// keymap by the command board, the requests by each request.
+/// presses and the modifiers by the pointer's begin hook, the window facts, the layout and the caret blink where the frame's
+/// root env is built, the keymap by the command board, the requests by each request.
 pub(crate) fn generation(ctx: &Context, input: Input) -> u64 {
     match input {
         Input::Keys => observe(ctx, input, crate::runtime::keys::keys_state(ctx)),
@@ -152,7 +155,8 @@ pub(crate) fn generation(ctx: &Context, input: Input) -> u64 {
         Input::Overlays => observe(ctx, input, crate::runtime::overlay::open_state(ctx)),
         Input::Toasts => observe(ctx, input, crate::runtime::toast::queued(ctx)),
         Input::Keymap => return crate::runtime::commands::keymap_built(ctx),
-        Input::Modifiers | Input::Pointer | Input::Press | Input::Shell | Input::Keyboard | Input::Requests | Input::Scroll => {}
+        Input::Modifiers | Input::Pointer | Input::Press | Input::Requests | Input::Scroll => {}
+        Input::Shell | Input::Keyboard | Input::Caret => {}
     }
     with(ctx, |generations| generations.gens[input as usize])
 }
