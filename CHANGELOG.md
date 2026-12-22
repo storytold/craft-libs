@@ -190,6 +190,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
   of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
 
+### craft-menu: a mixed item shows its dash in the macOS menu bar
+
+- An `ItemKind::Mixed` item shows AppKit's mixed mark, the dash, in the native macOS menu bar. It showed a plain check
+  mark. `craft_window::native_menu::Item::mixed` is the new state behind it.
+
 ### craft-ui-canvas: Fit on Screen shows an area outside the document
 
 - `ViewTarget::fit_area(rect)` names an area Fit on Screen shows along with the document, such as a transform box whose
