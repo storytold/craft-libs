@@ -140,7 +140,9 @@ fn a_scaled_rail_and_its_grid_grow_together() {
 }
 
 /// Each column of a scaled rail's grid holds the button the rail draws, at sizes that leave the scaled side next to a
-/// half point: a control height of 31.6 at 125 percent is 39.5, and rounds to 40 for the button and the grid alike.
+/// half point: a control height of 31.6 at 125 percent is 39.5, and rounds to 40 for the button and the grid alike. The
+/// sides the percentages start from are the tokens' own: a dense button is a control high, and a regular one a rail
+/// button less the tight gap.
 #[trial]
 fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
     const GAP: f32 = 0.5;
@@ -153,7 +155,15 @@ fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
     fixture.root(root).settle();
     let sizes = DockSizes::of(fixture.ctx());
     let button = |density: RailDensity| StyleCx::with_root(fixture.ctx(), |cx| density.button(cx.tokens));
-    let (rounded, unrounded) = (button(RailDensity::Dense.scaled(125)), button(RailDensity::Dense) * 1.25);
+    let (control, regular) = StyleCx::with_root(fixture.ctx(), |cx| {
+        let size = &cx.tokens.size;
+        (size.control.md, size.rail.button - cx.tokens.space.gap.tight)
+    });
+    for (base, side) in [(RailDensity::Regular, regular), (RailDensity::Dense, control)] {
+        let unscaled = button(base.scaled(100));
+        assert!(same(unscaled, side), "{base:?}: the button at 100 percent has the tokens' side: {unscaled} against {side}");
+    }
+    let (rounded, unrounded) = (button(RailDensity::Dense.scaled(125)), control * 1.25);
     assert!(rounded > unrounded && same(rounded, unrounded.ceil()), "the button rounds up from the half point: {rounded} from {unrounded}");
     for base in [RailDensity::Regular, RailDensity::Dense] {
         for percent in [100, 125, 150] {
@@ -166,14 +176,14 @@ fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
 }
 
 /// A density scaled to 100 percent is the unscaled one, scaling a scaled density starts from the unscaled side, and a
-/// percentage outside [`RailDensity::PERCENT`] becomes the nearer end.
+/// percentage outside 100 to 300 becomes the nearer end.
 #[trial]
 fn a_rail_density_scales_from_its_unscaled_side_within_its_range() {
     for base in [RailDensity::Regular, RailDensity::Dense] {
         assert_eq!(base.scaled(150).scaled(100), base);
         assert_eq!(base.scaled(150).scaled(125), base.scaled(125));
-        assert_eq!(base.scaled(0).percent(), *RailDensity::PERCENT.start());
-        assert_eq!(base.scaled(u16::MAX).percent(), *RailDensity::PERCENT.end());
+        assert_eq!(base.scaled(0).percent(), 100);
+        assert_eq!(base.scaled(u16::MAX).percent(), 300);
     }
 }
 
