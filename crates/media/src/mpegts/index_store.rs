@@ -38,7 +38,8 @@
 //!
 //! A saved index starts with the version of its form and the craft-media version that wrote it, and
 //! ends with a checksum of all of it: an index of another version, or one damaged in the store, is
-//! not used. Saved tables are also checked before they are used: every count against the bytes that
+//! not used. The version of the form is raised by a change to what a scan gives for the same bytes
+//! too. Saved tables are also checked before they are used: every count against the bytes that
 //! hold it, every unit's packet against the file's length and its offset in the packet against what
 //! a packet can hold, stream ids against the format, the format against the one the file's first
 //! bytes show, and a spread of every stream's units must start inside one of that stream's packets
@@ -88,11 +89,15 @@ pub(crate) fn index_store() -> Option<Arc<dyn IndexStore>> {
 
 /// How much of the end of a file its key is made of (the start: what `open` read to sniff it).
 const TAIL_BYTES: u64 = 64 * 1024;
-/// The first bytes of a saved index: its form, version 2 (1 had no Opus, AV1 or MPEG-4 Part 2
-/// streams).
-const MAGIC: &[u8; 8] = b"CMTSIX02";
+/// The first bytes of a saved index, with the version of its form in the last two. A change to what
+/// is saved raises it, and so does one to what a scan gives for the same bytes (a unit's position,
+/// offset, size or times): an index saved under another version is not used. Version 1 had no Opus,
+/// AV1 or MPEG-4 Part 2 streams. Version 2 can be from a scan that left the rest of a PES header
+/// split across packets in front of the unit after it.
+const MAGIC: &[u8; 8] = b"CMTSIX03";
 /// The craft-media version that wrote a saved index: another version's scan may index a file
-/// differently, so its indexes are not used.
+/// differently, so its indexes are not used. Builds between two versions share it, so it does not
+/// replace raising [`MAGIC`]'s.
 const WRITER: &str = env!("CARGO_PKG_VERSION");
 /// The seed of a saved index's checksum (FNV-1a of everything before it).
 const CHECK_SEED: u64 = 0xcbf2_9ce4_8422_2325;

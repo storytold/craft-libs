@@ -1569,6 +1569,44 @@ fn alike_program_streams_keep_their_own_index() {
     alike_files_keep_their_own_index("mpegts-index-store-alike-ps", [spread_program_frames(50, 0), spread_program_frames(50, 1800)]);
 }
 
+/// An index saved in the form before this one, from a scan that gave another offset to the first
+/// audio frame after a PES header split across two packets (they differ by the 9 bytes of the
+/// header in the second one): whole, and it fits the file, but the frame reads from another place.
+/// The file is scanned again and its index saved anew.
+#[test]
+fn an_index_saved_in_an_earlier_form_is_not_used() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x03, 0x1100)]);
+    let first = pes(0xC0, Some(3600), None, &mp2_frame(1), true);
+    mux.packet(0x1100, true, &first[..5]);
+    let mut rest = &first[5..];
+    while !rest.is_empty() {
+        let n = mux.packet(0x1100, false, rest);
+        rest = &rest[n..];
+    }
+    mux.pes(0x1100, &pes(0xC0, Some(7200), None, &mp2_frame(2), true));
+    let data = mux.out;
+    let mut file = open(&data).unwrap();
+    let scanned = format!("{file:?}");
+    file.streams[0].units[0].offset ^= 9;
+    let mut earlier = index_store::encode(&file, data.len() as u64).unwrap();
+    assert!(index_store::fits(&file, file.format, &data), "only the version tells");
+    earlier[..8].copy_from_slice(b"CMTSIX02");
+    earlier.truncate(earlier.len() - 8);
+    index_store::seal(&mut earlier);
+    let store = std::sync::Arc::new(CountingStore::new());
+    let registered = Registered::new(store.clone());
+    let versioned = Versioned(&data);
+    open(&versioned).unwrap();
+    store.change(|saved| *saved = earlier);
+    assert_eq!(format!("{:?}", open(&versioned).unwrap()), scanned);
+    assert_eq!(store.counts(), (2, 2));
+    assert_eq!(format!("{:?}", open(&versioned).unwrap()), scanned);
+    assert_eq!(store.counts(), (3, 2));
+    drop(registered);
+}
+
 /// A file written while it is read: `before` with content version 1 until a read reaches between
 /// its first and last 64 KiB, then `after` with content version 2.
 struct EditedWhileRead<'a> {

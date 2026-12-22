@@ -591,7 +591,8 @@ fn read_head<S: ByteSource + ?Sized>(src: &S) -> Result<(Vec<u8>, Format)> {
     Ok((head, format))
 }
 
-/// Build the index of a file of `format` by reading all of it.
+/// Build the index of a file of `format` by reading all of it. A change to what this gives for the
+/// same bytes raises the version of the saved form (`MAGIC` in [`index_store`]).
 fn scan<S: ByteSource + ?Sized>(src: &S, format: Format) -> Result<File> {
     match format {
         Format::Ts { packet_size, sync_offset } => ts::scan(src, packet_size, sync_offset),
