@@ -702,6 +702,7 @@ impl<S: Connection> Read for DeadlineReader<'_, S> {
     }
 }
 
+#[cfg(unix)]
 fn read_reply(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
     read_reply_within(stream, MAX_BODY)
 }
