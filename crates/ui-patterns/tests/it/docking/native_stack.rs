@@ -135,13 +135,21 @@ fn a_tab_dragged_from_one_palette_onto_another_joins_it_and_not_the_main_window_
 }
 
 /// A tab let go over the right palette's OS title bar, which lies outside its content and over the main window's dock,
-/// does not dock into the main window: the title bar covers the main window there.
+/// is not the main window's to handle: the title bar covers the main window there, so the tab neither docks into it nor
+/// floats again where it was let go. The palette it came from stays as it was.
 #[trial]
-fn a_tab_let_go_over_a_palettes_title_bar_does_not_dock_into_the_main_window_under_it() {
+fn a_tab_let_go_over_a_palettes_title_bar_does_not_reach_the_main_window_under_it() {
     let title = Rect::from_min_max(Pos2::new(RIGHT_AT.min.x, RIGHT_AT.min.y - 30.0), RIGHT_AT.max);
     let mut desk = Desk::with_right(framed(RIGHT_AT, title));
     let from = desk.tab_of(desk.left).center();
     let over = Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y - 15.0) - LEFT_AT.min.to_vec2();
+    let left_window = |desk: &Desk| {
+        let layout = desk.workspace.layout();
+        let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).map(|window| (window.id, window.rect)).collect();
+        holding
+    };
+    let before = left_window(&desk);
+    assert_eq!(before.len(), 1, "one palette holds the tab");
     desk.frame(vec![moved(from)]);
     desk.frame(vec![press(from)]);
     for step in 1..=4 {
@@ -152,6 +160,5 @@ fn a_tab_let_go_over_a_palettes_title_bar_does_not_dock_into_the_main_window_und
     for _ in 0..3 {
         desk.frame(vec![]);
     }
-    let layout = desk.workspace.layout();
-    assert!(layout.floating.iter().any(|window| window.contains(&LEFT)), "the tab stays in a palette, not docked into the main window: {:?}", layout);
+    assert_eq!(left_window(&desk), before, "the tab stays in its palette, which stays where it was");
 }

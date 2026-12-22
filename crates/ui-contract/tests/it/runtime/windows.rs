@@ -5245,6 +5245,79 @@ fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimi
     bed.frame(vec![]);
 }
 
+/// Which of two overlapping windows gets the pointer of a drag from a third: a window at the top native level covers one
+/// that is not there, whatever level put it there and whether the app opened it or it is the main window. Two windows
+/// at the same native level do not cover each other.
+#[trial]
+fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
+    let levels = [WindowLevel::Normal, WindowLevel::Palette, WindowLevel::AlwaysOnTop];
+    let top = |level| level != WindowLevel::Normal;
+    // The main window's level is set twice, so it follows the last one sent.
+    for before in levels {
+        for main in levels {
+            for tool in levels {
+                let (over_main, over_tool) = foreign_pointers(before, main, tool);
+                let case = format!("main window {before:?} then {main:?}, tool window {tool:?}");
+                assert_eq!(over_main, top(main) || !top(tool), "the main window gets the pointer: {case}");
+                assert_eq!(over_tool, top(tool) || !top(main), "the tool window gets the pointer: {case}");
+            }
+        }
+    }
+}
+
+/// Whether the main window, set to the level `before` and then `main`, and a window opened at the level `tool` over it
+/// each get the pointer of a drag from a palette beside them, at a point both hold.
+fn foreign_pointers(before: WindowLevel, main: WindowLevel, tool: WindowLevel) -> (bool, bool) {
+    let windows = Windows::with(InstallSpec::new(
+        ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux)),
+        Arc::new(FakeSystem::new()),
+    ));
+    let info =
+        |rect: Rect, focused| ViewportInfo { focused: Some(focused), inner_rect: Some(rect), outer_rect: Some(rect), ..ViewportInfo::default() };
+    let main_at = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+    let tool_at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(200.0));
+    let source_at = Rect::from_min_size(Pos2::new(600.0, 0.0), Vec2::splat(200.0));
+    windows.root_info(info(main_at, true));
+    let got = Cell::new((false, false));
+    let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
+    let frame = |set: Option<WindowLevel>| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            if let Some(level) = set {
+                WindowHost::of(ui.ctx()).act(ViewportId::ROOT, WindowAction::SetLevel(level));
+            }
+            Palette::new("tool", Some(WindowSpec::tool().level(tool))).show(ui, |_, _| {});
+            Palette::new("source", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                let source = ui.interact(ui.max_rect(), egui::Id::unique("drag source"), egui::Sense::drag());
+                if source.drag_started() {
+                    let env = craft_ui::runtime::env::Env::of(ui);
+                    let preview = craft_ui::runtime::drag::DragPreview::None;
+                    craft_ui::runtime::drag::start(ui.ctx(), source.id, &env.view(), Arc::new(7_u32), Vec::new(), preview);
+                }
+            });
+            let reaches = |window| craft_ui::runtime::drag::cross_window_pointer(ui.ctx(), window).is_some();
+            got.set((reaches(ViewportId::ROOT), reaches(ids.get().0)));
+        });
+        ids.set((builder_titled(&out, "tool").0, builder_titled(&out, "source").0));
+    };
+    frame(None);
+    let (tool_window, source) = ids.get();
+    windows.own_info(tool_window, info(tool_at, false));
+    windows.own_info(source, info(source_at, false));
+    for set in [None, Some(before), None, Some(main), None] {
+        frame(set);
+    }
+    let from = Pos2::new(100.0, 100.0);
+    let both = tool_at.center() - source_at.min.to_vec2();
+    for events in [vec![moved(from)], vec![press(from)], vec![moved(from - Vec2::splat(20.0))], vec![moved(both)], vec![]] {
+        if !events.is_empty() {
+            windows.send(source, events);
+        }
+        frame(None);
+    }
+    frame(None);
+    got.get()
+}
+
 /// The first wheel event in a lifted menu can arrive before the lift reports mouse movement.
 #[trial]
 fn a_wheel_reaching_a_lift_before_its_mouse_move_uses_the_menu_pointer() {

@@ -361,17 +361,16 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
             .any(|(window, _)| window != viewport && shown_palette_level(ctx, window) == Some(egui::WindowLevel::AlwaysOnTop))
 }
 
-/// Whether a palette window of the app stands over `viewport`'s at the desktop point `desktop`: a shown palette window
-/// at the top level holds the point and `viewport`'s is not one, so the point shows that palette and not `viewport`'s
-/// window. The palette holds the point anywhere on its window, title bar and frame included. A window opened from another
-/// (a popup or menu), `moved`, the window a drag moves, which the drop looks through, and a window that takes no pointer
-/// on the desktop ([`takes_desktop_pointer`]) are not counted. Two palettes have no order the app knows, so neither covers
-/// the other. A window that shows a layer of `viewport`'s above the palettes and holds the point and takes the pointer on
-/// the desktop shows `viewport`'s window there; one whose layer closed counts until the window leaves the listing, in the
-/// next frame.
+/// Whether a window of the app stands over `viewport`'s at the desktop point `desktop`: a window at the top level
+/// ([`at_top_level`]: a palette of the active app, say) holds the point and `viewport`'s is not at that level, so the
+/// point shows that window and not `viewport`'s. Two windows at the top level have no order the app knows, so neither
+/// covers the other. The window holds the point anywhere on it, title bar and frame included. A window opened from
+/// another (a popup or menu), `moved`, the window a drag moves, which the drop looks through, and a window that takes no
+/// pointer on the desktop ([`takes_desktop_pointer`]) are not counted. A window that shows a layer of `viewport`'s above
+/// the palettes and holds the point and takes the pointer on the desktop shows `viewport`'s window there; one whose layer
+/// closed counts until the window leaves the listing, in the next frame.
 pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, moved: Option<ViewportId>) -> bool {
-    let top = Some(egui::WindowLevel::AlwaysOnTop);
-    if shown_palette_level(ctx, viewport) == top {
+    if at_top_level(ctx, viewport) {
         return false;
     }
     let host = super::WindowHost::of(ctx);
@@ -388,10 +387,19 @@ pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, mov
         window != viewport
             && Some(window) != moved
             && takes_desktop_pointer(ctx, window, &listed)
-            && shown_palette_level(ctx, window) == top
+            && at_top_level(ctx, window)
             && PerViewport::<Record>::with_existing(ctx, window, |record| record.opener.is_none()).unwrap_or(false)
             && host.desktop_on(window, desktop)
     })
+}
+
+/// Whether `window` is shown at the level above every ordinary window, whatever [`WindowLevel`] put it there: the level
+/// it was last built at, or the one last sent to a window the app does not build (the root).
+fn at_top_level(ctx: &Context, window: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, window, |record| {
+        !record.is_hidden() && record.stood_at.or(record.told_level) == Some(egui::WindowLevel::AlwaysOnTop)
+    })
+    .unwrap_or(false)
 }
 
 /// Whether `window`, which the root's input lists with the facts `listed`, shows on the desktop and takes the pointer
