@@ -4,14 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-svg: `simple_css` keeps the rule after `@import` and ranks an id above classes
-
-- A rule right after an at-rule that ends at a semicolon (`@import url(…);`, `@charset "utf-8";`) is no longer read as
-  part of the at-rule, so `.a` in `@import "x.css"; .a{fill:red}` now applies. A sheet that loads a web font with
-  `@import` starts that way.
-- Specificity compares the id, class and type counts in that order, so an id selector outranks any number of classes
-  (part of #5044).
-
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -1298,6 +1290,14 @@ Breaking (migrate as shown):
 - The native header now uses format version 2. This pre-release format supersedes the earlier
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
+
+### craft-svg: `simple_css` keeps the rule after `@import` and ranks an id above classes
+
+- A rule right after an at-rule that ends at a semicolon (`@import url(…);`, `@charset "utf-8";`) is no longer read as
+  part of the at-rule, so `.a` in `@import "x.css"; .a{fill:red}` now applies. A sheet that loads a web font with
+  `@import` starts that way.
+- Specificity compares the id, class and type counts in that order, so an id selector outranks any number of classes
+  (part of #5044).
 
 ### mesh-ops
 
