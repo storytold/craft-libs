@@ -1100,6 +1100,82 @@ fn a_font_store_inside_a_system_folder_hides_its_working_folders() {
     assert_eq!(cat.families()[..], ["Kept Sans", "Mine Sans"]);
 }
 
+/// A family installed in a font store inside a system folder is a store change, also in a store folder that a system
+/// folder's link reaches before the store does. A system folder that a link in the store leads to is not the store's.
+#[cfg(unix)]
+#[test]
+fn a_font_store_inside_a_system_folder_reports_its_changes() {
+    let root = temp("nested-store-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = system.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&system.join("aside/Aside-Regular.ttf"), font(&spec("Aside Sans", "Regular", 400)));
+    std::os::unix::fs::symlink(store.join("ofl"), system.join("alias")).unwrap();
+    std::os::unix::fs::symlink(system.join("aside"), store.join("link")).unwrap();
+    let cat = Catalog::new(FontEnv { font_store: Some(store.clone()), ..linux_env(&root) }).with_font_service(false);
+    cat.rescan();
+    assert!(!cat.store_changed());
+
+    let mark = |folder: &Path| {
+        let was = std::fs::metadata(folder).unwrap().modified().unwrap();
+        write(&folder.join("new/New-Regular.ttf"), font(&spec("New Sans", "Regular", 400)));
+        std::fs::File::open(folder).unwrap().set_modified(was + Duration::from_secs(2)).unwrap();
+    };
+    mark(&system);
+    mark(&system.join("aside"));
+    assert!(!cat.store_changed(), "a change beside the store is not the store's");
+    mark(&store.join("ofl"));
+    assert!(cat.store_changed());
+}
+
+/// The font store's working folders stay out of the scan when a link in a system folder leads into them, and when a
+/// lister names a file in them.
+#[cfg(unix)]
+#[test]
+fn links_into_the_font_stores_working_folders_are_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let root = temp("links-into-working-folders");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = root.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Folder-Regular.ttf"), font(&spec("Folder Sans", "Regular", 400)));
+    write(&store.join(".removing/2-0/deep/Deep-Regular.ttf"), font(&spec("Deep Sans", "Regular", 400)));
+    write(&store.join(".staging/1-1/File-Regular.ttf"), font(&spec("File Sans", "Regular", 400)));
+    std::fs::create_dir_all(&system).unwrap();
+    symlink(store.join(".removing"), system.join("folder")).unwrap();
+    symlink(store.join(".removing/2-0/deep"), system.join("deep")).unwrap();
+    symlink(store.join(".staging/1-1/File-Regular.ttf"), system.join("File-Regular.ttf")).unwrap();
+    let named = system.join("folder/1-0/Folder-Regular.ttf");
+    let env = FontEnv { font_store: Some(store), ..linux_env(&root) };
+    let cat = Catalog::new(env).with_font_service(false).with_lister(Arc::new(move || vec![named.clone()]));
+    cat.rescan();
+    assert_eq!(cat.families()[..], ["Kept Sans"]);
+}
+
+/// A font store created after the scan started is recognized when its path leads through a link.
+#[cfg(unix)]
+#[test]
+fn a_font_store_created_during_the_scan_is_recognized_through_a_link() {
+    use crate::catalog::Walk;
+
+    let root = temp("store-created-during-scan");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("fonts");
+    write(&system.join("a/First-Regular.ttf"), b"not read by the walk");
+    std::os::unix::fs::symlink(&system, root.join("linked")).unwrap();
+    let mut walk = Walk::new(false, Some(root.join("linked/store")));
+    walk.dir(&system.join("a"), Source::System, 0, false, false);
+
+    write(&system.join("store/ofl/Kept-Regular.ttf"), b"not read by the walk");
+    write(&system.join("store/.removing/1-0/Removed-Regular.ttf"), b"not read by the walk");
+    walk.dir(&system, Source::System, 0, false, false);
+    let names: Vec<_> = walk.files.iter().filter_map(|(path, ..)| path.file_name()?.to_str()).collect();
+    assert_eq!(names, ["First-Regular.ttf", "Kept-Regular.ttf"]);
+}
+
 #[test]
 fn a_font_store_install_shows_in_the_change_list() {
     let root = temp("store-watch");
