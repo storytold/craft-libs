@@ -49,7 +49,7 @@ craft_ui::words! {
         /// The Synchronize window's button that unticks every group.
         check_none: "rawDevelop.checkNone" = "Check None";
         /// The Subset list of the Synchronize and Copy Edit Settings windows.
-        subset: "rawDevelop.subset" = "Subset";
+        subset: "rawDevelop.subset" = "Subset:";
         /// The Subset entry that ticks every group.
         subset_all: "rawDevelop.subsetAll" = "All";
         /// The Subset entry that ticks the groups the shown raw has edits in.
@@ -68,6 +68,8 @@ craft_ui::words! {
         copied: "rawDevelop.copied" = "Edit settings copied";
         /// The Profile group.
         group_profile: "rawDevelop.groupProfile" = "Profile";
+        /// The White Balance entry of the Subset list.
+        group_white_balance: "rawDevelop.groupWhiteBalance" = "White Balance";
         /// The High Dynamic Range group.
         group_hdr: "rawDevelop.groupHdr" = "High Dynamic Range";
         /// The Optics group.

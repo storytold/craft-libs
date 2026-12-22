@@ -16,6 +16,7 @@ use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _,
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Divider, Text};
+use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
@@ -189,6 +190,8 @@ enum Subset {
     Modified,
     Default,
     None,
+    /// Only temperature and tint, which have no row of their own.
+    WhiteBalance,
     /// Only the row at this place of [`ROWS`].
     Row(usize),
     /// Any other pick of check boxes.
@@ -203,6 +206,7 @@ impl Subset {
             Subset::All | Subset::Default => Some(all_fields()),
             Subset::Modified => Some(modified_fields(source, defaults)),
             Subset::None => Some(Fields::new()),
+            Subset::WhiteBalance => Some(group_fields(SettingsGroup::WhiteBalance).iter().copied().collect()),
             Subset::Row(at) => ROWS.get(at).map(|row| row.fields().collect()),
             Subset::Custom => None,
         }
@@ -211,7 +215,7 @@ impl Subset {
     /// The entry `chosen` matches, in the list's order; Custom Subset when none does.
     fn of(chosen: &Fields, shown: Shown<'_>) -> Subset {
         // None before Modified, so a pick of nothing on an unedited raw reads as None.
-        let mut named = [Subset::All, Subset::None, Subset::Modified].into_iter().chain((0..ROWS.len()).map(Subset::Row));
+        let mut named = [Subset::All, Subset::None, Subset::Modified, Subset::WhiteBalance].into_iter().chain((0..ROWS.len()).map(Subset::Row));
         named.find(|subset| subset.fields(shown).as_ref() == Some(chosen)).unwrap_or(Subset::Custom)
     }
 }
@@ -231,12 +235,14 @@ pub(super) struct Picking {
     pub(super) purpose: Purpose,
     pub(super) chosen: Fields,
     light_open: bool,
+    /// The Subset entry last picked, shown while the ticks still match it: several entries can tick the same groups.
+    subset: Subset,
 }
 
 impl Picking {
     /// The window for `purpose`, with every group that has settings ticked.
     pub(super) fn new(purpose: Purpose) -> Self {
-        Picking { purpose, chosen: all_fields(), light_open: false }
+        Picking { purpose, chosen: all_fields(), light_open: false, subset: Subset::Default }
     }
 }
 
@@ -263,7 +269,8 @@ pub(super) fn show_picker(ui: &mut Ui, picking: &mut Picking, source: Shown<'_>,
     }
     let mut open = true;
     let shown = Dialog::new(title).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
-        let subset = Subset::of(&picking.chosen, source);
+        let kept = picking.subset.fields(source).is_some_and(|fields| fields == picking.chosen);
+        let subset = if kept { picking.subset } else { Subset::of(&picking.chosen, source) };
         let mut entries = vec![
             Entry::new(Subset::All, words.subset_all.clone()),
             Entry::new(Subset::Modified, words.subset_modified.clone()),
@@ -273,10 +280,20 @@ pub(super) fn show_picker(ui: &mut Ui, picking: &mut Picking, source: Shown<'_>,
         entries.extend(
             ROWS.iter().enumerate().map(|(at, row)| Entry::new(Subset::Row(at), (row.word)(words).clone()).enabled(row.fields().next().is_some())),
         );
+        // White Balance stands between High Dynamic Range and Light.
+        if let Some(light) = ROWS.iter().position(|row| row.groups == [SettingsGroup::Light]) {
+            let at = entries.iter().position(|entry| entry.value() == Some(&Subset::Row(light))).unwrap_or(entries.len());
+            entries.insert(at, Entry::new(Subset::WhiteBalance, words.group_white_balance.clone()));
+        }
         entries.push(Entry::new(Subset::Custom, words.subset_custom.clone()));
-        let picked = Select::new(words.subset.clone(), Bind::given(subset), &entries).show(ui).events;
-        if let Some(fields) = picked.value().and_then(|subset| subset.fields(source)) {
+        let field =
+            Field::new(words.subset.clone()).show(ui, |ui, _| Select::new(words.subset.clone(), Bind::given(subset), &entries).show(ui).events);
+        let picked = field.inner;
+        if let Some(&picked) = picked.as_ref().and_then(|events| events.value())
+            && let Some(fields) = picked.fields(source)
+        {
             picking.chosen = fields;
+            picking.subset = picked;
         }
         Stack::new().label(words.groups.clone()).show(ui, |ui, _| {
             for row in ROWS {
@@ -328,7 +345,10 @@ pub(super) fn show_picker(ui: &mut Ui, picking: &mut Picking, source: Shown<'_>,
         });
     });
     match shown.output.picked {
-        Some(2) if sync => picking.chosen = all_fields(),
+        Some(2) if sync => {
+            picking.chosen = all_fields();
+            picking.subset = Subset::All;
+        }
         Some(3) if sync => picking.chosen.clear(),
         _ => {}
     }
