@@ -1561,9 +1561,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if let Some(proposal) = accepted_name.or_else(|| editor.submitted.then_some(self.renaming.draft.as_str()))
                 && let Some(message) = comp.rename_problem(key, proposal)
             {
+                self.renaming.proposed = self.renaming.original.as_deref() != Some(proposal);
                 self.renaming.draft = proposal.to_owned();
                 self.renaming.focused = false;
                 self.refocus = false;
+                let message = Env::of(row_ui).view().resolve(&message);
                 crate::runtime::access::announce(ctx, message.as_str(), crate::contract::Politeness::Polite);
                 editor.response.show_tooltip_text(message.as_str());
                 focus::request_now(ctx, focus::FocusTarget::Id(editor.response.id));
@@ -1577,7 +1579,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 && focus::is_focused(ctx, editor.response.id)
                 && let Some(message) = comp.rename_problem(key, &self.renaming.draft)
             {
-                editor.response.show_tooltip_text(message.as_str());
+                editor.response.show_tooltip_text(Env::of(row_ui).view().resolve(&message).as_str());
             }
             // A pass that only measures keeps no focus, so it neither opens nor ends the hold.
             let real = !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx);
