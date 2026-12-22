@@ -298,7 +298,7 @@ fn an_end_region_with_a_rule_has_a_line_along_its_edge_toward_the_body() {
 
 /// The rules between the regions (above and under the header, over the footer, before the end region) each take a
 /// band of their own: no rule shares a pixel with the header's, body's, footer's or end region's content, at 1x or 2x,
-/// and a rule is as wide in physical pixels at 2x as at 1x.
+/// and a rule is one physical pixel wide at both.
 #[trial]
 fn region_rules_take_their_own_band_at_every_scale() {
     use craft_ui::contract::EndRegion;
@@ -357,7 +357,8 @@ fn region_rules_take_their_own_band_at_every_scale() {
     let (one, two) = (rules_at(1.0), rules_at(2.0));
     assert!(one.len() >= 4 && two.len() == one.len(), "the four rules draw at both scales: {} and {}", one.len(), two.len());
     for ((_, at_one), (_, at_two)) in one.iter().zip(&two) {
-        assert!((at_one - at_two).abs() < 1e-3, "a rule is {at_one} px wide at 1x and {at_two} px at 2x");
+        let one_pixel = |width: &f32| (width - 1.0).abs() < 1e-3;
+        assert!(one_pixel(at_one) && one_pixel(at_two), "a rule is {at_one} px wide at 1x and {at_two} px at 2x");
     }
 }
 
@@ -410,6 +411,7 @@ fn a_windows_header_rule_takes_the_band_its_window_paints() {
         ("its scale alone", 2.0, None, Some(1.0)),
         ("its scale alone", 1.0, None, Some(2.0)),
         ("its place alone", 1.0, at, None),
+        ("its place alone", 2.0, at, None),
     ];
     let off: Vec<String> = reports
         .into_iter()
