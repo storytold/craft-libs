@@ -840,6 +840,8 @@ fn an_area_without_a_place_is_skipped_and_an_infinite_one_is_cut() {
     for broken in [area(NAN, 0.0, 90.0, 90.0), area(0.0, NAN, 90.0, 90.0), area(0.0, 0.0, NAN, 90.0), area(0.0, 0.0, 90.0, NAN)] {
         cases.push((format!("overflow {broken:?}"), sheet(LETTER).overflow(vec![broken]), false, false));
         cases.push((format!("slug {broken:?}"), sheet(LETTER).slugs(vec![broken]), false, false));
+        cases.push((format!("border {broken:?}"), sheet(LETTER).borders(vec![broken]), false, false));
+        cases.push((format!("outline {broken:?}"), sheet(LETTER).outlines(vec![broken]), false, false));
         cases.push((format!("printable {broken:?}"), sheet(LETTER).printable(broken).hatch_unprintable(true), false, false));
         let known = area(0.0, 0.0, 90.0, 90.0);
         cases.push((format!("overflow {broken:?} beside a known one"), sheet(LETTER).overflow(vec![broken, known]), true, false));
@@ -848,8 +850,14 @@ fn an_area_without_a_place_is_skipped_and_an_infinite_one_is_cut() {
     let whole = area(-FAR, -FAR, FAR, FAR);
     cases.push(("infinite overflow".to_owned(), sheet(LETTER).overflow(vec![whole]), true, true));
     cases.push(("half infinite overflow".to_owned(), sheet(LETTER).overflow(vec![area(300.0, 300.0, FAR, FAR)]), true, true));
-    cases.push(("infinite slug".to_owned(), sheet(LETTER).slugs(vec![whole]), false, false));
-    cases.push(("infinite printable area".to_owned(), sheet(LETTER).printable(whole).hatch_unprintable(true), false, false));
+    for (kind, area) in [("infinite", whole), ("half infinite", area(300.0, 300.0, FAR, FAR)), ("no", Rect::NOTHING)] {
+        cases.push((format!("{kind} border"), sheet(LETTER).borders(vec![area]), false, false));
+        cases.push((format!("{kind} outline"), sheet(LETTER).outlines(vec![area]), false, false));
+        cases.push((format!("{kind} slug"), sheet(LETTER).slugs(vec![area]), false, false));
+        cases.push((format!("{kind} printable area"), sheet(LETTER).printable(area), false, false));
+    }
+    cases.push(("no overflow".to_owned(), sheet(LETTER).overflow(vec![Rect::NOTHING]), false, false));
+    cases.push(("infinite printable area, hatched outside".to_owned(), sheet(LETTER).printable(whole).hatch_unprintable(true), false, false));
 
     let case = Rc::new(RefCell::new((sheet(LETTER), PrintPreviewView::Standard)));
     let shown = Rc::clone(&case);
@@ -1264,6 +1272,43 @@ fn the_settings_mode_holds_its_ok_for_the_app() {
     fixture.settle();
     let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted OK closes the dialog");
     assert_eq!(answer.finish, PrintFinish::Done);
+}
+
+/// A printable area that misses the paper leaves all of it unprintable: the whole paper is hatched, and the Paper view has
+/// no margin to measure and outlines no area on the paper.
+#[trial]
+fn a_printable_area_off_the_paper_leaves_none_on_it() {
+    let beside = Rect::from_min_max(pos2(700.0, 100.0), pos2(900.0, 300.0));
+    let show = |printable: Option<Rect>| {
+        let mut settings = Settings::default();
+        let mut fields = DialogFields::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).hatch_unprintable(true);
+            let sheet = if let Some(area) = printable { sheet.printable(area) } else { sheet };
+            let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+            let _ = dialog.sheet(&sheet).preview_view(Bind::given(PrintPreviewView::Paper)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        fixture
+    };
+    // The hatch aside, the view paints what it paints with no printable area at all.
+    let unhatched = |fixture: &mut Fixture| {
+        let (all, hatch) = (fixture.frame_shapes().len(), hatch(fixture).len());
+        (all - hatch, hatch)
+    };
+    let (plain, none) = unhatched(&mut show(None));
+    assert_eq!(none, 0, "nothing is hatched without a printable area");
+    for area in [Rect::NOTHING, beside] {
+        let mut fixture = show(Some(area));
+        let (rest, hatched) = unhatched(&mut fixture);
+        assert!(hatched > 0, "{area:?}: the paper is hatched");
+        assert_eq!(rest, plain, "{area:?}: and no area is outlined on it");
+        for margin in ["Left", "Right", "Top", "Bottom"] {
+            let named = fixture.tree().keys().into_iter().any(|key| fixture.tree().name_of(key).is_some_and(|name| name.starts_with(margin)));
+            assert!(!named, "{area:?}: no {margin} margin is read out");
+        }
+    }
 }
 
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that

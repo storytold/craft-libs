@@ -682,10 +682,10 @@ impl Placement {
         Rect::from_min_size(self.point(paper.min), paper.size() * self.scale)
     }
 
-    /// The screen rect of `area`, which may be infinite: each corner is placed by itself, as an infinite size has no
-    /// corner to add to.
+    /// The screen rect of `area`, which may be infinite: each corner of such an area is placed by itself, as an infinite
+    /// size has no corner to add to.
     fn area(self, area: Rect) -> Rect {
-        Rect::from_min_max(self.point(area.min), self.point(area.max))
+        if area.is_finite() { self.rect(area) } else { Rect::from_min_max(self.point(area.min), self.point(area.max)) }
     }
 
     /// The screen point of `at`, a point in paper points.
@@ -986,7 +986,10 @@ impl<'a> PrintPreview<'a> {
             if sheet.hatch_unprintable {
                 views::paint_unprintable(painter, paper, place.area(printable), style.hatch, style.unprintable);
             }
-            outline(painter, RuleKind::Grid, place.area(printable).intersect(paper));
+            let seen = place.area(printable).intersect(paper);
+            if seen.is_positive() {
+                outline(painter, RuleKind::Grid, seen);
+            }
         }
         outline(painter, RuleKind::Edge, paper);
     }
@@ -1209,20 +1212,22 @@ impl Component for PrintPreview<'_> {
         self.paint_areas(&painter, style, place, paper);
         let rule = |kind: RuleKind, from: Pos2, to: Pos2| painter.with_draw(|draw| draw.rule(kind, from, to));
         let outline = |kind: RuleKind, rect: Rect| outline(&painter, kind, rect);
-        for border in &sheet.borders {
-            outline(RuleKind::Edge, place.rect(*border));
+        // An infinite area has only the edges it ends at.
+        let outline_area = |kind: RuleKind, area: Rect| match place.area(area) {
+            area if area.is_finite() => outline(kind, area),
+            area => views::edges_within(area, cx.rect).into_iter().for_each(|[from, to]| rule(kind, from, to)),
+        };
+        for border in known(&sheet.borders) {
+            outline_area(RuleKind::Edge, border);
         }
         for [from, to] in &sheet.cuts {
             rule(RuleKind::Grid, place.point(*from), place.point(*to));
         }
-        match sheet.printable_area() {
-            Some(area) if area.is_finite() => outline(RuleKind::Grid, place.rect(area)),
-            // Only the edges it has.
-            Some(area) => views::edges_within(place.area(area), cx.rect).into_iter().for_each(|[from, to]| rule(RuleKind::Grid, from, to)),
-            None => {}
+        if let Some(area) = sheet.printable_area() {
+            outline_area(RuleKind::Grid, area);
         }
-        for sheet_outline in &sheet.outlines {
-            outline(RuleKind::Grid, place.rect(*sheet_outline));
+        for sheet_outline in known(&sheet.outlines) {
+            outline_area(RuleKind::Grid, sheet_outline);
         }
         outline(RuleKind::Edge, paper);
         let Some(image) = marked else { return };
