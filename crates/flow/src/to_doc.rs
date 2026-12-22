@@ -204,14 +204,14 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
         // An outline level apart from its heading style's.
         out.outline_level = x.outline_level.map(|l| l.min(8)).or(out.outline_level);
     }
-    // Tab stops a format gives the paragraph itself: finite, on the page, at most 128 (an ODT list
+    // Tab stops a format gives the paragraph itself: finite, on the page, at most 129 (an ODT list
     // repeats inherited stops; its reader then keeps at most 64 of the paragraph's own).
     if let Some(tabs) = p.extra.as_ref().and_then(|x| x.tabs.as_ref()) {
         let tabs: Vec<_> = tabs
             .iter()
             .filter(|t| t.pos.is_finite())
             .map(|t| craft_wordmodel::props::TabStop { pos: t.pos.clamp(-1584.0, 1584.0), ..*t })
-            .take(128)
+            .take(129)
             .collect();
         out.tabs = Some(tabs);
     }

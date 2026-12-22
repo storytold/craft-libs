@@ -151,7 +151,7 @@ fn a_stop_added_to_a_full_inherited_list_survives_reopening() {
             ..Default::default()
         });
     };
-    // Two styles fill the 128 stops of one list, so the added stop is one too many.
+    // Two styles give 128 stops: with the added one the list is as long as the reader takes.
     upsert(&mut d, "Half", "Normal", (1..=64).map(|i| stop(i as f32 * 10.0)).collect());
     upsert(&mut d, "Full", "Half", (1..=64).map(|i| stop(i as f32 * 10.0 - 5.0)).collect());
     upsert(&mut d, "More", "Full", vec![stop(650.0)]);
@@ -168,7 +168,7 @@ fn a_stop_added_to_a_full_inherited_list_survives_reopening() {
         d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
         for (i, style) in ["Full", "More"].iter().enumerate() {
             let resolved = d.styles.resolve_para(&d.body[i].as_para().unwrap().props).tabs;
-            assert!(resolved.len() <= 128, "{style}: {}", resolved.len());
+            assert_eq!(resolved.len(), 129, "{style}");
             assert!(resolved.iter().any(|t| (t.pos - 650.0).abs() < 0.5), "{style} lost the added stop");
             assert!(resolved.iter().any(|t| (t.pos - 10.0).abs() < 0.5), "{style} lost its first inherited stop");
         }
@@ -227,6 +227,44 @@ fn a_full_inherited_list_and_the_stops_added_to_it_come_back_whole() {
             d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
             assert_eq!(resolved(&d).iter().map(rounded).collect::<Vec<_>>(), made);
         }
+    }
+}
+
+#[test]
+fn a_list_longer_than_the_reader_takes_comes_back_whole() {
+    let stop = |i: i32| TabStop { pos: i as f32 * 5.0, align: TabAlign::Left, leader: TabLeader::None };
+    let full = |from: i32| (from..from + 64).map(stop).collect::<Vec<_>>();
+    // Three styles that add 64 stops each. A paragraph and a child style add one to the stops of
+    // two of them; over all three they clear 63 and add one. The last paragraph changes nothing.
+    let edits: Vec<_> = (1..64).map(|i| TabStop { align: TabAlign::Clear, ..stop(i) }).chain([stop(193)]).collect();
+    let styles = [
+        ("One", "Normal", full(1)),
+        ("Two", "One", full(65)),
+        ("Three", "Two", full(129)),
+        ("TwoMore", "Two", vec![stop(129)]),
+        ("ThreeEdited", "Three", edits.clone()),
+    ];
+    let paras = [("Two", vec![stop(129)]), ("TwoMore", vec![]), ("Three", edits), ("ThreeEdited", vec![]), ("Three", vec![])];
+    let mut d = styled(&styles, &paras, None);
+    let made = resolved(&d);
+    assert_eq!(made.iter().map(Vec::len).collect::<Vec<_>>(), [129, 129, 130, 130, 192]);
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        assert_eq!(resolved(&d), made);
+    }
+}
+
+#[test]
+fn a_long_list_starts_with_the_edited_stops() {
+    // An older build keeps the first 64 stops of a list and inherits the rest.
+    let stop = |i: i32| TabStop { pos: i as f32 * 10.0, align: TabAlign::Left, leader: TabLeader::None };
+    let full = |from: i32| (from..from + 64).map(stop).collect::<Vec<_>>();
+    let d = styled(&[("Full", "Normal", full(1)), ("Fuller", "Full", full(65))], &[("Full", full(65)), ("Fuller", vec![])], None);
+    let bytes = crate::text::tests::export_model(&d).unwrap();
+    for xml in [crate::text::tests::content_of(&bytes), crate::text::tests::styles_of(&bytes)] {
+        let list = xml.split("<style:tab-stops>").find(|l| l.contains(r#""1280pt""#)).unwrap();
+        let first = list.split(r#"style:position=""#).skip(1).take(64).map(|p| p.split("pt").next().unwrap().parse::<f32>().unwrap());
+        assert_eq!(first.collect::<Vec<_>>(), full(65).iter().map(|t| t.pos).collect::<Vec<_>>());
     }
 }
 

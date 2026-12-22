@@ -260,19 +260,26 @@ fn custom_styles(blocks: &mut [FBlock], styles: &Styles, odt: Vec<String>) -> (V
 /// An explicit `style:tab-stops` (ODF 1.3 §17.7) replaces the whole list, even when empty.
 /// The model merges by position instead. Cancel only stops missing from the replacement, in
 /// margin coordinates. A list longer than a paragraph or style keeps of its own repeats stops of
-/// `style`: leave those inherited.
-fn replace_tabs(styles: &craft_wordmodel::styles::StyleSheet, style: Option<&str>, tabs: &mut Vec<craft_wordmodel::props::TabStop>) {
-    use super::styles::MAX_OWN_TABS;
-    use craft_wordmodel::props::{ParaProps, TAB_POS_EPS, TabAlign, TabStop};
-    let base = styles.resolve_para(&ParaProps { style: style.map(Into::into), ..Default::default() }).tabs;
+/// its style, `base` ([`stops_of`]): leave those inherited.
+fn replace_tabs(base: &[craft_wordmodel::props::TabStop], tabs: &mut Vec<craft_wordmodel::props::TabStop>) {
+    use super::styles::{MAX_OWN_TABS, MAX_TABS};
+    use craft_wordmodel::props::{TAB_POS_EPS, TabAlign, TabStop};
     let same = |a: &TabStop, b: &TabStop| (a.pos - b.pos).abs() < TAB_POS_EPS;
-    let mut missing = base.clone();
-    missing.retain(|stop| !tabs.iter().any(|t| same(t, stop)));
+    // A list of `MAX_TABS` stops may go on in the file. Inherited stops after its last one stay,
+    // though the file may clear some of them.
+    let end = tabs.last().filter(|_| tabs.len() >= MAX_TABS).map_or(f32::INFINITY, |t| t.pos);
+    let mut missing = base.to_vec();
+    missing.retain(|stop| stop.pos < end && !tabs.iter().any(|t| same(t, stop)));
     if tabs.len() > MAX_OWN_TABS {
         tabs.retain(|t| !base.iter().any(|stop| same(t, stop) && (t.align, t.leader) == (stop.align, stop.leader)));
         tabs.truncate(MAX_OWN_TABS);
     }
     tabs.extend(missing.iter().map(|stop| TabStop { pos: stop.pos, align: TabAlign::Clear, leader: Default::default() }));
+}
+
+/// The tab stops that paragraph style `style` (Normal without one) gives.
+fn stops_of(styles: &craft_wordmodel::styles::StyleSheet, style: Option<&str>) -> Vec<craft_wordmodel::props::TabStop> {
+    styles.resolve_para(&craft_wordmodel::props::ParaProps { style: style.map(Into::into), ..Default::default() }).tabs
 }
 
 /// Add the custom styles `named` (ODF names `odt`, parents first) to the document: each with its
@@ -313,7 +320,7 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
                         t.pos = (t.pos + indent).clamp(-1584.0, 1584.0);
                     }
                 }
-                replace_tabs(&doc.styles, Some(&based_on), &mut tabs);
+                replace_tabs(&stops_of(&doc.styles, Some(&based_on)), &mut tabs);
                 tabs
             }),
             contextual_spacing: look.contextual,
@@ -1169,11 +1176,14 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     doc.last_section = last;
     page_parts::add(&mut doc, parts);
     // All stories and their styles are now present. Add cancellations after the flow reader's
-    // limit on real stops, so a full replacement list cannot crowd out its clears.
+    // limit on real stops, so a full replacement list cannot crowd out its clears. Each style's
+    // stops are looked up once, however many paragraphs name it.
+    let mut inherited = HashMap::new();
     for blocks in std::iter::once(&mut doc.body).chain(doc.parts.values_mut().map(|part| &mut part.blocks)) {
         each_body_para(blocks, 0, &mut |p| {
             if let Some(tabs) = &mut p.props.tabs {
-                replace_tabs(&doc.styles, p.props.style.as_deref(), tabs);
+                let base = inherited.entry(p.props.style.clone()).or_insert_with_key(|style| stops_of(&doc.styles, style.as_deref()));
+                replace_tabs(base, tabs);
             }
         });
     }

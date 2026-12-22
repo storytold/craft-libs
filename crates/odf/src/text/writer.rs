@@ -227,20 +227,12 @@ pub(super) fn style_tabs(
         stops.extend_from_slice(direct);
         stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     }
-    // The reader keeps at most `MAX_TABS` stops of a list, the first ones: the stops past that
-    // would be lost on reopening. Leave out inherited stops from the far end instead, so the
-    // edited ones survive; the omitted ones read back as cleared and the file stays stable.
-    let written = |t: &craft_wordmodel::props::TabStop| t.pos.is_finite() && !matches!(t.align, TabAlign::Bar | TabAlign::Clear);
+    // A reader keeps the first stops of a long list (`MAX_TABS` here, 64 in older builds) and
+    // inherits the rest, so write the edited stops first, then the inherited ones.
     let edited =
         |t: &craft_wordmodel::props::TabStop| direct.iter().map(|a| a.pos).chain(own.iter().copied()).any(|pos| (pos - t.pos).abs() < TAB_POS_EPS);
-    let mut over = stops.iter().filter(|t| written(t)).count().saturating_sub(super::styles::MAX_TABS);
-    let mut i = stops.len();
-    while over > 0 && i > 0 {
-        i -= 1;
-        if written(&stops[i]) && !edited(&stops[i]) {
-            stops.remove(i);
-            over -= 1;
-        }
+    if stops.iter().filter(|t| t.align != TabAlign::Clear).count() > super::styles::MAX_OWN_TABS {
+        stops.sort_by_cached_key(|t| !edited(t));
     }
     tab_stops(&stops)
 }
