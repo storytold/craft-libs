@@ -99,10 +99,10 @@ struct Rig {
 /// Two tall rows, the open Bass and the locked Drums, over the short, locked Keys, under `HeaderLayout::NameAbove`,
 /// in a `TimelineView` whose Alt wheel is `alt_wheel`.
 fn rows(alt_wheel: AltWheel) -> Rig {
-    header_rows(alt_wheel, "Bass", HEADER_LEAST)
+    header_rows(alt_wheel, "Bass", HEADER_LEAST, false)
 }
 
-fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32) -> Rig {
+fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_action: bool) -> Rig {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let rerun = Rc::new(Cell::new(false));
     let view = RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
@@ -112,6 +112,7 @@ fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32) -> Rig {
         let tall = sizes.least * TALL_LINES;
         let tracks = [musical(BASS, name, tall, false), musical(DRUMS, "Drums", tall, true), musical(KEYS, "Keys", sizes.least, true)];
         let header = HeaderColumns::measure(ui, &tracks, None, least).for_tracks(&tracks);
+        let header = if leading_action { header.first_action_at_start() } else { header };
         let words = Env::of(ui).words::<TimelineWords>();
         let mut view = view.borrow_mut();
         let held = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(END_SECONDS))
@@ -258,7 +259,7 @@ fn the_name_role_sizes_the_header_and_the_painted_name_together() {
     use craft_ui::style::TypeRole;
 
     let name = "Main ensemble and room microphones";
-    let mut rig = header_rows(AltWheel::Zoom, name, 0.0);
+    let mut rig = header_rows(AltWheel::Zoom, name, 0.0, false);
     let widths = |rig: &Rig| {
         let hit = rig.name(name).rect;
         let text = rig.fixture.texts().iter().find(|run| run.text == name && !run.elided).expect("the whole track name");
@@ -456,4 +457,27 @@ fn a_plain_wheel_over_a_pane_row_still_scrolls_the_stack() {
     assert!(rig.height_steps().is_empty(), "the plain wheel is no height turn: {:?}", rig.height_steps());
     let after = rig.seen.borrow().rows.iter().find(|(key, ..)| *key == BASS).map(|(_, rect, _)| *rect);
     assert!(after.is_none_or(|after| after.top() < before.top()), "the stack scrolled down: {before:?} to {after:?}");
+}
+
+#[trial]
+fn a_leading_track_menu_leaves_the_arm_switch_and_lane_in_place() {
+    let normal = rows(AltWheel::Zoom);
+    let mut split = header_rows(AltWheel::Zoom, "Bass", HEADER_LEAST, true);
+    for (track, name) in [(BASS, "Bass"), (DRUMS, "Drums")] {
+        let row = split.row(track);
+        let button = split.in_row(MORE_LABEL, row).expect("the tall row shows its menu").rect;
+        let title = split.name(name).rect;
+        assert_eq!(title, normal.name(name).rect);
+        assert!(button.top() + SLACK >= title.bottom());
+        assert!(button.right() <= split.cell(track, &stack::LOCK).left() + SLACK);
+        assert_eq!(
+            split.in_row(ARM_LABEL, row).expect("Arm beside the leading menu").rect,
+            normal.in_row(ARM_LABEL, normal.row(track)).expect("Arm in the default layout").rect
+        );
+        assert_eq!(split.cell(track, &stack::LANE), normal.cell(track, &stack::LANE));
+        split.clear();
+        split.fixture.click_at(button.center()).settle();
+        assert!(split.seen.borrow().events.iter().any(|(id, event)| *id == track && matches!(event.action, Some((MORE, _, false)))));
+    }
+    assert!(split.in_row(MORE_LABEL, split.row(KEYS)).is_none());
 }

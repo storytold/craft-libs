@@ -279,8 +279,10 @@ pub struct HeaderColumns {
     pub spread: f32,
     /// How the headers lay out the name and the targeting switch.
     pub layout: HeaderLayout,
-    /// The host's action columns after the switches, one for each id some track has.
+    /// The host's action columns, one for each id some track has.
     pub actions: Vec<ActionId>,
+    /// Put the first action before the name column on the lower of two header lines.
+    leading_action: bool,
     /// The host's own automation part for a switch column's cells ([`Timeline::switch_parts`](super::Timeline::switch_parts));
     /// a column not named here keys its cells by its column key.
     pub switch_parts: Vec<(ColumnKey, &'static str)>,
@@ -393,8 +395,20 @@ impl HeaderColumns {
             Vec::new()
         };
         let spread = HeaderFaces::of(&env.tokens, env.get::<TimelineLook>()).spread;
-        let mut header =
-            HeaderColumns { switches, name: 0.0, switch, patch, letters, target, spread, layout, actions, switch_parts: Vec::new(), lines };
+        let mut header = HeaderColumns {
+            switches,
+            name: 0.0,
+            switch,
+            patch,
+            letters,
+            target,
+            spread,
+            layout,
+            actions,
+            leading_action: false,
+            switch_parts: Vec::new(),
+            lines,
+        };
         header.name = match dragged {
             Some(width) => (width - header.extent()).max(0.0),
             // The detail line runs under the switches after the targeting one, and a pane's name column takes what its
@@ -427,6 +441,15 @@ impl HeaderColumns {
         };
         header.name += (least - header.extent()).max(0.0);
         header
+    }
+
+    /// Under [`HeaderLayout::NameAbove`], put the first host action (a track menu) just after the
+    /// colour strip. The name still spans the whole first line. The space below it separates the
+    /// leading action from the switches and remaining actions, without changing the lane origin.
+    #[must_use]
+    pub fn first_action_at_start(mut self) -> Self {
+        self.leading_action = true;
+        self
     }
 
     /// The colour strip's column width: the strip and the [`spread`](Self::spread) after it.
@@ -966,7 +989,16 @@ impl<'a> TrackStack<'a> {
         let name = ColumnSpec::new(NAME, "", ColumnWidth::Fixed(header.name)).resizable().frozen();
         let labelled = header.layout == HeaderLayout::LabelTarget;
         let mut columns = vec![ColumnSpec::new(STRIP, words.track_color.clone(), ColumnWidth::Fixed(header.strip()))];
-        // The labelled layout's name column follows the switches and the host's buttons; the other's leads them.
+        // Move the whole column so paint, input and access use the same cell, even on locked tracks.
+        let mut actions = header
+            .actions
+            .iter()
+            .filter_map(|id| action_column(*id))
+            .map(|column| ColumnSpec::new(column, "", ColumnWidth::Fixed(header.action_width())));
+        if header.layout == HeaderLayout::NameAbove && header.leading_action {
+            columns.extend(actions.next());
+        }
+        // The labelled layout's name column follows the switches and buttons. Elsewhere it leads the remaining ones.
         let mut name = Some(name);
         if !labelled {
             columns.extend(name.take());
@@ -987,9 +1019,7 @@ impl<'a> TrackStack<'a> {
         };
         columns.extend(before.iter().map(switch));
         // The action cells are plain cells: each row's button part in them takes its presses.
-        for column in header.actions.iter().filter_map(|id| action_column(*id)) {
-            columns.push(ColumnSpec::new(column, "", ColumnWidth::Fixed(header.action_width())));
-        }
+        columns.extend(actions);
         columns.extend(after.iter().map(switch));
         columns.extend(name);
         columns.push(ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0)));
