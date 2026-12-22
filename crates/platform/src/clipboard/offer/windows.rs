@@ -199,6 +199,15 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut
     read_padded(mime, limit, |padded| read_registered(name, padded))
 }
 
+/// The open clipboard prevents another write while both formats are inspected.
+pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let _session = if in_session() { None } else { Some(ClipboardSession::open()?) };
+    if holds_encoded(state, marker) != Some(true) {
+        return Ok(None);
+    }
+    encoded(state, mime, limit, &mut None)
+}
+
 /// The bytes of the app type `mime` under its registered format ([`app_format`]), at most `limit` of them. The block
 /// can be larger than the bytes put in it, so it is read as [`read_padded`] says.
 pub(super) fn app(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {

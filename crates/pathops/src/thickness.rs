@@ -143,15 +143,16 @@ pub fn thinner_than_within(path: &PathData, rule: FillRule, width: f64, budget: 
 
 /// The points and handles of `bp`, in order.
 fn control_points(bp: &BezPath) -> Vec<Point> {
-    bp.elements()
-        .iter()
-        .flat_map(|el| match *el {
-            PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
-            PathEl::QuadTo(a, p) => vec![a, p],
-            PathEl::CurveTo(a, b, p) => vec![a, b, p],
-            PathEl::ClosePath => vec![],
-        })
-        .collect()
+    let mut points = Vec::new();
+    for &el in bp.elements() {
+        match el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
+            PathEl::QuadTo(a, p) => points.extend([a, p]),
+            PathEl::CurveTo(a, b, p) => points.extend([a, b, p]),
+            PathEl::ClosePath => {}
+        }
+    }
+    points
 }
 
 /// Does `bp`, one closed subpath, wind at most once around every point? Every line through a point

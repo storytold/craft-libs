@@ -11,6 +11,15 @@ In the future this may grow to include non-Rust library code.
 If any libraries grow beyond Craft App usage, eg. RAW format support, they may be promoted out and into their own libraries for the broader ecosystem to take advantage of.
 
 
+> **Release status (2026-12-22):** the workspace uses version `0.1.0` and
+> contains 278 crate manifests. The planned release tag `v0.1.0` is not yet
+> published. Existing apps can use a reviewed immutable commit for their
+> dependencies. The tag example below describes the intended release format;
+> follow [versioning](docs/versioning.md) for current pin guidance.
+> [Issue #2084](https://github.com/storytold/craft-libs/issues/2084) and
+> [PR #3262](https://github.com/storytold/craft-libs/pull/3262) track the
+> remaining installation example correction.
+
 ## Layout
 
 A Cargo workspace (edition 2024, resolver 3). Each library is a crate under `crates/<name>`, named
@@ -550,6 +559,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-snappy`](crates/snappy/src/lib.rs): Snappy raw (unframed) compression from untrusted bytes: decompress to the length the caller expects, checked before anything is allocated; compress; read a stream's declared length. Written from the public Snappy format description; used by Hap video.
 
 ## Craft framework
+
+A shared crate change becomes part of an app when that app adopts its revision
+and actually uses the shared crate for the relevant operation. For example,
+VectorCraft uses `craft-geom` and `craft-pathops`, while Image Trace still uses
+its own `vectorcraft-trace` package. The shared `craft-trace` crate can be updated
+independently; VectorCraft requires a separate compatibility and integration
+step before its Image Trace uses those improvements. See the application's
+[workspace manifest](https://github.com/storytold/vectorcraft/blob/main/Cargo.toml)
+for its current dependency selection.
+
 
 The shared UI layer of the Craft apps: the design system, the UI library on egui, the host convention and the
 feature families above. Assets, localization and commands stay in each app. Requires Rust 1.95 or later. Design and

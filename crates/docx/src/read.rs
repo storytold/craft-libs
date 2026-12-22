@@ -142,13 +142,13 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocxError> {
     if crate::is_encrypted(bytes) {
         return crate::read_with_password(bytes, None);
     }
-    read_package(bytes, None)
+    read_package(bytes, &ReadOptions::default())
 }
 
-/// [`read`] for bytes known not to be an encrypted package; `chunks` imports alternative format
-/// chunks in formats other than WordprocessingML.
-pub(crate) fn read_package(bytes: &[u8], chunks: Option<ChunkImporter>) -> Result<Document, DocxError> {
-    read_opened(&Package::open(bytes)?, chunks)
+/// [`read`] for bytes known not to be an encrypted package, with caller-supplied options.
+pub(crate) fn read_package(bytes: &[u8], opts: &ReadOptions) -> Result<Document, DocxError> {
+    let max_total = opts.max_package_bytes.unwrap_or(crate::package::MAX_PACKAGE);
+    read_opened(&Package::open_limited(bytes, crate::package::MAX_PART, max_total)?, opts.chunks)
 }
 
 /// Read a package whose parts are already unpacked (from a zip, a Flat OPC file or a converted

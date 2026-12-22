@@ -111,15 +111,15 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<craft_
     read_with(bytes, &ReadOptions { password, ..Default::default() })
 }
 
-/// Read a package with options: the password of an encrypted one ([`read_with_password`]) and
+/// Read a package with options: the password of an encrypted one ([`read_with_password`]),
 /// an importer for `w:altChunk` content in formats other than WordprocessingML (see
-/// [`ChunkImporter`]).
+/// [`ChunkImporter`]), and an optional decompressed package size budget (`max_package_bytes`).
 pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<craft_wordmodel::Document, DocxError> {
     if is_encrypted(bytes) {
         let package = zeroize::Zeroizing::new(decrypt(bytes, opts.password)?);
-        return read::read_package(&package, opts.chunks);
+        return read::read_package(&package, opts);
     }
-    read::read_package(bytes, opts.chunks)
+    read::read_package(bytes, opts)
 }
 
 /// Which kind of WordprocessingML package to write. The main part's content type differs per

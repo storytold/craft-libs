@@ -283,7 +283,11 @@ fn filled_regions(shapes: &[Shape], precision: f64) -> Vec<crate::Region> {
         .unwrap_or_default()
         .into_iter()
         .map(|mut r| {
-            r.sources = r.sources.iter().filter_map(|&s| keep.get(s).copied()).collect();
+            r.sources.retain_mut(|s| {
+                let Some(&original) = keep.get(*s) else { return false };
+                *s = original;
+                true
+            });
             r
         })
         .collect()

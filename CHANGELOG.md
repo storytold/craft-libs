@@ -4,11 +4,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-docx: packages may unpack to 2 GiB
+### craft-docx: caller-selectable package unpack budget
 
-- A `.docx` may unpack to 2 GiB in total on 64-bit targets, up from 512 MiB, so long manuscripts with many EMF figures
-  open (wordcraft#11409). 32-bit targets keep 512 MiB, as do Word XML files and alternative format chunks. One part is
-  still at most 256 MiB.
+- `ReadOptions::max_package_bytes` lets `read_with` callers override the decompressed total budget for a `.docx`
+  package (for example `Some(2 << 30)` for long manuscripts with many EMF figures, wordcraft#11409), while keeping the
+  shared default (`MAX_PACKAGE` / `MAX_TOTAL`) bounded at 512 MiB.
+
+### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
+
+- A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
+  to later messages. A result that does not fit beside them is replaced by a -32603 error for its id (the request still
+  ran), and the messages after it do not run: each request among them gets the same kind of error, and a malformed one
+  gets the error it would get anyway, so every request is still answered. A batch whose errors alone would not fit is
+  refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
+  together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
+  fit, so send large-result calls in their own batch.
+
+### craft-pdf: a decode pays for the encoded bytes it reads
+
+- `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods
+  charge each decode of a filtered stream at least the length of its encoded data, on success and on failure, a
+  decode stopped by its own limit included. A long stream that decodes to little or nothing (whitespace under
+  `/ASCIIHexDecode`, say) referenced thousands of times from one page's `/Contents` used to be scanned each time for
+  free. Unfiltered streams, and decodes that make at least their encoded size (as Flate and LZW usually do), are
+  charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
+  nothing. `decode_stages_within` is unchanged.
+- What those methods return has a capacity of at most twice its length.
 
 ### craft-pathops: a point inside a thin curved wall
 
