@@ -119,11 +119,9 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
 }
 
-fn on_commit_combo(
-    label: &'static str,
-    initial: &str,
-    items: &[&'static str],
-) -> (Fixture, std::rc::Rc<std::cell::RefCell<String>>, std::rc::Rc<std::cell::Cell<u32>>, std::rc::Rc<std::cell::Cell<u32>>) {
+type OnCommitCombo = (Fixture, std::rc::Rc<std::cell::RefCell<String>>, std::rc::Rc<std::cell::Cell<u32>>, std::rc::Rc<std::cell::Cell<u32>>);
+
+fn on_commit_combo(label: &'static str, initial: &str, items: &[&'static str]) -> OnCommitCombo {
     use craft_behavior::{EditEvent, EditPolicy};
     use craft_ui::contract::Bind;
     use std::cell::{Cell, RefCell};
