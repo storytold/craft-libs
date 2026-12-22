@@ -81,6 +81,14 @@ pub struct StopRec {
     pub(crate) group_position: bool,
 }
 
+/// The stop of `stops` that focus lands on when nothing names one of them (a scope's opening focus, a request for a
+/// component with no stop of its own, a click on a label): the first that takes an opening focus
+/// (`Stop::takes_opening_focus`), else the first, so text that is all `stops` hold stays within reach.
+fn preferred_stop<'a>(mut stops: impl Iterator<Item = &'a StopRec> + Clone) -> Option<&'a StopRec> {
+    let first = stops.clone().next();
+    stops.find(|rec| rec.stop.takes_opening_focus()).or(first)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScopeRec {
     pub(crate) policy: FocusPolicy,
@@ -778,13 +786,18 @@ pub(crate) fn first_stop_inside(ctx: &Context, id: Id, from: usize, prefer: Opti
             return None;
         }
         let stops = state.stops.get(from..)?;
-        prefer.and_then(|child| stops.iter().find(|rec| rec.stop.id == child)).or_else(|| stops.first()).map(target_of)
+        prefer.and_then(|child| stops.iter().find(|rec| rec.stop.id == child)).or_else(|| preferred_stop(stops.iter())).map(target_of)
     })
 }
 
-/// The first stop the running pass registered in `range` (of `stop_count`s) that Tab and a request reach.
+/// The first stop the running pass registered in `range` (of `stop_count`s) that Tab and a request reach, passing over
+/// read-only text that Tab reaches (`SelectablePart::tab_stop`): moving the focus into a region lands on a control or
+/// field, not on text whose typing keys would hold the app's shortcuts.
 pub(crate) fn first_stop_in(ctx: &Context, range: std::ops::Range<usize>) -> Option<FocusTarget> {
-    with(ctx, |state| state.stops.get(range.start..range.end.min(state.stops.len()))?.iter().find(|rec| !rec.stop.press_only).map(target_of))
+    with(ctx, |state| {
+        let stops = state.stops.get(range.start..range.end.min(state.stops.len()))?;
+        stops.iter().find(|rec| rec.stop.takes_opening_focus()).map(target_of)
+    })
 }
 
 /// The request target of the stop `rec`.
@@ -1146,7 +1159,8 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
 /// the stop a region names as where its keys go, such as a timeline's track area under its toolbar), else the first
 /// such stop. A host that focuses a region it shows (a dock's panel body) wraps the region's content in it, so the
 /// keys of the next pass route through the region. A region's text entry (a panel's search field) is passed over, so
-/// focusing the region puts no caret in it and the region's keys and Paste reach the region, not the field. Returns
+/// focusing the region puts no caret in it and the region's keys and Paste reach the region, not the field; so is
+/// read-only text that Tab reaches (`SelectablePart::tab_stop`), whose typing keys would hold them too. Returns
 /// `content`'s result and whether a stop took the focus; with no such stop, or in a measuring run, focus stays where
 /// it is.
 pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bool) {
@@ -1154,7 +1168,7 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
     let out = content();
     let to = stop_count(ctx);
     let first = with(ctx, |state| {
-        let mut reached = state.stops.get(from..to)?.iter().filter(|rec| !rec.stop.press_only && !rec.stop.text);
+        let mut reached = state.stops.get(from..to)?.iter().filter(|rec| rec.stop.takes_opening_focus() && !rec.stop.text);
         let first = reached.clone().next();
         reached.find(|rec| rec.stop.default).or(first).map(target_of)
     });
@@ -1166,8 +1180,9 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionStops {
-    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
-    /// into the region. `None` when the region registered no such stop (a disabled control).
+    /// The first stop that Tab and a request reach, a text entry included but not read-only text that Tab reaches
+    /// (`SelectablePart::tab_stop`): what [`request`] gives the focus to move it into the region. `None` when the
+    /// region registered no such stop (a disabled control).
     pub first: Option<FocusTarget>,
     /// Focus is on one of the region's stops.
     pub focused: bool,
@@ -1207,7 +1222,7 @@ pub(crate) fn take_request(ctx: &Context, id: Id, request: FocusRequest) {
     }
     let acts = with(ctx, |state| {
         let own = state.stops.iter().find(|rec| rec.stop.key() == (id, None));
-        let Some(rec) = own.or_else(|| state.stops.iter().find(|rec| rec.stop.id == id)).cloned() else { return Vec::new() };
+        let Some(rec) = own.or_else(|| preferred_stop(state.stops.iter().filter(|rec| rec.stop.id == id))).cloned() else { return Vec::new() };
         state.entered = true;
         state.focus_stop(rec)
     });

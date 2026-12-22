@@ -10,6 +10,7 @@ pub(crate) mod line_bounds;
 pub(crate) mod memo;
 pub(crate) mod resting;
 pub(crate) mod restore_on_escape;
+pub(crate) mod selectable_tab;
 pub(crate) mod selected_access;
 pub(crate) mod sized;
 pub(crate) mod wheel_escape;

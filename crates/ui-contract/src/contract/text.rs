@@ -2,8 +2,9 @@
 //! text adapter, then the typing run over what the adapter recorded, and applies the run's events through `Cx`.
 //!
 //! Selection parts are read-only text with no typing run, any number per component: `PartsCx::selectable_text`
-//! declares one and its press-only stop, step 8b gives the focused one Select All and Copy, and
-//! `PaintUi::selectable_text` shows it, so it paints in the state's colours.
+//! declares one and its press-only stop (a Tab stop when the component asks, `SelectablePart::tab_stop`), step 8b
+//! gives the focused one Select All and Copy, and `PaintUi::selectable_text` shows it, so it paints in the state's
+//! colours.
 
 use super::cx::{Cx, CxCore, PartsCx, RecordedText, gesture_key};
 use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf};
@@ -148,6 +149,28 @@ pub(crate) struct SelectDecl {
     pub text: String,
     /// The text wraps: the arrows move the caret between lines.
     pub multiline: bool,
+    /// Tab and Shift+Tab reach the part, not only a press (`SelectablePart::tab_stop`).
+    pub tab_stop: bool,
+}
+
+/// The selection part `PartsCx::selectable_text` just declared, for the options it takes.
+pub struct SelectablePart<'a> {
+    decl: &'a mut SelectDecl,
+}
+
+impl SelectablePart<'_> {
+    /// Makes the part a Tab stop as well: Tab and Shift+Tab move the key focus to it in the order the component's
+    /// stops are declared, it shows the theme's focus ring while focus is keyboard-visible, and Tab, Shift+Tab or a
+    /// press elsewhere leave it. Focused, it takes Select All and Copy as a pressed part does, and a Copy with nothing
+    /// selected copies its whole text, since a part reached by Tab shows no caret to say where a selection would
+    /// start. Its key focus is reported on the component's node, which names it. Off by default: Tab passes over a
+    /// selection part, and only a press focuses it. The focus a dialog or a flyout opens with, F6 and
+    /// `focus::request_first_in` pass over it to the first control, so its typing keys hold none of the app's
+    /// shortcuts; a flyout that holds only text opens on it, which Tab could not reach otherwise.
+    pub fn tab_stop(self) -> Self {
+        self.decl.tab_stop = true;
+        self
+    }
 }
 
 impl SelectDecl {
@@ -171,7 +194,8 @@ pub fn selection_click_of(response: &egui::Response, part: impl Into<PartRef>) -
     crate::runtime::pointer::reported_text_click(&response.ctx, selection_id(response.id, part.into()))
 }
 
-/// Step 8b for selection parts: the focused one takes this pass's Select All, Copy and Cut.
+/// Step 8b for selection parts: the focused one takes this pass's Select All, Copy and Cut. A Tab stop's Copy or Cut
+/// with nothing selected copies its whole text.
 pub(crate) fn run_selections(core: &mut super::cx::CxCore<'_>, selections: &[SelectDecl]) {
     let ctx = core.ctx.clone();
     let Some(focused) = selections.iter().find(|decl| crate::runtime::egui::focus::has_focus(&ctx, selection_id(core.id, decl.part))) else {
@@ -179,8 +203,19 @@ pub(crate) fn run_selections(core: &mut super::cx::CxCore<'_>, selections: &[Sel
     };
     let widget = selection_id(core.id, focused.part);
     while let Some(command) = core.intents.take_edit() {
-        adapter::select_or_copy(&ctx, widget, &focused.text, command);
+        let copies = matches!(command, EditCommand::Copy | EditCommand::Cut);
+        let empty = adapter::selection(&ctx, widget).is_none_or(|(caret, anchor)| caret == anchor);
+        if focused.tab_stop && copies && empty {
+            crate::runtime::egui::clipboard::copy_text(&ctx, focused.text.clone());
+        } else {
+            adapter::select_or_copy(&ctx, widget, &focused.text, command);
+        }
     }
+}
+
+/// The selection part that is a Tab stop and holds focus now, which paints its own focus ring.
+pub(crate) fn focused_tab_stop(core: &super::cx::CxCore<'_>) -> Option<PartRef> {
+    core.tab_stops.iter().copied().find(|&part| crate::runtime::egui::focus::has_focus(&core.ctx, selection_id(core.id, part)))
 }
 
 pub(crate) struct TextDecl {
@@ -428,14 +463,18 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
 
 impl<C: Component> PartsCx<'_, C> {
     /// Declares `run` as a selection part: read-only text that a press focuses, drag and double click select and Copy
-    /// copies, and that Tab and F6 pass over. `paint` shows it with `PaintUi::selectable_text` and the same run in
-    /// the state's colours. Its text is the component's own: it has no node of its own, so the component's node
-    /// names it. An elided run cannot be one, since the selection counts the characters shown.
-    pub fn selectable_text(&mut self, part: impl Into<PartRef>, run: &TextRun<'_>) {
+    /// copies, and that Tab and F6 pass over unless it is made a Tab stop ([`SelectablePart::tab_stop`]). `paint`
+    /// shows it with `PaintUi::selectable_text` and the same run in the state's colours. Its text is the component's
+    /// own: it has no node of its own, so the component's node names it. An elided run cannot be one, since the
+    /// selection counts the characters shown.
+    pub fn selectable_text(&mut self, part: impl Into<PartRef>, run: &TextRun<'_>) -> SelectablePart<'_> {
         debug_assert!(!(run.wrap.cuts() || matches!(run.wrap, Wrap::Clamp(_))), "a selection part shows its whole text");
         let part = part.into();
         debug_assert!(self.text.selections.iter().all(|decl| decl.part != part), "selection part {part:?} declared twice");
-        self.text.selections.push(SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap });
+        let decl = SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap, tab_stop: false };
+        self.text.selections.push(decl);
+        let len = self.text.selections.len();
+        SelectablePart { decl: &mut self.text.selections[len - 1] }
     }
 
     /// Sets whether an Escape in the already registered text part leaves its key focus.

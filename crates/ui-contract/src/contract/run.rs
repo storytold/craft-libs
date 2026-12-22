@@ -452,6 +452,8 @@ fn blank_core<'a>(
         gestures: Default::default(),
         texts: None,
         selections: Vec::new(),
+        tab_stops: Vec::new(),
+        tab_selection: None,
         faded: false,
         node: false,
         in_scope: false,
@@ -694,6 +696,9 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         read_only: core.resolved.read_only,
         size: core.resolved.size,
         selections: &core.selections,
+        ring: core.tab_selection.filter(|_| core.state.flags.contains(crate::style::Flags::FOCUS_VISIBLE)),
+        cut: None,
+        variant: core.resolved.variant,
         fade: core.fade,
         node: core.node,
         kids: None,
@@ -1362,6 +1367,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     }
     if !parts.text.selections.is_empty() {
         super::text::run_selections(e.core(), &parts.text.selections);
+        e.core().tab_stops = parts.text.selections.iter().filter(|decl| decl.tab_stop).map(|decl| decl.part).collect();
         e.core().selections = parts.text.selections.iter().map(|decl| decl.part).collect();
     }
     Some(Box::new(HostStep {
@@ -1470,6 +1476,9 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
     steps::state(e, style, open, expanded, env.ink);
+    // Read after `update`, which may have moved the focus (`focus_part`, `focus_own`), so the ring marks where it is now.
+    let tab_selection = super::text::focused_tab_stop(e.core_ref());
+    e.core().tab_selection = tab_selection;
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
         commands::note_focus(&h.ctx, h.id, &env.commands);
     }
@@ -1557,12 +1566,20 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     sensing::close_host(ui, h.id, h.member, decls, super::body::holds_pane_grip(decls));
     ui.set_clip_rect(h.inside);
     let e = &mut *p.p;
+    // Read again after the content: a child that took the focus while it ran holds it now, and the text it left rings
+    // no more.
+    let tab_selection = super::text::focused_tab_stop(e.core_ref());
+    e.core().tab_selection = tab_selection;
     let fade = steps::fade(ui, env, e.core());
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
-    if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
+    let bar_rule = h.line.filter(|_| p.facts.rule && !h.cut);
+    if e.shape() == ShapeKind::Item && bar_rule.is_none() {
         steps::paint_focus(ui, e.core_ref(), p.style);
+    } else if bar_rule.is_none() {
+        // A selection part that Tab reaches and `paint_over` painted recorded its ring after step 13 ran.
+        steps::paint_selection_ring(ui, e.core_ref());
     }
     // Every member of the root's arena has joined: its widgets take their senses.
     if h.member.is_none() {

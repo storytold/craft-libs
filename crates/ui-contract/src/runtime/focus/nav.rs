@@ -540,7 +540,11 @@ impl State {
             (None, false) => panes.len().saturating_sub(1),
         };
         let Some(pane) = panes.get(next).copied() else { return (Vec::new(), Vec::new()) };
-        let Some(entry) = self.entries(Some(pane), all_controls).into_iter().next() else { return (Vec::new(), Vec::new()) };
+        // The pane's first control, past a Tab stop's text before it; a pane that holds only such text enters at it.
+        let entries = self.entries(Some(pane), all_controls);
+        let Some(entry) = entries.iter().find(|entry| entry.arrival().stop.takes_opening_focus()).or(entries.first()) else {
+            return (Vec::new(), Vec::new());
+        };
         let label = self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string());
         (self.focus_stop(entry.arrival().clone()), label.into_iter().collect())
     }
@@ -568,9 +572,13 @@ impl State {
         };
         // A request for a part lands on that part, never on another stop of its component: a part first declared in
         // this pass registers its stop after `update` asks for it, and then takes the focus (the awaited stop below).
+        // A request for a component with no stop of its own picks among the stops it registered this pass, and only
+        // when it has none yet among those of the pass before: a control it removed this pass is not one to land on.
         let found = self.find_stop(key).or_else(|| match key.1 {
             Some(_) => None,
-            None => self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.id == key.0).cloned(),
+            None => super::preferred_stop(self.stops.iter().filter(|rec| rec.stop.id == key.0))
+                .or_else(|| super::preferred_stop(self.last_stops.iter().filter(|rec| rec.stop.id == key.0)))
+                .cloned(),
         });
         match found {
             Some(rec) => self.focus_stop(rec),
@@ -967,9 +975,11 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         return Vec::new();
     }
     let stops = &state.stops[first.min(state.stops.len())..];
-    // A first stop in a roving group arrives at the group's arrival member, as Tab does.
+    // The first stop that takes an opening focus (`Stop::takes_opening_focus`), not read-only text before it; one in a
+    // roving group arrives at the group's arrival member, as Tab does. A scope that holds only text opens on it: a
+    // popup that opened on nothing would leave the text out of reach of Tab.
     let lists = state.this();
-    let entry = stops.first().map(|rec| {
+    let entry = super::preferred_stop(stops.iter()).map(|rec| {
         rec.stop
             .group
             .and_then(|group| lists.group(group))
@@ -990,8 +1000,8 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         .then(|| {
             let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
             let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
-            // `Control` passes over the fields a key types into.
-            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
+            // `Control` passes over the fields a key types into; neither takes read-only text that Tab reaches.
+            entries.find(|rec| rec.stop.takes_opening_focus() && (initial != Initial::Control || !rec.stop.text))
         })
         .flatten();
     let pick = match initial {
@@ -999,9 +1009,11 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         Initial::First | Initial::FirstUnlessPointed => entry.as_ref(),
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
         // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
-        Initial::FirstField => {
-            stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
-        }
+        Initial::FirstField => stops
+            .iter()
+            .find(|rec| rec.stop.text && rec.stop.takes_opening_focus())
+            .or_else(|| stops.iter().find(|rec| rec.stop.default))
+            .or(in_body.as_ref()),
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
         Initial::Control => in_body.as_ref(),
         _ => None,

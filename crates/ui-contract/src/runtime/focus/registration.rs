@@ -26,6 +26,9 @@ pub struct Stop {
     /// Focus reaches the stop from a press only; Tab and F6 pass over it. Read-only text is such a stop: the user
     /// focuses it to select and copy.
     pub press_only: bool,
+    /// The stop is read-only text's selection part. One that Tab reaches (`SelectablePart::tab_stop`) still takes no
+    /// focus that moves into a region for the user (`Stop::takes_opening_focus`).
+    pub selection: bool,
     /// The stop is its scope's default (`Initial::Default`).
     pub default: bool,
     /// The name `Initial::Key` matches.
@@ -53,6 +56,7 @@ impl Stop {
             role: KeyRole::new(),
             text: false,
             press_only: false,
+            selection: false,
             default: false,
             name: None,
             group: None,
@@ -96,6 +100,22 @@ impl Stop {
     pub fn press_only(mut self) -> Self {
         self.press_only = true;
         self
+    }
+
+    /// Marks the stop as read-only text's selection part.
+    pub fn selection(mut self) -> Self {
+        self.selection = true;
+        self
+    }
+
+    /// Whether focus the framework moves for the user may land on the stop when nothing names it: a scope's opening
+    /// focus, a region's first stop, F6's entry into a pane, a label's or a request's pick among a component's
+    /// stops. A stop only a press reaches is not one, nor read-only text's selection part, Tab stop or not: its typing
+    /// keys would hold the app's shortcuts, and its Copy would copy text the user never reached. Tab, a press and a
+    /// request for the stop itself still focus it, and a scope, pane, label or component whose stops are all such
+    /// text lands on its first.
+    pub(crate) fn takes_opening_focus(&self) -> bool {
+        !self.press_only && !self.selection
     }
 
     /// Marks the stop as its scope's default.
