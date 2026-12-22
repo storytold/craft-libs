@@ -373,9 +373,11 @@ fn a_press_in_an_indent_markers_press_area_at_the_margin_drags_the_marker() {
     assert_eq!(edges.borrow().margins.left, 72.0, "the margin edge did not move");
 }
 
-/// With the indent markers at the margin (indent 0), a press beside them still grabs the margin edge.
+/// With the indent markers at the margin (indent 0), a press beside them still grabs the margin edge. The press lies well
+/// off the edge, which moves by the drag, not to the pointer.
 #[trial]
 fn the_margin_edge_is_grabbable_beside_indent_markers_at_the_margin() {
+    const STEP: f32 = 36.0;
     let edges = Rc::new(RefCell::new(PageEdges::new(Margins::uniform(72.0))));
     let shown = Rc::clone(&edges);
     let mut fixture = Fixture::new(move |ui| {
@@ -387,8 +389,9 @@ fn the_margin_edge_is_grabbable_beside_indent_markers_at_the_margin() {
     fixture.room(vec2(900.0, 600.0));
     fixture.settle();
     let marker = fixture.by_label(TextRulerWords::default().left_indent.as_str()).expect("the left indent marker").rect;
-    fixture.drag_at(pos2(marker.left() - 4.0, marker.center().y), vec2(20.0, 0.0));
-    assert!(edges.borrow().margins.left > 72.0, "the margin edge moved: {}", edges.borrow().margins.left);
+    fixture.drag_at(pos2(marker.left() - 4.0, marker.center().y), vec2(STEP, 0.0));
+    let moved = edges.borrow().margins.left - 72.0;
+    assert!((moved - f64::from(STEP)).abs() < 0.01, "the margin edge moves by the drag: {moved}");
 }
 
 /// A table column border just inside the margin, with the indent markers at the margin, drags the column, not the
