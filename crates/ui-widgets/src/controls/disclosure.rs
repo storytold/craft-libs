@@ -49,6 +49,19 @@ pub enum DropdownArrow {
     Triangle,
 }
 
+/// Which arrow a menu row that opens a submenu shows at its end ([`DisclosureGlyph::submenu_of`]). An app sets it once
+/// at its root (`RootEnv::values`); the default is the filled arrow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SubmenuArrow {
+    /// The filled arrow to the end of the line.
+    #[default]
+    Filled,
+    /// The stroked chevron to the end of the line, the dropdown chevron turned: LoopCraft's menus.
+    Chevron,
+}
+
 /// The arrow every component shows for something that opens or unfolds. The disclosure is a filled triangle that
 /// turns from pointing to the end of the line (closed) to pointing down (open) as `open` goes from 0 to 1; a
 /// dropdown's arrow is the open chevron; a submenu's is the filled arrow to the end of the line. Components name these
@@ -76,6 +89,9 @@ const MENU_BUTTON: DisclosureGlyph =
     DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium, turn: DisclosureTurn::Down };
 /// The submenu arrow.
 const SUBMENU: DisclosureGlyph = DisclosureGlyph { open: 0.0, form: ArrowForm::Submenu, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
+/// The submenu arrow under [`SubmenuArrow::Chevron`]: the dropdown chevron, pointing to the end of the line.
+const SUBMENU_CHEVRON: DisclosureGlyph =
+    DisclosureGlyph { open: 0.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
 
 impl DisclosureGlyph {
     /// The disclosure triangle `open` of the way turned.
@@ -131,6 +147,15 @@ impl DisclosureGlyph {
     /// The icon of the arrow at the end of a menu row that opens a submenu.
     pub fn submenu() -> crate::primitives::IconSpec<'static> {
         crate::primitives::IconSpec::glyph(&SUBMENU)
+    }
+
+    /// The icon of the arrow at the end of a menu row that opens a submenu, in the form `arrow` names: a menu row
+    /// passes the scope's [`SubmenuArrow`].
+    pub fn submenu_of(arrow: SubmenuArrow) -> crate::primitives::IconSpec<'static> {
+        match arrow {
+            SubmenuArrow::Filled => crate::primitives::IconSpec::glyph(&SUBMENU),
+            SubmenuArrow::Chevron => crate::primitives::IconSpec::glyph(&SUBMENU_CHEVRON),
+        }
     }
 
     /// The outline in `rect`, reading in `direction`: a closed glyph points to the end of the line.

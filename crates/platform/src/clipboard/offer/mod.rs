@@ -401,6 +401,14 @@ pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64, offered: &
     platform::encoded(&mut offer.state, mime, limit, offered)
 }
 
+/// Read an encoded flavor with its marker from a single clipboard offer.
+pub(super) fn read_marked(offer: &mut Offer, mime: &str, marker: &str, limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+    if ![SVG, PDF, PNG, EMF, EPS].contains(&mime) || !is_app_type(marker) {
+        return Ok(None);
+    }
+    platform::read_marked(&mut offer.state, mime, marker, limit).map(|bytes| bytes.map(|data| Flavor::new(mime.to_owned(), data)))
+}
+
 /// The clipboard's bytes of the app type `mime`, as the clipboard holds them under the platform's name for it, at most
 /// `limit` of them. `None` for any other type.
 pub(super) fn read_app(offer: &mut Offer, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
@@ -432,6 +440,12 @@ pub(super) fn read_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<
         let _ = (offer, limit);
         None
     }
+}
+
+/// Read only the Windows DIB formats, using the same bounded decoder as the bitmap read.
+#[cfg(windows)]
+pub(super) fn read_dib_image(limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    platform::read_dib_image(limit)
 }
 
 /// The copied files, read in one opening of the clipboard with the list counted in its block before any name is
@@ -607,6 +621,19 @@ pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>
     #[cfg(any(windows, target_os = "macos"))]
     let formats = || platform::formats(&mut offer.state);
     held_offered(mime, encoded, offered, formats)
+}
+
+/// Whether a read of `mime`, [`TEXT`] or [`HTML`], may give it: the offer [`holds`] it, or can hold it without listing
+/// it ([`unix::may_hold_unlisted`]). On macOS a type past the ones [`formats`] lists is still found
+/// ([`macos::holds_any`]).
+pub(super) fn may_hold(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
+    let held = holds(offer, mime, offered);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return held || offered.as_ref().is_some_and(|offered| unix::may_hold_unlisted(offered, mime));
+    #[cfg(target_os = "macos")]
+    return held || macos::holds_any(&mut offer.state, mime);
+    #[cfg(windows)]
+    held
 }
 
 fn held_with<T>(encoded: Option<bool>, offered: &mut Option<T>, formats: impl FnOnce() -> T, lookup: impl FnOnce(&T) -> bool) -> bool {

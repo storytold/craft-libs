@@ -38,6 +38,7 @@ pub(crate) mod picture;
 pub(crate) mod popover;
 pub(crate) mod primary_role;
 pub(crate) mod progress;
+pub(crate) mod roving_members;
 pub(crate) mod runtime;
 pub(crate) mod segmented;
 pub(crate) mod semibold_tab_look;

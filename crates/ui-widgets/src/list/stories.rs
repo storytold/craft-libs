@@ -2,15 +2,16 @@
 
 use super::{
     CellStatus, HueTarget, LabelLeast, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook,
-    ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
+    ThumbRows, ThumbSize, ThumbTarget, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart,
 };
 use crate::buttons::Button;
-use crate::contract::{Props as _, SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
+use crate::contract::{Props as _, SetPosition, Show as _, ShowContainer as _, measure_item, show_item, show_item_in_flow};
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
 use crate::runtime::env::{Env, with_env};
 use crate::style::{Corners, DataColor, SurfaceKind};
 use crate::testing::{Drive, StoryData, StoryOutput, show_as_only_item, show_as_only_item_across, story};
+use craft_behavior::Proposal;
 use craft_behavior::{ColumnKey, IconId};
 use craft_theme::variant::Tone;
 use egui::{Color32, Pos2, Rangef, Rect, Ui};
@@ -67,6 +68,25 @@ fn list_row_progress_cards(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             card("Export", "40 % (40 / 100)", RowProgress::new(0.4)),
             card("Conform audio", "Reading", RowProgress::unknown()),
             card("Proxy", "Failed", RowProgress::new(0.3).tone(Tone::Bad)),
+        ]
+    })
+}
+
+/// `progress_field`: a running job's Cancel at the end of its bar's line, its state after its name; `label_tone`: a
+/// failed job titled in the failure ink over its reason.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_progress_field_and_label_tone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    use crate::buttons::Button;
+    use crate::contract::Props as _;
+    use craft_theme::ControlSize;
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Song.wav")
+                .detail("Rendering 40%")
+                .detail_after()
+                .progress(RowProgress::new(0.4))
+                .progress_field(Button::new("Cancel").size(ControlSize::Sm), |_| {}),
+            ListRow::new("Stems failed").label_tone(Tone::Bad).detail("The disk is full"),
         ]
     })
 }
@@ -217,6 +237,48 @@ fn list_row_clamped_description_with_rail(ui: &mut Ui, _: &mut StoryData) -> Sto
         cx.painter.circle_filled(rect.center(), rect.width() / 4.0, cx.ink());
     });
     show_as_only_item(ui, row).into()
+}
+
+/// Lamp toggle cells (`ToggleFace::Lamp`) in a leading column, as a list of plugins marks the ones it offers: lit on
+/// the row that is on, half lit on the mixed row and marked with a dash only when off and enabled.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn toggle_cell_lamp(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const OFFERED: ColumnKey = ColumnKey::new("offered");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    // The toggle column is a square as high as a row.
+    let split = left + height;
+    let mut cells = [
+        (OFFERED, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
+        (NAME, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
+    ];
+    // The columns are screen rects: under right-to-left the toggle column is at the right.
+    if Env::of(ui).view().direction().is_rtl() {
+        for (_, cell) in &mut cells {
+            *cell =
+                Rect::from_min_max(Pos2::new(2.0 * left + width - cell.max.x, cell.min.y), Pos2::new(2.0 * left + width - cell.min.x, cell.max.y));
+        }
+    }
+    let rows =
+        [("Synth", ToggleState::On, true), ("Drums", ToggleState::Off, true), ("Bass", ToggleState::Mixed, true), ("Lead", ToggleState::Off, false)];
+    let count = rows.len();
+    let mut shown = StoryOutput::default();
+    // Each row spans the columns, as a collection shows its rows, and is as high as it measures across them.
+    for (at, (label, state, enabled)) in rows.into_iter().enumerate() {
+        let position = SetPosition::new(at).of(count);
+        let mut row = ListRow::new(label).enabled(enabled).cells(&cells).toggle(ToggleCell::new(OFFERED, ToggleFace::Lamp, state, "Offer {row}"));
+        let tall = measure_item(ui, &mut row, position, Proposal::Width(width)).y;
+        let top = ui.cursor().min.y;
+        let rect = Rect::from_x_y_ranges(left..=left + width, top..=top + tall);
+        // Lamp faces and their hit areas use each cell's full screen rectangle.
+        for (_, cell) in &mut cells {
+            cell.min.y = rect.top();
+            cell.max.y = rect.bottom();
+        }
+        shown = show_item(ui, rect, row.cells(&cells), position).into();
+        ui.advance_cursor_after_rect(rect);
+    }
+    shown
 }
 
 /// Shows the rows `rows` builds one under the other, as the items of one set, and reports the last one's output.

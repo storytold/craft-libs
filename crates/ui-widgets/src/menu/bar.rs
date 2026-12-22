@@ -41,15 +41,16 @@ use crate::runtime::commands::{self, CommandRef};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::memory::{Facts, Remember as _};
+use crate::runtime::overlay::{self, Rank};
 use crate::runtime::words::common::CommonWords;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use crate::text::TextField;
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
+use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, OwnerClass, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_host::target::MenuPlacement;
 use craft_keymap::mnemonic;
 use craft_theme::Flags;
-use egui::{Context, Rect, Response, Ui, Vec2};
+use egui::{Context, Id, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
 const TITLE: PartKey = PartKey::new("title");
@@ -67,6 +68,29 @@ pub enum MenuTitlePad {
     /// The padding inside controls (`space.pad.control`): titles set closer, as in an app bar whose menus share the
     /// line with many controls.
     Control,
+    /// Half the padding inside controls on each side. Adjacent titles share a control pad between their labels.
+    Compact,
+    /// Share half a tight gap less between labels than [`Self::Compact`]. Row titles keep at least a square
+    /// control target, including the overflow menu.
+    Dense,
+}
+
+/// The text role for menu bar titles, including the overflow title. Popup rows keep their own typography.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct MenuTitleRole(TypeRole);
+
+impl MenuTitleRole {
+    /// Measure and paint the titles with the theme's `role`.
+    pub const fn new(role: TypeRole) -> Self {
+        Self(role)
+    }
+}
+
+impl Default for MenuTitleRole {
+    fn default() -> Self {
+        Self(TypeRole::Label)
+    }
 }
 
 /// How a menu bar's titles stand. An app sets it once at its root (`RootEnv::values`); the default is a menu row's.
@@ -116,6 +140,22 @@ impl TitleFace {
         TitleFace { common: Common::new(), lit, mnemonic }.label(label)
     }
 
+    fn spec<'a>(&self, label: &'a str, role: TypeRole) -> FaceSpec<'a> {
+        FaceSpec {
+            arrangement: crate::buttons::Arrangement::Inline,
+            label,
+            role: (role != TypeRole::Label).then_some(role),
+            lead: None,
+            picture: None,
+            trail: None,
+            loading: false,
+            mnemonic: self.mnemonic,
+            align: crate::primitives::HAlign::Center,
+            chord: None,
+            detail: None,
+        }
+    }
+
     fn sample() -> Self {
         TitleFace::new("Title", false, None)
     }
@@ -133,39 +173,30 @@ impl Component for TitleFace {
         let surface = cx.command_row_look();
         let ink = cx.command_row_ink(tokens.color.text.normal);
         let control = cx.control();
-        let (surface, pad, height) = match (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>()) {
+        let mode = (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>());
+        let (surface, pad, height) = match mode {
             (MenuTitleLook::Button, _) => (surface.radius(UiTokens::corner(tokens.shape.radius.button)), tokens.space.gap.tight, cx.button_height()),
             (MenuTitleLook::Row, MenuTitlePad::Regular) => (surface, tokens.space.pad.regular, control.height),
             (MenuTitleLook::Row, MenuTitlePad::Control) => (surface, tokens.space.pad.control, control.height),
+            (MenuTitleLook::Row, MenuTitlePad::Compact) => (surface, tokens.space.pad.control * 0.5, control.height),
+            (MenuTitleLook::Row, MenuTitlePad::Dense) => {
+                let pad = (tokens.space.pad.control * 0.5 - tokens.space.gap.tight * 0.25).max(0.0);
+                (surface, pad, control.height)
+            }
         };
+        let width = if mode == (MenuTitleLook::Row, MenuTitlePad::Dense) { height } else { 0.0 };
         TitleFaceStyle {
             surface,
-            metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(0.0, height)).gap(control.gap),
+            metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(width, height)).gap(control.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(TypeRole::Label, ink.clone()),
+            text: TextLook::new(cx.env::<MenuTitleRole>().0, ink.clone()),
             icon: IconLook::new(control.icon, ink),
             face: FaceLook::of(cx),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(
-            cx,
-            &FaceSpec {
-                arrangement: crate::buttons::Arrangement::Inline,
-                label: cx.resolved.label,
-                role: None,
-                lead: None,
-                picture: None,
-                trail: None,
-                loading: false,
-                mnemonic: self.mnemonic,
-                align: crate::primitives::HAlign::Center,
-                chord: None,
-                detail: None,
-            },
-            cx.style.icon.side,
-        )
+        face::measure(cx, &self.spec(cx.resolved.label, cx.style.text.role), cx.style.icon.side)
     }
 
     fn sense(&self) -> Sense {
@@ -177,19 +208,7 @@ impl Component for TitleFace {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let spec = FaceSpec {
-            arrangement: crate::buttons::Arrangement::Inline,
-            label: cx.resolved.label,
-            role: None,
-            lead: None,
-            picture: None,
-            trail: None,
-            loading: false,
-            mnemonic: self.mnemonic,
-            align: crate::primitives::HAlign::Center,
-            chord: None,
-            detail: None,
-        };
+        let spec = self.spec(cx.resolved.label, cx.style.text.role);
         face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
     }
 
@@ -222,12 +241,21 @@ pub struct MenuTitle<'a> {
     mnemonic: Option<char>,
     /// The title's whole automation key.
     key: Option<std::sync::Arc<str>>,
+    /// The title's hint: its tooltip, read as its access description.
+    hint: Option<Label>,
 }
 
 impl<'a> MenuTitle<'a> {
     /// A menu titled `label` (a `&` marks the mnemonic) whose rows `body` shows.
     pub fn new(label: impl Into<Label>, body: impl FnMut(&mut Ui) + 'a) -> Self {
-        MenuTitle { label: label.into(), body: Box::new(body), holds: Arc::default(), mnemonic: None, key: None }
+        MenuTitle { label: label.into(), body: Box::new(body), holds: Arc::default(), mnemonic: None, key: None, hint: None }
+    }
+
+    /// The title's hint, shown as its tooltip and read as its access description.
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<Label>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 
     /// Names the title for automation with `key`, a whole key the host supplies (a host's `menu.File`).
@@ -322,17 +350,33 @@ struct Query(String, u32, bool);
 
 craft_ui_contract::stays!(BarFact);
 
-/// What the bar published for `is_open` and `is_focused`.
+/// The open menu and focus the bar published for the next pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BarFact {
-    open: bool,
+    popup: Option<Id>,
     focused: bool,
 }
 
 /// Whether a menu of a bar is open. The app leaves the keys to it meanwhile: its shortcuts wait until the menu
 /// closes.
 pub fn is_open(ctx: &Context) -> bool {
-    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.open))
+    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.popup.is_some()))
+}
+
+/// Whether the popup shown last pass at `id` is a title's menu, or a submenu opened from one, of a menu bar.
+/// A different popup, a modal, or a menu that has finished closing does not belong to the bar.
+pub fn owns_popup(ctx: &Context, mut id: Id) -> bool {
+    while let Some(entry) = overlay::entry(ctx, id) {
+        if entry.exiting || entry.rank != Rank::Popup || entry.keys != OwnerClass::Menu {
+            return false;
+        }
+        if Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.popup == Some(id))) {
+            return true;
+        }
+        let Some(parent) = entry.parent else { return false };
+        id = parent;
+    }
+    false
 }
 
 /// Whether the keyboard is on a menu bar's titles.
@@ -558,6 +602,8 @@ impl Component for MenuBar<'_> {
     // to the app's shortcuts, and a shortcut pressed on the bar gives the keyboard back to where it was.
     const KEYS: crate::runtime::focus::KeyUse =
         crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_activate(crate::runtime::focus::ActivateKeys::Enter);
+    // A title opens its menu on a press or a click by key in a tool bar too: the bar's keys work on the bar.
+    const PRESS_TAKES_FOCUS: bool = true;
     type Style = MenuBarStyle;
     type Output = MenuBarOutput;
 
@@ -594,7 +640,10 @@ impl Component for MenuBar<'_> {
             let (cell, rest) = flow.take_start(*width);
             flow = rest;
             let cell = Flow::new(cell, cx.flow.is_rtl()).take_start(width - gap).0;
-            cx.part(TITLE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles_at("menu", at);
+            let part = cx.part(TITLE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles_at("menu", at);
+            if let Some(hint) = self.titles.get(at).and_then(|title| title.hint.clone()) {
+                let _ = part.tooltip(hint);
+            }
         }
         if fit.overflow {
             let cell = flow.take_start(more - gap).0;
@@ -676,7 +725,8 @@ impl Component for MenuBar<'_> {
         });
         self.opened = opened.is_some() && !began_open;
         self.open = opened.is_some();
-        Facts::<BarFact>::register(&cx.ctx, BarFact { open: self.open, focused: cx.is_focused() });
+        let popup = opened.map(|slot| Self::popup(cx, slot, found).id());
+        Facts::<BarFact>::register(&cx.ctx, BarFact { popup, focused: cx.is_focused() });
     }
 
     /// The open title's menu below it: the caller's body, with the help search above it in the Help menu. The
@@ -830,7 +880,9 @@ impl Component for MenuBar<'_> {
         let words = cx.env.words::<MenuWords>();
         // A bar whose keyboard is off (a view's own bar) takes no Alt+letter or letter, so it marks none. A bar Alt does
         // not reach marks its letters only while it has focus.
-        let underlined = self.keyboard && ((self.alt_keys && cx.modifiers().alt) || cx.is_focused());
+        // An app whose menus show no letters (`MenuMnemonics::Hidden`) marks none here either.
+        let shows = cx.env.get::<super::item::MenuMnemonics>() == super::item::MenuMnemonics::Underlined;
+        let underlined = shows && self.keyboard && ((self.alt_keys && cx.modifiers().alt) || cx.is_focused());
         for slot in Self::slots(found) {
             let part = Self::slot_part(slot);
             let text = match slot {

@@ -6,7 +6,7 @@
 
 mod bars;
 mod detail;
-mod header;
+pub(super) mod header;
 pub(crate) mod lists;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;

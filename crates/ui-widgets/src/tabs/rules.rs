@@ -26,6 +26,35 @@ pub enum DocumentTabLook {
     Underline,
 }
 
+/// The height of standard-size document tabs app-wide. An app sets it at its root (`RootEnv::values`).
+/// Large document tabs and other tab kinds keep their own sizes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DocumentTabHeight {
+    /// The theme's document tab height.
+    #[default]
+    Standard,
+    /// Targets one tight gap shorter than Standard while keeping room for the text, close icon and underline.
+    /// Large interface text can require the standard height or more.
+    Compact,
+}
+
+impl DocumentTabHeight {
+    /// The standard-size tab height for this theme and document tab look.
+    pub fn resolve(self, tokens: &crate::style::UiTokens, look: DocumentTabLook) -> f32 {
+        match self {
+            Self::Standard => tokens.size.bar.tab,
+            Self::Compact => {
+                let underline_gap = if look == DocumentTabLook::Underline { 2.0 * tokens.space.gap.tight } else { 0.0 };
+                let title_height = tokens.typography.label.line_height + tokens.stroke.thick + underline_gap;
+                let text_height = title_height.max(tokens.typography.caption.line_height);
+                (tokens.size.bar.tab - tokens.space.gap.tight).max(tokens.size.icon.md).max(text_height)
+            }
+        }
+    }
+}
+
 /// The face of a standard-size document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
 /// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. Large tabs, whose titles
 /// are in the body type, and the other looks are unaffected.
@@ -191,6 +220,10 @@ pub enum TabKind {
     /// or close button. Whole titles, every tab in the overflow menu: a dialog's row of categories where the app asks
     /// for it (`DialogTabLook::Filled`).
     Filled,
+    /// Icon tabs: each tab shows its icon alone on a tool-button-square face, the label being its accessible name and
+    /// tooltip. The tabs share the strip in equal pitches, each capped at the face plus the tight gap; the shown tab
+    /// carries the selection edge. No overflow, close button or divider.
+    Icon,
 }
 
 /// How tab widths are fitted to the strip.
@@ -246,6 +279,10 @@ pub enum TabWidth {
     /// strip's start: FilmCraft's Essential Graphics Browse and Edit. The underline's colour and the shown label's
     /// weight come from the app's [`TextTabLook`], as on every text tab.
     Even,
+    /// Every tab takes an equal share of the strip's whole width, its label centred with a segment's pad on each side,
+    /// the room between labels inside the shares; where a label does not fit its share the strip falls back to
+    /// [`Even`](Self::Even)'s widths and gaps.
+    Fill,
 }
 
 /// Which edge of the strip its shown tabs pack against when they leave room over. The fit and the overflow menu are the
@@ -282,10 +319,11 @@ pub enum OverflowMenu {
 }
 
 impl TabKind {
-    /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs.
+    /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs. Icon tabs
+    /// answer whole, though their strip shares its room in equal pitches and never consults this.
     pub fn fit_mode(self) -> FitMode {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled => FitMode::Whole,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => FitMode::Whole,
             Self::Panel => FitMode::Shrink { keep_selected: self.keeps_active_width() },
         }
     }
@@ -320,7 +358,8 @@ impl TabKind {
     /// tabs.
     pub fn overflow_place(self) -> OverflowPlace {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowPlace::StripEnd,
+            // Icon tabs never overflow (their pitch shrinks instead); the arm keeps the answer total.
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowPlace::StripEnd,
             Self::Panel => OverflowPlace::AfterTabs,
         }
     }
@@ -328,7 +367,7 @@ impl TabKind {
     /// Which tabs the overflow menu lists: every tab for document and text tabs, the hidden ones for panel tabs.
     pub fn overflow_menu(self) -> OverflowMenu {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowMenu::AllTabs,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowMenu::AllTabs,
             Self::Panel => OverflowMenu::HiddenOnly,
         }
     }

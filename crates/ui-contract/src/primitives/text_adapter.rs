@@ -107,6 +107,17 @@ impl ComposingSelection {
     }
 }
 
+/// A press that can select by a drag (`AdapterIn::drag_select`), from its first pass until it ends.
+#[derive(Clone, Default)]
+struct SelectingDrag {
+    /// The character the press went down at, kept while a long line scrolls under the drag.
+    anchor: Option<usize>,
+    /// Where the pointer last selected to, and the selection, `(caret, anchor)`, it left.
+    reached: Option<(Pos2, (usize, usize))>,
+    /// The line as last pass painted it, and its place from the part's rect.
+    line: Option<(Arc<egui::Galley>, egui::Vec2)>,
+}
+
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
@@ -156,6 +167,8 @@ pub(crate) struct TextState {
     /// Focus arrived on a `select_on_focus` part with a pointer press that is still down: the press keeps the caret or
     /// range the pointer makes, and its release as a plain click selects the whole text, as an address bar does.
     pub select_on_click: bool,
+    /// The running `AdapterIn::drag_select`, if any.
+    drag: Option<SelectingDrag>,
     /// The selection, `(caret, anchor)`, the text part had when its edit menu, or a menu bar or menu the keyboard goes
     /// back to it from, took the focus (`AdapterIn::keeps_selection`): egui collapses the selection of a widget without
     /// focus, and the menu's command acts on it once the focus is back, which reaches the widget the pass after the
@@ -199,12 +212,13 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
         TabKey::Rewrites => drafting,
         TabKey::Inserts | TabKey::Reports => true,
     };
-    let keys = if keeps_tab {
-        base.with_keep(KeepKeys::Tab)
-    } else if options.multiline() {
-        base.with_keep(KeepKeys::BlockArrows)
-    } else {
-        base
+    // A single-line part that reports Up and Down keeps them, so no roving group or focus move takes them first.
+    let keys = match (keeps_tab, reports_up_down(options)) {
+        (true, true) => base.with_keep(KeepKeys::TabAndBlockArrows),
+        (true, false) => base.with_keep(KeepKeys::Tab),
+        (false, true) => base.with_keep(KeepKeys::BlockArrows),
+        (false, false) if options.multiline() => base.with_keep(KeepKeys::BlockArrows),
+        (false, false) => base,
     };
     let keys = keys.with_value(base.value || options.steps_value);
     let keys = if options.holds_drafts { keys.with_holds_drafts() } else { keys };
@@ -275,6 +289,9 @@ pub(crate) struct AdapterIn<'a> {
     /// Where a click that brought the focus in this pass was, for a part that puts its caret there
     /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
     pub caret_at: Option<Pos2>,
+    /// Where a press that can select text by a drag went down, and where the pointer is once it drags, while the press
+    /// belongs to the component: the press brought the focus, so the widget did not see it.
+    pub drag_select: Option<(Pos2, Option<Pos2>)>,
     /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
     pub step_press: bool,
     pub ink: egui::Color32,
@@ -304,6 +321,8 @@ pub(crate) struct AdapterOut {
     pub focused: bool,
     /// A `TabKey::Reports` part took Tab (`Some(true)`) or Shift+Tab (`Some(false)`) this pass.
     pub tab: Option<bool>,
+    /// An `up_down_reports` part took a plain Up (`Some(true)`) or Down (`Some(false)`) this pass.
+    pub up_down: Option<bool>,
     /// A primary click on the text ended this pass.
     pub clicked: bool,
     /// The screen y of the first row's baseline; `None` while the text is empty.
@@ -312,6 +331,12 @@ pub(crate) struct AdapterOut {
     pub line_break: Option<LineBreak>,
     /// Where the laid-out text's origin sits on screen, after the multi-line scroll.
     pub origin: Pos2,
+}
+
+/// The part hands plain Up and Down back (`TextOptions::up_down_reports`): single-line parts only, as a multi-line
+/// part's Up and Down move its caret between lines. The keys it keeps and the key step both read this.
+fn reports_up_down(options: &TextOptions) -> bool {
+    options.up_down_reports && !options.multiline()
 }
 
 /// The part edits one line of its host's document (`LineBreaks::Host` on a single-line part).
@@ -891,6 +916,44 @@ fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: 
     }
 }
 
+/// Selects by `input.drag_select` before this pass's edits and keys apply, on the line last pass painted over `text`: text
+/// typed in the frame of the drag's last move then replaces what the pointer passed. Returns `false` with no such line.
+fn drag_before_edits(ctx: &Context, widget: Id, state: &mut TextState, input: &AdapterIn<'_>, text: &str) -> bool {
+    if input.drag_select.is_none() {
+        state.drag = None;
+    }
+    let line = state.drag.as_mut().and_then(|drag| drag.line.take());
+    let Some((galley, offset)) = line.filter(|(galley, _)| input.focused && state.preedit.is_none() && galley.text() == text) else {
+        return false;
+    };
+    select_dragged(ctx, widget, state, input, &galley, input.rect.min + offset);
+    true
+}
+
+/// Puts the caret at the character `input.drag_select` went down at, then selects from it to the one under the pointer, on
+/// the line `galley` at `galley_pos`. Once the selection changed otherwise (typing replaced it, a key moved it), it stays
+/// until the pointer moves on.
+fn select_dragged(ctx: &Context, widget: Id, state: &mut TextState, input: &AdapterIn<'_>, galley: &egui::Galley, galley_pos: Pos2) {
+    let Some((from, to)) = input.drag_select else { return };
+    let drag = state.drag.get_or_insert_default();
+    let now = selection(ctx, widget);
+    let moved_on = drag.reached.is_none_or(|(at, left)| to != Some(at) || now == Some(left));
+    if (to.is_none() && drag.anchor.is_some()) || !moved_on {
+        return;
+    }
+    let char_at = |at: Pos2| galley.cursor_from_pos(at - galley_pos).index.0;
+    let rect = input.rect;
+    let anchor = *drag.anchor.get_or_insert_with(|| char_at(from.clamp(rect.min, rect.max)));
+    // Past the field's left or right edge the drag reaches the characters that do not show.
+    let caret = to.map_or(anchor, |to| char_at(Pos2::new(to.x, to.y.clamp(rect.top(), rect.bottom()))));
+    drag.reached = to.map(|to| (to, (caret, anchor)));
+    if now != Some((caret, anchor)) {
+        select(ctx, widget, anchor, caret);
+        // The line may scroll to the new caret, under a pointer that rests.
+        crate::runtime::egui::repaint::request(ctx);
+    }
+}
+
 fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: egui::Id) {
     let ctx = input.ctx;
     if input.keeps_selection {
@@ -1001,6 +1064,22 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         state.seed_history = false;
         text_edit::seed_history(ctx, widget, &base);
     }
+    // A part that reports Up and Down keeps them (`keys_of`) and takes the plain one from the pass's key intents; its
+    // widget reads no vertical arrow (the filter below), so the caret stays where it was. The intents are this pass's
+    // own input: a second pass of the frame has none to take.
+    let up_down = (input.focused && reports_up_down(input.options) && state.preedit.is_none() && !input.read_only)
+        .then(|| {
+            input.intents.take_move_where(|mv, mods| {
+                matches!(mv, NavMove::Up | NavMove::Down)
+                    && !mods.extend
+                    && !mods.lead
+                    && !mods.fine
+                    && matches!(mods.by, craft_behavior::Granularity::Unit)
+            })
+        })
+        .flatten()
+        .map(|(mv, _)| mv == NavMove::Up);
+    let dragged = drag_before_edits(ctx, widget, state, &input, &base);
     let mut line_break = None;
     let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
@@ -1073,6 +1152,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         filter.horizontal_arrows = true;
         filter.vertical_arrows = true;
     }
+    // A part that reports Up and Down keeps them for the report, not for its caret: its widget never reads them, or
+    // the widget's single line would take Up and Down to its start and end.
+    filter.vertical_arrows &= !reports_up_down(input.options);
     // A single line sits on the baseline of its control's line, whatever its face: a number field's mono digits on
     // the body text's.
     let baseline = (!input.options.multiline()).then(|| {
@@ -1156,7 +1238,15 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
-    place_clicked_caret(ctx, widget, &input, &shown);
+    if !dragged {
+        place_clicked_caret(ctx, widget, &input, &shown);
+        if shown.focused && state.preedit.is_none() {
+            select_dragged(ctx, widget, state, &input, &shown.galley, shown.galley_pos);
+        }
+    }
+    if input.drag_select.is_some() {
+        state.drag.get_or_insert_default().line = Some((shown.galley.clone(), shown.galley_pos - input.rect.min));
+    }
     restore_kept_selection(ctx, widget, kept);
     // A single line keeps its caret in view through egui's own line offset; a multi-line part scrolls its text itself.
     // The caret is revealed only when it moved (against last pass's, `state.caret`), so a wheel that scrolled it out of
@@ -1261,7 +1351,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let layout = TextLayout::new(shown.galley, shown.elided, full);
     super::text::note_painted(ctx, input.ui.layer_id(), &layout);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, selection, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
+    AdapterOut { layout, selection, focused: shown.focused, tab, up_down, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.
@@ -1292,10 +1382,17 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
     let keep = if multiline { KeepKeys::BlockArrows } else { KeepKeys::InlineArrows };
     let mut shown = layout.full().to_owned();
     let env = crate::runtime::env::Env::of(ui);
-    // A line longer than its room is cut at the room's edge, as a field's is.
-    let mut cut = (layout.size().x > rect.width()).then(|| {
+    // Keep the prelaid galley's origin in the scrolled content, but clip its paint and
+    // hit region to the widget's room and the scroll viewport. A wrapped galley can
+    // overflow the viewport vertically even when every line fits horizontally.
+    let mut clip = rect.intersect(ui.clip_rect());
+    if multiline && let Some(view) = env.lazy {
+        let visible = crate::runtime::egui::areas::between_layers(&ctx, view.layer, ui.layer_id(), view.rect);
+        clip = clip.intersect(visible);
+    }
+    let mut cut = (multiline || layout.size().x > rect.width()).then(|| {
         let mut cut = crate::runtime::egui::alloc::child(ui, egui::UiBuilder::new().max_rect(rect));
-        cut.set_clip_rect(rect.intersect(cut.clip_rect()));
+        cut.set_clip_rect(clip);
         cut
     });
     let selection_before = text_edit::selection(&ctx, widget);
