@@ -354,6 +354,42 @@ fn a_grip_window_keeps_no_band_for_a_title_rule() {
     assert!(ruled - grip >= 0.5, "the grip window's body ({grip}) starts above the ruled window's ({ruled})");
 }
 
+// A compact title row is one band with Close and the column's double arrow, and no rule under it. While the band has
+// room, the grip mark stands before Close: the three stand side by side above the body, and the body starts the rule's
+// width higher than an ordinary window's. A band that Close and the double arrow fill shows no grip mark.
+#[trial]
+fn a_compact_window_shows_its_grip_close_and_arrow_on_one_band_with_no_rule() {
+    use craft_ui::docking::{FloatingGroup, WindowColumn};
+    let shown = |compact: bool, width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let group = FloatingGroup::new("Quick tools", Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0)))
+                .column(WindowColumn::expanded(craft_behavior::dock::DockEdge::Start))
+                .compact(compact);
+            let _ = group.show_group(ui, |ui, _| {
+                Button::new("Select").show(ui);
+            });
+        });
+        fixture.settle();
+        let rect = |name: &str| fixture.by_label(name).map(|node| node.rect);
+        (rect("Move panel window"), rect("Close"), rect("Collapse column to icons"), rect("Select"))
+    };
+    let (grip, close, arrow, body) = shown(true, 160.0);
+    let (close, arrow, body) = (close.expect("the band shows Close"), arrow.expect("and the double arrow"), body.expect("and the body"));
+    let grip = grip.expect("the band shows the grip mark");
+    for (part, rect) in [("the grip mark", grip), ("Close", close), ("the double arrow", arrow)] {
+        assert!(rect.bottom() <= body.top(), "{part} ({rect:?}) stands above the body ({body:?})");
+        assert!(rect.min.y < close.max.y && close.min.y < rect.max.y, "{part} ({rect:?}) shares the band's line with Close ({close:?})");
+    }
+    assert!(grip.right() <= close.left() && close.right() <= arrow.left(), "the grip mark, Close and the arrow read in that order");
+    let (none, _, ruled_arrow, ruled) = shown(false, 160.0);
+    assert!(none.is_none() && ruled_arrow.is_some(), "an ordinary title row shows no grip mark and keeps its arrow");
+    let ruled = ruled.expect("the ordinary window shows its body");
+    assert!(ruled.top() - body.top() >= 0.5, "the compact window's body ({body:?}) starts above the ruled window's ({ruled:?})");
+    let (narrow, close, arrow, _) = shown(true, 40.0);
+    let (close, arrow) = (close.expect("a narrow band shows Close"), arrow.expect("and the double arrow"));
+    assert!(narrow.is_none(), "a band that Close ({close:?}) and the double arrow ({arrow:?}) fill shows no grip mark");
+}
+
 // A floating window's resize grips are named, so assistive technology and automation address them: each edge and
 // corner the window declares is one node.
 #[trial]

@@ -33,6 +33,18 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64, key: u64) -> Shape {
     Shape::new(shapes::rectangle(Rect::new(x0, y0, x1, y1)), FillRule::NonZero, key)
 }
 
+#[test]
+fn overlapping_thin_trapezoids_stay_within_the_closed_gap_work_limit() {
+    let shapes: Vec<_> = (0_u32..450)
+        .map(|i| {
+            let height = 1.0 + f64::from(i) / 449.0;
+            let outline = poly(&[(100.0, 0.0), (101.0, height), (0.0, height), (0.0, 0.0)], true);
+            Shape::new(PathData::single(outline), FillRule::NonZero, u64::from(i))
+        })
+        .collect();
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(vec![]));
+}
+
 fn area(r: &Region) -> f64 {
     r.path.to_bezpath().area()
 }
@@ -1348,6 +1360,63 @@ fn touching_contours_are_bridged_at_the_nearest_gap_no_line_runs_across() {
 fn rectangles_sharing_an_edge_stay_within_the_closed_gap_work_limit() {
     let s: Vec<Shape> = (0..50).map(|i| rect(0.0, 0.0, 100.0, 1.0 + f64::from(i) / 49.0, i as u64)).collect();
     assert_eq!(try_find_gaps(&s, 3.0), Ok(vec![]));
+}
+
+#[test]
+fn curved_contours_sharing_a_base_stay_within_the_closed_gap_work_limit() {
+    let mut shapes: Vec<_> = (0_u32..70)
+        .map(|i| {
+            let top = 10.0 + f64::from(i) * 0.01;
+            let mut path = kurbo::BezPath::new();
+            path.move_to((0.0, 0.0));
+            path.line_to((100.0, 0.0));
+            path.line_to((100.0, top));
+            path.curve_to((75.0, top + 15.0), (25.0, top + 15.0), (0.0, top));
+            path.close_path();
+            Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, u64::from(i))
+        })
+        .collect();
+    let separate = [rect(150.0, 0.0, 200.0, 100.0, 70), rect(150.25, 0.25, 199.75, 99.75, 71)];
+    let gaps = try_find_gaps(&separate, 1.0).unwrap();
+    assert_eq!(gaps.len(), 1);
+    shapes.extend(separate);
+    assert_eq!(try_find_gaps(&shapes, 1.0), Ok(gaps));
+}
+
+#[test]
+fn separate_contours_keep_the_gap_search_work_budget() {
+    let mut shapes: Vec<_> = (0_u32..290)
+        .flat_map(|i| {
+            let x = f64::from(i) * 150.0;
+            let key = u64::from(i) * 2;
+            [rect(x, 0.0, x + 50.0, 100.0, key), rect(x + 50.5, 0.0, x + 100.5, 100.0, key + 1)]
+        })
+        .collect();
+    shapes.extend((0_u32..33).map(|i| {
+        let y = f64::from(i) * 200.0;
+        rect(50_000.0, y, 50_050.0, y + 100.0, 580 + u64::from(i))
+    }));
+    assert_eq!(try_find_gaps(&shapes, 1.0).unwrap().len(), 290);
+}
+
+#[test]
+fn coincident_closed_contours_with_different_starts_use_no_gap_bridges() {
+    let square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+    let mut rotated = square;
+    rotated.rotate_left(1);
+    let mut shapes: Vec<_> = (0..1500)
+        .map(|i| {
+            let points = if i % 2 == 0 { &square } else { &rotated };
+            Shape::new(PathData::single(poly(points, true)), FillRule::NonZero, i)
+        })
+        .collect();
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(vec![]));
+
+    let separate = [rect(1000.0, 0.0, 1100.0, 100.0, 1500), rect(1102.0, 0.0, 1202.0, 100.0, 1501)];
+    let gaps = try_find_gaps(&separate, 3.0).unwrap();
+    assert_eq!(gaps.len(), 1);
+    shapes.extend(separate);
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(gaps));
 }
 
 #[test]

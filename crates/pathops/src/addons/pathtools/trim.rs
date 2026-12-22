@@ -60,8 +60,9 @@ pub fn spans(sp: &SubPath, places: &[(usize, f64)]) -> Vec<Span> {
     at.dedup_by(|later, earlier| same(*earlier, *later));
     if !sp.closed {
         at.retain(|u| !same(0.0, *u) && !same(*u, nf));
-        let bounds: Vec<f64> = std::iter::once(0.0).chain(at).chain([nf]).collect();
-        return bounds.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).collect();
+        let starts = std::iter::once(0.0).chain(at.iter().copied());
+        let ends = at.iter().copied().chain([nf]);
+        return starts.zip(ends).collect();
     }
     // The last place and the first meet round the first anchor.
     while let (Some(&first), Some(&last)) = (at.first(), at.last())
