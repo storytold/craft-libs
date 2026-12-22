@@ -4,6 +4,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-rtf: footnotes and endnotes keep their numbering
+- Import and export carry the notes' number format, first number, restart and placement, for the document (`\ftnstart`, `\ftnnar`, `\aftnrestart` …) and for single sections (`\sftnstart` …). They were always 1, 2, 3 and i, ii, iii from the start.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

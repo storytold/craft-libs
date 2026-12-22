@@ -389,6 +389,7 @@ pub(super) struct SecFmt {
     pub(super) pgn_start: Option<i32>,
     pub(super) pgn_fmt: craft_wordmodel::section::NumFormat,
     pub(super) title_page: bool,
+    pub(super) notes_as: super::notes::NoteWords,
 }
 
 impl SecFmt {
@@ -449,6 +450,7 @@ impl SecFmt {
         }
         s.page_num_format = self.pgn_fmt;
         s.title_page = self.title_page;
+        [s.footnote_pr, s.endnote_pr] = self.notes_as.0;
         s
     }
 }

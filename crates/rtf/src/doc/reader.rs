@@ -31,6 +31,8 @@ pub(super) struct Reader {
     /// The document's page (`\paperw`, `\margl`…) and the current section's formatting.
     pub(super) page: PageGeom,
     pub(super) sec: SecFmt,
+    /// How the document's notes are numbered and placed.
+    pub(super) notes_as: super::notes::NoteWords,
     /// The headers and footers of each section ended so far (`\sect`); `hf_parts` holds the
     /// current section's.
     pub(super) section_parts: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
@@ -367,7 +369,7 @@ impl Reader {
             "pgnlcrm" => sec.pgn_fmt = NumFormat::LowerRoman,
             "pgnucltr" => sec.pgn_fmt = NumFormat::UpperLetter,
             "pgnlcltr" => sec.pgn_fmt = NumFormat::LowerLetter,
-            _ => return false,
+            _ => return w.strip_prefix('s').is_some_and(|w| sec.notes_as.take(w, p)),
         }
         true
     }

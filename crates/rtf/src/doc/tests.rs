@@ -40,6 +40,38 @@ fn basic_reader() {
 }
 
 #[test]
+fn notes_keep_their_numbering() {
+    use craft_wordmodel::section::{NotePos, NoteRestart, NumFormat};
+    let notes = r"A{\super\chftn}{\footnote{\super\chftn} foot\par}{\super\chftn}{\footnote\ftnalt{\super\chftn} end\par}\par";
+    // The document's words may come after a section's, and `\sectd` leaves them.
+    let d = import(format!(r"{{\rtf1\ansi\fet2\ftntj\sectd\ftnstart3\ftnnauc\sectd\aenddoc\aftnstart99999\aftnnar {notes}}}").as_bytes()).unwrap();
+    let r = import(export(&d).as_bytes()).unwrap();
+    for d in [&d, &r] {
+        let (foot, end) = (d.note_options(&d.last_section, false), d.note_options(&d.last_section, true));
+        assert_eq!((foot.num_start, foot.num_fmt, foot.pos), (3, NumFormat::UpperLetter, NotePos::BeneathText));
+        assert_eq!((end.num_fmt, end.pos), (NumFormat::Decimal, NotePos::DocEnd));
+        assert_eq!((d.last_section.footnote_pr, d.last_section.endnote_pr), Default::default());
+    }
+
+    // Two sections, the first with its own numbering.
+    let d = import(format!(r"{{\rtf1\ansi\ftnnruc\sectd\sftnnalc\sftnrstpg\saftnstart5 {notes}\sect\sectd {notes}}}").as_bytes()).unwrap();
+    let r = import(export(&d).as_bytes()).unwrap();
+    for d in [&d, &r] {
+        let s = d.sections();
+        let [(_, a), (_, b)] = s[..] else { panic!("{}", s.len()) };
+        let (first, second) = (d.note_options(a, false), d.note_options(b, false));
+        assert_eq!((first.num_fmt, first.num_restart, d.note_options(a, true).num_start), (NumFormat::LowerLetter, NoteRestart::EachPage, 5));
+        assert_eq!((second.num_fmt, second.num_restart, d.note_options(b, true).num_start), (NumFormat::UpperRoman, NoteRestart::Continuous, 1));
+    }
+
+    // The only section's own options are written as the document's, over the document's.
+    let mut d = import(br"{\rtf1\ansi\ftnnruc\ftnrstpg x\par}").unwrap();
+    d.last_section.footnote_pr.num_fmt = Some(NumFormat::LowerLetter);
+    let r = import(export(&d).as_bytes()).unwrap();
+    assert_eq!((r.settings.footnote_format, r.settings.footnote_pr.num_restart), (NumFormat::LowerLetter, Some(NoteRestart::EachPage)));
+}
+
+#[test]
 fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
     use craft_wordmodel::para::NoteKind;
     use craft_wordmodel::{PartKind, StoryRef};

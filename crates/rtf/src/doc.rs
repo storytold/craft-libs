@@ -9,7 +9,8 @@
 //! break before), character formatting (`\b \i \ul \strike \v \super \sub \f \fs \cf \chcbpat`),
 //! hyperlinks as `HYPERLINK` fields, bookmarks, pictures (`\pngblip` / `\jpegblip`), tables
 //! (`\trowd … \cellx … \cell … \row`, header rows, vertical merges, shading), footnotes and
-//! endnotes (`{\super\chftn}{\footnote[\ftnalt] …}`) and comments (`{\*\atrfstart n}` …
+//! endnotes (`{\super\chftn}{\footnote[\ftnalt] …}`) with their numbering (`\ftnstart`,
+//! `\ftnnar`…) and comments (`{\*\atrfstart n}` …
 //! `{\*\atrfend n}` around the commented text, then `{\*\atnid initials}{\*\atnauthor name}`
 //! `\chatn{\*\annotation{\*\atnref n}{\*\atndate …}` text `}`).
 //!
@@ -26,8 +27,8 @@
 //! such as `PAGE` or `NUMPAGES` whose result is plain text in one paragraph stays a field,
 //! `\fldlock` locking it, and `\chpgn` is a `PAGE` field; otherwise a field is its result's text),
 //! bookmarks, pictures and
-//! tables, footnotes, endnotes (`\footnote` with `\ftnalt`) and comments (author, initials, date,
-//! text, the commented range), drawing shapes and text boxes (`\shp`: rectangles, ellipses,
+//! tables, footnotes, endnotes (`\footnote` with `\ftnalt`) and their numbering, comments
+//! (author, initials, date, text, the commented range), drawing shapes and text boxes (`\shp`: rectangles, ellipses,
 //! triangles, diamonds, block arrows and text boxes from `\shpinst`, with their place, wrapping,
 //! fill, outline and text; their `\shprslt` copy and the `\defshp` picture after them are
 //! skipped). Group nesting, picture sizes and the number of notes and comments are capped. Not
@@ -46,6 +47,7 @@ use craft_flow::{self as model, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, L
 use crate::date;
 mod export;
 mod field;
+mod notes;
 mod parse;
 mod reader;
 mod shape;

@@ -1,3 +1,4 @@
+use super::notes::NoteWords;
 use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS};
 use super::styles::{style_fmt, styled};
 use super::{
@@ -250,7 +251,7 @@ impl Marker<'_> {
 }
 
 /// `\sectd` and a section's formatting, in the words the reader reads back.
-fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
+fn sect_words(s: &craft_wordmodel::SectionProps, notes: NoteWords) -> String {
     use craft_wordmodel::section::{NumFormat, SectionStart};
     let tw = |v: f32| if v.is_finite() { ((v * 20.0).round() as i64).max(0) } else { 0 };
     let mut o = String::from("\\sectd");
@@ -306,6 +307,7 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     if s.title_page {
         o.push_str("\\titlepg");
     }
+    o.push_str(&notes.words(true));
     o.push('\n');
     o
 }
@@ -821,7 +823,10 @@ impl Writer {
                     // A paragraph that ends a section ends it with `\sect`; the next one begins.
                     if p.section.is_some() && !intbl && depth == 0 && self.sect_i + 1 < self.sections.len() {
                         self.sect_i += 1;
-                        end = format!("\\sect\n{}", self.sections.get(self.sect_i).map(sect_words).unwrap_or_default());
+                        end = format!(
+                            "\\sect\n{}",
+                            self.sections.get(self.sect_i).map(|s| sect_words(s, NoteWords([s.footnote_pr, s.endnote_pr]))).unwrap_or_default()
+                        );
                         // A body that ends on the break keeps its last section: an empty paragraph holds it.
                         if i + 1 == n {
                             end.push_str("\\pard\\plain \\par");
@@ -1024,17 +1029,42 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     let mut body = String::new();
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
     let secs: Vec<craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();
+    let mut notes = document_notes(doc);
     if let Some(first) = secs.first() {
-        body.push_str(&sect_words(first));
+        let mut own = NoteWords([first.footnote_pr, first.endnote_pr]);
+        // The only section's options are the document's (LibreOffice reads just those).
+        if secs.len() == 1 {
+            for (pr, own) in notes.0.iter_mut().zip(std::mem::take(&mut own).0) {
+                *pr = craft_wordmodel::section::NoteProps {
+                    pos: own.pos.or(pr.pos),
+                    num_fmt: own.num_fmt.or(pr.num_fmt),
+                    num_start: own.num_start.or(pr.num_start),
+                    num_restart: own.num_restart.or(pr.num_restart),
+                };
+            }
+        }
+        body.push_str(&sect_words(first, own));
     }
     if secs.len() > 1 {
         w.sections = secs;
     }
     w.blocks(&flow.blocks, false, "\\par", &mut body, 0);
-    export_with(&flow.meta, &w, &body, &doc.last_section, generator)
+    export_with(&flow.meta, &w, &body, (&doc.last_section, notes), generator)
 }
 
-fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionProps, generator: &str) -> String {
+/// How `doc` as a whole numbers and places its notes: a format only when it isn't the usual one.
+fn document_notes(doc: &Document) -> NoteWords {
+    let s = &doc.settings;
+    let usual = craft_wordmodel::Settings::default();
+    let mut notes = NoteWords([s.footnote_pr, s.endnote_pr]);
+    let formats = [(s.footnote_format, usual.footnote_format), (s.endnote_format, usual.endnote_format)];
+    for (pr, (fmt, usual)) in notes.0.iter_mut().zip(formats) {
+        pr.num_fmt = Some(fmt).filter(|f| *f != usual);
+    }
+    notes
+}
+
+fn export_with(m: &Meta, w: &Writer, body: &str, (sec, notes): (&craft_wordmodel::SectionProps, NoteWords), generator: &str) -> String {
     let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\\uc1\\widowctrl\n{\\fonttbl");
     for (i, f) in w.t.fonts.items.iter().enumerate() {
         let fam = if model::is_mono(f) { "\\fmodern" } else { "\\fswiss" };
@@ -1097,13 +1127,14 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
         out.push_str("\\fet2");
     }
     out.push_str(&format!(
-        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}\\viewkind4\n",
+        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}{}\\viewkind4\n",
         tw(sec.page_w),
         tw(sec.page_h),
         tw(sec.margin_left),
         tw(sec.margin_right),
         tw(sec.margin_top),
-        tw(sec.margin_bottom)
+        tw(sec.margin_bottom),
+        notes.words(false)
     ));
     out.push_str(body);
     out.push_str("}\n");
