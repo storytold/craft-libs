@@ -28,8 +28,10 @@ pub struct CollectionResponse<K, E> {
     /// The click count of the press behind this pass's `Activate`: 2 for the second click of a double click, 0 when a
     /// key or no pointer activated.
     pub activation_clicks: u8,
-    /// The row a primary press went down on this pass, outside its parts, and the press. A press that shares a pass's
-    /// input with the release of the one before reaches its row in the next pass.
+    /// The row a primary press went down on, and the press. `None` for a press on a part of a row, on a toggle cell and
+    /// for a Cmd press where the collection takes `command_click`. A press whose input shares a pass with the release of
+    /// the one before is reported in the next pass, and not at all when it is released in that pass too with another
+    /// press after it.
     pub pressed: Option<(K, PressStart)>,
     /// While a drag is over the collection, the drop its release would make; `None` when the collection would take
     /// none. An app previews it (a layer move on the canvas); the drop itself comes as its event.

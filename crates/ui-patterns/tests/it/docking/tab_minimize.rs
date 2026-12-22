@@ -307,58 +307,145 @@ fn only_two_plain_clicks_on_one_tab_minimize() {
 }
 
 /// In a slow frame the release of a click and the next press arrive together. A press off the tab or of another button
-/// still ends the double click there, and the second press of a real one still minimizes.
+/// ends the double click there too.
 #[trial]
-fn a_press_in_the_frame_of_the_first_release_counts() {
+fn a_press_in_the_frame_of_the_first_release_ends_the_double_click() {
     let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
     let start = workspace.borrow().clone();
     let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect;
-    let (inside, outside) = (Pos2::new(five.right() - 1.0, five.center().y), Pos2::new(five.right() + 1.0, five.center().y));
-    let second = [
-        // The first click is beyond slop: one near the edge and this press are the empty room's own double click.
-        ("a press in the empty room", five.center(), vec![pointer::moved(outside), pointer::press(outside)], pointer::release(outside), true, false),
-        ("a middle press", five.center(), vec![pointer::middle(inside, true)], pointer::middle(inside, false), true, false),
-        ("the second press", inside, vec![pointer::press(inside)], pointer::release(inside), false, true),
+    // The first click is beyond slop: one near the edge and a press past it are the empty room's own double click.
+    let (first, inside) = (five.center(), Pos2::new(five.right() - 1.0, five.center().y));
+    let outside = Pos2::new(five.right() + 1.0, five.center().y);
+    let between = [
+        ("a press in the empty room", vec![pointer::moved(outside), pointer::press(outside)], pointer::release(outside)),
+        ("a middle press", vec![pointer::moved(inside), pointer::middle(inside, true)], pointer::middle(inside, false)),
     ];
-    for (name, first, press, release, then_click, minimizes) in second {
+    for (name, press, release) in between {
         *workspace.borrow_mut() = start.clone();
         fixture.advance(1.0).idle(2);
         fixture.frame(vec![pointer::moved(first)]);
         fixture.frame(vec![pointer::press(first)]);
         fixture.frame([vec![pointer::release(first)], press].concat());
         fixture.frame(vec![release]);
-        if then_click {
-            fixture.click_at(inside);
-        }
-        fixture.idle(3);
-        assert_eq!(state(&workspace, 5).1, minimizes, "{name} in the frame of the first release");
+        fixture.click_at(inside).idle(3);
+        assert!(!state(&workspace, 5).1, "{name} in the frame of the first release leaves the group open");
     }
 }
 
-/// In the open flyout of a column collapsed to icons, a double click on the front tab and one on a tab behind both
-/// minimize the group: the first click on a tab behind shows it in the flyout of its own icon.
+/// However the events of a double click fall into frames, a plain one on a tab in front or behind minimizes the group,
+/// in a floating window and in the open flyout of a column collapsed to icons, which shows a tab behind in the flyout of
+/// its own icon after the first click. One with Shift, lifted right after the second press, leaves it open.
 #[trial]
-fn a_double_click_on_a_flyout_tab_minimizes_its_group() {
-    for panel in [21, 22] {
-        let column = Column::new(vec![Group::new(vec![21, 22], 0)]).with_width(300.0).with_iconic(true);
-        let root = Node::dock(DockEdge::End, vec![column]);
-        let workspace: Held = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-        let held = Rc::clone(&workspace);
+fn a_double_click_counts_however_its_events_fall_into_frames() {
+    let mut broken = Vec::new();
+    for (place, panels) in [("window", [4, 5]), ("flyout", [21, 22])] {
+        let layout = if place == "window" {
+            let window = Floating::single(100, panels.to_vec(), 0, Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(300.0, 300.0)));
+            Layout::new(Some(Node::tabs(vec![3], 0)), vec![window])
+        } else {
+            let column = Column::new(vec![Group::new(panels.to_vec(), 0)]).with_width(300.0).with_iconic(true);
+            Layout::new(Some(Node::dock(DockEdge::End, vec![column])), Vec::new())
+        };
+        let start = Arc::new(Workspace::new(layout));
+        let workspace: Held = Rc::new(RefCell::new(Arc::clone(&start)));
+        let flyout = Rc::new(RefCell::new((place == "flyout").then_some(panels[0])));
+        let (held, open) = (Rc::clone(&workspace), Rc::clone(&flyout));
         let specs = Tracked::new(Specs);
-        let mut open = Some(21);
         let mut fixture = Fixture::new(move |ui| {
             let mut shown = held.borrow().clone();
+            let mut opened = *open.borrow();
             let config = DockConfig::default().tab_double_click_minimizes(true);
-            let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, config).flyout(Bind::bound(&mut open)).show(ui);
+            let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, config).flyout(Bind::bound(&mut opened)).show(ui);
             *held.borrow_mut() = shown;
+            *open.borrow_mut() = opened;
         });
         fixture.room(Vec2::new(1200.0, 600.0)).settle();
-        let name = format!("Panel {panel}");
-        let tabs = fixture.by_role(craft_ui::contract::Role::TAB);
-        let tab =
-            tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name.as_str())).expect("the flyout shows the tab").rect.center();
-        fixture.advance(1.0).click_at(tab).click_at(tab).idle(6);
-        let (_, minimized, shown) = state(&workspace, panel);
-        assert!(minimized && shown, "a double click on Panel {panel}'s tab minimizes the flyout's group and shows the tab");
+        for (panel, mods) in panels.into_iter().flat_map(|panel| [(panel, Modifiers::NONE), (panel, Modifiers::SHIFT)]) {
+            // The events of two clicks, by the frames they arrive in.
+            for frames in [vec![1, 1, 1, 1], vec![2, 2], vec![1, 2, 1], vec![4]] {
+                *workspace.borrow_mut() = Arc::clone(&start);
+                *flyout.borrow_mut() = (place == "flyout").then_some(panels[0]);
+                fixture.advance(1.0).idle(4);
+                let name = format!("Panel {panel}");
+                let tabs = fixture.by_role(craft_ui::contract::Role::TAB);
+                let tab = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name.as_str())).expect("the tab shows");
+                let at = tab.rect.center();
+                fixture.frame(vec![pointer::moved(at)]);
+                let mut events = [true, false, true, false]
+                    .map(|pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: mods })
+                    .into_iter();
+                let mut pressed = 0;
+                for count in &frames {
+                    // The modifier is up again once both presses are in.
+                    fixture.hold(if pressed + count < 3 { mods } else { Modifiers::NONE });
+                    fixture.frame(events.by_ref().take(*count).collect());
+                    pressed += count;
+                }
+                fixture.hold(Modifiers::NONE).idle(6);
+                let (_, minimized, shown) = state(&workspace, panel);
+                if !shown || minimized != mods.is_none() {
+                    broken.push(format!("{place}, Panel {panel}, {mods:?}, frames {frames:?}: minimized {minimized}, shown {shown}"));
+                }
+            }
+        }
+    }
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+/// A press in another native window ends a double click, as one in the tab's own window does: a click on a native
+/// palette's tab, one in the main window and one on the tab leave the palette's group open, and without the one between
+/// they minimize it.
+#[trial]
+fn a_press_in_another_native_window_ends_the_double_click() {
+    use craft_ui_test_kit::windows::Windows;
+    use egui::{ViewportId, ViewportInfo};
+    let facts = |rect: Rect| ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(1.0),
+        ..Default::default()
+    };
+    let palette = Rect::from_min_size(Pos2::new(700.0, 100.0), Vec2::new(300.0, 300.0));
+    for between in [false, true] {
+        let windows = Windows::new();
+        windows.root_info(facts(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(500.0, 400.0))));
+        windows.child_info(facts(palette));
+        let mut window = Floating::single(100, vec![4, 5], 0, Rect::from_min_size(Pos2::new(40.0, 40.0), palette.size()));
+        let mut place = craft_behavior::placement::Placement::new(palette.size().into(), 1.0);
+        place.position_px = Some([palette.min.x as i32, palette.min.y as i32]);
+        window.native = Some(place);
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![3], 0)), vec![window])));
+        let specs = Tracked::new(Specs);
+        let mut frame = |root, child| {
+            let mut tab = None;
+            let out = windows.frame(root, child, |ui| {
+                let config = DockConfig::default().native_windows(true).tab_double_click_minimizes(true);
+                let _ = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, config).show(ui);
+            });
+            for (viewport, tree) in &out.trees {
+                if *viewport != ViewportId::ROOT {
+                    let node = tree.with_role(craft_ui::contract::Role::TAB).into_iter().find(|node| tree.name_of(*node) == Some("Panel 4"));
+                    tab = tab.or(node.and_then(|node| tree.bounds_of(node)));
+                }
+            }
+            let minimized = workspace.layout().floating.first().is_some_and(|window| window.groups().iter().any(|group| group.minimized));
+            (tab, minimized)
+        };
+        for _ in 0..3 {
+            frame(vec![], vec![]);
+        }
+        let at = frame(vec![], vec![]).0.expect("the palette's window shows Panel 4's tab").center();
+        let elsewhere = Pos2::new(200.0, 200.0);
+        frame(vec![], vec![pointer::moved(at)]);
+        frame(vec![], vec![pointer::press(at)]);
+        frame(vec![], vec![pointer::release(at)]);
+        if between {
+            frame(vec![pointer::moved(elsewhere), pointer::press(elsewhere)], vec![]);
+            frame(vec![pointer::release(elsewhere)], vec![]);
+        }
+        frame(vec![], vec![pointer::press(at)]);
+        frame(vec![], vec![pointer::release(at)]);
+        assert_eq!(frame(vec![], vec![]).1, !between, "with a press in the main window between the clicks: {between}");
     }
 }

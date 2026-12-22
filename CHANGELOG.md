@@ -18,9 +18,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
   `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
 - craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
-  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and
-  the press, and `runtime::pointer::press_number` numbers the presses of any button the app's windows took, so a
-  component can tell whether two presses came one right after the other.
+  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and the press, and
+  `runtime::pointer::taken_press` the press's modifiers and its number among the presses of any button the app's windows
+  took, so a component can tell whether two presses came one right after the other.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

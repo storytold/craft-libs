@@ -148,19 +148,30 @@ pub struct PassPointer {
 #[derive(Default)]
 pub(crate) struct PressCount {
     count: u64,
-    /// The last presses and their numbers, the newest first: a press can reach its target a pass or two after the
-    /// pointer read it, with later presses read since.
-    recent: std::collections::VecDeque<(PressStart, u64)>,
+    /// The last presses, the newest first: a press can reach its target a pass or two after the pointer read it, with
+    /// later presses read since.
+    recent: std::collections::VecDeque<(PressStart, TakenPress)>,
 }
 
-/// How many presses keep their number for [`press_number`].
-const NUMBERED_PRESSES: usize = 8;
+/// How many presses [`taken_press`] knows.
+const TAKEN_PRESSES: usize = 8;
 
-/// The number of the press `press` among the presses of any button the app's windows took: two presses came one right
-/// after the other when their numbers differ by one. `None` for a press several presses ago.
-pub fn press_number(ctx: &Context, press: &PressStart) -> Option<u64> {
+/// A press as the pointer read it: a component hears of a press in a later pass than the pointer when the release of
+/// the one before came in the same pass, and the pass's own facts are another's by then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TakenPress {
+    /// The press's number among the presses of any button the windows of the egui context took. Two presses came one
+    /// right after the other when their numbers differ by one.
+    pub number: u64,
+    /// The modifiers held at the press, latched ones included.
+    pub mods: Mods,
+}
+
+/// What the pointer read with the press `press`; `None` for one several presses ago.
+pub fn taken_press(ctx: &Context, press: &PressStart) -> Option<TakenPress> {
     let is = |held: &PressStart| (held.origin, held.button, held.time, held.clicks) == (press.origin, press.button, press.time, press.clicks);
-    crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| presses.recent.iter().find(|(held, _)| is(held)).map(|(_, number)| *number))
+    crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| presses.recent.iter().find(|(held, _)| is(held)).map(|(_, taken)| *taken))
 }
 
 /// Ends the open press an owner holds in a viewport with a reason, and returns whether the owner holds one there.
@@ -582,8 +593,8 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| {
             presses.count += 1;
             if let Some(press) = press {
-                presses.recent.truncate(NUMBERED_PRESSES - 1);
-                presses.recent.push_front((press, presses.count));
+                presses.recent.truncate(TAKEN_PRESSES - 1);
+                presses.recent.push_front((press, TakenPress { number: presses.count, mods: press_mods.unwrap_or(mods) }));
             }
         });
     }
