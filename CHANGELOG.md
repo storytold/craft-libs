@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-latex: export keeps what else is in a list item in it
+
+- Export: a list item's second paragraph, and a quote or code in an item, ended the list, so the next item started again at 1. They are now written inside the item.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

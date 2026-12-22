@@ -84,7 +84,7 @@ impl Writer {
         let mut lists: Vec<bool> = Vec::new();
         let mut i = 0;
         while let Some(b) = blocks.get(i) {
-            let list = if let FBlock::Para(p) = b { p.list } else { None };
+            let (list, item) = if let FBlock::Para(p) = b { (p.list, p.item) } else { (None, None) };
             match list {
                 Some(li) => {
                     let depth = (li.level.min(3) + 1) as usize;
@@ -98,8 +98,15 @@ impl Writer {
                     }
                 }
                 None => {
-                    while !lists.is_empty() {
+                    // What else is in a list item goes in it: its sublists end, its list goes on.
+                    let keep = item.map_or(0, |level| usize::from(level.min(3)) + 1);
+                    while lists.len() > keep {
                         self.close_list(&mut lists);
+                    }
+                    // A paragraph of its own, not more of the item's text.
+                    let end = if self.in_cell { "\\par\n" } else { "\n\n" };
+                    if !lists.is_empty() && !self.out.ends_with(end) {
+                        self.out.push_str(if self.in_cell { end } else { "\n" });
                     }
                 }
             }
@@ -113,7 +120,7 @@ impl Writer {
                     let mut j = i;
                     let mut lines = Vec::new();
                     while let Some(FBlock::Para(q)) = blocks.get(j) {
-                        if q.kind != Kind::Code || q.list.is_some() {
+                        if q.kind != Kind::Code || q.list.is_some() || q.item != item {
                             break;
                         }
                         lines.push(q.text());
@@ -128,7 +135,7 @@ impl Writer {
                     let mut j = i;
                     let mut paras = Vec::new();
                     while let Some(FBlock::Para(q)) = blocks.get(j) {
-                        if q.kind != Kind::Quote || q.list.is_some() {
+                        if q.kind != Kind::Quote || q.list.is_some() || q.item != item {
                             break;
                         }
                         paras.push(self.inlines(&q.inlines));

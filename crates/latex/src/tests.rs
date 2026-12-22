@@ -700,3 +700,39 @@ fn a_starred_line_break_shows_no_star() {
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
 }
+
+/// A further paragraph of a list item ended the list, and the next item started again at 1. The
+/// same goes for a quote or code in an item, which OpenDocument has.
+#[test]
+fn what_else_is_in_a_list_item_is_written_in_it() {
+    let para = |text: &str, kind: Kind, list: Option<u8>, item: Option<u8>| {
+        let list = list.map(|level| ListInfo { ordered: true, level, ..Default::default() });
+        let mut p = Para { kind, list, item, ..Default::default() };
+        // At its item's text, where a further paragraph stays in the item.
+        p.spacing.left = item.map(|level| (f32::from(level) + 1.0) * 36.0);
+        p.push_text(text, &Fmt::default());
+        FBlock::Para(p)
+    };
+    let blocks = vec![
+        para("one", Kind::Normal, Some(0), None),
+        para("more", Kind::Normal, None, Some(0)),
+        para("inner", Kind::Normal, Some(1), None),
+        para("quote", Kind::Quote, None, Some(1)),
+        para("after", Kind::Normal, None, Some(0)),
+        para("code", Kind::Code, None, Some(0)),
+        para("two", Kind::Normal, Some(0), None),
+        para("body", Kind::Normal, None, None),
+        para("body code", Kind::Code, None, None),
+    ];
+    let written = export(&model::to_doc(&Flow { blocks, ..Default::default() }));
+    let count = |what: &str, text: &str| text.matches(what).count();
+    // One list with one list in it, open from the first item to the last.
+    assert_eq!(count(r"\begin{enumerate}", &written), 2, "{written}");
+    let (lists, body) = written.split_once("body").expect("the body text");
+    assert_eq!(count(r"\end{enumerate}", lists), 2, "{written}");
+    assert!(lists.find("more") < lists.find("inner") && lists.contains("one\n\nmore\n"), "{written}");
+    // The quote is in the inner list, and what comes after it is not.
+    let inner = lists.split(r"\end{enumerate}").next().unwrap_or_default();
+    assert!(inner.contains("quote") && !inner.contains("after") && !inner.contains("two"), "{written}");
+    assert!(lists.contains("code") && body.contains(r"\begin{verbatim}"), "{written}");
+}
