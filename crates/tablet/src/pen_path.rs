@@ -122,12 +122,42 @@ pub(crate) fn first_touch(places: &[Place], at: (f64, f64)) -> Option<usize> {
     places.iter().position(|place| place.contact && (place.at.0 - at.0).hypot(place.at.1 - at.1) <= SAME_PLACE)
 }
 
-/// How many of `places` a stroke under way can use: its touches, its lift and any hover after it, up to where the pen
-/// next touches, which is a later stroke's. Once the stroke's lift is `lifted` (used already), only that hover is left.
+/// How far the stroke under way has come through the pen's places.
 #[cfg(feature = "egui")]
-pub(crate) fn this_stroke(places: &[Place], lifted: bool) -> usize {
-    let lift = if lifted { 0 } else { places.iter().position(|place| !place.contact).unwrap_or(places.len()) };
-    places[lift..].iter().position(|place| place.contact).map_or(places.len(), |nr| lift + nr)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// The pen has not touched yet: a press found a hover, or a barrel button is held over one.
+    #[default]
+    Hover,
+    Touch,
+    /// The pen lifted: the places after its next touch are a later stroke's.
+    Lifted,
+}
+
+#[cfg(feature = "egui")]
+impl Phase {
+    /// Where the stroke is once it used `places` too.
+    pub fn after(self, places: &[Place]) -> Self {
+        places.iter().fold(self, |phase, place| match (phase, place.contact) {
+            (Self::Hover, true) => Self::Touch,
+            (Self::Touch, false) => Self::Lifted,
+            (phase, _) => phase,
+        })
+    }
+}
+
+/// How many of `places` a stroke at `phase` can use: up to where the pen touches again after its lift, which is a
+/// later stroke's.
+#[cfg(feature = "egui")]
+pub(crate) fn this_stroke(places: &[Place], phase: Phase) -> usize {
+    let mut phase = phase;
+    for (nr, place) in places.iter().enumerate() {
+        if phase == Phase::Lifted && place.contact {
+            return nr;
+        }
+        phase = phase.after(std::slice::from_ref(place));
+    }
+    places.len()
 }
 
 #[cfg(test)]

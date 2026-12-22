@@ -237,9 +237,9 @@ pub struct Tablet {
     /// A button went down with the WinTab pen here and is still down.
     #[cfg(all(windows, feature = "wintab"))]
     wintab_stroke: bool,
-    /// The WinTab pen's last place a stroke drew, for a button after its move.
+    /// Where the WinTab stroke under way is in the pen's places.
     #[cfg(all(windows, feature = "wintab"))]
-    wintab_last: Option<crate::pen_path::Place>,
+    wintab_progress: PenStroke,
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     wayland: Option<wayland::Input>,
     #[cfg(target_arch = "wasm32")]
@@ -294,7 +294,7 @@ impl Tablet {
             #[cfg(all(windows, feature = "wintab"))]
             wintab_stroke: false,
             #[cfg(all(windows, feature = "wintab"))]
-            wintab_last: None,
+            wintab_progress: PenStroke::default(),
             #[cfg(all(target_os = "linux", feature = "wayland"))]
             wayland: None,
             #[cfg(target_arch = "wasm32")]
@@ -452,10 +452,10 @@ impl Tablet {
             }
             let ppp = ctx.zoom_factor() * raw.viewport().native_pixels_per_point.unwrap_or(1.0);
             let mut held = ctx.input(|i| BUTTONS.map(|b| i.pointer.button_down(b)));
-            let rest = add_places(path, &mut raw.events, ppp, &mut held, &mut self.wintab_last);
+            let rest = add_places(path, &mut raw.events, ppp, &mut held, &mut self.wintab_progress);
             self.wintab_stroke = held.contains(&true) && pen.get();
             if !self.wintab_stroke {
-                self.wintab_last = None;
+                self.wintab_progress = PenStroke::default();
             }
             // Places after the frame's last move belong to the stroke's next one; a hover's are not kept.
             if self.wintab_stroke {
@@ -563,22 +563,21 @@ const BUTTONS: [egui::PointerButton; 5] = [
 /// them after it, a step back.
 ///
 /// `path.origin` is the client origin of the last move before this frame, for a button with no move before it. `held`
-/// is which of [`BUTTONS`] were held before `events`, and after them on return. `last` is the pen's last place drawn,
-/// so a button after its move takes it, and a stroke whose lift was drawn looks no further for its places; it carries
-/// over to the next frame, unless the pen was mapped another way since. Returns the places not used yet.
+/// is which of [`BUTTONS`] were held before `events`, and after them on return. `stroke` is how far the stroke under
+/// way has come, and carries over to the next frame. Returns the places not used yet.
 #[cfg(any(all(windows, feature = "wintab"), test))]
 fn add_places(
     path: crate::pen_path::Taken,
     events: &mut Vec<egui::Event>,
     ppp: f32,
     held: &mut [bool; BUTTONS.len()],
-    last: &mut Option<crate::pen_path::Place>,
+    stroke: &mut PenStroke,
 ) -> Vec<crate::pen_path::Place> {
-    use crate::pen_path::{SAME_PLACE, first_touch, nearest, this_stroke};
+    use crate::pen_path::{Phase, SAME_PLACE, first_touch, nearest, this_stroke};
     let crate::pen_path::Taken { moves, mut places, mut origin, remapped } = path;
     // The pen's last place was in the old mapping.
     if remapped {
-        *last = None;
+        stroke.last = None;
     }
     let mut moves = moves.as_slice();
     let mut out = Vec::with_capacity(events.len());
@@ -589,8 +588,6 @@ fn add_places(
     let client = |at: (f64, f64), origin: (i32, i32)| egui::Event::PointerMoved(client_pos(at, origin));
     for event in events.drain(..) {
         let down = held.contains(&true);
-        // The stroke's lift was drawn: the places after it are the next stroke's.
-        let lifted = last.is_some_and(|place| !place.contact);
         match event {
             egui::Event::PointerButton { pos, button, pressed, modifiers } => {
                 let mut pos = pos;
@@ -601,7 +598,7 @@ fn add_places(
                     let found = if pressed && !down {
                         first_touch(&places, at).or_else(|| nearest(&places, at))
                     } else if down {
-                        nearest(&places[..this_stroke(&places, lifted)], at)
+                        nearest(&places[..this_stroke(&places, stroke.phase)], at)
                     } else {
                         nearest(&places, at)
                     };
@@ -611,16 +608,21 @@ fn add_places(
                         // a hover, passed over.
                         if down {
                             out.extend(used.iter().filter(|p| p.contact).map(|p| client(p.at, origin)));
+                            stroke.phase = stroke.phase.after(&used);
                         }
                         // The button is where the pen is, finer than the cursor's pixel, so the stroke does not end or
                         // start with a step back to it.
                         if let Some(place) = used.last() {
                             pos = client_pos(place.at, origin);
-                            *last = Some(*place);
+                            stroke.last = Some(place.at);
+                            // A stroke starts touching or over a hover, whatever the pen did before it.
+                            if !down {
+                                stroke.phase = Phase::Hover.after(std::slice::from_ref(place));
+                            }
                         }
-                    } else if let Some(place) = last.filter(|p| (p.at.0 - at.0).hypot(p.at.1 - at.1) <= SAME_PLACE) {
+                    } else if let Some(place) = stroke.last.filter(|p| (p.0 - at.0).hypot(p.1 - at.1) <= SAME_PLACE) {
                         // The button comes after the move that drew the pen's place: it stays there.
-                        pos = client_pos(place.at, origin);
+                        pos = client_pos(place, origin);
                     } else if pressed && !down {
                         // A press found nowhere starts a stroke that the places up to the pen's last lift are not part of.
                         if let Some(lift) = places.iter().rposition(|p| !p.contact) {
@@ -637,7 +639,7 @@ fn add_places(
                     held[nr] = pressed;
                 }
                 if !held.contains(&true) {
-                    *last = None;
+                    *stroke = PenStroke::default();
                 }
                 out.push(egui::Event::PointerButton { pos, button, pressed, modifiers });
                 continue;
@@ -651,25 +653,24 @@ fn add_places(
                     origin = Some(here);
                     // With no button held, a move is a hover: it can only pass the hover before a stroke's first touch,
                     // which the stroke's press is to find. A stroke's move is in that stroke.
-                    let reach = if down { this_stroke(&places, lifted) } else { places.iter().position(|p| p.contact).unwrap_or(places.len()) };
+                    let reach = if down { this_stroke(&places, stroke.phase) } else { places.iter().position(|p| p.contact).unwrap_or(places.len()) };
                     if let Some(nr) = nearest(&places[..reach], screen(pos, here)) {
                         let used: Vec<_> = places.drain(..=nr).collect();
                         if down && let Some((place, before)) = used.split_last() {
                             out.extend(before.iter().filter(|p| p.contact).map(|p| client(p.at, here)));
                             // The pen's own place stands for the move, a lifting pen's too.
                             out.push(client(place.at, here));
-                            *last = Some(*place);
+                            stroke.phase = stroke.phase.after(&used);
+                            stroke.last = Some(place.at);
                             continue;
                         }
                     } else if down {
-                        // The pen is not where the window's move is: the places waiting would be drawn after it.
-                        places.clear();
-                        *last = None;
+                        // The pen is not where the window's move is: the stroke's places waiting would be drawn after it.
+                        stroke.drop_places(&mut places);
                     }
                 } else if down {
-                    // A move the window got no message for: the places waiting would be drawn after it too.
-                    places.clear();
-                    *last = None;
+                    // A move the window got no message for: the stroke's places waiting would be drawn after it too.
+                    stroke.drop_places(&mut places);
                 }
             }
             _ => {}
@@ -678,6 +679,25 @@ fn add_places(
     }
     *events = out;
     places
+}
+
+/// How far a WinTab stroke has come, from frame to frame, for [`add_places`].
+#[cfg(any(all(windows, feature = "wintab"), test))]
+#[derive(Clone, Copy, Debug, Default)]
+struct PenStroke {
+    phase: crate::pen_path::Phase,
+    /// The screen place of the pen's last place the stroke drew, for a button after its move.
+    last: Option<(f64, f64)>,
+}
+
+#[cfg(any(all(windows, feature = "wintab"), test))]
+impl PenStroke {
+    /// Drops the stroke's places waiting, which a later stroke's are not.
+    fn drop_places(&mut self, places: &mut Vec<crate::pen_path::Place>) {
+        let dropped: Vec<_> = places.drain(..crate::pen_path::this_stroke(places, self.phase)).collect();
+        self.phase = self.phase.after(&dropped);
+        self.last = None;
+    }
 }
 
 /// Removes the touches winit made from the Windows Ink pen `pen` (a touch's id is its pointer id). egui-winit has
@@ -1444,7 +1464,7 @@ mod reading_tests {
     ) -> (bool, Vec<crate::pen_path::Place>) {
         let mut held = [down, false, false, false, false];
         let path = crate::pen_path::Taken { moves: moves.to_vec(), places, origin, remapped: false };
-        let rest = add_places(path, events, PPP, &mut held, &mut None);
+        let rest = add_places(path, events, PPP, &mut held, &mut PenStroke::default());
         (held.contains(&true), rest)
     }
 
@@ -1615,18 +1635,64 @@ mod reading_tests {
         assert_eq!(client(&events), [None, Some((400, 350)), Some((400, 350)), None, None, Some((600, 450)), None]);
     }
 
+    /// A barrel button held while the pen hovers, then touches: the hover before the touch does not cut the stroke's
+    /// places short.
+    #[test]
+    fn a_barrel_button_held_over_a_hover_keeps_the_touch_after_it() {
+        let places = vec![place(35.0, 30.0, false), place(40.0, 30.0, true), place(50.0, 30.0, true), place(60.0, 30.0, true)];
+        let mut events = vec![moved(40.0, 30.0), moved(60.0, 30.0)];
+        let mut held = [false, true, false, false, false];
+        let path = crate::pen_path::Taken { moves: vec![window_move(40, 30), window_move(60, 30)], places, origin: None, remapped: false };
+        let rest = add_places(path, &mut events, PPP, &mut held, &mut Default::default());
+        assert!(rest.is_empty());
+        assert_eq!(client(&events), [Some((400, 300)), Some((500, 300)), Some((600, 300))]);
+    }
+
+    /// A press that found only the pen's hover, with its touches in the next frame: they are the stroke's.
+    #[test]
+    fn a_press_over_a_hover_keeps_the_touches_that_come_after_it() {
+        let (mut held, mut stroke) = ([false; BUTTONS.len()], PenStroke::default());
+        let path = crate::pen_path::Taken { places: vec![place(30.0, 30.0, false)], origin: Some(ORIGIN), ..Default::default() };
+        add_places(path, &mut vec![button(30.0, 30.0, true)], PPP, &mut held, &mut stroke);
+        let places = vec![place(31.0, 30.0, true), place(40.0, 35.0, true), place(50.0, 40.0, true)];
+        let path = crate::pen_path::Taken { moves: vec![window_move(50, 40)], places, origin: Some(ORIGIN), remapped: false };
+        let mut events = vec![moved(50.0, 40.0)];
+        add_places(path, &mut events, PPP, &mut held, &mut stroke);
+        assert_eq!(client(&events), [Some((310, 300)), Some((400, 350)), Some((500, 400))]);
+    }
+
+    /// A stroke's move with no pen place near drops that stroke's places, not those of the next stroke in the frame.
+    #[test]
+    fn a_strokes_unmatched_move_leaves_the_next_stroke_its_places() {
+        let places = vec![
+            place(30.0, 30.0, true),
+            place(35.0, 32.0, true),
+            place(36.0, 33.0, false),
+            place(70.0, 70.0, true),
+            place(75.0, 72.0, true),
+            place(80.0, 75.0, true),
+            place(85.0, 78.0, true),
+            place(90.0, 80.0, false),
+        ];
+        let mut events =
+            vec![moved(100.0, 100.0), button(100.0, 100.0, false), button(70.0, 70.0, true), moved(80.0, 75.0), button(90.0, 80.0, false)];
+        let (down, rest) = places_for(&[window_move(100, 100), window_move(80, 75)], places, None, &mut events, true);
+        assert!(!down && rest.is_empty());
+        assert_eq!(client(&events), [Some((1000, 1000)), None, None, Some((750, 720)), Some((800, 750)), Some((850, 780)), None]);
+    }
+
     /// The driver maps the pen another way during a stroke: the release is where the window says, not near the pen's
     /// last place in the old mapping.
     #[test]
     fn a_remap_during_a_stroke_forgets_the_pens_last_place() {
-        let (mut held, mut last) = ([true, false, false, false, false], None);
+        let (mut held, mut stroke) = ([true, false, false, false, false], PenStroke::default());
         let places = vec![place(52.7, 41.4, true), place(61.2, 45.1, true)];
         let path = crate::pen_path::Taken { moves: vec![window_move(61, 45)], places, origin: None, remapped: false };
-        add_places(path, &mut vec![moved(61.0, 45.0)], PPP, &mut held, &mut last);
-        assert!(last.is_some(), "the stroke drew the pen's place");
+        add_places(path, &mut vec![moved(61.0, 45.0)], PPP, &mut held, &mut stroke);
+        assert!(stroke.last.is_some(), "the stroke drew the pen's place");
         let mut events = vec![button(61.0, 45.0, false)];
         let path = crate::pen_path::Taken { origin: Some(ORIGIN), remapped: true, ..Default::default() };
-        add_places(path, &mut events, PPP, &mut held, &mut last);
+        add_places(path, &mut events, PPP, &mut held, &mut stroke);
         assert_eq!(button_places(&events), [(610, 450)]);
     }
 
