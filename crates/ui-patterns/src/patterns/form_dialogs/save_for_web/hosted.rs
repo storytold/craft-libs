@@ -94,6 +94,9 @@ pub struct HostedSaveForWeb {
     zoom: Option<f32>,
     selection: Vec<[u8; 3]>,
     optimize_state: Option<(f64, OptimizeStart, OptimizeScope)>,
+    /// The settings the last Remember stored, until the host takes them.
+    remembered: Option<SaveForWebResult>,
+    remember_button: bool,
 }
 
 impl HostedSaveForWeb {
@@ -143,6 +146,15 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn optimize(mut self) -> Self {
         self.optimize = true;
+        self
+    }
+
+    /// Holding Alt turns Done into Remember, which keeps the dialog open and hands the settings to
+    /// [`take_remembered`](HostedSaveForWeb::take_remembered); automation's `remember` field does the same. For a host
+    /// that stores those settings. Without it Done stays Done whatever the Alt state.
+    #[must_use]
+    pub fn remember_button(mut self) -> Self {
+        self.remember_button = true;
         self
     }
 
@@ -213,6 +225,13 @@ impl HostedSaveForWeb {
         self.optimize_forget = true;
     }
 
+    /// The settings Remember (Done while Alt is held, in a dialog with
+    /// [`remember_button`](HostedSaveForWeb::remember_button)) stored since the last call, with no path, once: the dialog stays
+    /// open, and the host remembers them as it does Done's result, writing no file.
+    pub fn take_remembered(&mut self) -> Option<SaveForWebResult> {
+        self.remembered.take()
+    }
+
     /// The options as the user left them.
     pub fn current(&self) -> &SaveForWebOptions {
         &self.options
@@ -265,6 +284,8 @@ impl HostedSaveForWeb {
             zoom: None,
             selection: Vec::new(),
             optimize_state: None,
+            remembered: None,
+            remember_button: false,
         }
     }
 
@@ -501,6 +522,14 @@ impl StackDialog for HostedSaveForWeb {
                 self.restore_if_reduced(before);
                 Ok(())
             }
+            // Remember, as Done while Alt is held: the dialog stays open and the host takes the settings.
+            "remember" => {
+                if !self.remember_button || value != Value::Bool(true) {
+                    return Err(rejected());
+                }
+                self.inputs.push(WebInput::Remember);
+                Ok(())
+            }
             "optimizeOpen" => {
                 if value != Value::Bool(true) {
                     return Err(rejected());
@@ -604,6 +633,7 @@ impl StackDialog for HostedSaveForWeb {
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
+                remember_button: self.remember_button,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
                 ..dialog
             };
@@ -631,6 +661,9 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        if let Some(remembered) = shown.remembered.take() {
+            self.remembered = Some(remembered);
+        }
         if !measuring
             && !self.variant_pending
             && shown.closed.is_none()

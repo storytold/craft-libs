@@ -115,6 +115,7 @@ craft_ui::words! {
         unnamed: "saveForWeb.unnamed" = "[Unnamed]";
         save: "saveForWeb.save" = "Save…";
         done: "saveForWeb.done" = "Done";
+        remember: "saveForWeb.remember" = "Remember";
         original: "saveForWeb.original" = "Original";
         optimized: "saveForWeb.optimized" = "Optimized";
         two_up: "saveForWeb.twoUp" = "2-Up";
@@ -321,6 +322,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Remember, as the footer's button.
+    Remember,
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -351,6 +354,17 @@ struct Live {
     /// The Preset row's picker.
     preset: PresetState<String>,
     optimize: OptimizeRows,
+    /// The settings Remember stored while the dialog is open: Reset returns to them instead of the opening ones.
+    remembered: Option<SaveForWebOptions>,
+}
+
+/// The footer picks that wait for a pending variant selection.
+#[derive(Clone, Copy, Default)]
+struct Deferred {
+    /// Save… or Done; the first pick stays.
+    finish: Option<FinishAction>,
+    /// Remember was picked; it does not replace a waiting Save… or Done, and they do not drop it.
+    remember: bool,
 }
 
 #[derive(Clone)]
@@ -389,6 +403,7 @@ impl Default for Live {
             speed: OPENING_SPEED,
             preset: PresetState::new(),
             optimize: OptimizeRows::default(),
+            remembered: None,
         }
     }
 }
@@ -443,6 +458,7 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::Remember => asked.remember = true,
             }
         }
     }
@@ -466,6 +482,10 @@ pub struct SaveForWebOutput {
     /// The completed Save or Done action (`path` is `None` for Done). While a variant selection is pending, the
     /// owner keeps showing the dialog and consumes the result after the selection resolves.
     pub result: Option<SaveForWebResult>,
+    /// The settings Remember (Done while Alt is held, in a dialog with
+    /// [`remember_button`](SaveForWebDialog::remember_button)) stored in this pass, with no path: the dialog stays open,
+    /// and the owner remembers them as it does Done's ([`SaveForWebResult::remember`]), writing no file.
+    pub remembered: Option<SaveForWebResult>,
     /// The panes to encode, when the settings, the size, the view or the frame changed: every pane the view shows,
     /// with the revision to answer with.
     pub wanted_variants: Vec<WantedVariant>,
@@ -547,8 +567,11 @@ impl WebPictures {
 /// animation row, and the settings column. It is a [`FormDialog`] over [`SaveForWebOptions`].
 ///
 /// - Keys: Tab walks the controls, Enter is Save… unless a field owns it, Escape cancels. Holding Alt turns Cancel
-///   into Reset, which restores the settings and the size from when the dialog opened. Ctrl+Z steps the dialog's own
-///   settings. While the Optimize rows are open Save… cannot be accepted, so Enter is the rows' OK.
+///   into Reset, which restores the settings and the size from when the dialog opened. In a dialog with
+///   [`remember_button`](SaveForWebDialog::remember_button), Alt also turns Done into Remember, which reports the
+///   settings in [`SaveForWebOutput::remembered`] and keeps the dialog open; after Remember, Reset restores the
+///   remembered settings. Ctrl+Z steps the dialog's own settings. While the Optimize rows are open Save…
+///   cannot be accepted, so Enter is the rows' OK.
 /// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, and a double click fits. A plain click
 ///   on a ready 4-Up alternative adopts its settings unless it hits an explicit slice. Other slice clicks select the
 ///   slice, and Shift adds or removes it. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
@@ -637,6 +660,10 @@ pub struct SaveForWebDialog<'a> {
     /// The label of the confirming button; Save… unless the host names another.
     #[prop]
     ok_label: Option<Label>,
+    /// Holding Alt turns Done into Remember, for a host that stores [`SaveForWebOutput::remembered`]. Without it Done
+    /// stays Done whatever the Alt state.
+    #[prop(flag)]
+    remember_button: bool,
     /// What automation sets on the dialog's own state, applied once.
     inputs: Vec<WebInput>,
 }
@@ -670,6 +697,7 @@ impl<'a> SaveForWebDialog<'a> {
             optimize_answer: None,
             optimize_forget: false,
             ok_label: None,
+            remember_button: false,
             inputs: Vec::new(),
         }
     }
@@ -706,6 +734,7 @@ impl<'a> SaveForWebDialog<'a> {
             optimize_answer,
             optimize_forget,
             ok_label,
+            remember_button,
             inputs,
         } = self;
         let mut view_held = view.map(Held::new);
@@ -715,6 +744,9 @@ impl<'a> SaveForWebDialog<'a> {
         let sizing = env.words::<SizingWords>();
         let units = env.units();
         let hint = zoom_hint(&env, &words);
+        // Alt turns Done into Remember, as the footer turns Cancel into Reset; the button's name follows its label.
+        let done_remembers = remember_button && crate::runtime::pointer::mods(ui.ctx()).alt;
+        let done_label = if done_remembers { words.remember.clone() } else { words.done.clone() };
 
         // PLAN: `FormDialog::enter_confirms` is fixed before the body runs, so it cannot follow the Optimize rows' state,
         // which lives in the body's memory slot; the body's validity gives the same result: while the rows are open the
@@ -722,12 +754,15 @@ impl<'a> SaveForWebDialog<'a> {
         let mut form = FormDialog::new(words.title.clone(), options)
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
-            .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
+            .extra_buttons([FooterButton::new(done_label, DialogRole::Other).stays_open(true)])
             // The previews and the settings each scroll on their own, so the body does not.
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
             .on_reset(|cx| cx.memory::<Live>().reset())
+            // After Remember, Reset returns to the remembered settings, and is offered only while the settings differ from them.
+            .reset_with(|_, opened, cx| cx.memory::<Live>().remembered.clone().unwrap_or_else(|| opened.clone()))
+            .edited_with(|values, opened, cx| cx.memory::<Live>().remembered.as_ref().unwrap_or(opened) != values)
             .accept_stays_open(true)
             .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
         if let Some(open) = open {
@@ -740,7 +775,9 @@ impl<'a> SaveForWebDialog<'a> {
         let mut finished = SaveForWebOptions::default();
         let mut reported = options::Asked::default();
         let mut browser_pressed = false;
+        let mut body_id = None;
         let shown = form.show(ui, |ui, cx, options| {
+            body_id = Some(cx.id);
             let mut live = cx.memory::<Live>().clone();
             let mut restored = false;
             let mut asked = options::Asked::default();
@@ -756,6 +793,12 @@ impl<'a> SaveForWebDialog<'a> {
             let bound_changed = live.preview_options.as_ref().is_some_and(|requested| requested != options);
             // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
             let measuring = crate::runtime::measure::active(ui.ctx());
+            // The settings a Remember of the last pass stored, which the footer reported after that pass's body.
+            if !measuring
+                && let Some(stored) = with_shown(ui.ctx(), cx.id, remembered_slot(cx.id), |slot: &mut Option<SaveForWebOptions>| slot.take())
+            {
+                live.remembered = Some(stored);
+            }
             if let Some(held) = view_held.as_mut()
                 && let Some(bound) = held.read(&mut **cx)
             {
@@ -945,31 +988,35 @@ impl<'a> SaveForWebDialog<'a> {
         let mut requests = shown.requests;
         let picked = match shown.picked {
             Some(0) => Some(FinishAction::Save),
-            Some(DONE_BUTTON) => Some(FinishAction::Done),
+            Some(DONE_BUTTON) if !done_remembers => Some(FinishAction::Done),
             _ => None,
         };
-        let action = if crate::runtime::measure::active(ui.ctx()) {
-            None
+        // Automation's Remember is the button's.
+        let picked_remember = (done_remembers && shown.picked == Some(DONE_BUTTON)) || (remember_button && reported.remember);
+        let (action, remembers) = if crate::runtime::measure::active(ui.ctx()) {
+            (None, false)
         } else {
             // The footer reports its pick after the body has returned, so remember the pick under the dialog.
             let owner = shown.response.id;
-            with_shown(ui.ctx(), owner, owner.with("save-for-web-finish"), |deferred: &mut Option<FinishAction>| {
+            with_shown(ui.ctx(), owner, owner.with("save-for-web-finish"), |deferred: &mut Deferred| {
                 if shown.closed.is_some() {
-                    *deferred = None;
-                    return None;
+                    *deferred = Deferred::default();
+                    return (None, false);
                 }
                 if let Some(picked) = picked {
-                    deferred.get_or_insert(picked);
+                    deferred.finish.get_or_insert(picked);
                 }
+                deferred.remember |= picked_remember;
                 if live.pending_variant.is_some() {
-                    return None;
+                    return (None, false);
                 }
-                deferred.take().filter(|action| {
+                let action = deferred.finish.take().filter(|action| {
                     if matches!(action, FinishAction::Save) && live.optimize.open {
                         crate::runtime::frame::refuse(ui.ctx());
                     }
                     !matches!(action, FinishAction::Save) || (!saving && !live.optimize.open)
-                })
+                });
+                (action, std::mem::take(&mut deferred.remember))
             })
         };
         if matches!(action, Some(FinishAction::Save)) {
@@ -982,12 +1029,25 @@ impl<'a> SaveForWebDialog<'a> {
         } else {
             None
         };
+        // Remember stores the settings for the next passes' Reset and reports them; the dialog stays open.
+        let remembered = match body_id {
+            Some(body) if remembers => {
+                // A Done that finishes in this pass closes the dialog: no later pass reads the slot.
+                if !matches!(action, Some(FinishAction::Done)) {
+                    with_shown(ui.ctx(), body, remembered_slot(body), |slot: &mut Option<SaveForWebOptions>| *slot = Some(finished.clone()));
+                    crate::runtime::frame::request_repaint(ui.ctx());
+                }
+                Some(result_of(finished.clone(), None, pixels, live.view, remember.clone()))
+            }
+            _ => None,
+        };
         let result = finish.map(|(accepted, path)| result_of(accepted, path, pixels, live.view, remember));
         let palette = palette_of(&pictures, live.selected);
         SaveForWebOutput {
             response: shown.response,
             closed: shown.closed,
             result,
+            remembered,
             wanted_variants: wanted,
             requests,
             options: finished,
@@ -1006,6 +1066,11 @@ impl<'a> SaveForWebDialog<'a> {
             selection: live.selected_colors(palette),
         }
     }
+}
+
+/// The slot under a dialog's body `body` where Remember leaves the settings for the next pass.
+fn remembered_slot(body: egui::Id) -> egui::Id {
+    crate::runtime::memory::sub(body, "save-for-web-remembered")
 }
 
 /// The answer of a confirmed dialog: the settings, the file (none for Done), the output size, and what the next open
