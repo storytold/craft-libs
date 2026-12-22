@@ -2108,8 +2108,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
 
     /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it
     /// (only a typed commit carries a note, so steps, the wheel and a scrub never report out of range) and whether
-    /// the text was cut. Besides the commit's note, what a keystroke that applies as typed left outside the range,
-    /// in the pass it was typed and where no commit followed it, and whether the codec refuses the draft.
+    /// the text was cut or was no number at all. Besides the commit's note, what a keystroke that applies as typed left
+    /// outside the range, in the pass it was typed and where no commit followed it, and whether the codec refuses the draft.
     fn finish(self, cx: Cx<'_, Self>) -> NumberOutput<V> {
         let text = cx.text(&text_part::<V>());
         let rejected = text.is_some_and(|outcome| outcome.rejected);
@@ -2148,6 +2148,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             live_out_of_range,
             emptied,
             cut: committed.is_some_and(|note| note.cut),
+            rejected_text: text.is_some_and(|outcome| outcome.commit_rejected),
             rejected,
             invalid,
             link: cx.link_activated(),
