@@ -42,6 +42,8 @@ fn levels_dialog(side: bool) -> LevelsDialog {
             .histograms(&histograms)
             .context(cx.context)
             .channel(Bind::bound(&mut *cx.channel));
+        // The panel is asked for Options… either way: with the button column it is the column's.
+        let panel = panel.auto_options(true);
         let panel = if side { panel.footer_auto(cx.pressed == Some(0)).framed() } else { panel.pickers(Bind::bound(&mut *cx.picker)) };
         let _ = panel.show(ui);
         None
@@ -49,11 +51,13 @@ fn levels_dialog(side: bool) -> LevelsDialog {
     if !side {
         return dialog;
     }
-    dialog.button_place(ButtonPlace::Side).footer_button(|ui, _, channel| LevelsPanel::auto_button(ui, &histograms(), channel)).side_controls(
-        |ui, cx| {
+    dialog
+        .button_place(ButtonPlace::Side)
+        .footer_button(|ui, _, channel| LevelsPanel::auto_button(ui, &histograms(), channel))
+        .footer_button(|ui, _, _| LevelsPanel::auto_options_button(ui))
+        .side_controls(|ui, cx| {
             let _ = TonePickerRow::new(Bind::bound(&mut *cx.picker)).uncaptioned().show(ui);
-        },
-    )
+        })
 }
 
 fn opened(side: bool) -> (Rc<RefCell<DialogHost>>, Fixture) {
@@ -79,13 +83,13 @@ fn histogram_inset(fixture: &Fixture) -> f32 {
     rect_of(fixture, "Histogram").left() - text_of(fixture, "Channel").expect("the Channel caption").left()
 }
 
-// The column reads OK, Cancel, Auto, the three pickers in one row, Preview, top to bottom, beside the editor; the
+// The column reads OK, Cancel, Auto, Options…, the three pickers in one row, Preview, top to bottom, beside the editor; the
 // captions stand over the histogram and the output bar, and the editor is framed under the Channel select.
 #[trial]
 fn the_levels_dialog_stands_its_buttons_auto_pickers_and_preview_in_a_side_column() {
     let (_, fixture) = opened(true);
     let histogram = rect_of(&fixture, "Histogram");
-    let column = ["OK", "Cancel", "Auto", "Set Black Point", "Preview"].map(|label| (label, rect_of(&fixture, label)));
+    let column = ["OK", "Cancel", "Auto", "Options…", "Set Black Point", "Preview"].map(|label| (label, rect_of(&fixture, label)));
     for pair in column.windows(2) {
         let ((above, upper), (below, lower)) = (pair[0], pair[1]);
         assert!(upper.bottom() <= lower.top(), "{above} {upper:?} stands above {below} {lower:?}");
@@ -100,6 +104,8 @@ fn the_levels_dialog_stands_its_buttons_auto_pickers_and_preview_in_a_side_colum
     let tree = fixture.tree();
     let autos = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Auto")).count();
     assert_eq!(autos, 1, "the dialog has one Auto, among its buttons");
+    let options = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Options…")).count();
+    assert_eq!(options, 1, "the dialog has one Options…, among its buttons");
 
     let input = text_of(&fixture, "Input Levels").expect("the Input Levels caption");
     let output = text_of(&fixture, "Output Levels").expect("the Output Levels caption");

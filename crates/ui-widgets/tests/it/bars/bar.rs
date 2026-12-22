@@ -4,6 +4,7 @@
 
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
+use craft_host::target::Os;
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{
@@ -11,12 +12,13 @@ use craft_ui::bars::{
     path_crumbs,
 };
 use craft_ui::buttons::{Button, IconButton, Link};
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::choice::{Checkbox, Segmented};
+use craft_ui::contract::{Bind, Entry, Pad, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout::RowUnitCount;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::bar::{MenuBar, MenuTitle};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::EditCommands;
@@ -34,6 +36,71 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const SLACK: f32 = 0.5;
+
+/// A click on a segment of a tool bar, by the pointer or by its accessibility action, picks the tool and leaves the
+/// keyboard where it was, as production's buttons did, so Space after a tool pick still plays (L-205); a segment in an
+/// options bar takes the focus on its accessibility click.
+#[trial]
+fn a_click_on_a_tool_bar_segment_leaves_the_focus_where_it_was() {
+    let run = |kind: BarKind| {
+        let picked = Rc::new(Cell::new(0u8));
+        let seen = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Button::new("Play").show(ui);
+            Bar::new("Tools", kind).show(ui, |ui, _| {
+                let entries = [Entry::new(0u8, "Draw"), Entry::new(1u8, "Paint")];
+                let mut tool = seen.get();
+                Segmented::new("Tool", Bind::bound(&mut tool), &entries).show(ui);
+                seen.set(tool);
+            });
+        });
+        fixture.settle();
+        let play = fixture.by_label("Play").expect("the Play button");
+        fixture.access(AccessActionKind::Focus, &play).settle();
+        let before = fixture.focused_stop().map(|(id, _)| id);
+        assert!(before.is_some(), "Play holds the focus");
+        let paint = fixture.by_label("Paint").expect("the Paint segment");
+        fixture.click(&paint).settle();
+        assert_eq!(picked.get(), 1, "the click picks the tool");
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), before, "a pointer click leaves the focus on Play");
+        let draw = fixture.by_label("Draw").expect("the Draw segment");
+        fixture.access(AccessActionKind::Click, &draw).settle();
+        assert_eq!(picked.get(), 0, "the accessibility click picks the tool");
+        fixture.focused_stop().map(|(id, _)| id) == before
+    };
+    assert!(run(BarKind::Tool), "an accessibility click on a tool bar's segment leaves the focus on Play");
+    assert!(!run(BarKind::Options), "an options bar's segment takes it");
+}
+
+/// Regression (L-207): a menu bar inside a tool bar took the tool bar's leave-the-focus press, so a click by its
+/// accessibility action no longer opened the menu. A pointer press and an accessibility click both open it.
+#[trial]
+fn a_menu_bar_in_a_tool_bar_opens_on_a_pointer_press_and_on_an_accessibility_click() {
+    let open = |by_access: bool| {
+        let mut fixture = Fixture::new(|ui| {
+            Button::new("Play").show(ui);
+            Bar::new("Tools", BarKind::Tool).show(ui, |ui, _| {
+                let titles = vec![MenuTitle::new("&File", |ui| {
+                    MenuItem::new("&Save").show(ui);
+                })];
+                MenuBar::new("Main menu", titles).show(ui);
+            });
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        let play = fixture.by_label("Play").expect("the Play button");
+        fixture.access(AccessActionKind::Focus, &play).settle();
+        let file = fixture.by_label("File").expect("the File title");
+        if by_access {
+            fixture.access(AccessActionKind::Click, &file).settle();
+        } else {
+            fixture.click(&file).settle();
+        }
+        fixture.by_label("Save").is_some()
+    };
+    assert!(open(false), "a pointer press on File opens its menu");
+    assert!(open(true), "an accessibility click on File opens its menu");
+}
 
 /// The picker shares one focus and anchor across both glyphs, while the same response still opens Reset on right-click.
 #[trial]
@@ -699,6 +766,87 @@ fn ranked_rows_leave_a_narrow_bar_by_rank_and_take_their_rule() {
     assert!(shown.iter().any(|[low, mid, _]| !low && *mid), "the lowest rank never left alone: {shown:?}");
 }
 
+/// A bar's ranked members by what is there in a frame: a ranked part (rank 1) inside a ranked group (rank 3), the
+/// group's own member, a ranked row (rank 2) and an unranked row.
+#[derive(Clone, Copy, Debug)]
+struct NestedShown {
+    part: bool,
+    group: bool,
+    row: bool,
+    unranked: bool,
+}
+
+/// A fixture of a tool bar holding a ranked group with a ranked part, a ranked row and an unranked row; `nested`
+/// false builds the same bar with the part as a plain member of the group, so it has no nested rank.
+fn nested_bar(nested: bool) -> Fixture {
+    Fixture::new(move |ui| {
+        Bar::new("Transport", BarKind::Tool).show(ui, |ui, _| {
+            Row::new().fit_rank(3).show(ui, |ui, _| {
+                Button::new("Volume").show(ui);
+                if nested {
+                    Row::new().fit_rank(1).show(ui, |ui, _| {
+                        Button::new("Pitch").show(ui);
+                    });
+                } else {
+                    Button::new("Pitch").show(ui);
+                }
+            });
+            Row::new().fit_rank(2).show(ui, |ui, _| {
+                Button::new("Seek through the song").show(ui);
+            });
+            Row::new().show(ui, |ui, _| {
+                Button::new("Play").show(ui);
+            });
+        });
+    })
+}
+
+/// The passes of the first frame after each narrowing of `fixture` through `widths`, and what it shows once settled.
+fn narrow_through(fixture: &mut Fixture, widths: &[f32]) -> (Vec<usize>, Vec<NestedShown>) {
+    let mut passes = Vec::new();
+    let mut shown = Vec::new();
+    for width in widths {
+        fixture.room(Vec2::new(*width, 80.0)).frame(vec![]);
+        passes.push(fixture.passes());
+        fixture.settle();
+        shown.push(NestedShown {
+            part: fixture.by_label("Pitch").is_some(),
+            group: fixture.by_label("Volume").is_some(),
+            row: fixture.by_label("Seek through the song").is_some(),
+            unranked: fixture.by_label("Play").is_some(),
+        });
+    }
+    (passes, shown)
+}
+
+#[trial]
+fn a_ranked_part_leaves_before_its_ranked_group() {
+    let widths: Vec<f32> = (40..=800).rev().step_by(20).map(|width| width as f32).collect();
+    let mut nested = nested_bar(true);
+    nested.room(Vec2::new(widths[0], 80.0)).settle();
+    let (nested_passes, shown) = narrow_through(&mut nested, &widths);
+    let first = shown[0];
+    assert!(first.part && first.group && first.row && first.unranked, "a wide bar shows every member: {first:?}");
+    for (width, seen) in widths.iter().zip(&shown) {
+        assert!(seen.unranked, "the unranked row left a bar {width} wide");
+        assert!(!(seen.part && !seen.row), "the ranked row left before the nested part ranked below it at {width}: {seen:?}");
+        assert!(!(seen.row && !seen.group), "the group left before the row ranked below it at {width}: {seen:?}");
+        assert!(!(seen.part && !seen.group), "the group left without its nested part at {width}: {seen:?}");
+    }
+    // The three steps of giving way: the part alone, then the row, then the group.
+    assert!(shown.iter().any(|seen| !seen.part && seen.row && seen.group), "the nested part never left alone: {shown:?}");
+    assert!(shown.iter().any(|seen| !seen.row && seen.group), "the ranked row never left before the group: {shown:?}");
+    assert!(shown.iter().any(|seen| !seen.group), "the group never left the narrowest bar: {shown:?}");
+
+    // A nested rank costs no measuring pass: each narrowing frame runs no more passes than the same bar without it.
+    let mut flat = nested_bar(false);
+    flat.room(Vec2::new(widths[0], 80.0)).settle();
+    let (flat_passes, _) = narrow_through(&mut flat, &widths);
+    for ((width, nested), flat) in widths.iter().zip(&nested_passes).zip(&flat_passes) {
+        assert!(nested <= flat, "narrowing to {width} ran {nested} passes with a nested rank against {flat} without");
+    }
+}
+
 /// The texts a bar `width` wide paints, each with whether it was cut: a short text, a ranked row of one button, then a
 /// row of two that leaves first. The two stand in a row of their own when `nested`.
 fn ranked_texts(width: f32, nested: bool, counted: RowUnitCount) -> Vec<(String, bool)> {
@@ -1295,14 +1443,14 @@ fn middle_drops(width: f32) -> [Rect; 4] {
     seen.get()
 }
 
-/// The rect of the bar and of its one button, under a picture or not.
-fn bar_and_member(under_picture: bool) -> (Rect, Rect) {
+/// The bar and its button after applying the requested insets.
+fn bar_and_member(configure: impl Fn(Bar<'static>) -> Bar<'static> + 'static) -> (Rect, Rect) {
     let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
         let mut member = Rect::NOTHING;
         let bar = Bar::new("Monitor controls", BarKind::Options);
-        let bar = if under_picture { bar.under_picture() } else { bar };
+        let bar = configure(bar);
         let shown = bar.show(ui, |ui, _| member = Button::new("Fit").show(ui).rect);
         out.set((shown.response.rect, member));
     });
@@ -1311,9 +1459,18 @@ fn bar_and_member(under_picture: bool) -> (Rect, Rect) {
 }
 
 #[trial]
+fn a_smaller_bar_inset_keeps_the_button_at_its_original_size() {
+    let (bar, button) = bar_and_member(|bar| bar);
+    let (slim, target) = bar_and_member(|bar| bar.pad(Pad::Chip));
+    assert!(slim.height() < bar.height());
+    assert!(target.left() - slim.left() < button.left() - bar.left());
+    assert!((target.size() - button.size()).length() < SLACK);
+}
+
+#[trial]
 fn a_bar_under_a_picture_keeps_its_side_pad_and_drops_the_pad_above_and_below() {
-    let (bar, member) = bar_and_member(false);
-    let (under, under_member) = bar_and_member(true);
+    let (bar, member) = bar_and_member(|bar| bar);
+    let (under, under_member) = bar_and_member(Bar::under_picture);
     assert!(under.height() < bar.height(), "a bar under a picture ({under:?}) is no shorter than a standard bar ({bar:?})");
     assert!(under_member.height() >= member.height() - SLACK, "its member shrank: {under_member:?} against {member:?}");
     assert!(under_member.min.y - under.min.y < member.min.y - bar.min.y, "its member stands as far below its top: {under:?} {under_member:?}");

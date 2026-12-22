@@ -79,6 +79,10 @@ pub struct DockConfig {
     /// only moves the window; tabs and drag bars dock, and so does a window that took over a panel's drag
     /// (`DockArea::continue_move`).
     pub title_bar_docks: bool,
+    /// A double click on a floating single-panel window's titled header runs Dock Panel when
+    /// available. A double click on the shown docked panel's title runs Float Panel. The arrow
+    /// keeps its normal collapse or expand action.
+    pub title_double_docks: bool,
     /// Shows the built-in Close items in tab and group menus for closable panels. A host that draws its own Close
     /// items turns this off.
     pub close_menu_items: bool,
@@ -196,6 +200,7 @@ impl Default for DockConfig {
             maximize_item: false,
             float_on_empty_drop: true,
             title_bar_docks: true,
+            title_double_docks: false,
             close_menu_items: true,
             close_button: true,
             floating_grip: false,
@@ -340,6 +345,13 @@ impl DockConfig {
     #[must_use]
     pub fn title_bar_docks(mut self, on: bool) -> Self {
         self.title_bar_docks = on;
+        self
+    }
+
+    /// Whether a double click on a [titled header](Self::titled_headers) docks or floats the panel.
+    #[must_use]
+    pub fn title_double_docks(mut self, on: bool) -> Self {
+        self.title_double_docks = on;
         self
     }
 

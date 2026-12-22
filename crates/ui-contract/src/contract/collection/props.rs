@@ -74,6 +74,25 @@ pub enum RowPreview {
     Item,
 }
 
+/// The rows of a collection side by side at their ideal widths, as the last measure of its largest row found them:
+/// what `Collection::ideal_width` reads for a collection whose rows stand in a line (a tab strip). Zero before a
+/// measure, and for a collection that does not measure its items (`Collection::measures_items`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Line {
+    /// The rows' ideal widths added up, with no room between them.
+    pub run: f32,
+    /// How many rows the run holds.
+    pub count: usize,
+}
+
+impl Line {
+    /// `count` rows whose ideal widths add up to `run`.
+    pub const fn new(run: f32, count: usize) -> Self {
+        Line { run, count }
+    }
+}
+
 /// How the user may reorder items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -91,6 +110,9 @@ pub struct ReorderRule {
     /// indent, even when an open group ends the list (a layers panel); without it the pointer's indent picks the depth
     /// there, as under the last row's bottom edge.
     pub below_rows_at_top_level: bool,
+    /// In a flat list of slots, move a single dragged item to the position of the row under
+    /// the pointer. Multiple selections and lists that allow copying still use the nearest gap.
+    pub onto_row: bool,
 }
 
 impl ReorderRule {
@@ -103,7 +125,21 @@ impl ReorderRule {
 
     /// A rule that only moves.
     pub const fn new() -> Self {
-        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false, below_rows_at_top_level: false }
+        ReorderRule {
+            copy: None,
+            into_groups: false,
+            keys: ReorderKeys::Stacking,
+            siblings_only: false,
+            below_rows_at_top_level: false,
+            onto_row: false,
+        }
+    }
+
+    /// Target a whole row for a single move in a flat list, such as an effect rack.
+    #[must_use]
+    pub const fn onto_row(mut self) -> Self {
+        self.onto_row = true;
+        self
     }
 
     /// The key scheme that reorders the items.
@@ -147,6 +183,11 @@ pub enum ItemKeys {
     /// the arrows are no moves of the collection and reach the owner's commands. Home, End and the Page keys stay
     /// with the collection.
     Owner,
+    /// A cursor of the collection's own (a timeline stack's cell cursor): the arrows, with every modifier, reach the
+    /// collection's `update` as moves (`Intent::Move`) and move no lead; the arrow moves it leaves stay untaken, so an
+    /// Alt+arrow the table gives no move stays the host's. Home, End and the Page keys stay with the collection, as
+    /// under [`Owner`](Self::Owner).
+    Cursor,
 }
 
 /// What Space does in a collection (Enter always activates the lead).
@@ -314,7 +355,11 @@ pub struct CollectionProps {
     /// Typed digits reach the collection's own `update` as `Intent::Digit` (rating keys); other typed text stays
     /// type-ahead.
     pub digit_keys: bool,
-    /// A plain click on a row asks for its menu as a secondary click does: `CollectionEvent::ContextMenu`.
+    /// A plain primary click on a row, off any part that takes the press, asks for its menu as a secondary click does:
+    /// `CollectionEvent::ContextMenu` at the pointer, which `CollectionResponse::menu` holds, and a context request
+    /// there, so a `Menu::context` on the collection's response opens at the pointer. A keyed activation of the lead
+    /// row (Enter) asks for its menu the same way, at the row as the menu key does. The source narrows it per row
+    /// (`ItemSource::menu_on_click`): a row it turns off only picks and activates on that click or key.
     pub menu_on_click: bool,
     /// Who takes the arrow keys.
     pub item_keys: ItemKeys,
