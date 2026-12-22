@@ -1284,25 +1284,28 @@ fn a_minimised_ribbon_reports_no_group_row() {
 fn a_minimised_ribbon_takes_its_strips_height_in_a_short_room() {
     use craft_ui::primitives::IconSpec;
     use craft_ui::tabs::StripEnd;
-    let took = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let took = Rc::new(Cell::new(None));
     let seen = took.clone();
     let mut fixture = Fixture::new(move |ui| {
         let tabs = [RibbonTab::new(0_usize, "One"), RibbonTab::new(1, "Two")];
-        let ends = [StripEnd::command("Share", IconSpec::svg(IconId::new("share")), CommandRef::new("share"))];
+        let share = CommandRef::new("share");
+        let ends = [StripEnd::command("Share", IconSpec::svg(IconId::new("share")), share.clone())];
         let short = egui::Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), 4.0));
         let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(short));
         let out = Ribbon::new("Ribbon", &tabs, Bind::given(0)).trailing(&ends).minimised(Bind::given(true)).show(&mut slot, |row, _| {
             group(row, "a", "Alpha", &["First"]);
         });
-        let share = out.controls.and_then(|controls| {
-            let ctx = slot.ctx().clone();
-            let layer = slot.layer_id();
-            (0..controls.elements.len()).filter_map(|i| controls.rect_in(&ctx, i, layer)).map(|rect| rect.height()).reduce(f32::max)
+    let measured = out.controls.and_then(|controls| {
+            let at = controls.elements.iter().position(|element| element.command.as_ref() == Some(&share))?;
+            let rect = |i| controls.rect_in(slot.ctx(), i, slot.layer_id());
+            let tallest = (0..controls.elements.len()).filter_map(rect).map(|r| r.height()).reduce(f32::max)?;
+            Some((slot.min_rect(), rect(at)?, tallest))
         });
-        seen.set((slot.min_rect().height(), share.unwrap_or(0.0)));
+        seen.set(measured);
     });
     fixture.room(vec2(600.0, 300.0)).settle();
-    let (slot, tallest) = took.get();
-    assert!(tallest > 4.0, "the strip shows its tabs and buttons: {tallest}");
-    assert!(slot + 0.5 >= tallest, "the slot ({slot}) takes the strip's tallest control ({tallest})");
+    let (slot, share, tallest) = took.get().expect("Share is recorded with its rectangle");
+    assert!(share.height() > 4.0, "Share is taller than the room offered: {share:?}");
+    assert!(slot.height() + 0.5 >= tallest, "the slot ({slot:?}) takes the strip's tallest control ({tallest})");
+    assert!(slot.expand(0.5).contains_rect(share), "the slot ({slot:?}) contains Share ({share:?})");
 }
