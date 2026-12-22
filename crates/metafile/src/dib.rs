@@ -108,9 +108,43 @@ fn compression(info: Bytes) -> Option<u32> {
     (info.u32(0)? >= 40).then(|| info.u32(16)).flatten().filter(|c| matches!(*c, BI_JPEG | BI_PNG))
 }
 
+/// `bytes` without the embedded colour profile (the `iCCP` chunk) when it is a PNG file. The decoder inflates a
+/// profile whole, in every decoder it makes (the size probe and the decode), up to its allocation limit, from a
+/// chunk of a few bytes; nothing here uses the profile, which only a colour-managed renderer applies.
+fn without_png_profile(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let Some(mut at) = bytes.starts_with(SIGNATURE).then_some(SIGNATURE.len()) else { return bytes.into() };
+    let mut out: Option<Vec<u8>> = None;
+    let mut kept = 0;
+    // A profile comes before the palette and the pixels, so the walk ends at the first of them.
+    while let Some(head) = bytes.get(at..at + 8) {
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let kind = &head[4..8];
+        let Some(end) = at.checked_add(12).and_then(|n| n.checked_add(len)).filter(|end| *end <= bytes.len()) else { break };
+        if kind == b"iCCP" {
+            let kept_bytes = out.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
+            kept_bytes.extend_from_slice(bytes.get(kept..at).unwrap_or_default());
+            kept = end;
+        }
+        if matches!(kind, b"PLTE" | b"IDAT") {
+            break;
+        }
+        at = end;
+    }
+    match out {
+        Some(mut out) => {
+            out.extend_from_slice(bytes.get(kept..).unwrap_or_default());
+            out.into()
+        }
+        None => bytes.into(),
+    }
+}
+
 /// The width and height a JPEG or PNG file's header gives, without decoding any pixel. Unlike
 /// [`decode_compressed`] it takes any side, with the same cap on what the decoder allocates.
 pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
+    let bytes = without_png_profile(bytes);
+    let bytes = &*bytes;
     let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some((MAX_PIXELS * 4) as u64);
@@ -123,6 +157,8 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 /// RGBA. The size comes from the file's header first, so an image over the side or pixel cap is
 /// refused before any pixel is decoded, and the decoder's own allocations are capped too.
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
+    let bytes = without_png_profile(bytes);
+    let bytes = &*bytes;
     let reader = || {
         let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = image::Limits::default();
@@ -501,6 +537,39 @@ fn swap_rows(px: &mut [u8], a: usize, b: usize, len: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 1 x 1 PNG file with a chunk `iCCP` (a profile that is not one) after its header.
+    fn png_with_profile() -> (Vec<u8>, usize) {
+        let mut plain = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1, 1, image::Rgba([9, 8, 7, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut plain), image::ImageFormat::Png)
+            .unwrap();
+        let profile: Vec<u8> = [b"icc\0\0".as_slice(), &[0x78, 0x9c, 3, 0, 0, 0, 0, 1]].concat();
+        let mut chunk = (profile.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(b"iCCP");
+        chunk.extend_from_slice(&profile);
+        chunk.extend_from_slice(&[0; 4]);
+        let at = 8 + 25;
+        let mut with = plain[..at].to_vec();
+        with.extend_from_slice(&chunk);
+        with.extend_from_slice(&plain[at..]);
+        (with, plain.len())
+    }
+
+    /// A PNG's embedded profile is not read: the file the decoders get has no `iCCP` chunk and still decodes.
+    #[test]
+    fn a_png_profile_is_left_out_before_the_decoders_read_it() {
+        let (with, plain_len) = png_with_profile();
+        let cut = without_png_profile(&with);
+        assert_eq!(cut.len(), plain_len);
+        assert!(!cut.windows(4).any(|w| w == b"iCCP"));
+        assert_eq!(compressed_size(&with), Some((1, 1)));
+        let img = decode_compressed(&with).unwrap();
+        assert_eq!((img.w, img.h, &img.px[..]), (1, 1, &[9, 8, 7, 255][..]));
+        // Anything that is not a PNG file, and a PNG with no profile, is handed over as it is.
+        assert!(matches!(without_png_profile(b"not a png"), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(without_png_profile(&with[..8 + 25]), std::borrow::Cow::Borrowed(_)));
+    }
 
     /// The pipeline before `decode_clip`: decode the whole bitmap, then copy the clipped part out.
     fn decode_whole(info: Bytes, bits: Bytes, keep_alpha: bool) -> Option<Rgba> {

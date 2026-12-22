@@ -80,6 +80,7 @@ struct Writer {
     sel_pen: u16,
     sel_brush: u16,
     fill_mode: Option<u16>,
+    images: dib::ImageBudget,
 }
 
 /// Write `ops` (curves flattened, no clips) as a placeable WMF of `region`.
@@ -99,6 +100,7 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
         sel_pen: NULL_PEN,
         sel_brush: NULL_BRUSH,
         fill_mode: None,
+        images: dib::ImageBudget::default(),
     };
     // MM_ANISOTROPIC, a window the size of the picture, transparent background.
     wr.record(SETMAPMODE, |o| o.u16(8));
@@ -135,6 +137,10 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
             Op::Image { image, xf, opacity } => {
                 // The record's sizes are 16-bit.
                 if image.width > MAX_POINTS as u32 || image.height > MAX_POINTS as u32 {
+                    lost.oversized_images = true;
+                    continue;
+                }
+                if !wr.images.take(image) {
                     lost.oversized_images = true;
                     continue;
                 }

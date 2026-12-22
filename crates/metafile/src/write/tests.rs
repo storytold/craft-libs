@@ -528,3 +528,28 @@ fn pict_writer_refuses_what_its_records_cannot_hold() {
     assert_eq!(usize::try_from(size).unwrap(), 10 + 4 * PICT_MAX_POLY_POINTS);
     assert!(crate::parse_pict(&bytes).is_ok());
 }
+
+/// An image whose size says far more pixels than it holds makes no bitmap of that size: the writers leave it out
+/// instead of allocating from `width` and `height`.
+#[test]
+fn an_image_shorter_than_its_size_is_left_out_without_a_large_allocation() {
+    let hollow = Arc::new(Image { width: 30_000, height: 30_000, rgba: vec![] });
+    let ops = [Op::Image { image: hollow, xf: Affine::scale(10.0), opacity: 1.0 }, fill(ellipse(5.0, 5.0, 50.0, 50.0), RED)];
+    let b = write_emf(&ops, 200.0, 100.0);
+    assert!(b.len() < 2000, "the EMF holds no bitmap: {} bytes", b.len());
+    assert!(!emf_records(&b).iter().any(|(kind, _)| *kind == STRETCHDIBITS || *kind == ALPHABLEND));
+    let wmf = wmf(&ops, page(200.0, 100.0)).unwrap();
+    assert!(wmf.oversized_images, "the WMF reports the image it left out");
+    assert!(wmf.bytes.len() < 2000);
+}
+
+/// The images of one file share a budget: one past what is left is refused, and the others are not charged for it.
+#[test]
+fn the_images_of_a_file_share_one_budget() {
+    let (small, big) = (image(2, 2, [1, 2, 3, 255]), image(4, 4, [1, 2, 3, 255]));
+    let mut budget = dib::ImageBudget::of(32);
+    assert!(budget.take(&small));
+    assert!(!budget.take(&big), "64 bytes against the 16 that are left");
+    assert!(budget.take(&small));
+    assert!(!budget.take(&small), "nothing left");
+}
