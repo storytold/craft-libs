@@ -45,6 +45,17 @@ pub(crate) async fn pair() -> Option<(zbus::Connection, zbus::Connection)> {
     Some((client.ok()?, server.ok()?))
 }
 
+/// As `pair`, for a client on a bus, which the fake is too: it asks `serve` for each of its match rules. One is refused
+/// when the test has set an error for its key under `AddMatch`.
+pub(crate) async fn bus_pair() -> Option<(zbus::Connection, zbus::Connection)> {
+    let (ours, theirs) = zbus::connection::socket::Channel::pair();
+    let guid = zbus::Guid::generate();
+    let server = zbus::connection::Builder::authenticated_socket(theirs, guid.clone()).ok()?.p2p().build();
+    let client = zbus::connection::Builder::authenticated_socket(ours, guid).ok()?.build();
+    let (server, client) = futures_lite::future::zip(server, client).await;
+    Some((client.ok()?, server.ok()?))
+}
+
 enum Next {
     Call(zbus::Result<zbus::Message>),
     Emit(Emit),
@@ -81,6 +92,18 @@ async fn answer(server: &zbus::Connection, keys: &Keys, call: &zbus::Message) ->
     // `GetProperty`. Any other is an unknown method, as a service answers it.
     let path = header.path().map(|path| path.as_str().to_owned()).unwrap_or_default();
     let interface = header.interface().map(|interface| interface.as_str().to_owned()).unwrap_or_default();
+    // And the bus's `AddMatch`, for a client of `bus_pair`.
+    if (path.as_str(), interface.as_str(), member.as_str()) == ("/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch") {
+        let rule = call.body().deserialize::<String>()?;
+        let refused = keys.0.lock().unwrap_or_else(PoisonError::into_inner).iter().find_map(|((method, key), answer)| match answer {
+            Answer::Error(name) if method == "AddMatch" && rule.contains(&format!("'{key}'")) => Some(*name),
+            _ => None,
+        });
+        return match refused {
+            Some(name) => server.reply_error(&header, name, &"the fake refuses this rule").await,
+            None => server.reply(&header, &()).await,
+        };
+    }
     let served = matches!(
         (path.as_str(), interface.as_str(), member.as_str()),
         ("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read" | "ReadOne")

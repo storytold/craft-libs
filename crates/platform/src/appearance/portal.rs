@@ -541,8 +541,9 @@ fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, contrast: Opt
         shared.publish_text_scale(scale);
     }
 }
-/// Follows the portal on `connection` until it fails or its owner changes. A layout key whose read failed is read again
-/// on a timer, from `retry` doubling to five minutes, while the rest is followed.
+/// Follows the portal on `connection` until it fails or its owner changes. A layout key whose read failed, or whose
+/// changes can't be subscribed to, is read again on a timer, from `retry` doubling to five minutes, while the rest is
+/// followed.
 async fn watch_connection(
     shared: &Shared,
     fallbacks: &mut Fallbacks,
@@ -551,10 +552,9 @@ async fn watch_connection(
     retry: Duration,
 ) -> Option<()> {
     // MatchRule installs before activation: unlike a proxy subscription it needs no current owner.
-    let mut settings = [
+    let mut settings = vec![
         subscribe(&connection, rule(KEY), 64).await?,
         subscribe(&connection, rule(LAYOUT_KEY), 8).await?,
-        subscribe(&connection, rule(PLACEMENT_KEY), 8).await?,
         subscribe(&connection, rule(ICONS_KEY), 8).await?,
         subscribe(&connection, rule(CONTRAST_KEY), 8).await?,
         subscribe(&connection, rule(MOTION_KEY), 8).await?,
@@ -576,6 +576,11 @@ async fn watch_connection(
     let mut answers = Answers { standard, gnome, motion, gnome_motion, kde_motion };
     publish_first_reads(shared, fallbacks, contrast, &answers, text_scale);
     let themed = read_the_rest(shared, fallbacks, connected, &connection, combined(standard, gnome), text_scale.is_none()).await;
+    // Only the window-button layout needs this key's changes, so nothing above waits for its subscription or fails with
+    // it. Without it the timer below reads the key again.
+    let placements = subscribe(&connection, rule(PLACEMENT_KEY), 8).await;
+    let unfollowed = placements.is_none();
+    settings.extend(placements);
     // A portal that knows neither colour key is followed for the window-button layout keys it has, when the layout is
     // asked for by then.
     let mut failed = false;
@@ -599,7 +604,7 @@ async fn watch_connection(
             failed = read_captions(shared, &connection).await.failed;
         }
         let mut wait = retry;
-        while failed {
+        while failed || unfollowed {
             async_io::Timer::after(wait).await;
             wait = (wait * 2).min(Duration::from_secs(300));
             failed = read_captions(shared, &connection).await.failed;
@@ -1225,6 +1230,44 @@ mod tests {
         keys.set(STANDARD, super::PLACEMENT_KEY, Answer::Value(standard_value(&["close"], &[])));
         assert!(eventually(|| watcher.shared.has_caption(LayoutSource::StandardPortal)), "the key was read again");
         assert_eq!(sessions.load(Ordering::SeqCst), 1, "in the same session");
+        Ok(())
+    }
+
+    // Every app's watcher asks for the match rule of the standard layout key's changes, though only the window buttons
+    // need it. When the bus refuses that one rule, the theme is read and followed all the same, and the layout is read
+    // again on the timer.
+    #[test]
+    fn a_refused_match_rule_for_the_layout_key_leaves_the_theme_alone() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::fake_bus::{Answer, Emit, Keys, bus_pair, eventually, owned, serve};
+        use craft_host::caption_layout::LayoutDesktop;
+        let keys = Keys::default();
+        keys.set("AddMatch", super::PLACEMENT_KEY, Answer::Error("org.freedesktop.DBus.Error.LimitsExceeded"));
+        keys.set(STANDARD, super::KEY, Answer::Value(owned(1u32)));
+        keys.set(STANDARD, super::PLACEMENT_KEY, Answer::Value(standard_value(&[], &["close"])));
+        let (emit, emits) = async_channel::unbounded();
+        let served = keys.clone();
+        let watcher = Watcher::spawn_shared(crate::appearance::Shared::new(false, Box::new(|| {})), move |shared| async move {
+            let Some((client, server)) = bus_pair().await else { return };
+            let (mut fallbacks, mut connected) = (no_fallbacks(), false);
+            futures_lite::future::or(
+                async {
+                    serve(server, served, emits).await;
+                },
+                async {
+                    let _ = super::watch_connection(&shared, &mut fallbacks, &mut connected, client, Duration::from_millis(50)).await;
+                },
+            )
+            .await;
+        })
+        .ok_or("worker creation failed")?;
+        assert!(eventually(|| watcher.current() == Some(Theme::Dark)), "the theme is read");
+        emit.send_blocking(Emit::SettingChanged(STANDARD, super::KEY, owned(2u32)))?;
+        assert!(eventually(|| watcher.current() == Some(Theme::Light)), "and followed");
+        watcher.shared.find_desktop(LayoutDesktop::Gnome);
+        let layout = || watcher.caption_layout().map(|reading| reading.raw);
+        assert!(eventually(|| layout() == Some(placement(&[], &["close"]))), "the layout is read");
+        keys.set(STANDARD, super::PLACEMENT_KEY, Answer::Value(standard_value(&["close"], &[])));
+        assert!(eventually(|| layout() == Some(placement(&["close"], &[]))), "and read again");
         Ok(())
     }
 
