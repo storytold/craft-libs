@@ -3,7 +3,7 @@
 //! Every change the user makes comes out as a [`TimelineEdit`].
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -311,6 +311,10 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// Allow the Selection tool to choose Roll and Ripple trims without a modifier key.
     #[prop]
     no_modifier_trims: bool,
+    /// A running clip drag's updates follow the pointer between frames; its commit lands on one. For a host that shows
+    /// the updates and applies the commit: without it, a drag moves a frame at a time, which jumps when zoomed in.
+    #[prop]
+    smooth_drags: bool,
     follow: FollowMode,
     playing: bool,
     /// The headers' whole width the user dragged to ([`TimelineEdit::HeaderWidth`]), kept by the app.
@@ -404,6 +408,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             snap_playhead: true,
             linked_selection: true,
             no_modifier_trims: false,
+            smooth_drags: false,
             follow: FollowMode::Page,
             playing: false,
             header_width: None,
@@ -610,6 +615,13 @@ fn empty_room(pane: Rect, shown: &[ShownRow<TrackId>], left: f32, right: f32) ->
         .max_by(|a, b| a.height().total_cmp(&b.height()))
 }
 
+/// Keep the original target order for ties, even when a ripple preview moves a clip out of view.
+#[derive(Clone, Debug, Default)]
+struct RestingClips {
+    targets: SnapTargets,
+    ids: HashSet<ClipId>,
+}
+
 /// What the panel keeps between passes, in its root container's slot.
 #[derive(Clone, Debug, Default)]
 struct Memory {
@@ -625,6 +637,8 @@ struct Memory {
     moving: Option<(GestureId, ClipEdit)>,
     /// The clip gestures the panel took over from a track's row, until the row ends them on its side.
     taken: Vec<GestureId>,
+    /// Where the clips in view stood when that gesture began.
+    rest: Option<RestingClips>,
     /// The header button whose entry menu is open: its track, its id and the rect of the click that opened it.
     action_menu: Option<(TrackId, ActionId, Rect)>,
     /// Whether that menu shows.
@@ -644,6 +658,20 @@ impl Memory {
         let Some(at) = self.taken.iter().position(|taken| taken == id) else { return false };
         self.taken.swap_remove(at);
         matches!(event, EditEvent::Cancel { reason: craft_behavior::CancelReason::Removed, .. })
+    }
+
+    /// Keeps where `clips` stand from the first update of a clip gesture, before its preview moves any, to its end.
+    fn keep_rest(&mut self, clips: &[Vec<ClipInfo<'_>>]) {
+        if self.moving.is_none() {
+            self.rest = None;
+        } else if self.rest.is_none() {
+            let mut rest = RestingClips::default();
+            for clip in clips.iter().flatten() {
+                rest.ids.insert(clip.id);
+                rest.targets.owned(clip.id, clip.range);
+            }
+            self.rest = Some(rest);
+        }
     }
 }
 
@@ -803,6 +831,7 @@ struct Panes<'p, 'a> {
     scrub_targets: (&'p SnapTargets, bool),
     tool: TimelineTool,
     no_modifier_trims: bool,
+    smooth_drags: bool,
     content: Option<&'p ClipContent<'a>>,
     transition_content: Option<&'p TransitionContent<'a>>,
     /// The clips of each of the model's tracks, by its place in the model's tracks.
@@ -826,14 +855,15 @@ struct Panes<'p, 'a> {
 }
 
 impl Panes<'_, '_> {
-    /// Shows one pane: the tracks `indices` of the model, as `pane`, its vertical scroll bound to `scroll` when the
-    /// model keeps it.
+    /// Shows one pane: the tracks `indices` of the model, as `pane`, their drags snapping to `targets`, its vertical
+    /// scroll bound to `scroll` when the model keeps it.
     fn show(
         &self,
         ui: &mut Ui,
         side: Side,
         pane: &[TrackInfo<'_>],
         indices: &[usize],
+        targets: Option<&SnapTargets>,
         scroll: Option<&mut ScrollPos>,
     ) -> CollectionResponse<TrackId, TrackEvent> {
         let label = match side {
@@ -875,7 +905,8 @@ impl Panes<'_, '_> {
                 .track(track.id)
                 .tool(self.tool)
                 .no_modifier_trims(self.no_modifier_trims)
-                .snap(self.targets)
+                .smooth_drags(self.smooth_drags)
+                .snap(targets)
                 .locked(track.locked.unwrap_or(false))
                 .selection(self.selection)
                 .track_label(track.label)
@@ -1178,15 +1209,6 @@ fn label_menu(
     (menu.inner.flatten(), menu.output.closed.is_some())
 }
 
-/// The edges of `clips` to snap to. They keep their clip, so a drag skips the edges of what it moves.
-fn clip_targets(clips: &[Vec<ClipInfo<'_>>]) -> SnapTargets {
-    let mut targets = SnapTargets::new();
-    for clip in clips.iter().flatten() {
-        targets.owned(clip.id, clip.range);
-    }
-    targets
-}
-
 impl<M: TimelineModel> Timeline<'_, M> {
     /// Shows the panel in the flow, filling the room it is given, and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> TimelineOutput {
@@ -1207,6 +1229,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             snap_playhead,
             linked_selection,
             no_modifier_trims,
+            smooth_drags,
             follow,
             playing,
             header_width,
@@ -1306,14 +1329,20 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
                 let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
                 let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
-                // What the playhead snaps to: every target but itself, which it would stay on.
-                let scrub_targets = {
-                    let mut targets = clip_targets(&clips);
+                // Clip edges keep their clip, so a drag skips the edges of what it moves. While a clip gesture runs the model
+                // lists the clips where the gesture shows them, which are no targets for it: `rest` is where they stood.
+                let targets_from = |rest: &RestingClips| {
+                    let mut targets = rest.targets.clone();
+                    for clip in clips.iter().flatten().filter(|clip| !rest.ids.contains(&clip.id)) {
+                        targets.owned(clip.id, clip.range);
+                    }
                     targets.extend(markers.iter().map(|marker| marker.start));
                     targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
                     targets.ranges(work_area);
                     targets
                 };
+                // Scrubbing must never snap the playhead to itself. Clip edits can snap to it.
+                let scrub_targets = targets_from(&RestingClips::default());
                 let all_targets = {
                     let mut targets = scrub_targets.clone();
                     targets.push(playhead);
@@ -1329,6 +1358,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     scrub_targets: (&scrub_targets, snap && snap_playhead),
                     tool,
                     no_modifier_trims,
+                    smooth_drags,
                     content: content.as_ref(),
                     transition_content: transition_content.as_ref(),
                     clips: &clips,
@@ -1396,6 +1426,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
+                let rested = snap.then_some(memory.rest.as_ref()).flatten().map(|rest| {
+                    let mut targets = targets_from(rest);
+                    targets.push(playhead);
+                    targets
+                });
+                let lane_targets = rested.as_ref().or(shared.targets);
                 let model_keeps = scrolls.each_ref().map(Option::is_some);
                 for (scroll, kept) in scrolls.iter_mut().zip(memory.pane_scrolls) {
                     if scroll.is_none() {
@@ -1416,7 +1452,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 // room under the captions with it in (FilmCraft `timeline.rs:326`): the video pane gets half of it all.
                 let mut show_pane = |ui: &mut Ui, side: Side, indices: &[usize], mix: bool| {
                     let pane: Vec<TrackInfo<'_>> = indices.iter().map(|&i| tracks[i].clone()).collect();
-                    let out = shared.show(ui, side, &pane, indices, scrolls[pane_index(side)].as_mut());
+                    let out = shared.show(ui, side, &pane, indices, lane_targets, scrolls[pane_index(side)].as_mut());
                     pane_rects.push((side, out.response.rect));
                     // A state query, not this pass's input: a second pass in a frame reads the same press.
                     let press = pointer_state::held_press_in(ui.ctx(), out.response.id);
@@ -1509,7 +1545,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                     }
                     let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
-                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets, held.track_select.as_ref()) {
+                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, lane_targets, held.track_select.as_ref()) {
                         if let Some((snapped, pointer)) = moved {
                             reports.snapped = snapped;
                             reports.drag = Some((capture.track, pointer));
@@ -1547,6 +1583,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
                 }
                 memory.moving = moving_after(&edits, memory.moving.take());
+                memory.keep_rest(&clips);
                 if ended || refused_now {
                     held.move_capture = None;
                 }
@@ -1816,7 +1853,7 @@ impl MoveCapture {
             PressPhase::Cancel { reason, .. } => return Some((EditEvent::cancel(id, cancel_reason(reason), Some(self.before.clone())), None)),
             _ => return None,
         };
-        let (mut value, snapped) = self.start.edit(axis, self.row, look, targets, pos.x, press.mods)?;
+        let (mut value, snapped) = self.start.edit(axis, self.row, look, targets, pos.x, press)?;
         if let (Some(picked), ClipEdit::Move { clips, .. }) = (picked, &mut value) {
             clips.clone_from(picked);
         }
