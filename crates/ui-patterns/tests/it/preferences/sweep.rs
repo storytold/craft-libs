@@ -137,7 +137,10 @@ fn a_drag_that_reaches_no_box_of_its_preferences_group_changes_nothing() {
     fixture.click(&below);
     fixture.settle();
     assert_eq!(checks.borrow().on, [false, false, true, false, false, false], "a click sets one box");
+    let start = check(&fixture, START);
+    fixture.click(&start);
+    fixture.settle();
     fixture.access(AccessActionKind::Focus, &below).settle();
     fixture.key(Key::Space, Modifiers::NONE).settle();
-    assert_eq!(checks.borrow().on, [false; 6], "Space clears the focused box alone");
+    assert_eq!(checks.borrow().on, [true, false, false, false, false, false], "Space clears the focused box and leaves the checked box of its group");
 }
