@@ -1291,10 +1291,10 @@ mod tests {
         /// the display stays listed.
         #[test]
         fn a_display_without_a_matching_screen_stays_listed_with_no_work_area() {
-            let main = monitor("Main", [0, 0], [2560, 1440], 1.0);
+            let monitors = vec![monitor("Main", [0, 0], [2560, 1440], 1.0)];
             let covered = Screen { visible: [0.0; 4], frame: [0.0, 0.0, 2560.0, 1440.0] };
             for screens in [&[][..], &[PRIMARY], &[covered]] {
-                assert_eq!(with_visible_frames(vec![main.clone()], screens), [main.clone()], "{screens:?}");
+                assert_eq!(with_visible_frames(monitors.clone(), screens), monitors, "{screens:?}");
             }
         }
 
