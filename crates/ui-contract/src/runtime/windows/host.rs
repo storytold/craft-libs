@@ -643,6 +643,14 @@ impl WindowHost {
         Some((desktop_scale_of(&self.ctx, &facts) * zoom, zoom))
     }
 
+    /// The scale the pass of `viewport`'s window runs at, without the interface zoom: the one the window reports, else
+    /// egui's 1. Unlike [`WindowFacts::scale`] it needs no rect, which Wayland tells no window, and never comes from the
+    /// monitors. `None` before the window's first pass.
+    #[doc(hidden)]
+    pub fn native_scale(&self, viewport: ViewportId) -> Option<f32> {
+        PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts).map(|facts| facts.native_scale.unwrap_or(1.0))
+    }
+
     /// The native pointer in the desktop coordinates of a window at the given scale and interface zoom, wherever
     /// the pointer is. Physical pixels are divided by `pixels_per_point`, and system points are divided by `zoom`.
     pub(crate) fn system_pointer_at(&self, pixels_per_point: f32, zoom: f32) -> Option<Pos2> {

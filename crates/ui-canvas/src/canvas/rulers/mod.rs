@@ -20,7 +20,7 @@ use crate::primitives::{PaintShape, RectSide, RulerFace, StrokeWidth, TextLayout
 use crate::runtime::env::{Label, UnitKind};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::Remember as _;
-use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, RuleKind, RuleWidth, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::geometry::{across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
@@ -261,10 +261,13 @@ const DIVIDER_HELD: f32 = 1.0;
 /// strip's edge.
 const UPRIGHT_SAMPLE: &str = "888";
 
-/// The width of the divider along a strip's inner edge past `DIVIDER_HELD`: the thickness an app's wider divider adds to
-/// a slim strip.
+/// The width of the divider along a strip's inner edge past `DIVIDER_HELD`: the thickness a wider divider adds to a slim
+/// strip. A hairline adds none, whatever width an app gives its strokes.
 fn divider_past_digits(cx: &StyleCx<'_>) -> f32 {
-    (cx.tokens.stroke.thin - DIVIDER_HELD).max(0.0)
+    match cx.rule(RuleKind::Divider).width {
+        RuleWidth::Points(width) => (width - DIVIDER_HELD).max(0.0),
+        _ => 0.0,
+    }
 }
 
 /// A tall strip is a body line tall plus the gap above its tick labels, and no thinner than a small icon: taller than the
@@ -807,6 +810,8 @@ impl Component for Rulers<'_> {
             }
         };
         let painter = ui.content_painter(cx);
+        // A tick is `stroke.thin` wide in whole pixels, which can be wider than the divider.
+        let tick_width = RuleWidth::Points(painter.stroke_width(StrokeWidth::Thin)).points(painter.pixels_per_point());
         let parts = [(RulerPart::Horizontal, top, TickEdge::Bottom), (RulerPart::Vertical, left, TickEdge::Right)];
         let bars = parts.map(|(part, strip, edge)| painter.ruler_bar(tick_strip(part, strip), edge, face));
         if face == RulerFace::Centred {
@@ -917,7 +922,7 @@ impl Component for Rulers<'_> {
                 }
             }
             let marks = if face == RulerFace::Edge {
-                beside_edge_numbers(bar, edge, marks, &columns, (band + 1.0 / painter.pixels_per_point()) / 2.0)
+                beside_edge_numbers(bar, edge, marks, &columns, (tick_width + 1.0 / painter.pixels_per_point()) / 2.0)
             } else {
                 let boxes: Vec<Rect> = galleys.iter().map(|(at, layout)| boxed_at(*at, layout)).collect();
                 face.beside_numbers(edge, origin, marks, &boxes, style.pad)

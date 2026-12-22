@@ -298,7 +298,7 @@ fn an_end_region_with_a_rule_has_a_line_along_its_edge_toward_the_body() {
 
 /// The rules between the regions (above and under the header, over the footer, before the end region) each take a
 /// band of their own: no rule shares a pixel with the header's, body's, footer's or end region's content, at 1x or 2x,
-/// and a rule is as wide in points at 2x as at 1x.
+/// and a rule is one physical pixel wide at both.
 #[trial]
 fn region_rules_take_their_own_band_at_every_scale() {
     use craft_ui::contract::EndRegion;
@@ -327,7 +327,7 @@ fn region_rules_take_their_own_band_at_every_scale() {
         };
         frames.idle(2, &mut show);
         let shapes = frames.frame_shapes(&mut show);
-        // Each rule's band: the segment's run, as wide across it as its stroke.
+        // Each rule's band, the segment's run as wide across it as its stroke, and its width in physical pixels.
         let bands: Vec<(Rect, f32)> = shapes
             .iter()
             .filter_map(|shape| match shape {
@@ -335,7 +335,7 @@ fn region_rules_take_their_own_band_at_every_scale() {
                     let half = stroke.width / 2.0;
                     let run = Rect::from_two_pos(*a, *b);
                     let across = if (a.y - b.y).abs() <= (a.x - b.x).abs() { Vec2::new(0.0, half) } else { Vec2::new(half, 0.0) };
-                    Some((run.expand2(across), stroke.width))
+                    Some((run.expand2(across), stroke.width * pixels_per_point))
                 }
                 _ => None,
             })
@@ -357,8 +357,71 @@ fn region_rules_take_their_own_band_at_every_scale() {
     let (one, two) = (rules_at(1.0), rules_at(2.0));
     assert!(one.len() >= 4 && two.len() == one.len(), "the four rules draw at both scales: {} and {}", one.len(), two.len());
     for ((_, at_one), (_, at_two)) in one.iter().zip(&two) {
-        assert!((at_one - at_two).abs() < 1e-3, "a rule is {at_one} pt wide at 1x and {at_two} pt at 2x");
+        let one_pixel = |width: &f32| (width - 1.0).abs() < 1e-3;
+        assert!(one_pixel(at_one) && one_pixel(at_two), "a rule is {at_one} px wide at 1x and {at_two} px at 2x");
     }
+}
+
+/// The rule under the header of a container in an OS window of its own takes a band as wide as the window paints it,
+/// beside a main window at another scale too: with a window that reports its place and its scale, one that reports its
+/// scale alone, as Wayland tells no window its place, and one that reports its place alone, which paints at 1x whatever
+/// its monitor's scale.
+#[trial]
+fn a_windows_header_rule_takes_the_band_its_window_paints() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_host::target::ShellInfo;
+    use craft_ui::contract::{Mount, Overlay, Props as _};
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::testing::windows::FakeSystem;
+    use craft_ui_test_kit::windows::Windows;
+    use egui::{Shape, ViewportId, ViewportInfo};
+    let at = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let band_and_rule = |main: f32, place: Option<Rect>, scale: Option<f32>| {
+        let system = std::sync::Arc::new(FakeSystem::new());
+        system.set_monitors(vec![Monitor::new(MonitorKey::new("dense", [3840, 2160]), [0, 0], [3840, 2160], 2.0)]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(main), ..ViewportInfo::default() });
+        let took = RefCell::new(Took::default());
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            // Given anew each frame: the kit's window reports a place once it was sized.
+            windows.child_info(ViewportInfo { inner_rect: place, outer_rect: place, native_pixels_per_point: scale, ..ViewportInfo::default() });
+            let out = windows.frame(vec![], vec![], |ui| {
+                let props = ContainerProps::new().mount(Mount::viewport(Overlay::floating())).header(HeaderRegion::new().rule(true));
+                let header = Some(Vec2::new(100.0, 20.0));
+                let window = Regioned { common: Common::new(), props, header, end: Vec2::ZERO, footer: Vec2::ZERO, rows: 1, took: &took };
+                window.label("Window").id_salt("window").show(ui, |ui, cx| {
+                    took.borrow_mut().body = Some(cx.rect);
+                    allocate(ui, Vec2::new(100.0, 40.0));
+                });
+            });
+            shapes = out.shapes;
+        }
+        let rule = shapes.iter().filter(|(id, _)| *id != ViewportId::ROOT).flat_map(|(_, shapes)| shapes).find_map(|shape| match shape {
+            Shape::LineSegment { stroke, .. } => Some(stroke.width),
+            _ => None,
+        });
+        let took = took.into_inner();
+        let (header, body) = (took.header.expect("the header ran"), took.body.expect("the body ran"));
+        (body.top() - header.bottom(), rule.expect("the window paints the rule"))
+    };
+    let reports = [
+        ("its place and scale", 2.0, at, Some(1.0)),
+        ("its place and scale", 1.0, at, Some(2.0)),
+        ("its scale alone", 2.0, None, Some(1.0)),
+        ("its scale alone", 1.0, None, Some(2.0)),
+        ("its place alone", 1.0, at, None),
+        ("its place alone", 2.0, at, None),
+    ];
+    let off: Vec<String> = reports
+        .into_iter()
+        .filter_map(|(report, main, place, scale)| {
+            let (band, rule) = band_and_rule(main, place, scale);
+            let window = format!("a window that reports {report} ({scale:?}), beside a main window at {main}x");
+            ((band - rule).abs() > 1e-3).then(|| format!("{window}: a band of {band} pt for a rule of {rule} pt"))
+        })
+        .collect();
+    assert!(off.is_empty(), "{off:#?}");
 }
 
 /// What a `RuledHeader` took: its header's block and its trailing controls' block, and the room its header hook read
