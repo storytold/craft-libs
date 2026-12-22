@@ -6,6 +6,7 @@ use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, CursorIcon};
 use craft_ui::canvas::{Canvas, NavigationOptions, PageFrame, Pasteboard};
 use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::fonts::{deflated_default_definitions, load};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
@@ -33,6 +34,8 @@ fn rig(selected: bool, labels_only: bool) -> (Fixture, Rc<RefCell<Vec<ArtboardEv
             log.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
         });
     });
+    // Loaded as an app loads them, so the semibold family is used.
+    load(fixture.ctx(), deflated_default_definitions());
     fixture.window(Vec2::new(900.0, 600.0));
     fixture.settle();
     fixture.hold(Modifiers::NONE);

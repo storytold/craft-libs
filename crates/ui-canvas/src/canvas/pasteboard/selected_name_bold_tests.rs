@@ -5,7 +5,7 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Rect};
 use craft_ui::canvas::{Canvas, PageFrame, Pasteboard};
 use craft_ui::contract::{Show as _, ShowContainer as _};
-use craft_ui::fonts::SEMIBOLD;
+use craft_ui::fonts::{SEMIBOLD, deflated_default_definitions, load};
 use craft_ui::testing::{Fixture, trial};
 use egui::{FontFamily, Pos2, Shape, vec2};
 use std::cell::Cell;
@@ -31,6 +31,8 @@ fn boards(active: Option<usize>, zoom: f64) -> (Fixture, Rc<Cell<Option<usize>>>
             seen.set(Some(at));
         }
     });
+    // Loaded as an app loads them, so the semibold family is used.
+    load(fixture.ctx(), deflated_default_definitions());
     fixture.room(vec2(700.0, 300.0)).settle();
     (fixture, clicked)
 }
