@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -46,14 +46,12 @@ const MAX_RECORDED_OFFER_MIMES: usize = MAX_OFFER_MIMES + 1;
 /// A client that receives our offer, such as a clipboard manager, can see the name and offer it again, but then it
 /// serves only our own bytes.
 const SOURCE_MARKER_PREFIX: &str = "application/x-craft-wayland-source-";
-static SOURCE_MARKER_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A marker with an opaque random part, chosen once per process, so it shows nothing about the process or the copy.
+/// A fresh opaque random marker per source, so offers from the same process cannot be linked or ordered.
 fn new_source_marker() -> String {
-    static TOKEN: OnceLock<u64> = OnceLock::new();
-    let token = *TOKEN.get_or_init(|| std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8));
-    let count = SOURCE_MARKER_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{SOURCE_MARKER_PREFIX}{token:016x}-{count}")
+    let a = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8);
+    let b = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 1u8);
+    format!("{SOURCE_MARKER_PREFIX}{a:016x}{b:016x}")
 }
 
 fn is_source_marker(mime: &str) -> bool {
@@ -250,7 +248,8 @@ impl WaylandClipboard {
     }
 
     /// Publishes `offer` as a single multi-MIME clipboard selection; an empty slice clears it. More than 512 distinct
-    /// MIME types are refused with [`WriteError::Failed`], and the current selection stays.
+    /// MIME types or MIME names starting with `application/x-craft-wayland-source-` are refused with
+    /// [`WriteError::Failed`], and the current selection stays.
     pub fn write(&self, offer: Vec<(String, Vec<u8>)>) -> Result<(), WriteError> {
         let deadline = Instant::now() + COMMAND_WAIT;
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -774,6 +773,9 @@ fn write_offer(
     // copy could not be recognised as ours, so it is refused before anything is sent.
     let mut payload: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(offer.len().min(MAX_OFFER_MIMES));
     for (mime, bytes) in offer {
+        if is_source_marker(&mime) {
+            return Err(WriteError::Failed(format!("MIME type `{mime}` uses the reserved `{SOURCE_MARKER_PREFIX}` prefix")));
+        }
         if !payload.iter().any(|(existing, _)| existing == &mime) {
             if payload.len() == MAX_OFFER_MIMES {
                 return Err(WriteError::Failed(format!("a Wayland clipboard selection can offer at most {MAX_OFFER_MIMES} formats")));
@@ -1916,6 +1918,43 @@ mod tests {
         assert!(destroyed.contains(&"wl_data_device"), "{destroyed:?}");
         assert!(destroyed.contains(&"wl_seat"), "{destroyed:?}");
 
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn write_rejects_reserved_source_marker_and_markers_are_independent() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-wl-clip", Arc::clone(&window)).unwrap().unwrap();
+        clip.write(vec![
+            ("text/plain;charset=utf-8".to_owned(), b"kept".to_vec()),
+            ("application/x-craft-clipboard-owner".to_owned(), b"tok1".to_vec()),
+        ])
+        .unwrap();
+
+        let rejected = clip.write(vec![
+            ("text/plain;charset=utf-8".to_owned(), b"should not publish".to_vec()),
+            ("application/x-craft-wayland-source-custom".to_owned(), b"tok2".to_vec()),
+        ]);
+        assert!(matches!(rejected, Err(WriteError::Failed(_))), "{rejected:?}");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"kept".to_vec()));
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
+        assert_eq!(clip.owns("application/x-craft-wayland-source-custom", b"tok2").unwrap(), Some(false));
+
+        let first_marker = new_source_marker();
+        let second_marker = new_source_marker();
+        assert!(is_source_marker(&first_marker));
+        assert!(is_source_marker(&second_marker));
+        assert_ne!(first_marker, second_marker);
+        assert_eq!(first_marker.len(), SOURCE_MARKER_PREFIX.len() + 32);
+
+        drop(clip);
+        window.roundtrip();
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
     }
