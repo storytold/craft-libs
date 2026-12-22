@@ -41,7 +41,7 @@ use kurbo::Rect;
 
 use super::notes::PageNotes;
 use super::pages::FlattenPagesOptions;
-use super::pdf::{ReadColor, ReadError, ReadOptions, ReadReport, read_color, read_page_noted};
+use super::pdf::{Extra, ReadColor, ReadError, ReadOptions, ReadReport, read_color, read_page_noted};
 use super::policy::{PageRegions, Prepared, prepare, settings_of};
 use super::process::make_picture;
 use super::raster::{FlattenPageReport, Rasterizer};
@@ -284,15 +284,8 @@ struct CutPage {
 
 fn cut_page(doc: &Pdf, page: usize, opts: &FlattenPagesOptions, color: &PageColor) -> Result<CutPage, FlattenDocumentError> {
     let settings = settings_of(page, &opts.settings, &opts.per_page);
-    let sampled;
-    let read = match settings.gradient() {
-        Some(raster_dpi) => {
-            sampled = ReadOptions { raster_dpi, ..opts.read.clone() };
-            &sampled
-        }
-        None => &opts.read,
-    };
-    let (list, read, notes) = read_page_noted(doc, page, read, color.read.clone(), &opts.limits, settings.keep_strokes)
+    let extra = Extra { strokes: settings.keep_strokes, shading_dpi: settings.gradient() };
+    let (list, read, notes) = read_page_noted(doc, page, &opts.read, color.read.clone(), &opts.limits, &extra)
         .map_err(|source| FlattenDocumentError::Read { page, source })?;
     let prepared =
         prepare(&list, &notes, settings, opts.version, &color.cms, &opts.limits).map_err(|source| FlattenDocumentError::Flatten { page, source })?;

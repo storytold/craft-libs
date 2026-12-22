@@ -19,7 +19,7 @@ use craft_pdf::write::backend::surface::Surface;
 use craft_pdf::write::backend::{GroupColorSpace, SerializeSettings};
 use craft_pdf::write::{Metadata, Writer};
 use craft_plate_test::structure;
-use craft_prepress::flatten::kurbo::{Affine, Point, Rect, Shape};
+use craft_prepress::flatten::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use craft_prepress::flatten::write::{WriteError, draw};
 use craft_prepress::flatten::{
     BlendMode, FillItem, FillRule, FlattenDocumentError, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenSettings,
@@ -520,6 +520,10 @@ fn art_a_soft_mask_fades_gets_the_gradient_resolution() {
     let source = document(100.0, &pages, |s, items| draw(s, &inks, items, &cms, PdfVersion::Pdf17).unwrap());
     let (_, report) = flattened(&source, FlattenSettings { gradient_dpi: Some(36.0), ..settings() });
     let (_, plain) = flattened(&source, settings());
+    let unclipped = FlattenSettings { clip_regions: false, gradient_dpi: Some(36.0), ..settings() };
+    let hidden = cases.iter().position(|c| c.0 == "a shadow that an opaque shape hides").unwrap();
+    let found = pictures(&flattened(&source, unclipped).1.regions[hidden].1);
+    assert!(matches!(found[..], [(_, 72.0, _)]), "a picture that fills its rectangle doesn't show it either: {found:?}");
     for (i, (name, _, want)) in cases.iter().enumerate() {
         let mut found: Vec<f32> = pictures(&report.regions[i].1).into_iter().map(|p| p.1).collect();
         found.sort_by(f32::total_cmp);
@@ -559,6 +563,128 @@ fn a_picture_with_more_spot_inks_than_are_separated_can_become_process_color() {
         let films = plates(&out, 0, 36.0, &Options::default()).unwrap();
         assert_eq!(films.inks.spots().count(), 0);
         assert!(films.tint(InkId::process(Process::Magenta), 25, 25).unwrap_or(0) > 0, "the ink is kept as process color");
+    }
+}
+
+fn fill(path: BezPath, paint: Paint, overprint: bool) -> Item {
+    Item::Fill(FillItem { path, rule: FillRule::NonZero, paint, overprint: Overprint { fill: overprint, stroke: overprint, nonzero: false } })
+}
+
+fn solid(inks: &InkSet, ink: usize, tint: f32) -> Paint {
+    Paint::Solid(InkColor::Tints(vec![(inks.iter().nth(ink).unwrap().0, tint)]))
+}
+
+/// From 100% to 50% of one ink across the page.
+fn gradient(inks: &InkSet, ink: usize) -> Paint {
+    let color = |t: f32| InkColor::Tints(vec![(inks.iter().nth(ink).unwrap().0, t)]);
+    let geometry =
+        GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
+    Paint::Gradient { stops: vec![(0.0, color(1.0)), (1.0, color(0.5))], geometry }
+}
+
+fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> BezPath {
+    Rect::new(x0, y0, x1, y1).to_path(0.1)
+}
+
+/// Pages of 100 points.
+fn drawn(inks: &InkSet, pages: &[Vec<Item>]) -> Vec<u8> {
+    let cms = CmsConversion::fogra39();
+    document(100.0, pages, |s, items| draw(s, inks, items, &cms, PdfVersion::Pdf17).unwrap())
+}
+
+/// The value of each ink of `inks` at points of a page.
+fn values<const N: usize>(pdf: &[u8], page: usize, inks: &InkSet, points: [(u32, u32); N]) -> [Vec<u8>; N] {
+    let films = plates(pdf, page, 36.0, &Options::default()).unwrap();
+    points.map(|(x, y)| inks.iter().map(|(_, ink)| films.inks.lookup(ink.name()).and_then(|id| films.tint(id, x / 2, y / 2)).unwrap_or(0)).collect())
+}
+
+fn overlaps_to_process() -> FlattenSettings {
+    FlattenSettings { spot_overlaps: SpotOverlaps::ToProcess, ..settings() }
+}
+
+#[test]
+fn a_spot_that_hides_the_art_under_it_in_its_group_is_no_overlap() {
+    let inks = inks(2);
+    let halves = |top| {
+        vec![fill(square(10.0, 10.0, 60.0, 90.0), solid(&inks, 4, 1.0), false), fill(square(40.0, 10.0, 90.0, 90.0), solid(&inks, top, 1.0), false)]
+    };
+    let with = |children, opacity, isolated, knockout| {
+        let Item::Group(g) = group(opacity, false, children) else { panic!("not a group") };
+        Item::Group(GroupItem { isolated, knockout, ..g })
+    };
+    let faint_top = vec![halves(4).remove(0), group(0.5, false, vec![halves(5).remove(1)])];
+    let pages = [
+        vec![with(halves(4), 0.5, true, false)],
+        vec![with(halves(5), 0.5, true, false)],
+        vec![with(halves(5), 0.5, false, false)],
+        vec![with(halves(5), 0.5, true, true)],
+        vec![with(faint_top, 1.0, true, true)],
+    ];
+    let source = drawn(&inks, &pages);
+    let (out, report) = flattened(&source, overlaps_to_process());
+    for page in 0..pages.len() {
+        // Where both paint, and where only the top one does.
+        let [both, top] = values(&out, page, &inks, [(50, 50), (80, 50)]);
+        assert_eq!(both, top, "page {page}");
+        assert_eq!(report.regions[page].1.spots.regions, 0, "page {page}");
+    }
+}
+
+#[test]
+fn an_overlap_of_process_inks_leaves_the_spot_beside_it_alone() {
+    let inks = inks(1);
+    // An L whose rectangle also holds a corner of the panel.
+    let mut l = BezPath::new();
+    l.move_to((20.0, 20.0));
+    [(40.0, 20.0), (40.0, 60.0), (80.0, 60.0), (80.0, 80.0), (20.0, 80.0)].iter().for_each(|p| l.line_to(*p));
+    l.close_path();
+    let items = vec![
+        fill(square(5.0, 5.0, 95.0, 95.0), solid(&inks, 4, 1.0), false),
+        fill(l.clone(), solid(&inks, 1, 1.0), false),
+        group(0.5, false, vec![fill(l, gradient(&inks, 0), false)]),
+    ];
+    let source = drawn(&inks, &[items]);
+    for clip_regions in [true, false] {
+        let (out, _) = flattened(&source, FlattenSettings { clip_regions, ..overlaps_to_process() });
+        let [corner, panel] = values(&out, 0, &inks, [(60, 40), (90, 40)]);
+        assert_eq!(corner, panel, "clipped: {clip_regions}");
+        assert_eq!(panel[4], 255, "clipped: {clip_regions}");
+    }
+}
+
+#[test]
+fn an_overprinting_item_replaces_the_ink_of_a_converted_overlap() {
+    let inks = inks(1);
+    // Spot 0 converts under the half-transparent cyan. Its process color is mostly yellow.
+    let page = |ink, tint| {
+        vec![
+            fill(square(10.0, 10.0, 90.0, 90.0), solid(&inks, 4, 1.0), false),
+            group(0.5, false, vec![fill(square(50.0, 10.0, 90.0, 90.0), solid(&inks, 0, 1.0), false)]),
+            fill(square(10.0, 40.0, 90.0, 60.0), solid(&inks, ink, tint), true),
+        ]
+    };
+    let (out, _) = flattened(&drawn(&inks, &[page(4, 0.2), page(2, 0.2)]), overlaps_to_process());
+    let [spot, beside] = values(&out, 0, &inks, [(70, 50), (70, 20)]);
+    assert!(beside[2] > 80 && beside[4] == 0, "the overlap converts: {beside:?}");
+    assert!(spot[2] < 60 && spot[4] == 0, "a fifth of the spot is left: {spot:?}");
+    let [yellow, beside] = values(&out, 1, &inks, [(70, 50), (70, 20)]);
+    assert!(yellow[2] > beside[2], "yellow adds to the converted spot: {yellow:?} on {beside:?}");
+}
+
+#[test]
+fn spots_a_picture_does_not_show_are_not_past_its_limit() {
+    let inks = inks(36);
+    let at = || square(10.0, 10.0, 60.0, 60.0);
+    let mut items: Vec<Item> = (4..40).map(|i| fill(at(), solid(&inks, i, 1.0), false)).collect();
+    items.push(fill(at(), gradient(&inks, 1), false));
+    items.push(group(0.5, false, vec![fill(square(20.0, 20.0, 40.0, 40.0), gradient(&inks, 0), false)]));
+    let source = drawn(&inks, &[items]);
+    for clip_regions in [true, false] {
+        let settings = FlattenSettings { over_limit: OverLimit::ToProcess, clip_regions, ..settings() };
+        let (out, report) = flattened(&source, settings);
+        assert_eq!(report.regions[0].1.spots.regions, 0);
+        let [veiled] = values(&out, 0, &inks, [(30, 30)]);
+        assert!(veiled[0] > 60 && veiled[1] > 60 && veiled[2..].iter().all(|v| *v == 0), "{veiled:?}");
     }
 }
 

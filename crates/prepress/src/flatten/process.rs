@@ -3,13 +3,13 @@
 //! Colors composite in the spot inks first and the result converts, so blend modes and overprint
 //! give what they give without the conversion.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use craft_pdf::interpret::color::CmykConversion;
 use kurbo::{Affine, Rect, Shape as _};
 
 use super::pdf::plain_group;
-use super::policy::{FlattenSettings, OverLimit, Picture, SpotConversion, SpotOverlaps};
+use super::policy::{FlattenSettings, OverLimit, Picture, Piece, SpotConversion, SpotOverlaps};
 use super::raster::Rasterizer;
 use super::write::WriteError;
 use super::{ComplexRegion, DisplayList, FillItem, FillRule, GroupItem, ImageItem, ImageSpace, Item, Paint};
@@ -82,16 +82,16 @@ impl<'a> Spots<'a> {
         converts
     }
 
-    /// Converts a region fill, or a group of them; `overlap` and the result are per fill.
-    pub fn fills(&mut self, item: &mut Item, overlap: &[bool]) -> Vec<bool> {
-        let mut converted = Vec::with_capacity(overlap.len());
+    /// Converts a region fill, or a group of them; `pieces` and the result are per fill.
+    pub fn fills(&mut self, item: &mut Item, pieces: &[Piece]) -> Vec<bool> {
+        let mut converted = Vec::with_capacity(pieces.len());
         let fills = match item {
             Item::Group(g) => &mut g.children[..],
             fill => std::slice::from_mut(fill),
         };
-        for (fill, overlap) in fills.iter_mut().zip(overlap) {
+        for (fill, piece) in fills.iter_mut().zip(pieces) {
             let done = match fill {
-                Item::Fill(f) => self.paint(&mut f.paint, &mut f.overprint, *overlap),
+                Item::Fill(f) => self.paint(&mut f.paint, &mut f.overprint, piece.overlap),
                 _ => false,
             };
             self.report.regions += usize::from(done);
@@ -197,6 +197,38 @@ fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
     }
 }
 
+/// The inks `item`'s overprinting art replaces under it, each with the lowest tint it leaves.
+pub(super) fn replaced(item: &Item) -> BTreeMap<InkId, f32> {
+    fn add(out: &mut BTreeMap<InkId, f32>, id: InkId, tint: f32) {
+        out.entry(id).and_modify(|t| *t = t.min(tint)).or_insert(tint);
+    }
+    fn walk(item: &Item, out: &mut BTreeMap<InkId, f32>) {
+        let (paint, overprint) = match item {
+            Item::Fill(f) => (&f.paint, f.overprint),
+            Item::Text(t) => (&t.paint, t.overprint),
+            Item::Image(im) => {
+                if let (true, ImageSpace::Inks(ids)) = (im.overprint.fill, &im.space) {
+                    ids.iter().for_each(|id| add(out, *id, 0.0));
+                }
+                return;
+            }
+            Item::Group(g) => return g.children.iter().for_each(|c| walk(c, out)),
+        };
+        let colors: Vec<&InkColor> = match paint {
+            Paint::Solid(color) => vec![color],
+            Paint::Gradient { stops, .. } => stops.iter().map(|(_, c)| c).collect(),
+        };
+        for color in colors.into_iter().filter(|_| overprint.fill) {
+            let InkColor::Tints(tints) = color else { continue };
+            let skips_zero = overprint.nonzero && color.as_cmyk().is_some();
+            tints.iter().filter(|(_, t)| !(skips_zero && *t <= 0.0)).for_each(|(id, t)| add(out, *id, *t));
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(item, &mut out);
+    out
+}
+
 /// An image of inks as DeviceCMYK, its spot inks through their alternates in `process`; tints on
 /// one plate combine as overlapping halftones ([`InkSet::resolve`]). `None` when an ink has no
 /// process color.
@@ -236,17 +268,33 @@ pub(super) fn make_picture(
     region: &ComplexRegion,
     how: &Picture,
 ) -> Result<Option<ImageItem>, WriteError> {
+    // The region painted with `inks`, for one whose items name more spot inks than are separated.
+    let with = |raster: &mut Rasterizer<'_>, inks: InkSet| {
+        let items: Vec<Item> = region.items.iter().filter_map(|&i| list.items.get(i)).cloned().collect();
+        let region = ComplexRegion { items: (0..items.len()).collect(), ..region.clone() };
+        raster.region_of(&DisplayList { page: list.page, inks, items }, &region, how.dpi)
+    };
+    let shown = |im| match &how.only {
+        Some(only) => only_inks(im, only),
+        None => Some(im),
+    };
     let made = match raster.region_at(region, how.dpi) {
         Ok(Some(im)) if how.to_process => Some(image_to_process(&im, &all_process(&list.inks), cms).unwrap_or(im)),
-        Ok(Some(im)) if how.only.is_some() => how.only.as_ref().and_then(|only| only_inks(im, only)),
-        Ok(made) => made,
-        // The art names more spot inks than are separated: it is painted in process color. There
-        // an overprinting spot ink replaces the process inks it converts to.
-        Err(WriteError::SpotInks { .. }) if how.to_process => {
-            let items: Vec<Item> = region.items.iter().filter_map(|&i| list.items.get(i)).cloned().collect();
-            let region = ComplexRegion { items: (0..items.len()).collect(), ..region.clone() };
-            raster.region_of(&DisplayList { page: list.page, inks: all_process(&list.inks), items }, &region, how.dpi)?
-        }
+        Ok(made) => made.and_then(shown),
+        // In process color an overprinting spot ink replaces the process inks it converts to.
+        Err(WriteError::SpotInks { .. }) if how.to_process => with(raster, all_process(&list.inks))?,
+        // The spot inks that don't show can take any color.
+        Err(e @ WriteError::SpotInks { .. }) => match &how.only {
+            Some(only) => {
+                let mut inks = list.inks.clone();
+                let hidden: Vec<InkId> = inks.iter().map(|(id, _)| id).filter(|id| is_spot(*id) && !only.contains(id)).collect();
+                for id in hidden {
+                    inks.set_to_process(id, true);
+                }
+                with(raster, inks)?.and_then(shown)
+            }
+            None => return Err(e),
+        },
         Err(e) => return Err(e),
     };
     Ok(made.or_else(|| how.fills_rect.then(|| paper(region.path.bounding_box()))))
