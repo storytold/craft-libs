@@ -1,7 +1,7 @@
 //! `PanelSpec`: what the dock asks of a panel before it shows its body.
 
 use super::DockSizes;
-use crate::contract::SizeLimits;
+use crate::contract::{Pad, SizeLimits};
 use crate::primitives::IconSpec;
 use crate::rails::RailDensity;
 use crate::runtime::commands::{CommandRef, CommandScope};
@@ -245,6 +245,9 @@ pub struct PanelSpec {
     pub icon: Option<IconSpec<'static>>,
     /// Body size limits.
     pub limits: SizeLimits,
+    /// Padding around a dock group's panel body. Defaults to [`Pad::Regular`]. Document and
+    /// [host](Self::host_body) bodies always use the whole body. Headers keep their own insets.
+    pub body_pad: Pad,
     /// The panel's group is at least as wide as it measures at its least (`Proposal::Min`) with the panel shown, its
     /// padding included, on top of [`limits`](Self::limits): a dock area keeps a split, a dock column and a floating
     /// window holding the panel at least that wide, so the floor follows the body's content and the tokens it lays out
@@ -343,6 +346,7 @@ impl PanelSpec {
             label: label.into(),
             icon: None,
             limits: SizeLimits::default(),
+            body_pad: Pad::Regular,
             least_width_from_content: false,
             heights: None,
             flyout_height: FlyoutHeight::Docked,
@@ -463,6 +467,13 @@ impl PanelSpec {
     #[must_use]
     pub fn limits(mut self, limits: SizeLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Insets the panel body by `pad`, including when the dock measures its content.
+    #[must_use]
+    pub fn body_pad(mut self, pad: Pad) -> Self {
+        self.body_pad = pad;
         self
     }
 
