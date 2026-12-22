@@ -12,7 +12,7 @@ use craft_ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, SubmitKey,
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::style::{
-    ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TypeRole, UiTokens,
+    ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, TypeRole, UiTokens,
 };
 use craft_ui::text::TextField;
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2, vec2};
@@ -558,7 +558,7 @@ impl CommentRow<'_> {
             y = bottom + gap;
         }
         if self.lead && self.editable {
-            let replying = !self.editing.is_some_and(|(index, _)| index < thread.messages.len());
+            let replying = self.can_reply && !self.editing.is_some_and(|(index, _)| index < thread.messages.len());
             if replying {
                 y += sink.field(Slot::ReplyField, strip(Pos2::new(x, y), room), &words.reply, self.reply, REPLY_LINES) + gap;
                 let btn = sink.push_size(Slot::ReplyPost, &words.post);

@@ -433,7 +433,7 @@ impl Component for Leaders {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: LeadersStyleKey) -> LeadersStyle {
-        LeadersStyle { metrics: Metrics::new(), accent: cx.color(cx.tokens.color.accent.solid) }
+        LeadersStyle { metrics: Metrics::new(), accent: cx.color(cx.tokens.color.accent.indicator) }
     }
 
     /// The leaders are paint only: the cards and the anchors take the pointer and the keys.
