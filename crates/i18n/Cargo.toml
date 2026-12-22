@@ -35,15 +35,17 @@ unicode-bidi = "0.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
-sys-locale = { version = "0.3", features = ["js"] }
-# The browser's `Date` supplies the local offset.
-chrono = { workspace = true, features = ["clock", "wasmbind"] }
 
 [build-dependencies]
 brotli = { version = "9", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
+
+# Build and run the standalone locale example in a fresh directory without a JavaScript host.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+craft-testkit = { workspace = true }
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 
 # The regional format (Region::system); safe registry reads, MIT OR Apache-2.0.
 [target.'cfg(windows)'.dependencies]
@@ -56,6 +58,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [features]
 # Locale sorting (`collate`), with ICU4X collation data for the suite's locales embedded.
 collate = ["dep:icu_collator", "icu_provider/serde", "icu_provider_blob/alloc"]
+# The page's JavaScript on wasm32-unknown-unknown: the browser's languages (sys-locale) and its
+# `Date` for the local offset (chrono). Without this feature these services default to English
+# and UTC there. On WASI, `js` also enables sys-locale's JavaScript provider.
+js = ["chrono/wasmbind", "sys-locale/js"]
 
 [lints]
 workspace = true

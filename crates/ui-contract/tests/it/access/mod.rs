@@ -1,5 +1,6 @@
 //! The accessibility emitter: the label scope and merge rule, announcements, modal inertness, viewports.
 
+pub(crate) mod behind_modal;
 pub(crate) mod bounds;
 pub(crate) mod controls;
 pub(crate) mod disabled_actions;
