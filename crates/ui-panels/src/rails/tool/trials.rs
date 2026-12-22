@@ -138,6 +138,31 @@ fn a_scaled_rail_and_its_grid_grow_together() {
     assert!(dense < regular, "a dense rail stays the tighter one when both are scaled: {dense} against {regular}");
 }
 
+/// Each column of a scaled rail's grid holds the button the rail draws, at sizes that leave the scaled side next to a
+/// half point: a control height of 31.6 at 125 percent is 39.5, and rounds to 40 for the button and the grid alike.
+#[trial]
+fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
+    const GAP: f32 = 0.5;
+    let mut sizes = craft_theme::AppSizes::default();
+    sizes.all.insert("size.control.md".to_owned(), craft_theme::SizeValue::Number(31.6));
+    sizes.all.insert("space.gap.tight".to_owned(), craft_theme::SizeValue::Number(GAP));
+    let mut root = crate::runtime::env::RootEnv::default();
+    root.sizes = std::sync::Arc::new(sizes);
+    let mut fixture = Fixture::new(|_| {});
+    fixture.root(root).settle();
+    let sizes = DockSizes::of(fixture.ctx());
+    let button = |density: RailDensity| StyleCx::with_root(fixture.ctx(), |cx| density.button(cx.tokens));
+    assert!((button(RailDensity::Dense.scaled(125)) - 40.0).abs() < 0.01, "39.5 rounds up: {}", button(RailDensity::Dense.scaled(125)));
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        for percent in [100, 125, 150] {
+            let density = base.scaled(percent);
+            let grid = DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
+            let (step, needed) = (grid.width(2) - grid.width(1), button(density) + GAP);
+            assert!((step - needed).abs() < 0.01, "{density:?}: a further column is a button and its gap: {step} against {needed}");
+        }
+    }
+}
+
 /// A density scaled to 100 percent is the unscaled one, scaling a scaled density starts from the unscaled side, and a
 /// percentage outside [`RailDensity::PERCENT`] becomes the nearer end.
 #[trial]

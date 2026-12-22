@@ -125,10 +125,12 @@ impl DockGrid {
         self.widths = match self.widths {
             GridWidths::Content { .. } => self.widths,
             GridWidths::Rail(density) => {
-                let (first, step) =
-                    if density.is_dense() { (sizes.dense_rail_first, sizes.dense_rail_step) } else { (sizes.rail_first, sizes.rail_step) };
+                let (button, first, step) = if density.is_dense() {
+                    (sizes.dense_rail_button, sizes.dense_rail_first, sizes.dense_rail_step)
+                } else {
+                    (sizes.rail_button, sizes.rail_first, sizes.rail_step)
+                };
                 // Only the button in each cell is scaled: the padding and the gaps keep their size.
-                let button = step - sizes.rail_gap;
                 let grown = density.scale(button) - button;
                 GridWidths::Content { first: first + grown, step: step + grown }
             }
