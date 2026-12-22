@@ -288,67 +288,7 @@ impl Strip<'_> {
             // A clipboard event behind an open menu reaches nothing: the menu keeps it, as a platform menu does. The
             // chord's own key press still runs its command, which closes the menu.
             KeyEvent::Clip { .. } if self.in_menu => false,
-            KeyEvent::Clip { command, pasted, mods } => {
-                // The platform sends the clipboard event in place of the chord: an unlisted one is the chord. The
-                // web sends the chord's press as well, so one event is one shortcut, at the press the web sent or at
-                // the event. A paste's content goes only with the shortcut that carried it.
-                let left = pasted.clone();
-                let (key, input) = clip_chord(command, mods, self.bound_any);
-                let sent_at = batch.shortcuts.iter().rposition(|shortcut| {
-                    shortcut.phase == FirePhase::Press && shortcut.input.mods == input.mods && shortcut.input.typed == Some(key)
-                });
-                let sent = sent_at.is_some();
-                let mut paste_slot = None;
-                if let Some(pasted) = pasted.filter(|_| command == EditCommand::Paste) {
-                    if let Some(at) = sent_at
-                        && let Some(slot) = batch.shortcuts[at].paste
-                    {
-                        let content = &mut batch.app_pastes[slot];
-                        content.text = pasted.text.or(content.text.take());
-                        content.image = pasted.image.or(content.image.take());
-                    } else {
-                        let slot = batch.app_pastes.len();
-                        batch.app_pastes.push(pasted);
-                        if let Some(at) = sent_at {
-                            batch.shortcuts[at].paste = Some(slot);
-                        } else {
-                            paste_slot = Some(slot);
-                        }
-                    }
-                }
-                // A component that reads every chord gets the event as the chord's press, the way the key made it.
-                if self.records && !sent {
-                    self.press(batch, key, &input, false, at);
-                }
-                if !self.records {
-                    if !sent {
-                        batch.shortcuts.push(Shortcut {
-                            input,
-                            phase: FirePhase::Press,
-                            press: None,
-                            canvas: false,
-                            alt_command: false,
-                            at,
-                            place: batch.place,
-                            paste: paste_slot,
-                        });
-                    }
-                    // No component took it, so a host that reads what is left over (`leftover_events`) gets the event back,
-                    // in its place among the events egui keeps. Every such event stays, whatever shortcut it shares with
-                    // another: two pastes of one pass are two pastes, and the second one's chord is the first one's.
-                    let text = left.as_ref().and_then(|left| left.text.as_deref());
-                    let event = match (command, left.as_ref().and_then(|left| left.image.as_ref())) {
-                        (EditCommand::Cut, _) => Event::Cut,
-                        (EditCommand::Paste, Some(image)) if text.is_none() => Event::PasteImage(Arc::clone(image)),
-                        (EditCommand::Paste, _) => Event::Paste(text.unwrap_or_default().to_owned()),
-                        _ => Event::Copy,
-                    };
-                    batch.left_clips.push(LeftClip { event, input, at: batch.egui_events });
-                }
-                // The event stands for the chord, so the shortcut path is its only reader: egui does not copy or paste
-                // on top of the command.
-                false
-            }
+            KeyEvent::Clip { command, pasted, mods } => self.record_app_clip(batch, command, pasted, mods, at),
             KeyEvent::PointerPress | KeyEvent::PointerUse => {
                 alt.other_key = true;
                 true
@@ -377,6 +317,69 @@ impl Strip<'_> {
             }
             _ => true,
         }
+    }
+
+    fn record_app_clip(&self, batch: &mut Batch, command: EditCommand, pasted: Option<super::ClipContent>, mods: Mods, at: Option<f64>) -> bool {
+        // The platform sends the clipboard event in place of the chord: an unlisted one is the chord. The
+        // web sends the chord's press as well, so one event is one shortcut, at the press the web sent or at
+        // the event. A paste's content goes only with the shortcut that carried it.
+        let left = pasted.clone();
+        let (key, input) = clip_chord(command, mods, self.bound_any);
+        let sent_at = batch
+            .shortcuts
+            .iter()
+            .rposition(|shortcut| shortcut.phase == FirePhase::Press && shortcut.input.mods == input.mods && shortcut.input.typed == Some(key));
+        let sent = sent_at.is_some();
+        let mut paste_slot = None;
+        if let Some(pasted) = pasted.filter(|_| command == EditCommand::Paste) {
+            if let Some(at) = sent_at
+                && let Some(slot) = batch.shortcuts[at].paste
+            {
+                let content = &mut batch.app_pastes[slot];
+                content.text = pasted.text.or(content.text.take());
+                content.image = pasted.image.or(content.image.take());
+            } else {
+                let slot = batch.app_pastes.len();
+                batch.app_pastes.push(pasted);
+                if let Some(at) = sent_at {
+                    batch.shortcuts[at].paste = Some(slot);
+                } else {
+                    paste_slot = Some(slot);
+                }
+            }
+        }
+        // A component that reads every chord gets the event as the chord's press, the way the key made it.
+        if self.records && !sent {
+            self.press(batch, key, &input, false, at);
+        }
+        if !self.records {
+            if !sent {
+                batch.shortcuts.push(Shortcut {
+                    input,
+                    phase: FirePhase::Press,
+                    press: None,
+                    canvas: false,
+                    alt_command: false,
+                    at,
+                    place: batch.place,
+                    paste: paste_slot,
+                });
+            }
+            // No component took it, so a host that reads what is left over (`leftover_events`) gets the event back,
+            // in its place among the events egui keeps. Every such event stays, whatever shortcut it shares with
+            // another: two pastes of one pass are two pastes, and the second one's chord is the first one's.
+            let text = left.as_ref().and_then(|left| left.text.as_deref());
+            let event = match (command, left.as_ref().and_then(|left| left.image.as_ref())) {
+                (EditCommand::Cut, _) => Event::Cut,
+                (EditCommand::Paste, Some(image)) if text.is_none() => Event::PasteImage(Arc::clone(image)),
+                (EditCommand::Paste, _) => Event::Paste(text.unwrap_or_default().to_owned()),
+                _ => Event::Copy,
+            };
+            batch.left_clips.push(LeftClip { event, input, at: batch.egui_events });
+        }
+        // The event stands for the chord, so the shortcut path is its only reader: egui does not copy or paste
+        // on top of the command.
+        false
     }
 
     /// Reads a one-character `text` as a press of the key it stands for (`text_key`) where no press typed it. A text
@@ -1508,7 +1511,8 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
             None if gate && fires(&press.input) => {
                 if !press.repeat {
                     let TabPress { input, at, place, .. } = press;
-                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, alt_command: false, at, place, paste: None };
+                    let shortcut =
+                        Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, alt_command: false, at, place, paste: None };
                     current(ctx, |stage| stage.batch.shortcuts.push(shortcut));
                 }
             }

@@ -2828,7 +2828,12 @@ pub(crate) fn begin(ctx: &Context) {
     // The fired press of `hit`, or `None` when its command is disabled now or blocked by a modal layer an earlier hit of
     // the pass opened (kb.C9). A momentary or tool command is kept with its key, whose release fires it again, and the
     // keymap the key's press matched in.
-    let press = |hit: Hit, key: Option<(craft_keymap::Key, &Arc<Keymap>)>, time: f64, place: Option<usize>, pasted: Option<&super::ClipContent>| -> Option<Fired> {
+    let press = |hit: Hit,
+                 key: Option<(craft_keymap::Key, &Arc<Keymap>)>,
+                 time: f64,
+                 place: Option<usize>,
+                 pasted: Option<&super::ClipContent>|
+     -> Option<Fired> {
         let (blocked, holds_key) = with(ctx, |board| {
             board.def(&hit.command).map_or((false, false), |def| {
                 (def.modal == ModalRule::Blocked, matches!(def.kind, CommandKind::Momentary | CommandKind::Tool { .. }))
