@@ -244,6 +244,8 @@ pub struct DocumentTabsOutput<D> {
     pub events: Vec<DocumentTabsEvent<D>>,
     /// The tab under the pointer this pass, also while another component holds the press: the Move tool's transfer reads it.
     pub hovered: Option<D>,
+    /// Screen position of a secondary release in the strip's empty area, outside tabs and controls. A later pointer move in the same input pass does not change it.
+    pub empty_context_release: Option<Pos2>,
 }
 
 type Area<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
@@ -500,6 +502,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 tab
             })
         };
+        let mut trailing_rect = None;
         let shown = if leading.is_none() && trailing.is_none() {
             Ok(show_strip(ui, make_strip()))
         } else {
@@ -545,7 +548,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                         }
                     };
                     let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
-                    let drawn = ui.scope_builder(builder, |ui| area(ui)).response.rect.width();
+                    let rect = ui.scope_builder(builder, |ui| area(ui)).response.rect;
+                    trailing_rect = Some(rect);
+                    let drawn = rect.width();
                     if (drawn - held).abs() > 0.5 {
                         crate::runtime::memory::with_session(ui.ctx(), memory, |held: &mut f32| *held = drawn);
                         ui.ctx().request_repaint();
@@ -557,10 +562,18 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         };
         let shown = match shown {
             Ok(shown) => shown,
-            Err(response) => return DocumentTabsOutput { response, events: Vec::new(), hovered: None },
+            Err(response) => return DocumentTabsOutput { response, events: Vec::new(), hovered: None, empty_context_release: None },
         };
         let mut events = Vec::new();
         let response = shown.response.response.clone();
+        let empty_context_release = crate::contract::overlay::Opener::context_release_at(&response).filter(|&at| {
+            let to_layer = response.ctx.layer_transform_to_global(response.layer_id).unwrap_or_default().inverse();
+            let at = to_layer * at;
+            response.interact_rect.contains(at)
+                && shown.tab_rects.iter().all(|(_, rect)| !rect.contains(at))
+                && shown.overflow.is_none_or(|(rect, _)| !rect.contains(at))
+                && trailing_rect.is_none_or(|rect| !rect.contains(at))
+        });
         for event in shown.response.events {
             match event {
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
@@ -597,6 +610,6 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         if shown.empty_double {
             events.push(DocumentTabsEvent::EmptyDoubleClick);
         }
-        DocumentTabsOutput { response, events, hovered: hovered.into_inner() }
+        DocumentTabsOutput { response, events, hovered: hovered.into_inner(), empty_context_release }
     }
 }
