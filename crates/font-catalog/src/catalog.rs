@@ -547,8 +547,9 @@ type FamilyLoad = Arc<OnceLock<Arc<[LoadedFace]>>>;
 /// The installed fonts: the platform's font folders, the files its font service knows, the font
 /// store and the app's own folders, plus faces added from files or bytes.
 ///
-/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`]);
-/// lookups wait for it. Lookups read an immutable snapshot, so they never wait for a rescan.
+/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`];
+/// on this thread where threads are unsupported); lookups wait for it. Lookups read an immutable
+/// snapshot, so they never wait for a rescan.
 /// Each family's files load once ([`Catalog::load_family`]): other threads asking for the same
 /// family wait for that load, other families load at the same time.
 pub struct Catalog {
@@ -557,7 +558,8 @@ pub struct Catalog {
     config: RwLock<Config>,
     index: RwLock<Arc<Index>>,
     ready: OnceLock<()>,
-    /// The first scan was started on a background thread.
+    /// The first scan was started by [`Catalog::scan_in_background`] (on a background thread, or on
+    /// this thread where threads are unsupported).
     scanning: AtomicBool,
     scan: Mutex<ScanState>,
     /// The faces the last scan found, by path: what an added face is indexed with, read without waiting for a
@@ -619,7 +621,7 @@ impl FileStamp {
         std::fs::metadata(path).ok().map(|m| Self::of(&m))
     }
 
-    fn hash(&self) -> u64 {
+    pub(crate) fn hash(&self) -> u64 {
         let mut h = DefaultHasher::new();
         Hash::hash(self, &mut h);
         h.finish()
@@ -811,6 +813,22 @@ pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
     faces.into_iter().map(|face| face.info).collect()
 }
 
+/// Opens the font file at `path` for reading only the parts a caller needs. On systems with a known
+/// nonblocking flag, opening a named pipe does not wait. The opened file must be a regular file.
+pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = scan::open_nonblocking(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")) }
+}
+
+/// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
+/// place in the list. [`Catalog::load`] reads the whole fork for each face. Empty when the file isn't a suitcase, and
+/// off macOS. A fork past the 256 MiB read cap gives the fonts of that prefix. An error when the file or its fork can't
+/// be read now, which a later call may be able to.
+pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
+    let meta = std::fs::metadata(path)?;
+    if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path) } else { Ok(Vec::new()) }
+}
+
 impl Catalog {
     /// A catalog of the fonts installed on the system `env` describes, the font store, and the
     /// files the platform's font service lists (with the `system` feature).
@@ -933,24 +951,45 @@ impl Catalog {
     }
 
     /// Start the first scan on a background thread, so the first lookup doesn't wait for all of
-    /// it. Does nothing once it has started or run, or when no thread can be started (the first
-    /// lookup then scans).
+    /// it. Does nothing once it has started or run. On a target without threads (wasm32) it scans
+    /// on this thread instead, so the catalog becomes ready: there are no font folders there, so
+    /// that scan finds only the added faces. When a thread could not be started for another
+    /// reason, the next call tries again (or the first lookup scans).
+    ///
+    /// A scan that panics on this thread (no threads) unwinds into the caller instead of ending a
+    /// scan thread. The catalog is left as after a failed scan thread: not scanning, the
+    /// `notify_scan_failure` waiters run, and the next call or lookup scans again.
     pub fn scan_in_background(self: &Arc<Self>) {
         drop(self.start_background_scan());
     }
 
     /// [`Catalog::scan_in_background`], returning the thread it started, if it started one.
     pub(crate) fn start_background_scan(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        self.start_scan_with(|scan| std::thread::Builder::new().name("font-catalog-scan".into()).spawn(scan))
+    }
+
+    /// [`Catalog::start_background_scan`] with `spawn` starting the scan's thread.
+    pub(crate) fn start_scan_with(
+        self: &Arc<Self>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> Option<std::thread::JoinHandle<()>> {
         if self.ready.get().is_some() || self.scanning.swap(true, Ordering::AcqRel) {
             return None;
         }
         let me = Arc::clone(self);
-        let thread = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan());
-        if thread.is_err() {
-            self.scanning.store(false, Ordering::Release);
-            self.drain_on_scan_failure();
+        match spawn(Box::new(move || me.background_scan())) {
+            Ok(thread) => Some(thread),
+            // No thread will ever start here, so waiting for one would leave the catalog unready for good.
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                self.background_scan();
+                None
+            }
+            Err(_) => {
+                self.scanning.store(false, Ordering::Release);
+                self.drain_on_scan_failure();
+                None
+            }
         }
-        thread.ok()
     }
 
     /// Runs `f` once the initial background scan is ready (immediately if already ready).
@@ -1256,6 +1295,14 @@ impl Catalog {
         Arc::clone(&self.snapshot().infos)
     }
 
+    /// Every cataloged face from one snapshot, including versions omitted from [`Catalog::faces`].
+    /// The listed faces come first in their usual order, followed by their other versions.
+    pub fn faces_with_versions(&self) -> Vec<FaceInfo> {
+        let index = self.snapshot();
+        let others = (0..index.infos.len()).filter_map(|i| index.versions.get(&i)).flatten();
+        index.infos.iter().chain(others).cloned().collect()
+    }
+
     /// The family `name` names: its own name ignoring ASCII case, or any other of its names
     /// (another language, a legacy name) ignoring case and everything but letters and digits.
     pub fn family(&self, name: &str) -> Option<String> {
@@ -1341,9 +1388,9 @@ impl Catalog {
             return Ok(FontData { bytes: within(bytes)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             // Without a limit, a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork.
-            let fonts = if max == u64::MAX { crate::suitcase::read_fonts(path) } else { crate::suitcase::read_fonts_within(path, max)? };
+            let fonts = if max == u64::MAX { crate::suitcase::read_fonts(path)? } else { crate::suitcase::read_fonts_within(path, max)? };
             let font = fonts.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
             return Ok(FontData { bytes: within(font.into())?, index: 0 });
         }
@@ -1357,7 +1404,7 @@ impl Catalog {
     /// changes while it is read is an error. A suitcase font's face and a face added as bytes are [`Catalog::load`]'s.
     pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
         let Some(path) = face.path.as_deref().filter(|_| face.blob.is_none()) else { return self.load(face) };
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             return self.load(face);
         }
         Ok(FontData { bytes: read_single_face(path, face.index, MAX_LOAD)?.into(), index: 0 })
@@ -1431,11 +1478,22 @@ impl Catalog {
     /// `source`. Returns the faces added. Doesn't wait for or start the first scan: the installed
     /// faces join them when a lookup scans.
     pub fn add_bytes(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        self.add_bytes_impl(bytes, source, limits, false)
+    }
+
+    /// Like [`Catalog::add_bytes`], also include faces with color bitmap strikes (`sbix` or
+    /// `CBDT`/`CBLC`). Apps that render color bitmap glyphs may opt in for session fonts. Glyph
+    /// rendering remains the caller's responsibility.
+    pub fn add_bytes_with_color_bitmaps(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        self.add_bytes_impl(bytes, source, limits, true)
+    }
+
+    fn add_bytes_impl(&self, bytes: Vec<u8>, source: Source, limits: &Limits, color_bitmaps: bool) -> Result<Vec<FaceInfo>, FontFileError> {
         let size = bytes.len() as u64;
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
-        let mut faces = scan::data_faces(&bytes, limits.max_faces_per_file, None, source);
+        let mut faces = scan::data_faces_with_color_bitmaps(&bytes, limits.max_faces_per_file, None, source, color_bitmaps);
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
         }

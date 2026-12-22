@@ -415,7 +415,7 @@ impl<C: Component> Cx<'_, C> {
         if !(by_key || self.core.intents.take_access_context(part)) {
             return None;
         }
-        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part));
+        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part), crate::runtime::keys::ContextSource::KeyOrAccess);
         Some((rect.left_bottom(), false))
     }
 
