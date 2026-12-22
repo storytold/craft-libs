@@ -163,6 +163,17 @@ impl PageAnswer {
         self.give(Picked::Failed(error));
     }
 
+    /// The most files this answer may give: the service's file limit, and one for an Open of one.
+    fn most_files(&self) -> usize {
+        if self.many { self.limits.files } else { self.limits.files.min(1) }
+    }
+
+    /// What the answer still has room for: the most files, and the bytes the service can hold beside the picks
+    /// answered and not yet taken. A page checks the files it would give against these before it copies them.
+    pub fn room(&self) -> (usize, usize) {
+        (self.most_files(), self.limits.pending_bytes.saturating_sub(lock(&self.state).held_bytes()))
+    }
+
     fn max_file_bytes(&self) -> usize {
         self.max_read.unwrap_or(self.limits.pending_bytes).min(self.limits.pending_bytes)
     }
@@ -171,7 +182,7 @@ impl PageAnswer {
         if files.is_empty() {
             return Picked::Cancelled;
         }
-        let most = if self.many { self.limits.files } else { 1 };
+        let most = self.most_files();
         if files.len() > most {
             return Picked::Failed(format!("the page gave {} files for a pick that takes {most}", files.len()));
         }

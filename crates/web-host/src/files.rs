@@ -42,6 +42,15 @@ pub fn page_pick(pick: PagePick) -> Result<(), PagePick> {
 fn take_reply(answer: PageAnswer, reply: PickReply, max: usize) {
     match reply {
         PickReply::Files(files) => {
+            // The count and the total are checked on the sizes the files report, before anything is copied.
+            let (most, room) = answer.room();
+            if files.len() > most {
+                return answer.failed(format!("the host gave {} files for a pick that takes {most}", files.len()));
+            }
+            let total: f64 = files.iter().map(|(_, data)| data.size()).sum();
+            if total.is_nan() || total > room as f64 {
+                return answer.failed("the picked files are more than the app holds at once; take fewer".into());
+            }
             let mut taken = Vec::with_capacity(files.len());
             for (at, (name, data)) in files.into_iter().enumerate() {
                 let name = name.unwrap_or_else(|| format!("file {}", at + 1));

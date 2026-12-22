@@ -256,10 +256,6 @@ struct Inner {
     /// host or another canvas: only a `host` message on this connection's own target sets it, and only through the
     /// first connection whose `host` listener registered (see [`ExportState`]).
     export: Rc<ExportState>,
-    /// Picks posted on this connection and not answered yet, oldest first.
-    picks: RefCell<Vec<WaitingPick>>,
-    /// The last pick id this connection gave out.
-    last_pick: Cell<u64>,
 }
 
 /// What the connections to one host share about export support.
@@ -269,6 +265,11 @@ struct ExportState {
     advertised: Cell<bool>,
     /// Whether the host advertised that it answers `pick`.
     picks: Cell<bool>,
+    /// Picks posted through any connection to this host and not answered yet, oldest first. Shared, because the
+    /// connection that listens hears the answer to a pick another connection posted.
+    waiting_picks: RefCell<Vec<WaitingPick>>,
+    /// The last pick id given out to this host: one counter for all its connections, so no two picks share an id.
+    last_pick: Cell<u64>,
     /// Whether a connection's `host` listener has registered and so applies the `host` messages to `advertised`; a
     /// failed registration does not take the role. Every listener hears every message, so if each applied it, a
     /// message dispatched while an earlier one is still being delivered would be overwritten by the earlier one
@@ -362,7 +363,7 @@ impl Host {
         // Connections to the same host (same app id and target) share one export flag; another host starts without
         // export support until it advertises it.
         let export = export_flag(app, &transport);
-        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export, picks: RefCell::new(Vec::new()), last_pick: Cell::new(0) }));
+        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export }));
         CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
         Some(host)
     }
@@ -444,7 +445,7 @@ impl Host {
     fn answer_pick(&self, data: &JsValue) {
         let Some(id) = string(data, "id") else { return };
         let waiting = {
-            let mut picks = self.0.picks.borrow_mut();
+            let mut picks = self.0.export.waiting_picks.borrow_mut();
             let Some(at) = picks.iter().position(|(waiting, _)| *waiting == id) else { return };
             picks.remove(at).1
         };
@@ -463,11 +464,12 @@ impl Host {
     /// [`PickReply::Refused`] at once and the error is returned too. Send a pick only to a host that
     /// [`Self::supports_picks`]: another never answers, and `reply` then waits for the life of the connection.
     pub fn post_pick(&self, purpose: &str, accept: &[String], many: bool, reply: impl FnOnce(PickReply) + 'static) -> Result<(), String> {
-        let id = format!("pick-{}", self.0.last_pick.get().wrapping_add(1));
-        self.0.last_pick.set(self.0.last_pick.get().wrapping_add(1));
+        let counter = &self.0.export.last_pick;
+        counter.set(counter.get().wrapping_add(1));
+        let id = format!("pick-{}", counter.get());
         let accept: js_sys::Array = accept.iter().map(|a| JsValue::from_str(a)).collect();
         // Waiting before the post: a page host can answer inside the dispatch.
-        self.0.picks.borrow_mut().push((id.clone(), Box::new(reply)));
+        self.0.export.waiting_picks.borrow_mut().push((id.clone(), Box::new(reply)));
         let posted = self.post(
             Outgoing::Pick,
             &[("id", id.as_str().into()), ("purpose", purpose.into()), ("accept", accept.into()), ("multiple", many.into())],
@@ -475,7 +477,7 @@ impl Host {
         );
         if let Err(error) = &posted {
             let waiting = {
-                let mut picks = self.0.picks.borrow_mut();
+                let mut picks = self.0.export.waiting_picks.borrow_mut();
                 picks.iter().position(|(waiting, _)| *waiting == id).map(|at| picks.remove(at).1)
             };
             if let Some(waiting) = waiting {
@@ -773,8 +775,6 @@ mod tests {
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
             export: Rc::new(ExportState::default()),
-            picks: RefCell::new(Vec::new()),
-            last_pick: Cell::new(0),
         }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
@@ -1353,6 +1353,38 @@ mod tests {
         init.set_detail(&obj(&[("id", "pick-1".into()), ("cancelled", true.into())]));
         canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict("pick-once-test:picked", &init).unwrap()).unwrap();
         assert_eq!(files.take_answer(id), None);
+
+        // A service that holds no files fails even an Open of one.
+        let none = craft_platform::browser_files::BrowserFiles::new(|| {})
+            .limits(craft_platform::browser_files::PickLimits { files: 0, pending_bytes: 1 << 20 })
+            .page_picks(crate::files::page_pick);
+        replies.borrow_mut().push_back(picked_files(&[("one.png", b"1")]));
+        let id = none.pick(PickRequest::open("image"));
+        assert!(matches!(none.take_answer(id), Some(Picked::Failed(_))));
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_pick_posted_through_one_connection_is_answered_through_the_one_that_listens() {
+        use craft_host::{Files as _, PickRequest, Picked};
+        forget_connection();
+        let canvas = page_canvas();
+        let listening = Host::connect("pick-shared-test", &canvas).unwrap();
+        listening.listen(|_| {});
+        // A second connection to the same host, which does not listen, is the one the file service posts through.
+        let posting = Host::connect("pick-shared-test", &canvas).unwrap();
+        let replies = Rc::new(RefCell::new(VecDeque::from([picked_files(&[("first.txt", b"1")]), picked_files(&[("second.txt", b"2")])])));
+        let next = replies.clone();
+        pick_host(&canvas, "pick-shared-test", move |_| next.borrow_mut().pop_front());
+        announce(&canvas, "pick-shared-test", &[("pick", true.into())]);
+        assert!(posting.supports_picks());
+        let files = craft_platform::browser_files::BrowserFiles::new(|| {}).page_picks(crate::files::page_pick);
+
+        let first = files.pick(PickRequest::open("document"));
+        let second = files.pick(PickRequest::open("document"));
+        assert_eq!(files.take_answer(first), Some(Picked::Contents(vec![("first.txt".into(), b"1".to_vec())])));
+        assert_eq!(files.take_answer(second), Some(Picked::Contents(vec![("second.txt".into(), b"2".to_vec())])), "each pick gets its own answer");
+        drop(listening);
         forget_connection();
     }
 }
