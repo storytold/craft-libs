@@ -22,6 +22,7 @@
 
 pub mod app;
 mod catalog;
+mod confined;
 mod embedding;
 mod env;
 mod face_data;

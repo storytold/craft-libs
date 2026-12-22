@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use crate::confined::Confinement;
+
 /// Caps on what a (possibly damaged) fork can make the scan read.
 const MAX_FORK: u64 = 256 << 20;
 const MAX_TYPES: usize = 1 << 12;
@@ -60,16 +62,17 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
 
 /// The fonts of the suitcase font at `path`, read from its resource fork; none for a file
 /// without one, and off macOS, the only place such a fork is a part of a file.
-/// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
-pub(crate) fn read_fonts(path: &Path) -> Vec<Vec<u8>> {
-    read_fork(path, MAX_FORK).map(|fork| fonts_of(&fork)).unwrap_or_default()
+/// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has. A fork opened outside
+/// `confinement` is an error.
+pub(crate) fn read_fonts(path: &Path, confinement: Option<&Confinement>) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+    Ok(read_fork(path, MAX_FORK, confinement)?.map(|fork| fonts_of(&fork)).unwrap_or_default())
 }
 
 /// [`read_fonts`], refusing a whole resource fork (whose size the catalog reports for each face) of more than `max`
 /// bytes, or of more than [`MAX_FORK`], in place of reading its prefix.
-pub(crate) fn read_fonts_within(path: &Path, max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+pub(crate) fn read_fonts_within(path: &Path, max: u64, confinement: Option<&Confinement>) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
     let (max, limit) = fork_limits(max);
-    read_fork(path, limit).map_or(Ok(vec![]), |fork| fonts_within(&fork, max))
+    read_fork(path, limit, confinement)?.map_or(Ok(vec![]), |fork| fonts_within(&fork, max))
 }
 
 fn fonts_within(fork: &[u8], max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
@@ -107,11 +110,14 @@ pub(crate) fn fork_len(path: &Path) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn read_fork(path: &Path, limit: u64) -> Option<Vec<u8>> {
+fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
+    let Ok(file) = std::fs::File::open(fork_path(path)) else { return Ok(None) };
+    if let Some(confinement) = confinement {
+        confinement.check(&file, path)?;
+    }
     let mut fork = Vec::new();
-    std::fs::File::open(fork_path(path)).ok()?.take(limit).read_to_end(&mut fork).ok()?;
-    Some(fork)
+    Ok(file.take(limit).read_to_end(&mut fork).is_ok().then_some(fork))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -120,8 +126,8 @@ pub(crate) fn fork_len(_: &Path) -> u64 {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_fork(_: &Path, _: u64) -> Option<Vec<u8>> {
-    None
+fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> std::io::Result<Option<Vec<u8>>> {
+    Ok(None)
 }
 
 #[cfg(test)]
