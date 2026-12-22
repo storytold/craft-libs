@@ -64,7 +64,10 @@ impl Rect {
 /// A point in page space.
 pub type Point = (f64, f64);
 
-/// How crop marks are drawn. The other marks are the same in every style.
+/// How crop marks are drawn. The other marks are the same in every style, except that without
+/// registration targets the color bars and the information line keep clear of the centre marks of
+/// [`Japanese`](Self::Japanese): a patch that would touch one is left out, and
+/// [`InfoLine::max_width`] is half a line width shorter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MarkStyle {
