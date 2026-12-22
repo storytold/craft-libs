@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
+
+- `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
+  footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
+  buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
+  was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
@@ -54,6 +61,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   each other and not with the paper, so a Screen or Difference object over bare paper keeps its color; Difference and
   Exclusion act as Normal on spot inks; and an ink that an overprinting paint leaves alone keeps its amount over
   partly transparent art. The default, `Blending::OnPaper`, is the output of before.
+=======
+### craft-ui-contract: measuring keeps the focus of an app's own widget
+
+- An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
+  `measure_slot`, `LiveRoom` and `Pages` measure hidden content. A text field keeps its selection too. Before, the
+  hidden run drew the widget disabled and egui dropped its focus, for example in a resizable dialog whose least size
+  changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
+  the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
+>>>>>>> prepress-flatten-policy
 
 ### craft-font-marks: the user's font library data, read only
 
@@ -439,6 +455,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+
+### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
+
+- On Windows it reads the integrity level from the process's access token. Before, it started `whoami` and waited for
+  it for up to 10 seconds, and answered `false` when that did not finish. An app can now call it on its UI thread.
+- `owner_only::TOOL_LIMIT`, the time limit of the tools the module ran, is removed: it runs none.
 
 ### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
 
