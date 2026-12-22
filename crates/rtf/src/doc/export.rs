@@ -643,8 +643,11 @@ impl Writer {
             "\\emfblip" | "\\wmetafile8" => hundredths,
             _ => model::image_px(&data).map(|(a, b)| (i64::from(a), i64::from(b))).unwrap_or((1, 1)),
         };
+        // Word keeps the text in the shape property of a picture's description.
+        let alt = img.alt.replace(char::is_control, " ").trim().to_string();
+        let alt = if alt.is_empty() { alt } else { format!("{{\\*\\picprop{{\\sp{{\\sn wzDescription}}{{\\sv {}}}}}}}", esc(&alt)) };
         out.push_str(&format!(
-            "{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}\n",
+            "{{\\pict{alt}{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}\n",
             (img.w * 20.0).round() as i64,
             (img.h * 20.0).round() as i64
         ));

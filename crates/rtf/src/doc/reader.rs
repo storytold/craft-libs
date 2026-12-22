@@ -79,6 +79,9 @@ pub(super) struct Reader {
     pub(super) pict_nat: (i32, i32),
     /// The mapping mode `N` of `\wmetafileN`.
     pub(super) pict_mm: i32,
+    /// The name of the picture property being read, and the picture's alternative text.
+    pub(super) pict_prop: String,
+    pub(super) pict_alt: String,
     pub(super) bkmk: Option<BookmarkCapture>,
     /// Starts in the current story, keyed by name, and whether their first end was kept.
     bookmark_starts: HashMap<String, bool>,

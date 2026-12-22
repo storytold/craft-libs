@@ -92,7 +92,7 @@ impl Reader {
         if self.st.dest == Dest::Skip {
             return;
         }
-        if self.shape_word(w, p, first_in_group) {
+        if self.picture_prop_word(w, first_in_group) || self.shape_word(w, p, first_in_group) {
             return;
         }
         if self.shppict_word(w) || self.start_header_footer_word(w) {
@@ -120,6 +120,7 @@ impl Reader {
                     self.pict_sy = 0.0;
                     self.pict_nat = (0, 0);
                     self.pict_mm = 0;
+                    self.pict_alt.clear();
                 }
                 Dest::FldInst if self.st.field.is_none() => self.start_field(),
                 // Old character formatting holds the properties that changed (Word) or, after a
@@ -550,6 +551,8 @@ impl Reader {
                 self.picture_word(word, value);
                 true
             }
+            // `picture_prop_word` leaves only `\u` and `\uc`.
+            Dest::PicProp | Dest::PicSn | Dest::PicSv => false,
             Dest::Atn(kind) => {
                 if kind == 5 {
                     self.record_atn_part(word, value);
@@ -637,6 +640,26 @@ impl Reader {
             }
             _ => {}
         }
+    }
+
+    /// A word of a picture's properties, read here when it is one: true then. The characters of a
+    /// name or value (`\u`) are left to be read as text.
+    fn picture_prop_word(&mut self, word: &str, first_in_group: bool) -> bool {
+        let next = match (self.st.dest, word) {
+            (Dest::Pict, "picprop") => Dest::PicProp,
+            (Dest::PicProp, "sn") => {
+                self.pict_prop.clear();
+                Dest::PicSn
+            }
+            (Dest::PicProp, "sv") => Dest::PicSv,
+            (Dest::PicProp, "sp" | "defshp") => Dest::PicProp,
+            (Dest::PicSn | Dest::PicSv, "u" | "uc") => return false,
+            (Dest::PicProp | Dest::PicSn | Dest::PicSv, _) if first_in_group => Dest::Skip,
+            (Dest::PicProp | Dest::PicSn | Dest::PicSv, _) => return true,
+            _ => return false,
+        };
+        self.st.dest = next;
+        true
     }
 
     fn picture_word(&mut self, word: &str, value: i32) {

@@ -1,4 +1,4 @@
-use super::state::{Dest, MARK_CLOSE, MARK_OPEN, MAX_LEVEL_TEXT, MAX_PICT, St};
+use super::state::{Dest, MARK_CLOSE, MARK_OPEN, MAX_LEVEL_TEXT, MAX_PICT, MAX_PICT_ALT, St};
 use super::{Fmt, Inline, Reader, Rgb, make_img, model};
 use std::sync::Arc;
 
@@ -7,6 +7,16 @@ use std::sync::Arc;
 fn multibyte_encoding(code_page: u16) -> Option<&'static encoding_rs::Encoding> {
     let label = crate::codepage::multibyte_encoding_name(code_page)?;
     encoding_rs::Encoding::for_label(label.as_bytes())
+}
+
+/// Adds the characters of `s` to `to` while it is shorter than `max` bytes.
+fn push_within(to: &mut String, s: &str, max: usize) {
+    for c in s.chars() {
+        if to.len() >= max {
+            break;
+        }
+        to.push(c);
+    }
 }
 
 impl Reader {
@@ -188,7 +198,8 @@ impl Reader {
         } else {
             make_img(data, w, h, "")
         };
-        if let Some(img) = img {
+        if let Some(mut img) = img {
+            img.alt = std::mem::take(&mut self.pict_alt);
             self.para.inlines.push(Inline::Image(img));
             self.para_has = true;
         }
@@ -311,6 +322,12 @@ impl Reader {
                     }
                 }
             }
+            Dest::PicSn => push_within(&mut self.pict_prop, s, 64),
+            Dest::PicSv => {
+                if self.pict_prop.trim() == "wzDescription" {
+                    push_within(&mut self.pict_alt, s, MAX_PICT_ALT);
+                }
+            }
             Dest::Bookmark => {
                 if let Some(bookmark) = &mut self.bkmk
                     && bookmark.name.len() < 256
@@ -338,7 +355,14 @@ impl Reader {
                 }
             }
             Dest::ShpSn | Dest::ShpSv => self.shape_text(s),
-            Dest::Skip | Dest::InfoRoot | Dest::Created | Dest::ListTable | Dest::ListOverride | Dest::OldProps(_) | Dest::ShpInst => {}
+            Dest::Skip
+            | Dest::InfoRoot
+            | Dest::Created
+            | Dest::ListTable
+            | Dest::ListOverride
+            | Dest::OldProps(_)
+            | Dest::ShpInst
+            | Dest::PicProp => {}
         }
     }
 

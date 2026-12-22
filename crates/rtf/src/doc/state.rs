@@ -68,6 +68,8 @@ pub(super) const MAX_GROUPS: usize = 512;
 
 /// Largest picture we decode (bytes).
 pub(super) const MAX_PICT: usize = 64 << 20;
+/// Longest alternative text of a picture (bytes).
+pub(super) const MAX_PICT_ALT: usize = 4096;
 /// Most notes, and most comments, one file may bring in.
 pub(super) const MAX_NOTES: usize = 5_000;
 /// Most blocks kept of one note's or comment's text.
@@ -104,6 +106,10 @@ pub(super) enum Dest {
     ListOverride,
     FldInst,
     Pict,
+    /// A picture's properties (`\picprop`), and the name (`\sn`) and value (`\sv`) of one.
+    PicProp,
+    PicSn,
+    PicSv,
     Bookmark,
     /// A comment's text-valued word: 1 `\atrfstart`, 2 `\atrfend`, 3 `\atnid`, 4 `\atnauthor`,
     /// 5 `\atndate`/`\atntime`, 6 `\atnref`.

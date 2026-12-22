@@ -39,6 +39,32 @@ fn basic_reader() {
     assert!(matches!(&l.inlines[0], Inline::Text(_, f) if f.link.as_deref() == Some("http://a.b")));
 }
 
+/// A picture's alternative text, for people who can't see it.
+#[test]
+fn a_picture_keeps_its_alternative_text() {
+    let pict = |props: &str| {
+        let png = "89504e470d0a1a0a0000000d4948445200000001000000010806000000";
+        format!(r"{{\rtf1\ansi A{{\pict{{\*\picprop\shplid1025{props}}}\picwgoal200\pichgoal200\pngblip {png}}}B\par}}")
+    };
+    let read = |rtf: &str| {
+        let d = import(rtf.as_bytes()).unwrap();
+        let p = d.body[0].as_para().unwrap();
+        assert_eq!(p.plain_text(), "AB");
+        match &p.objects[..] {
+            [InlineObject::Image { alt, .. }] => (alt.clone(), export(&d)),
+            o => panic!("{o:?}"),
+        }
+    };
+    let props = r"{\sp{\sn shapeType}{\sv 75}}{\sp{\sn wzName}{\sv Picture 1}}{\sp{\sn wzDescription}{\sv A caf\'e9 \{open\} \u9731?{\*\hlfr x}}}";
+    let (alt, saved) = read(&pict(props));
+    assert_eq!(alt, "A caf\u{e9} {open} \u{2603}");
+    assert_eq!(read(&saved).0, alt, "{saved}");
+    let (alt, saved) = read(&pict(""));
+    assert_eq!(alt, "");
+    assert!(!saved.contains("picprop"), "{saved}");
+    assert!(read(&pict(&format!(r"{{\sp{{\sn wzDescription}}{{\sv {}}}}}", "x".repeat(1 << 20)))).0.len() < 1 << 16);
+}
+
 #[test]
 fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
     use craft_wordmodel::para::NoteKind;
