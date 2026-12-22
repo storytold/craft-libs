@@ -357,14 +357,24 @@ fn timestamps_far_past_year_9999_keep_their_full_year() {
 }
 
 // A line carries the time, the padded level, the thread, the target and the message; a message's
-// own trailing newline is dropped and its inner lines stay.
+// own trailing newline is dropped, and its later lines are indented and cannot pass for records.
 #[test]
 fn a_line_carries_time_level_thread_target_and_message() {
     assert_eq!(
         format_line("2026-10-08T07:59:17.728Z", log::Level::Info, "main", "photocraft", "rendering with Mesa (Vulkan, IntegratedGpu)"),
         "2026-10-08T07:59:17.728Z INFO  [main] photocraft: rendering with Mesa (Vulkan, IntegratedGpu)\n"
     );
-    assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+    assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\n    b\n"));
+}
+
+// A message or name with a line break or other control character cannot add a line that looks like
+// a record of its own.
+#[test]
+fn a_line_has_no_raw_line_break_but_the_indented_ones() {
+    let line = format_line("t", log::Level::Info, "w\nx", "y\r", "ok\r2026 ERROR [m] z: forged\x1b[2J\nnext");
+    assert_eq!(line.matches('\n').count(), 2, "{line:?}");
+    assert!(!line.contains('\r') && !line.contains('\x1b'), "{line:?}");
+    assert!(line.lines().nth(1).unwrap().starts_with("    "), "{line:?}");
 }
 
 // The logger applies its filter before anything is kept: a record logged before the directory is

@@ -356,14 +356,28 @@ pub(super) fn remove_key(dir: &Path, key: &str) -> std::io::Result<()> {
     result
 }
 
-/// Creates `dir` readable by its owner only (0o700 on Unix).
+/// Creates `dir` readable by its owner only (0o700 on Unix). A folder that already exists with
+/// group or other access is narrowed to 0o700; when that fails (another user owns it), this is an
+/// error, so no private copy is written into a folder others can read.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the recovery folder stays readable by other users"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Removes temp files of an interrupted atomic write that were last touched `min_age` ago.

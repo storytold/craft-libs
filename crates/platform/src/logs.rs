@@ -542,10 +542,33 @@ pub fn timestamp(t: SystemTime) -> String {
 
 /// One formatted line: `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`, the message's own
 /// trailing newline dropped.
+///
+/// A message cannot start a record of its own: a later line of a multi-line message is indented
+/// by four spaces, a lone `\r` and every other control character except tab is written as an
+/// escape (`\r`, `\u{1b}`), and the thread and target names lose their line breaks the same way.
 pub fn format_line(ts: &str, level: log::Level, thread: &str, target: &str, message: &str) -> String {
     // pc: apps/photocraft/src/logging.rs:245
     let message = message.strip_suffix('\n').unwrap_or(message);
+    let (thread, target, message) = (escape_log_text(thread, false), escape_log_text(target, false), escape_log_text(message, true));
     format!("{ts} {level:<5} [{thread}] {target}: {message}\n")
+}
+
+/// `text` with control characters escaped; with `keep_lines`, a line feed stays and the line after
+/// it is indented.
+fn escape_log_text(text: &str, keep_lines: bool) -> String {
+    if !text.chars().any(char::is_control) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\n' if keep_lines => out.push_str("\n    "),
+            '\t' => out.push('\t'),
+            c if c.is_control() => out.extend(c.escape_default()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// A log file opened by [`rotate`].

@@ -289,3 +289,18 @@ fn a_sidecar_naming_a_lock_outside_the_folder_is_a_plain_leftover() {
     }
     assert!(outside.exists());
 }
+
+// A recovery folder that already exists with group or other access is narrowed to its owner before
+// any private copy is written into it.
+#[cfg(unix)]
+#[test]
+fn an_existing_open_recovery_folder_is_made_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    store.write(1, &meta("a.psd", 1), b"work").unwrap();
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o077, 0);
+}
