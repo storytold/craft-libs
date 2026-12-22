@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-zip: an XZ entry with a check or filter the reader lacks is unsupported, not damaged
+
+- `lenient` reads of a ZIP entry with method 95 give `ZipError::Unsupported`, naming the feature, when the XZ stream is
+  intact but uses a SHA-256 integrity check, the delta filter or an executable (BCJ) filter. They used to give
+  `ZipError::Corrupt`, "XZ stream for … is damaged". A damaged stream is still `Corrupt`.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

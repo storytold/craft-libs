@@ -491,7 +491,13 @@ fn decode_bzip2_or_xz(raw: &[u8], e: &ZipEntry, max_bytes: u64) -> Result<Vec<u8
         #[cfg(feature = "lenient-bzip2")]
         12 => decode::bzip2(raw, max_bytes),
         #[cfg(feature = "lenient-lzma")]
-        95 => decode::xz(raw, max_bytes),
+        95 => match decode::xz(raw, max_bytes) {
+            Err(decode::XzError::Unsupported(feature)) => {
+                return Err(ZipError::Unsupported(format!("{feature} in the {} stream for {}", e.method_name(), e.name)));
+            }
+            Err(decode::XzError::Decode(error)) => Err(error),
+            Ok(out) => Ok(out),
+        },
         _ => return Err(not_built(e)),
     };
     decoded.map_err(|error| match error {
