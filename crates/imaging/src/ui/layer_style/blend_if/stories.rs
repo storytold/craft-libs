@@ -1,5 +1,7 @@
-//! Stories of `BlendIfBar`: halves together (one triangle per pair) and halves apart (split handles).
+//! Stories of `BlendIfBar`: halves together (one triangle per pair), halves apart (split handles) and a ramp in a
+//! channel's colour.
 
+use craft_theme::Srgba;
 use craft_ui::contract::Show as _;
 use craft_ui::display::{Shade, Text};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
@@ -20,4 +22,10 @@ fn blend_if_bar_unsplit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn blend_if_bar_split(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (range, range_at) = data.value_at("range", BlendIfRange([10, 60, 190, 240]));
     BlendIfBar::new("This Layer", range_at.bind(range)).show(ui).into()
+}
+
+#[story(BlendIfBar<'static>, covers = [], drive = Drive::Never, group = "Ramp", title = "Red channel (ramp to the channel's colour)")]
+fn blend_if_bar_red(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (range, range_at) = data.value_at("range", BlendIfRange([0, 0, 255, 255]));
+    BlendIfBar::new("This Layer", range_at.bind(range)).ramp_end(Srgba::rgb(1.0, 0.0, 0.0)).show(ui).into()
 }

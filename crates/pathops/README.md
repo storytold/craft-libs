@@ -37,7 +37,8 @@ pub struct Region { pub path: PathData, pub sources: Vec<usize> }
 pub fn regions(shapes: &[Shape]) -> Vec<Region>;            // all faces of the arrangement
 pub fn region_at(shapes: &[Shape], p: Point) -> Option<Region>;
 pub fn merge_regions(regions: &[&Region]) -> PathData;      // Shape Builder merge = union
-pub fn shape_builder(shapes: &[Shape]) -> (Vec<Region>, Vec<Shape>); // (regions, open-path pieces)
+pub fn shape_builder(shapes: &[Shape], edges: bool) -> BuilderArrangement;
+pub fn shape_builder_with_gap(shapes: &[Shape], edges: bool, gap: f64) -> BuilderArrangement;
 ```
 
 Each result takes its key as follows:
@@ -61,7 +62,9 @@ pub fn interior_point(path: &PathData) -> Option<Point>;
 
 Unlike `regions`, which splits the filled areas of closed shapes, `live_paint` treats every path as an edge, open paths included. Three crossing lines enclose a triangle, a line across a rectangle splits it in two, and an area enclosed by paths becomes a face even when nothing fills it. Each face lists the inputs whose fill covers it; the list is empty for an area that is only enclosed by paths. Each edge is a piece of a path, split wherever another path meets it, and keeps the key of the front-most input it lies on.
 
-`shape_builder` gives the Shape Builder's regions. With closed paths only, they are the `regions`. Once an open path is among them, they are the `live_paint` faces, so a stroke-only line across a shape splits it and lines can enclose a region of their own. The second list holds the pieces of each path that has no closed subpath, keyed by its index, so the Shape Builder can delete them one by one. The caller closes any open path whose fill should count. Inputs with more than `SHAPE_BUILDER_MAX_SEGMENTS` segments fall back to the filled areas. When the paths cross each other so often that the sweep cuts them into more than `SHAPE_BUILDER_MAX_MAP_EDGES` pieces, it skips the full map and returns only the regions of the filled areas, which are capped on their own: a filled shape apart from open paths that cross too often still has its region.
+`shape_builder` gives the Shape Builder's regions. With closed paths only, these include the filled areas and unfilled pockets their outlines enclose, and a path that crosses itself divides its filled area along its own outline: a five-pointed star drawn in one stroke has six regions. Once an open path is among them, they are the `live_paint` faces, so a stroke-only line across a shape splits it and lines can enclose a region of their own. `BuilderArrangement` holds the regions, open-path pieces, optional outline edges, and covered line pieces, keyed by their original input index. The caller closes any open path whose fill should count. Inputs with more than `SHAPE_BUILDER_MAX_SEGMENTS` segments fall back to the filled areas. When the paths cross each other so often that the sweep cuts them into more than `SHAPE_BUILDER_MAX_MAP_EDGES` pieces, it skips the full map and returns only the regions of the filled areas, which are capped on their own: a filled shape apart from open paths that cross too often still has its region.
+
+`shape_builder_with_gap` and `live_paint_with_gaps` use the same gap detector. A positive gap length bridges loose open ends and near approaches between disjoint closed contours, including almost-tangent circles. The closed-contour search samples and refines actual curve points and inserts at most one bridge per contour pair; it can miss an approach, but never intentionally bridges farther than the requested distance. An open path that already joins both ends of a near approach's bridge, along a way less than eight times the bridge's length, closes it, so a line added across each gap is not found again. Temporary bridges divide the faces, including filled ones, but are not returned as artwork. A zero gap keeps ordinary behavior. If the closed-contour search or the loose-end search exceeds its work budget, `try_find_gaps` and `try_live_paint_with_gaps` return `TooManyPieces`. `find_gaps`, `live_paint_with_gaps`, Shape Builder, and `FaceMerger::with_gap` use only the other search's gaps in that case.
 
 ```rust
 pub struct Adjacency { pub faces: Vec<MapFace>, pub edges: Vec<MapEdge>, pub slivers: Vec<PathData>, pub outlines: Vec<MapOutline> }
@@ -125,3 +128,22 @@ Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_bool
 - linesweeper is still in beta. When two identical curves overlap, the sweep can leave a tiny lens between them; the sliver filter removes it.
 - The Outline op finds split points by snapping to arrangement junctions with a small tolerance.
 - The quality of offsets depends on kurbo's parallel-curve stroker. Its output is refitted, so offset results have more anchors than boolean results.
+
+## Add-on geometry
+
+The public `addons` module exposes geometry used by VectorCraft's built-in add-ons.
+
+- `addons::cleanup` removes collinear anchors, merges duplicate anchors, groups nearby points, retracts tiny handles, closes nearly closed paths, and rejoins path pieces.
+- `addons::keep_shape` removes anchors and refits neighboring handles to preserve the outline within a tolerance.
+- `addons::pathtools` provides anchor smoothing and spacing, path measurements, extension and trimming, crossing and insertion points, sliding anchors, shared-edge merging, dashes, smooth bridges, common tangents, and tangent and inscribed circles. Its `shapes` module generates re-editable parametric shapes.
+- `addons::segment_reshape` bends a path segment by moving a point on it.
+- `addons::pen` provides the Smart Pen's straight and curved segment geometry and point edits.
+- `addons::stencil` forms stencil bridges that keep islands attached.
+
+## Other exported utilities
+
+- `simplify_part` and `smooth_part` refit selected runs of path segments while retaining their end anchors. They return the edited path and the remapped selection in `SimplifiedPart`.
+- `fit_cubics` and `fit_cubics_through` fit Bézier curves to polyline and smooth-curve samples respectively.
+- `stroke_region` combines filled stroke outlines into one path, removing overlaps and refitting the curves.
+- `thinner_than` and `thinner_than_within` test whether the filled outline is everywhere thinner than the specified circle diameter. They support identifying hairline slivers.
+- `trap_band` constructs the strip by which one filled area spreads into an adjoining one for print trapping.

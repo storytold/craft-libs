@@ -37,9 +37,9 @@ stroke_drawings = [
     "adjustment-color-balance", "adjustment-color-lookup", "adjustment-curves", "adjustment-exposure",
     "adjustment-gradient-map", "adjustment-hue-saturation", "adjustment-invert", "adjustment-levels",
     "adjustment-photo-filter", "adjustment-posterize", "adjustment-selective-color", "adjustment-threshold",
-    "adjustment-vibrance", "ambience", "automate", "bandage-sparkle", "brush-replace", "bug", "clip-below",
+    "adjustment-vibrance", "ambience", "angle", "automate", "bandage-sparkle", "brush-replace", "bug", "clip-below",
     "clip-release", "convert-point", "crop-overlay-diagonal", "crop-overlay-golden-ratio",
-    "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle",
+    "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle", "curve-smooth",
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
     "distribute-horizontal", "distribute-left", "distribute-right", "distribute-top", "distribute-vcenter",
     "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "extract-clip-box", "eye-outline", "film-audio",
@@ -48,7 +48,7 @@ stroke_drawings = [
     "insert-clip", "insert-clip-box", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
     "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
     "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
-    "lasso", "lasso-magnetic", "lasso-select", "layer-kind-adjustment", "layer-kind-shape", "layer-kind-smart-object", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
+    "lasso", "lasso-magnetic", "lasso-select", "layer-kind-adjustment", "layer-kind-shape", "layer-kind-smart-object", "layer-kind-smart-object-library", "layer-kind-smart-object-library-light", "layer-kind-smart-object-light", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
     "mark-in", "mark-in-brace", "mark-out", "mark-out-brace", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
     "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
     "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
@@ -814,6 +814,21 @@ directional = false
 phosphor = "layer-kind-smart-object"  # the Layers filter's Kind and embedded buttons: a page with a folded corner and a filled square over its lower-left corner
 
 [[icon]]
+name = "layer_kind_smart_object_light"
+directional = false
+phosphor = "layer-kind-smart-object-light"  # the light themes' Smart Object: the same page with a hollow front square and a filled second page behind its upper-right corner
+
+[[icon]]
+name = "layer_kind_smart_object_library"
+directional = false
+phosphor = "layer-kind-smart-object-library"  # the Layers filter's linked-in-library button: a page with a folded corner and a filled cloud over its lower-left corner
+
+[[icon]]
+name = "layer_kind_smart_object_library_light"
+directional = false
+phosphor = "layer-kind-smart-object-library-light"  # the light themes' library button: the same page and cloud with a small filled block right of the cloud's top
+
+[[icon]]
 name = "adjustment_black_white"
 directional = false
 phosphor = "adjustment-black-white"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
@@ -1532,6 +1547,11 @@ lucide = "spline"
 phosphor = "bezier-curve"
 carbon = "curved-line--solid"  # near: plain curve without nodes
 tabler = "vector-spline"
+
+[[icon]]
+name = "curve_smooth"  # a jagged line easing into a wave: the Curves Smooth button
+directional = false
+phosphor = "curve-smooth"
 
 [[icon]]
 name = "zigzag"
@@ -2619,3 +2639,190 @@ lucide = "keyboard"
 phosphor = "keyboard"
 carbon = "keyboard"
 tabler = "keyboard"
+
+[[icon]]
+name = "backspace"
+directional = false
+phosphor = "backspace"
+
+[[icon]]
+name = "parallelogram"
+directional = false
+phosphor = "parallelogram"
+
+[[icon]]
+name = "checkerboard"
+directional = false
+phosphor = "checkerboard"
+
+[[icon]]
+name = "selection_foreground"
+directional = false
+phosphor = "selection-foreground"
+
+[[icon]]
+name = "angle"
+directional = false
+phosphor = "angle"
+
+[[icon]]
+name = "scribble"
+directional = false
+phosphor = "scribble"
+
+[[icon]]
+name = "cube_focus"
+directional = false
+phosphor = "cube-focus"
+
+[[icon]]
+name = "fingerprint"
+directional = false
+phosphor = "fingerprint"
+
+[[icon]]
+name = "pen_nib_straight"
+directional = false
+phosphor = "pen-nib-straight"
+
+[[icon]]
+name = "selection_slash"
+directional = false
+phosphor = "selection-slash"
+
+[[icon]]
+name = "hourglass"
+directional = false
+phosphor = "hourglass"
+
+[[icon]]
+name = "aperture"
+directional = false
+phosphor = "aperture"
+
+[[icon]]
+name = "atom"
+directional = false
+phosphor = "atom"
+
+[[icon]]
+name = "sphere"
+directional = false
+phosphor = "sphere"
+
+[[icon]]
+name = "arrows_horizontal"
+directional = false
+phosphor = "arrows-horizontal"
+
+[[icon]]
+name = "robot"
+directional = false
+phosphor = "robot"
+
+[[icon]]
+name = "square_half"
+directional = false
+phosphor = "square-half"
+
+[[icon]]
+name = "bounding_box"
+directional = false
+phosphor = "bounding-box"
+
+[[icon]]
+name = "corners_out"
+directional = false
+phosphor = "corners-out"
+
+[[icon]]
+name = "arrow_line_down"
+directional = false
+phosphor = "arrow-line-down"
+
+[[icon]]
+name = "mountains"
+directional = false
+phosphor = "mountains"
+
+[[icon]]
+name = "video_camera"
+directional = false
+phosphor = "video-camera"
+
+[[icon]]
+name = "function"
+directional = false
+phosphor = "function"
+
+[[icon]]
+name = "list_plus"
+directional = false
+phosphor = "list-plus"
+
+[[icon]]
+name = "random"
+directional = false
+lucide = "dice-5"
+phosphor = "dice-five"
+tabler = "dice-5"
+
+[[icon]]
+name = "anchor"
+directional = false
+phosphor = "anchor"
+
+[[icon]]
+name = "chart_bar"
+directional = false
+phosphor = "chart-bar"
+
+[[icon]]
+name = "scales"
+directional = false
+phosphor = "scales"
+
+[[icon]]
+name = "cube"
+directional = false
+phosphor = "cube"
+
+[[icon]]
+name = "frame_corners"
+directional = false
+phosphor = "frame-corners"
+
+[[icon]]
+name = "list_checks"
+directional = false
+phosphor = "list-checks"
+
+[[icon]]
+name = "globe_hemisphere_west"
+directional = false
+phosphor = "globe-hemisphere-west"
+
+[[icon]]
+name = "file_text"
+directional = false
+phosphor = "file-text"
+
+[[icon]]
+name = "file_lock"
+directional = false
+phosphor = "file-lock"
+
+[[icon]]
+name = "cylinder"
+directional = false
+phosphor = "cylinder"
+
+[[icon]]
+name = "pen"
+directional = false
+phosphor = "pen"
+
+[[icon]]
+name = "graph"
+directional = false
+phosphor = "graph"

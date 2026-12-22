@@ -1,15 +1,18 @@
 //! A floating tool rail window: the window and every surface its content paints keep the window's rounded corners, and
-//! the window sizes itself to its rail's measured height.
+//! the window sizes itself to its rail's measured height and records that size in the workspace. A compact window is
+//! its title band and its rail's rows.
 
-use craft_behavior::dock::{Column, Floating, Group, Layout, Workspace};
-use craft_ui::contract::{Bind, BodyCx, Tracked};
-use craft_ui::docking::{DockConfig, DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs};
+use craft_behavior::dock::{Action, Column, Floating, Group, Layout, Permissions, Workspace};
+use craft_ui::contract::{Bind, BodyCx, Tracked, Validity};
+use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, PanelKey, PanelSpec, PanelSpecs, SourceKind};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
-use craft_ui::testing::pointer::moved;
+use craft_ui::runtime::windows::ResizeEdge;
+use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, audit_replays, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -230,6 +233,242 @@ fn a_floating_host_rail_is_measured_again_when_the_outer_style_changes() {
     assert!(state.height() > before, "the window grows with the taller measure: {before} to {}", state.height());
 }
 
+/// What a trial reads from the dock of [`stored_at`].
+struct Stored {
+    /// The workspace the dock edits.
+    workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
+    /// The rect of the window's right resize grip in the latest pass.
+    grip: Rc<Cell<Option<Rect>>>,
+    /// Whether the dock reported a fit in any pass.
+    proposed_fit: Rc<Cell<bool>>,
+}
+
+/// The panel [`FixedSpecs`] does not let move.
+const FIXED: usize = 2;
+
+/// The movable tab hidden in [`WorkspaceMode::HiddenTab`].
+const OTHER: usize = 3;
+
+thread_local! {
+    /// Reads of the fixed panel's permissions on this trial's thread.
+    static FIXED_PERMISSION_READS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The rail's specs and its companion tabs' specs, with [`FIXED`] not movable.
+#[derive(craft_ui::contract::PlainData)]
+struct FixedSpecs;
+
+impl PanelSpecs<usize> for FixedSpecs {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        match *panel {
+            FIXED => PanelSpec::new("Fixed"),
+            OTHER => PanelSpec::new("Other"),
+            _ => Specs.spec(panel),
+        }
+    }
+
+    fn permissions(&self, panel: &usize) -> Permissions {
+        if *panel == FIXED {
+            FIXED_PERMISSION_READS.set(FIXED_PERMISSION_READS.get() + 1);
+        }
+        let mut rights = Permissions::ALL;
+        rights.movable = *panel != FIXED;
+        rights
+    }
+}
+
+/// A settled dock whose one floating window holds a [`Counted`] rail of four tools at version 0. The window starts
+/// with rect `at`, and the settled workspace may already hold the fitted rect.
+fn stored_at(at: Rect) -> (Fixture, Stored, RailState) {
+    stored_with(at, WorkspaceMode::Bound)
+}
+
+/// How the host presents the workspace and which changes it allows.
+enum WorkspaceMode {
+    /// The dock edits the bound workspace.
+    Bound,
+    /// The window's group also holds the movable tab [`OTHER`], which the dock hides.
+    HiddenTab,
+    /// The window's group also shows the tab [`FIXED`], which may not move.
+    FixedTab,
+    /// The dock shows the workspace as given, and the host never installs its edits.
+    Given,
+    /// The binding's check writes its own rect for the window in place of each fit.
+    Checked,
+}
+
+/// A settled dock as in [`stored_at`], with the workspace and panels presented according to `mode`. The window
+/// starts with rect `at`, and the settled workspace may already hold the fitted rect.
+fn stored_with(at: Rect, mode: WorkspaceMode) -> (Fixture, Stored, RailState) {
+    let state = RailState {
+        version: Rc::new(Cell::new(Some(0))),
+        tools: Rc::new(Cell::new(4)),
+        measures: Rc::new(Cell::new(0)),
+        shown: Rc::new(Cell::new(Rect::NOTHING)),
+        interact: Rc::new(Cell::new(18.0)),
+    };
+    let tabs = match mode {
+        WorkspaceMode::HiddenTab => vec![RAIL, OTHER],
+        WorkspaceMode::FixedTab => vec![RAIL, FIXED],
+        _ => vec![RAIL],
+    };
+    let layout = Layout::new(None, vec![Floating::new(1, Column::new(vec![Group::new(tabs, 0)]).with_steps(1), at)]);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let specs = Tracked::new(FixedSpecs);
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&RAIL)]));
+    let mut panels = Counted { slots: Tracked::new(slots(4)), last: Tracked::new(LastUsed::default()), state: state.clone() };
+    let grip = Rc::new(Cell::new(None));
+    let proposed_fit = Rc::new(Cell::new(false));
+    let (edited, drawn) = (workspace.clone(), grip.clone());
+    let proposed = Rc::clone(&proposed_fit);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = edited.borrow().clone();
+        let hide = if matches!(mode, WorkspaceMode::HiddenTab) { HidePanels::Except(&keep) } else { HidePanels::None };
+        let config = DockConfig::default().native_windows(false);
+        let bind = match mode {
+            WorkspaceMode::Given => Bind::given(Arc::clone(&shown)),
+            WorkspaceMode::Checked => {
+                let previous = shown.layout().floating[0].rect;
+                Bind::bound(&mut shown).check_with(previous, |previous, proposed| {
+                    // Alternate between two tall rects so every fit writes a different workspace.
+                    let height = if previous.height() > WINDOW_AT.height() { WINDOW_AT.height() } else { WINDOW_AT.height() + 10.0 };
+                    let rect = Rect::from_min_size(previous.min, Vec2::new(previous.width(), height));
+                    let mut fixed = Arc::clone(proposed);
+                    Arc::make_mut(&mut fixed)
+                        .apply(Action::move_floating(RAIL, rect), false, |_| Permissions::ALL)
+                        .expect("the check fits the window");
+                    Validity::Fix(fixed)
+                })
+            }
+            WorkspaceMode::Bound | WorkspaceMode::HiddenTab | WorkspaceMode::FixedTab => Bind::bound(&mut shown),
+        };
+        let output = DockArea::new("Dock", bind, &specs, &mut panels, config).hide(hide).show(ui);
+        if output.actions.iter().any(|action| matches!(action, Action::MoveFloating { panel: RAIL, .. })) {
+            proposed.set(true);
+        }
+        let right = output.sources.iter().find(|source| matches!(source.kind, SourceKind::WindowResize(RAIL, ResizeEdge::Right)));
+        drawn.set(right.map(|source| source.rect));
+        *edited.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(600.0, 900.0));
+    fixture.settle();
+    (fixture, Stored { workspace, grip, proposed_fit }, state)
+}
+
+/// The rect the workspace stores for the one floating window.
+fn stored(workspace: &RefCell<Arc<Workspace<usize>>>) -> Rect {
+    let workspace = workspace.borrow();
+    workspace.layout().floating.first().map(|window| window.rect).unwrap_or_else(|| panic!("the window floats"))
+}
+
+/// The window's surface: the widest opaque rect painted with its top left corner at `at`.
+fn surface_at(shapes: &[(Rect, egui::Shape)], at: Pos2) -> Rect {
+    let rects = shapes.iter().filter_map(|(_, shape)| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None });
+    let at_place = rects.filter(|rect| rect.fill.a() == 255 && (rect.rect.min - at).length() < 1.0).map(|rect| rect.rect);
+    at_place.max_by(|a, b| a.area().total_cmp(&b.area())).unwrap_or_else(|| panic!("the window's surface is painted at {at:?}"))
+}
+
+/// A floating rail whose stored rect holds another size than the one its content shows it at (a new toolbar stored at
+/// the float size, a copy that kept its source's width and took a default height) records the size it shows at, at
+/// the same place, so its move and its drop outline take that size. A window at rest at that size edits nothing more.
+#[trial]
+fn a_floating_rail_records_the_size_it_shows_at() {
+    let short = Rect::from_min_size(WINDOW_AT.min, Vec2::new(200.0, 60.0));
+    for at in [WINDOW_AT, short] {
+        let (mut fixture, dock, _) = stored_at(at);
+        let shown = surface_at(&fixture.frame_clipped_shapes(), at.min);
+        assert!((shown.size() - at.size()).length() > 1.0, "the rail shows at {:?}, not the stored {:?}", shown.size(), at.size());
+        let rect = stored(&dock.workspace);
+        assert!((rect.min - at.min).length() <= 0.5, "the window keeps its place: {:?} to {:?}", at.min, rect.min);
+        assert!((rect.size() - shown.size()).length() <= 0.5, "the stored size {:?} is the shown {:?}", rect.size(), shown.size());
+
+        let before = dock.workspace.borrow().clone();
+        fixture.idle(3);
+        assert!(Arc::ptr_eq(&before, &dock.workspace.borrow()), "a window at rest at its shown size edits nothing");
+    }
+}
+
+/// A rail that grows records its window's new size.
+#[trial]
+fn a_floating_rail_that_grows_records_its_new_size() {
+    let (mut fixture, dock, state) = stored_at(WINDOW_AT);
+    let before = stored(&dock.workspace);
+    state.tools.set(12);
+    state.version.set(Some(1));
+    fixture.idle(3);
+    let shown = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    let rect = stored(&dock.workspace);
+    assert!(rect.height() > before.height(), "the stored rect grows with the rail: {before:?} to {rect:?}");
+    assert!((rect.size() - shown.size()).length() <= 0.5, "the stored size {:?} is the shown {:?}", rect.size(), shown.size());
+}
+
+/// A floating rail with a hidden tab keeps its stored rect and the dock at rest asks for no further passes.
+#[trial]
+fn a_floating_rail_with_a_hidden_tab_keeps_its_rect_and_rests() {
+    let (mut fixture, dock, _) = stored_with(WINDOW_AT, WorkspaceMode::HiddenTab);
+    let shown = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    assert!((shown.size() - WINDOW_AT.size()).length() > 1.0, "the rail shows at {:?}, not the stored rect", shown.size());
+    fixture.idle(2);
+    assert!(!dock.proposed_fit.get(), "the dock proposes no fit for a window with a hidden tab");
+    assert_eq!(stored(&dock.workspace), WINDOW_AT, "the window keeps its stored rect");
+    assert!(!fixture.repaint_requested(), "the dock at rest asks for no further passes");
+}
+
+/// A floating rail with a tab that may not move keeps its stored rect without proposing a fit.
+#[trial]
+fn a_floating_rail_with_a_fixed_tab_keeps_its_rect() {
+    let (mut fixture, dock, _) = stored_with(WINDOW_AT, WorkspaceMode::FixedTab);
+    let shown = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    assert!((shown.size() - WINDOW_AT.size()).length() > 1.0, "the rail shows at {:?}, not the stored rect", shown.size());
+
+    // The dock keeps the fixed panel's permissions at rest. Applying a proposed move reads them again before refusing it.
+    FIXED_PERMISSION_READS.set(0);
+    fixture.idle(2);
+    assert_eq!(FIXED_PERMISSION_READS.get(), 0, "the dock attempts no fit for a window with a fixed tab");
+    assert!(!dock.proposed_fit.get(), "the dock reports no fit for a window with a fixed tab");
+    assert_eq!(stored(&dock.workspace), WINDOW_AT, "the window keeps its stored rect");
+}
+
+/// A given workspace whose host does not install the dock's edits keeps the stored rect, and the dock at rest asks for
+/// no further passes while it proposes the size again.
+#[trial]
+fn a_given_floating_rail_the_host_does_not_install_rests() {
+    let (mut fixture, dock, _) = stored_with(WINDOW_AT, WorkspaceMode::Given);
+    fixture.idle(2);
+    assert!(dock.proposed_fit.get(), "the dock proposes a fit to the host");
+    assert_eq!(stored(&dock.workspace), WINDOW_AT, "the host keeps the stored rect");
+    assert!(!fixture.repaint_requested(), "the dock at rest asks for no further passes");
+}
+
+/// A binding check can write a new workspace while keeping the stored height different from the rail's height.
+#[trial]
+fn a_floating_rail_whose_fit_is_normalized_rests() {
+    let (mut fixture, dock, _) = stored_with(WINDOW_AT, WorkspaceMode::Checked);
+    let shown = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    fixture.idle(1);
+    let rect = stored(&dock.workspace);
+    assert!(dock.proposed_fit.get(), "the dock proposes a fit, which the check replaces");
+    assert!(rect.height() > shown.height() + 0.5, "the check keeps the stored window taller than the rail: {rect:?}");
+    assert!(!fixture.repaint_requested(), "the normalized fit asks for no further passes");
+}
+
+/// A drag of the window's right side sets more steps, and the resize records the size of those steps as it ends.
+#[trial]
+fn a_floating_rail_resize_records_the_size_of_its_steps() {
+    let (mut fixture, dock, _) = stored_at(WINDOW_AT);
+    let before = stored(&dock.workspace);
+    let grip = dock.grip.get().unwrap_or_else(|| panic!("the window has a right grip")).center();
+    let end = grip + Vec2::new(before.width() * 2.0, 0.0);
+    for events in [vec![moved(grip)], vec![press(grip)], vec![moved(grip.lerp(end, 0.5))], vec![moved(end)], vec![release(end)]] {
+        fixture.frame(events);
+    }
+    let rect = stored(&dock.workspace);
+    assert!(rect.width() > before.width(), "the resize sets more steps: {before:?} to {rect:?}");
+    fixture.idle(1);
+    let shown = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    assert!((rect.size() - shown.size()).length() <= 0.5, "the resize records the shown {:?}, not {:?}", shown.size(), rect.size());
+}
+
 /// The window's own surface: the rect painted at its place with an opaque fill and round corners.
 fn window_of(shapes: &[(Rect, egui::Shape)]) -> egui::epaint::RectShape {
     let mut rects = shapes.iter().filter_map(|(_, shape)| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None });
@@ -295,4 +534,254 @@ fn a_rounded_window_body_keeps_its_surfaces_inside_the_rounded_corners() {
         })
     });
     assert!(edge.zip(inner).is_some_and(|(edge, inner)| edge > inner), "the window's edge ({edge:?}) is drawn over the inner surfaces ({inner:?})");
+}
+
+/// The rail of [`Specs`] in a compact window (`PanelSpec::compact_window`) when `compact`, with a double arrow that
+/// switches its steps, as a toolbar's that never collapses.
+#[derive(Clone, Copy, craft_ui::contract::PlainData)]
+struct StripSpecs {
+    compact: bool,
+}
+
+impl PanelSpecs<usize> for StripSpecs {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        let spec = Specs.spec(panel);
+        if self.compact { spec.compact_window() } else { spec }
+    }
+
+    fn permissions(&self, _: &usize) -> Permissions {
+        Permissions::ALL.collapses(false)
+    }
+}
+
+/// A rail that records the height the dock last measured it at and the rect it last showed in. With `rows` it
+/// measures that tall instead of as tall as its tools' rows.
+struct Recorded {
+    slots: Tracked<Vec<ToolSlot<u8>>>,
+    last: Tracked<LastUsed<u8>>,
+    rows: Option<f32>,
+    measured: Rc<Cell<f32>>,
+    shown: Rc<Cell<Rect>>,
+}
+
+impl DockPanels<usize> for Recorded {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, _: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        let rail = ToolRail::new("Toolbar", &self.slots, &0u8, &self.last);
+        match at {
+            GroupAt::Measure(width) => {
+                let height = self.rows.unwrap_or_else(|| rail.measure_rail(ui, width, |_, _| {}).y);
+                self.measured.set(height);
+                Some(height)
+            }
+            GroupAt::Show(rect) => {
+                rail.show_rail(ui, |_, _| {});
+                self.shown.set(rect);
+                Some(rect.height())
+            }
+        }
+    }
+}
+
+/// What a trial reads from the dock of [`rail_window`].
+struct RailWindow {
+    /// The workspace the dock edits.
+    workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
+    /// The height the dock last measured the rail at.
+    measured: Rc<Cell<f32>>,
+    /// The rect the rail last showed in.
+    shown: Rc<Cell<Rect>>,
+    /// The height above the body of a window in the app window under a title row with no rule
+    /// (`DockSizes::window_chrome_ruled`).
+    band: Rc<Cell<f32>>,
+    /// Where the dock reported the rail's grip strip (`SourceKind::GroupBar`) in the latest pass.
+    grip: Rc<Cell<Option<Rect>>>,
+}
+
+/// A settled dock whose one floating window holds a [`Recorded`] rail of four tools in `steps` columns (a column with
+/// no steps when `None`), in a compact window when `compact`.
+fn rail_window(steps: Option<u16>, compact: bool) -> (Fixture, RailWindow) {
+    rail_window_with(steps, compact, None, DockConfig::default())
+}
+
+/// [`rail_window`] with a rail that measures `rows` tall when given, in a dock with `config` whose windows show in the
+/// app window.
+fn rail_window_with(steps: Option<u16>, compact: bool, rows: Option<f32>, config: DockConfig) -> (Fixture, RailWindow) {
+    let config = config.native_windows(false);
+    let column = Column::new(vec![Group::new(vec![RAIL], 0)]);
+    let column = match steps {
+        Some(steps) => column.with_steps(steps),
+        None => column,
+    };
+    let layout = Layout::new(None, vec![Floating::new(1, column, WINDOW_AT)]);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let specs = Tracked::new(StripSpecs { compact });
+    let (measured, shown) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(Rect::NOTHING)));
+    let mut panels = Recorded {
+        slots: Tracked::new(slots(4)),
+        last: Tracked::new(LastUsed::default()),
+        rows,
+        measured: Rc::clone(&measured),
+        shown: Rc::clone(&shown),
+    };
+    let (band, grip) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(None)));
+    let (edited, chrome, strip) = (Rc::clone(&workspace), Rc::clone(&band), Rc::clone(&grip));
+    let mut fixture = Fixture::new(move |ui| {
+        chrome.set(DockSizes::of_scope(ui).window_chrome_ruled(true, false));
+        let mut shown = edited.borrow().clone();
+        let output = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config.clone()).show(ui);
+        strip.set(output.sources.iter().find(|source| matches!(source.kind, SourceKind::GroupBar(RAIL))).map(|source| source.rect));
+        *edited.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(600.0, 900.0));
+    fixture.settle();
+    (fixture, RailWindow { workspace, measured, shown, band, grip })
+}
+
+/// A rail alone in a compact window whose band holds the grip mark, at two steps and at four, shows at the height it
+/// measures, from under the window's band to its foot, with no grip strip of its own: the window is the band and the
+/// rail's rows. The band holds the grip mark, Close and the double arrow. An ordinary window keeps more than that band
+/// above its rail: the rule and the grip strip.
+#[trial]
+fn a_compact_rail_window_is_its_band_and_its_rails_rows() {
+    for steps in [2, 4] {
+        let (mut fixture, compact) = rail_window(Some(steps), true);
+        let window = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+        let (rail, measured, band) = (compact.shown.get(), compact.measured.get(), compact.band.get());
+        assert!((rail.height() - measured).abs() <= 0.5, "{steps} steps: the rail shows at its measured height {measured}: {rail:?}");
+        assert!((window.bottom() - rail.bottom()).abs() <= 0.5, "{steps} steps: the rail reaches the window's foot: {rail:?} in {window:?}");
+        assert!(
+            (window.height() - (band + measured)).abs() <= 0.5,
+            "{steps} steps: the window ({window:?}) is its band ({band}) and the rail's rows ({measured})"
+        );
+        assert_eq!(compact.grip.get(), None, "{steps} steps: the rail shows no grip strip of its own");
+        for name in ["Move panel window", "Close", "Show in one column"] {
+            let part = fixture.by_label(name).unwrap_or_else(|| panic!("{steps} steps: the band shows {name}")).rect;
+            assert!(
+                window.top() <= part.top() && part.bottom() <= rail.top() + 0.5,
+                "{steps} steps: {name} ({part:?}) stands in the band above the rail ({rail:?})"
+            );
+        }
+
+        let (mut fixture, ordinary) = rail_window(Some(steps), false);
+        let window = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+        let above = ordinary.shown.get().top() - window.top();
+        assert!(ordinary.grip.get().is_some(), "{steps} steps: an ordinary window's rail shows its grip strip");
+        assert!(above > band + 0.5, "{steps} steps: an ordinary window keeps more ({above}) than the band ({band}) above its rail");
+    }
+}
+
+/// Close and the double arrow fill the band of a one-column compact window and leave no room for the grip mark, so
+/// the rail keeps its grip strip under the band: the window is the band, the grip strip and the rail's rows. At each
+/// width the window shows one move handle: the grip mark in its band or the rail's grip strip.
+#[trial]
+fn a_one_column_compact_rail_window_keeps_the_rails_grip_strip_under_its_band() {
+    let (mut fixture, compact) = rail_window(Some(1), true);
+    let window = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    let (rail, measured, band) = (compact.shown.get(), compact.measured.get(), compact.band.get());
+    let grip = compact.grip.get().unwrap_or_else(|| panic!("the rail shows its grip strip"));
+    for name in ["Close", "Show in two columns"] {
+        let part = fixture.by_label(name).unwrap_or_else(|| panic!("the band shows {name}")).rect;
+        assert!(
+            window.top() <= part.top() && part.bottom() <= grip.top() + 0.5,
+            "{name} ({part:?}) stands in the band above the grip strip ({grip:?})"
+        );
+    }
+    assert!(fixture.by_label("Move panel window").is_none(), "the band shows no grip mark");
+    assert!(grip.bottom() <= rail.top() + 0.5, "the grip strip ({grip:?}) stands above the rail ({rail:?})");
+    assert!((rail.height() - measured).abs() <= 0.5, "the rail shows at its measured height {measured}: {rail:?}");
+    assert!((window.bottom() - rail.bottom()).abs() <= 0.5, "the rail reaches the window's foot: {rail:?} in {window:?}");
+    assert!(
+        (window.height() - (band + grip.height() + measured)).abs() <= 0.5,
+        "the window ({window:?}) is its band ({band}), the grip strip ({grip:?}) and the rail's rows ({measured})"
+    );
+    for steps in [1, 2, 4] {
+        let (fixture, compact) = rail_window(Some(steps), true);
+        let mark = fixture.by_label("Move panel window").is_some();
+        assert_ne!(mark, compact.grip.get().is_some(), "{steps} steps: the window shows one move handle (grip mark: {mark})");
+    }
+}
+
+/// The band of a compact rail window works as a title row: its double arrow switches the rail between one and two
+/// steps, and its Close closes the window.
+#[trial]
+fn the_band_of_a_compact_rail_window_switches_its_steps_and_closes_it() {
+    let (mut fixture, compact) = rail_window(Some(1), true);
+    for (name, expected) in [("Show in two columns", 2), ("Show in one column", 1)] {
+        let arrow = fixture.by_label(name).unwrap_or_else(|| panic!("the band shows the double arrow named {name}"));
+        fixture.click(&arrow).settle();
+        assert_eq!(steps_of(&compact.workspace), Some(expected), "the double arrow switches the steps");
+    }
+    let close = fixture.by_label("Close").unwrap_or_else(|| panic!("the band shows Close"));
+    fixture.click(&close).settle();
+    assert!(compact.workspace.borrow().layout().floating.is_empty(), "Close closes the window");
+}
+
+/// The steps the workspace stores for the one floating window's column.
+fn steps_of(workspace: &RefCell<Arc<Workspace<usize>>>) -> Option<u16> {
+    workspace.borrow().layout().floating.first().and_then(|window| window.column.steps)
+}
+
+/// A compact rail window moves by its move handle and keeps its steps: at one column by the rail's grip strip, at four
+/// steps by the grip mark in its band.
+#[trial]
+fn a_compact_rail_window_moves_by_its_move_handle() {
+    for steps in [1, 4] {
+        let (mut fixture, compact) = rail_window(Some(steps), true);
+        let handle = match compact.grip.get() {
+            Some(grip) if steps == 1 => grip.center(),
+            _ => fixture.by_label("Move panel window").unwrap_or_else(|| panic!("{steps} steps: the band shows the grip mark")).rect.center(),
+        };
+        let before = stored(&compact.workspace);
+        let by = Vec2::new(120.0, 60.0);
+        fixture.drag_at(handle, by).settle();
+        let after = stored(&compact.workspace);
+        assert!(
+            ((after.min - before.min) - by).length() <= 1.0,
+            "{steps} steps: a drag from {handle:?} moves the window by {by:?}: {before:?} to {after:?}"
+        );
+        assert_eq!(steps_of(&compact.workspace), Some(steps), "{steps} steps: the window keeps its steps");
+    }
+}
+
+/// A compact window whose rail column has no steps keeps the height it was given instead of fitting the rail's rows,
+/// so its rail keeps the grip strip and the column's least height under the band.
+#[trial]
+fn a_compact_window_whose_rail_has_no_steps_keeps_the_rails_grip_strip() {
+    let (mut fixture, compact) = rail_window(None, true);
+    let window = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    assert!(fixture.by_label("Close").is_some(), "the band shows Close");
+    assert!(compact.grip.get().is_some(), "the rail shows its grip strip");
+    let above = compact.shown.get().top() - window.top();
+    assert!(above > compact.band.get() + 0.5, "the grip strip stands between the band ({}) and the rail ({above})", compact.band.get());
+}
+
+/// A grip title row (`DockConfig::floating_grip`) takes precedence over a compact band, and the rail under it keeps
+/// its grip strip, as under any grip title row.
+#[trial]
+fn a_grip_title_row_keeps_a_compact_rails_grip_strip() {
+    let (fixture, compact) = rail_window_with(Some(4), true, None, DockConfig::default().floating_grip(true));
+    assert!(fixture.by_label("Close").is_none(), "the grip title row shows no Close");
+    assert!(compact.grip.get().is_some(), "the rail keeps its grip strip");
+}
+
+/// A stepped window's column lays its groups out at least at their least heights and scrolls them in a shorter body,
+/// so a window whose rail measures shorter than that is as tall as those heights, and the rail shows whole inside it,
+/// in an ordinary window and in a one-column compact one. A rail alone in a compact window whose band holds the grip
+/// mark keeps no least height: its window is its band and the rows the rail measures.
+#[trial]
+fn a_stepped_window_holds_its_groups_least_heights_unless_its_rail_fills_a_compact_window() {
+    let rows = 8.0;
+    for compact in [false, true] {
+        let (mut fixture, short) = rail_window_with(Some(1), compact, Some(rows), DockConfig::default());
+        let window = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+        let rail = short.shown.get();
+        assert!(rail.bottom() <= window.bottom() + 0.5, "compact {compact}: the rail ({rail:?}) shows whole inside the window ({window:?})");
+        assert!(rail.height() > rows + 0.5, "compact {compact}: the rail ({rail:?}) takes its group's least height, not the {rows} it measures");
+    }
+    let (mut fixture, bare) = rail_window_with(Some(4), true, Some(rows), DockConfig::default());
+    let window = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+    let band = bare.band.get();
+    assert!((window.height() - (band + rows)).abs() <= 0.5, "the window ({window:?}) is its band ({band}) and the rail's {rows}");
 }

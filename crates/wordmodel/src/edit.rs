@@ -395,6 +395,8 @@ impl Relink<'_> {
                         }
                         for cell in row.cells.iter_mut() {
                             self.shift_change(&mut cell.props.fmt_change);
+                            let merge = cell.props.merge_change.take();
+                            cell.props.merge_change = merge.and_then(|m| Some(crate::props::CellMergeChange { rev: self.rev_id(m.rev)?, ..m }));
                             cell.props.ins = cell.props.ins.and_then(|r| self.rev_id(r));
                             cell.props.del = cell.props.del.and_then(|r| self.rev_id(r));
                             todo.extend(cell.blocks.iter_mut().map(Arc::make_mut));

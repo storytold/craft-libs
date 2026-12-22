@@ -11,7 +11,7 @@ use super::marquee::MarqueeDrag;
 use super::{ItemsHooks, Placement};
 use crate::contract::collection::{
     CollectionEvent, CollectionProps, ColumnKind, ContextMenuRequest, DragScope, DragSelection, DropAt, DropPayload, DropPlace, ListDrag,
-    PendingDrop, ReorderMove, RowPreview, ToggleColumn, ToggleEdit,
+    PendingDrop, ReorderMove, ReorderRule, RowPreview, ToggleColumn, ToggleEdit,
 };
 use crate::contract::reorder;
 use crate::contract::{Collection, Cx, DragPreview, DropMark, DropTarget, Pointer as _};
@@ -78,6 +78,12 @@ struct TreeDrop {
     step: f32,
     /// Whether the dragged items may lie at the top level (`Collection::top_level_takes`).
     top_level: bool,
+    /// The empty space below the rows is the end of the top level (`ReorderRule::below_rows_at_top_level`).
+    below_rows_at_top_level: bool,
+}
+
+fn inserts_across(nav: NavShape) -> bool {
+    !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. })
 }
 
 /// Resolves a row drop's geometry independently of the collection and its key type.
@@ -93,8 +99,7 @@ fn drop_spot(
     let to_screen = |point: Pos2| xf.map_or(point, |map| map.to_screen(point));
     let nav = layout.nav();
     let hit = layout.drop_hit(logical_point(layout, rect, rtl, at), offset);
-    let across =
-        !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. });
+    let across = inserts_across(nav);
     // With no item under the pointer, a point after the last item in reading order is over the last item. Across a
     // row-wise layout that is beyond the last item's end edge on its row, or below its row.
     let past = hit.is_none() && {
@@ -108,8 +113,10 @@ fn drop_spot(
         let (low, high) = (to_screen(row.min), to_screen(row.max));
         return Some(Spot { over, insert: over, parent: None, mark: DropMark::Into(Rect::from_min_max(low, high)) });
     }
-    if let Some(TreeDrop { step, top_level }) = groups {
-        let gap = if top_level {
+    if let Some(TreeDrop { step, top_level, below_rows_at_top_level }) = groups {
+        let gap = if top_level && below_rows_at_top_level && past && at.y > row.max.y {
+            reorder::tree_gap_past_end(outline, row, rtl, step)
+        } else if top_level {
             reorder::tree_gap_at(outline, over, row, rtl, step, at)
         } else {
             reorder::tree_gap_below_top(outline, over, row, rtl, step, at)?
@@ -685,12 +692,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             None if count > 1 => Some(count.to_string()),
             None => self.source.text(at).map(Cow::into_owned),
         };
+        let drag = ListDrag::new(id, keys, key.clone());
         let preview = match props.drag_preview {
             RowPreview::Badge => text().map_or(DragPreview::None, |text| DragPreview::Badge(Label::from(text))),
             RowPreview::Named => text().map_or(DragPreview::None, |text| DragPreview::Named(Label::from(text))),
+            RowPreview::Item => {
+                let picture = props.drag_picture.as_ref().and_then(|map| map.of(&drag));
+                DragPreview::item(picture, Label::from(text().unwrap_or_default()))
+            }
             _ => DragPreview::None,
         };
-        let drag = ListDrag::new(id, keys, key.clone());
         let also: Vec<_> = props.drag_payloads.iter().filter_map(|map| map.of(&drag)).collect();
         if !also.is_empty() {
             cx.start_drag_also(drag, also, preview);
@@ -732,25 +743,39 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Where a drop of the collection's own `payload` at `at` (the collection's layer space) lands, when the collection
     /// accepts it there. `step` is the indent step of a tree whose reorder rule lands items inside groups or, with
-    /// `siblings_only`, between the siblings of the grabbed row.
+    /// the `rule`'s `siblings_only`, between the siblings of the grabbed row.
     fn own_spot(
         &self,
         comp: &C,
         layout: &C::ItemLayout,
         place: Placement,
         (payload, at): (&ListDrag<C::Key>, Pos2),
-        (siblings_only, step): (bool, Option<f32>),
+        (rule, step): (ReorderRule, Option<f32>),
     ) -> Option<Spot> {
         let Placement { rect, offset, rtl } = place;
         if self.source.is_empty() {
             return self.empty_spot(rect, at).filter(|spot| comp.accepts(payload, None, spot.insert));
         }
-        let spot = if siblings_only {
+        let spot = if rule.siblings_only {
             self.sibling_spot(layout, place, &payload.grabbed, step.unwrap_or(0.0), at)
         } else {
-            let tree = step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload) });
+            let tree =
+                step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload), below_rows_at_top_level: rule.below_rows_at_top_level });
             self.spot(layout, rect, offset, rtl, tree, at)
         };
+        // A grid folder can take a drop from its own grid. Leave its center to the Onto
+        // target, keeping the edges for reordering along the same axis as the gap marker.
+        if let Some(spot) = spot
+            && matches!(layout.nav(), NavShape::WrappedGrid { .. } | NavShape::BoundedGrid { .. } | NavShape::RaggedGrid | NavShape::RaggedTree)
+            && self.source.allows_center_drop(spot.over)
+            && comp.drops().iter().any(|kind| matches!(kind.place(), DropPlace::Onto) && kind.payload() == std::any::TypeId::of::<ListDrag<C::Key>>())
+        {
+            let row = self.screen(layout, rect, spot.over, offset, rtl);
+            let (axis, point) = if inserts_across(layout.nav()) { (row.x_range(), at.x) } else { (row.y_range(), at.y) };
+            if row.contains(at) && axis.shrink(axis.span() * reorder::GROUP_EDGE).contains(point) {
+                return None;
+            }
+        }
         spot.filter(|spot| comp.accepts(payload, Some(&self.source.key(spot.over)), spot.insert))
             .filter(|spot| step.is_none() || !self.inside_dragged(payload, spot.parent))
     }
@@ -1024,7 +1049,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 let groups = (rule.into_groups || rule.siblings_only) && matches!(layout.nav(), NavShape::Tree);
                 let step = groups.then(|| cx.env.control(cx.core.resolved.size).icon);
-                spot = self.own_spot(comp, layout, Placement { rect, offset, rtl }, (&payload, point), (rule.siblings_only, step));
+                spot = self.own_spot(comp, layout, Placement { rect, offset, rtl }, (&payload, point), (rule, step));
                 let copy = rule.copy;
                 let op = drag::current_operation(&cx.core.ctx, copy.unwrap_or_default());
                 let moved = std::cell::OnceCell::new();

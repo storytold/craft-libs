@@ -21,6 +21,8 @@ pub enum Anchor {
     Corner(Rect, Align2),
     /// The placed panel rect of the parent layer the overlay opened from.
     Parent,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, else the opener's rect.
+    Panel,
 }
 
 /// Where a floating layer sits.
@@ -158,8 +160,11 @@ pub enum Place {
         /// Beside the anchor, it lines up with the anchor's other end when that fits and the aligned end does not,
         /// instead of sliding inside the bounds: a submenu of a low row opens upward.
         flips_across: bool,
-        /// Where the layer sits from the place it would take: shifts it by this much.
-        offset: egui::Vec2,
+        /// Where the caller keeps the layer from the place it would take: shifts it by this much. Set, the caller owns
+        /// where the user moves the layer: it learns of a move from `PlacementChange` reports and gives the new
+        /// offset, so the layer keeps no dropped position of its own. Unset, a movable layer stays where the user
+        /// dropped it until it closes.
+        offset: Option<egui::Vec2>,
         /// A rect the layer keeps clear of, in the layer's own space.
         clear: Option<egui::Rect>,
         /// Below or above the anchor, a layer that fits on neither side keeps its size and slides over the anchor,
@@ -174,7 +179,7 @@ pub enum Place {
 impl Place {
     /// An anchored place.
     pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self {
-        Place::Anchored { anchor, side, align, flips_across: false, offset: egui::Vec2::ZERO, clear: None, covers: false }
+        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, covers: false }
     }
 
     /// The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
@@ -187,10 +192,11 @@ impl Place {
         }
     }
 
-    /// The place shifted by `by` from where it would sit; no change off `Anchored`.
+    /// The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero
+    /// `by` too): it gives the offset a move leaves it at. No change off `Anchored`.
     pub fn offset(mut self, by: egui::Vec2) -> Self {
         if let Place::Anchored { offset, .. } = &mut self {
-            *offset = by;
+            *offset = Some(by);
         }
         self
     }
@@ -253,17 +259,21 @@ pub struct Resize {
     /// OS window the app runs the grips' drag, reports each step, and the OS offers no resize of its own; the window
     /// takes the size the caller places. A layer resizes as any other and reports the same steps.
     pub by_caller: bool,
+    /// Only the corner grips stand, never the grips along the edges: a layer with `RIGHT` and `BOTTOM` resizes by its
+    /// bottom right corner alone. Off by default. Keyboard Size mode still moves the edges, and an OS window that the
+    /// OS resizes keeps the OS's own edges.
+    pub corners_only: bool,
 }
 
 impl Resize {
     /// The layer keeps its size.
-    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false };
+    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false };
     /// Grips on every free edge and corner.
-    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false };
+    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false };
 
     /// Grips on the given edges only.
     pub fn edges(edges: ResizeEdges) -> Resize {
-        Resize { edges, by_caller: false }
+        Resize { edges, by_caller: false, corners_only: false }
     }
 }
 
