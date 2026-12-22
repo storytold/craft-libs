@@ -1,6 +1,7 @@
 //! What the page reader knows and a [`DisplayList`](super::DisplayList) doesn't say: which fills
 //! are outlined strokes, which images are sampled shadings, and which images fade.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -29,12 +30,32 @@ pub(super) struct PageNotes {
     shadings: HashMap<usize, Arc<[u8]>>,
     /// Soft masks of images that fade ([`fades`]), by address, held likewise.
     fading: HashMap<usize, Arc<[u8]>>,
+    /// What [`Self::used_channels`] found, by address, channels and empty value, held likewise.
+    used: RefCell<HashMap<(usize, usize, u8), (Arc<[u8]>, Vec<bool>)>>,
 }
 
 impl PageNotes {
+    /// Which of the `channels` of an image's interleaved `samples` have a value other than `empty`.
+    /// Looked up once per image: a pattern can place one ten thousand times.
+    pub fn used_channels(&self, samples: &Arc<[u8]>, channels: usize, empty: u8) -> Vec<bool> {
+        let key = (address(samples), channels, empty);
+        if let Some((_, used)) = self.used.borrow().get(&key) {
+            return used.clone();
+        }
+        let mut used = vec![false; channels];
+        for pixel in samples.chunks_exact(channels.max(1)) {
+            used.iter_mut().zip(pixel).for_each(|(used, v)| *used |= *v != empty);
+            if used.iter().all(|u| *u) {
+                break;
+            }
+        }
+        self.used.borrow_mut().insert(key, (samples.clone(), used.clone()));
+        used
+    }
+
     /// Notes that take strokes when `strokes`.
     pub fn new(strokes: bool) -> Self {
-        Self { strokes: strokes.then(HashMap::new), shadings: HashMap::new(), fading: HashMap::new() }
+        Self { strokes: strokes.then(HashMap::new), shadings: HashMap::new(), fading: HashMap::new(), used: RefCell::default() }
     }
 
     /// Notes that `outline` (page space) is `path` stroked with `style`. A stroke whose
