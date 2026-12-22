@@ -133,6 +133,17 @@ fn bzip2_and_xz_zip_entries_keep_size_crc_and_output_checks() {
     }
 }
 
+#[cfg(all(feature = "lenient-bzip2", feature = "lenient-lzma"))]
+#[test]
+fn an_intact_xz_entry_with_a_feature_the_decoder_lacks_is_unsupported_not_corrupt() {
+    use crate::lenient::testkit::{XZ_DELTA, XZ_FEATURES_PLAIN, XZ_SHA256, XZ_X86};
+    for stream in [XZ_X86, XZ_DELTA, XZ_SHA256] {
+        let file = build_codec_entry(95, stream, XZ_FEATURES_PLAIN);
+        let entry = parse(&file, 1).unwrap().entries.remove(0);
+        assert!(matches!(read_entry(&file, &entry, 100), Err(ZipError::Unsupported(_))));
+    }
+}
+
 #[cfg(feature = "lenient-lzma")]
 fn zip_lzma_member(plain: &[u8], end_marker: bool) -> Vec<u8> {
     let mut encoded = Vec::new();

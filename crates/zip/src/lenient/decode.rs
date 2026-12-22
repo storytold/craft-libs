@@ -20,6 +20,24 @@ pub enum DecompressError {
     TooLarge,
 }
 
+/// Why an xz decode stopped. Apart from [`DecompressError`], which is public and which only the
+/// bzip2 decoder returns to apps.
+#[cfg(feature = "lenient-lzma")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XzError {
+    /// The stream is sound as far as it was read, but uses this check or filter, which the
+    /// decoder lacks.
+    Unsupported(&'static str),
+    Decode(DecompressError),
+}
+
+#[cfg(feature = "lenient-lzma")]
+impl From<DecompressError> for XzError {
+    fn from(error: DecompressError) -> Self {
+        XzError::Decode(error)
+    }
+}
+
 /// A `Write` sink that collects at most `cap` bytes, then refuses the rest. The `exceeded` flag lets
 /// the caller tell a size-limit stop from a genuine decode error.
 #[cfg(any(feature = "lenient-lzma", feature = "lenient-zstd"))]
@@ -79,7 +97,7 @@ fn read_capped(mut src: impl Read, cap: usize) -> Result<Vec<u8>, DecompressErro
 
 #[cfg(feature = "lenient-lzma")]
 /// Decompress every xz stream, including standard stream padding, within one output budget.
-pub(crate) fn xz(input: &[u8], max_out: u64) -> Result<Vec<u8>, DecompressError> {
+pub(crate) fn xz(input: &[u8], max_out: u64) -> Result<Vec<u8>, XzError> {
     let ranges = xz_stream_ranges(input, max_out)?;
     let mut out = CapWrite::new(cap_of(max_out));
     for range in ranges.into_iter().rev() {
@@ -87,12 +105,65 @@ pub(crate) fn xz(input: &[u8], max_out: u64) -> Result<Vec<u8>, DecompressError>
         let mut cursor = io::Cursor::new(stream);
         match lzma_rs::xz_decompress(&mut cursor, &mut out) {
             Ok(()) => {}
-            Err(_) if out.exceeded => return Err(DecompressError::TooLarge),
-            Err(lzma_rs::error::Error::HeaderTooShort(_)) => return Err(DecompressError::Truncated),
-            Err(_) => return Err(DecompressError::Corrupt),
+            Err(_) if out.exceeded => return Err(DecompressError::TooLarge.into()),
+            Err(lzma_rs::error::Error::HeaderTooShort(_)) => return Err(DecompressError::Truncated.into()),
+            Err(lzma_rs::error::Error::XzError(reason)) => {
+                return Err(xz_unsupported(stream, &reason).map_or(DecompressError::Corrupt.into(), XzError::Unsupported));
+            }
+            Err(_) => return Err(DecompressError::Corrupt.into()),
         }
     }
     Ok(out.buf)
+}
+
+#[cfg(feature = "lenient-lzma")]
+/// The check or filter `stream` declares that made lzma-rs stop with `reason`, or `None` when the
+/// stream is damaged. lzma-rs reports both as text in one error variant, so its reason counts only
+/// when the stream header and the first block header, each intact by its own CRC-32, declare the
+/// same feature.
+fn xz_unsupported(stream: &[u8], reason: &str) -> Option<&'static str> {
+    let crc_ok = |data: &[u8], crc: &[u8]| crc.try_into().ok().map(u32::from_le_bytes) == Some(crate::lenient::crc32(data));
+    if stream.get(..6)? != b"\xfd7zXZ\0" || !crc_ok(stream.get(6..8)?, stream.get(8..12)?) {
+        return None;
+    }
+    // Block header: size byte ((n + 1) * 4 bytes in all, CRC-32 last), flags (filter count and
+    // optional sizes), sizes, then filter flags. A size byte of 0 is the index: no block.
+    let size = usize::from(*stream.get(12)?);
+    let header = stream.get(12..)?.get(..(size + 1) * 4)?;
+    let (body, crc) = header.split_at_checked(size * 4)?;
+    if size == 0 || !crc_ok(body, crc) {
+        return None;
+    }
+    if reason == "Unsupported SHA-256 checksum (not yet implemented)" && stream.get(7)? & 0x0f == 0x0a {
+        return Some("a SHA-256 integrity check");
+    }
+    let flags = *body.get(1)?;
+    let mut rest = body.get(2..)?;
+    for present in [flags & 0x40 != 0, flags & 0x80 != 0] {
+        if present {
+            xz_vli(&mut rest).ok()?;
+        }
+    }
+    for _ in 0..=(flags & 0x03) {
+        let id = xz_vli(&mut rest).ok()?;
+        let properties = usize::try_from(xz_vli(&mut rest).ok()?).ok()?;
+        rest = rest.get(properties..)?;
+        let name = match id {
+            0x21 => continue, // LZMA2, the one filter lzma-rs has
+            0x03 => "the delta filter",
+            0x04 => "the x86 executable filter",
+            0x05 => "the PowerPC executable filter",
+            0x06 => "the IA-64 executable filter",
+            0x07 => "the ARM executable filter",
+            0x08 => "the ARM Thumb executable filter",
+            0x09 => "the SPARC executable filter",
+            0x0a => "the ARM64 executable filter",
+            0x0b => "the RISC-V executable filter",
+            _ => return None,
+        };
+        return (reason == format!("Unknown filter id {id}")).then_some(name);
+    }
+    None
 }
 
 #[cfg(feature = "lenient-lzma")]
@@ -248,7 +319,7 @@ mod tests {
         let c = fx::XZ_FIXTURE;
         assert_eq!(xz(c, 1 << 20).unwrap(), fx::XZ_PLAIN);
         // A tiny cap reports TooLarge, never a partial lie.
-        assert_eq!(xz(c, 4), Err(DecompressError::TooLarge));
+        assert_eq!(xz(c, 4), Err(DecompressError::TooLarge.into()));
         // Truncation never panics.
         for len in 0..c.len() {
             let _ = xz(&c[..len], 1 << 20);
@@ -261,12 +332,30 @@ mod tests {
         let input = [fx::XZ_FIXTURE, &[0; 4], fx::XZ_FIXTURE, &[0; 8]].concat();
         let expected = [fx::XZ_PLAIN, fx::XZ_PLAIN].concat();
         assert_eq!(xz(&input, expected.len() as u64).unwrap(), expected);
-        assert_eq!(xz(&input, expected.len() as u64 - 1), Err(DecompressError::TooLarge));
+        assert_eq!(xz(&input, expected.len() as u64 - 1), Err(DecompressError::TooLarge.into()));
         let mut empty = Vec::new();
         lzma_rs::xz_compress(&mut io::Cursor::new(b""), &mut empty).unwrap();
         let with_empty = [&empty[..], fx::XZ_FIXTURE, &empty[..]].concat();
         assert_eq!(xz(&with_empty, fx::XZ_PLAIN.len() as u64).unwrap(), fx::XZ_PLAIN);
         assert!(xz(&empty, 0).unwrap().is_empty());
+    }
+
+    /// A reason from the decoder names a feature only when intact headers declare it: a stream
+    /// changed to look like it uses one, or damaged before the decoder got there, is damaged.
+    #[cfg(feature = "lenient-lzma")]
+    #[test]
+    fn xz_calls_a_feature_unsupported_only_when_intact_headers_declare_it() {
+        assert_eq!(xz(fx::XZ_X86, 100), Err(XzError::Unsupported("the x86 executable filter")));
+        assert_eq!(xz(fx::XZ_DELTA, 100), Err(XzError::Unsupported("the delta filter")));
+        assert_eq!(xz(fx::XZ_SHA256, 100), Err(XzError::Unsupported("a SHA-256 integrity check")));
+        // The check id, the filter id and the first LZMA2 chunk's control byte.
+        for (stream, at, value) in [(fx::XZ_X86, 7, 0x0a), (fx::XZ_X86, 14, 0x05), (fx::XZ_SHA256, 24, 0x03)] {
+            let mut damaged = stream.to_vec();
+            damaged[at] = value;
+            assert_eq!(xz(&damaged, 100), Err(DecompressError::Corrupt.into()), "byte {at}");
+        }
+        // A later stream is judged by its own headers.
+        assert_eq!(xz(&[fx::XZ_FIXTURE, fx::XZ_DELTA].concat(), 100), Err(XzError::Unsupported("the delta filter")));
     }
 
     #[cfg(feature = "lenient-lzma")]
