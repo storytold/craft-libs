@@ -36,8 +36,12 @@ impl Tables {
 pub(super) enum Mark {
     Note {
         endnote: bool,
+        /// The mark the author typed; empty for a number.
+        custom: String,
         blocks: Vec<FBlock>,
     },
+    /// A note's own typed mark, in its text.
+    Typed(String),
     RangeStart(u32),
     /// The end of a comment's range; the first end of each comment also carries its annotation.
     RangeEnd {
@@ -213,12 +217,13 @@ impl Marker<'_> {
             let Some(obj) = q.object_at(off).cloned() else { continue };
             let tok = match obj {
                 InlineObject::NoteRef { .. } if hidden_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
+                InlineObject::NoteRef { id, custom, .. } if note == Some(id) && !custom.is_empty() => Some(self.token(Mark::Typed(custom))),
                 InlineObject::NoteRef { id, .. } if note == Some(id) => Some(String::from("S")),
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
-                InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {
+                InlineObject::NoteRef { id, kind, custom } => self.doc.parts.get(&id).map(|part| {
                     let mut blocks = Vec::new();
                     self.story(&part.blocks, id, 0, &mut blocks);
-                    self.token(Mark::Note { endnote: kind == craft_wordmodel::para::NoteKind::Endnote, blocks })
+                    self.token(Mark::Note { endnote: kind == craft_wordmodel::para::NoteKind::Endnote, custom, blocks })
                 }),
                 InlineObject::CommentStart { id } if note.is_none() => Some(self.token(Mark::RangeStart(id))),
                 InlineObject::CommentEnd { id } if note.is_none() => {
@@ -454,15 +459,22 @@ impl Writer {
         }
         let Some(m) = tok.parse::<usize>().ok().and_then(|i| self.marks.get_mut(i)) else { return };
         match std::mem::replace(m, Mark::Done) {
-            Mark::Note { endnote, blocks } => {
+            Mark::Typed(m) => out.push_str(&format!("{{\\super {}}}", esc(&m))),
+            Mark::Note { endnote, custom, blocks } => {
                 self.notes_written[usize::from(endnote)] = true;
-                out.push_str("{\\super\\chftn}{\\footnote");
+                // A typed mark is text, without `\chftn` for the number. The note goes in the mark's
+                // group: LibreOffice numbers it otherwise.
+                match custom.as_str() {
+                    "" => out.push_str("{\\super\\chftn}"),
+                    m => out.push_str(&format!("{{\\super {}", esc(m))),
+                }
+                out.push_str("{\\footnote");
                 if endnote {
                     out.push_str("\\ftnalt");
                 }
                 out.push(' ');
                 self.blocks(&blocks, false, "\\par", out, 0);
-                out.push('}');
+                out.push_str(if custom.is_empty() { "}" } else { "}}" });
             }
             Mark::RangeStart(id) => out.push_str(&format!("{{\\*\\atrfstart {id}}}")),
             Mark::RangeEnd { id, ann } => {

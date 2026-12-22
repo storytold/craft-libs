@@ -452,6 +452,7 @@ fn place_notes_and_comments(doc: &mut Document, notes: Vec<NoteData>, comments: 
     }
     // (kind, part id) per note, by index.
     let mut note_parts: Vec<(NoteKind, u32)> = Vec::new();
+    let mut note_marks: Vec<String> = Vec::new();
     for n in notes {
         let (pk, nk, style) =
             if n.endnote { (PartKind::Endnote, NoteKind::Endnote, "EndnoteText") } else { (PartKind::Footnote, NoteKind::Footnote, "FootnoteText") };
@@ -464,6 +465,7 @@ fn place_notes_and_comments(doc: &mut Document, notes: Vec<NoteData>, comments: 
             }
         }
         note_parts.push((nk, doc.add_part(pk, blocks)));
+        note_marks.push(n.mark);
     }
     // RTF range id to the comment's id in the document.
     let mut by_rtf: HashMap<i64, u32> = HashMap::new();
@@ -475,23 +477,29 @@ fn place_notes_and_comments(doc: &mut Document, notes: Vec<NoteData>, comments: 
             .insert(id, Comment { author: c.author, initials: c.initials, date: c.date, parent: None, resolved: false, part, ..Default::default() });
         by_rtf.insert(i64::from(c.rtf_id), id);
     }
-    let ctx = Placer { note_parts, by_rtf };
+    let ctx = Placer { note_parts, note_marks, by_rtf };
     let mut body = std::mem::take(&mut doc.body);
     ctx.blocks(&mut body, None, 0);
     doc.body = body;
     let ids: Vec<u32> = doc.parts.keys().copied().collect();
     for id in ids {
         let Some(part) = doc.parts.get_mut(&id) else { continue };
-        let own = ctx.note_parts.iter().find(|(_, p)| *p == id).copied();
+        let at = ctx.note_parts.iter().position(|(_, p)| *p == id);
+        let own = at.and_then(|i| ctx.note_parts.get(i)).copied();
+        let mark = at.and_then(|i| ctx.note_marks.get(i)).cloned().unwrap_or_default();
         ctx.blocks(&mut part.blocks, own, 0);
-        // A note starts with its own number, as Word's do.
+        // A note starts with its own number or typed mark, as Word's do.
         if let Some((kind, pid)) = own
             && let Some(first) = part.blocks.first_mut()
             && let Block::Para(p) = Arc::make_mut(first)
             && !p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { id, .. } if *id == pid))
         {
+            // The typed mark is in the text too, when the note repeats it.
+            if !mark.is_empty() && (!p.text.starts_with(&mark) || p.delete(0, mark.len()).is_err()) {
+                continue;
+            }
             let props = Placer::ref_props(kind);
-            if p.insert_object(0, InlineObject::NoteRef { kind, id: pid, custom: String::new() }, &props).is_err() {
+            if p.insert_object(0, InlineObject::NoteRef { kind, id: pid, custom: mark }, &props).is_err() {
                 // The paragraph can't take it; the note simply has no number mark.
             }
         }
@@ -500,6 +508,8 @@ fn place_notes_and_comments(doc: &mut Document, notes: Vec<NoteData>, comments: 
 
 struct Placer {
     note_parts: Vec<(craft_wordmodel::para::NoteKind, u32)>,
+    /// The notes' typed marks, by index; empty for a number.
+    note_marks: Vec<String>,
     by_rtf: HashMap<i64, u32>,
 }
 
@@ -542,8 +552,8 @@ impl Placer {
             let tag = chars.next().unwrap_or(' ');
             let n = chars.as_str().parse::<i64>().unwrap_or(i64::MIN);
             let (obj, props) = match tag {
-                'N' => match usize::try_from(n).ok().and_then(|i| self.note_parts.get(i)) {
-                    Some(&(kind, id)) => (Some(InlineObject::NoteRef { kind, id, custom: String::new() }), Self::ref_props(kind)),
+                'N' => match usize::try_from(n).ok().and_then(|i| self.note_parts.get(i).zip(self.note_marks.get(i))) {
+                    Some((&(kind, id), mark)) => (Some(InlineObject::NoteRef { kind, id, custom: mark.clone() }), Self::ref_props(kind)),
                     None => (None, Default::default()),
                 },
                 'S' => match own {

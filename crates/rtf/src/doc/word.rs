@@ -442,6 +442,10 @@ impl Reader {
                     self.push_mark('S', 0, f);
                     return true;
                 }
+                "chftn" if self.sub.is_none() && self.hf.is_none() => {
+                    self.note_numbered = true;
+                    return true;
+                }
                 _ => {}
             }
         }

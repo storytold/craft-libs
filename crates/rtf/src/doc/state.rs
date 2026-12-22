@@ -70,6 +70,8 @@ pub(super) const MAX_GROUPS: usize = 512;
 pub(super) const MAX_PICT: usize = 64 << 20;
 /// Most notes, and most comments, one file may bring in.
 pub(super) const MAX_NOTES: usize = 5_000;
+/// Longest typed note mark, characters (the document model's limit).
+pub(super) const MAX_NOTE_MARK: usize = 10;
 /// Most blocks kept of one note's or comment's text.
 pub(super) const MAX_NOTE_BLOCKS: usize = 500;
 /// Brackets of a place marker in text: a note reference or a comment range end travels through the
@@ -125,12 +127,15 @@ pub(super) struct Sub {
     pub(super) depth: usize,
     pub(super) comment: bool,
     pub(super) endnote: bool,
+    /// A note's typed mark; empty for a number.
+    pub(super) mark: String,
     pub(super) saved: Box<Output>,
 }
 
-/// A note read: its kind and text.
+/// A note read: its kind, typed mark (empty for a number) and text.
 pub(super) struct NoteData {
     pub(super) endnote: bool,
+    pub(super) mark: String,
     pub(super) blocks: Vec<FBlock>,
 }
 

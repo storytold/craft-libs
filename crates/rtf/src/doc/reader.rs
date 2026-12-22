@@ -1,7 +1,7 @@
 use super::parse::column_grid;
 use super::state::{
-    CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS,
-    MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
+    CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTE_MARK, MAX_NOTES,
+    MAX_REV_AUTHORS, MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
 };
 use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
@@ -31,6 +31,8 @@ pub(super) struct Reader {
     /// The document's page (`\paperw`, `\margl`…) and the current section's formatting.
     pub(super) page: PageGeom,
     pub(super) sec: SecFmt,
+    /// A `\chftn` in the body stands before the note to come: it is numbered.
+    pub(super) note_numbered: bool,
     /// The headers and footers of each section ended so far (`\sect`); `hf_parts` holds the
     /// current section's.
     pub(super) section_parts: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
@@ -202,14 +204,34 @@ impl Reader {
 
     /// A footnote, endnote or comment group starts: read it into an output of its own.
     pub(super) fn start_sub(&mut self, comment: bool) {
+        let numbered = !comment && std::mem::take(&mut self.note_numbered);
         // A note in a text box's text is not kept (it would have no place in the body).
         if self.overflow > 0 || self.notes.len() >= MAX_NOTES || self.comments.len() >= MAX_NOTES || self.in_shape_text() {
             self.st.dest = Dest::Skip;
             return;
         }
+        let mark = if comment || numbered { String::new() } else { self.take_note_mark() };
         let saved = self.swap_output(Output::default());
-        self.sub = Some(Sub { depth: self.depth(), comment, endnote: false, saved: Box::new(saved) });
+        self.sub = Some(Sub { depth: self.depth(), comment, endnote: false, mark, saved: Box::new(saved) });
         self.st.intbl = false;
+    }
+
+    /// The mark the author typed for the note that starts here, taken out of the paragraph: the
+    /// superscript text right before it (RTF 1.9.1, "Footnotes"). Empty when there is none, or
+    /// it is longer than a mark can be.
+    fn take_note_mark(&mut self) -> String {
+        let Some(Inline::Text(t, f)) = self.para.inlines.last_mut() else { return String::new() };
+        // Superscript text goes on from the marker of a note right before it.
+        let at = t.rfind(MARK_CLOSE).map_or(0, |i| i + MARK_CLOSE.len_utf8());
+        let mark = t.get(at..).unwrap_or_default();
+        if !f.sup || mark.trim().is_empty() || mark.chars().count() > MAX_NOTE_MARK {
+            return String::new();
+        }
+        let mark = t.split_off(at);
+        if at == 0 {
+            self.para.inlines.pop();
+        }
+        mark
     }
 
     /// A place marker as text in the current paragraph.
@@ -231,7 +253,7 @@ impl Reader {
         inner.body.truncate(MAX_NOTE_BLOCKS);
         if !sub.comment {
             self.push_mark('N', self.notes.len() as i64, fmt);
-            self.notes.push(NoteData { endnote: sub.endnote, blocks: inner.body });
+            self.notes.push(NoteData { endnote: sub.endnote, mark: sub.mark, blocks: inner.body });
             return;
         }
         let want = self.atn_ref.take().or(self.last_end.take());
