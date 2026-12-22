@@ -188,6 +188,7 @@ struct Globals {
 /// - Running status, note-on velocity 0 as note-off, unmatched note-offs (ignored), overlapping
 ///   same-pitch notes (matched first-in first-out) and hanging notes (closed at the end of the
 ///   track) are handled. Zero-length notes get a length of 1 tick.
+/// - Names and markers are UTF-8, or Windows-1252 when they are not valid UTF-8.
 /// - Unknown chunks and meta events are skipped. Any malformed structure (bad header, truncated
 ///   chunk, VLQ longer than 4 bytes, data byte without running status, ...) returns an error.
 ///   [`read_smf_lenient`] reads such files as far as they make sense instead.
@@ -479,6 +480,15 @@ fn read_track(body: &[u8], base: usize, conv: TickConv, g: &mut Globals, budget:
     TrackRead { track, instrument: instrument.unwrap_or_default(), end: tick, ended, used: cur.pos, stop, lyrics }
 }
 
+/// The text of a meta event. The specification names no character set: it is UTF-8 when it is valid
+/// UTF-8, else Windows-1252, as older programs wrote it.
+pub(crate) fn text(data: &[u8]) -> String {
+    match std::str::from_utf8(data) {
+        Ok(text) => text.to_string(),
+        Err(_) => data.iter().map(|&b| craft_codepage::cp1252(b)).collect(),
+    }
+}
+
 /// Reads a track's events; `Ok(true)` when an End of Track ends them, `Ok(false)` when the data does.
 fn track_events(
     cur: &mut Cursor,
@@ -520,13 +530,13 @@ fn track_events(
                 match kind {
                     0x2F => return Ok(true), // End of Track
                     0x03 if st.name.is_none() => {
-                        st.name = Some(String::from_utf8_lossy(data).into_owned());
+                        st.name = Some(text(data));
                     }
                     0x04 if st.instrument.is_none() => {
-                        st.instrument = Some(String::from_utf8_lossy(data).into_owned());
+                        st.instrument = Some(text(data));
                     }
                     0x05 => st.lyrics += 1,
-                    0x06 => g.markers.push((tick, String::from_utf8_lossy(data).into_owned())),
+                    0x06 => g.markers.push((tick, text(data))),
                     0x51 => {
                         if let [a, b, c] = data {
                             let us = (u32::from(*a) << 16) | (u32::from(*b) << 8) | u32::from(*c);

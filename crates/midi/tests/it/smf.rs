@@ -95,7 +95,9 @@ fn round_trip() {
 #[test]
 fn first_track_name_wins_and_ignored_meta_preserves_following_notes() {
     let meta = |kind, data: &[u8]| [vec![0, 0xFF, kind], vlq(data.len() as u32), data.to_vec()].concat();
-    for first in [&b"First"[..], &b""[..], &[0xFF][..]] {
+    // Valid UTF-8 is read as such, anything else as Windows-1252.
+    let names = [(&b"First"[..], "First"), (b"", ""), ("Flûte ♪".as_bytes(), "Flûte ♪"), (b"Fl\xFBte \x80", "Flûte €"), (b"\xFF", "ÿ")];
+    for (first, name) in names {
         let body = [
             meta(0x03, first),
             meta(0x03, b"Second"),
@@ -105,7 +107,7 @@ fn first_track_name_wins_and_ignored_meta_preserves_following_notes() {
         .concat();
         let smf = read_smf(&file(0, 960, &[body])).unwrap();
         assert_eq!(smf.tracks.len(), 1);
-        assert_eq!(smf.tracks[0].name, String::from_utf8_lossy(first));
+        assert_eq!(smf.tracks[0].name, name);
         assert_eq!(smf.tracks[0].sequence.notes, vec![note(60, 0, 16)]);
     }
 }

@@ -40,6 +40,7 @@ derives `Serialize` and `Deserialize` on `Note`, `CtrlEvent`, `CtrlKind`, `SysEx
   SysEx remains a track, with its name and packets, while tempo and meter stay file-wide.
 - retains F0 and F7 packets in `Sequence::sysex` with exact payloads and ticks, up to
   `MAX_SYSEX_BYTES` (16 MiB) and 262,144 packets per file. The separate `source_timed` reader skips them.
+- reads names and markers as UTF-8, or as Windows-1252 when they are not valid UTF-8 (the format names no character set).
 - skips unknown chunks and unknown meta events.
 - accepts a header track count that differs from the number of `MTrk` chunks and reads every
   chunk present.

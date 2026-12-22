@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-midi: names from older files
+
+- Track names, instrument names and markers that are not valid UTF-8 are read as Windows-1252, which most older programs
+  wrote. `Flûte` came in as `Fl�te`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
