@@ -18,7 +18,8 @@ workspace = true
 [dependencies]
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
-craft-i18n = { workspace = true }
+# All of craft-i18n's default parts, for an app that reaches it as `craft::i18n`: dates and the system's UTC offset.
+craft-i18n = { workspace = true, features = ["dates", "local-time"] }
 craft-theme = { workspace = true }
 egui = { workspace = true, optional = true }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
@@ -656,6 +657,8 @@ html-standalone = ["html", "craft-html/standalone"]
 http-url = ["dep:craft-http-url"]
 
 i18n-collate = ["craft-i18n/collate"]
+i18n-dates = ["craft-i18n/dates"]
+i18n-local-time = ["craft-i18n/local-time"]
 
 i18n-build = ["dep:craft-i18n-build"]
 

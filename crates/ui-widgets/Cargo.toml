@@ -36,7 +36,7 @@ craft-theme = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
 craft-host = { workspace = true }
-craft-i18n = { workspace = true, features = ["collate"] }
+craft-i18n = { workspace = true, features = ["collate", "dates"] }
 smallvec = { workspace = true }
 serde = { workspace = true }
 # Picture rasterising: the bounded usvg/resvg stack every Craft app shares, without text or raster images.
