@@ -145,6 +145,11 @@ impl Reader<'_> {
                 }
             }
         }
+        // A field still open at the end of a `w:altChunk` document makes none. Its start goes with
+        // these, so the content control markers beside it are seen to as well.
+        if self.chunks.nesting > 0 {
+            discard.extend(open.into_iter().map(|(start, _)| start));
+        }
         links
     }
 

@@ -1583,6 +1583,43 @@ mod field_paragraphs {
             doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
         }
     }
+
+    /// Reads a document with the body `host`, whose `w:altChunk` `rIdC` brings in a Word document
+    /// with the body `chunk`.
+    fn read_with_chunk(host: &str, chunk: &str) -> craft_wordmodel::Document {
+        let document = |body: &str| format!("<w:document {}><w:body>{body}</w:body></w:document>", super::W_NS);
+        let (host, inner) = (document(host), super::zip(&[("word/document.xml", document(chunk).as_bytes())]));
+        let rels = super::rels(&[("rIdC", "aFChunk", "afchunk.docx")]);
+        let files = [("word/document.xml", host.as_bytes()), ("word/_rels/document.xml.rels", rels.as_bytes()), ("word/afchunk.docx", &inner[..])];
+        craft_docx::read(&super::zip(&files)).unwrap()
+    }
+
+    /// A paragraph holding only the start of a field with no end: the start bold, the mark italic.
+    const UNCLOSED: &str = r#"<w:p><w:pPr><w:rPr><w:i/></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:instrText>HYPERLINK \l "target"</w:instrText></w:r><w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r></w:p>"#;
+
+    #[test]
+    fn a_paragraph_left_empty_by_an_unclosed_fields_start_keeps_its_own_mark() {
+        // The start goes on save or, in a Word document brought in by `w:altChunk`, when its
+        // blocks join the host.
+        let body = format!("{UNCLOSED}<w:p><w:r><w:t>Text.</w:t></w:r></w:p>");
+        for (mut doc, name) in [(read_body(&body), "document"), (read_with_chunk(r#"<w:altChunk r:id="rIdC"/>"#, &body), "chunk")] {
+            for cycle in 0..2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!((&*p.plain_text(), p.mark.italic, p.mark.bold), ("", Some(true), None), "{name}, save {cycle}");
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_content_control_round_a_chunks_unclosed_field_reads_back_the_same() {
+        // With the field's start gone, the control's start and end take the mark's formatting, as
+        // they do when a save is read.
+        let chunk = format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{UNCLOSED}</w:sdtContent></w:sdt>"#);
+        let doc = read_with_chunk(r#"<w:altChunk r:id="rIdC"/><w:p><w:r><w:t>Text.</w:t></w:r></w:p>"#, &chunk);
+        let again = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(doc.body, again.body);
+    }
 }
 
 #[test]
