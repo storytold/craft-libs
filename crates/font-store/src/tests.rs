@@ -1950,6 +1950,13 @@ mod store {
         let catalog = catalog_of(&dir, &root);
         catalog.rescan();
         assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&stage))));
+
+        // The same files in the folder of interrupted installs and removals that were saved.
+        let staging = dir.join(".staging");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::rename(&recovery, &staging).unwrap();
+        catalog.rescan();
+        assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&staging))));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);
     }

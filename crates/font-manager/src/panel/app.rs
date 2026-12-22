@@ -484,6 +484,8 @@ pub struct FontsPanel {
     /// [`FontsPanel::installed_shown`] and what it was worked out for.
     installed_shown: (Vec<usize>, Option<InstalledFilter>),
     pub(crate) detail: Option<Detail>,
+    /// The Cancel controls the details sheet last showed, each with its job.
+    pub(crate) detail_cancels: Vec<(egui::Id, u64)>,
     /// Whether automation opened the sheet and triggered its automatic NOTICE read.
     pub(crate) detail_injected: bool,
     /// Downloaded preview files, never installed.
@@ -615,6 +617,7 @@ impl FontsPanel {
             origin: Origin::All,
             installed_shown: (Vec::new(), None),
             detail: None,
+            detail_cancels: Vec::new(),
             detail_injected: false,
             previews,
             previewed: HashMap::new(),
@@ -936,6 +939,7 @@ impl FontsPanel {
 
     pub(crate) fn open_detail(&mut self, detail: Detail) {
         self.detail = Some(detail);
+        self.detail_cancels.clear();
         self.detail_injected = self.injected;
     }
 

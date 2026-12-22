@@ -264,6 +264,10 @@ impl Jobs {
         self.running.values().any(|job| job.busy)
     }
 
+    pub(crate) fn get(&self, id: u64) -> Option<&Running> {
+        self.running.get(&id)
+    }
+
     /// Sets what the job threads call when a report or a result is ready, so the UI runs a pass: `make` runs once, on
     /// the first call. Jobs started before it ran have no wake.
     pub fn wake_with(&mut self, make: impl FnOnce() -> Wake) {
@@ -434,11 +438,7 @@ impl Jobs {
                 wake.wake();
                 return;
             }
-            // The user's installer copies shared families at the next opening, even when the automation one cannot.
-            let save_automation_choice = automation.is_some_and(|installer| {
-                !installer.records_automation_sharing_choice()
-                    && (installer.available_to_all_supported() || user_installer.available_to_all_supported())
-            });
+            let save_automation_choice = automation.is_some_and(|installer| !installer.records_automation_sharing_choice());
             let installer = automation.unwrap_or(user_installer);
             let leftovers_for = |source: &str, name: &str| leftovers.get(&family_key(source, name)).map_or(&[][..], Vec::as_slice);
             let mut progress = |p: Progress| {

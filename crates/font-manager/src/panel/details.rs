@@ -9,6 +9,7 @@ pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use craft_behavior::ColumnWidth;
 use craft_host::Host;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_ui::buttons::{Button, Link, SplitButton};
+use craft_ui::buttons::{Button, ButtonOutput, Link, SplitButton};
 use craft_ui::contract::overlay::Outside;
 use craft_ui::contract::{
     Bind, CollectionEvent, Entry, NoValue, Outcome, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
@@ -28,7 +29,7 @@ use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::primitives::Wrap;
 use craft_ui::runtime::access::announce;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus::{self, Initial};
+use craft_ui::runtime::focus::{self, FocusTarget, Initial};
 use craft_ui::style::Variant;
 use craft_ui::text::TextField;
 use egui::{Id, Response, Ui};
@@ -278,13 +279,29 @@ struct Run {
     fraction: Option<f32>,
     /// The job's ID if it can be canceled.
     cancel: Option<u64>,
-    /// The user canceled it, and it has not ended yet.
-    canceled: bool,
 }
 
 impl Run {
     fn new(job: &Running, faces: &[FaceInfo]) -> Run {
-        Run { kind: job.kind_for(faces), fraction: job.fraction(), cancel: job.can_cancel().then_some(job.id), canceled: job.canceled() }
+        Run { kind: job.kind_for(faces), fraction: job.fraction(), cancel: job.can_cancel().then_some(job.id) }
+    }
+}
+
+/// The sheet's Cancel controls, so that the focus has somewhere to go when the one that has it goes away.
+struct CancelFocus {
+    header_id: Id,
+    /// The controls this pass showed, each with its job.
+    shown: RefCell<Vec<(Id, u64)>>,
+}
+
+impl CancelFocus {
+    fn new(header_id: Id) -> Self {
+        Self { header_id, shown: RefCell::default() }
+    }
+
+    fn pressed(&self, button: &ButtonOutput, job: u64) -> bool {
+        self.shown.borrow_mut().push((button.response.id, job));
+        clicked(button)
     }
 }
 
@@ -500,9 +517,15 @@ impl<'a> DetailsSheet<'a> {
         let [failure, leftovers] = detail_key.as_deref().map_or([None, None], |key| panel.system_font_messages(&words, key));
         let mut todo: Vec<Do> = Vec::new();
         let mut open = true;
-        let cancel_id = ui.make_persistent_id("font-details-cancel");
-        // The header's Cancel had the keyboard and is not shown this time.
-        let cancel_gone = focus::has(ui.ctx(), cancel_id) && sheet.run.as_ref().is_none_or(|run| run.cancel.is_none());
+        let cancel_focus = CancelFocus::new(ui.make_persistent_id("font-details-cancel"));
+        let cancels = || {
+            sheet.run.iter().filter_map(|run| run.cancel).chain(sheet.lines.iter().filter_map(|line| match line.action {
+                Action::Downloading(job, _) => Some(job),
+                _ => None,
+            }))
+        };
+        let previous = panel.detail_cancels.iter().copied().find(|(id, _)| focus::has(ui.ctx(), *id));
+        let cancel_gone = previous.filter(|(_, job)| !cancels().any(|current| current == *job));
         // The sheet is for reading: no field of it takes the keyboard when it opens.
         let dialog = Dialog::prompt(sheet.title.clone())
             .initial_focus(Initial::Keep)
@@ -529,25 +552,40 @@ impl<'a> DetailsSheet<'a> {
                             .announce(Politeness::Assertive)
                             .show(ui);
                     }
-                    sheet.header(ui, &env, &words, cancel_id, &mut todo);
-                    sheet.body(ui, &env, &words, points, &mut panel.detail_axes, &mut todo);
+                    sheet.header(ui, &env, &words, &cancel_focus, &mut todo);
+                    sheet.styles(ui, &env, &words, points, &cancel_focus, &mut todo);
+                    sheet.body(ui, &env, &words, &mut panel.detail_axes, &mut todo);
                 });
             })
         };
-        let mut shown = if cancel_gone {
+        // A press in this pass gives the focus to what it hits.
+        let pressed = ui.input(|input| input.pointer.any_pressed());
+        let mut shown = if let Some((_, job)) = cancel_gone {
             let ctx = ui.ctx().clone();
             let (shown, stops) = focus::stops_in(&ctx, || show(ui));
-            if let Some(target) = stops.first {
+            if let Some(target) = stops.first.filter(|_| !pressed) {
                 focus::request(&ctx, target);
             }
             // The end of a job, canceled or not, is announced when it comes.
-            if let Some(run) = sheet.run.as_ref().filter(|run| run.kind == Kind::Install && !run.canceled) {
-                announce(&ctx, progress_text(&env, &words, &words.installing, run.fraction), Politeness::Polite);
+            if let Some(run) = panel.jobs.get(job).filter(|run| run.kind == Kind::Install && !run.canceled()) {
+                announce(&ctx, progress_text(&env, &words, &words.installing, run.fraction()), Politeness::Polite);
             }
             shown
         } else {
             show(ui)
         };
+        panel.detail_cancels = cancel_focus.shown.into_inner();
+        if let Some(cancel) = previous.filter(|cancel| cancel_gone.is_none() && !panel.detail_cancels.contains(cancel)) {
+            if let Some((id, _)) = panel.detail_cancels.iter().find(|(_, job)| *job == cancel.1) {
+                // An installed style moves up the list, which can move the row of a pending one.
+                if !pressed {
+                    focus::request(ui.ctx(), FocusTarget::Id(*id));
+                }
+            } else {
+                // A row scrolled out of view is not shown and can keep the focus.
+                panel.detail_cancels.push(cancel);
+            }
+        }
         let text = sheet.preview_text();
         let family = sheet.index.zip(index.as_deref()).and_then(|(i, index)| Some((index, index.families().get(i)?, text)));
         if !craft_ui::runtime::frame::will_rerun(ui.ctx()) {
@@ -739,7 +777,7 @@ impl Sheet {
     }
 
     /// The eyebrow, the "Aa" in the family's face, the byline, and the family's install and remove controls.
-    fn header(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, cancel_id: Id, todo: &mut Vec<Do>) {
+    fn header(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
         Text::new(self.eyebrow.clone()).shade(Shade::Faint).show(ui);
         if let Some(face) = &self.hero {
             FontSample::new(format!("{}: Aa", self.title), "Aa", HeldFace::sample(Some(face)), HERO_POINTS).show(ui);
@@ -756,11 +794,15 @@ impl Sheet {
                     Kind::SystemFonts => &words.updating_system_fonts,
                 };
                 progress(ui, env, words, what, run.fraction);
-                let cancel = Button::new(words.cancel.clone()).id(cancel_id).description(words.cancel_download.as_str()).variant(Variant::SECONDARY);
-                if let Some(id) = run.cancel
-                    && clicked(&cancel.show(ui))
-                {
-                    todo.push(Do::Cancel(id));
+                if let Some(id) = run.cancel {
+                    let cancel = Button::new(words.cancel.clone())
+                        .id(cancel_focus.header_id)
+                        .description(words.cancel_download.as_str())
+                        .variant(Variant::SECONDARY)
+                        .show(ui);
+                    if cancel_focus.pressed(&cancel, id) {
+                        todo.push(Do::Cancel(id));
+                    }
                 }
                 return;
             }
@@ -838,9 +880,8 @@ impl Sheet {
         out.chosen.map(Some).or_else(|| out.activated.then_some(None))
     }
 
-    /// The styles, the axis sliders of each variable file under its name, the facts, the languages and the licence.
-    fn body(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, points: f32, axes: &mut HashMap<String, AxisValues>, todo: &mut Vec<Do>) {
-        self.styles(ui, env, words, points, todo);
+    /// The axis sliders of each variable file under its name, the facts, the languages and the licence.
+    fn body(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, axes: &mut HashMap<String, AxisValues>, todo: &mut Vec<Do>) {
         for file in &self.axes {
             Text::new(file.label.clone()).shade(Shade::Faint).show(ui);
             let values = axes.entry(file.sha256.clone()).or_default();
@@ -850,7 +891,7 @@ impl Sheet {
         self.licence(ui, words, todo);
     }
 
-    fn styles(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, points: f32, todo: &mut Vec<Do>) {
+    fn styles(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, points: f32, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
         let total = self.lines.iter().filter(|line| !line.sliders).count();
         let installed = self.lines.iter().filter(|line| line.face.as_ref().is_some_and(HeldFace::installed)).count();
         let count = env.format().integer(total as u64);
@@ -862,7 +903,7 @@ impl Sheet {
             let line = &self.lines[*key];
             let selected = line.stock_selection || matches!(&line.face, Some(HeldFace::Local { .. }));
             let sample = text.selected.filter(|_| selected).unwrap_or(text.ordinary);
-            StyleRow::new(line, &self.title, sample, points, words)
+            StyleRow::new(line, &self.title, sample, points, words, cancel_focus)
         });
         for event in out.events {
             let CollectionEvent::Item(key, pressed) = event else { continue };

@@ -806,7 +806,7 @@ fn an_injected_install_is_kept_private_by_a_store_without_os_fonts() {
     let files = HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())]);
     let automation = Arc::new(FakeStore::new(&dir, files).without_os_fonts());
     automation.allow_downloads(true).unwrap();
-    let store = Arc::new(FakeStore::new(dir, HashMap::new()).with_automation_store(automation.clone()));
+    let store = Arc::new(FakeStore::new(dir, HashMap::new()).without_os_fonts().with_automation_store(automation.clone()));
     let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
     rig.allow();
     rig.open("Hack");
@@ -2430,11 +2430,16 @@ fn an_install_cannot_be_canceled_while_writing_store_files() {
 
 #[trial]
 fn the_sheet_moves_focus_from_cancel_when_installation_starts_writing() {
+    check_cancel_focus("cancel-focus-during-write", "Install all");
+    check_cancel_focus("row-cancel-focus-during-write", "Install");
+}
+
+fn check_cancel_focus(name: &str, install: &str) {
     let deferred = Arc::new(Deferred::default());
-    let mut rig = setup_jobs("cancel-focus-during-write", Arc::new(MemorySections::default()), deferred.clone());
+    let mut rig = setup_jobs(name, Arc::new(MemorySections::default()), deferred.clone());
     rig.allow();
     rig.open("Hack");
-    rig.click_in_sheet("Install all");
+    rig.click_in_sheet(install);
     let cancel = rig.sheet_button("Cancel");
     rig.fx.access(AccessActionKind::Focus, &cancel).settle();
     assert_eq!(rig.fx.tree().focused_key(), cancel.node);
@@ -2458,7 +2463,7 @@ fn the_sheet_moves_focus_from_cancel_when_installation_starts_writing() {
         released.recv_timeout(HANG).expect("the trial releases the write");
     });
 
-    rig.click_in_sheet("Install all");
+    rig.click_in_sheet(install);
     let cancel = rig.sheet_button("Cancel");
     rig.fx.access(AccessActionKind::Focus, &cancel).settle();
     assert_eq!(rig.fx.tree().focused_key(), cancel.node);
@@ -2477,14 +2482,17 @@ fn the_sheet_moves_focus_from_cancel_when_installation_starts_writing() {
     assert_ne!(focused, cancel.node);
     assert!(controls.contains(&focused), "focus moves to a control that was already shown");
     assert!(std::iter::successors(tree.parent_of_key(focused), |node| tree.parent_of_key(*node)).any(|node| node == sheet.node));
-    let status = rig
-        .fx
-        .texts()
-        .iter()
-        .find(|text| sheet.rect.contains(text.rect.center()) && text.text.starts_with("Installing"))
-        .expect("the sheet shows install progress");
     let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
-    assert_eq!(announcements.iter().filter(|text| text.trim_end_matches('\u{200b}') == status.text.as_str()).count(), 1);
+    assert_eq!(announcements.iter().filter(|text| text.starts_with("Installing")).count(), 1);
+    if install == "Install all" {
+        let status = rig
+            .fx
+            .texts()
+            .iter()
+            .find(|text| sheet.rect.contains(text.rect.center()) && text.text.starts_with("Installing"))
+            .expect("the sheet shows install progress");
+        assert!(announcements.iter().any(|text| text.trim_end_matches('\u{200b}') == status.text.as_str()));
+    }
 
     rig.fx.settle();
     let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
@@ -2517,6 +2525,54 @@ fn an_install_cannot_be_canceled_while_copying_to_the_os_font_folder() {
     assert!(!can_cancel, "the install cannot be canceled during the copy");
     rig.fx.settle();
     assert!(rig.has_installed("Hack"));
+}
+
+#[trial]
+fn the_focus_follows_a_pending_style_when_another_one_is_installed() {
+    let deferred = Arc::new(Deferred::default());
+    let root = root("cancel-focus-follows-row");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let files = HashMap::from([
+        ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+        ("ofl/varia/Varia[wght].ttf".to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+    ]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia"))));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+    rig.allow();
+    rig.open("Varia");
+    // The italic's file, then the upright one's.
+    rig.click_in_sheet("Install");
+    rig.click_in_sheet("Install");
+
+    let (writing, started) = mpsc::channel();
+    let (release_write, write_released) = mpsc::channel();
+    rig.store.before_next_write(move || {
+        writing.send(()).unwrap();
+        write_released.recv_timeout(HANG).expect("the trial releases the italic");
+    });
+    let runner = std::thread::spawn(deferred.runner());
+    started.recv_timeout(HANG).expect("the italic reached its write");
+    rig.fx.settle();
+    let cancel = rig.sheet_button("Cancel");
+    rig.fx.access(AccessActionKind::Focus, &cancel).settle();
+    assert_eq!(rig.fx.tree().focused_key(), cancel.node);
+
+    let (downloading, started) = mpsc::channel();
+    let (release_download, download_released) = mpsc::channel();
+    rig.store.fail_next_with(move || {
+        downloading.send(()).unwrap();
+        download_released.recv_timeout(HANG).expect("the trial releases the upright style");
+        "Download failed".into()
+    });
+    release_write.send(()).unwrap();
+    started.recv_timeout(HANG).expect("the italic is installed and the upright style downloads");
+    rig.fx.settle();
+    let moved = rig.sheet_button("Cancel");
+    assert_ne!(moved.node, cancel.node, "the installed style is listed before the pending one");
+    assert_eq!(rig.fx.tree().focused_key(), moved.node);
+    release_download.send(()).unwrap();
+    runner.join().unwrap();
 }
 
 /// Browse and Installed cards and style rows cancel style downloads. The sheet header cancels the whole family.

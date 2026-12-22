@@ -14,7 +14,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, StyleCx, TextLook, TypeRole, Variant};
 use egui::{Pos2, Rect, Response, Vec2};
 
-use super::DetailsWords;
+use super::{CancelFocus, DetailsWords};
 use crate::FaceInfo;
 use crate::axes::AxisValues;
 use crate::panel::jobs::Kind;
@@ -219,6 +219,7 @@ pub(super) struct StyleRow<'r> {
     sample: &'r str,
     points: f32,
     words: &'r DetailsWords,
+    cancel_focus: &'r CancelFocus,
     pressed: Option<Pressed>,
     /// The pieces at the end with their widths, in reading order, measured in the pass's measure step and read by its
     /// paint.
@@ -229,8 +230,15 @@ pub(super) struct StyleRow<'r> {
 
 impl<'r> StyleRow<'r> {
     /// The row of `line`, a style of `family`, with the sample `sample` at `points`.
-    pub(super) fn new(line: &'r StyleLine, family: &'r str, sample: &'r str, points: f32, words: &'r DetailsWords) -> Self {
-        StyleRow { common: Common::new(), line, family, sample, points, words, pressed: None, pieces: Vec::new(), under: Vec::new() }
+    pub(super) fn new(
+        line: &'r StyleLine,
+        family: &'r str,
+        sample: &'r str,
+        points: f32,
+        words: &'r DetailsWords,
+        cancel_focus: &'r CancelFocus,
+    ) -> Self {
+        StyleRow { common: Common::new(), line, family, sample, points, words, cancel_focus, pressed: None, pieces: Vec::new(), under: Vec::new() }
             .label(line.label.clone())
     }
 
@@ -372,7 +380,10 @@ impl Component for StyleRow<'_> {
                 Piece::Apply => clicked(&ui.child(id, slot, self.apply_button())).then_some(Pressed::Apply),
                 Piece::Install => action(ui.child(id, slot, self.install_button())),
                 Piece::Remove => action(ui.child(id, slot, self.remove_button())),
-                Piece::Cancel => action(ui.child(id, slot, self.cancel_button())),
+                Piece::Cancel => {
+                    let Action::Downloading(job, _) = self.line.action else { continue };
+                    self.cancel_focus.pressed(&ui.child(id, slot, self.cancel_button()), job).then_some(Pressed::Action)
+                }
                 Piece::Progress => {
                     ui.child(id, slot, self.progress());
                     None

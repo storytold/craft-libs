@@ -3,10 +3,10 @@
 use craft_ui::contract::ShowCollection as _;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
-use egui::Ui;
+use egui::{Id, Ui};
 
 use super::rows::{Action, Lines, StyleLine, StyleList, StyleRow};
-use super::{DetailsSheet, DetailsWords};
+use super::{CancelFocus, DetailsSheet, DetailsWords};
 use crate::panel::app::Detail;
 use crate::panel::faces::Owner;
 use crate::panel::fixtures::{SharedPanel, VARIABLE, story_catalog, story_panel};
@@ -59,8 +59,9 @@ fn list(ui: &mut Ui, count: usize) -> StoryOutput {
 fn list_of(ui: &mut Ui, lines: &[StyleLine], sample: &str) -> StoryOutput {
     let words = Env::of(ui).words::<DetailsWords>();
     let source = Lines(lines);
+    let cancels = CancelFocus::new(Id::NULL);
     StyleList::new("Styles", words.no_styles.clone())
-        .show_items(ui, &source, &mut |key, _| StyleRow::new(&lines[*key], "Hack", sample, POINTS, &words))
+        .show_items(ui, &source, &mut |key, _| StyleRow::new(&lines[*key], "Hack", sample, POINTS, &words, &cancels))
         .into()
 }
 
@@ -105,5 +106,6 @@ fn style_row_apply(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 fn row(ui: &mut Ui, line: &StyleLine) -> StoryOutput {
     let words = Env::of(ui).words::<DetailsWords>();
-    show_as_only_item(ui, StyleRow::new(line, "Hack", PANGRAM, POINTS, &words)).into()
+    let cancels = CancelFocus::new(Id::NULL);
+    show_as_only_item(ui, StyleRow::new(line, "Hack", PANGRAM, POINTS, &words, &cancels)).into()
 }

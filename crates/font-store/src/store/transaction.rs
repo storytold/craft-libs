@@ -124,6 +124,10 @@ impl FontStore {
             }
             return Err(error);
         }
+        // Committed removals can be swept like install stages if cleanup is interrupted.
+        if let Ok(cleanup) = Stage::new(&self.dir) {
+            let _ = std::fs::rename(&stage.dir, cleanup.dir.join("removal"));
+        }
         Ok(())
     }
 
