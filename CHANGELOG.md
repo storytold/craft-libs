@@ -9,6 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ReadOptions::max_package_bytes` lets `read_with` callers override the decompressed total budget for a `.docx`
   package (for example `Some(2 << 30)` for long manuscripts with many EMF figures, wordcraft#11409), while keeping the
   shared default (`MAX_PACKAGE` / `MAX_TOTAL`) bounded at 512 MiB.
+- Breaking: code that builds `ReadOptions` with an exhaustive struct literal must add `max_package_bytes: None` or
+  `..Default::default()`.
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 

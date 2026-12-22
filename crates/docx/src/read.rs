@@ -145,10 +145,13 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocxError> {
     read_package(bytes, &ReadOptions::default())
 }
 
+fn effective_package_budget(opts: &ReadOptions) -> u64 {
+    opts.max_package_bytes.unwrap_or(crate::package::MAX_PACKAGE).min(craft_wordmodel::para::FileOrderScan::MAX_SOURCE_BYTES)
+}
+
 /// [`read`] for bytes known not to be an encrypted package, with caller-supplied options.
 pub(crate) fn read_package(bytes: &[u8], opts: &ReadOptions) -> Result<Document, DocxError> {
-    let max_total = opts.max_package_bytes.unwrap_or(crate::package::MAX_PACKAGE).min(craft_wordmodel::para::FileOrderScan::MAX_SOURCE_BYTES);
-    read_opened(&Package::open_limited(bytes, crate::package::MAX_PART, max_total)?, opts.chunks)
+    read_opened(&Package::open_limited(bytes, crate::package::MAX_PART, effective_package_budget(opts))?, opts.chunks)
 }
 
 /// Read a package whose parts are already unpacked (from a zip, a Flat OPC file or a converted
@@ -500,4 +503,19 @@ fn keep_glued_ids(doc: &mut Document, glued: &HashSet<u32>) {
         InlineObject::Group { children, .. } => children.iter_mut().for_each(|c| clear(&mut c.obj)),
         o => clear(o),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_package_budget_uses_default_and_clamps_to_scan_ceiling() {
+        assert_eq!(effective_package_budget(&ReadOptions::default()), crate::package::MAX_PACKAGE);
+        assert_eq!(effective_package_budget(&ReadOptions { max_package_bytes: Some(1024), ..Default::default() }), 1024);
+        assert_eq!(
+            effective_package_budget(&ReadOptions { max_package_bytes: Some(u64::MAX), ..Default::default() }),
+            craft_wordmodel::para::FileOrderScan::MAX_SOURCE_BYTES,
+        );
+    }
 }
