@@ -776,6 +776,32 @@ fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
     assert!(beyond.by_label(WHY).is_some());
 }
 
+/// A sheet's name is the drawing's accessible name in every view, by itself; the description still says what does not fit.
+/// Without one the drawing keeps the dialog's name for it.
+#[trial]
+fn a_sheet_names_its_drawing_in_every_view() {
+    const PLAIN: &str = "Print preview image";
+    const NAMED: &str = "Preview: sheet 2 of 5";
+    for view in [PrintPreviewView::Standard, PrintPreviewView::Text, PrintPreviewView::Paper] {
+        for (name, shown, absent) in [(None, PLAIN, NAMED), (Some(NAMED), NAMED, PLAIN)] {
+            let mut settings = Settings::default();
+            let mut fields = DialogFields::default();
+            let mut fixture = Fixture::new(move |ui| {
+                let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into());
+                let sheet = sheet.overflow(vec![Rect::from_min_max(pos2(500.0, 100.0), pos2(900.0, 300.0))]);
+                let sheet = if let Some(name) = name { sheet.name(name) } else { sheet };
+                let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+                let _ = dialog.sheet(&sheet).preview_view(Bind::given(view)).show(ui);
+            });
+            fixture.room(Vec2::new(1400.0, 1000.0));
+            fixture.settle();
+            let drawing = fixture.by_label(shown).unwrap_or_else(|| panic!("{view:?}: the drawing is named {shown}"));
+            assert!(fixture.by_label(absent).is_none(), "{view:?}: and not {absent}");
+            assert_eq!(fixture.tree().description_of(drawing.node), Some("Does not fit the paper"), "{view:?}, {shown}");
+        }
+    }
+}
+
 /// The lists of the Text and Paper views read from the right in a right-to-left interface; the drawing of the paper does
 /// not turn: its height stands at the left either way.
 #[trial]

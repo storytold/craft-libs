@@ -8,7 +8,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `PrintSheet` marks what does not fit (`overflow`, with the text "Does not fit the paper", or "Outside the printable
   area" when all of it lies on the paper), slug areas (`slugs`) and the band outside the printable area
-  (`hatch_unprintable`), and `announce` reads a change out once.
+  (`hatch_unprintable`), `announce` reads a change out once, and `name` sets the accessible name of the drawing.
 - `preview_view` on `PrintDialog` and `HostedPrint` adds a control over the preview's views: Standard, Text (the sheet's
   `rows`) and Paper (dimensions in the sheet's `dimension_unit`, with its `paper_rows` under them). A click on the drawing shows the next view.
 - `PrintPreview` is public, for a dialog of the app's own. `PrintMode::Settings` shows the sections with OK and Cancel only.

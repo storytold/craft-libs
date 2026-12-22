@@ -233,6 +233,8 @@ pub struct PrintSheet {
     dimension_unit: UnitKind,
     /// What to read out.
     announce: Option<Label>,
+    /// The accessible name of the drawing.
+    name: Option<Label>,
 }
 
 /// The `areas` whose place is known: one with a coordinate that is no number is left out, before any arithmetic on it. An
@@ -299,6 +301,7 @@ impl PrintSheet {
             paper_rows: Vec::new(),
             dimension_unit: UnitKind::Points,
             announce: None,
+            name: None,
         }
     }
 
@@ -432,6 +435,15 @@ impl PrintSheet {
     #[must_use]
     pub fn dimension_unit(mut self, unit: UnitKind) -> Self {
         self.dimension_unit = unit;
+        self
+    }
+
+    /// The accessible name of the preview for this sheet, in every view ("Preview: sheet 2 of 5"), in place of the
+    /// preview's label, which the print dialog sets to "Print preview image". It is used as given: what does not fit stays
+    /// in the accessible description ([`overflow`](PrintSheet::overflow)).
+    #[must_use]
+    pub fn name(mut self, name: impl Into<Label>) -> Self {
+        self.name = Some(name.into());
         self
     }
 
@@ -1111,6 +1123,9 @@ impl Component for PrintPreview<'_> {
     /// text of the Text and Paper views.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<PrintDialogWords>();
+        if let Some(name) = &self.sheet.name {
+            access.name(Name::Text(cx.env.resolve(name).as_str().to_owned()));
+        }
         if let Some(text) = self.description(&words, &cx.env) {
             access.description(text);
         }
