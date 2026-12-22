@@ -35,7 +35,8 @@ pub enum DocumentTabHeight {
     /// The theme's document tab height.
     #[default]
     Standard,
-    /// One tight gap shorter, with room for the title and close icon.
+    /// Targets one tight gap shorter than Standard, while keeping room for the title, close icon and any underline.
+    /// Large interface text can require the standard height or more to keep all three visible.
     Compact,
 }
 
