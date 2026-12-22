@@ -317,7 +317,7 @@ fn stack(spec: &FaceSpec<'_>, sides: (f32, f32), gap: f32, lines: &[Vec2], area:
 
 /// The sizes of a stacked face's `lines` as `measure` takes them: at their readable least for `Proposal::Min`, else
 /// laid out in `room` (`line_room`).
-fn stacked_sizes<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, lines: &[TextRun<'_>], room: f32, side: f32) -> Vec<Vec2> {
+fn stacked_sizes<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, lines: &[TextRun<'_>], room: f32, (side, gap): (f32, f32)) -> Vec<Vec2> {
     let count = lines.len();
     lines
         .iter()
@@ -326,7 +326,7 @@ fn stacked_sizes<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, lines
             if cx.proposal == Proposal::Min {
                 cx.least(run).size()
             } else {
-                cx.layout_at(run, line_room(spec, i + 1 == count, room, side, cx.gap())).size()
+                cx.layout_at(run, line_room(spec, i + 1 == count, room, side, gap)).size()
             }
         })
         .collect()
@@ -622,7 +622,7 @@ pub(crate) fn measure_spaced<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpe
         let side = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon_side);
         let lead_side = stacked_side(cx.tokens, cx.icon(), cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>());
         let lines = spec.lines(one_line_chars(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()));
-        let sizes = stacked_sizes(cx, spec, &lines, cx.room.unwrap_or(f32::INFINITY), side);
+        let sizes = stacked_sizes(cx, spec, &lines, cx.room.unwrap_or(f32::INFINITY), (side, gap));
         let size = stack(spec, (lead_side, side), gap, &sizes, Rect::ZERO, false, false).size;
         // Room for the lines the place keeps (`stacked_lines`) under the icon, whatever the label's own count.
         let keep = stacked_lines(cx.env.get::<ControlPlace>());
@@ -630,6 +630,7 @@ pub(crate) fn measure_spaced<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpe
             return size;
         }
         let line = cx.layout_at(&spec.line("Ag", None), f32::INFINITY).size().y;
+        // The style's own gap, not `gap`: a face without a label keeps the lines' room and nothing between it and its icon.
         let icon = if spec.leads() { lead_side + cx.gap() } else { 0.0 };
         return Vec2::new(size.x, size.y.max(icon + keep as f32 * line.max(if spec.trail.is_some() { side } else { 0.0 })));
     }

@@ -653,7 +653,9 @@ fn an_icon_only_toggle_has_room_for_its_trailing_icon() {
                 Arrangement::Stacked => (shown.height(), cx.tokens.size.icon.lg + cx.control().gap + cx.glyph()),
                 _ => (shown.width(), 2.0 * cx.glyph() + cx.control().gap),
             });
-            assert!(room + 0.5 >= wanted, "{density:?}, {place:?}, {arrangement:?}: {room} for {wanted}");
+            // A stacked face in a ribbon also keeps the room of its label's lines.
+            let roomier = place == ControlPlace::Ribbon && arrangement == Arrangement::Stacked;
+            assert!(room + 0.5 >= wanted && (roomier || room <= wanted + 0.5), "{density:?}, {place:?}, {arrangement:?}: {room} for {wanted}");
         }
     }
 }
