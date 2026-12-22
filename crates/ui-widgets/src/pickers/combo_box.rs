@@ -336,7 +336,10 @@ impl Component for ComboBox<'_> {
             }
         }
         if let Some(value) = picked.and_then(|key| options.get(key)).and_then(Entry::value) {
-            cx.memory::<Typing>().keyed = None;
+            let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
+            let typing = cx.memory::<Typing>();
+            typing.keyed = None;
+            typing.draft = draft;
             self.end_preview(cx);
             cx.set(value.clone());
             popup.close(cx);

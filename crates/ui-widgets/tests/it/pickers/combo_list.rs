@@ -119,54 +119,84 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
 }
 
-/// Typing a prefix that matches a listed option and pressing Enter commits the typed text rather than the first
-/// filtered row; moving with Down selects a row for Enter to pick, and clicking a filtered row picks it too.
-#[trial]
-fn enter_commits_typed_text_even_when_filtered_list_matches() {
+fn on_commit_combo(
+    label: &'static str,
+    initial: &str,
+    items: &[&'static str],
+) -> (Fixture, std::rc::Rc<std::cell::RefCell<String>>, std::rc::Rc<std::cell::Cell<u32>>, std::rc::Rc<std::cell::Cell<u32>>) {
     use craft_behavior::{EditEvent, EditPolicy};
     use craft_ui::contract::Bind;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    let committed = Rc::new(RefCell::new("12".to_owned()));
-    let shown_committed = committed.clone();
-    let options: Vec<Entry<String>> = ["48", "12", "10.5", "10"].into_iter().map(|s| Entry::new(s.to_owned(), s)).collect();
+    let committed = Rc::new(RefCell::new(initial.to_owned()));
+    let commits = Rc::new(Cell::new(0_u32));
+    let submits = Rc::new(Cell::new(0_u32));
+    let (shown_committed, shown_commits, shown_submits) = (committed.clone(), commits.clone(), submits.clone());
+    let options: Vec<Entry<String>> = items.iter().map(|s| Entry::new((*s).to_owned(), *s)).collect();
     let mut fixture = Fixture::new(move |ui| {
         let mut text = shown_committed.borrow().clone();
-        let out = ComboBox::new("Font Size", Bind::bound(&mut text).policy(EditPolicy::OnCommit), &options).show(ui);
+        let out = ComboBox::new(label, Bind::bound(&mut text).policy(EditPolicy::OnCommit), &options).show(ui);
+        if out.edit.submitted {
+            shown_submits.set(shown_submits.get() + 1);
+        }
         if out.edit.submitted || out.edit.events.iter().any(|e| matches!(e, EditEvent::Set { .. })) {
+            shown_commits.set(shown_commits.get() + 1);
             *shown_committed.borrow_mut() = text;
         }
     });
     fixture.settle();
+    (fixture, committed, commits, submits)
+}
+
+/// Typing a prefix that matches a listed option and pressing Enter commits the typed text rather than the first
+/// filtered row; moving with Down selects a row for Enter to pick, and clicking a filtered row picks it too.
+#[trial]
+fn enter_commits_typed_text_even_when_filtered_list_matches() {
+    let items = ["48", "12", "10.5", "10"];
+    let (mut fixture, committed, commits, submits) = on_commit_combo("Font Size", "12", &items);
     let field = fixture.by_label("Font Size").expect("the combo field");
     fixture.click(&field);
     fixture.key(Key::A, Modifiers::COMMAND).type_text("4").settle();
     assert!(list_open(&mut fixture), "typing '4' opens the filtered list");
+    assert_eq!(commits.get(), 0, "typing alone does not commit");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(submits.get(), 1, "Enter performs one submit");
+    assert_eq!(commits.get(), 1, "Enter performs one commit");
     assert_eq!(&*committed.borrow(), "4", "Enter commits the typed '4', not '48'");
 
     fixture.key(Key::A, Modifiers::COMMAND).type_text("1").settle();
     assert!(list_open(&mut fixture), "typing '1' opens the filtered list");
     fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Down + Enter closes the list");
+    assert_eq!(commits.get(), 2, "Down + Enter performs one new commit");
     assert_eq!(&*committed.borrow(), "12", "Down + Enter picks the first matching row");
-
-    let released = |key| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
-    // Down and Enter in one input batch pick the row Down moved to, as they do in separate passes.
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("1").settle();
-    assert!(list_open(&mut fixture), "typing '1' opens the filtered list again");
-    fixture
-        .frame(vec![input::key_press(Key::ArrowDown, Modifiers::NONE), released(Key::ArrowDown), input::key_press(Key::Enter, Modifiers::NONE)])
-        .frame(vec![released(Key::Enter)])
-        .settle();
-    assert_eq!(&*committed.borrow(), "12", "Down + Enter in one batch picks the first matching row");
 
     fixture.key(Key::A, Modifiers::COMMAND).type_text("4").settle();
     let row = fixture.by_label("48").expect("the filtered 48 row");
     fixture.click(&row);
     fixture.settle();
+    assert!(!list_open(&mut fixture), "clicking a filtered row closes the list");
+    assert_eq!(commits.get(), 3, "clicking a filtered row performs one new commit");
     assert_eq!(&*committed.borrow(), "48", "clicking a filtered row picks it");
+
+    let released = |key| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    // Down and Enter in one input batch pick the row Down moved to, as they do in separate passes.
+    let (mut fixture, committed, commits, _) = on_commit_combo("Font Size", "48", &items);
+    let field = fixture.by_label("Font Size").expect("the combo field");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("1").settle();
+    assert!(list_open(&mut fixture), "typing '1' opens the filtered list again");
+    assert_eq!(commits.get(), 0, "typing alone does not commit");
+    assert_ne!(&*committed.borrow(), "12", "batched case starts from a different committed value");
+    fixture
+        .frame(vec![input::key_press(Key::ArrowDown, Modifiers::NONE), released(Key::ArrowDown), input::key_press(Key::Enter, Modifiers::NONE)])
+        .frame(vec![released(Key::Enter)])
+        .settle();
+    assert!(!list_open(&mut fixture), "Down + Enter in one batch closes the list");
+    assert_eq!(commits.get(), 1, "Down + Enter in one batch performs one new commit");
+    assert_eq!(&*committed.borrow(), "12", "Down + Enter in one batch picks the first matching row");
 }
 
 /// Tab in a filtered list completes the first match while no row is active, and the row Down moved to otherwise, also
@@ -204,16 +234,33 @@ fn tab_completes_the_first_match_of_a_filtered_list() {
     assert_eq!(font(&mut fixture), second, "and completes the row the moves reached, not the first match");
 
     // An Enter in the same input batch comes after the completion, so it submits the completed text.
+    let typed_on_commit = |text: &str| {
+        let (mut fixture, committed, commits, submits) = on_commit_combo("Font", "Arial", &FAMILIES);
+        let field = fixture.by_label("Font").expect("the combo field");
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).settle();
+        assert!(list_open(&mut fixture), "typing {text:?} opens the filtered list");
+        assert_eq!(commits.get(), 0, "typing {text:?} alone does not commit");
+        assert_eq!(submits.get(), 0, "typing {text:?} alone does not submit");
+        assert_eq!(&*committed.borrow(), "Arial", "typing {text:?} alone keeps the initial committed value");
+        (fixture, committed, submits)
+    };
     let press = |key| [input::key_press(key, Modifiers::NONE), craft_ui::testing::focus::key_release(key, Modifiers::NONE)];
-    let mut fixture = typed("Ga");
+    let (mut fixture, committed, submits) = typed_on_commit("Ga");
     fixture.frame([press(Key::Tab), press(Key::Enter)].into_iter().flatten().collect()).settle();
-    assert_eq!(font(&mut fixture), "Garamond", "Tab + Enter in one batch completes the first match");
-    let mut fixture = typed("G");
+    assert!(!list_open(&mut fixture), "Tab + Enter in one batch closes the list");
+    assert_eq!(submits.get(), 1, "Tab + Enter in one batch performs one submit");
+    assert_eq!(&*committed.borrow(), "Garamond", "Tab + Enter in one batch submits the first match");
+    let (mut fixture, committed, submits) = typed_on_commit("G");
     fixture.frame([press(Key::ArrowDown), press(Key::ArrowDown), press(Key::Tab), press(Key::Enter)].into_iter().flatten().collect()).settle();
-    assert_eq!(font(&mut fixture), second, "Down, Down, Tab + Enter in one batch completes the row the moves reached");
-    let mut fixture = typed("Ga");
+    assert!(!list_open(&mut fixture), "Down, Down, Tab + Enter in one batch closes the list");
+    assert_eq!(submits.get(), 1, "Down, Down, Tab + Enter in one batch performs one submit");
+    assert_eq!(&*committed.borrow(), &second, "Down, Down, Tab + Enter in one batch submits the row the moves reached");
+    let (mut fixture, committed, submits) = typed_on_commit("Ga");
     fixture.frame(press(Key::Enter).into_iter().collect()).settle();
-    assert_eq!(font(&mut fixture), "Ga", "Enter alone submits the typed text");
+    assert!(!list_open(&mut fixture), "Enter alone closes the list");
+    assert_eq!(submits.get(), 1, "Enter alone performs one submit");
+    assert_eq!(&*committed.borrow(), "Ga", "Enter alone submits the typed text");
 }
 
 /// A combo reused for a second object with the same text drops the first object's typed draft, or the option its
