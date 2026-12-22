@@ -2771,3 +2771,49 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// A numbered list goes on after other text, a sublist's end or a table, and in a table cell, but
+/// every `<ol>` started at 1 again. The same goes for headings numbered as one list.
+#[test]
+fn a_numbered_list_counts_on_after_other_text() {
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    let (one, other) = (numbering.add_list(craft_wordmodel::ListKind::Numbered), numbering.add_list(craft_wordmodel::ListKind::Numbered));
+    let para = |text: &str, at: Option<(u32, u8)>| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = at.map(|(num, level)| craft_wordmodel::props::NumRef { num, level });
+        craft_wordmodel::para_block(p)
+    };
+    let mut table = craft_wordmodel::Table::new(1, 1, 200.0);
+    table.rows[0].cells[0].blocks = vec![para("in a cell", Some((one, 0)))];
+    d.body = vec![
+        para("first", Some((one, 0))),
+        para("second", Some((one, 0))),
+        para("inner", Some((one, 1))),
+        para("text", None),
+        para("inner two", Some((one, 1))),
+        para("third", Some((one, 0))),
+        std::sync::Arc::new(craft_wordmodel::Block::Table(table)),
+        para("fifth", Some((one, 0))),
+        para("inner again", Some((one, 1))),
+        para("other", Some((other, 0))),
+    ];
+    let html = export(&d);
+    // The number an item shows, as a browser counts: each `<ol>` from its start.
+    let shown = |text: &str| -> usize {
+        let before = &html[..html.find(&format!("<li>{text}<")).unwrap_or_else(|| panic!("no {text:?}: {html}"))];
+        let mut open: Vec<usize> = Vec::new();
+        for tag in before.split('<').chain(["li>"]) {
+            if let Some(attrs) = tag.strip_prefix("ol") {
+                open.push(attrs.split('"').nth(1).map_or(1, |start| start.parse().unwrap()));
+            } else if tag.starts_with("/ol>") {
+                open.pop();
+            } else if tag.starts_with("li>") {
+                *open.last_mut().unwrap() += 1;
+            }
+        }
+        open.last().unwrap() - 1
+    };
+    let numbers = ["first", "second", "inner", "inner two", "third", "in a cell", "fifth", "inner again", "other"].map(shown);
+    assert_eq!(numbers, [1, 2, 1, 2, 3, 4, 5, 1, 1], "{html}");
+}

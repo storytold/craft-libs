@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-html: a numbered list keeps counting after other text
+
+- Export and copy: a numbered list that goes on after a paragraph, a table or a sublist started at 1 again. Its `<ol>` now has the `start` it goes on from. Headings numbered as one list count on too.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

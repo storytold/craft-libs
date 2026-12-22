@@ -384,7 +384,7 @@ fn para_html(p: &Para, spacing: Option<&Spacing>) -> String {
 }
 
 /// Render an HTML table element, emitting `<colgroup>` column widths and cell attributes.
-fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
+fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool, counts: &mut ListCounts) {
     out.push_str("<table style=\"border-collapse:collapse\">\n");
     if !t.widths.is_empty() {
         out.push_str("<colgroup>\n");
@@ -500,7 +500,7 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
                 Some(p) => out.push_str(&inlines_html(&p.inlines)),
                 None => {
                     out.push('\n');
-                    blocks_html(&c.blocks, out, depth + 1, spaced);
+                    blocks_html(&c.blocks, out, depth + 1, spaced, counts);
                 }
             }
             out.push_str(&format!("</{tag}>"));
@@ -512,13 +512,35 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
 
 /// Append `blocks` as HTML. With `spaced`, plain paragraphs and headings write their own spacing
 /// and indents (for a fragment, which has no style sheet). List items, code and quotes don't.
-fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) {
+/// The number each list of the document last showed at each level (0: none yet), by
+/// [`ListInfo::list`](model::ListInfo::list).
+type ListCounts = std::collections::HashMap<u32, [u32; 9]>;
+
+/// The numbers the levels of `li`'s list show at `li`, counting it: one more than its level's
+/// last, also after other text. A list the source gives no identity starts where it opens.
+fn item_numbers(li: model::ListInfo, counts: &mut ListCounts) -> [u32; 9] {
+    let mut unknown = [0; 9];
+    let numbers = if li.list == 0 { &mut unknown } else { counts.entry(li.list).or_default() };
+    let level = usize::from(li.level.min(8));
+    for (i, n) in numbers.iter_mut().enumerate().skip(level) {
+        *n = if i > level {
+            0
+        } else if *n == 0 {
+            li.start.max(1)
+        } else {
+            n.saturating_add(1)
+        };
+    }
+    *numbers
+}
+
+fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool, counts: &mut ListCounts) {
     let mut i = 0;
     while let Some(b) = blocks.get(i) {
         match b {
             FBlock::Table(t) => {
                 if depth < model::MAX_DEPTH {
-                    table_html(t, out, depth, spaced);
+                    table_html(t, out, depth, spaced, counts);
                 }
                 i += 1;
             }
@@ -542,6 +564,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         continue;
                     };
                     let lv = li.level.min(8) as usize;
+                    let numbers = item_numbers(li, counts);
                     while stack.len() > lv + 1 {
                         close_list(&mut stack, out);
                     }
@@ -555,10 +578,12 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                             out.push_str("<li>");
                             top.2 = true;
                         }
-                        out.push_str(&match li.ordered {
-                            true if li.start > 1 => format!("<ol start=\"{}\">", li.start),
-                            true => "<ol>".into(),
-                            false => "<ul>".into(),
+                        // A list opened again only to nest this item's goes on from the item
+                        // this one is in.
+                        out.push_str(&match (li.ordered, numbers.get(stack.len())) {
+                            (true, Some(start @ 2..)) => format!("<ol start=\"{start}\">"),
+                            (true, _) => "<ol>".into(),
+                            (false, _) => "<ul>".into(),
                         });
                         stack.push((li.ordered, li.list, false));
                     }
@@ -644,7 +669,7 @@ pub fn export_fragment(doc: &Document) -> String {
         model::FlowOpts { paras: true, highlights: true, cell_paragraph_margins: true, lists: true, numbered_headings: true, ..Default::default() },
     );
     let mut out = String::from("<meta charset=\"utf-8\">");
-    blocks_html(&flow.blocks, &mut out, 0, true);
+    blocks_html(&flow.blocks, &mut out, 0, true, &mut ListCounts::new());
     out
 }
 
@@ -665,7 +690,7 @@ pub fn export_flow(flow: &Flow, lang: &str) -> String {
          table{border-collapse:collapse;margin:0.5em 0}\nblockquote{margin:0.5em 2em;font-style:italic;color:#404040}\n\
          pre{background:#f5f5f5;padding:0.5em;font-family:'Courier New',monospace;font-size:10pt}\n</style>\n</head>\n<body>\n",
     );
-    blocks_html(&flow.blocks, &mut out, 0, false);
+    blocks_html(&flow.blocks, &mut out, 0, false, &mut ListCounts::new());
     out.push_str("</body>\n</html>\n");
     out
 }
