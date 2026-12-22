@@ -548,6 +548,43 @@ fn past_the_cap_on_added_styles_a_paragraph_reads_as_without_contextual_spacing(
     assert!(model::Dropped::Styles.reported(), "the rest is logged");
 }
 
+/// An import of `body` after a file has used all but `left` of the styles that an import adds.
+fn import_near_the_cap(left: usize, body: &str) -> Document {
+    let n = parse::MAX_ADDED_STYLES - left;
+    let sheet: String = (1..=n).map(|i| format!("{{\\s{i} Style {i};}}")).collect();
+    let used: String = (1..=n).map(|i| format!("\\pard\\s{i}\\contextualspace Text\\par\n")).collect();
+    let rtf = format!("{{\\rtf1\\ansi{{\\stylesheet{sheet}{{\\s4001 heading 1;}}{{\\s4002 Chapter;}}{{\\s4003 Title;}}}}\n{used}{body}}}");
+    import(rtf.as_bytes()).unwrap()
+}
+
+#[test]
+fn past_the_cap_on_added_styles_an_explicit_off_stays() {
+    // The built-in title style has contextual spacing on: only the paragraphs' own setting keeps
+    // the space between them.
+    let d = import_near_the_cap(0, r"\pard\s4003\contextualspace0 One\par\pard\s4003\contextualspace0 Two\par");
+    let [.., one, two] = doc_paras(&d)[..] else { panic!("two titles") };
+    for p in [one, two] {
+        assert_eq!(p.props.style.as_deref(), Some("Title"));
+        assert!(!d.styles.resolve_para(&p.props).contextual_spacing);
+    }
+}
+
+#[test]
+fn the_cap_on_added_styles_reached_inside_a_paragraph_covers_that_paragraph() {
+    // Headings of two styles. The old formatting of the first, or a text box in it, takes the last
+    // style, so both have the built-in one, and neither may take the space between them.
+    let text_box = r"{\shp{\*\shpinst{\sp{\sn shapeType}{\sv 202}}{\shptxt \pard\s4002 Boxed\par}}}";
+    for inside in [r"{\*\oldpprops \pard\s4002}", text_box] {
+        let body = format!(r"\pard\s4001\contextualspace{inside}One\par\pard\s4002\outlinelevel0\contextualspace Two\par");
+        let d = import_near_the_cap(1, &body);
+        let [.., one, two] = doc_paras(&d)[..] else { panic!("two headings") };
+        for p in [one, two] {
+            assert_eq!(p.props.style.as_deref(), Some("Heading1"), "{inside}");
+            assert!(!d.styles.resolve_para(&p.props).contextual_spacing, "{inside}: {}", p.text);
+        }
+    }
+}
+
 #[test]
 fn default_font_is_deff_or_font_zero() {
     // Text that never selects a font is in the default font: \deff, else font 0.

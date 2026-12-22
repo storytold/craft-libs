@@ -320,6 +320,8 @@ impl ParagraphStyles {
                             self.blocks(blocks, "Normal");
                         }
                     }
+                    // Its old formatting or a text box in it may have taken the last style.
+                    self.past_the_cap(p);
                 }
                 FBlock::Table(t) => {
                     for cell in t.rows.iter_mut().flatten() {
@@ -347,12 +349,7 @@ impl ParagraphStyles {
         };
         let id = format!("Rtf{number}{base}");
         if self.used.len() >= MAX_ADDED_STYLES && !self.used.contains_key(&id) {
-            // From here on the built-in style stands for several of the file's, and contextual
-            // spacing would take the space between them: read the paragraph as without it.
-            if let Some(x) = &mut p.extra {
-                x.contextual_spacing = None;
-            }
-            model::dropped(model::Dropped::Styles);
+            self.past_the_cap(p);
             return;
         }
         // Reserve the story's default for style zero. For other kinds keep the first
@@ -369,6 +366,19 @@ impl ParagraphStyles {
             ..Default::default()
         });
         p.extra.get_or_insert_with(Default::default).style = Some(id);
+    }
+
+    /// Once no more styles are added, a built-in style stands for several of the file's, and
+    /// contextual spacing would take the space between them: a paragraph that has one is read as if
+    /// it did not ask for it. An explicit `\contextualspace0` takes no space, so it stays.
+    fn past_the_cap(&self, p: &mut Para) {
+        if self.used.len() >= MAX_ADDED_STYLES
+            && let Some(x) = &mut p.extra
+            && x.style.is_none()
+        {
+            x.contextual_spacing = x.contextual_spacing.filter(|on| !on);
+            model::dropped(model::Dropped::Styles);
+        }
     }
 }
 
