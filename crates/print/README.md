@@ -356,6 +356,9 @@ printer, preset row, name field or preview. OK answers `PrintFinish::Done` with 
 `PrintPreview` is the drawing of a `PrintSheet` by itself, for a dialog of the app's own. `PrintPreviewOutput` reports the
 drag of the image box, the page box in pixels and the view a click asked for.
 
+`focus_field` moves the focus once to the row with a key, and `field_refusals` (`HostedPrint::refuse_field`) shows why the
+host refuses a row's value under its control, which then reads invalid.
+
 `PrintPresets` fills the preset row: the presets, the held one (`[Custom]` shows while none is) and the built-in
 names. The dialog keeps no store: the row's Apply, Create, Rename and Delete go to `PrintDialogOutput::presets`
 (`HostedPrint::take_preset_events`) and the host answers with `HostedPrint::set_presets`. `overridable`

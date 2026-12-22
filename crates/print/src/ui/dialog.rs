@@ -524,13 +524,14 @@ impl PrintSection {
         self
     }
 
-    /// Shows the section with its rows over `values`. Its rows' requests and a title button's press go into `requests`.
-    fn show(&self, ui: &mut Ui, at: usize, inline: bool, values: &mut DialogFields, requests: &mut HostRequests) {
+    /// Shows the section with its rows over `values`, as `marks` says. Its rows' requests and a title button's press go into
+    /// `requests`.
+    fn show(&self, ui: &mut Ui, at: usize, inline: bool, marks: RowMarks<'_>, values: &mut DialogFields, requests: &mut HostRequests) {
         // Declared before `section`, whose controls closure borrows it.
         let mut pressed = None;
         // A document dialog's rows: the captions at the row start, the heading a small caption over them.
         let rows = |ui: &mut Ui, values: &mut DialogFields, requests: &mut HostRequests| {
-            let rows = ParamRows::new(self.title.clone(), &self.params, Bind::bound(&mut *values)).heading(self.title.clone());
+            let rows = marks.on(ParamRows::new(self.title.clone(), &self.params, Bind::bound(&mut *values))).heading(self.title.clone());
             let mut rows = if inline { rows.labels(LabelScheme::Inline) } else { rows }.show(ui);
             requests.absorb(&mut rows);
         };
@@ -562,6 +563,35 @@ impl PrintSection {
             requests.request_action(id);
         }
     }
+}
+
+/// What the host says of the app's rows in this pass.
+#[derive(Clone, Copy, Default)]
+struct RowMarks<'r> {
+    /// The key of the row to focus.
+    focus: Option<&'r str>,
+    /// The rows whose values the host refuses, by key, with the reasons.
+    refusals: &'r [(String, Label)],
+}
+
+impl<'r> RowMarks<'r> {
+    fn on<'a>(self, rows: ParamRows<'a>) -> ParamRows<'a>
+    where
+        'r: 'a,
+    {
+        let rows = rows.field_refusals(self.refusals);
+        match self.focus {
+            Some(key) => rows.focus_row(key),
+            None => rows,
+        }
+    }
+}
+
+/// The app's sections with what the host says of their rows.
+#[derive(Clone, Copy)]
+struct MarkedSections<'r> {
+    sections: &'r [PrintSection],
+    marks: RowMarks<'r>,
 }
 
 /// How a print dialog finished.
@@ -1467,7 +1497,7 @@ fn row_of_setting<'p>(layout: PrintLayout, sections: &'p [PrintSection], header:
 fn section_list(
     ui: &mut Ui,
     words: &PrintDialogWords,
-    sections: &[PrintSection],
+    MarkedSections { sections, marks }: MarkedSections<'_>,
     shown: &mut Bind<'_, String>,
     foot: Option<&mut dyn FnMut(&mut Ui)>,
     values: &mut DialogFields,
@@ -1492,7 +1522,7 @@ fn section_list(
         |title| ListRow::new(Label::from(title.clone())),
         |ui| {
             if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
-                param_rows(ui, requests, &section.title, &section.params, values);
+                param_rows(ui, requests, &section.title, &section.params, marks, values);
             }
         },
     );
@@ -1510,9 +1540,9 @@ fn refusal_notice(ui: &mut Ui, settings: &mut Bind<'_, Settings>, values: &Dialo
     }
 }
 
-/// `params` as rows over `values`; the colour, path and eyedropper requests they file go to `requests`.
-fn param_rows(ui: &mut Ui, requests: &mut HostRequests, title: &Label, params: &[Param], values: &mut DialogFields) {
-    let mut rows = ParamRows::new(title.clone(), params, Bind::bound(values)).show(ui);
+/// `params` as rows over `values`, as `marks` says; the colour, path and eyedropper requests they file go to `requests`.
+fn param_rows(ui: &mut Ui, requests: &mut HostRequests, title: &Label, params: &[Param], marks: RowMarks<'_>, values: &mut DialogFields) {
+    let mut rows = marks.on(ParamRows::new(title.clone(), params, Bind::bound(values))).show(ui);
     requests.absorb(&mut rows);
 }
 
@@ -1581,6 +1611,14 @@ pub struct PrintDialog<'a> {
     /// Rows above the sections, with [`PrintLayout::Sections`].
     #[prop]
     header: &'a [Param],
+    /// Moves the focus to the row of a section or of the header with this key in this pass, as after a refusal of its
+    /// value. Give it in one pass only. A key no shown row has leaves the focus where it is.
+    #[prop]
+    focus_field: Option<&'a str>,
+    /// The values the host refuses, by row key: each row shows its reason under its control in the error tone, and the
+    /// control reads invalid. The value stands, and so does the accepting button: `ready` turns that off.
+    #[prop]
+    field_refusals: &'a [(String, Label)],
     /// What the dialog is for.
     #[prop]
     mode: PrintMode,
@@ -1691,6 +1729,8 @@ impl<'a> PrintDialog<'a> {
             section: None,
             presets: None,
             header: &[],
+            focus_field: None,
+            field_refusals: &[],
             mode: PrintMode::default(),
             preset_name: None,
             check_name: None,
@@ -1729,6 +1769,8 @@ impl<'a> PrintDialog<'a> {
             mut section,
             presets,
             header,
+            focus_field,
+            field_refusals,
             mode,
             mut preset_name,
             check_name,
@@ -1762,6 +1804,8 @@ impl<'a> PrintDialog<'a> {
         };
         let destinations = if document { Destinations::PrintersAndFile } else { Destinations::Printers };
         let can_accept = ready && (settings_only || !busy);
+        let marks = RowMarks { focus: focus_field, refusals: field_refusals };
+        let marked = MarkedSections { sections, marks };
         let mut form = FormDialog::new(title, fields).ok_enabled(editor || can_accept).accept_stays_open(hold_ok).answers(answers);
         if let Some(ok) = ok {
             form = form.ok_label(ok);
@@ -1818,14 +1862,14 @@ impl<'a> PrintDialog<'a> {
                     Stack::new().show(ui, |ui, _| {
                         if layout != PrintLayout::Sections {
                             for (at, section) in sections.iter().enumerate() {
-                                section.show(ui, at, document, values, form.requests());
+                                section.show(ui, at, document, marks, values, form.requests());
                             }
                             return;
                         }
                         if !header.is_empty() {
-                            param_rows(ui, form.requests(), &words.title, header, values);
+                            param_rows(ui, form.requests(), &words.title, header, marks, values);
                         }
-                        section_list(ui, &words, sections, &mut section_bind, None, values, form.requests());
+                        section_list(ui, &words, marked, &mut section_bind, None, values, form.requests());
                     });
                     refusal_notice(ui, &mut settings, values, refusal.as_ref());
                     can_accept
@@ -1862,7 +1906,7 @@ impl<'a> PrintDialog<'a> {
                             Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| printer(ui));
                         }
                         for (at, section) in sections.iter().enumerate() {
-                            section.show(ui, at, document, values, requests);
+                            section.show(ui, at, document, marks, values, requests);
                         }
                     };
                     // The sheet preview, the pager under it in the `Document` layout, the readout and the notes.
@@ -1928,7 +1972,7 @@ impl<'a> PrintDialog<'a> {
                                             Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
                                                 let mut host_rows = |ui: &mut Ui| {
                                                     for section in sections.iter().filter(|section| section.in_setup) {
-                                                        param_rows(ui, requests, &section.title, &section.params, values);
+                                                        param_rows(ui, requests, &section.title, &section.params, marks, values);
                                                     }
                                                 };
                                                 let panel = PrintPanel::new(settings.reborrowed(), printers)
@@ -1953,7 +1997,7 @@ impl<'a> PrintDialog<'a> {
                                                 }
                                             });
                                             for &(at, section) in &fixed {
-                                                section.show(ui, at, false, values, requests);
+                                                section.show(ui, at, false, marks, values, requests);
                                             }
                                         });
                                         SectionGroup::report_shown(ui, "above", &above.output);
@@ -1969,7 +2013,7 @@ impl<'a> PrintDialog<'a> {
                                         region.show(ui, |ui, _| {
                                             Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
                                                 for &(at, section) in &folding {
-                                                    section.show(ui, at, false, values, requests);
+                                                    section.show(ui, at, false, marks, values, requests);
                                                 }
                                             });
                                         });
@@ -2002,11 +2046,11 @@ impl<'a> PrintDialog<'a> {
                                     refresh |= panel.refresh;
                                     setup |= panel.settings_clicked;
                                     if !header.is_empty() {
-                                        let rows = ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values)).joined(true);
+                                        let rows = marks.on(ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values))).joined(true);
                                         form.requests().absorb(&mut rows.show(ui));
                                     }
                                 });
-                                section_list(ui, &words, sections, &mut section_bind, Some(&mut preview), values, form.requests());
+                                section_list(ui, &words, marked, &mut section_bind, Some(&mut preview), values, form.requests());
                             });
                         }
                     }
@@ -2102,6 +2146,10 @@ pub struct HostedPrint {
     layout: PrintLayout,
     mode: PrintMode,
     header: Vec<Param>,
+    /// The key of the row to focus in the next pass.
+    focus_field: Option<String>,
+    /// The rows whose values the host refuses, by key, with the reasons.
+    field_refusals: Vec<(String, Label)>,
     check_name: Option<Box<NameFn>>,
     presets: Option<HeldPresets>,
     preset_events: Vec<NamedPresetEvent<String>>,
@@ -2159,6 +2207,8 @@ impl HostedPrint {
             layout: PrintLayout::default(),
             mode: PrintMode::default(),
             header: Vec::new(),
+            focus_field: None,
+            field_refusals: Vec::new(),
             check_name: None,
             presets: None,
             preset_events: Vec::new(),
@@ -2280,6 +2330,23 @@ impl HostedPrint {
     pub fn set_field(&mut self, key: impl Into<String>, value: FieldValue) {
         let key: String = key.into();
         self.fields.set(&key, value);
+    }
+
+    /// Moves the focus, in the next pass, to the row with the key `key` of the sections or the header: the row a refusal is
+    /// about. It is asked for once. Only a row that shows then takes the focus, so with [`PrintLayout::Sections`] the app
+    /// shows the row's section first (`set_json_field("section", ..)`); a key no shown row has does nothing.
+    pub fn focus_field(&mut self, key: impl Into<String>) {
+        self.focus_field = Some(key.into());
+    }
+
+    /// `Some`: the host refuses the value of the row `key`, which shows `reason` under its control in the error tone, and
+    /// its control reads invalid until the host ends the refusal with `None`. The value stands, so the user corrects it in
+    /// place, and Print stays as it is: [`set_settings_valid`](Self::set_settings_valid) turns that off.
+    pub fn refuse_field(&mut self, key: &str, reason: Option<Label>) {
+        self.field_refusals.retain(|(refused, _)| refused != key);
+        if let Some(reason) = reason {
+            self.field_refusals.push((key.to_owned(), reason));
+        }
     }
 
     /// Print Settings… was pressed since the last call: the host opens the driver's own dialog.
@@ -2537,7 +2604,9 @@ impl StackDialog for HostedPrint {
     /// for the app.
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<PrintAnswer>> {
         self.state.poll(ui.ctx());
-        let answers = if craft_ui::runtime::measure::active(ui.ctx()) { Vec::new() } else { self.requests.take_answers() };
+        // A measuring run takes nothing: the real run of the pass does.
+        let (answers, focus) =
+            if craft_ui::runtime::measure::active(ui.ctx()) { Default::default() } else { (self.requests.take_answers(), self.focus_field.take()) };
         let finish_held = self.held.is_accepted();
         let ok_waits = self.held.is_waiting();
         // The settings alone need no printer.
@@ -2553,6 +2622,7 @@ impl StackDialog for HostedPrint {
             .layout(self.layout)
             .mode(self.mode)
             .header(&self.header)
+            .field_refusals(&self.field_refusals)
             .driver(self.driver)
             .duplex_by_layout(self.duplex_by_layout)
             .printer_search(self.printer_search)
@@ -2564,6 +2634,9 @@ impl StackDialog for HostedPrint {
             .preset_name(Bind::bound(&mut self.preset_name));
         if let Some(sheet) = &self.sheet {
             dialog = dialog.sheet(sheet);
+        }
+        if let Some(key) = &focus {
+            dialog = dialog.focus_field(key);
         }
         if let Some(view) = &mut self.preview_view {
             dialog = dialog.preview_view(Bind::bound(view));

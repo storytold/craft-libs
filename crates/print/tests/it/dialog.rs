@@ -952,6 +952,38 @@ fn the_settings_mode_answers_ok_with_the_values() {
     assert!(matches!(host.borrow_mut().take::<HostedPrint>(), Some(DialogResult::Cancel)), "Cancel answers nothing");
 }
 
+/// The host points at a refused row: its control takes the focus once, reads invalid and shows the reason until the host
+/// withdraws it. A key no shown row has moves nothing.
+#[trial]
+fn the_host_focuses_and_marks_a_refused_row() {
+    const WHY: &str = "The scale is out of range.";
+    let rows = vec![Param::number("copies", "Copies", 1.0, 1.0, 0), Param::number("scale", "Scale", 100.0, 1.0, 0)];
+    let other = PrintSection::new("Marks", vec![Param::number("weight", "Mark weight", 0.25, 0.25, 2)]);
+    let sections = vec![PrintSection::new("General", rows), other];
+    let (mut fixture, host) = hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections));
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+
+    on_print(&host, |print| {
+        print.refuse_field("scale", Some(WHY.into()));
+        print.focus_field("scale");
+    });
+    fixture.settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Scale"), "the refused row has the focus");
+    assert!(fixture.by_label(WHY).is_some(), "its reason shows");
+
+    let copies = fixture.by_label("Copies").expect("the other row");
+    fixture.click(&copies).settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Copies"), "the focus is asked for once");
+    for key in ["weight", "missing"] {
+        on_print(&host, |print| print.focus_field(key));
+        fixture.settle();
+        assert_eq!(focused(&fixture).as_deref(), Some("Copies"), "{key} has no row here");
+    }
+    on_print(&host, |print| print.refuse_field("scale", None));
+    fixture.settle();
+    assert!(fixture.by_label(WHY).is_none(), "the refusal ends with the host's word");
+}
+
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that
 /// runs twice too: a press taken again, or lost to the second pass, leaves the app opening the driver's options twice
 /// or never.
