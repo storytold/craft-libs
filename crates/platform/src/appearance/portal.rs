@@ -944,9 +944,10 @@ mod tests {
             }
         }
     }
-    /// Runs one watcher session against a portal that has the settings `has`, until `user` is done. Gives its output, and
-    /// whether the session counted as connected.
+    /// Runs one watcher session against a portal that has the settings `has`, on a GNOME desktop or another, until `user` is
+    /// done. Gives its output and whether the session counted as connected, or an error when the session ends first.
     fn with_portal<T: Send + 'static>(
+        gnome: bool,
         has: Vec<(&'static str, &'static str, Value<'static>)>,
         holds_caret: bool,
         user: impl AsyncFnOnce(&Portal) -> zbus::Result<T> + Send + 'static,
@@ -967,7 +968,7 @@ mod tests {
                     let _ = woken.try_send(());
                 }),
             );
-            shared.gnome = true;
+            shared.gnome = gnome;
             let portal = Portal {
                 connection: portal?,
                 has,
@@ -1010,7 +1011,7 @@ mod tests {
             (GNOME, CARET_TIME_KEY, Value::I32(1800)),
             (super::WM, super::LAYOUT_KEY, Value::from("close:")),
         ];
-        let (first, connected) = with_portal(has, false, async |portal| {
+        let (first, connected) = with_portal(true, has, false, async |portal| {
             portal.until(|shared| caret(shared).is_some()).await;
             let settled = *portal.shared.settled.lock().unwrap();
             let layout = portal.shared.layout.lock().unwrap().clone();
@@ -1031,7 +1032,7 @@ mod tests {
     #[test]
     fn the_theme_does_not_wait_for_the_carets_keys() -> Result<(), Box<dyn std::error::Error>> {
         let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(true)), (GNOME, CARET_TIME_KEY, Value::I32(1800))];
-        let ((timed_out, early), _) = with_portal(has, true, async |portal| {
+        let ((timed_out, early), _) = with_portal(true, has, true, async |portal| {
             portal.until(|shared| shared.get() == Some(Theme::Dark)).await;
             let at_theme = (portal.caret_timed_out.get(), caret(&portal.shared));
             portal.release_caret().await?;
@@ -1041,6 +1042,38 @@ mod tests {
         assert!(!timed_out, "the theme is published while the caret's first call is still unanswered");
         assert_eq!(early, None);
         Ok(())
+    }
+    // With no color scheme, the session ends for the next attempt unless a GNOME desktop's portal has the caret's keys.
+    #[test]
+    fn a_portal_with_nothing_to_follow_ends_the_session() {
+        let layout = vec![(super::WM, super::LAYOUT_KEY, Value::from("close:"))];
+        let caret_keys = vec![(GNOME, CARET_KEY, Value::Bool(true)), (GNOME, CARET_TIME_KEY, Value::I32(1800))];
+        for (gnome, has) in [(true, layout), (false, caret_keys)] {
+            let ended = with_portal(gnome, has, false, async |_| std::future::pending::<zbus::Result<()>>().await);
+            assert_eq!(ended, Err(zbus::Error::Failure("the session ended".to_owned())), "GNOME: {gnome}");
+        }
+    }
+    // The second output is kept when it comes first, and waited for when it doesn't.
+    #[test]
+    fn the_first_of_two_reads_never_waits_for_the_second() {
+        use futures_lite::future::{block_on, poll_once, ready, yield_now};
+
+        let (first, second) = block_on(super::first_of_two(
+            async {
+                yield_now().await;
+                1
+            },
+            ready(2),
+        ));
+        assert_eq!((first, block_on(second)), (1, 2));
+
+        let (send, sent) = async_channel::bounded(1);
+        let (first, second) = block_on(poll_once(super::first_of_two(ready(1), async { sent.recv().await.ok() })))
+            .expect("the first read completes while the second is still pending");
+        let mut second = std::pin::pin!(second);
+        assert_eq!((first, block_on(poll_once(second.as_mut()))), (1, None));
+        assert!(send.try_send(2).is_ok());
+        assert_eq!(block_on(second), Some(2));
     }
     // The settings files are read at the start and again each time the app becomes active.
     #[test]

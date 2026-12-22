@@ -24,7 +24,18 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// spawned.
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn spawn(shared: Arc<Shared>) -> Option<(mpsc::Sender<()>, mpsc::Receiver<()>, JoinHandle<()>)> {
-    spawn_with(shared, REFRESH, || Settings { reduced_motion: reduced_motion(), caret: caret() })
+    spawn_with(shared, REFRESH, read)
+}
+
+#[cfg(windows)]
+fn read() -> Settings {
+    Settings { reduced_motion: reduced_motion(), caret: caret() }
+}
+
+/// The worker has no autorelease pool of its own, so each read drains what the system's calls leave in one.
+#[cfg(target_os = "macos")]
+fn read() -> Settings {
+    objc2::rc::autoreleasepool(|_| Settings { reduced_motion: reduced_motion(), caret: caret() })
 }
 
 /// One read of the system. A read that fails is `None` and publishes nothing, so the last answer stands.
@@ -107,8 +118,9 @@ fn caret_period(object: &objc2_foundation::NSObject) -> Option<i64> {
     use objc2_foundation::{NSNumber, NSString};
     if let Some(number) = object.downcast_ref::<NSNumber>() {
         let millis = number.as_f64();
-        // Rounding up would turn a negative fraction into 0, a caret that doesn't blink.
-        return (millis.is_finite() && millis >= 0.0).then_some(millis.ceil() as i64);
+        // Away from 0, so a fraction is never a period of 0 and a negative one stays negative, which `from_macos` rejects.
+        let whole = if millis < 0.0 { millis.floor() } else { millis.ceil() };
+        return millis.is_finite().then_some(whole as i64);
     }
     object.downcast_ref::<NSString>()?.to_string().parse().ok()
 }
@@ -129,12 +141,17 @@ mod tests {
     #[test]
     fn caret_period_accepts_numbers_and_whole_integer_strings() {
         use super::caret_period;
+        use crate::appearance::caret::from_macos;
         use objc2_foundation::{NSNumber, NSObject, NSString};
 
         assert_eq!(caret_period(&NSNumber::new_i64(700)), Some(700));
         assert_eq!(caret_period(&NSNumber::new_i64(0)), Some(0));
         assert_eq!(caret_period(&NSNumber::new_f64(0.5)), Some(1));
-        assert_eq!(caret_period(&NSNumber::new_f64(-0.5)), None);
+        for negative in [-300.0, -0.5] {
+            let hidden = caret_period(&NSNumber::new_f64(negative));
+            assert!(hidden.is_some_and(|hidden| hidden < 0), "{negative} is set, and negative");
+            assert_eq!(from_macos(false, Some(700), hidden), None, "{negative} is not a period left out");
+        }
         assert_eq!(caret_period(&NSNumber::new_f64(f64::INFINITY)), None);
         assert_eq!(caret_period(&NSString::from_str("300")), Some(300));
         assert_eq!(caret_period(&NSString::from_str("0")), Some(0));

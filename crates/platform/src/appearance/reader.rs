@@ -92,7 +92,7 @@ impl SystemReader {
 
     /// Enables or suppresses the watcher's change notifications; see [`Watcher::set_active`]. The host
     /// calls it with `true` when a window gains focus after all its windows were unfocused. This rereads
-    /// the caret blink from sources that send no changes ([`Watcher::caret_blink`]).
+    /// the caret blink where the watcher is told of no changes and does not poll ([`Watcher::caret_blink`]).
     pub fn set_active(&self, active: bool) {
         #[cfg(feature = "testing")]
         if active {
