@@ -790,7 +790,8 @@ fn viewed(view: Option<PrintPreviewView>) -> (Fixture, Rc<RefCell<DialogHost>>) 
     let mut fixture = Fixture::new(move |ui| {
         let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into())
             .printable(Rect::from_min_max(pos2(18.0, 27.0), pos2(576.0, 747.0)))
-            .rows(vec![("Paper".into(), "Letter".into())]);
+            .rows(vec![("Paper".into(), "Letter".into())])
+            .paper_rows(vec![("Largest size".into(), "Tabloid".into())]);
         on_print(&shown, |print| print.set_sheet(sheet));
         shown.borrow_mut().run(ui);
     });
@@ -823,6 +824,7 @@ fn the_preview_view_steps_by_a_click_and_by_the_keyboard() {
     assert_eq!(shown_view(&host), Some(PrintPreviewView::Text), "a click on the image box steps the view");
     assert!(fixture.by_label("Image box").is_none(), "the Text view has nothing to drag");
     assert!(fixture.by_label("Paper: Letter").is_some(), "it lists the sheet's details");
+    assert!(fixture.by_label("Largest size: Tabloid").is_none(), "and not the Paper view's rows");
     for next in [PrintPreviewView::Paper, PrintPreviewView::Standard] {
         let preview = fixture.by_label("Print preview image").expect("the preview");
         fixture.click(&preview).settle();
@@ -846,6 +848,11 @@ fn the_paper_view_reads_out_the_paper_and_its_margins() {
     let bottom = fixture.by_label("Bottom margin: 45 pt").expect("the bottom margin").rect;
     let top = fixture.by_label("Top margin: 27 pt").expect("the top margin").rect;
     assert!(top.bottom() < bottom.top(), "each number stands at its own edge");
+    let more = fixture.by_label("Largest size: Tabloid").expect("the paper's own rows are listed").rect;
+    let preview = fixture.by_label("Print preview image").expect("the preview").rect;
+    assert!(more.top() >= bottom.bottom() && preview.contains_rect(more), "under the drawing, in the preview: {more:?} {bottom:?} {preview:?}");
+    assert!(fixture.texts().iter().any(|run| run.text == "Tabloid"), "and painted");
+    assert!(fixture.by_label("Paper: Letter").is_none(), "the Text view's rows stay there");
 }
 
 /// Automation lists and sets the view while the dialog has the control over it, and refuses the key otherwise.

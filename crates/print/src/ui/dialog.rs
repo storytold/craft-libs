@@ -227,6 +227,8 @@ pub struct PrintSheet {
     hatch_unprintable: bool,
     /// The rows of the Text view.
     rows: Vec<(Label, Label)>,
+    /// The rows under the drawing in the Paper view.
+    paper_rows: Vec<(Label, Label)>,
     /// The unit of the Paper view's dimensions.
     dimension_unit: UnitKind,
     /// What to read out.
@@ -288,6 +290,7 @@ impl PrintSheet {
             slugs: Vec::new(),
             hatch_unprintable: false,
             rows: Vec::new(),
+            paper_rows: Vec::new(),
             dimension_unit: UnitKind::Points,
             announce: None,
         }
@@ -402,6 +405,15 @@ impl PrintSheet {
     #[must_use]
     pub fn rows(mut self, rows: Vec<(Label, Label)>) -> Self {
         self.rows = rows;
+        self
+    }
+
+    /// What there is to say of the paper beside its dimensions (the largest size a printer takes, a feed offset), a label
+    /// and a value each: [`PrintPreviewView::Paper`] lists them under the drawing, as the Text view lists its rows. The
+    /// other views leave them out.
+    #[must_use]
+    pub fn paper_rows(mut self, rows: Vec<(Label, Label)>) -> Self {
+        self.paper_rows = rows;
         self
     }
 
@@ -806,41 +818,41 @@ impl<'a> PrintPreview<'a> {
             said.push(missed.said(words).0.as_str().to_owned());
         }
         if self.shown_view() != PrintPreviewView::Text {
-            said.extend(self.rows(env).iter().map(|(label, value)| views::spoken(label, value)));
+            said.extend(texts(&self.sheet.rows, env).iter().map(|(label, value)| views::spoken(label, value)));
         }
         (!said.is_empty()).then(|| said.join(". "))
     }
 
-    /// The sheet's details in the scope's language.
-    fn rows(&self, env: &EnvView<'_>) -> Vec<(String, String)> {
-        let text = |label: &Label| env.resolve(label).as_str().to_owned();
-        self.sheet.rows.iter().map(|(label, value)| (text(label), text(value))).collect()
-    }
-
-    /// The height of the Text view in a preview `width` wide; 0 in the other views.
-    fn rows_height(&self, cx: &MeasureCx<'_, Self>, width: f32) -> f32 {
-        if self.shown_view() != PrintPreviewView::Text {
-            return 0.0;
-        }
+    /// The height of the preview `width` wide, whose drawing is `drawing` tall: the Text view shows its rows in the
+    /// drawing's place, the Paper view under it.
+    fn height_with_rows(&self, cx: &MeasureCx<'_, Self>, width: f32, drawing: f32) -> f32 {
         let margin = width * PAPER_INSET;
-        let rows = self.rows(&cx.env);
-        DetailRows::new(&rows, width - 2.0 * margin, cx.style.gap, |run, width| cx.layout_at(run, width).size()).height() + 2.0 * margin
+        let height = |rows: &[(Label, Label)]| {
+            let rows = texts(rows, &cx.env);
+            DetailRows::new(&rows, width - 2.0 * margin, cx.style.gap, |run, width| cx.layout_at(run, width).size()).height()
+        };
+        match self.shown_view() {
+            PrintPreviewView::Standard => drawing,
+            PrintPreviewView::Text => drawing.max(height(&self.sheet.rows) + 2.0 * margin),
+            PrintPreviewView::Paper if self.sheet.paper_rows.is_empty() => drawing,
+            PrintPreviewView::Paper => drawing + height(&self.sheet.paper_rows) + margin,
+        }
     }
 
-    /// Paints `text` centred in the preview and keeps it as the view's one detail.
-    fn paint_note(&mut self, painter: &ContentPainterCx<'_>, cx: &Cx<'_, Self>, text: &Label) {
+    /// Paints `text` centred in `rect` and keeps it as one of the view's details.
+    fn paint_note(&mut self, painter: &ContentPainterCx<'_>, cx: &Cx<'_, Self>, rect: Rect, text: &Label) {
         let run = TextRun::new(text.as_str()).wrap(Wrap::Wrap).color(cx.style.ink);
-        centred_text(painter, &run, cx.rect.center(), inset(cx.rect).width());
-        self.details = vec![Detail { text: text.as_str().to_owned(), rect: cx.rect }];
+        centred_text(painter, &run, rect.center(), inset(rect).width());
+        self.details.push(Detail { text: text.as_str().to_owned(), rect });
     }
 
     /// Paints the Text view: the sheet's details as two columns.
     fn paint_rows(&mut self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>) {
         let painter = ui.content_painter(cx);
         painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
-        let rows = self.rows(&cx.env);
+        let rows = texts(&self.sheet.rows, &cx.env);
         if rows.is_empty() {
-            self.paint_note(&painter, cx, &cx.words::<PrintDialogWords>().no_details);
+            self.paint_note(&painter, cx, cx.rect, &cx.words::<PrintDialogWords>().no_details);
             return;
         }
         let room = inset(cx.rect);
@@ -848,27 +860,43 @@ impl<'a> PrintPreview<'a> {
         self.details = columns.paint(&painter, &rows, room, cx.style.ink, cx.flow.is_rtl());
     }
 
-    /// Paints the Paper view: the paper with its width above it and its height at its left, the outlines of what prints
-    /// on it, and the four margins outside the printable area, each number just inside the edge it measures to.
-    fn paint_dimensions(&mut self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>) {
+    /// Paints the Paper view: the dimensions, and under them what else there is to say of the paper.
+    fn paint_paper(&mut self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let painter = ui.content_painter(cx);
+        painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
+        let rows = texts(&self.sheet.paper_rows, &cx.env);
+        let room = inset(cx.rect);
+        let mut drawing = cx.rect;
+        let listed = (!rows.is_empty()).then(|| {
+            let columns = painter.with_draw(|draw| DetailRows::new(&rows, room.width(), cx.style.gap, |run, width| draw.layout(run, width).size()));
+            let top = room.max.y - columns.height();
+            drawing.max.y = top;
+            columns.paint(&painter, &rows, Rect::from_min_max(pos2(room.min.x, top), room.max), cx.style.ink, cx.flow.is_rtl())
+        });
+        self.paint_dimensions(ui, cx, drawing);
+        self.details.extend(listed.into_iter().flatten());
+    }
+
+    /// Paints in `rect` the paper with its width above it and its height at its left, the outlines of what prints on it,
+    /// and the four margins outside the printable area, each number just inside the edge it measures to.
+    fn paint_dimensions(&mut self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect) {
         let sheet = self.sheet;
         let (words, units, style) = (cx.words::<PrintDialogWords>(), cx.env.units(), cx.style);
         let painter = ui.content_painter(cx);
-        painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
-        if self.place(cx.rect).is_none() {
-            self.paint_note(&painter, cx, &words.paper_unknown);
+        if !(sheet.paper.x > 0.0 && sheet.paper.y > 0.0) {
+            self.paint_note(&painter, cx, rect, &words.paper_unknown);
             return;
         }
         let show = |points: f32| views::length(&units, sheet.dimension_unit, points);
         let size = |text: &str| painter.with_draw(|draw| draw.layout(&views::number(text), f32::INFINITY).size());
         let (width, height) = (show(sheet.paper.x), show(sheet.paper.y));
         let (width_size, height_size) = (size(&width), size(&height));
-        let mut room = inset(cx.rect);
+        let mut room = inset(rect);
         room.min += vec2(height_size.x + style.gap * 2.0, width_size.y + style.gap * 2.0);
         // A preview too small for the drawing still reads its dimensions out.
         let Some(place) = self.place_in(room) else {
             let sides = [(&words.paper_width, &width), (&words.paper_height, &height)];
-            self.details = sides.map(|(name, value)| Detail { text: views::spoken(name.as_str(), value), rect: cx.rect }).into();
+            self.details = sides.map(|(name, value)| Detail { text: views::spoken(name.as_str(), value), rect }).into();
             return;
         };
         let paper = place.rect(Rect::from_min_size(Pos2::ZERO, sheet.paper));
@@ -935,6 +963,12 @@ impl<'a> PrintPreview<'a> {
     }
 }
 
+/// `rows` in the scope's language.
+fn texts(rows: &[(Label, Label)], env: &EnvView<'_>) -> Vec<(String, String)> {
+    let text = |label: &Label| env.resolve(label).as_str().to_owned();
+    rows.iter().map(|(label, value)| (text(label), text(value))).collect()
+}
+
 /// The room inside the preview `rect`: the paper stands inset in its well, as production's does, with a margin of the
 /// well's own colour round it.
 fn inset(rect: Rect) -> Rect {
@@ -994,7 +1028,9 @@ impl Component for PrintPreview<'_> {
             _ => 0.0,
         };
         let inner = width * (1.0 - 2.0 * PAPER_INSET);
-        Vec2::new(width, (inner * aspect + width * 2.0 * PAPER_INSET).max(message).max(self.rows_height(cx, width)))
+        let height = (inner * aspect + width * 2.0 * PAPER_INSET).max(message);
+        let shows_sheet = !matches!(self.sheet.content, SheetContent::Message(_));
+        Vec2::new(width, if shows_sheet { self.height_with_rows(cx, width, height) } else { height })
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Pos2>> {
@@ -1094,7 +1130,7 @@ impl Component for PrintPreview<'_> {
         match self.shown_view() {
             PrintPreviewView::Standard => {}
             PrintPreviewView::Text => return self.paint_rows(ui, cx),
-            PrintPreviewView::Paper => return self.paint_dimensions(ui, cx),
+            PrintPreviewView::Paper => return self.paint_paper(ui, cx),
         }
         let Some(place) = self.place(cx.rect) else { return };
         let tint = self.tint();

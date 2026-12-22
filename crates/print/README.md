@@ -378,7 +378,7 @@ readout "Does not fit the paper", or "Outside the printable area" when every mar
 
 `preview_view` (on `PrintDialog` a binding, on `HostedPrint` the first view) shows a control over three views of the
 preview above it: Standard, Text (the sheet's `rows`, a label and a value each) and Paper (the paper's sides and the four
-margins outside `printable` as dimensions, in the sheet's `dimension_unit`). A click on the drawing shows the next view;
+margins outside `printable` as dimensions, in the sheet's `dimension_unit`, with the sheet's `paper_rows` under them). A click on the drawing shows the next view;
 the pick is `PrintDialogOutput::preview_view`. A dialog that binds the view also shows the sheet's `notes` and reports
 `paper_px` in every layout. Without it the preview is the Standard view and has no control.
 

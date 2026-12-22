@@ -131,10 +131,10 @@ fn print_preview_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PrintPreview::new("Print preview", &sheet, position_at.bind(position)).view(PrintPreviewView::Text).show(ui).into()
 }
 
-/// The Paper view: the paper and its margins as dimensions.
+/// The Paper view: the paper and its margins as dimensions, with more about the paper under them.
 #[story(PrintPreview<'static>, covers = [])]
 fn print_preview_paper(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let sheet = overflowing_sheet(ui);
+    let sheet = overflowing_sheet(ui).paper_rows(vec![("Largest size".into(), "Tabloid".into()), ("Feed".into(), "Long edge first".into())]);
     let (position, position_at) = data.value_at("position", image_box(&sheet).min);
     PrintPreview::new("Print preview", &sheet, position_at.bind(position)).view(PrintPreviewView::Paper).show(ui).into()
 }
