@@ -63,11 +63,11 @@ pub enum CodecConfig {
     Apv(ApvConfig),
     /// Cinepak (`cvid`).
     Cinepak {
-        #[allow(missing_docs)]
+        /// Sample entry type as stored in the file (`cvid` or `CVID`).
         fourcc: FourCc,
-        #[allow(missing_docs)]
+        /// QuickTime color table ID: `0` signals an inline table; `-1` signals no table.
         color_table_id: i16,
-        #[allow(missing_docs)]
+        /// Raw inline QuickTime color table, if present and parsed successfully.
         color_table: Option<Vec<u8>>,
     },
     #[allow(missing_docs)]
