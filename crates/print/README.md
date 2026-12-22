@@ -43,6 +43,8 @@ captured output.
   from this catalog requires the `lp` transport.
 - **PDF on a CUPS queue:** `printer_accepts_pdf` says whether the queue lists `application/pdf` among the formats it
   takes, asked of the scheduler `lpstat -H` names. It is `None` when the queue gives no list, and on other systems.
+- **The driver of a CUPS queue:** `printer_driver` says whether the queue prints through a PPD or is driverless, and the
+  model name. It reads the PPD the media lookup reads, and the queue's IPP attributes when the scheduler has no PPD for it.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
   the system Print dialog's Paper Feed: Auto Select. Without it CUPS uses the PPD's default
   tray, and a printer whose default tray is empty holds the job while CUPS reports it completed

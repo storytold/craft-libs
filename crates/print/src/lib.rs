@@ -1014,6 +1014,47 @@ pub fn printer_accepts_pdf(printer: &str) -> Option<bool> {
     }
 }
 
+/// How a CUPS queue drives its printer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DriverKind {
+    /// Through a PPD the printer's maker or a driver package supplies.
+    Ppd,
+    /// The printer describes itself over IPP, and CUPS needs no driver for it.
+    Driverless,
+    /// Neither is known.
+    #[default]
+    Unknown,
+}
+
+/// What a CUPS queue's driver is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PrinterDriver {
+    /// How the queue drives its printer.
+    pub kind: DriverKind,
+    /// The printer's model: the PPD's `ModelName`, or its `NickName` when it has no model name, and for a driverless queue
+    /// without a PPD the make and model the queue reports. At most 256 characters.
+    pub model: Option<String>,
+}
+
+/// The driver of a CUPS queue or saved instance, from its PPD and, when the scheduler has none for it, from what the queue
+/// reports about itself. A PPD that CUPS wrote from a printer's own description counts as driverless. The kind is unknown
+/// for a queue whose PPD the scheduler refuses to show or keeps on another computer, for a raw queue, for a printer found
+/// on the network that has no queue, and on other systems; [`xps_driver`] tells Windows drivers apart. It reads files and
+/// asks the scheduler, so call it off the UI thread.
+pub fn printer_driver(printer: &str) -> PrinterDriver {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        cups::queue::driver(printer)
+    }
+    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    {
+        let _ = printer;
+        PrinterDriver::default()
+    }
+}
+
 /// Whether `printer`'s driver renders XPS itself: on Windows, `Some(true)` for v4 drivers and v3
 /// drivers with an XPS rendering filter, `Some(false)` for GDI drivers, which the XPS print API
 /// reaches through Windows' XPS-to-GDI conversion. A page with transparency can come out wrong or

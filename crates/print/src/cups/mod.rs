@@ -643,7 +643,19 @@ impl<S: Connection> Read for DeadlineReader<'_, S> {
     }
 }
 
+/// The body of a successful HTTP reply.
 fn read_reply(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
+    let (code, head) = read_head(stream)?;
+    match code {
+        200..=299 => read_body(stream, &head),
+        401 => Err(Error::Spool("the print server requires authentication".into())),
+        426 => Err(Error::Spool("the print server only accepts encrypted connections".into())),
+        _ => Err(Error::Spool(format!("the print server refused the request (HTTP {code})"))),
+    }
+}
+
+/// The status code of an HTTP reply and its header block.
+fn read_head(stream: &mut impl Read) -> Result<(u16, String), Error> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -659,7 +671,7 @@ fn read_reply(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
             break;
         }
     }
-    let head = String::from_utf8_lossy(&head);
+    let head = String::from_utf8_lossy(&head).into_owned();
     let Some(status_line) = head.lines().next() else { return Err(Error::Spool("the print server sent an unreadable reply".into())) };
     let code = status_line
         .strip_prefix("HTTP/")
@@ -667,12 +679,11 @@ fn read_reply(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
         .and_then(|(_, code)| code.split_whitespace().next())
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| Error::Spool("the print server sent an unreadable reply".into()))?;
-    match code {
-        200..=299 => {}
-        401 => return Err(Error::Spool("the print server requires authentication".into())),
-        426 => return Err(Error::Spool("the print server only accepts encrypted connections".into())),
-        _ => return Err(Error::Spool(format!("the print server refused the request (HTTP {code})"))),
-    }
+    Ok((code, head))
+}
+
+/// The body that follows the header block `head`.
+fn read_body(stream: &mut impl Read, head: &str) -> Result<Vec<u8>, Error> {
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
     for line in head.lines().skip(1) {

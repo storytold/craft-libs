@@ -1,12 +1,21 @@
 //! What a CUPS queue says about itself, asked of the scheduler the CUPS client tools use.
 
-use super::media::{catalog_queue, printer_attributes, selected_scheduler, tool};
-use super::{Destination, GROUP_END, GROUP_OPERATION, GROUP_PRINTER, Reader, Server, TAG_KEYWORD, TAG_MIME, TAG_NAME, destination_path, status_ok};
+use super::media::{catalog_queue, printer_attributes, selected_scheduler, system_ppd_directory, tool};
+use super::{
+    DISCOVERY_TIMEOUT, DeadlineReader, Destination, GROUP_END, GROUP_OPERATION, GROUP_PRINTER, Reader, Server, TAG_KEYWORD, TAG_MIME, TAG_NAME,
+    connect, destination_path, read_body, read_head, status_ok,
+};
+use crate::{DriverKind, PrinterDriver};
 use craft_plist::Value;
+use std::io::Write as _;
+use std::time::Instant;
 
 const TAG_TEXT: u8 = 0x41;
 
 const FORMATS: &str = "document-format-supported";
+const MODEL: &str = "printer-make-and-model";
+const FEATURES: &str = "ipp-features-supported";
+const RASTER: &str = "urf-supported";
 
 /// The text values of the printer attributes in a reply, by attribute.
 #[derive(Debug, Default)]
@@ -105,4 +114,98 @@ pub(super) fn accepts_pdf_at(server: &Server, queue: &Destination) -> Option<boo
     // A format may carry parameters after a semicolon.
     let pdf = |format: &String| format.split(';').next().is_some_and(|name| name.trim().eq_ignore_ascii_case("application/pdf"));
     (!formats.is_empty()).then(|| formats.iter().any(pdf))
+}
+
+/// The PPD the scheduler has for a queue.
+#[derive(Debug)]
+pub(super) enum QueuePpd {
+    /// Its text.
+    Text(String),
+    /// The scheduler says there is none.
+    Missing,
+    /// The scheduler does not answer, refuses, or is on another computer.
+    Unknown,
+}
+
+/// The PPD of the queue at `path`, asked of the local scheduler `server` under the caller's own access.
+pub(super) fn scheduler_ppd(server: &Server, path: &str) -> QueuePpd {
+    match server {
+        Server::Unix(_) => {}
+        Server::Tcp(address) if address.ip().is_loopback() => {}
+        _ => return QueuePpd::Unknown,
+    }
+    let Ok(mut socket) = connect(server) else { return QueuePpd::Unknown };
+    let mut stream = DeadlineReader { stream: &mut socket, end: Instant::now() + DISCOVERY_TIMEOUT, now: &Instant::now };
+    let request = format!("GET {path}.ppd HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.authority());
+    if stream.write_all(request.as_bytes()).and_then(|()| stream.flush()).is_err() {
+        return QueuePpd::Unknown;
+    }
+    match read_head(&mut stream) {
+        Ok((200..=299, head)) => match read_body(&mut stream, &head) {
+            Ok(bytes) if bytes.starts_with(PPD_START.as_bytes()) => QueuePpd::Text(crate::ppd_text(&bytes)),
+            _ => QueuePpd::Unknown,
+        },
+        Ok((404, _)) => QueuePpd::Missing,
+        _ => QueuePpd::Unknown,
+    }
+}
+
+/// How every PPD starts.
+const PPD_START: &str = "*PPD-Adobe:";
+
+/// The first value a PPD gives the keyword `name`, without its quotes; `None` when it gives none or an empty one.
+fn ppd_value<'a>(ppd: &'a str, name: &str) -> Option<&'a str> {
+    let values = ppd.lines().filter_map(|line| line.strip_prefix('*')?.strip_prefix(name)?.trim_start().strip_prefix(':'));
+    let mut values = values.map(|value| {
+        let value = value.trim();
+        value.strip_prefix('"').map_or(value, |quoted| quoted.split('"').next().unwrap_or(quoted)).trim()
+    });
+    values.find(|value| !value.is_empty())
+}
+
+/// What the PPD `text` says of the driver. A PPD that CUPS or its filters wrote from the printer's own description
+/// stands for a driverless queue.
+pub(super) fn ppd_driver(text: &str) -> PrinterDriver {
+    if !text.starts_with(PPD_START) {
+        return PrinterDriver::default();
+    }
+    let nickname = ppd_value(text, "NickName");
+    let described = |name: &str| name.ends_with("- IPP Everywhere") || name.to_ascii_lowercase().contains("driverless");
+    let written = ppd_value(text, "PCFileName").is_some_and(|file| file.eq_ignore_ascii_case("ippeve.ppd")) || nickname.is_some_and(described);
+    let model = ppd_value(text, "ModelName").or(nickname).map(crate::ppd_label);
+    PrinterDriver { kind: if written { DriverKind::Driverless } else { DriverKind::Ppd }, model }
+}
+
+/// What the attributes of a queue without a PPD say of the driver: driverless when they name one of the driverless
+/// printing standards. CUPS also has queues without a PPD that describe no printer (a raw queue, a class); it names their
+/// model itself, "Local Raw Printer" or the like, and they stay unknown.
+pub(super) fn described_driver(found: &Attributes) -> PrinterDriver {
+    let model = found.values(MODEL).iter().map(|model| model.trim()).find(|model| !model.is_empty());
+    let of_cups = |model: &str| ["local ", "remote "].iter().any(|start| model.to_ascii_lowercase().starts_with(start));
+    let standard = |feature: &String| feature.starts_with("ipp-everywhere") || feature.starts_with("airprint");
+    let described = found.values(FEATURES).iter().any(standard) || !found.values(RASTER).is_empty();
+    if !described || model.is_some_and(of_cups) {
+        return PrinterDriver::default();
+    }
+    PrinterDriver { kind: DriverKind::Driverless, model: model.map(crate::ppd_label) }
+}
+
+/// [`crate::printer_driver`] for a CUPS queue or a saved instance of one.
+pub(crate) fn driver(printer: &str) -> PrinterDriver {
+    find_driver(printer).unwrap_or_default()
+}
+
+fn find_driver(printer: &str) -> Option<PrinterDriver> {
+    let name = catalog_queue(printer)?;
+    let queue = Destination { name: name.into(), is_class: false };
+    let path = destination_path(&queue).ok()?;
+    let server = selected_scheduler()?;
+    if let Some(ppd) = system_ppd_directory(&server).then(|| crate::local_ppd(name)).flatten() {
+        return Some(ppd_driver(&ppd));
+    }
+    match scheduler_ppd(&server, &path) {
+        QueuePpd::Text(ppd) => Some(ppd_driver(&ppd)),
+        QueuePpd::Missing => ask(&server, &queue, &[MODEL, FEATURES, RASTER]).map(|found| described_driver(&found)),
+        QueuePpd::Unknown => None,
+    }
 }
