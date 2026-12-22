@@ -3,7 +3,8 @@
 
 use super::fields::{DialogFields, FieldValue};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetKind, PresetPicker, PresetRow, PresetSource,
+    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource,
+    PresetWords,
 };
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, ListingRequest, PathRequest};
 
@@ -938,7 +939,8 @@ impl<'a> ParamDialog<'a> {
             // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
             FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
             if let Some(presets) = &presets {
-                show_presets(ui, &presets_label, presets, values, &mut preset_events);
+                let rename_clash = &mut cx.memory::<PresetRenameClash>().0;
+                show_presets(ui, &presets_label, presets, values, &mut preset_events, rename_clash);
             }
             if let Some(canvas) = canvas {
                 cx.keep_view_open(canvas);
@@ -1070,16 +1072,35 @@ fn reset_target(opened: &DialogFields, reset_to: Option<&DialogFields>) -> Dialo
     values
 }
 
+#[derive(Clone, Default)]
+struct PresetRenameClash(bool);
+
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
 /// renamed or deleted come back in `events` for the host to store.
-fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: &mut DialogFields, events: &mut Vec<NamedPresetEvent<String>>) {
+fn show_presets(
+    ui: &mut Ui,
+    label: &Label,
+    presets: &ParamPresets<'_>,
+    values: &mut DialogFields,
+    events: &mut Vec<NamedPresetEvent<String>>,
+    rename_clash: &mut bool,
+) {
     let current = presets.values.iter().find(|(_, preset)| preset_applies(preset, values)).map(|(name, _)| name.clone());
-    let source = PresetSource::listed(presets.rows);
+    #[derive(crate::contract::MemoProps)]
+    struct Listed<'a> {
+        rows: &'a [PresetRow<String>],
+        built_in: &'a [String],
+    }
+    let editable = |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key);
+    let source = PresetSource::new(
+        Listed { rows: presets.rows, built_in: presets.built_in },
+        PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable),
+    );
     let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
     let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
     let check = NameCheck::new(taken, |taken, name| {
         let name = name.to_lowercase();
-        taken.iter().any(|other| other.to_lowercase() == name).then_some(PresetError::NameTaken)
+        taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
     });
     let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
     for event in shown.events {
@@ -1098,8 +1119,9 @@ fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: 
         match event {
             PresetEvent::Rename { key, text, .. } if !presets.built_in.contains(&key) => {
                 let name = text.to_lowercase();
-                let used = presets.built_in.iter().any(|built_in| built_in.to_lowercase() == name)
-                    || presets.rows.iter().any(|row| row.key != key && row.label.to_lowercase() == name);
+                let used = presets.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+                    || presets.rows.iter().any(|row| row.key != key && row.label.trim().to_lowercase() == name);
+                *rename_clash = used;
                 if !used {
                     events.push(NamedPresetEvent::Rename { key, text });
                 }
@@ -1109,6 +1131,10 @@ fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: 
             }
             _ => {}
         }
+    }
+    if *rename_clash {
+        let words = Env::of(ui).words::<PresetWords>();
+        Notice::new(Tone::Info, words.name_taken.clone()).layout(NoticeLayout::Inline).show(ui);
     }
 }
 
