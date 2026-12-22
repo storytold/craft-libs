@@ -272,10 +272,12 @@ pub(super) struct RegionSizes {
     pub(super) end: Option<Vec2>,
 }
 
-/// What every region of a container shares: its id, direction, whether it is an AccessKit node, its env and the
-/// container's body gap.
+/// What every region of a container shares: its id, its content's direction, whether it is an AccessKit node, its env
+/// and the container's body gap.
 pub(super) struct RegionFrame<'e> {
     pub(super) id: Id,
+    /// What a region holds runs right to left, as its children's arrow keys do. Where the region stands is
+    /// `BodyHooks::frame_rtl`.
     pub(super) rtl: bool,
     pub(super) node: bool,
     pub(super) env: &'e Env,
@@ -343,8 +345,9 @@ pub(super) fn paint_bracket(ui: &mut Ui, env: &Env, took: &crate::layout::Bracke
 }
 
 impl BodyHooks<'_> {
-    /// The footer's rect and how far its left edge lies past the container's, under the control column of a
-    /// label-scoped container; along an axis the room leaves unbounded, the footer follows the body and the end region.
+    /// Returns the footer's rect and the distance between the footer's and the container's start edges.
+    /// In a label-scoped container the footer starts under the control column. Along an unbounded axis it follows
+    /// the body and the end region.
     pub(super) fn place_footer(&self, props: &ContainerProps, regions: &mut Regions, inner: Rect, body_rect: Rect, rtl: bool) -> (Rect, f32) {
         // Along an axis the room leaves unbounded (a measuring run) the footer follows the body and the end region
         // it ran after; along a bounded axis it sits at the far edge.
@@ -384,14 +387,14 @@ impl<'b> BodyHooks<'b> {
         (trailing, inset, parts): (bool, f32, HeaderParts),
     ) -> Option<CloseReason> {
         let ctx = ui.ctx().clone();
-        let (id, rtl) = (frame.id, frame.rtl);
+        let (id, rtl) = (frame.id, self.frame_rtl);
         let (line, _, end) = self.header_line(header, inset, parts, rtl);
         let mut header_rect = line;
         let header = line;
         let mut controls = Vec2::ZERO;
         if trailing {
             // The controls keep their call order (first at the start of their box); the box sits at the end edge.
-            let layout = if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+            let layout = if frame.rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
             // The box is as wide as the measuring run found it, at the end edge; in the measuring run it spans the header.
             let room = match self.measured_controls.map(|measured| measured.x).filter(|_| header.width().is_finite()) {
                 Some(width) if rtl => Rect::from_min_max(header.min, Pos2::new((header.min.x + width).min(header.max.x), header.max.y)),
@@ -466,10 +469,10 @@ impl<'b> BodyHooks<'b> {
         (flow.rect(), slots, end)
     }
 
-    /// The end region: its content runs in reading order, so its roving order is its order on the line; the region
-    /// is as wide as it measured, so the last child sits at the end edge. Beside a body with a members' line (`line`,
-    /// from the region's top) each child sits on that line by the rule members follow (`layout::place_in_cell`);
-    /// without one it is centred, and a full-height region starts at its top. Records the region's size and returns
+    /// The end region: its children run in the content's order from the content's start edge, so its roving order is its
+    /// order on the line; the region is as wide as it measured. Beside a body with a members' line (`line`, from the
+    /// region's top) each child sits on that line by the rule members follow (`layout::place_in_cell`); without one it
+    /// is centred, and a full-height region starts at its top. Records the region's size and returns
     /// the close it asked for.
     #[allow(clippy::too_many_arguments, reason = "the region's own rect and line beside what every region gets")]
     pub(super) fn end_region(
@@ -515,8 +518,8 @@ impl<'b> BodyHooks<'b> {
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
     /// `real` (not a measuring run: the `Ui` is no sizing pass). A header with a band spreads over the `bleed` the
     /// padding leaves around `inner` at the top and the sides.
-    #[allow(clippy::too_many_arguments, reason = "the regions' rect, room and sizes beside the run they are placed for")]
-    pub(super) fn regions(&self, props: &ContainerProps, inner: Rect, bleed: Vec2, room: Vec2, rtl: bool, sizes: RegionSizes, real: bool) -> Regions {
+    pub(super) fn regions(&self, props: &ContainerProps, inner: Rect, bleed: Vec2, room: Vec2, sizes: RegionSizes, real: bool) -> Regions {
+        let rtl = self.frame_rtl;
         let inline = props.header.is_some_and(|header| header.inline);
         let (in_end, full) = (footer_in_end(props), end_full_height(props));
         let header_h = if props.header.is_some() { sizes.header.unwrap_or(Vec2::ZERO).y } else { 0.0 };

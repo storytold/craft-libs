@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
+
+- The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
+  interface, and the wheel, the scroll bars, a drag held at an edge, a reveal of a child and the AccessKit scroll
+  actions all move it in that order. Before, the content started at the right while the bars and the wheel's room were
+  registered for the left, so a horizontal wheel did not scroll into the content. The container's header, end region
+  and vertical bar keep the left-to-right order too. A labeled container still lines up with the rows around it: its
+  label, the places of its header and end region and the side of its vertical bar mirror, and the order inside each
+  region does not.
+- A horizontally scrolling layer opened from inside such a container takes the wheel in the direction it lays its
+  content out in: the interface's, unless the layer declares `ltr_axis` itself.
+- In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
+  scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
+  the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
