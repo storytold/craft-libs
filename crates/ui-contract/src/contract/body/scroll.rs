@@ -13,7 +13,7 @@ use crate::runtime::egui::{repaint, sizing};
 use crate::runtime::env::Env;
 use crate::runtime::lazy;
 use crate::runtime::pass_state;
-use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, surface_style};
+use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
 use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
@@ -304,17 +304,19 @@ pub(super) struct Thickness {
 
 /// Along which axes (horizontal, vertical) content of `extent` overflows a view of `view` and an indicator shows it.
 /// Content that fits the whole view overflows it all the same where the bar of the other axis takes its lane from it. A
-/// view too short for whole strips, as much content between them and the horizontal bar shows the strips alone.
+/// view too short for whole strips, as much content between them and the horizontal bar shows the strips alone, also
+/// where the content overflows along y only beside that bar.
 fn indicated(scroll: Scroll, extent: Vec2, view: Vec2, thick: Thickness) -> (bool, bool) {
     let over = |on: bool, extent: f32, view: f32| on && f64::from(extent) > f64::from(view) + 0.5;
     let wide = |view: f32| over(scroll.horizontal_on(), extent.x, view);
     let tall = |view: f32| over(scroll.vertical_on(), extent.y, view);
     let lanes = lanes_of(scroll, thick.bar);
-    let (x, y) = (wide(view.x), tall(view.y));
+    let x = wide(view.x);
+    let y = tall(view.y) || (x && tall((view.y - lanes.y).max(0.0)));
     if y && scroll.has_strips() && view.y < thick.strip * 3.0 + lanes.y {
         return (false, true);
     }
-    (x || (y && wide((view.x - lanes.x).max(0.0))), y || (x && tall((view.y - lanes.y).max(0.0))))
+    (x || (y && wide((view.x - lanes.x).max(0.0))), y)
 }
 
 /// The room the scroll bars of `scroll` take from a view of `view` over content of `extent`: a bar's thickness across
@@ -541,12 +543,19 @@ impl<'b> BodyHooks<'b> {
         // The step of the body under a running drag's pointer: a memoized view around it runs while the drag is over it
         // (`lazy::pointer_reaches`), so the read is no input of the view's.
         let pos = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.pos))?;
-        let view = self.shown_view(scroll, rect_of(self.last.view?));
-        if !view.contains(pos) {
+        let at = rect_of(self.last.view?);
+        let over_strip = self.strips(scroll, at).is_some_and(|(back, forward)| back.contains(pos) || forward.contains(pos));
+        if !at.contains(pos) || over_strip {
             return None;
         }
-        let seen = self.last_seen(scroll);
-        let max = self.max_offset(seen);
+        // The bands lie in what the bars leave: a pointer over a bar's lane is past its edge and scrolls on at the full
+        // rate. A lane as wide as the body leaves nothing, and the bands lie in the whole body.
+        let seen = self.seen_view(scroll, at);
+        let view = Rect::from_x_y_ranges(
+            if seen.width() > 0.0 { seen.x_range() } else { at.x_range() },
+            if seen.height() > 0.0 { seen.y_range() } else { at.y_range() },
+        );
+        let max = self.max_offset(seen.size());
         let unit = |on: bool, at: f32, len: f32, room: f64| if on && room > 0.0 { reorder::edge_step(len, self.row, at, 1.0) } else { 0.0 };
         let from_start = if rtl { view.max.x - pos.x } else { pos.x - view.min.x };
         let x = unit(scroll.horizontal_on(), from_start, view.width(), max.x);
@@ -556,7 +565,7 @@ impl<'b> BodyHooks<'b> {
         }
         reorder::mark_edge_step(ctx);
         let dt = crate::runtime::frame::facts(ctx).elapsed.clamp(0.0, 0.1);
-        let to = self.clamped(scroll, seen, ScrollPos { x: from.x + f64::from(x) * dt, y: from.y + f64::from(y) * dt });
+        let to = self.clamped(scroll, seen.size(), ScrollPos { x: from.x + f64::from(x) * dt, y: from.y + f64::from(y) * dt });
         (to != from).then_some(to)
     }
 
@@ -565,14 +574,15 @@ impl<'b> BodyHooks<'b> {
         strips_of(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.thickness())
     }
 
+    /// Takes the thickness of the strips and the bars from `tokens`, for `thickness`.
+    pub(super) fn read_thickness(&mut self, tokens: &UiTokens) {
+        self.strip = scroll_strip_height(tokens);
+        self.bar = scroll_bar_thickness(tokens);
+    }
+
     /// How thick the body's strips and bars are.
     pub(super) fn thickness(&self) -> Thickness {
         Thickness { strip: self.strip, bar: self.bar }
-    }
-
-    /// The part of the body rect `at` the content shows in, from the content's last extent.
-    pub(super) fn shown_view(&self, scroll: Scroll, at: Rect) -> Rect {
-        view_within(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.thickness())
     }
 
     /// The part of the body rect `at` the content scrolls through (`seen_within`), from the content's last extent.

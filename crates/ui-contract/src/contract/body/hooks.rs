@@ -11,7 +11,7 @@ use super::regions::{
 use super::reorder::REORDER_BAND;
 use super::scroll::{
     ChildStarts, Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset,
-    overflows_by_less_than_a_view, past_end_room, placed_offset, scroll_of, scroll_strip_height, strips_of, view_within,
+    overflows_by_less_than_a_view, past_end_room, placed_offset, scroll_of, strips_of, view_within,
 };
 use super::size::MeasureKey;
 use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PartsAt, PassOf};
@@ -36,7 +36,7 @@ use crate::runtime::motion::{Driver, Presence, spec};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::pass_state;
 use crate::runtime::{keys, layout_memory, pointer, wheel, windows};
-use crate::style::{StyleCx, SurfaceKind, band_color, scroll_bar_thickness, surface_style};
+use crate::style::{StyleCx, SurfaceKind, band_color, surface_style};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
@@ -400,6 +400,8 @@ impl BodyHooks<'_> {
     /// instead when the room still allows it (`reusable`).
     fn measured_extent_in(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>) -> Vec2 {
         self.footer_band = pass.footer_parts(at.ui, at.env).max(0.0);
+        // `ShowContainer::measure_in` measures with hooks no `read` step ran.
+        self.read_thickness(&at.env.tokens);
         // A layer measures under its opener's env and runs in its own, which flows in the layer's direction
         // (`Scoped::layer_direction`): its measuring run lays out in that direction too.
         let layer_env = matches!(self.props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow)
@@ -1122,8 +1124,7 @@ impl BodyHooks<'_> {
             _ => false,
         };
         self.last = stage.recall::<BodyView>(sub(id, "view"));
-        self.strip = scroll_strip_height(&env.tokens);
-        self.bar = scroll_bar_thickness(&env.tokens);
+        self.read_thickness(&env.tokens);
         self.row = env.tokens.size.control.md;
         let Some(scroll) = scroll else { return };
         // A layer opening resets saved scrolling unless the body already has an explicit reset.

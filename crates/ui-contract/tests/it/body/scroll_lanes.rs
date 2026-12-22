@@ -2,12 +2,13 @@
 //! them, and which bars show.
 
 use super::kept_axis::{assert_painted, painted_label, sideways};
-use craft_behavior::{Axis, PartKey, PartRef, ScrollPos, Sense};
+use craft_behavior::{Axis, PartKey, PartRef, Proposal, ScrollPos, Sense};
 use craft_ui::contract::{
-    CellWidth, ContainerProps, FieldLayout, Props as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, THUMB, scroll_position,
+    CellWidth, ContainerProps, DragPreview, FieldLayout, Props as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, THUMB, scroll_position,
 };
 use craft_ui::layout::BodyLayout;
-use craft_ui::runtime::env::{Direction, Scale};
+use craft_ui::runtime::drag;
+use craft_ui::runtime::env::{Direction, Env, Scale};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -16,8 +17,11 @@ use craft_ui_test_kit::contract::{Probe, Seen};
 use egui::{Id, Pos2, Rect, Ui, Vec2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ORIGIN: Pos2 = Pos2::new(40.0, 40.0);
+/// What a trial drags over the body, clear of it.
+const GRIP: Rect = Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(24.0, 24.0));
 const VIEW: Vec2 = vec2(300.0, 200.0);
 const BAR_X: PartKey = PartKey::new("body_scroll_x");
 const BAR_Y: PartKey = PartKey::new("body_scroll_y");
@@ -119,6 +123,10 @@ impl Body {
         };
         let handed = shown.clone();
         let mut fixture = Fixture::new(move |ui| {
+            let grip = ui.interact(GRIP, ui.scope_id().with("grip"), egui::Sense::drag());
+            if grip.drag_started() {
+                drag::start(ui.ctx(), grip.id, &Env::of(ui).view(), Arc::new(()), Vec::new(), DragPreview::None);
+            }
             in_region(ui, Rect::from_min_size(ORIGIN, handed.view.get()), |ui| {
                 if !setup.grouped {
                     return setup.show(ui, id, &handed);
@@ -325,6 +333,12 @@ fn a_body_too_short_for_strips_and_a_bar_shows_the_strips_alone() {
         assert!((body.part(STRIP_FORWARD).expect("the strip shows").height() - strip).abs() <= SAME, "{height} high: the strips are whole");
         assert_eq!(body.part(BAR_X).is_some(), bar, "{height} high: the bar shows: {bar}");
     }
+    // Content that overflows only once the bar takes its lane: the strips are whole here too.
+    let snug = vec2(LARGE.x, strip * 3.0 - body.bar(BAR_X).height() / 2.0);
+    let snug = Body::in_view(Setup { children: [snug, SMALL * 0.1], ..setup }, vec2(VIEW.x, strip * 3.0));
+    let shown = snug.part(STRIP_FORWARD).expect("the strip shows").height();
+    assert!((shown - strip).abs() <= SAME, "content that overflows beside the bar: the strips are whole: {shown} of {strip}");
+    assert_eq!(snug.part(BAR_X), None, "content that overflows beside the bar: the strips show alone");
     let low = Body::in_view(Setup { children: [vec2(LARGE.x, strip), SMALL * 0.1], ..setup }, vec2(VIEW.x, strip * 3.0));
     assert!(low.part(STRIP_FORWARD).is_none() && low.part(BAR_X).is_some(), "content that needs no strips keeps the bar");
 }
@@ -368,6 +382,73 @@ fn a_thumb_and_the_access_actions_reach_the_end_of_the_content() {
         paged.fixture.access(AccessActionKind::ScrollRight, &node).settle();
     }
     paged.assert_at_the_end("paged");
+}
+
+/// A drag held in the far half of what the bars leave of a small body scrolls it on, though that point is in the near
+/// half of the whole body. So does one held over the lane past it, one below the strips, and one in the far half of a
+/// body its lane fills.
+#[trial]
+fn a_drag_held_over_the_far_half_of_the_content_scrolls_it_on() {
+    let bar = Body::new(Setup::new(Scroll::both())).bar(BAR_X).height();
+    let (both, strips) = (Scroll::both(), Scroll::both().strips());
+    // The body's size along the axis, and where the drag is held from its near edge. Three lanes across, the content's
+    // middle is one lane from that edge and the body's one and a half.
+    let cases = [
+        (both, Axis::X, bar * 3.0, bar * 1.25),
+        (both, Axis::Y, bar * 3.0, bar * 1.25),
+        (both, Axis::X, bar * 3.0, bar * 2.5),
+        (both, Axis::Y, bar * 3.0, bar * 2.5),
+        (both, Axis::X, bar, bar * 0.75),
+        (both, Axis::Y, bar, bar * 0.75),
+        (strips, Axis::Y, VIEW.y, VIEW.y - bar / 2.0),
+    ];
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (scroll, axis, across, along) in cases {
+            let view = if axis == Axis::X { vec2(across, VIEW.y) } else { vec2(VIEW.x, across) };
+            let mut body = Body::in_view(Setup { direction, ..Setup::new(scroll) }, view);
+            let control = body.shown.control.get();
+            let held = match axis {
+                Axis::X if body.rtl => Pos2::new(control.right() - along, control.center().y),
+                Axis::X => Pos2::new(control.left() + along, control.center().y),
+                _ => Pos2::new(control.center().x, control.top() + along),
+            };
+            let offset = |body: &Body| {
+                let at = scroll_position(body.fixture.ctx(), body.id);
+                if axis == Axis::X { at.x } else { at.y }
+            };
+            body.fixture.drag_hold_at(GRIP.center(), held - GRIP.center());
+            let before = offset(&body);
+            body.fixture.idle(3);
+            let after = offset(&body);
+            assert!(after > before, "{direction:?}, {axis:?}, {scroll:?}: {before} to {after} at {held:?} of {control:?}");
+            body.fixture.release_at(held);
+        }
+    }
+}
+
+/// A body measured before it shows takes the lane of its bar into account, as the shown one does.
+#[trial]
+fn a_measured_body_counts_the_lane_of_its_bar() {
+    for (scroll, content, bar) in [(Scroll::both(), vec2(LARGE.x, SMALL.y), BAR_X), (Scroll::vertical(), vec2(SMALL.x, LARGE.y), BAR_Y)] {
+        let id = Id::unique("measured lanes");
+        let sizes = Rc::new(Cell::new((Vec2::ZERO, Vec2::ZERO)));
+        let handed = sizes.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let slab = |id: Id| Slab::new(ContainerProps::new().scroll(scroll)).id(id);
+                let fill = |ui: &mut Ui| {
+                    Probe::new(&Rc::default()).id_salt("content").size(content).sense(Sense::HOVER).show(ui);
+                };
+                let measured = slab(id.with("measured")).measure_in(ui, Proposal::Size(VIEW), |ui, _| fill(ui));
+                let shown = slab(id).show(ui, |ui, _| fill(ui)).output.rect.size();
+                handed.set((measured, shown));
+            });
+        });
+        fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+        assert!(fixture.part_rect(id, bar).is_some(), "{scroll:?}: {bar:?} shows");
+        let (measured, shown) = sizes.get();
+        assert!((measured - shown).abs().max_elem() <= SAME, "{scroll:?}: measured {measured:?}, shown {shown:?}");
+    }
 }
 
 /// A child scrolled into view shows whole beside the bars.

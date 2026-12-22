@@ -12,7 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A body that scrolls along both axes scrolls until the end of its content is beside the bars. The last bar's width and
   height of the content used to stay under them. The wheel, the thumbs, the scroll actions of assistive technology,
   `BodyCx::reveal_widget` and `Scroll::anchored_end` all end there. Its content no longer paints under bars with their
-  own lanes or takes their presses.
+  own lanes or takes their presses. A drag held near an edge scrolls by its distance from the edge of the content that
+  shows, and one held over a bar scrolls on toward it.
 - A body with scroll strips that also scrolls along x (`Scroll::both().strips()`) shows its horizontal bar below them
   when the body is tall enough for whole strips and the bar.
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
