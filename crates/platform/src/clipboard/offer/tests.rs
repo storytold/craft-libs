@@ -1141,15 +1141,14 @@ fn wayland_data_device_keeps_explicit_text_beside_files() {
     let (first, offer) = wayland_offer(&plan, b"owner").unwrap().unwrap();
     assert_eq!(first, 0);
     let names: Vec<&str> = offer.iter().map(|(mime, _)| *mime).collect();
-    assert_eq!(&names[..3], &[URI_LIST, GNOME_COPIED_FILES, UTF8_TEXT]);
+    assert_eq!(&names[..2], &[URI_LIST, GNOME_COPIED_FILES]);
+    assert_eq!(&names[2..names.len() - 1], &[UTF8_TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT"]);
     assert_eq!(names.last(), Some(&OWNER));
     assert_eq!(offer[0].1, list);
     assert_eq!(offer[1].1, gnome);
     for (mime, data) in &offer[2..offer.len() - 1] {
         assert_eq!(data, b"hello", "{mime} carries the explicit text, not the URI list");
     }
-    let aliases = ["text/plain", "UTF8_STRING", "STRING", "TEXT"];
-    assert!(aliases.iter().all(|alias| names.contains(alias)), "text aliases are offered");
     assert!(!names.contains(&HTML));
 
     // Files only: exactly the file types and the marker, no text aliases.
