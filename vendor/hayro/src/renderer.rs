@@ -757,6 +757,20 @@ fn may_paint_rect(rect: Rect, transform: Affine, width: u16, height: u16) -> boo
 /// scaled matrix stays far below it.
 const SNAP_SKEW: f64 = 0.01;
 
+/// Craft patch (slanted image edges): how far off a device axis, in device pixels, an edge of an
+/// image may end and still count as lying along it. Tipped by less than a pixel, an edge has one
+/// step at most, while strips of one picture, anti-aliased, would show the seam between them.
+const MAX_LEVEL_TIP: f64 = 1.0;
+
+/// Craft patch (slanted image edges): whether `transform`, from source pixels to device pixels,
+/// draws an image of `source` pixels neither upright nor quarter-turned (mirrored or not).
+fn is_slanted(transform: &Affine, source: (u32, u32)) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let tips = |scale: f64, side: u32| (scale * f64::from(side)).abs() >= MAX_LEVEL_TIP;
+    let (width, height) = source;
+    (tips(b, width) || tips(c, height)) && (tips(a, width) || tips(d, height))
+}
+
 /// PdfCraft patch: the whole-pixel device rectangle of a shrunk image whose axes lie along the
 /// device's, as `(width, height, transform)`: the size to shrink it to (along its own axes) and
 /// the transform that draws that raster 1:1, one source-axis step a whole device pixel. Upright,
@@ -1221,6 +1235,9 @@ impl Renderer {
 
         self.ctx.push_mask_layer(mask);
         self.image_transparency_stack.push(true);
+        // Craft patch (slanted image edges): the mask layer already has the image's edges, so the
+        // image under it covers every pixel it touches. `Device::draw_image` puts the threshold back.
+        self.ctx.set_aliasing_threshold(Some(1));
         self.draw_image(image_data, None);
         self.image_transparency_stack.pop();
         self.ctx.pop_layer();
@@ -2392,7 +2409,17 @@ impl<'a> Device<'a> for Renderer {
             return;
         };
         self.ctx.set_paint_transform(Affine::IDENTITY);
-        self.ctx.set_aliasing_threshold(Some(1));
+        // An image covers every pixel it touches, so the strips of a cut-up picture leave no seam.
+        // Craft patch (slanted image edges): that turns the edge of a slanted image into a
+        // staircase, so one is anti-aliased, as a slanted fill is. Not with hard edges, where the
+        // caller smooths them by reducing the render, nor inside a knockout group, where the shape
+        // cleared under the image and the image would each cover an edge pixel in part. (The image
+        // has a group of its own there, so `in_knockout` is false.)
+        let anti_alias = self.edges.threshold.is_none()
+            && !self.knockout.contains(&true)
+            && is_slanted(&transform, (image.width(), image.height()));
+        let threshold = if anti_alias { None } else { Some(1) };
+        self.ctx.set_aliasing_threshold(threshold);
 
         match image {
             hayro_interpret::Image::Stencil(s) => {
@@ -2515,7 +2542,11 @@ impl<'a> Device<'a> for Renderer {
                                     if let Some(clip_path) = clip_path.as_ref() {
                                         self.push_clip_path_inner(clip_path, FillRule::NonZero);
                                     }
+                                    // Craft patch (slanted image edges): the stencil's own edge
+                                    // cuts this, so it covers every pixel it touches.
+                                    self.ctx.set_aliasing_threshold(Some(1));
                                     self.ctx.fill_rect(&stencil_rect);
+                                    self.ctx.set_aliasing_threshold(threshold);
                                     if clip_path.is_some() {
                                         self.ctx.pop_clip_path();
                                     }

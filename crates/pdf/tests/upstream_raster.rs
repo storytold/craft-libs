@@ -573,3 +573,73 @@ endstream endobj
     );
     assert!(dark("BT /T3 20 Tf 40 40 Td (a) Tj ET", font) > 0, "a soft mask set in a glyph its /FontBBox misses");
 }
+
+/// A one-page PDF 100 points square that draws `content`, with black images: `/I` one sample,
+/// `/L` 40 × 40, `/M` one sample under an opaque mask of another size and `/S` a stencil; and a black
+/// pattern `/P`.
+fn black_images(content: &str) -> Pixels {
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent";
+    let objects = format!(
+        "5 0 obj << {image} 8 /ColorSpace /DeviceGray /Length 1 >> stream\n\0\nendstream endobj\n\
+         6 0 obj << {image} 8 /ColorSpace /DeviceGray /SMask 7 0 R /Length 1 >> stream\n\0\nendstream endobj\n\
+         7 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray\n\
+         /Filter /ASCIIHexDecode /Length 9 >> stream\nFFFFFFFF>\nendstream endobj\n\
+         8 0 obj << {image} 1 /ImageMask true /Length 1 >> stream\n\0\nendstream endobj\n\
+         9 0 obj << /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100\n\
+         /Resources << >> /Length 14 >> stream\n0 0 100 100 re f\nendstream endobj\n\
+         10 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true /K true >>\n\
+         /Resources << /XObject << /I 5 0 R >> >> /Length 57 >> stream\n\
+         0 0 100 100 re f q 80 -8 8 80 6 14 cm /I Do Q             \nendstream endobj\n\
+         11 0 obj << /Type /XObject /Subtype /Image /Width 40 /Height 40 /BitsPerComponent 1 /ColorSpace /DeviceGray\n\
+         /Length 200 >> stream\n{}\nendstream endobj\n",
+        "\0".repeat(200)
+    );
+    let page = "/MediaBox [0 0 100 100] /Resources << /XObject << /I 5 0 R /L 11 0 R /M 6 0 R /S 8 0 R /K 10 0 R >> /Pattern << /P 9 0 R >> >>";
+    render(&one_page(page, content.as_bytes(), objects.as_bytes()))
+}
+
+/// The largest difference between two renders of one size.
+fn furthest(a: &Pixels, b: &Pixels) -> u8 {
+    a.rgba.iter().zip(&b.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+}
+
+/// A slanted image ends in the same soft edge as a slanted rectangle: a pixel its edge crosses is
+/// covered in part, not wholly, so the border of a crooked scan is no staircase. The edge is
+/// applied once also where a mask layer or a pattern under a stencil has it too.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_slanted_image_has_the_edges_of_a_slanted_fill() {
+    let fill = black_images("q 80 -8 8 80 6 14 cm 0 0 1 1 re f Q");
+    for (paint, name) in [("", "I"), ("", "L"), ("", "M"), ("", "S"), ("/Pattern cs /P scn", "S")] {
+        let image = black_images(&format!("{paint} q 80 -8 8 80 6 14 cm /{name} Do Q"));
+        let off = furthest(&image, &fill);
+        assert!(off <= 2, "{paint} /{name}: the edge is {off} levels off the fill's");
+    }
+}
+
+/// In a knockout group an image clears what is under it. Black on black shows no page at its edge.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_slanted_image_in_a_knockout_group_shows_no_backdrop_at_its_edge() {
+    let drawn = black_images("/K Do");
+    assert_eq!(drawn.rgba.chunks_exact(4).map(|p| p[0]).max(), Some(0));
+}
+
+/// Strips of one picture that meet inside a pixel leave no seam, upright or quarter-turned, also
+/// when their matrices tip them by less than a pixel.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn level_image_strips_leave_no_seam() {
+    for tip in ["0", "0.02", "0.5"] {
+        for strips in [
+            format!("q 100 {tip} 0 50.5 0 0 cm /I Do Q q 100 {tip} 0 50.5 0 50.5 cm /I Do Q"),
+            format!("q {tip} 100 -50.5 0 50.5 0 cm /I Do Q q {tip} 100 -50.5 0 101 0 cm /I Do Q"),
+        ] {
+            let drawn = black_images(&strips);
+            // Away from the page's border, which a tipped strip may leave uncovered.
+            let inside = (2..98).flat_map(|y| (2..98).map(move |x| (x, y)));
+            let lightest = inside.map(|(x, y)| pixel(&drawn, x, y)[0]).max();
+            assert_eq!(lightest, Some(0), "{strips}");
+        }
+    }
+}
