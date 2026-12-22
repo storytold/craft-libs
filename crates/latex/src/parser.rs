@@ -183,8 +183,13 @@ pub(super) struct Parser<'a> {
     /// Text that followed an optional argument's `]` in the same token, emitted next. A slice
     /// of the token, so reading `[]` after `[]` copies nothing.
     pending: Option<&'a str>,
-    /// Open lists: ordered?
-    lists: Vec<bool>,
+    /// Open lists: ordered? and the list's number ([`ListInfo::list`]).
+    lists: Vec<(bool, u32)>,
+    /// The kind (ordered?) of each level of the open outermost list.
+    list_kinds: [Option<bool>; 9],
+    /// The last list number given. `None` in the text of a table cell or an argument, which is
+    /// read apart and can't tell which numbers are taken: its lists have none.
+    last_list: Option<u32>,
     page_break: bool,
     depth: usize,
     meta: model::Meta,
@@ -203,6 +208,8 @@ impl<'a> Parser<'a> {
             ctx: Ctx::default(),
             pending: None,
             lists: Vec::new(),
+            list_kinds: [None; 9],
+            last_list: (depth == 0).then_some(0),
             page_break: false,
             depth,
             meta: Default::default(),
@@ -274,6 +281,13 @@ impl<'a> Parser<'a> {
         let c = self.ctx();
         if p.kind == Kind::Normal {
             p.kind = c.kind;
+        }
+        if p.list.is_none() && p.kind == Kind::Normal && !self.lists.is_empty() {
+            // The item's further paragraph: one with no number, at the item's text.
+            let level = self.list_level();
+            p.item = Some(level);
+            p.spacing.left = Some((f32::from(level) + 1.0) * 36.0);
+            p.spacing.first = Some(0.0);
         }
         if p.align.is_none() {
             p.align = c.align;
@@ -859,12 +873,39 @@ impl<'a> Parser<'a> {
         self.inline_with(toks, f);
     }
 
+    /// The level of the innermost open list.
+    fn list_level(&self) -> u8 {
+        self.lists.len().saturating_sub(1).min(8) as u8
+    }
+
+    /// Opens a list. A list in an item has the number of the list around it, so its items can move
+    /// between the levels, unless that already has a list of the other kind at this level.
+    fn open_list(&mut self, ordered: bool) {
+        let outer = self.lists.first().map(|l| l.1);
+        if outer.is_none() {
+            self.list_kinds = [None; 9];
+        }
+        let kind = self.list_kinds.get(self.lists.len().min(8)).copied().flatten();
+        let list = match outer {
+            Some(list) if kind.is_none_or(|k| k == ordered) => list,
+            _ => {
+                self.last_list = self.last_list.map(|n| n.saturating_add(1));
+                self.last_list.unwrap_or(0)
+            }
+        };
+        self.lists.push((ordered, list));
+        let level = self.list_level();
+        if let Some(k) = self.list_kinds.get_mut(usize::from(level)) {
+            k.get_or_insert(ordered);
+        }
+    }
+
     fn item(&mut self) {
         self.flush();
-        let level = self.lists.len().saturating_sub(1).min(8) as u8;
+        let level = self.list_level();
         self.para = Para::default();
-        if let Some(&ordered) = self.lists.last() {
-            self.para.list = Some(ListInfo { ordered, level, start: 1, ..Default::default() });
+        if let Some(&(ordered, list)) = self.lists.last() {
+            self.para.list = Some(ListInfo { ordered, level, start: 1, list, ..Default::default() });
         }
         let label = self.opt_arg();
         if let Some(l) = label {
@@ -887,7 +928,7 @@ impl<'a> Parser<'a> {
                     let _ = self.arg_raw();
                 }
                 self.flush();
-                self.lists.push(matches!(name, "enumerate" | "compactenum" | "inparaenum"));
+                self.open_list(matches!(name, "enumerate" | "compactenum" | "inparaenum"));
                 self.run(Some(name));
                 self.flush();
                 self.lists.pop();

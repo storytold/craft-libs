@@ -151,8 +151,8 @@ fn assert_article_blocks(ps: &[Para]) {
     assert_eq!(find("On Sample Documents").kind, Kind::Title);
     assert_eq!(find("Introduction").kind, Kind::Heading(1));
     assert_eq!(find("Lists").kind, Kind::Heading(2));
-    assert_eq!(find("First").list, Some(ListInfo { ordered: false, level: 0, start: 1, ..Default::default() }));
-    assert_eq!(find("Nested one").list, Some(ListInfo { ordered: true, level: 1, start: 1, ..Default::default() }));
+    assert_eq!(find("First").list, Some(ListInfo { ordered: false, level: 0, start: 1, list: 1, ..Default::default() }));
+    assert_eq!(find("Nested one").list, Some(ListInfo { ordered: true, level: 1, start: 1, list: 1, ..Default::default() }));
     assert!(ps.iter().any(|p| p.text().trim() == "b) Nested two" && p.list.is_some()), "{:?}", texts(ARTICLE));
     assert_eq!(find("Quoted text.").kind, Kind::Quote);
     assert_eq!(find("Centered.").align, Some(Align::Center));
@@ -699,4 +699,50 @@ fn a_starred_line_break_shows_no_star() {
     let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("{:?}", flow.blocks) };
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
+}
+
+/// A second paragraph, a quote or code in a list item ended the list: the next item started again
+/// at 1. Two lists with nothing between them were one.
+#[test]
+fn a_list_goes_on_after_what_else_is_in_its_items() {
+    let src = r"\begin{enumerate}
+\item one
+
+more
+\begin{itemize}\item inner
+
+inner more\end{itemize}
+after
+\item two
+\begin{verbatim}
+code
+\end{verbatim}
+\begin{enumerate}\item numbered\end{enumerate}
+\item three
+\begin{tabular}{l}\begin{itemize}\item cell\end{itemize}\end{tabular}
+\item four
+\end{enumerate}
+\begin{enumerate}
+\item other
+\end{enumerate}";
+    let doc = import(src.as_bytes());
+    let props = |text: &str| {
+        let paras = doc.body.iter().filter_map(|b| b.as_para());
+        paras.into_iter().find(|p| p.plain_text() == text).unwrap_or_else(|| panic!("no {text:?}")).props.clone()
+    };
+    let list = |text: &str| props(text).numbering.unwrap_or_else(|| panic!("{text:?} is in no list"));
+    let bulleted = |text: &str| {
+        let at = list(text);
+        doc.numbering.level(at.num, at.level).unwrap().format == craft_wordmodel::section::NumFormat::Bullet
+    };
+    for text in ["two", "three", "four"] {
+        assert_eq!(list(text), list("one"), "{text}");
+    }
+    assert_ne!(list("other").num, list("one").num);
+    assert!(bulleted("inner") && !bulleted("numbered"));
+    for (text, level) in [("more", 0), ("inner more", 1), ("after", 0)] {
+        let p = props(text);
+        assert_eq!((p.numbering, p.list_item), (None, Some(level)), "{text}");
+    }
+    assert!(props("inner more").indent_left > props("more").indent_left);
 }
