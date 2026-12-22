@@ -160,6 +160,10 @@ pub struct Slider<'a> {
     /// moves along the track and ignores it. A custom stepper also overrides it.
     #[prop(quantity = "step")]
     wheel_step: Option<f64>,
+    /// Shift+Arrow steps finely like Alt+Arrow and Ctrl+Arrow (Command on macOS) takes a large step.
+    /// Off by default. Only the regular value arrows change. An explicit step still snaps values to its grid.
+    #[prop]
+    shift_fine_arrows: bool,
     /// When a press on the track sets the value. The default is on release or drag.
     /// This leaves thumb, keyboard, wheel and editor input unchanged.
     #[prop]
@@ -289,6 +293,7 @@ impl<'a> Slider<'a> {
             fallback_marks: None,
             thinned: None,
             wheel_step: None,
+            shift_fine_arrows: false,
             track_press: TrackPress::OnRelease,
             key_policy: None,
             page_keys: true,
@@ -386,7 +391,8 @@ impl<'a> Slider<'a> {
         Scale::new(&self.range, self.step, self.scale)
     }
 
-    fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
+    fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods, mac: bool) -> Option<f64> {
+        let (movement, mods) = if self.shift_fine_arrows { super::fine_arrow_move(movement, mods, mac) } else { (movement, mods) };
         if !self.page_keys && matches!(movement, NavMove::PageUp | NavMove::PageDown) {
             return None;
         }
@@ -732,7 +738,7 @@ impl Component for Slider<'_> {
             if cx.in_wheel_run() {
                 cx.commit();
             }
-            if let Some(next) = self.key_value(cx.value().copied(), &scale, mv, mods) {
+            if let Some(next) = self.key_value(cx.value().copied(), &scale, mv, mods, cx.env.os().is_mac()) {
                 cx.set(next);
             }
         }
