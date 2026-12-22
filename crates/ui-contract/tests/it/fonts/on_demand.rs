@@ -164,6 +164,21 @@ fn a_language_is_covered_when_the_loader_finds_its_letters() {
     assert!("日ファ".chars().all(|c| draws(&frames, c)), "and Japanese text is drawn");
 }
 
+/// A file that is read again for another letter counts against the script's bound again, so the last file isn't reached.
+#[trial]
+fn a_language_is_not_covered_when_the_read_bound_ends_before_its_last_letter() {
+    let mut candidates = non_covering("language-bound", MAX_SCRIPT_READS - 2);
+    candidates.push(write("language-one-letter.ttf", &remap_one_glyph(ARABIC, 'ع', 'ع')));
+    candidates.push(write("language-arabic.ttf", ARABIC));
+    let files = Files::new(vec![("Arab", candidates)]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    assert!(!covers_language(&frames.ctx, "ar", true));
+
+    show(&mut frames, "عربي");
+    assert!(draws(&frames, 'ع') && !draws(&frames, 'ر'), "nor does the loader draw it");
+}
+
 /// A collection of `faces`, with each face's table directory rewritten for offsets from the start of the collection.
 fn collection(faces: &[&[u8]]) -> Vec<u8> {
     let tables = |font: &[u8]| u16::from_be_bytes([font[4], font[5]]) as usize;

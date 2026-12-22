@@ -74,8 +74,9 @@ impl FontRef {
 }
 
 /// Whether the installed stack can draw `language`'s scripts (`Stack::covers_language`); `with_system` also asks the
-/// system font provider and the on-demand loader, which reads candidate files for the letters the stack lacks: ask when
-/// the language changes, not in every frame. `false` before any install.
+/// system font provider and the on-demand loader. The loader answers for the stack installed anew, as when the language
+/// changes, and reads candidate files for the letters the stack lacks: don't ask in every frame. While its background
+/// lookup runs the answer is for the files known so far; a frame is requested when it ends. `false` before any install.
 pub fn covers_language(ctx: &Context, language: &str, with_system: bool) -> bool {
     stack::installed_covers(ctx, language, with_system)
 }
