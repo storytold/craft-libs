@@ -738,7 +738,8 @@ fn kept_fields(region: &str) -> (Fixture, Rc<RefCell<WarpFieldValues>>) {
             }
         }
     });
-    fixture.host(Arc::new(host)).settle();
+    // Wide enough for the whole row: the three number fields stand at its end.
+    fixture.host(Arc::new(host)).room(Vec2::new(1200.0, 200.0)).settle();
     (fixture, values)
 }
 
