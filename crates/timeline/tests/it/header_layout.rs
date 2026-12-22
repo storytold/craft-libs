@@ -99,6 +99,10 @@ struct Rig {
 /// Two tall rows, the open Bass and the locked Drums, over the short, locked Keys, under `HeaderLayout::NameAbove`,
 /// in a `TimelineView` whose Alt wheel is `alt_wheel`.
 fn rows(alt_wheel: AltWheel) -> Rig {
+    header_rows(alt_wheel, "Bass", HEADER_LEAST)
+}
+
+fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32) -> Rig {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let rerun = Rc::new(Cell::new(false));
     let view = RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
@@ -106,8 +110,8 @@ fn rows(alt_wheel: AltWheel) -> Rig {
     let mut fixture = Fixture::new(move |ui| {
         let sizes = TrackSizes::of(&Env::of(ui).tokens);
         let tall = sizes.least * TALL_LINES;
-        let tracks = [musical(BASS, "Bass", tall, false), musical(DRUMS, "Drums", tall, true), musical(KEYS, "Keys", sizes.least, true)];
-        let header = HeaderColumns::measure(ui, &tracks, None, HEADER_LEAST).for_tracks(&tracks);
+        let tracks = [musical(BASS, name, tall, false), musical(DRUMS, "Drums", tall, true), musical(KEYS, "Keys", sizes.least, true)];
+        let header = HeaderColumns::measure(ui, &tracks, None, least).for_tracks(&tracks);
         let words = Env::of(ui).words::<TimelineWords>();
         let mut view = view.borrow_mut();
         let held = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(END_SECONDS))
@@ -245,6 +249,27 @@ impl Rig {
         self.fixture.hold(Modifiers::NONE);
         self.fixture.idle(1);
     }
+}
+
+/// When the name is wider than the controls below it, changing its type must resize the column and paint the whole name.
+#[trial]
+fn the_name_role_sizes_the_header_and_the_painted_name_together() {
+    use craft_timeline::ui::TrackNameRole;
+    use craft_ui::style::TypeRole;
+
+    let name = "Main ensemble and room microphones";
+    let mut rig = header_rows(AltWheel::Zoom, name, 0.0);
+    let widths = |rig: &Rig| {
+        let hit = rig.name(name).rect;
+        let text = rig.fixture.texts().iter().find(|run| run.text == name && !run.elided).expect("the whole track name");
+        assert!(hit.expand(SLACK).contains_rect(text.rect), "the name fits its rename target");
+        (hit.width(), text.rect.width())
+    };
+
+    let (header, label) = widths(&rig);
+    rig.fixture.root_value(TrackNameRole::new(TypeRole::Title)).settle();
+    let (larger, title) = widths(&rig);
+    assert!(title > label && larger > header, "larger text widens the header");
 }
 
 /// A row two lines tall shows its name above its buttons, the lock only while locked, before the buttons, and Mute

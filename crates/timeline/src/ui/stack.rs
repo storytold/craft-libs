@@ -139,6 +139,28 @@ pub enum HeaderLayout {
     NameAbove,
 }
 
+/// The type role for track and group names under `HeaderLayout::NameAbove`. Other layouts keep their label and badge roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+pub struct TrackNameRole(TypeRole);
+
+impl TrackNameRole {
+    /// Measure and paint the names with the theme's `role`.
+    pub const fn new(role: TypeRole) -> Self {
+        Self(role)
+    }
+
+    fn for_layout(self, layout: HeaderLayout) -> TypeRole {
+        if layout == HeaderLayout::NameAbove { self.0 } else { NAME_ROLE }
+    }
+}
+
+impl Default for TrackNameRole {
+    fn default() -> Self {
+        Self(NAME_ROLE)
+    }
+}
+
 /// The switch columns under `HeaderLayout::NameAbove`, split around the host's buttons: those before them (the lock
 /// first, the order of a musical track's second line) and those after them (Mute, last). The cells stand in this
 /// order, so a short row's hidden cells lie between the name and Mute, all under the name.
@@ -194,7 +216,7 @@ pub struct TrackSizes {
 const MOST_IN_THUMBS: f32 = 4.0;
 /// The colour strip is this share of a switch column wide.
 const STRIP_SHARE: f32 = 0.25;
-/// The role the track name paints in, and is measured in for the name column.
+/// The default role for measuring and painting track names.
 const NAME_ROLE: TypeRole = TypeRole::Label;
 /// The role of the detail line under the switches (`HeaderLayout::LabelTarget`).
 const DETAIL_ROLE: TypeRole = TypeRole::Caption;
@@ -388,11 +410,12 @@ impl HeaderColumns {
                 })
                 .fold(0.0, f32::max),
             None => {
+                let role = env.get::<TrackNameRole>().for_layout(layout);
                 let widest = tracks
                     .iter()
                     .enumerate()
                     .map(|(at, track)| {
-                        let text = Text::new(track.name.to_owned()).role(NAME_ROLE).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
+                        let text = Text::new(track.name.to_owned()).role(role).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
                         text + 2.0 * name_inset(pad, track)
                     })
                     .fold(0.0, f32::max);
@@ -1490,7 +1513,7 @@ impl Component for TrackRow<'_> {
             lane_face: (cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard)
                 .then(|| (cx.color(color.surface.panel), cx.tokens.space.gap.tight, UiTokens::corner(cx.tokens.shape.radius.surface))),
             metrics: Metrics::new(),
-            name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
+            name: TextLook::new(cx.env::<TrackNameRole>().for_layout(cx.env::<HeaderLayout>()), Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),
             badge: (cx.color(color.text.on_picture), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
             badge_fill: cx.color(super::clips::CAPTION_CLIP.0),
@@ -2019,7 +2042,7 @@ impl TrackRow<'_> {
         if let Some((_, name)) = self.group_places(style.sizes.unit, cx.flow.is_rtl()) {
             let flow = craft_behavior::Flow::new(name, cx.flow.is_rtl());
             let text = flow.inset(craft_behavior::Insets::horizontal(style.pad));
-            draw.text(text, &TextRun::new(group.info.name).role(NAME_ROLE).elide());
+            draw.text(text, &TextRun::new(group.info.name).role(style.name.role).elide());
         }
         if let (Some(lane), Some(axis), true) = (self.cell(&LANE), time_axis(&cx.env), group.folded) {
             let fill = DataColor::new(tint.unwrap_or_else(|| style.clip.neutral.egui()));
@@ -2074,7 +2097,7 @@ impl TrackRow<'_> {
             // The name on its own line; a muted track's in the muted ink, as its detail would be.
             let flow = craft_behavior::Flow::new(band, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
-            let run = TextRun::new(self.track.name).role(NAME_ROLE).elide();
+            let run = TextRun::new(self.track.name).role(style.name.role).elide();
             let run = if self.track.muted == Some(true) { run.color(style.detail) } else { run };
             draw.text(text, &run);
         } else if let Some(cell) = self.cell(&NAME) {
