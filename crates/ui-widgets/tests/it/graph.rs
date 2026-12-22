@@ -531,6 +531,41 @@ fn a_refusing_port_keeps_the_wire_from_a_compatible_port_beside_it() {
     assert_eq!(graph.refused(), [Some(port(1, 0))], "and names itself");
 }
 
+/// The drop comes a pass after the release. An app that moves the nodes in between does not send the wire to another
+/// node than the one it was released near: it goes to that node while its port is still in reach, else to none.
+#[trial]
+fn a_wire_released_near_a_port_goes_to_no_other_when_the_nodes_move() {
+    let place = |x: f32, y: f32| Rect::from_min_size(Pos2::new(x, y), CARD);
+    // At a quarter of the size, the wire is released 5 points below B's input: C's then lies there, with B's out of
+    // reach, or nearer than B's.
+    for (b, c, takes) in [((640.0, 400.0), (640.0, 40.0), false), ((640.0, 40.0), (640.0, 72.0), true)] {
+        let kinds = [Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
+        let rects = Rc::new(RefCell::new(vec![place(40.0, 40.0), place(640.0, 40.0), place(640.0, 800.0)]));
+        let wired = Rc::new(RefCell::new(Vec::new()));
+        let (rects_in, wired_in) = (rects.clone(), wired.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let shown: Vec<&dyn NodeKind> = kinds.iter().map(|kind| kind as &dyn NodeKind).collect();
+            let ids: Vec<NodeId> = (0..3).map(NodeId::new).collect();
+            let source = keyed(&ids, |id: &NodeId| *id);
+            let rects = rects_in.borrow();
+            let graph = NodeGraph::new(&rects, &shown, &[]).label("Graph").zoom(CanvasTransform::new(0.25, Vec2::ZERO));
+            let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]));
+            wired_in.borrow_mut().extend(out.collection.events.iter().filter_map(|event| match event {
+                CollectionEvent::Item(_, NodeEvent::Wired { to, .. }) => Some(*to),
+                _ => None,
+            }));
+        });
+        fixture.room(Vec2::new(400.0, 300.0)).settle();
+        let center = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect.center();
+        let (from, to) = (center("A out"), center("B in") + Vec2::new(0.0, 5.0));
+        fixture.drag_hold_at(from, to - from).frame(vec![pointer::release(to)]);
+        assert!(wired.borrow().is_empty(), "the drop comes after the release");
+        rects.borrow_mut().splice(1.., [place(b.0, b.1), place(c.0, c.1)]);
+        fixture.settle();
+        assert_eq!(*wired.borrow(), if takes { vec![port(1, 0)] } else { Vec::new() }, "with B at {b:?} and C at {c:?}");
+    }
+}
+
 /// A node the source leaves out neither takes a wire released on its port nor keeps it from a shown port nearby.
 #[trial]
 fn a_wire_released_near_a_node_left_out_goes_to_the_shown_port() {
