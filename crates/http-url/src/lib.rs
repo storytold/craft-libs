@@ -192,6 +192,9 @@ pub fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
         "*" => None,
         t => Some(digits(t)?),
     };
+    if total.is_some_and(|total| b >= total) {
+        return None;
+    }
     Some((a, total))
 }
 
@@ -312,5 +315,15 @@ mod tests {
         assert_eq!(parse_content_range("bytes 100-+299/300"), None);
         assert_eq!(parse_content_range("bytes 100-299/+300"), None);
         assert_eq!(parse_content_range("bytes 1-/3"), None);
+        // last-byte-pos must be inside the complete length
+        assert_eq!(parse_content_range("bytes 299-299/300"), Some((299, Some(300))));
+        assert_eq!(parse_content_range("bytes 0-300/300"), None);
+        assert_eq!(parse_content_range("bytes 300-300/300"), None);
+        assert_eq!(parse_content_range("bytes 500-600/300"), None);
+        // unknown total is in contract; unsatisfied-range and total=0 are not
+        assert_eq!(parse_content_range("bytes 0-299/*"), Some((0, None)));
+        assert_eq!(parse_content_range("bytes */300"), None);
+        assert_eq!(parse_content_range("bytes 0-0/0"), None);
+        assert_eq!(parse_content_range("bytes 0-99999999999999999999/300"), None);
     }
 }

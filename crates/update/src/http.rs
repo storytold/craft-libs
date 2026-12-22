@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use crate::protocol::{CANCELLED, PAUSED};
 use std::time::Duration;
 
+use craft_http_url::parse_content_range;
 use sha2::{Digest, Sha256};
 
 /// Largest JSON or text answer we read.
@@ -607,15 +608,6 @@ fn part_path(dest: &Path, size: u64) -> std::path::PathBuf {
     let mut name = dest.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
     name.push(format!(".{tag}.part"));
     dest.with_file_name(name)
-}
-
-/// `bytes 100-199/1000` → (100, Some(1000)); `bytes 100-199/*` → (100, None).
-fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
-    let rest = v.trim().strip_prefix("bytes ")?;
-    let (range, total) = rest.split_once('/')?;
-    let start = range.split_once('-')?.0.trim().parse().ok()?;
-    let total = if total.trim() == "*" { None } else { Some(total.trim().parse().ok()?) };
-    Some((start, total))
 }
 
 /// Lowercase hex of `bytes`, two digits per byte.
