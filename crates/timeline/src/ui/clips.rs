@@ -2105,7 +2105,17 @@ impl<'a> ClipLane<'a> {
                 {
                     events.select = Some(SelectionChange::Set(vec![clip]));
                 }
-                events.step = Some(LaneStep::Propose(rest));
+                // A diagonal drag can cross a track and a snap line on its first motion.
+                // Report both coordinates from that motion in the same preview.
+                if self.live_moves
+                    && events.pointer_y.is_some()
+                    && let Some((edit, snapped)) = geometry.edit(&pressed, x, mods)
+                {
+                    events.step = Some(LaneStep::Propose(edit));
+                    events.snapped_at = snapped;
+                } else {
+                    events.step = Some(LaneStep::Propose(rest));
+                }
             }
             PressPhase::Drag { .. } => {
                 if let Some((edit, snapped)) = geometry.edit(&pressed, x, mods) {
@@ -2116,7 +2126,7 @@ impl<'a> ClipLane<'a> {
             PressPhase::Release { click: false, .. } => {
                 // The last motion can share a frame with button-up. A stretch back to the press
                 // restores the original speed even if clamping left the displayed edge in place.
-                let last = if matches!(rest, ClipEdit::Trim { kind: TrimKind::Stretch, .. }) {
+                let last = if (self.live_moves && events.pointer_y.is_some()) || matches!(rest, ClipEdit::Trim { kind: TrimKind::Stretch, .. }) {
                     geometry.edit(&pressed, x, mods).map(|(edit, _)| edit)
                 } else {
                     None

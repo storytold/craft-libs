@@ -525,3 +525,39 @@ fn a_live_move_keeps_the_source_press_while_its_clip_is_on_another_row() {
             .any(|(track, row)| *track == BASS && row.clip.iter().any(|step| matches!(step, EditEvent::Commit {id, ..} if *id == gesture)))
     );
 }
+
+/// The first diagonal motion and button-up can each be the only sample at a new time and track.
+#[trial]
+fn a_live_move_uses_the_horizontal_motion_at_drag_start_and_release() {
+    use craft_timeline::ClipEdit;
+    use craft_ui::testing::pointer::press;
+
+    let preview = Rc::new(Cell::new(BASS));
+    let mut rig = stack_rows(AltWheel::Zoom, "Bass", HEADER_LEAST, false, Some(preview.clone()));
+    let from = rig.fixture.by_label(CLIP_NAME).expect("the clip").center();
+    let to = Pos2::new(from.x + POINTS_PER_SECOND as f32, rig.row(DRUMS).center().y);
+    rig.fixture.frame(vec![moved(from)]).frame(vec![press(from)]).frame(vec![moved(to)]);
+    let first = rig
+        .seen
+        .borrow()
+        .events
+        .iter()
+        .flat_map(|(_, row)| row.clip.iter())
+        .find_map(|step| match step {
+            EditEvent::Update { value: ClipEdit::Move { delta, .. }, .. } => Some(*delta),
+            _ => None,
+        })
+        .expect("the first held position");
+    assert!(first > Tick::ZERO);
+    rig.clear();
+    preview.set(DRUMS);
+    rig.fixture.release_at(to + vec2(POINTS_PER_SECOND as f32, 0.0));
+    assert!(
+        rig.seen
+            .borrow()
+            .events
+            .iter()
+            .flat_map(|(_, row)| row.clip.iter())
+            .any(|step| matches!(step, EditEvent::Commit { after: ClipEdit::Move { delta, .. }, .. } if *delta > first))
+    );
+}
