@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-develop: Light controls for rendered pixels
+
+- New module `image_tone`: Exposure, Contrast, Highlights, Shadows, Whites and Blacks on display-referred sRGB pixels,
+  as an adjustment layer needs them. `ImageCopy` measures the whole image once on a small copy, `ImageTone` resolves the
+  controls against it and changes any part of the image, with the same result however it is cut into tiles.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

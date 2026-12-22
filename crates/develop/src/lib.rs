@@ -10,6 +10,7 @@ pub mod colorops;
 pub mod crystal;
 pub mod curve;
 pub mod finish;
+pub mod image_tone;
 pub mod inpaint;
 pub mod light_v3;
 // generated (`light_v3_params.rs`), kept in its own compact layout

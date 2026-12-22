@@ -18,6 +18,7 @@ craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "<commi
 | `crystal` | `crates/pipeline` | Process V7+ crystal-layer film grain (`CrystalGrain`, `CrystalLook`, `CrystalTile`). |
 | `curve` | `crates/pipeline` | The parametric tone curve and its regions. |
 | `finish` | `crates/pipeline` | Pure-Rust finishing helpers: sharpening masks/limits, vignette parameters, value grain, gamut mapping, and curve saturation refinement. |
+| `image_tone` | new here | Exposure, Contrast, Highlights, Shadows, Whites and Blacks on rendered (display-referred sRGB) pixels, for an adjustment layer: the image is measured once on a small copy (`ImageCopy`), and the resolved controls (`ImageTone`) then change any part of it on its own. Built from measured levels ([photocraft#12228](https://github.com/storytold/photocraft/pull/12228)). |
 | `light_v3` / `light_v3_params` | `crates/pipeline` | Process V4+ calibrated Contrast and Blacks operators (`LightOps`, `PreviewOps`, `Operator`, `Fit`, `Mode`). |
 | `local` | `crates/pipeline` | White balance (`wb_matrix_for`, `checked_wb`, `effective_wb`, `legacy_white`), guided filters, median/detail-free base, noise reduction (`denoise`, `apply_nr`), and spatial plane sigmas. |
 | `local_tone` | `crates/pipeline` | DNG `ProfileGainTableMap` camera local tone mapping (`LocalTone`, `apply`). |
