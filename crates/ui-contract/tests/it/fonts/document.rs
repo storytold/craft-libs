@@ -36,6 +36,9 @@ struct Tally {
     states: Arc<Mutex<HashMap<String, FaceState>>>,
     /// The widths of the same run in the face "variable" at its default, at `wght` 400 and at 900.
     widths: Arc<Mutex<Vec<f32>>>,
+    /// The widths of the same run in the faces whose axis is tagged ` wgh`, by key: "space-tag" at its default and at
+    /// 900 on ` wgh` through the run's coordinates, and "space-tag-900", the face drawn at 900, at its own coordinates.
+    space_tag: Arc<Mutex<HashMap<String, Vec<f32>>>>,
     /// The width of the Hebrew letter laid out in the face "hebrew".
     hebrew: Arc<Mutex<Option<f32>>>,
     /// The widths of the same run in the default face without and with the `smcp` feature.
@@ -57,16 +60,33 @@ impl Tally {
 }
 
 /// The face `key` loads: "split" is a Latin subset chained to the Arabic subset "arabic", "variable" a variable
-/// font, "hebrew" a face without hinting instructions ([`unhinted_hebrew_face`]); every other key loads the Latin
+/// font, "space-tag" that font with its axis tagged ` wgh` ([`space_tag_face`]) and "space-tag-900" that face drawn
+/// at 900, "hebrew" a face without hinting instructions ([`unhinted_hebrew_face`]); every other key loads the Latin
 /// subset alone.
 fn face_of(key: &str) -> FaceBytes {
     match key {
         "split" => FaceBytes::new(Arc::from(FONT), 0).chain(["arabic"]),
         "arabic" => FaceBytes::new(Arc::from(ARABIC), 0),
         "variable" => FaceBytes::new(Arc::from(VARIABLE), 0),
+        "space-tag" => FaceBytes::new(Arc::from(space_tag_face()), 0),
+        "space-tag-900" => FaceBytes::new(Arc::from(space_tag_face()), 0).coords([(*b" wgh", 900.0)]),
         "hebrew" => FaceBytes::new(Arc::from(unhinted_hebrew_face()), 0),
         _ => FaceBytes::new(Arc::from(FONT), 0),
     }
+}
+
+/// [`VARIABLE`] with its weight axis tagged ` wgh` in `fvar`: a tag that starts with a space, which the OpenType tag
+/// rules do not allow but a font file can hold. The axis keeps its range and its variations.
+fn space_tag_face() -> Vec<u8> {
+    use skrifa::raw::{FontRef, TableProvider};
+
+    let font = FontRef::new(VARIABLE).expect("the variable font");
+    let record = font.table_directory.table_records().iter().find(|r| r.tag() == skrifa::Tag::new(b"fvar")).expect("fvar");
+    let at = record.offset() as usize + font.fvar().expect("fvar").axis_instance_arrays_offset().to_u32() as usize;
+    let mut bytes = VARIABLE.to_vec();
+    assert_eq!(&bytes[at..at + 4], b"wght", "the axis record starts with its tag");
+    bytes[at..at + 4].copy_from_slice(b" wgh");
+    bytes
 }
 
 /// A TrueType face of 1,000 units per em with no `fpgm`, `prep` or glyph instructions, so egui draws it through the
@@ -182,6 +202,14 @@ impl Component for Owner {
                     };
                     *self.tally.widths.lock().expect("the widths") = at.iter().map(width).collect();
                 }
+                if key.starts_with("space-tag") {
+                    let at = if key == "space-tag" { vec![vec![], vec![(*b" wgh", 900.0)]] } else { vec![vec![]] };
+                    let width = |coords: &Vec<([u8; 4], f32)>| {
+                        let runs = [DocRun::new("Hamburg", font.clone(), 100.0, DataColor::new(Color32::BLACK)).coords(coords)];
+                        cx.layout_doc(&DocText::new(&runs)).size().x
+                    };
+                    self.tally.space_tag.lock().expect("the widths").insert(key.clone(), at.iter().map(width).collect());
+                }
             }
             self.tally.states.lock().expect("the states").insert(key.clone(), state);
         }
@@ -241,6 +269,19 @@ fn a_run_is_laid_out_at_its_variation_coordinates() {
     let [plain, regular, black] = widths[..] else { panic!("{widths:?}") };
     assert_ne!(black, regular, "the run is laid out at its coordinates");
     assert_eq!(plain, regular, "the face's default weight");
+}
+
+/// A face whose axis tag starts with a space (` wgh`, against the OpenType tag rules) is laid out at coordinates on
+/// that tag, given to the face or to the run, as at the same coordinates of the face with a valid tag.
+#[trial]
+fn an_axis_tag_that_breaks_the_tag_rules_still_sets_its_axis() {
+    let (mut frames, jobs, tally) = rig();
+    shown(&mut frames, &jobs, &tally, &["variable".to_owned(), "space-tag".to_owned(), "space-tag-900".to_owned()]);
+    let widths = tally.widths.lock().expect("the widths").clone();
+    let [plain, _, black] = widths[..] else { panic!("{widths:?}") };
+    let space_tag = tally.space_tag.lock().expect("the widths").clone();
+    assert_eq!(space_tag["space-tag"], [plain, black], "the run's coordinates on ` wgh` set the face's axis");
+    assert_eq!(space_tag["space-tag-900"], [black], "the face's coordinates on ` wgh` set its axis");
 }
 
 #[trial]
@@ -374,6 +415,25 @@ fn a_load_that_panics_leaves_its_face_unavailable_and_asks_for_no_more_passes() 
     assert_eq!(tally.state("panic"), FaceState::Unavailable);
     frame(&mut frames, &tally, &wanted);
     assert!(!frames.repaint_requested(), "the row stops asking for passes");
+}
+
+#[trial]
+fn a_failed_document_face_is_rechecked_without_repainting_or_reloading() {
+    static FAILED: LazyLock<Tally> = LazyLock::new(Tally::default);
+    fn failed(_: &mut u32, ui: &mut egui::Ui) {
+        Owner { common: Common::new(), keys: vec!["panic-memo".to_owned()], tally: FAILED.clone(), in_run: true }.show(ui);
+    }
+    let (mut frames, jobs, _) = rig();
+    for _ in 0..4 {
+        frames.frame(vec![], |ui| {
+            MemoView::new("failed face", 1u32, failed).show(ui);
+        });
+        jobs.run_all();
+    }
+    assert_eq!(FAILED.state("panic-memo"), FaceState::Unavailable);
+    assert_eq!(FAILED.loads(), 1);
+    assert!(!frames.repaint_requested());
+    assert!(!last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
 }
 
 /// The tally of the memoized view's owner: its `show` is a function, so it reaches the tally by name.

@@ -216,6 +216,8 @@ impl PopupRegion {
 }
 
 impl crate::runtime::env::EnvValue for PopupRegion {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         PopupRegion(None)
     }

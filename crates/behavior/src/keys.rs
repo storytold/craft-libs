@@ -34,7 +34,9 @@ pub struct KeyRole {
     pub reorder_axis: Axis,
     /// A collection with `CollectionProps.rename`.
     pub rename: bool,
-    /// `FocusPolicy.pages`: Ctrl+Tab switches pages.
+    /// A collection of pages (`CollectionProps.pages`): Ctrl+Tab and Ctrl+Shift+Tab switch pages, as do Cmd+Shift+] and
+    /// Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, except on a [`document`](Self::document)
+    /// canvas. They switch no pages on any other role.
     pub pages: bool,
     /// The component reads arrow nudges: arrows are not moves. One that deletes (a canvas control) takes only the
     /// plain Delete and Backspace; with a modifier held they are the app's.
@@ -57,7 +59,8 @@ pub struct KeyRole {
     /// `Intent::Delete`. Any other role leaves them to the command scope chain.
     pub deletes: bool,
     /// A collection of rows stacked one per line (a list or tree, no cells): Shift with Left or Right is no move, so it
-    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel).
+    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel), and Alt with Up or Down is no
+    /// Open or Close.
     pub stacked: bool,
     /// A collection that leaves its arrow keys to the component around it (`ItemKeys::Owner`): they are no moves
     /// of this role.
@@ -133,7 +136,7 @@ impl KeyRole {
         self
     }
 
-    /// Ctrl+Tab switches pages.
+    /// The page-switch keys switch pages (see [`KeyRole::pages`](field@KeyRole::pages)).
     pub const fn pages(mut self, on: bool) -> Self {
         self.pages = on;
         self
@@ -305,6 +308,9 @@ fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Up | Key::Down | Key::Left | Key::Right)
 }
 
+/// The collection toggle uses the physical Control key. On macOS, Command+Space belongs to the system.
+pub const COLLECTION_TOGGLE_CHORD: Chord = Chord::new(Mods::CTRL, Key::Space);
+
 /// The intent a key press has for a stop of `role`, if any. `Enter` and `Space` as activation are not rows:
 /// they follow the focused component's `KeyUse`.
 pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
@@ -331,19 +337,23 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     match key {
         Key::Delete | Key::Backspace if plain && role.resettable => return Some(Intent::Reset),
         Key::Space if plain && role.space => return Some(Intent::Space),
-        Key::Space if role.multi_select && only(if mac { Mods::CTRL } else { Mods::CMD }) => return Some(Intent::TogglePick),
+        _ if role.multi_select && Chord::new(mods, key) == COLLECTION_TOGGLE_CHORD.effective(os) => return Some(Intent::TogglePick),
         Key::Menu if plain && !mac => return Some(Intent::ContextMenu),
         Key::F10 if only(Mods::SHIFT) => return Some(Intent::ContextMenu),
         Key::F2 if plain && role.rename => return Some(Intent::Rename),
         Key::Enter if only(Mods::CMD) => return Some(Intent::SubmitForce),
-        Key::Down if only(Mods::ALT) => return Some(Intent::Open),
-        Key::Up if only(Mods::ALT) => return Some(Intent::Close),
-        Key::PageUp if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
-        Key::PageDown if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
-        Key::OpenBracket | Key::OpenCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
-        Key::CloseBracket | Key::CloseCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(true)),
+        // Rows stacked one per line open and close nothing on Alt+Down and Alt+Up: those stay the app's (a layer
+        // stack's Move Up and Move Down), and a tree row closes on Left and its layer on Escape.
+        Key::Down if only(Mods::ALT) && !role.stacked => return Some(Intent::Open),
+        Key::Up if only(Mods::ALT) && !role.stacked => return Some(Intent::Close),
+        // Only a collection of pages reads a page switch: any other stop takes none, so Cmd+Shift+] stays free for an
+        // app's Bring to Front.
+        Key::PageUp if !mac && role.pages && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
+        Key::PageDown if !mac && role.pages && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
+        Key::OpenBracket | Key::OpenCurlyBracket if mac && role.pages && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
+        Key::CloseBracket | Key::CloseCurlyBracket if mac && role.pages && shifted(Mods::CMD) => return Some(Intent::switch_page(true)),
         Key::Tab if role.pages => {
-            let ctrl = if mac { Mods::CTRL } else { Mods::CMD };
+            let ctrl = Mods::CTRL.effective(os);
             if only(ctrl) {
                 return Some(Intent::switch_page(true));
             }

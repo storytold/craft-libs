@@ -252,3 +252,38 @@ fn verification_reports_an_open_writer_until_its_handle_closes() {
     drop(writer);
     assert_eq!(catalog.lookup(uid).unwrap().outcome, Match::Unique);
 }
+
+#[test]
+fn legacy_mxf_lookup_survives_a_move_and_checks_both_orders_for_conflicts() {
+    let dirs = Folders::new();
+    let mut take = PackageIds::from_seed("legacy", "boom");
+    take.file.0 = [6, 10, 43, 52, 1, 1, 1, 1, 1, 1, 15, 0, 19, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 6, 14, 43, 52, 127, 127, 1, 2];
+    let mut other = take.clone();
+    other.file.0[16..].rotate_left(8);
+    let saved = Identity::MxfFilePackage(other.file.0);
+    let raw = Identity::MxfFilePackage(take.file.0);
+    let hint = dirs.roots[0].join("boom.mxf");
+    let moved = dirs.roots[1].join("renamed.mxf");
+    mxf(&hint, &take, 12);
+    let mut catalog = Catalog::open(&dirs.db).unwrap();
+    catalog.scan(&dirs.roots, ScanMode::Rebuild, || false).unwrap();
+    drop(catalog);
+    let mut catalog = Catalog::open(&dirs.db).unwrap();
+    assert_eq!(catalog.inventory().unwrap()[0].0, raw);
+    assert_eq!(catalog.lookup(saved).unwrap().outcome, Match::Unique);
+    fs::rename(&hint, &moved).unwrap();
+    let mut unrelated = take.clone();
+    unrelated.file.0[15] ^= 1;
+    mxf(&hint, &unrelated, 23);
+    catalog.scan(&dirs.roots, ScanMode::Incremental, || false).unwrap();
+    let found = catalog.lookup(saved).unwrap();
+    assert_eq!(found.outcome, Match::Unique);
+    assert_eq!(found.candidates[0].path, moved);
+    mxf(&dirs.roots[0].join("different.mxf"), &other, 42);
+    catalog.scan(&dirs.roots, ScanMode::Incremental, || false).unwrap();
+    for id in [raw, saved] {
+        let found = catalog.lookup(id).unwrap();
+        assert_eq!(found.outcome, Match::Conflict);
+        assert_eq!(found.candidates.len(), 2);
+    }
+}

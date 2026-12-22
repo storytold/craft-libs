@@ -10,13 +10,14 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::{List, ListRow};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::motion::Animate as _;
 use craft_ui::text::TextField;
 use egui::Ui;
 
 use super::Titles;
 use super::detail::{binding_text, label_of, new_shortcut};
-use super::table::stamp_of;
+use super::table::{row_keys, stamp_of};
 use crate::shortcuts::rows::Line;
 use crate::shortcuts::state::{DialogState, Env};
 
@@ -50,7 +51,11 @@ fn search(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let label = env.text.words().search.clone();
     let mut query = state.query.clone();
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").show(ui);
+        let mut field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search");
+        if let Some(hint) = super::header::search_hint(env, state) {
+            field = field.placeholder(hint);
+        }
+        field.show(ui);
     });
     if query != state.query {
         state.set_query(query);
@@ -88,25 +93,39 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
 fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     Text::new(words.commands.clone()).show(ui);
-    let (commands, labels): (Vec<CommandRef>, Vec<String>) = state
+    let (commands, rows): (Vec<CommandRef>, Vec<(String, Option<String>)>) = state
         .lines(env)
         .lines
         .iter()
         .filter_map(|line| match line {
-            Line::Row(row) => Some((row.command.clone(), row.label.clone())),
+            Line::Row(row) => Some((row.command.clone(), (row.label.clone(), row.icon.clone()))),
             _ => None,
         })
         .unzip();
+    let labels: Vec<String> = rows.iter().map(|(label, _)| label.clone()).collect();
     let at = state.selected.as_ref().and_then(|selected| commands.iter().position(|command| command == selected));
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    // The list shows the rows only, without the table's headers: a row's position is its place among the rows.
+    let order = row_keys(&state.lines(env).lines).map(|(_, key, _)| key.to_owned()).collect::<Vec<_>>();
+    let stamp =
+        stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), order.iter().enumerate().map(|(at, key)| (at, key.as_str(), None)));
+    // A category of the app's own that holds no command says so; a search that found nothing says that instead.
+    let empty = if state.lines(env).category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let out = List::<usize>::new(words.commands.clone())
         .id_salt("commands")
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selection))
-        .empty(words.no_matching_commands.clone())
+        .empty(empty)
         .rows_stamp(stamp)
-        .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
+        .show_items(ui, &Titles(&labels), &mut |key, _| {
+            // An area that shows icons (`Area::with_icons`) puts the command's icon before its label, as the table does.
+            let (label, icon) = &rows[*key];
+            let row = ListRow::new(label.clone());
+            match icon {
+                Some(icon) => row.icon(IconSpec::svg(craft_behavior::IconId::from(std::borrow::Cow::Owned(icon.clone())))),
+                None => row,
+            }
+        });
     for event in out.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(command) = keys.last().and_then(|key| commands.get(*key))

@@ -31,6 +31,7 @@ craft_ui::words! {
         changed: "keyboardShortcuts.changed" = "Changed";
         conflicts: "keyboardShortcuts.conflicts" = "Conflicts";
         no_matching_commands: "keyboardShortcuts.noMatchingCommands" = "No matching commands";
+        no_commands_in_this_category_yet: "keyboardShortcuts.noCommandsInThisCategoryYet" = "No commands in this category yet";
         cycles: "keyboardShortcuts.cycles" = "(cycles)";
         label_cycles: template "keyboardShortcuts.labelCycles" = "{label} (cycles)";
         shares_a_shortcut: "keyboardShortcuts.sharesAShortcut" = "Shares a shortcut with another command";
@@ -38,10 +39,16 @@ craft_ui::words! {
         // Hold shortcuts.
         hold_shortcuts: "keyboardShortcuts.holdShortcuts" = "Hold Shortcuts";
         hold_delay: "keyboardShortcuts.holdDelay" = "Hold delay (seconds):";
-        hold_explanation: "keyboardShortcuts.holdExplanation" = "Hold down a key that types a character to use its command while the key is down; releasing the key goes back.";
+        hold_explanation: "keyboardShortcuts.holdExplanation" = "Press a shortcut briefly to run its regular assignment. Hold the shortcut to run its Hold assignment.";
         hold_column: "keyboardShortcuts.holdColumn" = "Hold";
         add_a_hold_shortcut_to_label: template "keyboardShortcuts.addAHoldShortcutToLabel" = "Add a hold shortcut to {label}";
-        not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: only a key that types a character, alone or with Shift, can be held";
+        // Click shortcuts.
+        click_column: "keyboardShortcuts.clickColumn" = "Mouse";
+        add_a_click_to_label: template "keyboardShortcuts.addAClickToLabel" = "Add a mouse shortcut to {label}";
+        label_press_a_button: template "keyboardShortcuts.labelPressAButton" = "{label}: press a mouse button";
+        press_a_button: "keyboardShortcuts.pressAButton" = "Press a button…";
+        up_to_three_inputs: "keyboardShortcuts.upToThreeInputs" = "Up to 3 inputs";
+        not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: hold shortcuts use a letter, digit, or punctuation key (except Backtick) with optional Shift and Alt";
         // Table and detail pane.
         command: "keyboardShortcuts.command" = "Command";
         commands: "keyboardShortcuts.commands" = "Commands";
@@ -244,6 +251,7 @@ craft_ui::words! {
         count_unreadable: count "shortcuts.unreadable" = "{n} item could not be read" | "{n} items could not be read";
         count_approximate: count "shortcuts.approximate" = "{n} key read approximately" | "{n} keys read approximately";
         count_cut: count "shortcuts.cut" = "{n} entry cut at a limit" | "{n} entries cut at a limit";
+        count_suggestions_omitted: count "shortcuts.suggestionsOmitted" = "{n} entry beyond the suggestion limit" | "{n} entries beyond the suggestion limit";
         count_changed: count "shortcuts.changed" = "{n} command changed" | "{n} commands changed";
     }
 }

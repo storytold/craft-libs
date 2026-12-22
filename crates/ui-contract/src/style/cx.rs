@@ -143,6 +143,11 @@ impl<'a> StyleCx<'a> {
         self.ctx
     }
 
+    /// The light or dark mode of the scope, for a style whose fixed colours differ between modes.
+    pub fn mode(&self) -> craft_theme::Mode {
+        self.tokens.mode()
+    }
+
     /// The contrast setting of the scope, for a style that adds a cue at high contrast.
     pub fn contrast(&self) -> Contrast {
         self.tokens.contrast()
@@ -197,7 +202,7 @@ impl<'a> StyleCx<'a> {
 
     /// Supplies the inherited surface ink and includes it in the style cache key.
     pub fn surface_ink(self, ink: Ink) -> Self {
-        let key = self.key.folded(ink as u64);
+        let key = self.key.folded(ink.key());
         StyleCx { surface_ink: ink, key, ..self }
     }
 
@@ -300,32 +305,21 @@ impl<'a> StyleCx<'a> {
         StyleColor(egui_color(color))
     }
 
-    /// The ink for text on a user colour: the higher-contrast of `text.normal` and `text.on_strong` on the fill,
-    /// pushed to the contrast the text needs.
+    /// The ink for text and icons on a colour the user or the data chose: white or black, whichever reads better on it,
+    /// as a theme derives text on its solid fills. No theme colour enters it, so a label chip, avatar or node header
+    /// looks the same under every theme, and its ink reaches the text minimum wherever any ink can.
     pub fn ink_on(&self, fill: DataColor) -> StyleColor {
-        let fill = Rgba::from(fill.0);
-        let text = &self.tokens.color.text;
-        let start = if craft_theme::contrast_ratio(text.on_strong, fill) > craft_theme::contrast_ratio(text.normal, fill) {
-            text.on_strong
-        } else {
-            text.normal
-        };
-        self.color(craft_theme::ensure_contrast(start, fill, craft_theme::text_contrast_min(self.contrast())))
+        self.color(craft_theme::extreme_ink([Rgba::from(fill.0)]))
     }
 
-    /// The ink for icons and non-text on a user colour, pushed to the non-text contrast it needs.
-    ///
-    /// The fill picks the higher-contrast of `text.normal` and `text.on_strong`, and that colour is adjusted to the
-    /// non-text minimum: 3.0 in standard contrast, 4.5 in high contrast.
-    pub fn icon_ink_on(&self, fill: DataColor) -> StyleColor {
-        let fill = Rgba::from(fill.0);
-        let text = &self.tokens.color.text;
-        let start = if craft_theme::contrast_ratio(text.on_strong, fill) > craft_theme::contrast_ratio(text.normal, fill) {
-            text.on_strong
-        } else {
-            text.normal
+    /// The ink of a glyph or label in `hue` on the surface `on`, pushed to the contrast the text needs: the one path for
+    /// every hue consumer.
+    pub fn hue_ink(&self, hue: super::look::Hue, on: Rgba) -> StyleColor {
+        let color = match hue {
+            super::look::Hue::Data(color) => color,
+            super::look::Hue::Channel(channel) => DataColor::new(crate::style::rgba_color(channel.token(&self.tokens.color.data))),
         };
-        self.color(craft_theme::ensure_contrast(start, fill, craft_theme::non_text_contrast_min(self.contrast())))
+        self.ink_of(color, on)
     }
 
     /// The ink of a glyph or label in the data colour `color` on the surface `on`, pushed to the contrast the text
@@ -376,17 +370,25 @@ impl<'a> StyleCx<'a> {
         Stateful::new(muted).off(States::new(muted, normal, normal, off))
     }
 
-    /// The fill of an accent control that is on or filled: the strong accent at rest, with its hover and pressed
-    /// shades, and the disabled fill when disabled.
-    pub fn accent_fill(&self) -> Stateful<StyleColor> {
+    /// The colour of an accent graphic that carries no text (a dial needle, a progress fill): the accent indicator at
+    /// rest, with its hover and pressed shades, and the disabled fill when disabled.
+    pub fn accent_indicator(&self) -> Stateful<StyleColor> {
         let (accent, state) = (&self.tokens.color.accent, &self.tokens.color.state);
-        let rest = self.color(accent.strong);
+        let rest = self.color(accent.indicator);
         Stateful::new(rest).off(States::new(
             rest,
-            self.color(accent.strong_hover),
-            self.color(accent.strong_pressed),
+            self.color(accent.indicator_hover),
+            self.color(accent.indicator_pressed),
             self.color(state.disabled_fill),
         ))
+    }
+
+    /// The fill of an accent control that carries text or a glyph and is on or filled: the accent fill at rest, with
+    /// its hover and pressed shades, and the disabled fill when disabled.
+    pub fn accent_fill(&self) -> Stateful<StyleColor> {
+        let (accent, state) = (&self.tokens.color.accent, &self.tokens.color.state);
+        let rest = self.color(accent.fill);
+        Stateful::new(rest).off(States::new(rest, self.color(accent.fill_hover), self.color(accent.fill_pressed), self.color(state.disabled_fill)))
     }
 
     /// A track fill keeps its base colour while hovered or pressed and uses disabled text ink when disabled.
@@ -400,15 +402,13 @@ impl<'a> StyleCx<'a> {
         let colors = &self.tokens.color;
         let (groove, fill) = match self.env::<TrackFill>() {
             TrackFill::Muted => (colors.line.control_edge, colors.text.muted),
-            TrackFill::Accent => (colors.line.outline, colors.accent.solid),
+            TrackFill::Accent => (colors.line.button_edge, colors.accent.indicator),
             TrackFill::Plain => (colors.line.control_edge, colors.line.control_edge),
         };
         let (groove, fill) = (self.color(groove), self.color(fill));
         TrackLook {
             unfilled: Stateful::new(groove),
             filled: self.track_fill(fill),
-            edge: Stateful::new(self.color(colors.line.control_edge)),
-            edge_width: self.tokens.stroke.thin,
             thickness: self.tokens.size.groove,
             ramp: self.tokens.size.ramp.groove,
             radius: UiTokens::corner(self.tokens.shape.radius.pill),
@@ -424,9 +424,11 @@ impl<'a> StyleCx<'a> {
         let c = &self.tokens.color.text;
         self.color(match ink {
             Ink::OnPanel => c.normal,
-            Ink::OnDark => c.on_strong,
+            Ink::OnDark => c.on_picture,
+            Ink::OnAccentFill => c.on_accent_fill,
             Ink::Accent => self.tokens.color.accent.text,
             Ink::Muted => c.muted,
+            Ink::Tone(tone) => tone.ink(self.tokens),
         })
     }
 
@@ -526,6 +528,22 @@ impl<'a> StyleCx<'a> {
             .radius(UiTokens::corner(self.tokens.shape.radius.pill))
     }
 
+    /// The state border of a [`SurfaceLook`] of `kind`: `line` while the kind's edge is a line, so the component keeps
+    /// its own colours (usually with [`SurfaceLook::border_replaces_edge`]); clear in its off and on states while the
+    /// kind bevels, so the bevel shows, or has no edge. Flag looks (`when`) draw under every edge style: a focus or
+    /// selection edge shows over a bevel too.
+    pub fn kind_edge(&self, kind: SurfaceKind, line: Stateful<StyleColor>) -> Stateful<StyleColor> {
+        if matches!(self.surface(kind).edge, super::surface::SurfaceEdge::Border(_)) {
+            return line;
+        }
+        let clear = self.color(Rgba::TRANSPARENT);
+        let none = States::new(clear, clear, clear, clear);
+        let mut edge = line;
+        edge.off = none;
+        edge.on = edge.on.map(|_| none);
+        edge
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so
@@ -533,10 +551,9 @@ impl<'a> StyleCx<'a> {
     pub fn text_well(&self) -> SurfaceLook {
         let well = self.surface(SurfaceKind::Well);
         let colors = &self.tokens.color;
-        let flat = matches!(well.edge, super::surface::SurfaceEdge::Border(_));
-        let (rest, disabled) = if flat { (colors.line.control_edge, colors.line.divider) } else { (Rgba::TRANSPARENT, Rgba::TRANSPARENT) };
-        let (rest, disabled) = (self.color(rest), self.color(disabled));
-        let edge = Stateful::new(rest).off(States::new(rest, rest, rest, disabled)).when(Flags::FOCUSED, self.color(colors.line.focus));
+        let (rest, disabled) = (self.color(colors.line.control_edge), self.color(colors.line.divider));
+        let line = Stateful::new(rest).off(States::new(rest, rest, rest, disabled));
+        let edge = self.kind_edge(SurfaceKind::Well, line).when(Flags::FOCUSED, self.color(colors.line.focus));
         let (fill, off) = (StyleColor(well.fill), self.color(self.tokens.color.state.disabled_fill));
         SurfaceLook::new(Stateful::new(fill).off(States::new(fill, fill, fill, off)))
             .kind(SurfaceKind::Well)
@@ -664,7 +681,8 @@ impl<'a> StyleCx<'a> {
     /// The look of the instance's variant as style parts.
     pub fn variant_look(&self) -> VariantParts {
         let mut look: VariantLook = self.variant.resolve(self.tokens);
-        if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid, .. } = self.variant
+        if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid | craft_theme::variant::Emphasis::Primary, .. } =
+            self.variant
             && self.env::<super::look::DisabledSolidLook>() == super::look::DisabledSolidLook::Neutral
         {
             let neutral =

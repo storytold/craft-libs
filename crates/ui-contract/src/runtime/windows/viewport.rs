@@ -1,14 +1,15 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
-use super::host::monitors;
-use super::native::{WindowAction, act, keep_borderless, route_hit_test};
+use super::host::{monitors, scale_of};
+use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh, shell_of};
+use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
-use craft_behavior::placement::{Defaults, place};
+use craft_behavior::Monitor;
+use craft_behavior::placement::{Defaults, Placement, monitor_of, place};
 use craft_host::target::{Backend, Os, WindowChrome, WindowKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 
@@ -35,6 +36,11 @@ pub(crate) struct ViewportOpen<'a> {
     pub resizable: bool,
     /// Whether the app moves the window from its move band, from the container's overlay (`Overlay::moved_by_app`).
     pub moved_by_app: bool,
+    /// Whether a first open with nothing saved and no `position` is fitted on screen at the opener's place
+    /// ([`opening_geometry`]): a full-window container's window, which opens at the opener's content size.
+    pub fits_opener: bool,
+    /// Whether the window holds an app-modal layer, which lowers the palettes: the window appears once they are.
+    pub app_modal: bool,
 }
 
 /// Opens the OS viewport of a mount and runs `body` once for each pass it gets: with the saved placement, the OS
@@ -52,10 +58,12 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             shared.shown.push(viewport);
         }
     });
-    let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.seen.is_some());
-    let (size, pos, saved_maximized) =
-        saved_geometry(ctx, open, opened).map_or((open.size, None, false), |(size, pos, maximized)| (Some(size), pos, maximized));
+    let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.has_reported_place);
     let spec = open.spec;
+    let (chrome, captions) = frame_of_spec(ctx, spec);
+    let (size, pos, saved_maximized, saved_scale) = saved_geometry(ctx, open, opened)
+        .or_else(|| (!opened).then(|| opening_geometry(ctx, open, chrome)).flatten())
+        .map_or((open.size, None, false, 1.0), |(size, pos, maximized, scale)| (Some(size), pos, maximized, scale));
     let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
     let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
         // The owner's facts as its begin hook recorded them, with the zoom its rects were measured at.
@@ -65,7 +73,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let zoom = ctx.zoom_factor().max(f32::EPSILON);
         let to_current = owner.zoom.unwrap_or(zoom) / zoom;
         let owner_rect = owner.inner.or(owner.outer).map(|rect| Rect::from_min_max(rect.min * to_current, rect.max * to_current));
-        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale * zoom));
+        let (display, pos) = super::host::monitor_of(ctx, &owner).map_or((None, pos), |monitor| {
+            let scale = (monitor.scale * zoom).max(f32::EPSILON);
+            let to_owner = saved_scale.max(f32::EPSILON) * zoom / scale;
+            (Some(monitor.work_points_at(scale)), pos.map(|pos| pos * to_owner))
+        });
         dialog_position(owner_rect, display, size, pos)
     } else {
         pos.or(open.position)
@@ -77,9 +89,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let cancel_to = spec.hands_on_cancel.then(|| crate::runtime::egui::pass::current_viewport(ctx));
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
-    let (chrome, captions) = frame_of_spec(ctx, spec);
     let tool_window = spec.kind == WindowKind::Tool && !spec.taskbar;
     let owner = crate::runtime::egui::pass::current_viewport(ctx);
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
+    let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew));
     let (standing, window_state) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let recreated = tool_window_recreated(os, record.tool_window, tool_window);
         // A window saved maximized opens maximized, over the saved normal size it opens at, which it comes back to when
@@ -90,17 +104,23 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record.native = None;
             record.sink = None;
             record.searched = None;
+            record.opacity_yields_to_popup = false;
         }
         record.tool_window = Some(tool_window);
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
+        record.passes_pointer = spec.passes_pointer;
         record.chrome = Some(chrome);
         record.captions = captions.clone();
         record.resizable = Some(open.resizable);
         record.min_size = open.limits.0;
+        record.max_size = open.limits.1;
         record.moved_by_app = open.moved_by_app;
         record.cancel_to = cancel_to;
-        record.awaiting_first_paint |= spec.shown_after_first_paint && record.facts.is_none();
+        if waits && record.facts.is_none() && record.awaits_palettes_since.is_none() {
+            record.awaits_palettes_since = Some(frame);
+        }
+        record.awaiting_first_paint |= (spec.shown_after_first_paint || record.awaits_palettes_since.is_some()) && record.facts.is_none();
         if record.title.as_deref() != Some(open.title) {
             record.title = Some(open.title.to_owned());
             // A routed window keeps its handle: the title the system shows changes after this pass.
@@ -111,13 +131,48 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         (record.level.get_or_insert(spec.level).standing(viewport, state, os), window_state)
     });
-    if standing.lowered {
-        shared(ctx, |shared| shared.lowered.push(viewport));
-    }
     // A palette also yields to the root window's layers: hidden while an app-modal layer shows, or while a popup over
     // its window shows.
     let yields = yields_to_root_layers(ctx, viewport);
-    let hidden = !standing.shown || yields;
+    let yields_to_popup = standing.shown && yields && !shared(ctx, |shared| shared.palettes_yield.all);
+    // Windows already layers pointer-transparent windows. Setting their alpha here would leave those windows transparent
+    // after the handoff, because full opacity only removes the layered style the runtime added itself.
+    let transparent = os == Os::Windows && set_popup_opacity(ctx, viewport, yields_to_popup && !spec.passes_pointer);
+    let hidden = !standing.shown || (yields && !transparent);
+    let newly = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let before = std::mem::replace(&mut record.lowered, standing.lowered);
+        !before || (record.hidden && !hidden)
+    });
+    if standing.lowered {
+        shared(ctx, |shared| {
+            shared.lowered.push(viewport);
+            shared.lowered_anew |= newly;
+        });
+    }
+    let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let shown = record.level == Some(WindowLevel::Palette) && record.opener.is_none() && standing.shown;
+        record.palette_shown_since = shown.then(|| record.palette_shown_since.unwrap_or(frame));
+        record.palette_shown_since
+    });
+    if appeared.is_some_and(|since| frame <= since + 1) {
+        // A settled popup runs again when a palette appears. The main input lists the palette only in the next
+        // frame, so the main window and every open document window run again in that frame too.
+        let documents = viewports::reported(ctx).into_iter().map(|(id, _)| id).filter(|id| super::is_document(ctx, *id));
+        for owner in std::iter::once(ViewportId::ROOT).chain(documents) {
+            crate::runtime::inputs::bump_in(ctx, owner, crate::runtime::inputs::Input::Overlays);
+            ctx.request_repaint_of(owner);
+        }
+    }
+    let since = PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.yields_to_popup = yields_to_popup.then(|| record.yields_to_popup.unwrap_or(frame));
+        record.yields_to_popup
+    });
+    if since.is_some_and(|since| frame <= since + 1) {
+        // A settled view runs its popup again so it can open a window above the palette. The main window's input lists a
+        // palette that just opened only in the next frame, so the view runs again in that one too.
+        crate::runtime::inputs::bump_in(ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Overlays);
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
     let app = app_id(ctx);
     let opens = viewports::Spec {
         title: open.title,
@@ -144,7 +199,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         passes_pointer: spec.passes_pointer,
         transparent: spec.transparent,
         app_id: &app,
+        icon: window_icon(ctx),
         x11_type: x11_window_type(spec.kind),
+        // A dialog belongs to the window it was opened from, so that window can't cover it.
+        owner: (spec.kind == WindowKind::Dialog).then_some(owner),
+        modal: open.app_modal,
     };
     let ran = viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
@@ -185,6 +244,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
+    if transparent {
+        // A changed native window style can drop the layered style while the viewport is drawn.
+        set_popup_opacity(ctx, viewport, true);
+    }
     // A palette hidden again before its focus came back gives none back: the focus would restore the minimized main
     // window.
     if hidden {
@@ -197,12 +260,28 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         ctx.request_repaint();
     }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
-    // it. The builder's visibility only opens the window: egui sends no change of it once the window is open.
+    // it. The builder's visibility only opens the window: egui sends no change of it once the window is open. A dialog's
+    // window waits for the palettes it lowers too, so it never shows under one.
+    let waiting_since = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes_since);
+    let waiting_to_reveal = waiting_since.is_some_and(|since| {
+        // Window commands from one output can reach the system in either order. The palette's
+        // lowering must leave in an earlier frame than the dialog's reveal: a palette built lowered in this frame,
+        // before this window, no longer stands on top, but its lowering leaves with this frame's output.
+        let lowering = palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew);
+        frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && lowering)
+    });
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let first = std::mem::take(&mut record.awaiting_first_paint);
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
+        if waiting_to_reveal {
+            return (false, changed);
+        }
+        record.awaits_palettes_since = None;
+        let first = std::mem::take(&mut record.awaiting_first_paint);
         (first || changed, changed)
     });
+    if waiting_to_reveal {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
     if hidden && changed {
         PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
         viewports::set_visible(ctx, viewport, false);
@@ -218,6 +297,77 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         viewports::set_visible(ctx, viewport, true);
     }
+    let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
+        let before = record.in_front_since;
+        record.in_front_since = match before {
+            _ if hidden || waiting_to_reveal => None,
+            Some(since) if !reveal && !leveled => Some(since),
+            _ => Some(frame),
+        };
+        before.is_none() && record.in_front_since.is_some()
+    });
+    // A dialog opened from another window of the app comes in front of it as it appears. No window has an owner the
+    // window system keeps it above, and a window that appears is not always put in front of the one it was opened
+    // from: Windows left such a dialog hidden behind its opener.
+    if appeared && spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner) {
+        act(ctx, viewport, WindowAction::Raise);
+    }
+}
+
+/// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a
+/// hidden window would otherwise activate it and put it above the popup whose fade just ended.
+fn set_popup_opacity(ctx: &Context, viewport: ViewportId, yields: bool) -> bool {
+    let (was_transparent, hidden, opacity) =
+        PerViewport::<Record>::with(ctx, viewport, |record| (record.opacity_yields_to_popup, record.hidden, record.opacity.unwrap_or(1.0)));
+    if !was_transparent && (!yields || hidden) {
+        return false;
+    }
+    let Some(native) = native_of(ctx, viewport) else { return false };
+    if !native.set_opacity(if yields { 0.0 } else { opacity }) {
+        return false;
+    }
+    PerViewport::<Record>::with(ctx, viewport, |record| record.opacity_yields_to_popup = yields);
+    yields
+}
+
+/// Yield to an inline opening fade in the pass that paints the popup.
+pub(super) fn yield_to_inline_popup(ctx: &Context, viewport: ViewportId) {
+    let passes_pointer = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        (!record.is_hidden() && !record.awaiting_first_paint).then_some(record.passes_pointer)
+    })
+    .flatten();
+    let Some(passes_pointer) = passes_pointer else { return };
+    if passes_pointer || !set_popup_opacity(ctx, viewport, true) {
+        PerViewport::<Record>::with(ctx, viewport, |record| {
+            record.hidden = true;
+            record.focus_back = None;
+            record.in_front_since = None;
+        });
+        viewports::set_visible(ctx, viewport, false);
+    }
+}
+
+/// The root frames within which the palettes leave their level for an app-modal window that opens: its window shows after
+/// them in any case.
+const PALETTES_LOWER_WITHIN: u64 = 4;
+
+/// Whether a palette window other than `viewport` shows above every ordinary window, as it was last built. A Wayland
+/// compositor gives an app's windows no such level.
+fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
+    base_shell(ctx).window_positions()
+        && viewports::reported(ctx)
+            .into_iter()
+            .any(|(window, _)| window != viewport && shown_palette_level(ctx, window) == Some(egui::WindowLevel::AlwaysOnTop))
+}
+
+/// The level `window` was last built at when it is a shown palette window other than one showing a lifted layer;
+/// `None` for any other window.
+pub(super) fn shown_palette_level(ctx: &Context, window: ViewportId) -> Option<egui::WindowLevel> {
+    PerViewport::<Record>::with_existing(ctx, window, |record| {
+        record.stood_at.filter(|_| record.level == Some(WindowLevel::Palette) && !record.is_hidden() && !record.lifted)
+    })
+    .flatten()
 }
 
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
@@ -311,6 +461,7 @@ pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::F
 
 /// Whether `viewport` is a palette window that the root window's layers hide ([`super::PalettesYield::hides`]), by its
 /// outer rect in the desktop space the app's windows share, as its last pass saw it. A popup window opened from a palette hides with the palette.
+/// A window that shows one of those layers above the palettes ([`super::lift_layer`]) yields to none.
 ///
 /// A document window at the palette level never hides: it holds the document a dialog of the main window may preview
 /// on, and a document view is too large to vanish under a menu. Under an app-modal layer it stands as an ordinary
@@ -318,7 +469,8 @@ pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::F
 /// stays in front.
 fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
     let (palette, opener, facts) = PerViewport::<Record>::with(ctx, viewport, |record| {
-        (record.level == Some(WindowLevel::Palette) && record.kind != Some(WindowKind::Document), record.opener, record.facts)
+        let palette = record.level == Some(WindowLevel::Palette) && !record.lifted && record.kind != Some(WindowKind::Document);
+        (palette, record.opener, record.facts)
     });
     if !palette {
         return false;
@@ -331,7 +483,10 @@ fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
         let scale = super::host::desktop_scale_of(ctx, &facts);
         Some(Rect::from_min_max(rect.min * scale, rect.max * scale))
     });
-    shared(ctx, |shared| shared.palettes_yield.hides(at))
+    shared(ctx, |shared| {
+        shared.palettes_yield.hides(at)
+            || shared.document_popups.iter().flat_map(|(_, rects)| rects).any(|popup| at.is_none_or(|at| popup.intersects(at)))
+    })
 }
 
 /// What a layer shown in a popup window asks for ([`show_popup`]).
@@ -371,6 +526,8 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         position: open.rect.map(|rect| rect.min),
         resizable: false,
         moved_by_app: false,
+        fits_opener: false,
+        app_modal: false,
     };
     show_viewport(ctx, &mount, body);
 }
@@ -379,7 +536,7 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
 /// its pass measured is placed once that pass ran.
 pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
     let viewport = viewports::viewport_id(id);
-    let known = PerViewport::<Record>::with(ctx, viewport, |record| record.known);
+    let known = PerViewport::<Record>::with(ctx, viewport, |record| record.queued_geometry());
     if known.is_none_or(|known| differs(ctx, viewport, rect.min - known.min)) {
         act(ctx, viewport, WindowAction::SetOuterPosition(rect.min));
     }
@@ -405,14 +562,18 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     }
 }
 
-/// On first open put an unplaced dialog on its owner's display and keep its saved spot on that display.
+/// On first open, place an unplaced dialog over its owner. Use the display's work area if the platform reports one,
+/// or the whole display otherwise. Keep a saved spot within those bounds. If only part of the saved dialog overlaps
+/// those bounds, move it just far enough to show the whole dialog, or its top-left corner if the dialog is too large.
+/// A saved dialog with no visible overlap opens over its owner.
 pub(crate) fn dialog_position(owner: Option<Rect>, display: Option<Rect>, size: Option<Vec2>, saved: Option<Pos2>) -> Option<Pos2> {
     let (Some(owner), Some(size)) = (owner, size) else { return saved };
-    if saved.is_some_and(|p| display.is_none_or(|screen| screen.contains(p + size * 0.5))) {
-        return saved;
+    let on_display = |at: Pos2, screen: Rect| at.clamp(screen.min, screen.min.max(screen.max - size));
+    if let Some(p) = saved.filter(|p| display.is_none_or(|screen| Rect::from_min_size(*p, size).intersect(screen).is_positive())) {
+        return Some(display.map_or(p, |screen| on_display(p, screen)));
     }
     let at = owner.center() - size * 0.5;
-    Some(display.map_or(at, |screen| at.clamp(screen.min, screen.min.max(screen.max - size))))
+    Some(display.map_or(at, |screen| on_display(at, screen)))
 }
 
 /// The X11 window type of a window of `kind`. A tiling window manager floats a utility or dialog window over the main
@@ -444,9 +605,9 @@ pub(crate) fn restored_size(kind: WindowKind, saved: Vec2, limits: (Option<Vec2>
     size
 }
 
-/// Fits saved geometry to the current display layout once, before the viewport opens: the normal size, the position,
-/// and whether the window was maximized.
-fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Option<(Vec2, Option<Pos2>, bool)> {
+/// Fits saved geometry to the current display layout once, before the viewport opens. Returns the normal size, the
+/// position, whether the window was maximized, and the monitor scale used for the position.
+fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Option<(Vec2, Option<Pos2>, bool, f32)> {
     let saved = saved_placement(ctx, open.save?)?.repaired()?;
     let positions = base_shell(ctx).window_positions();
     // The store keeps points at zoom 1; the window is opened and placed in points at the interface zoom.
@@ -465,7 +626,80 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
         place(Some(&saved), &monitors(ctx), None, &defaults)
     };
     let pos = placement.position().filter(|_| positions).map(|pos| Pos2::from(pos) / zoom);
-    Some((Vec2::from(placement.normal.size) / zoom, pos, placement.maximized))
+    Some((Vec2::from(placement.normal.size) / zoom, pos, placement.maximized, placement.scale))
+}
+
+/// What a native frame takes around a window's inner size at least, in points: a title bar and the borders, as the
+/// desktop OS with the tallest one draws them at 100 %. Kept where the opener's own frame says less, because an
+/// opener that draws its frame itself reports none (or only the overhang of a maximized window).
+const NATIVE_FRAME: Vec2 = Vec2::new(16.0, 39.0);
+
+/// The place a window that fits its opener ([`ViewportOpen::fits_opener`]) first opens at when nothing is saved and
+/// the caller gives no position: its opening size at the opener's place, fitted to the opener's monitor as a saved
+/// placement is (`place`), so a window as large as a maximized opener does not run off the screen. The fit is of the
+/// outer rect: a window with a native frame counts a frame around its size, the opener's own where the opener has a
+/// native one too, else at least [`NATIVE_FRAME`]; a window that draws its own frame opens at the opener's inner
+/// corner, as its outer rect is its inner one. Where the platform gives no window positions (Wayland) the opener
+/// reports no rect: the size stays as it is unless it fits no listed monitor ([`fitted_to_a_monitor`]). `None` (the
+/// system places the window) where the opener has not reported its place or the platform lists no monitor.
+fn opening_geometry(ctx: &Context, open: &ViewportOpen<'_>, chrome: WindowChrome) -> Option<(Vec2, Option<Pos2>, bool, f32)> {
+    if !open.fits_opener || open.position.is_some() {
+        return None;
+    }
+    let size = open.size?;
+    let opener = crate::runtime::egui::pass::current_viewport(ctx);
+    let facts = PerViewport::<Record>::with(ctx, opener, |record| record.facts)?;
+    let positions = base_shell(ctx).window_positions();
+    let monitors = monitors(ctx);
+    if monitors.is_empty() {
+        return None;
+    }
+    let Some(inner) = facts.inner else {
+        // A platform that gives positions and whose opener has not reported a rect yet is not fitted: the opener's
+        // place is not known, so nothing says which monitor the window belongs on.
+        if positions {
+            return None;
+        }
+        return fitted_to_a_monitor(size, open.limits.0, &facts, &monitors).map(|size| (size, None, false, 1.0));
+    };
+    let outer = facts.outer.unwrap_or(inner);
+    let scale = scale_of(ctx, &facts)?;
+    let outer_px = Rect::from_min_max(outer.min * scale, outer.max * scale);
+    let monitor = monitor_of(&monitors, outer_px)?;
+    let (frame, corner) = if chrome == WindowChrome::Native {
+        let measured = (outer.size() - inner.size()).max(Vec2::ZERO);
+        let opener_chrome = window_info(ctx, opener, &base_shell(ctx)).chrome;
+        (if opener_chrome == WindowChrome::Native { measured } else { measured.max(NATIVE_FRAME) }, outer.min)
+    } else {
+        (Vec2::ZERO, inner.min)
+    };
+    let mut opening = Placement::new((size + frame).into(), scale);
+    opening.position_px = Some([(corner.x * scale).round() as i32, (corner.y * scale).round() as i32]);
+    opening.monitor = Some(monitor.key.clone());
+    let min = open.limits.0.unwrap_or(Vec2::splat(1.0)) + frame;
+    let defaults = Defaults::new(opening.normal.size, min.into()).with_no_position(!positions);
+    let placed = place(Some(&opening), &monitors, None, &defaults);
+    let size = (Vec2::from(placed.normal.size) - frame).max(Vec2::splat(1.0));
+    Some((size, placed.position().filter(|_| positions).map(Pos2::from), false, placed.scale))
+}
+
+/// Where the opener's place is unknown: `size` as it is when it fits the work area of some listed monitor, measured
+/// in points at the opener's reported scale (the scale of the primary monitor, with none reported). Else `size`
+/// fitted to the largest such area, no smaller than `min` unless the area is. The window can open on any monitor
+/// then, so only a size no monitor holds is shrunk. `None` leaves the size alone.
+fn fitted_to_a_monitor(size: Vec2, min: Option<Vec2>, facts: &viewports::Facts, monitors: &[Monitor]) -> Option<Vec2> {
+    let primary = monitors.iter().find(|monitor| monitor.pos_px == [0, 0]).or(monitors.first())?;
+    let scale = facts.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(primary.scale.max(f32::EPSILON));
+    let areas = monitors.iter().map(|monitor| {
+        let (_, px) = monitor.work_px.unwrap_or((monitor.pos_px, monitor.size_px));
+        Vec2::new(px[0] as f32, px[1] as f32) / scale
+    });
+    if areas.clone().any(|area| size.x <= area.x && size.y <= area.y) {
+        return None;
+    }
+    let room = areas.max_by(|a, b| (a.x * a.y).total_cmp(&(b.x * b.y)))?;
+    let min = min.unwrap_or(Vec2::splat(1.0));
+    Some(size.min(room).max(min.min(room)).max(Vec2::splat(1.0)))
 }
 
 /// Whether the OS asked the viewport of container `id` to close in this root frame; once.
@@ -482,7 +716,7 @@ pub(crate) fn take_close_request(ctx: &Context, id: Id) -> bool {
 /// is no size of its content.
 pub(crate) fn unplaced(ctx: &Context, id: Id, spec: Option<&super::WindowSpec>) -> bool {
     super::mount_window(ctx, id, spec)
-        && PerViewport::<Record>::with(ctx, viewports::viewport_id(id), |record| record.kind.is_some() && record.seen.is_none())
+        && PerViewport::<Record>::with(ctx, viewports::viewport_id(id), |record| record.kind.is_some() && !record.has_reported_place)
 }
 
 /// How far a caller's place may differ from the known place before it is a change, in physical pixels of the window's
@@ -503,18 +737,49 @@ fn place_of(facts: &viewports::Facts) -> Option<Rect> {
     Some(Rect::from_min_size(facts.outer.unwrap_or(inner).min, inner.size()))
 }
 
-/// In the window's own pass: a place the window reports that differs from the one it reported before is its known
-/// place, as its caller reads it in this pass, and whether it is minimized, maximized or full screen is noted with it.
+/// In the window's own pass, changed axes of its reported place update the known geometry. Unchanged axes keep
+/// their last command, which the report may not have acknowledged yet. Minimized, maximized and full-screen
+/// reports update the window state and leave its normal geometry available.
 /// On a platform that tells no window position (Wayland) the place is the pass's content rect at the origin: its size
 /// is known, and its corner is never sent ([`keep_placed`]).
 fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let positionless = || (!base_shell(ctx).window_positions()).then(|| content_room(ctx)).flatten();
-    let Some(place) = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size()))) else { return };
+    let held = facts.minimized || facts.maximized || facts.fullscreen;
+    let place = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size())));
     PerViewport::<Record>::with(ctx, viewport, |record| {
-        record.known_held = facts.minimized || facts.maximized || facts.fullscreen;
-        if record.seen != Some(place) {
+        record.known_held = held;
+        record.has_reported_place |= place.is_some();
+        let Some(place) = place.filter(|_| !held) else { return };
+        let outer = facts.outer.is_some();
+        let gained_outer = outer && !record.seen_outer;
+        record.seen_outer = outer;
+        if record.seen != Some(place) || gained_outer {
+            let track_origin = outer || record.commanded_outer.is_none();
+            // The first outer rect can still describe the place before a command. While acquiring it, compare the
+            // inner origins as well so a change in the reported frame of reference alone cannot displace the move.
+            let adopt_outer = gained_outer && record.commanded_outer.is_none();
+            let inner_origin = facts.inner.map_or(place.min, |inner| inner.min);
+            let known = match (record.seen, record.known) {
+                (Some(seen), Some(known)) => {
+                    let (mut pos, mut size) = (known.min, known.size());
+                    for axis in 0..2 {
+                        let changed = place.min[axis] != seen.min[axis] && (!gained_outer || inner_origin[axis] != seen.min[axis]);
+                        if adopt_outer || (track_origin && changed) {
+                            pos[axis] = place.min[axis];
+                        }
+                        if place.size()[axis] != seen.size()[axis] {
+                            size[axis] = place.size()[axis];
+                        }
+                    }
+                    Rect::from_min_size(pos, size)
+                }
+                _ => Rect::from_min_size(record.commanded_outer.filter(|_| !outer).unwrap_or(place.min), place.size()),
+            };
+            if outer && record.commanded_outer.is_some_and(|pos| pos != known.min) {
+                record.commanded_outer = None;
+            }
             record.seen = Some(place);
-            record.known = Some(place);
+            record.known = Some(known);
         }
     });
 }
@@ -522,28 +787,46 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
 /// Sends the window to the caller's position `pos` and inner size `size` where they differ from its known place by
 /// more than rounding. Nothing goes out while a move gesture moves the window (it sends the window's place itself),
 /// nor while the window is minimized, maximized or full screen, when a caller keeps its normal place: as its latest
-/// facts tell, or as its own pass saw it at its known place. The facts the root's input lists for a child window can
-/// be passes older than the window's own pass; sending a maximized window its normal place on their word moved it, and
-/// winit on Windows takes a window that is moved out of the maximized state (wordcraft#8838).
-fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
+/// facts tell, or as its own pass saw it at its known place. The latest position and size commands in this root
+/// frame take precedence over reports when comparing requested geometry. The facts the root's input lists for a
+/// child window can be passes older than the window's own pass; sending a maximized window its
+/// normal place on their word moved it, and winit on Windows takes a window that is moved out of the maximized state
+/// (wordcraft#8838).
+fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> bool {
     let (known, held) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let state = record.facts.is_some_and(|facts| facts.minimized || facts.maximized || facts.fullscreen);
-        (record.known, state || record.known_held || record.moved_pointer.is_some())
+        (record.queued_geometry(), state || record.known_held || record.moved_pointer.is_some())
     });
-    let Some(known) = known.filter(|_| !held) else { return };
-    // Where the platform tells no window position, the known corner is no position, and none is sent.
-    let pos = pos.filter(|_| base_shell(ctx).window_positions());
-    if let Some(pos) = pos.filter(|pos| differs(ctx, viewport, *pos - known.min)) {
-        act(ctx, viewport, WindowAction::SetOuterPosition(pos));
-    }
-    if let Some(size) = size.filter(|size| differs(ctx, viewport, *size - known.size())) {
-        act(ctx, viewport, WindowAction::SetInnerSize(size));
-    }
+    let Some(known) = known.filter(|_| !held) else { return false };
+    let placed = pos.is_none_or(|pos| {
+        base_shell(ctx).window_positions() && (!differs(ctx, viewport, pos - known.min) || act(ctx, viewport, WindowAction::SetOuterPosition(pos)))
+    });
+    let sized =
+        size.filter(|size| differs(ctx, viewport, *size - known.size())).is_none_or(|size| act(ctx, viewport, WindowAction::SetInnerSize(size)));
+    placed && sized
+}
+
+/// After the window's pass, sends it to position `pos` and inner size `size`, within its size limits, where they differ
+/// from where it goes: its known place with the latest position and size sent in this root frame ([`keep_placed`]).
+/// Returns whether all requested geometry could be applied and the clamped size, if given.
+pub(super) fn keep_merged(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> (bool, Option<Vec2>) {
+    let (min, max) = PerViewport::<Record>::with(ctx, viewport, |record| (record.min_size, record.max_size));
+    let size = size.map(|size| size.min(max.unwrap_or(Vec2::INFINITY)).max(min.unwrap_or(Vec2::ZERO)));
+    (keep_placed(ctx, viewport, pos, size), size)
 }
 
 /// `facts` with the window at its known place, where it has one: the place its caller records.
 pub(super) fn at_known(ctx: &Context, viewport: ViewportId, facts: viewports::Facts) -> viewports::Facts {
-    let known = PerViewport::<Record>::with(ctx, viewport, |record| record.known);
+    at_recorded(ctx, viewport, facts, true)
+}
+
+/// `facts` at the recorded geometry, optionally overlaying the latest queued commands.
+pub(super) fn at_recorded(ctx: &Context, viewport: ViewportId, facts: viewports::Facts, queued: bool) -> viewports::Facts {
+    let (known, seen_outer) =
+        PerViewport::<Record>::with(ctx, viewport, |record| (if queued { record.queued_geometry() } else { record.known }, record.seen_outer));
+    if facts.minimized {
+        return viewports::Facts { inner: known, outer: known.filter(|_| seen_outer), ..facts };
+    }
     let (Some(known), Some(inner)) = (known, facts.inner) else { return facts };
     let outer = facts.outer.unwrap_or(inner);
     let shift = known.min - outer.min;
