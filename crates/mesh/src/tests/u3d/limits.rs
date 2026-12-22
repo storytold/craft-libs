@@ -46,6 +46,20 @@ fn finite_local_matrices_cannot_overflow_the_world_transform() {
     assert!(crate::u3d::read(&scaled_hierarchy(1e30), &Limits::default()).is_err());
 }
 
+#[test]
+fn copies_of_a_shared_node_count_against_the_node_and_storage_limits() {
+    let read = |name: &str, parents: usize, max_nodes: usize| {
+        let limits = Limits { max_nodes, max_data_bytes: 4 << 20, ..Limits::default() };
+        crate::u3d::read(&file(&[node_parents(name, &vec![("", 0.0); parents], None)], &[]), &limits)
+    };
+    // The node, a link to it from each parent, and a copy for the second parent.
+    assert_eq!(read("part", 2, 4).unwrap().nodes.len(), 4);
+    assert!(matches!(read("part", 2, 3), Err(Error::TooLarge(_))));
+    // Each copy repeats the name.
+    assert!(read("part", 100, 1000).is_ok());
+    assert!(matches!(read(&"n".repeat(60_000), 100, 1000), Err(Error::TooLarge(_))));
+}
+
 /// A disc of `n` faces round one centre, with normals, and one update whose normal
 /// neighbourhood includes the centre, so the centre's `n` predicted normals merge into one.
 pub(super) fn normal_fan(n: u32) -> Vec<u8> {

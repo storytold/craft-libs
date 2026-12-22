@@ -147,9 +147,10 @@ and `.gltf` with separate files.
 including meshes starting at zero resolution, to the declared full resolution. Both compressed
 and no-compression profiles are accepted. Corner positions, normals, diffuse colours and 1D and
 2D UV sets are converted to the neutral model; a 1D layer becomes `(U, 0)`, since it uses U only
-(§9.6.1.2.4.5). Named group/model nodes keep their transforms and multiple-parent placements;
-cycles and non-finite composed transforms are errors. Shading groups resolve forward references
-to shaders and materials, including per-instance material overrides.
+(§9.6.1.2.4.5). Named group/model nodes keep their transforms. A node that appears more than once
+(§8.7) gets a copy for each further appearance, and the copies share its mesh, so every scene node
+has one parent; cycles and non-finite composed transforms are errors. Shading groups resolve
+forward references to shaders and materials, including per-instance material overrides.
 Single-image texture resources retain their encoded bytes; external images are named but never
 opened. Declared units are retained as `Scene::extras["u3d"]["metres_per_unit"]`, not applied.
 ECMA-363 names no colour space: material diffuse and emissive colours are read as display values
@@ -177,10 +178,10 @@ progressive stream is an error, not a successful base-only mesh. Bytes after the
 Size are not read and are reported; a stream shorter than its File Size is an error.
 
 U3D shares counts and storage allowances across all blocks and resources, including conversion
-copies and colour/UV seam expansion. Arithmetic decoding, adjacency processing, normal prediction
-and graph visits share a deterministic work allowance (`u3d::DEFAULT_WORK_LIMIT`); merging the
-predicted normals of a position used by n faces usually costs about n² work, and any input stops
-at the allowance. Modifier nesting is capped
+copies, colour/UV seam expansion and copied nodes. Arithmetic decoding, adjacency processing,
+normal prediction and graph visits share a deterministic work allowance
+(`u3d::DEFAULT_WORK_LIMIT`); merging the predicted normals of a position used by n faces usually
+costs about n² work, and any input stops at the allowance. Modifier nesting is capped
 at 64 or the caller's lower `max_depth`; at most 100,000 blocks are processed. Each parent link
 of a U3D node becomes its own placement node, so `max_depth`, counted over scene nodes as
 `Scene::instances` counts it, allows a U3D hierarchy about half as deep. Metadata fields are validated but are not imported or executed. Embedded

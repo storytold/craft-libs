@@ -303,6 +303,36 @@ fn each_parent_edge_keeps_its_own_transform_and_shares_geometry() {
     assert!(transform_point(&instances[0].1, [0.0; 3])[0] < transform_point(&instances[1].1, [0.0; 3])[0]);
 }
 
+/// The world shows `part` once itself and once in each of the two placements of `group`. Nothing
+/// places `loose`, which has `part` as a child too.
+fn shared_nodes() -> Vec<u8> {
+    let declarations = [
+        declaration("shape", 1, 3, 3),
+        node_parents("part", &[("", 1.0), ("group", 2.0), ("loose", 4.0)], Some("shape")),
+        node_parents("group", &[("", 10.0), ("", 20.0)], None),
+        node_parents("loose", &[], None),
+    ];
+    file(&declarations, &[base("shape")])
+}
+
+#[cfg(feature = "gltf")]
+#[test]
+fn a_glb_has_one_parent_for_each_placement_of_a_shared_node() {
+    let limits = Limits::default();
+    let glb = crate::gltf::write_glb(&crate::u3d::read(&shared_nodes(), &limits).unwrap(), &limits).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(crate::gltf::split_glb(&glb).unwrap().0).unwrap();
+    // glTF 2.0 §§3.5.1–2: a node has at most one parent, in the scene or not, and a scene root has none.
+    let mut placed = std::collections::HashSet::new();
+    let children = doc["nodes"].as_array().unwrap().iter().filter_map(|n| n["children"].as_array()).flatten();
+    for node in children.chain(doc["scenes"][0]["nodes"].as_array().unwrap()) {
+        assert!(placed.insert(node.as_u64()), "node {node} is placed twice");
+    }
+    let back = crate::gltf::read(&glb, &limits, &mut no_external).unwrap();
+    let mut x: Vec<_> = back.instances(&limits).unwrap().iter().map(|(_, world)| world[12]).collect();
+    x.sort_by(f64::total_cmp);
+    assert_eq!((x, back.meshes.len()), (vec![1.0, 12.0, 22.0], 1));
+}
+
 #[test]
 fn a_header_only_file_is_an_empty_scene_and_a_cut_file_is_not() {
     let b = file(&[], &[]);
@@ -403,6 +433,7 @@ fn damaged_u3d_never_panics_or_returns_an_invalid_scene() {
         limits::normal_fan(6),
         envelope::extension_geometry(false),
         conversion::mixed_layers(),
+        shared_nodes(),
     ] {
         hammer(&bytes, &|b| crate::u3d::read_with_work_limit(b, &limits, 100_000));
     }

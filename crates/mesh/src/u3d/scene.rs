@@ -1,5 +1,5 @@
 //! Named U3D resources and the node DAG (ECMA-363 §§9.3, 9.5).
-use super::{Budget, bits::Reader, large, malformed, mesh::AuthorMesh, push, resources::Resources, unsupported};
+use super::{Budget, bits::Reader, large, malformed, mesh::AuthorMesh, push, reserve, resources::Resources, unsupported};
 use crate::{Limits, Mat4, Node, Result, Scene};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -266,16 +266,15 @@ impl State {
         if visited != self.nodes.len() {
             return Err(malformed("cyclic node hierarchy"));
         }
+        copy_shared_nodes(&mut scene, limits, budget)?;
         let mut stack = Vec::new();
         for root in &scene.roots {
             push(&mut stack, (*root, 0usize, crate::IDENTITY), budget)?;
         }
-        let mut visits = 0usize;
         while let Some((index, depth, parent)) = stack.pop() {
             budget.work(1)?;
-            visits += 1;
-            if depth > limits.max_depth || visits > limits.max_nodes {
-                return Err(large("node hierarchy expansion"));
+            if depth > limits.max_depth {
+                return Err(large("node hierarchy depth"));
             }
             let node = scene.nodes.get(index).ok_or_else(|| malformed("node index"))?;
             let world = crate::mat_mul(&parent, &node.transform);
@@ -296,4 +295,35 @@ impl State {
         scene.validate()?;
         Ok(scene)
     }
+}
+
+/// A node appears once for each appearance of each of its parents (§8.7). The first appearance
+/// keeps the node and each later one gets a copy that shares its mesh, so that a scene node has
+/// one parent, as glTF requires and as the 3MF and COLLADA readers place a repeated object.
+fn copy_shared_nodes(scene: &mut Scene, limits: &Limits, budget: &mut Budget) -> Result<()> {
+    let mut placed = Vec::new();
+    reserve(&mut placed, scene.nodes.len(), budget)?;
+    placed.resize(scene.nodes.len(), false);
+    let mut parent = 0;
+    // A copy joins the end of the list and names the same children, which are copied in their turn.
+    while parent < scene.nodes.len() {
+        for slot in 0..scene.nodes[parent].children.len() {
+            let child = scene.nodes[parent].children[slot];
+            if !std::mem::replace(&mut placed[child], true) {
+                continue;
+            }
+            if scene.nodes.len() >= limits.max_nodes {
+                return Err(large("node placements"));
+            }
+            let node = &scene.nodes[child];
+            // The name, the links and, as in `finish`, 256 bytes for the visibility in `extras`.
+            budget.bytes(node.name.len() + node.children.len() * std::mem::size_of::<usize>() + 256)?;
+            let copy = node.clone();
+            scene.nodes[parent].children[slot] = scene.nodes.len();
+            push(&mut placed, true, budget)?;
+            push(&mut scene.nodes, copy, budget)?;
+        }
+        parent += 1;
+    }
+    Ok(())
 }
