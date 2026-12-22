@@ -2,8 +2,9 @@
 //! label step's, as the check box's is.
 
 use crate::contract::{
-    Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
+    Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
+use crate::runtime::focus::{ActivateKeys, KeyUse};
 
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle};
 use craft_behavior::{Flow, Metrics, Sense};
@@ -53,6 +54,7 @@ impl Component for Switch<'_> {
     const PARTS: bool = false;
     const LABELLED_AFTER: bool = true;
     const OVERLAYS: bool = false;
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Space);
     type Style = SwitchStyle;
     type Output = EditResponse<bool>;
 
