@@ -267,3 +267,20 @@ fn decoded_budget_and_invalid_inputs_are_enforced() {
     assert!(matches!(write_usdc(&bad_target), Err(SceneError::Invalid(_))));
     assert_eq!(MAX_DEPTH, 128);
 }
+
+#[test]
+fn usda_names_outside_ascii() {
+    let layer = read_layer(
+        "#usda 1.0\ndef Größe \"Würfel\" (\n    customData = {\n        string höhe = \"x\"\n    }\n)\n{\n    float höhe = 2\n    float primvars:長さ = 3\n    \
+         float höhe.timeSamples = { 1: 5 }\n    rel été = </Würfel.höhe>\n    float x.connect = </Würfel.primvars:長さ>\n}\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    let prim = &layer.prims[1];
+    assert_eq!((prim.path.as_str(), prim.type_name.as_str(), prim.props.len()), ("/Würfel", "Größe", 4));
+    let value = |name: &str| prim.props[name].value.clone();
+    assert_eq!(value("höhe"), Some(Val::Num(vec![2.0])));
+    assert_eq!(value("primvars:長さ"), Some(Val::Num(vec![3.0])));
+    assert_eq!(value("été"), Some(Val::Path(vec!["/Würfel.höhe".into()])));
+    assert_eq!(prim.props["x"].connect.as_deref(), Some("/Würfel.primvars:長さ"));
+}

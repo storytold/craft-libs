@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-usd: names in any language in `.usda`
+
+- A `.usda` layer whose attributes, relationships or types have names with letters outside ASCII (`float höhe = 2`) opens. One such name made the reader refuse the whole layer.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
