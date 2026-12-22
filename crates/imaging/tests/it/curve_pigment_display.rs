@@ -134,7 +134,11 @@ fn ink_point_edits_clamp_and_report_the_integer_range() {
     let mut rig = Rig::new();
     rig.click(POINT);
     rig.click(INK);
-    for (field, typed, kept, ends) in [("Input", "0", 2.0, "2 and 98"), ("Input", "100", 98.0, "2 and 98"), ("Output", "110", 100.0, "0 and 100")] {
+    for (field, typed, kept, ends, expected) in [
+        ("Input", "0", 2.0, "2 and 98", [5.0, 126.0]),
+        ("Input", "100", 98.0, "2 and 98", [250.0, 126.0]),
+        ("Output", "110", 100.0, "0 and 100", [250.0, 255.0]),
+    ] {
         let field_node = rig.field(field).node;
         rig.enter(field, typed);
         let alerts = rig.fixture.by_role(Role::ALERT_DIALOG);
@@ -145,6 +149,8 @@ fn ink_point_edits_clamp_and_report_the_integer_range() {
         assert!(rig.fixture.by_role(Role::ALERT_DIALOG).is_empty());
         assert_eq!(rig.fixture.tree().focused_key(), field_node);
         assert_eq!(rig.field_value(field), kept);
+        let point = rig.curves.borrow().curves[0].points().expect("point curve")[1];
+        assert_eq!(point, expected, "{field}: each clamped percentage commits the corresponding whole levels");
     }
     let curves = rig.curves.borrow();
     let point = curves.curves[0].points().expect("point curve")[1];
