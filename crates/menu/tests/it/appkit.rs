@@ -3,12 +3,37 @@
 //! can: a key equivalent (a real ⌘R key-down through `-[NSMenu performKeyEquivalent:]`) must reach egui as the key
 //! press it was, a click (`-[NSMenu performActionForItemAtIndex:]`) must come back from `take_clicks`, also when the
 //! click is ↩ inside the open menu, and a click made with ⌥ held on a row with an alternate runs the alternate.
+//!
+//! [`Case::Stale`] and [`Case::StaleUpdateWhileOpen`] read which rows AppKit has enabled in closed menus while the model
+//! disables them, without and with `MacOptions::update_while_open`.
 
 use super::sample;
 
-pub(super) fn run() {
+/// What one child process checks.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Case {
+    MenuBar,
+    Stale,
+    StaleUpdateWhileOpen,
+}
+
+impl Case {
+    pub(super) fn arg(self) -> &'static str {
+        match self {
+            Case::MenuBar => "menu-bar",
+            Case::Stale => "stale",
+            Case::StaleUpdateWhileOpen => "stale-update-while-open",
+        }
+    }
+
+    pub(super) fn of(arg: &str) -> Option<Case> {
+        [Case::MenuBar, Case::Stale, Case::StaleUpdateWhileOpen].into_iter().find(|case| case.arg() == arg)
+    }
+}
+
+pub(super) fn run(case: Case) {
     use craft_keymap::Mods;
-    use craft_menu::{Alternate, CommandRef, Document, Gate, Item, LayoutOptions, MenuRole, Node, mac, mac_layout};
+    use craft_menu::{Alternate, CommandRef, Document, Gate, Item, ItemState, LayoutOptions, MenuRole, Node, apply_state, mac, mac_layout};
     use craft_ui::testing::Frames;
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
@@ -96,10 +121,6 @@ pub(super) fn run() {
 
     let mut frames = Frames::new();
     frames.ctx.set_os(egui::os::OperatingSystem::Mac);
-    let Some(mut menu) = mac::install(&frames.ctx, &layout(1).bar) else {
-        println!("mac_appkit: the menu bar did not install");
-        std::process::exit(1);
-    };
     // One frame, as an app runs it: poll before and after, run the clicks. Returns what egui saw of the input and
     // the commands the menu returned.
     let pass = |menu: &mut craft_menu::NativeMenu, frames: &mut Frames| -> (Vec<egui::Event>, Vec<CommandRef>) {
@@ -114,6 +135,56 @@ pub(super) fn run() {
         (seen, clicks)
     };
 
+    let keys = |seen: &[egui::Event]| -> Vec<(egui::Key, bool, bool)> {
+        seen.iter()
+            .filter_map(|e| if let egui::Event::Key { key, pressed, modifiers, .. } = e { Some((*key, *pressed, modifiers.command)) } else { None })
+            .collect()
+    };
+
+    if case != Case::MenuBar {
+        // The model as the last opening left it: Extras (no shortcut), Layers (F7, no key equivalent) and Rulers (⌘R)
+        // disabled. `enabled` is the state after the app's refresh.
+        let update = case == Case::StaleUpdateWhileOpen;
+        let layout = |enabled: bool| {
+            let mut bar = bar(1);
+            apply_state(&mut bar, |command| {
+                let stale = ["view.extras", "panel.layers", "view.rulers"].contains(&command.id.as_str());
+                ItemState::default().enabled(enabled || !stale)
+            });
+            mac_layout(&bar, &options)
+        };
+        let options = mac::MacOptions::default().update_while_open(update);
+        let mut menu = mac::install_with(&frames.ctx, &layout(false).bar, options).expect("the menu bar installs");
+        let enabled = |top: &str, title: &str| {
+            let rows = submenu(&main_menu(), top);
+            rows.itemAtIndex(index(&rows, title)).expect(title).isEnabled()
+        };
+        menu.sync_with(&1_u64, || layout(false));
+        assert!(!enabled("View", "Extras"), "{}: a disabled row without a shortcut stays disabled", case.arg());
+        assert!(!enabled("Window", "Layers"), "{}: a disabled row whose key is no key equivalent stays disabled", case.arg());
+        assert_eq!(enabled("View", "Rulers"), update, "{}: only the option enables a disabled row for its key equivalent", case.arg());
+
+        // ⌘R reaches egui only with the option: AppKit doesn't pass a disabled item's key equivalent on.
+        let press = dequeue(&key_down("r", 15, NSEventModifierFlags::Command));
+        main_menu().performKeyEquivalent(&press);
+        let (seen, clicks) = pass(&mut menu, &mut frames);
+        let expected: &[_] = if update { &[(egui::Key::R, true, true), (egui::Key::R, false, true)] } else { &[] };
+        assert_eq!(keys(&seen), expected, "{}: what ⌘R on the stale row gives egui", case.arg());
+        assert!(clicks.is_empty(), "{}: a key equivalent is no click: {clicks:?}", case.arg());
+
+        // The press leaves the rows without a key equivalent alone, and the app's refresh enables them.
+        menu.sync_with(&1_u64, || layout(false));
+        assert!(!enabled("View", "Extras"), "{}: Extras is still disabled before the refresh", case.arg());
+        menu.sync_with(&2_u64, || layout(true));
+        assert!(enabled("View", "Extras") && enabled("Window", "Layers"), "{}: the refresh enables them", case.arg());
+        println!("mac_appkit {}: ok", case.arg());
+        return;
+    }
+
+    let Some(mut menu) = mac::install(&frames.ctx, &layout(1).bar) else {
+        println!("mac_appkit: the menu bar did not install");
+        std::process::exit(1);
+    };
     // The Mac layout, as AppKit has it.
     let main = main_menu();
     let tops: Vec<String> = (0..main.numberOfItems()).filter_map(|i| main.itemAtIndex(i)?.submenu()).map(|m| m.title().to_string()).collect();
@@ -144,10 +215,7 @@ pub(super) fn run() {
     let press = dequeue(&key_down("r", 15, NSEventModifierFlags::Command));
     assert!(main_menu().performKeyEquivalent(&press), "⌘R is View › Rulers' key equivalent");
     let (seen, clicks) = pass(&mut menu, &mut frames);
-    let keys: Vec<_> = seen
-        .iter()
-        .filter_map(|e| if let egui::Event::Key { key, pressed, modifiers, .. } = e { Some((*key, *pressed, modifiers.command)) } else { None })
-        .collect();
+    let keys = keys(&seen);
     // AppKit took only the key-down, and egui-winit passes on no key-up of it: the menu adds the release.
     assert_eq!(keys, [(egui::Key::R, true, true), (egui::Key::R, false, true)], "the key press and its release");
     assert!(clicks.is_empty(), "a key equivalent is no click: {clicks:?}");
