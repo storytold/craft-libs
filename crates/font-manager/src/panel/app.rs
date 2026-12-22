@@ -37,7 +37,7 @@ use crate::panel::browse::{FontsBrowseWords, Texts};
 use crate::panel::details::{DetailsSheet, DetailsWords, copies_left_in_place_text, system_font_issue_text};
 use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
-use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
+use crate::panel::jobs::{self, Completed, Finished, HiddenFailures, Jobs, Kind, Request, Running, SystemFontChange};
 use crate::panel::legal::LegalTexts;
 use crate::panel::samples;
 use crate::panel::subsets::Subsets;
@@ -979,8 +979,10 @@ impl FontsPanel {
 
     fn poll_jobs(&mut self, ctx: &Context, words: &FontsPanelWords) -> bool {
         let mut changed = false;
-        for Completed { job, result, removed } in self.jobs.poll() {
+        for Completed { mut job, result, removed } in self.jobs.poll() {
+            let hidden = std::mem::take(&mut job.hidden_failures);
             let Some(result) = result else {
+                self.restore_failures(&job, hidden);
                 self.notice = Some(Problem::OnlyTheUser);
                 continue;
             };
@@ -1101,6 +1103,16 @@ impl FontsPanel {
         };
         self.left_in_place_check = None;
         self.left_in_place = paths;
+    }
+
+    fn restore_failures(&mut self, job: &Running, hidden: HiddenFailures) {
+        if let Some(failure) = hidden.download {
+            self.failed.entry(family_key(&job.source, &job.family)).or_insert(failure);
+        }
+        if !hidden.removals.is_empty() {
+            self.failed_removals.extend(hidden.removals);
+            self.failed_removals.sort_by_key(|(job, _)| job.id);
+        }
     }
 
     fn retire_removal_failures(&mut self, source: &str, family: &str) {
@@ -1224,11 +1236,11 @@ impl FontsPanel {
             return;
         }
         let request = Request::AvailableToAll(key, files, on, self.injected);
-        self.start_job(host, request);
+        self.start_job(host, request, HiddenFailures::default());
     }
 
-    fn start_job(&mut self, host: Option<&Arc<Host>>, request: Request) {
-        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request, &self.left_in_place);
+    fn start_job(&mut self, host: Option<&Arc<Host>>, request: Request, hidden_failures: HiddenFailures) {
+        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request, &self.left_in_place, hidden_failures);
     }
 
     /// Once per start, copies the store families whose choice is the OS user font folder and that aren't all there
@@ -1239,7 +1251,7 @@ impl FontsPanel {
             return;
         }
         if self.installer.available_to_all_supported() {
-            self.start_job(host, Request::ShareAtStart);
+            self.start_job(host, Request::ShareAtStart, HiddenFailures::default());
         }
     }
 
@@ -1413,13 +1425,13 @@ impl FontsPanel {
     fn download(&mut self, host: Option<&Arc<Host>>, pending: Pending, injected: bool) {
         let Ok(c) = &self.catalogue else { return };
         let index = Arc::clone(&c.index);
-        if let Some(f) = index.families().get(pending.family()) {
-            self.failed.remove(&family_key(&f.source, &f.family));
-            if matches!(pending.download(), Pending::Install(..) | Pending::InstallFile(..)) {
-                self.retire_removal_failures(&f.source, &f.family);
-            }
+        let Some(f) = index.families().get(pending.family()) else { return };
+        let mut hidden = HiddenFailures { download: self.failed.remove(&family_key(&f.source, &f.family)), ..Default::default() };
+        if matches!(pending.download(), Pending::Install(..) | Pending::InstallFile(..)) {
+            let faces = self.installs.store_faces(&f.source, &f.family);
+            hidden.removals = self.failed_removals.extract_if(.., |(job, _)| job.removes_any(&faces)).collect();
         }
-        self.start_job(host, request_of(index, pending, injected));
+        self.start_job(host, request_of(index, pending, injected), hidden);
     }
 
     /// Removes store files: a whole family, or the files of some of its styles.
@@ -1437,12 +1449,13 @@ impl FontsPanel {
         if matches!(self.notice, Some(Problem::NoFilesToRemove)) {
             self.notice = None;
         }
-        self.failed_removals.retain(|(job, _)| !job.removes_any(faces));
+        let hidden =
+            HiddenFailures { removals: self.failed_removals.extract_if(.., |(job, _)| job.removes_any(faces)).collect(), ..Default::default() };
         let mut request = RemoveRequest::new(family, files, whole);
         if whole {
             request.target = self.installs.owner_of_files(&request.files).cloned();
         }
-        self.start_job(host, Request::Remove(request, self.injected));
+        self.start_job(host, Request::Remove(request, self.injected), hidden);
     }
 
     pub(crate) fn index(&self) -> Option<Arc<Index>> {

@@ -688,7 +688,7 @@ impl FontStore {
             let entry = manifest.families.remove(pos);
             let folder = self.dir.join(&entry.dir);
             let stage = Stage::new(&self.dir)?;
-            self.commit_removal(&[(folder, stage.dir.join("removed"))], ledger.as_ref(), &manifest)
+            self.commit_removal(&stage, &[(folder, stage.dir.join("removed"))], ledger.as_ref(), &manifest)
         };
         self.rescan();
         result
@@ -724,7 +724,7 @@ impl FontStore {
                 }
                 manifest.families.remove(pos);
             }
-            let result = self.commit_removal(&moving, ledger.as_ref(), &manifest);
+            let result = self.commit_removal(&stage, &moving, ledger.as_ref(), &manifest);
             if result.is_ok() && last {
                 let _ = std::fs::remove_dir(&folder);
             }

@@ -35,7 +35,7 @@ use crate::Conflict;
 use crate::source::{safe_dir, safe_file_name};
 use crate::verify::VerifyError;
 
-const LEDGER: &str = "os-fonts.json";
+pub(super) const LEDGER: &str = "os-fonts.json";
 const LEDGER_VERSION: u32 = 1;
 const MAX_LEDGER_BYTES: u64 = 16 << 20;
 
@@ -345,11 +345,6 @@ pub(super) struct Ledger {
     families: Vec<LedgerFamily>,
 }
 
-pub(super) struct RemovalLedger {
-    pub(super) previous: Ledger,
-    pub(super) updated: Ledger,
-}
-
 impl Ledger {
     fn family(&self, source: &str, name: &str) -> Option<&LedgerFamily> {
         self.families.iter().find(|f| f.is(source, name))
@@ -593,12 +588,12 @@ impl FontStore {
     /// copies would have to go but an agent asks ([`Error::NotAllowed`]) or the ledger can't be
     /// used ([`Error::Ledger`]). Where this build can't change the OS folder, the copies stay
     /// there and in the ledger ([`FontStore::copies_out_of_reach`]), so a build that can still
-    /// removes them, and a reinstall finds them the store's. For an agent, returns the previous
-    /// ledger and its update to save after staging the files.
-    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<Option<RemovalLedger>, Error> {
-        let previous = self.read_ledger()?;
-        let Some(pos) = previous.families.iter().position(|f| f.is(source, name)) else { return Ok(None) };
-        let family = &previous.families[pos];
+    /// removes them, and a reinstall finds them the store's. For an agent, returns the updated
+    /// ledger to save after staging the files.
+    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<Option<Ledger>, Error> {
+        let mut ledger = self.read_ledger()?;
+        let Some(pos) = ledger.families.iter().position(|f| f.is(source, name)) else { return Ok(None) };
+        let family = &ledger.families[pos];
         let touched = |f: &LedgerFile| files.is_none_or(|o| o.contains(&f.store_file));
         if !family.files.iter().any(touched) {
             return Ok(None);
@@ -608,10 +603,9 @@ impl FontStore {
                 return Err(Error::NotAllowed);
             }
             // Drop references to system files without settling any pending OS folder operations.
-            let mut updated = previous.clone();
-            updated.families[pos].files.retain(|f| !touched(f));
-            updated.families.retain(|f| !f.files.is_empty());
-            return Ok(Some(RemovalLedger { previous, updated }));
+            ledger.families[pos].files.retain(|f| !touched(f));
+            ledger.families.retain(|f| !f.files.is_empty());
+            return Ok(Some(ledger));
         }
         let Ok(folder) = self.os_fonts.as_ref() else { return Ok(None) };
         self.unshare_locked(folder, source, name, files)?;
@@ -889,8 +883,12 @@ impl FontStore {
     pub(super) fn write_ledger(&self, ledger: &Ledger) -> Result<(), Error> {
         let ledger = Ledger { version: LEDGER_VERSION, families: ledger.families.clone() };
         let bytes = serde_json::to_vec_pretty(&ledger).map_err(|e| io("saving the OS font ledger")(std::io::Error::other(e)))?;
-        *self.ledger_cache.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.clear_ledger_cache();
         self.write_file(LEDGER, &bytes)
+    }
+
+    pub(super) fn clear_ledger_cache(&self) {
+        *self.ledger_cache.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 

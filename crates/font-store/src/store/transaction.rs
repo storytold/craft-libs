@@ -3,7 +3,7 @@
 use std::fs::TryLockError;
 use std::time::Duration;
 
-use super::os_fonts::RemovalLedger;
+use super::os_fonts::{LEDGER, Ledger};
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name,
@@ -75,9 +75,22 @@ impl FontStore {
         self.write_file(MANIFEST, &bytes)
     }
 
-    pub(super) fn commit_removal(&self, moving: &[(PathBuf, PathBuf)], ledger: Option<&RemovalLedger>, manifest: &Manifest) -> Result<(), Error> {
+    pub(super) fn commit_removal(
+        &self,
+        stage: &Stage,
+        moving: &[(PathBuf, PathBuf)],
+        ledger: Option<&Ledger>,
+        manifest: &Manifest,
+    ) -> Result<(), Error> {
+        let ledger_path = self.dir.join(LEDGER);
+        // Managed file names cannot start with a dot.
+        let backup = stage.dir.join(".os-fonts.json");
+        if ledger.is_some() {
+            std::fs::copy(&ledger_path, &backup).map_err(io("backing up the OS font ledger"))?;
+        }
+
         let mut moved = Vec::new();
-        let mut previous_ledger = None;
+        let mut ledger_written = false;
         let result = (|| {
             for (from, to) in moving {
                 if from.exists() {
@@ -86,8 +99,8 @@ impl FontStore {
                 }
             }
             if let Some(ledger) = ledger {
-                self.write_ledger(&ledger.updated)?;
-                previous_ledger = Some(&ledger.previous);
+                self.write_ledger(ledger)?;
+                ledger_written = true;
             }
             self.write_manifest(manifest)
         })();
@@ -95,8 +108,9 @@ impl FontStore {
             for (from, to) in moved.into_iter().rev() {
                 let _ = std::fs::rename(to, from);
             }
-            if let Some(previous) = previous_ledger {
-                self.write_ledger(previous)?;
+            if ledger_written {
+                std::fs::rename(&backup, &ledger_path).map_err(io("restoring the OS font ledger"))?;
+                self.clear_ledger_cache();
             }
         }
         result

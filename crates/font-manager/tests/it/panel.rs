@@ -307,6 +307,37 @@ fn nothing_downloads_without_consent() {
     assert!(!rig.has_installed("Hack"));
 }
 
+#[trial]
+fn a_worker_refusal_restores_the_download_retry() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("refused-download-retry", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.fail_next("Download failed");
+    rig.click("Preview");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Retry"));
+    let before = rig.store.calls();
+
+    rig.click_injected("Retry");
+    assert!(rig.panel.borrow().is_busy());
+    assert!(!rig.present("Retry"));
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(rig.present("Retry"));
+    assert_eq!(rig.store.calls(), before);
+
+    rig.click("Retry");
+    rig.click("Cancel");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!rig.present("Retry"));
+    assert_eq!(rig.store.calls(), before);
+}
+
 /// What the panel says when it refuses a change an injected click asked for.
 const ONLY_THE_USER: &str = "Only you can make this change, with your own click or key press. An automation client can't.";
 
@@ -1661,11 +1692,13 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
 
     rig.panel.borrow_mut().allow_injected_installs(true);
     rig.click_injected("Retry");
+    assert!(!rig.present("Retry"));
+    rig.panel.borrow_mut().allow_injected_installs(false);
     deferred.runner()();
     rig.fx.settle();
+    assert!(rig.present(ONLY_THE_USER));
     assert!(rig.present("Retry"));
 
-    rig.panel.borrow_mut().allow_injected_installs(false);
     rig.allow();
     rig.click("Retry");
     deferred.runner()();

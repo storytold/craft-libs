@@ -14,7 +14,7 @@ use craft_host::{Host, Wake};
 use crate::Catalog;
 use crate::index::{Family, Index};
 use crate::installed::same_family_name;
-use crate::panel::app::family_key;
+use crate::panel::app::{Failure, family_key};
 use crate::panel::installs::StoreKey;
 use crate::store::{Cancel, Downloaded, Installer, MadeAvailable, Progress, RemoveRequest, StoreError, StoreFamily};
 
@@ -63,6 +63,13 @@ pub enum Kind {
     SystemFonts,
 }
 
+/// Failures hidden while a job is pending, restored if it is refused.
+#[derive(Default)]
+pub(crate) struct HiddenFailures {
+    pub download: Option<Failure>,
+    pub removals: Vec<(Running, Failure)>,
+}
+
 /// A job that has not ended.
 #[non_exhaustive]
 pub struct Running {
@@ -90,6 +97,7 @@ pub struct Running {
     busy: bool,
     /// The latest report of the installer.
     pub progress: Progress,
+    pub(crate) hidden_failures: HiddenFailures,
     /// Stops the download; none for a job that can't be canceled.
     cancel: Option<Cancel>,
 }
@@ -321,13 +329,14 @@ impl Jobs {
     /// Runs `request` through `installer`, then rescans `catalog` after an install or removal. An install also records
     /// the family's choice and copies it into the OS user font folder when that is the choice and the user started
     /// the install.
-    pub fn start(
+    pub(crate) fn start(
         &mut self,
         host: Option<&Arc<Host>>,
         installer: Arc<dyn Installer>,
         catalog: Arc<Catalog>,
         mut request: Request,
         leftovers: &HashMap<String, Vec<PathBuf>>,
+        hidden_failures: HiddenFailures,
     ) {
         let id = self.next;
         self.next += 1;
@@ -413,6 +422,7 @@ impl Jobs {
                 switches,
                 busy: !matches!(request, Request::ShareAtStart),
                 progress: Progress { done: 0, total },
+                hidden_failures,
                 cancel,
             },
         );
@@ -611,6 +621,11 @@ impl Jobs {
                 }
                 Msg::Done(id, result, removed) => {
                     if let Some(job) = self.running.remove(&id) {
+                        let result = if result.is_none() && job.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+                            Some(Ok(Finished::Canceled))
+                        } else {
+                            result
+                        };
                         done.push(Completed { job, result, removed });
                     }
                 }

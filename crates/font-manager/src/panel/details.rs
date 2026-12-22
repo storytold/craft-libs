@@ -262,7 +262,7 @@ fn legal_texts(panel: &FontsPanel, family: &Family) -> Vec<(LegalText, LegalShow
         .filter_map(|(which, _)| {
             let shown = match panel.legal.get(&legal_key(family, which)) {
                 None | Some(Legal::Refused) => LegalShown::Offer,
-                Some(Legal::Loading(_)) => LegalShown::Loading,
+                Some(Legal::Loading { .. }) => LegalShown::Loading,
                 Some(Legal::Ready(text)) => LegalShown::Text(text.clone()?),
                 Some(Legal::Failed(error)) => LegalShown::Failed(error.clone()),
             };

@@ -13,7 +13,10 @@ use crate::store::LegalText;
 
 /// A licence or NOTICE text being read, or read.
 pub(crate) enum Legal {
-    Loading(Receiver<jobs::JobResult<Option<String>>>),
+    Loading {
+        rx: Receiver<jobs::JobResult<Option<String>>>,
+        previous_error: Option<String>,
+    },
     /// `None` when the family has no such file.
     Ready(Option<String>),
     Failed(String),
@@ -43,12 +46,12 @@ impl FontsPanel {
     /// Takes in the texts that were read.
     pub(crate) fn poll_legal(&mut self) {
         for state in self.legal.values_mut() {
-            if let Legal::Loading(rx) = state {
+            if let Legal::Loading { rx, previous_error } = state {
                 match rx.try_recv() {
                     Ok(Some(Ok(text))) => *state = Legal::Ready(text),
                     Ok(Some(Err(e))) => *state = Legal::Failed(e.0),
                     Ok(None) => {
-                        *state = Legal::Refused;
+                        *state = previous_error.take().map_or(Legal::Refused, Legal::Failed);
                         self.notice = Some(Problem::OnlyTheUser);
                     }
                     Err(TryRecvError::Empty) => {}
@@ -95,7 +98,12 @@ impl FontsPanel {
         let Some(index) = self.index() else { return };
         let Some(family) = index.families().get(i).cloned() else { return };
         let (tx, rx) = channel();
-        self.legal.insert(legal_key(&family, which), Legal::Loading(rx));
+        let key = legal_key(&family, which);
+        let previous_error = match self.legal.remove(&key) {
+            Some(Legal::Failed(error)) => Some(error),
+            _ => None,
+        };
+        self.legal.insert(key, Legal::Loading { rx, previous_error });
         let installer = Arc::clone(&self.installer);
         let wake = self.jobs.waker();
         jobs::spawn(
