@@ -287,6 +287,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
   on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
 
+### craft-draw: a units menu for each length field of the transform fields
+
+- `TransformFields::length_units` gives X, Y, W and H each a units menu on a right click, the Menu key or Shift+F10; the
+  pick and its field come back in `TransformFieldsOutput::length_unit_picked`. An empty list opens no menu, not even the
+  edit menu, for fields that only read for now. `size_units` and `unit_picked` are unchanged.
+- `TransformFields::pixels_per_inch` sets the resolution a length typed in another unit converts through. Without it the
+  X ruler's unit still implies it, which is 72 for a ruler in pixels.
+
 ### craft-draw: a placement menu for Free Transform, and a menu that opens upward
 
 - New `TransformSession::placement_menu` and `has_placement_menu`, off by default, so existing sessions keep the mode
