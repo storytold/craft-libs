@@ -204,7 +204,7 @@ value, where the names are the app's own token field names:
 | Invalid value (wrong kind for the token, bad colour) | Warned and ignored; the other keys still apply |
 | Not a JSON object, unreadable, over 64 KiB | The whole file is ignored, with a warning |
 | Contrast | The app lists foreground/background pairs with a minimum (`ContrastPair::text` 4.5:1, `ContrastPair::glyph` 3:1, WCAG 2, alpha ignored). When overrides leave a pair below its minimum and worse than the preset had it, the overrides of both of that pair's colours are dropped (the preset's values stay) and each gets a warning. A pair the preset already misses is refused only when an override makes it worse. The other keys still apply |
-| Reload | `PaletteWatcher` compares the file's modification time and size at most once a second (`update` also keeps the UI waking for the next check), and on a change gives back freshly built preset tokens with the file applied, then requests a repaint. Deleting the file, or removing keys, gives the preset back |
+| Reload | `PaletteWatcher` compares the file's modification time and size at most once a second (`update` also keeps the UI waking for the next check), and on a change gives back freshly built preset tokens with the file applied, then requests a repaint. Replacing the file while keeping both its modification time and its size is not noticed until `reapply()` or a restart. Deleting the file, or removing keys, gives the preset back |
 
 An app adopts it in three steps: implement `PaletteTokens` (`set(key, Value) -> Set`, `color(key)`) on its tokens
 struct, list its `ContrastPair`s, and call `PaletteWatcher::for_app("<app>")` once and `update(ctx, preset, pairs)`
