@@ -531,18 +531,20 @@ impl BodyHooks<'_> {
                     self.footer_band = band;
                     window = Some(extent);
                 }
-                self.fills_share = layout_memory::measured(&ctx, sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
-                let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
-                // The real run decides the scroll from the content this pass measured: whether it overflows (the wheel, the
-                // bars, the strips) and how far it scrolls.
-                if let Some(extent) = took(sub(id, "extent")).filter(|_| scroll_of(&props).is_some()) {
-                    self.last_extent = (extent.x, extent.y);
-                }
-                self.measured_body = took(id);
-                self.measured_header = props.header.and_then(|_| took(sub(id, "header")));
-                self.measured_footer = props.footer.as_ref().and_then(|_| took(sub(id, "footer"))).unwrap_or(Vec2::ZERO);
-                self.measured_end = props.end.as_ref().and_then(|_| took(sub(id, "end")));
-                self.measured_controls = took(sub(id, "controls"));
+                layout_memory::with_measured(&ctx, |read| {
+                    self.fills_share = read(sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
+                    let took = |key: Id| read(key).map(|measured| measured.took);
+                    // The real run decides the scroll from the content this pass measured: whether it overflows (the wheel, the
+                    // bars, the strips) and how far it scrolls.
+                    if let Some(extent) = took(sub(id, "extent")).filter(|_| scroll_of(&props).is_some()) {
+                        self.last_extent = (extent.x, extent.y);
+                    }
+                    self.measured_body = took(id);
+                    self.measured_header = props.header.and_then(|_| took(sub(id, "header")));
+                    self.measured_footer = props.footer.as_ref().and_then(|_| took(sub(id, "footer"))).unwrap_or(Vec2::ZERO);
+                    self.measured_end = props.end.as_ref().and_then(|_| took(sub(id, "end")));
+                    self.measured_controls = took(sub(id, "controls"));
+                });
                 let extent = self.extent_in(comp.view().container_props(), at.ui, at.place, at.at, id, at.scx);
                 let frame = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
                 // The fit keys on the labels the container was given and on those its footer last showed
@@ -974,19 +976,22 @@ impl BodyHooks<'_> {
             });
             if !self.fixed_shortcut || unmeasured_share {
                 let layout_needs = !fixed_layout_ok(&self.props.layout);
-                let share_needs = layout_memory::measured(ctx, sub(layout_id, "share")).is_some_and(|found| found.took.y > 0.0 && found.took.x > 0.0)
-                    || layout_memory::measured(ctx, sub(layout_id, "share_hits")).is_some_and(|found| found.took.x >= 2.0);
-                let row_needs = layout_memory::measured(ctx, sub(layout_id, "row_deps")).is_some_and(|found| found.took.x >= 2.0)
-                    || layout_memory::measured(ctx, sub(layout_id, "row_shrink")).is_some_and(|found| found.took.x > 0.0);
-                let min_fill = layout_memory::measured(ctx, sub(layout_id, "share_least")).map_or(0.0, |found| found.took.x);
                 let is_row = matches!(self.props.layout, layout::BodyLayout::Row { .. });
-                let row_line = matches!(self.props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
-                    .then(|| layout_memory::measured(ctx, sub(layout_id, "line")))
-                    .flatten()
-                    .map(|found| (found.room.y, found.took));
+                let (needs, min_fill, row_line) = layout_memory::with_measured(ctx, |read| {
+                    let share_needs = read(sub(layout_id, "share")).is_some_and(|found| found.took.y > 0.0 && found.took.x > 0.0)
+                        || read(sub(layout_id, "share_hits")).is_some_and(|found| found.took.x >= 2.0);
+                    let row_needs = read(sub(layout_id, "row_deps")).is_some_and(|found| found.took.x >= 2.0)
+                        || read(sub(layout_id, "row_shrink")).is_some_and(|found| found.took.x > 0.0);
+                    let min_fill = read(sub(layout_id, "share_least")).map_or(0.0, |found| found.took.x);
+                    let row_line = matches!(self.props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+                        .then(|| read(sub(layout_id, "line")))
+                        .flatten()
+                        .map(|found| (found.room.y, found.took));
+                    (share_needs || row_needs, min_fill, row_line)
+                });
                 let state = stage.session::<FixedExtentProbe>(sub(id, "fixed_probe"));
                 state.measured = true;
-                state.needs_measure = unmeasured_share || layout_needs || share_needs || row_needs;
+                state.needs_measure = unmeasured_share || layout_needs || needs;
                 state.is_row = is_row;
                 state.least_height = self.props.least_height;
                 state.min_fill = min_fill;
