@@ -3,7 +3,7 @@
 
 use super::*;
 use craft_wordmodel::fill::Fill;
-use craft_wordmodel::para::{Anchor, FloatAlign, ShapeKind, Wrap};
+use craft_wordmodel::para::{Anchor, FloatAlign, ShapeKind, Wrap, WrapText};
 
 /// The document's shapes, in order: kind, size, fill, outline, placement and text.
 /// (kind, width, height, fill, line colour, float, text) of each shape.
@@ -163,17 +163,47 @@ fn a_shape_behind_text_is_placed_on_the_page() {
 
 #[test]
 fn a_picture_shape_keeps_one_picture() {
-    // Shape type 75 (a picture frame) stays on its `\shprslt` copy: its `pib` picture isn't
-    // read a second time.
+    // Shape type 75 (a picture frame) has its picture in `pib` and a copy in `\shprslt`.
     let png = "89504e470d0a1a0a0000000d4948445200000001000000010806000000";
     let rtf = format!(
         r"{{\rtf1\ansi {{\shp{{\*\shpinst\shpleft0\shptop0\shpright1440\shpbottom1440\shpbxcolumn\shpbypara\shpwr2
-{{\sp{{\sn shapeType}}{{\sv 75}}}}{{\sp{{\sn pib}}{{\sv {{\pict\pngblip\picwgoal1440\pichgoal1440 {png}}}}}}}}}}}
+{{\sp{{\sn shapeType}}{{\sv 75}}}}{{\sp{{\sn pib}}{{\sv {{\pict\pngblip\picwgoal1440\pichgoal1440 {png}}}}}}}}}
 {{\shprslt\par\pard{{\pict\pngblip\picwgoal1440\pichgoal1440 {png}}}\par}}}}Text\par}}"
     );
     let d = import(rtf.as_bytes()).unwrap();
     assert!(shapes(&d).is_empty());
     assert_eq!(images(&d), 1);
+    // The copy is the only picture when the frame's own can't be read.
+    let d = import(rtf.replacen("\\pngblip", "\\macpict", 1).as_bytes()).unwrap();
+    assert_eq!(images(&d), 1);
+}
+
+/// LibreOffice writes a floating picture as a picture frame without a `\shprslt` copy.
+#[test]
+fn a_floating_picture_keeps_its_place_and_size() {
+    let png = "89504e470d0a1a0a0000000d4948445200000001000000010806000000";
+    let frame = |words: &str, props: &str| {
+        format!(
+            r"{{\rtf1\ansi Before {{\shp{{\*\shpinst\shpleft1134\shptop283\shpright2835\shpbottom1417\shpbypara\shpbxcolumn{words}{{\sp{{\sn shapeType}}{{\sv 75}}}}{props}{{\sp{{\sn pib}}{{\sv {{\pict\picscalex189\picscaley189\picwgoal900\pichgoal600\pngblip {png}}}}}}}}}}}after\par}}"
+        )
+    };
+    let read = |rtf: String| {
+        let d = import(rtf.as_bytes()).unwrap();
+        let p = d.body[0].as_para().unwrap();
+        assert_eq!(p.plain_text(), "Before after");
+        match &p.objects[..] {
+            [InlineObject::Image { w, h, float, .. }] => (*w, *h, float.clone()),
+            o => panic!("{o:?}"),
+        }
+    };
+    let (w, h, float) = read(frame(r"\shpwr2\shpwrk1", ""));
+    assert_eq!((w, h), (1701.0 / 20.0, 1134.0 / 20.0));
+    assert_eq!((float.wrap, float.wrap_text), (Wrap::Square, WrapText::Left));
+    assert_eq!((float.h_rel, float.v_rel, float.x, float.y), (Anchor::Column, Anchor::Paragraph, 1134.0 / 20.0, 283.0 / 20.0));
+    let (.., float) = read(frame(r"\shpwr3\shpfblwtxt1", r"{\sp{\sn posh}{\sv 3}}"));
+    assert_eq!((float.wrap, float.h_align), (Wrap::BehindText, Some(FloatAlign::End)));
+    let (.., float) = read(frame("", r"{\sp{\sn fPseudoInline}{\sv 1}}"));
+    assert_eq!(float.wrap, Wrap::Inline);
 }
 
 #[test]

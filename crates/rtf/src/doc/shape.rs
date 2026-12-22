@@ -2,8 +2,8 @@
 //! place (`\shpleft`… in twips, against `\shpbx…`/`\shpby…` or the `posrelh`/`posrelv`
 //! properties), its wrapping (`\shpwr`, `\shpwrk`, `\shpfblwtxt`), its `\sp` name/value
 //! properties and a text box's text (`\shptxt`); `\shprslt` holds a copy for readers without
-//! shapes. A shape whose type is known here is read from `\shpinst` and its `\shprslt` skipped;
-//! any other (pictures, lines, shapes in a group) keeps the copy, as before.
+//! shapes. A shape whose type is known here, or a picture (`pib`), is read from `\shpinst` and
+//! its `\shprslt` skipped; any other (lines, shapes in a group) keeps the copy.
 
 use craft_wordmodel::fill::Fill;
 use craft_wordmodel::para::{Anchor, Float, FloatAlign, ShapeKind, Wrap, WrapText};
@@ -40,6 +40,9 @@ pub(super) struct ShapeSt {
     wr: Option<i32>,
     wrk: i32,
     behind: bool,
+    /// The picture of a picture frame (`pib`); its `\pict` is being read.
+    picture: Option<model::Img>,
+    in_picture: bool,
     /// The `\sn` and `\sv` of the property being read.
     sn: String,
     sv: String,
@@ -78,6 +81,9 @@ fn colorref(v: i64) -> Option<Rgb> {
     (0..=0xFF_FFFF).contains(&v).then_some(Rgb((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8))
 }
 
+/// The `shapeType` of a picture.
+const PICTURE_FRAME: i64 = 75;
+
 /// The shapes read from `\shpinst`; the others keep their `\shprslt` copy.
 fn kind(shape_type: i64) -> Option<ShapeKind> {
     Some(match shape_type {
@@ -113,6 +119,64 @@ fn points(v: i64, per: f32) -> f32 {
     (v.clamp(-31_680 * 12_700, 31_680 * 12_700) as f32 / per).clamp(-1584.0, 1584.0)
 }
 
+impl ShapeSt {
+    /// Where the shape is and how text goes round it.
+    fn float(&self) -> Float {
+        let p = &self.props;
+        let [l, t, ..] = self.rect;
+        let mut f = Float {
+            flip_h: p.flip_h,
+            flip_v: p.flip_v,
+            rot: p.rotation.map_or(0.0, |r| (r.clamp(-360 * 65_536, 360 * 65_536) as f32 / 65_536.0).rem_euclid(360.0)),
+            hidden: p.hidden,
+            ..Float::default()
+        };
+        if !p.pseudo_inline {
+            let behind = p.behind.unwrap_or(self.behind);
+            f.wrap = match self.wr {
+                Some(1) => Wrap::TopAndBottom,
+                Some(2) => Wrap::Square,
+                Some(4) => Wrap::Tight,
+                Some(5) => Wrap::Through,
+                _ if behind => Wrap::BehindText,
+                _ => Wrap::InFrontOfText,
+            };
+            f.wrap_text = match self.wrk {
+                1 => WrapText::Left,
+                2 => WrapText::Right,
+                3 => WrapText::Largest,
+                _ => WrapText::BothSides,
+            };
+            let rel_h = p.posrelh.and_then(|v| match v {
+                0 => Some(Anchor::Margin),
+                1 => Some(Anchor::Page),
+                2 => Some(Anchor::Column),
+                3 => Some(Anchor::Character),
+                _ => None,
+            });
+            let rel_v = p.posrelv.and_then(|v| match v {
+                0 => Some(Anchor::Margin),
+                1 => Some(Anchor::Page),
+                2 => Some(Anchor::Paragraph),
+                3 => Some(Anchor::Line),
+                _ => None,
+            });
+            // `\shpbxignore` and `\shpbyignore` hand the anchor to the properties.
+            f.h_rel = if self.bx_ignore { rel_h.or(self.bx) } else { self.bx.or(rel_h) }.unwrap_or(Anchor::Column);
+            f.v_rel = if self.by_ignore { rel_v.or(self.by) } else { self.by.or(rel_v) }.unwrap_or(Anchor::Paragraph);
+            f.x = points(l, TWIPS);
+            f.y = points(t, TWIPS);
+            f.h_align = align(p.posh);
+            f.v_align = align(p.posv);
+            let dist = |v: Option<i64>, d: f32| v.map_or(d, |v| points(v, EMUS).max(0.0));
+            f.dist = dist(p.dist[0], 9.0);
+            f.dist_top = dist(p.dist[1], 0.0);
+            f.dist_bottom = dist(p.dist[2], 0.0);
+        }
+        f
+    }
+}
+
 impl Reader {
     /// A shape word, read here when it is one: true then.
     pub(super) fn shape_word(&mut self, w: &str, p: Option<i32>, first_in_group: bool) -> bool {
@@ -121,7 +185,15 @@ impl Reader {
                 self.shape_inst_word(w, p, first_in_group);
                 true
             }
-            // A group in a name or value (a picture's `pib`) is not read.
+            Dest::ShpSv if w == "pict" && first_in_group && self.shape.as_deref().is_some_and(|s| s.sn.trim() == "pib") => {
+                self.start_pict();
+                self.st.dest = Dest::Pict;
+                if let Some(s) = self.shape.as_deref_mut() {
+                    s.in_picture = true;
+                }
+                true
+            }
+            // Any other group in a name or value is not read.
             Dest::ShpSn | Dest::ShpSv => {
                 if first_in_group {
                     self.st.dest = Dest::Skip;
@@ -215,6 +287,18 @@ impl Reader {
         }
     }
 
+    /// The picture of a `\pict` that closed: the open shape's when it was its `pib`, or given
+    /// back.
+    pub(super) fn shape_picture(&mut self, img: model::Img) -> Option<model::Img> {
+        match self.shape.as_deref_mut() {
+            Some(s) if s.in_picture => {
+                s.picture = Some(img);
+                None
+            }
+            _ => Some(img),
+        }
+    }
+
     /// Text of a property's name or value.
     pub(super) fn shape_text(&mut self, t: &str) {
         let name = self.st.dest == Dest::ShpSn;
@@ -301,6 +385,7 @@ impl Reader {
     /// A `\sv` group closed: the property it gives.
     pub(super) fn commit_shape_prop(&mut self) {
         let Some(s) = self.shape.as_deref_mut() else { return };
+        s.in_picture = false;
         let v = s.sv.trim().parse::<i64>().ok();
         let on = v.map(|v| v != 0);
         let p = &mut s.props;
@@ -336,15 +421,29 @@ impl Reader {
         s.sv.clear();
     }
 
-    /// The `\shpinst` group closed: a shape of a known type goes in the paragraph, and its
-    /// `\shprslt` copy will be skipped.
+    /// The `\shpinst` group closed: a shape of a known type or a picture goes in the paragraph,
+    /// and its `\shprslt` copy will be skipped.
     pub(super) fn finish_shape(&mut self) {
         self.end_shape_text();
         let Some(s) = self.shape.as_deref_mut() else { return };
-        let Some(kind) = s.props.shape_type.and_then(kind) else { return };
-        let p = &s.props;
         let [l, t, r, b] = s.rect;
         let (w, h) = (points(r.saturating_sub(l), TWIPS), points(b.saturating_sub(t), TWIPS));
+        if s.props.shape_type == Some(PICTURE_FRAME)
+            && let Some(mut img) = s.picture.take()
+        {
+            let f = s.float();
+            img.float = (f != Float::default()).then(|| Box::new(f));
+            // The frame's size; one without any is as large as the picture.
+            if w > 0.0 && h > 0.0 {
+                (img.w, img.h) = (w, h);
+            }
+            s.read = true;
+            self.para.inlines.push(Inline::Image(img));
+            self.para_has = true;
+            return;
+        }
+        let Some(kind) = s.props.shape_type.and_then(kind) else { return };
+        let p = &s.props;
         let mut look = model::BoxLook::default();
         if p.filled == Some(false) {
             look.fill = None;
@@ -363,55 +462,7 @@ impl Reader {
             look.inset = Some([get(il, 7.2), get(it, 3.6), get(ir, 7.2), get(ib, 3.6)]);
         }
         look.auto_fit = p.fit;
-        let mut f = Float {
-            flip_h: p.flip_h,
-            flip_v: p.flip_v,
-            rot: p.rotation.map_or(0.0, |r| (r.clamp(-360 * 65_536, 360 * 65_536) as f32 / 65_536.0).rem_euclid(360.0)),
-            hidden: p.hidden,
-            ..Float::default()
-        };
-        if !p.pseudo_inline {
-            let behind = p.behind.unwrap_or(s.behind);
-            f.wrap = match s.wr {
-                Some(1) => Wrap::TopAndBottom,
-                Some(2) => Wrap::Square,
-                Some(4) => Wrap::Tight,
-                Some(5) => Wrap::Through,
-                _ if behind => Wrap::BehindText,
-                _ => Wrap::InFrontOfText,
-            };
-            f.wrap_text = match s.wrk {
-                1 => WrapText::Left,
-                2 => WrapText::Right,
-                3 => WrapText::Largest,
-                _ => WrapText::BothSides,
-            };
-            let rel_h = p.posrelh.and_then(|v| match v {
-                0 => Some(Anchor::Margin),
-                1 => Some(Anchor::Page),
-                2 => Some(Anchor::Column),
-                3 => Some(Anchor::Character),
-                _ => None,
-            });
-            let rel_v = p.posrelv.and_then(|v| match v {
-                0 => Some(Anchor::Margin),
-                1 => Some(Anchor::Page),
-                2 => Some(Anchor::Paragraph),
-                3 => Some(Anchor::Line),
-                _ => None,
-            });
-            // `\shpbxignore` and `\shpbyignore` hand the anchor to the properties.
-            f.h_rel = if s.bx_ignore { rel_h.or(s.bx) } else { s.bx.or(rel_h) }.unwrap_or(Anchor::Column);
-            f.v_rel = if s.by_ignore { rel_v.or(s.by) } else { s.by.or(rel_v) }.unwrap_or(Anchor::Paragraph);
-            f.x = points(l, TWIPS);
-            f.y = points(t, TWIPS);
-            f.h_align = align(p.posh);
-            f.v_align = align(p.posv);
-            let dist = |v: Option<i64>, d: f32| v.map_or(d, |v| points(v, EMUS).max(0.0));
-            f.dist = dist(p.dist[0], 9.0);
-            f.dist_top = dist(p.dist[1], 0.0);
-            f.dist_bottom = dist(p.dist[2], 0.0);
-        }
+        let f = s.float();
         let blocks = std::mem::take(&mut s.blocks);
         s.read = true;
         self.para.inlines.push(Inline::Shape { kind, w, h, float: Some(Box::new(f)), blocks, look, path: None, link: None });

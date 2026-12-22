@@ -32,7 +32,7 @@
 //! fill, outline and text; their `\shprslt` copy and the `\defshp` picture after them are
 //! skipped). Group nesting, picture sizes and the number of notes and comments are capped. Not
 //! kept: custom note marks, comment replies (`\atnparent`), notes inside headers, footers, text
-//! boxes and other notes, tables inside note and comment texts (flattened). Pictures, lines and
+//! boxes and other notes, tables inside note and comment texts (flattened). Lines and
 //! shapes in a group (`\shpgrp`) are read from their `\shprslt` copy.
 
 use std::collections::{HashMap, HashSet};

@@ -107,20 +107,7 @@ impl Reader {
                 Dest::Bookmark => {
                     self.capture_bookmark(w == "bkmkend");
                 }
-                Dest::Pict => {
-                    self.pict_depth = Some(self.depth());
-                    self.pict_defshp = false;
-                    self.pict_after_shape = self.pict_follows_shape();
-                    self.pict_hex.clear();
-                    self.pict_half = None;
-                    self.pict_kind = 0;
-                    self.pict_w = None;
-                    self.pict_h = None;
-                    self.pict_sx = 0.0;
-                    self.pict_sy = 0.0;
-                    self.pict_nat = (0, 0);
-                    self.pict_mm = 0;
-                }
+                Dest::Pict => self.start_pict(),
                 Dest::FldInst if self.st.field.is_none() => self.start_field(),
                 // Old character formatting holds the properties that changed (Word) or, after a
                 // `\plain`, all of them; old paragraph formatting is complete from `\pard`.

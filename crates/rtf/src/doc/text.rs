@@ -150,6 +150,22 @@ impl Reader {
         }
     }
 
+    /// A `\pict` group opens at this depth.
+    pub(super) fn start_pict(&mut self) {
+        self.pict_depth = Some(self.depth());
+        self.pict_defshp = false;
+        self.pict_after_shape = self.pict_follows_shape();
+        self.pict_hex.clear();
+        self.pict_half = None;
+        self.pict_kind = 0;
+        self.pict_w = None;
+        self.pict_h = None;
+        self.pict_sx = 0.0;
+        self.pict_sy = 0.0;
+        self.pict_nat = (0, 0);
+        self.pict_mm = 0;
+    }
+
     pub(super) fn finish_pict(&mut self) {
         if self.pict_half.take().is_some() {
             // Odd hex digit count: drop the dangling nibble.
@@ -188,7 +204,7 @@ impl Reader {
         } else {
             make_img(data, w, h, "")
         };
-        if let Some(img) = img {
+        if let Some(img) = img.and_then(|img| self.shape_picture(img)) {
             self.para.inlines.push(Inline::Image(img));
             self.para_has = true;
         }
