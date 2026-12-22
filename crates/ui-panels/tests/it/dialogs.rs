@@ -1431,6 +1431,8 @@ struct NativeAlerts {
     polls: std::sync::atomic::AtomicUsize,
     /// The polls before the box answers.
     after: std::sync::atomic::AtomicUsize,
+    /// The alerts taken down before they answered.
+    withdrawn: std::sync::Mutex<Vec<craft_host::AlertId>>,
     files: craft_host::NoPickFiles,
 }
 
@@ -1442,8 +1444,19 @@ impl NativeAlerts {
             asked: std::sync::Mutex::new(Vec::new()),
             polls: std::sync::atomic::AtomicUsize::new(0),
             after: std::sync::atomic::AtomicUsize::new(after),
+            withdrawn: std::sync::Mutex::new(Vec::new()),
             files: craft_host::NoPickFiles::default(),
         }
+    }
+
+    /// How many alerts were asked for.
+    fn asks(&self) -> usize {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// The alerts taken down so far, by ticket: the first one asked is 1.
+    fn withdrawn(&self) -> Vec<u64> {
+        self.withdrawn.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|id| id.0).collect()
     }
 }
 
@@ -1485,6 +1498,9 @@ impl craft_host::Files for NativeAlerts {
     }
     fn take_alert(&self, _: craft_host::AlertId) -> Option<craft_host::AlertAnswer> {
         (self.polls.fetch_add(1, Ordering::Relaxed) >= self.after.load(Ordering::Relaxed)).then_some(self.answer)
+    }
+    fn forget_alert(&self, id: craft_host::AlertId) {
+        self.withdrawn.lock().unwrap_or_else(|e| e.into_inner()).push(id);
     }
 }
 
@@ -1610,4 +1626,157 @@ fn the_keys_go_back_to_the_field_after_the_question() {
         fixture.type_text("b").idle(2);
         assert_eq!(typed.borrow().as_str(), "ab", "native {native}, {answer:?}: the keys came back to the field");
     }
+}
+
+/// A window with a text field ("Layer name") that shows `ask` over it each pass, on the file service `service`; with
+/// what the field holds.
+fn over_a_field(service: &Arc<NativeAlerts>, mut ask: impl FnMut(&mut Ui) + 'static) -> (Fixture, Rc<RefCell<String>>) {
+    let typed = Rc::new(RefCell::new(String::new()));
+    let field = Rc::clone(&typed);
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Layer name", Bind::bound(&mut *field.borrow_mut())).show(ui);
+        ask(ui);
+    });
+    let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    fixture.host(Arc::new(craft_host::Host::builder(app).files(service.clone()).build())).os(Os::Linux);
+    fixture.settle();
+    (fixture, typed)
+}
+
+/// A question the platform's alert can carry, with Delete as its default answer.
+fn delete_prompt<'a>(delete: FooterButton) -> Prompt<'a> {
+    Prompt::new("Delete Layer", "Delete the layer “Sky”?").answers([delete, FooterButton::new("Cancel", DialogRole::Cancel)])
+}
+
+/// A prompt draws itself when an answer has a rule the platform's alert has no way to keep: one that waits before it
+/// can be given would be there at once in the alert, and one that leaves the prompt open would close it.
+#[trial]
+fn an_answer_that_waits_or_stays_open_keeps_the_prompt_drawn() {
+    let delete = || FooterButton::new("Delete", DialogRole::Destructive);
+    for (case, answer) in [("waits", delete().armed_after(5.0)), ("stays open", delete().stays_open(true))] {
+        let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Button(0), 0));
+        let picked = Rc::new(Cell::new(None));
+        let given = Rc::clone(&picked);
+        let (fixture, _) = over_a_field(&service, move |ui| {
+            let out = delete_prompt(answer.clone()).show(ui);
+            given.set(given.get().or(out.picked));
+        });
+        assert_eq!((service.asks(), picked.get()), (0, None), "{case}: no alert is asked, which would answer Delete at once");
+        assert!(fixture.by_label("Delete").is_some(), "{case}: the prompt is drawn");
+    }
+}
+
+/// The platform's alert follows the prompt's bound open state. A closed prompt asks none; one the app closes while the
+/// alert waits takes the alert down in that pass, and the keys are back at the field that had them. Each opening asks
+/// anew, also after one that drew itself because its alert couldn't show.
+#[trial]
+fn the_platforms_alert_follows_the_prompts_open_state() {
+    let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Unavailable, usize::MAX));
+    let open = Rc::new(Cell::new(false));
+    let state = Rc::clone(&open);
+    let (mut fixture, typed) = over_a_field(&service, move |ui| {
+        let mut now = state.get();
+        delete_prompt(FooterButton::new("Delete", DialogRole::Destructive)).opened(Bind::bound(&mut now)).show(ui);
+        state.set(now);
+    });
+    assert_eq!(service.asks(), 0, "a closed prompt asks no alert");
+    let name = fixture.by_label("Layer name").expect("the window's field shows");
+    fixture.click(&name).settle();
+    fixture.type_text("a").idle(2);
+    open.set(true);
+    fixture.idle(3);
+    assert_eq!(service.asks(), 1, "opened, it asks the alert");
+    open.set(false);
+    fixture.idle(1);
+    assert_eq!(service.withdrawn(), [1], "closed by the app, its alert goes in the same pass");
+    fixture.idle(2).type_text("b").idle(2);
+    assert_eq!(*typed.borrow(), "ab", "and the field has the keys again");
+    open.set(true);
+    fixture.idle(3);
+    open.set(false);
+    fixture.idle(1);
+    open.set(true);
+    fixture.idle(3);
+    assert_eq!(service.asks(), 3, "each opening asks, also in the pass after a close");
+    service.after.store(0, Ordering::Relaxed);
+    fixture.idle(3);
+    assert!(fixture.by_label("Delete").is_some(), "with an alert that can't show the prompt is drawn");
+    open.set(false);
+    fixture.idle(1);
+    service.after.store(usize::MAX, Ordering::Relaxed);
+    open.set(true);
+    fixture.idle(3);
+    assert_eq!(service.asks(), 4, "for that opening only");
+}
+
+/// An answer of the platform's alert closes the prompt as one of the drawn prompt does: the bound open state reads
+/// closed, so the question isn't asked again until the app opens it.
+#[trial]
+fn an_answer_of_the_platforms_alert_closes_the_prompt() {
+    let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Button(0), 2));
+    let (open, answers) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0)));
+    let (state, given) = (Rc::clone(&open), Rc::clone(&answers));
+    let (mut fixture, _) = over_a_field(&service, move |ui| {
+        let mut now = state.get();
+        let out = delete_prompt(FooterButton::new("Delete", DialogRole::Destructive)).opened(Bind::bound(&mut now)).show(ui);
+        state.set(now);
+        given.set(given.get() + usize::from(out.picked == Some(0)));
+    });
+    fixture.idle(8);
+    assert_eq!((answers.get(), open.get(), service.asks()), (1, false, 1), "one question, one answer, and the prompt is closed");
+}
+
+/// A save question that comes to cover a second document while the platform's alert waits (it then offers Apply to All,
+/// which the alert can't carry) takes the alert down in the pass that draws it, and stays drawn when it covers one
+/// document again: it never stands in two places that both take an answer. Its answer gives the keys back to the field
+/// that had them.
+#[trial]
+fn a_question_that_outgrows_the_platforms_alert_takes_it_down_and_stays_drawn() {
+    let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Button(2), usize::MAX));
+    let (documents, answered) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+    let (remaining, given) = (Rc::clone(&documents), Rc::clone(&answered));
+    let (mut fixture, typed) = over_a_field(&service, move |ui| {
+        if remaining.get() > 0 {
+            let out = UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(remaining.get()).show(ui);
+            if let Some(answer) = out.answer {
+                given.set(Some(answer.answer));
+                remaining.set(0);
+            }
+        }
+    });
+    let drawn = |fixture: &Fixture| !fixture.by_role(Role::ALERT_DIALOG).is_empty();
+    let name = fixture.by_label("Layer name").expect("the window's field shows");
+    fixture.click(&name).settle();
+    fixture.type_text("a").idle(2);
+    documents.set(1);
+    fixture.idle(3);
+    assert!(service.asks() == 1 && !drawn(&fixture), "the question went to the platform's alert");
+    documents.set(2);
+    fixture.idle(1);
+    assert_eq!(service.withdrawn(), [1], "with a second document its alert goes in the same pass");
+    fixture.idle(2);
+    assert!(drawn(&fixture), "and the question is drawn");
+    documents.set(1);
+    fixture.idle(4);
+    assert!(service.asks() == 1 && drawn(&fixture), "the drawn question stays: no second alert takes its place");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(answered.get(), Some(CloseAnswer::Cancel));
+    fixture.type_text("b").idle(2);
+    assert_eq!(*typed.borrow(), "ab", "the keys came back to the field");
+}
+
+/// A question that the platform's alert couldn't carry when it opened stays drawn once the alert could carry it: no
+/// alert takes the place of a dialog that the user sees.
+#[trial]
+fn a_question_drawn_from_the_start_stays_drawn() {
+    let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Button(2), usize::MAX));
+    let documents = Rc::new(Cell::new(2));
+    let remaining = Rc::clone(&documents);
+    let (mut fixture, _) = over_a_field(&service, move |ui| {
+        UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(remaining.get()).show(ui);
+    });
+    documents.set(1);
+    fixture.idle(4);
+    assert_eq!(service.asks(), 0, "no alert is asked for a question that is drawn");
+    assert!(!fixture.by_role(Role::ALERT_DIALOG).is_empty(), "it stays drawn");
 }

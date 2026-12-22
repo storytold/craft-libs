@@ -13,11 +13,12 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::{FocusTarget, Initial};
 use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
-use craft_behavior::{CursorIcon, IconId, Mixed};
+use craft_behavior::{CursorIcon, EditEvent, IconId, Mixed};
 use craft_host::{AlertAnswer, AlertButton, AlertId, AlertRole, NativeAlert};
 use craft_keymap::{Chord, mnemonic};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -154,8 +155,8 @@ fn default_answer(answers: &[FooterButton]) -> Option<usize> {
 type Below<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// Where a prompt stands with the platform's own alert: the ticket of the alert it asked for, or that it draws itself
-/// for this opening (the alert could not show), and the pass that last asked, so a state left from an earlier opening
-/// is dropped.
+/// for this opening (the alert could not show or carry it), and the pass that last asked, so a state left from an
+/// earlier opening is dropped.
 #[derive(Clone, Copy, Default)]
 struct NativeState {
     asked: Option<AlertId>,
@@ -168,13 +169,15 @@ struct NativeState {
 
 /// The pass's outcome of the platform's own alert, where the app's file service shows one (`Files::alert`; on Linux
 /// and the BSDs, zenity's message box as a dialog of an X11 app window). `None` draws the prompt instead: the service
-/// shows no alert (none on this platform or none installed, a Wayland app window, a scripted service, the web), a native alert cannot carry the prompt (a list of lines,
-/// a details section, the caller's own content such as Apply to All, an unavailable answer, an Escape answer other
-/// than Cancel, buttons it cannot place), or the alert could not show. The alert carries the title, the message, the
-/// tone line, paragraphs and note as text under it, and each answer on a button placed by its role: Enter's answer as
-/// the default, Cancel as the one Escape and closing give. While it waits the prompt draws nothing, but the window
+/// shows no alert (none on this platform or none installed, no X11 app window, a scripted service, the web), a native
+/// alert cannot carry the prompt (a list of lines, a details section, the caller's own content such as Apply to All, an
+/// answer that is unavailable, waits or leaves the prompt open, an Escape answer other than Cancel, buttons it cannot
+/// place), or the alert could not show. The alert carries the title, the message, the tone line, paragraphs and note as
+/// text under it, and each answer on a button placed by its role: Enter's answer as the default, Cancel as the one
+/// Escape and closing give. While it waits the prompt draws nothing, but the window
 /// takes no pointer or keys of its own: the box is another program's window, so a modal layer with no look
-/// ([`BlockingOverlay`]) holds the window's input as the drawn prompt would.
+/// ([`BlockingOverlay`]) holds the window's input as the drawn prompt would. `open` is the prompt's binding: a prompt
+/// that is closed has no alert, and an answer of the alert closes the prompt.
 fn native_alert(
     ui: &mut Ui,
     title: &Label,
@@ -182,18 +185,17 @@ fn native_alert(
     answers: &[FooterButton],
     extras: &Extras<'_>,
     keys: (Option<usize>, Option<usize>),
+    mut open: Option<&mut Bind<'_, bool>>,
 ) -> Option<PromptOutput> {
     let (escape_at, enter_at) = keys;
     let cancel_at = answers.iter().position(|answer| answer.role() == DialogRole::Cancel);
-    if answers.is_empty()
-        || answers.iter().any(|answer| !answer.is_enabled())
+    let unfit = answers.is_empty()
+        || answers.iter().any(|answer| !answer.live(0.0) || !answer.closes())
         || (answers.len() > 1 && escape_at != cancel_at)
         || !extras.lines.is_empty()
         || extras.details.is_some()
-        || extras.below.is_some()
-    {
-        return None;
-    }
+        || extras.below.is_some();
+    let closed = open.as_mut().and_then(|open| open.reborrow().get()).is_some_and(|open| open != Mixed::Same(true));
     let env = Env::of(ui);
     let view = env.view();
     let host = view.host()?.clone();
@@ -208,10 +210,12 @@ fn native_alert(
         state.pass = pass;
         *state
     });
-    if state.drawn {
+    let set = |change: &dyn Fn(&mut NativeState)| crate::runtime::memory::with_session(&ctx, key, |state: &mut NativeState| change(state));
+    if state.drawn || (state.asked.is_none() && (closed || unfit)) {
+        // Once drawn, it stays drawn until it closes: no box takes the place of a dialog the user sees.
+        set(&|state| state.drawn = !closed);
         return None;
     }
-    let set = |change: &dyn Fn(&mut NativeState)| crate::runtime::memory::with_session(&ctx, key, |state: &mut NativeState| change(state));
     let id = match state.asked {
         Some(id) => id,
         None => {
@@ -257,7 +261,14 @@ fn native_alert(
             }
         }
     };
-    let answer = host.files().take_alert(id);
+    let answer = if closed || unfit {
+        // The app closed the prompt, or it holds what the box can't carry by now: the box goes in this pass, so that it
+        // never takes an answer beside the window.
+        host.files().forget_alert(id);
+        Some(AlertAnswer::Unavailable)
+    } else {
+        host.files().take_alert(id)
+    };
     // The hold layer goes without a close of its own, so the focus it took goes back here, for every answer: a button
     // closes the prompt, and `Unavailable` draws it, whose dialog then gives the focus back to the same place.
     if answer.is_some()
@@ -271,11 +282,14 @@ fn native_alert(
             Some(PromptOutput { response: shown.output.response, closed: None, picked: None })
         }
         Some(AlertAnswer::Button(at)) if at < answers.len() => {
+            if let Some(open) = open {
+                let _ = open.reborrow().apply(&EditEvent::set(Mixed::Same(true), false, Arc::from(""), None));
+            }
             set(&|state| *state = NativeState::default());
             Some(PromptOutput { response: ui.response(), closed: Some(CloseReason::Activated), picked: Some(at) })
         }
         Some(_) => {
-            set(&|state| state.drawn = true);
+            set(&|state| *state = NativeState { drawn: !closed, pass, ..NativeState::default() });
             None
         }
     }
@@ -437,12 +451,12 @@ impl<'a> Prompt<'a> {
 
     /// Shows the prompt.
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
-        let Prompt { title, message, answers, extras, icon, open, escape, alert, layer_role } = self;
+        let Prompt { title, message, answers, extras, icon, mut open, escape, alert, layer_role } = self;
         let (escape_at, enter_at) = (escape_answer(&answers, escape), default_answer(&answers));
         // The platform's own alert, where the app's file service shows one and it can carry the prompt; drawn below
         // everywhere else, and always for a job's progress window.
         if layer_role != LayerRole::Progress
-            && let Some(output) = native_alert(ui, &title, &message, &answers, &extras, (escape_at, enter_at))
+            && let Some(output) = native_alert(ui, &title, &message, &answers, &extras, (escape_at, enter_at), open.as_mut())
         {
             return output;
         }
