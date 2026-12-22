@@ -538,6 +538,11 @@ impl<'a> TextStylesPanel<'a> {
                         }
                         ran
                     });
+                    // A menu that closes forgets its row: a right-click that moved past the click slop asks for no menu, and
+                    // must not bring back the menu of the row asked for before (photocraft#23505).
+                    if menu.output.closed.is_some() {
+                        cx.memory::<RowMenu>().0 = None;
+                    }
                     if let Some(found) = menu.inner.flatten() {
                         action.set(Some(found));
                     }

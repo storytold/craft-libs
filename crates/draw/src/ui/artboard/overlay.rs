@@ -10,8 +10,8 @@ use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
-    Axis, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense,
-    resize_cursor,
+    Axis, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
+    Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::canvas::{CanvasSpace, Snap, canvas_snap, canvas_space};
@@ -145,6 +145,13 @@ pub struct ArtboardOverlay<'a> {
     /// theme's smart guide colour.
     #[prop]
     smart_guide_color: Option<DataColor>,
+    /// Only the boards' name labels take a press and show this cursor: for an app's move tool, which makes the Artboard
+    /// tool current when a label reports `Select`. Every press on a label reports it and drags that board alone,
+    /// whatever `selected` and the rules say. Show the overlay under the same id with the Artboard tool's own setup from
+    /// the next pass on, and the press goes on there as a drag of the board. The boards' bodies, content and handles are
+    /// not declared, so every other press stays the canvas tool's.
+    #[prop]
+    labels_only: Option<Cursor>,
     events: Vec<ArtboardEvent>,
     dragging: bool,
     snapped: Vec<SnapLine>,
@@ -160,6 +167,7 @@ impl<'a> ArtboardOverlay<'a> {
             selected,
             rules: ArtboardRules::PHOTOSHOP,
             smart_guide_color: None,
+            labels_only: None,
             events: Vec::new(),
             dragging: false,
             snapped: Vec::new(),
@@ -168,8 +176,15 @@ impl<'a> ArtboardOverlay<'a> {
         .label(label)
     }
 
+    /// The boards; under `labels_only` none counts as selected.
     fn boards(&self) -> Boards<'a> {
-        Boards { items: self.items, selected: self.selected }
+        Boards { items: self.items, selected: if self.labels_only.is_some() { &[] } else { self.selected } }
+    }
+
+    /// What a press follows; under `labels_only` no Shift or double click has a meaning of its own.
+    fn press_rules(&self) -> ArtboardRules {
+        let own = self.labels_only.is_none();
+        ArtboardRules { multi_select: own && self.rules.multi_select, open_on_double_click: own && self.rules.open_on_double_click, ..self.rules }
     }
 
     fn handles_shown(&self) -> Option<usize> {
@@ -179,6 +194,7 @@ impl<'a> ArtboardOverlay<'a> {
     fn pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
         let words = cx.words::<ArtboardToolWords>();
         let boards = self.boards();
+        let rules = self.press_rules();
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
         let snapping = |mods: Mods| move |along: Axis, position: f64| snap.map_or(position, |snap| snap.apply(along, position, mods));
@@ -202,20 +218,20 @@ impl<'a> ArtboardOverlay<'a> {
                         // The pass after the double-click time restores the label.
                         craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, MULTI_CLICK_TIME + 0.05);
                     }
-                    if self.rules.multi_select && mods.shift {
+                    if rules.multi_select && mods.shift {
                         let run = Run::new(mint(cx), label(&words.new_board), DocRect::from_origin_size(at, (0.0, 0.0)));
                         held = Held::New { toggle: index, run, start: at };
-                    } else if self.rules.open_on_double_click && press.double_pressed() {
+                    } else if rules.open_on_double_click && press.double_pressed() {
                         self.events.push(ArtboardEvent::OpenOptions { index });
                     } else if item.locked {
-                        if self.selected != [index] {
+                        if boards.selected != [index] {
                             self.events.push(ArtboardEvent::Select { indices: vec![index], mods });
                         }
                     } else {
                         let mut indices = vec![index];
                         let mut narrow = None;
-                        if self.selected.contains(&index) {
-                            if self.selected.len() > 1 {
+                        if boards.selected.contains(&index) {
+                            if boards.selected.len() > 1 {
                                 indices = boards.movable();
                                 narrow = Some(index);
                             }
@@ -224,7 +240,7 @@ impl<'a> ArtboardOverlay<'a> {
                         }
                         let rect = union(self.items, &indices);
                         let run = Run::new(mint(cx), label(&words.move_board), DocVec::ZERO);
-                        held = Held::Move { indices, copy: self.rules.alt_copies && mods.alt, narrow, rect, run, start: at, by: None };
+                        held = Held::Move { indices, copy: rules.alt_copies && mods.alt, narrow, rect, run, start: at, by: None };
                     }
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
@@ -461,10 +477,21 @@ impl Component for ArtboardOverlay<'_> {
         Vec2::ZERO
     }
 
-    /// The boards, then the active board's handles, in one roving group.
+    /// The boards, then the active board's handles, in one roving group; the name labels alone under `labels_only`.
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = space.view;
+        if let Some(cursor) = &self.labels_only {
+            for (index, item) in self.items.iter().enumerate() {
+                let Some(rect) = label_rect(cx, &view, item) else { continue };
+                cx.part(LABEL.at(index as u64), rect)
+                    .sense(Sense::DRAG | Sense::CLICK)
+                    .priority(HitPriority::new(HitLevel::Body, 1))
+                    .cursor(cursor.clone())
+                    .pointer_only("the Artboard tool's own stops select and move the board");
+            }
+            return;
+        }
         // Under `move_by_label` the board itself takes no press: one off its content is the canvas tool's.
         let board_sense = if self.rules.move_by_label { Sense::HOVER } else { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS };
         for (index, item) in self.items.iter().enumerate() {
@@ -566,6 +593,9 @@ impl Component for ArtboardOverlay<'_> {
 
     /// One node per board and per handle of the active board.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.labels_only.is_some() {
+            return;
+        }
         let words = cx.words::<ArtboardToolWords>();
         let format = cx.format();
         let count = |value: f64| format.number_ungrouped(value, 0);
