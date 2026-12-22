@@ -428,6 +428,26 @@ fn an_empty_opacity_list_shows_two_stops_and_is_written_out_by_the_first_edit() 
     assert_eq!(opacity[1], OpacityStop::new(1.0, 1.0), "the other stop is as shown");
 }
 
+/// A colour stop that was selected when its row goes away leaves the first opacity stop selected.
+#[trial]
+fn a_selection_on_a_row_that_goes_away_moves_to_the_first_stop_shown() {
+    let rows = Rc::new(std::cell::Cell::new(StopRows::Split));
+    let selected = Rc::new(std::cell::Cell::new(None));
+    let (shown, report) = (rows.clone(), selected.clone());
+    let mut stops = three_and_three();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = GradientEditor::new("Gradient", Bind::bound(&mut stops)).rules(StopRules::new(shown.get())).fields(false).show(ui);
+        report.set(out.selected);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Insert, Modifiers::NONE).settle();
+    assert!(matches!(selected.get(), Some(StopRef::Color(_))), "{:?}", selected.get());
+    rows.set(StopRows::OpacityOnly);
+    fixture.settle();
+    assert_eq!(selected.get(), Some(StopRef::Opacity(0)));
+}
+
 #[trial]
 fn without_opacity_midpoints_only_the_colour_row_has_diamonds() {
     let mut stops = three_and_three();

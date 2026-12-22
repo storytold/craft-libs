@@ -300,7 +300,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         let shown = Stack::new().fill_width().show(ui, |ui, cx| {
             let held = match selected.as_mut() {
                 Some(bind) => bind.reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or(None),
-                None => cx.memory::<Selection>().0.unwrap_or(Some(StopRef::stop(rules.rows.lower(), 0))),
+                None => {
+                    // A marker of a row the rules no longer show counts as no choice yet.
+                    let kept = cx.memory::<Selection>().0.filter(|held| held.is_none_or(|marker| rules.rows.has(marker.row())));
+                    kept.unwrap_or(Some(StopRef::stop(rules.rows.lower(), 0)))
+                }
             };
             let mut bar = GradientBar::<P>::new(label.clone(), stops.reborrowed())
                 .rules(rules.clone())
