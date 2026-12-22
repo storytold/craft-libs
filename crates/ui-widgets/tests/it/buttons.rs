@@ -2059,6 +2059,28 @@ fn a_filled_text_toggle_uses_its_face_for_separation_and_preserves_the_on_colour
     assert!(filled.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0));
 }
 
+// A prominent picker value uses the requested type for the button's measure and its painted face.
+#[trial]
+fn a_picker_buttons_prominent_value_measures_and_paints_at_its_own_size() {
+    use craft_ui::buttons::ButtonFrame;
+    use craft_ui::primitives::HAlign;
+    use craft_ui::style::TypeRole;
+    let measure = |prominent| {
+        let mut fixture = Fixture::new(move |ui| {
+            let button = Button::new("Current selection").frame(ButtonFrame::Dropdown).align(HAlign::End);
+            let button = if prominent { button.text_role(TypeRole::Heading) } else { button };
+            button.show(ui);
+        });
+        fixture.settle();
+        let Some(button) = fixture.by_label("Current selection") else { panic!("the button keeps its name") };
+        let Some(run) = fixture.texts().iter().find(|run| run.text == "Current selection") else { panic!("the complete value is painted") };
+        (button.rect.width(), run.rect.width())
+    };
+    let (width, painted) = measure(false);
+    let (larger, text) = measure(true);
+    assert!(larger > width && text > painted, "the face and the text grow together");
+}
+
 /// The colour the first vertex of the text run `label` is painted in.
 fn label_ink(shapes: &[egui::Shape], label: &str) -> Option<egui::Color32> {
     shapes.iter().find_map(|shape| match shape {

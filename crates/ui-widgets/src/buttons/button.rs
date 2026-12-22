@@ -236,6 +236,10 @@ pub struct Button<'a> {
     /// that names an item at the reading start).
     #[prop]
     align: HAlign,
+    /// The type role for the face's main text, such as a prominent value that opens a picker. By default
+    /// the button's place supplies it. The chord and detail keep their own roles.
+    #[prop]
+    text_role: Option<TypeRole>,
     /// A muted caption under the icon and label of an inline button. It is the accessible description unless
     /// `description` is set.
     #[prop(into)]
@@ -309,6 +313,7 @@ impl<'a> Button<'a> {
             tint: None,
             least_width: None,
             align: HAlign::Center,
+            text_role: None,
             detail: None,
             wrap_detail: false,
             chord: ButtonChord::Hidden,
@@ -385,14 +390,13 @@ impl<'a> Button<'a> {
         cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
     }
 
-    /// The face showing `label` as it is, with `chord` after it: in the label role, unless `style` names another (a
-    /// side menu's row).
+    /// The face showing `label` as it is, with `chord` after it. A requested role takes precedence over the place's.
     fn face_of<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         let detail_wrap = if self.wrap_detail { Wrap::Wrap } else { Wrap::Line };
         FaceSpec {
             arrangement: self.arrangement,
             label,
-            role: (style.text.role != TypeRole::Label).then_some(style.text.role),
+            role: self.text_role.or((style.text.role != TypeRole::Label).then_some(style.text.role)),
             lead: self.icon.as_ref(),
             picture: self.picture.as_ref().map(|(aspect, _)| *aspect),
             trail: self.trailing_icon.as_ref(),

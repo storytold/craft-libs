@@ -802,6 +802,10 @@ pub struct TransportBar<'a> {
     /// The automation key id of a button, where it is not the button's own [`id`](TransportButton::id).
     #[prop]
     ids: &'a [(TransportButton, &'a str)],
+    /// Host glyphs for individual buttons. Each replacement keeps the button's action, accessible
+    /// name, pressed state and menu. A replacement takes precedence over playback-dependent glyphs.
+    #[prop]
+    icons: &'a [(TransportButton, IconId)],
     /// The bar's script name; each button is keyed under it.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
@@ -837,6 +841,7 @@ impl<'a> TransportBar<'a> {
             toggled: &[],
             reset_to: TransportBarSettings::default(),
             ids: &[],
+            icons: &[],
             automation_key: None,
             button_keys: None,
             leading: None,
@@ -860,6 +865,7 @@ impl<'a> TransportBar<'a> {
             toggled,
             reset_to,
             ids,
+            icons,
             automation_key,
             button_keys,
             leading,
@@ -947,7 +953,7 @@ impl<'a> TransportBar<'a> {
                         label: button.label(&words).to_owned(),
                         key,
                         toggle,
-                        icon: button.icon_in(look, playing),
+                        icon: icons.iter().find(|(id, _)| id == button).map_or_else(|| button.icon_in(look, playing), |(_, icon)| icon.clone()),
                     }
                 })
                 .collect();
