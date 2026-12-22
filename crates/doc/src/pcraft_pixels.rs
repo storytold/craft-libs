@@ -585,7 +585,8 @@ enum DecodedSize {
 fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str, budget: &Budget) -> Result<Vec<u8>, Error> {
     budget.check_cancelled()?;
     let zstd = |e: &dyn std::fmt::Display| malformed(format!("{what}: zstd: {e}"));
-    let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(frame, MAX_WINDOW).map_err(|e| {
+    let input = cancel::Reader::new(frame, budget.control);
+    let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(input, MAX_WINDOW).map_err(|e| {
         if matches!(size, DecodedSize::AtMost(_)) && matches!(e, ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig { .. }) {
             Error::LimitExceeded(format!("{what}: zstd window exceeds {MAX_WINDOW} bytes"))
         } else {
@@ -636,7 +637,7 @@ fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str, budget: &Budget) 
     if !dec.decoder.is_finished() {
         return Err(malformed(format!("{what} has an incomplete zstd frame")));
     }
-    if !dec.get_ref().is_empty() {
+    if !dec.get_ref().get_ref().is_empty() {
         return Err(malformed(format!("{what} has bytes after its zstd frame")));
     }
     Ok(out)
