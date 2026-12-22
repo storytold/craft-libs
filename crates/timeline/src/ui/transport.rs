@@ -10,7 +10,7 @@ use craft_ui::bars::{Bar, BarBackgroundPress, BarKind, BarLook, BarWords};
 use craft_ui::buttons::{ActiveLook, Button, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Role, Styled as _, WordSetCx as _};
-use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, PadEdges, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Stack;
@@ -335,8 +335,11 @@ struct TransportItemsStyle {
     on_lit: Stateful<StyleColor>,
     /// The unlit half's word.
     unlit: Stateful<StyleColor>,
+    /// Minimum heights of the stacked switch and its neighbouring keys on a tall bar.
+    capsule_height: f32,
+    key_height: f32,
     /// How far the switch's halves stand in from its cell, and the room beside its words.
-    switch_inset: f32,
+    switch_inset: Vec2,
     switch_pad: f32,
 }
 
@@ -394,6 +397,8 @@ struct TransportItems {
     button_prefix: Option<std::sync::Arc<str>>,
     /// The app's look: its glyphs, and whether buttons that do not fit go into More.
     look: TransportLook,
+    #[style_key]
+    tall_capsule: bool,
     /// Whether the song half of the pattern/song switch is lit.
     song: bool,
     switch: SwitchWords,
@@ -508,7 +513,7 @@ impl TransportItems {
                 continue;
             }
             let part = TRANSPORT_ITEM.at(at as u64);
-            let inner = cell.shrink(style.switch_inset);
+            let inner = cell.shrink2(style.switch_inset);
             let middle = inner.center().y;
             let halves = [
                 (Rect::from_min_max(inner.min, pos2(inner.max.x, middle)), &self.switch.pattern, !self.song),
@@ -532,13 +537,19 @@ impl TransportItems {
             let pattern = cx.layout(&switch_run(&self.switch.pattern)).size();
             let song = cx.layout(&switch_run(&self.switch.song)).size();
             let inset = cx.style.switch_inset;
-            return Vec2::new(pattern.x.max(song.x) + 2.0 * (inset + cx.style.switch_pad), button.y.max(pattern.y + song.y + 2.0 * inset));
+            let width = pattern.x.max(song.x) + 2.0 * (inset.x + cx.style.switch_pad);
+            let height = button.y.max(pattern.y + song.y + 2.0 * inset.y);
+            return Vec2::new(width, height.max(cx.style.capsule_height));
         }
-        if let Some(on) = entry.toggle {
+        let mut size = if let Some(on) = entry.toggle {
             cx.face(toggle_face(entry, on, self.look))
         } else {
             cx.face(icon_face(entry.icon.clone(), entry.label.clone(), self.look))
+        };
+        if in_capsule(&entry.button) {
+            size.y = size.y.max(cx.style.key_height);
         }
+        size
     }
 }
 
@@ -547,19 +558,22 @@ impl Component for TransportItems {
     type Style = TransportItemsStyle;
     type Output = TransportItemsOutput;
 
-    fn style(cx: &StyleCx<'_>, _: TransportItemsStyleKey) -> TransportItemsStyle {
+    fn style(cx: &StyleCx<'_>, key: TransportItemsStyleKey) -> TransportItemsStyle {
         // The media look sets its buttons a control's padding apart while every one fits, and closes them up to the tight
         // gap before any goes into More.
         let gap = if cx.env::<TransportLook>() == TransportLook::Media { cx.tokens.space.pad.control } else { cx.tokens.space.gap.inline };
         let color = &cx.tokens.color;
+        let tight = cx.tokens.space.gap.tight;
+        let pad = cx.tokens.space.pad.control;
+        let capsule_height = if key.tall_capsule { cx.tokens.size.bar.options } else { 0.0 };
         TransportItemsStyle {
             metrics: Metrics::new().gap(gap),
-            tight: cx.tokens.space.gap.tight,
+            tight,
             well: cx.color(color.surface.sunken),
             well_corner: UiTokens::corner(cx.tokens.shape.radius.control),
             divider: cx.color(color.line.control_edge),
             thin: cx.tokens.stroke.thin,
-            divider_inset: cx.tokens.space.gap.inline,
+            divider_inset: if key.tall_capsule { pad } else { cx.tokens.space.gap.inline },
             lit: {
                 let rest = cx.color(color.accent.fill);
                 Stateful::new(rest).off(States::new(rest, rest, rest, cx.color(color.line.divider)))
@@ -573,8 +587,10 @@ impl Component for TransportItems {
                 let active = cx.color(color.text.normal);
                 Stateful::new(rest).off(States::new(rest, active, active, cx.color(color.text.disabled)))
             },
-            switch_inset: cx.tokens.space.gap.tight,
-            switch_pad: cx.tokens.space.gap.tight,
+            capsule_height,
+            key_height: (capsule_height - pad).max(0.0),
+            switch_inset: Vec2::new(tight, if key.tall_capsule { pad / 2.0 } else { tight }),
+            switch_pad: tight,
         }
     }
 
@@ -790,6 +806,10 @@ pub struct TransportBar<'a> {
     /// Whether the song side of the [`TransportButton::Mode`] switch is lit.
     #[prop]
     song: bool,
+    /// In the sequencer look, let the stacked switch use the options bar height and inset Play and Stop
+    /// vertically within it. The bar keeps only its end padding. Widths, glyphs and Record stay the same.
+    #[prop]
+    tall_capsule: bool,
     /// Buttons for which the host supplies a context menu via [`TransportBarOutput::menu`].
     #[prop]
     menus: &'a [TransportButton],
@@ -837,6 +857,7 @@ impl<'a> TransportBar<'a> {
             editable: true,
             recording: false,
             song: false,
+            tall_capsule: false,
             menus: &[],
             toggled: &[],
             reset_to: TransportBarSettings::default(),
@@ -861,6 +882,7 @@ impl<'a> TransportBar<'a> {
             editable,
             recording,
             song,
+            tall_capsule,
             menus,
             toggled,
             reset_to,
@@ -873,6 +895,7 @@ impl<'a> TransportBar<'a> {
         } = self;
         let words = Env::of(ui).words::<TransportWords>();
         let look = Env::of(ui).get::<TransportLook>();
+        let tall_capsule = tall_capsule && look == TransportLook::Sequencer;
         // The editor in the end region writes the settings the body reads; in a measuring run it runs first.
         let held = RefCell::new(settings.map(Held::new));
         // The sequencer's capsule has no button editor.
@@ -931,6 +954,7 @@ impl<'a> TransportBar<'a> {
             }
         };
         let bar = Bar::new(label.clone(), BarKind::Tool).align(RowAlign::Center);
+        let bar = if tall_capsule { bar.pad_edges(PadEdges::Inline) } else { bar };
         let bar = if let Some(leading) = leading { bar.leading(leading) } else { bar };
         let bar = if has_trailing { bar.trailing(trailing) } else { bar };
         let shown = bar.show(ui, |ui, cx| {
@@ -968,6 +992,7 @@ impl<'a> TransportBar<'a> {
                 menu: None,
                 button_prefix: button_keys.clone(),
                 look,
+                tall_capsule,
                 song,
                 switch: SwitchWords {
                     pattern: words.pattern.as_str().to_owned(),

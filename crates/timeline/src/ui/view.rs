@@ -15,7 +15,7 @@ use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, MoveM
 use craft_theme::Opacity;
 use craft_ui::contract::tooltip::TipStyle;
 use craft_ui::contract::{
-    Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _,
+    Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, Gap,
     MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Sizing, WordSetCx as _,
 };
 use craft_ui::primitives::{GridInk, GridLines, PaintShape, StrokeWidth, TextRun};
@@ -830,6 +830,14 @@ impl<'a> TimelineView<'a> {
             gutter: 0.0,
         }
         .label(label)
+    }
+
+    /// Sets the spacing between children on the time axis. Use `Gap::None` when the ruler and the tracks
+    /// should meet without a strip of background between them.
+    #[must_use]
+    pub fn gap(mut self, gap: Gap) -> Self {
+        self.props = self.props.body_gap(gap);
+        self
     }
 
     /// Names the bar for automation with whole keys the host supplies: its thumb its own node keyed `thumb` (the
