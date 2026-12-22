@@ -30,7 +30,7 @@ use super::{FreeMemory, Limits};
 /// The argument that makes the app a worker.
 pub const WORKER_ARG: &str = "--dwg-worker";
 /// Bumped when the messages change: an app updated while running may start a newer copy.
-const PROTOCOL: u8 = 3;
+const PROTOCOL: u8 = 4;
 const DECODE: u8 = 1;
 const ENCODE: u8 = 2;
 const CRASH: u8 = 0xff;
@@ -178,6 +178,7 @@ fn request(op: u8, limits: Limits, version: &str) -> Vec<u8> {
         FreeMemory::NotRead => (1, 0),
         FreeMemory::Read(free) => (2, free),
         FreeMemory::Set(free) => (3, free),
+        FreeMemory::Budget(free) => (4, free),
     };
     let mut r = vec![PROTOCOL, op];
     r.extend((limits.max_dwg_bytes as u64).to_le_bytes());
@@ -347,6 +348,7 @@ fn handle(mut b: &[u8]) -> Reply {
         Some(1) => FreeMemory::NotRead,
         Some(2) => FreeMemory::Read(free),
         Some(3) => FreeMemory::Set(free),
+        Some(4) => FreeMemory::Budget(free),
         _ => return Err(bad()),
     };
     let limits = Limits { max_dwg_bytes, max_dxf_bytes, memory };
@@ -456,12 +458,18 @@ mod tests {
 
     /// Every field of the limits reaches the worker: a DXF one byte over its limit is refused
     /// there, with the memory note for what the limits knew of the memory and none for fixed
-    /// limits. A kind byte other than 0 to 3 is a request it can't read.
+    /// limits. A kind byte other than 0 to 4 is a request it can't read.
     #[test]
     fn the_limits_reach_the_worker_whole() {
         let dxf = b"0\nEOF\n";
         let limits = Limits { max_dxf_bytes: dxf.len() - 1, ..Limits::for_memory(64 << 30) };
-        for memory in [FreeMemory::Fixed, FreeMemory::NotRead, FreeMemory::Read(64 << 30), FreeMemory::Set(64 << 30)] {
+        for memory in [
+            FreeMemory::Fixed,
+            FreeMemory::NotRead,
+            FreeMemory::Read(64 << 30),
+            FreeMemory::Set(64 << 30),
+            FreeMemory::Budget(64 << 30),
+        ] {
             let mut request = self::request(ENCODE, Limits { memory, ..limits }, "AC1032");
             push_str(&mut request, "");
             request.extend(dxf);
@@ -470,7 +478,7 @@ mod tests {
             assert_eq!(e.contains(crate::MEMORY_ENV), memory != FreeMemory::Fixed, "{e}");
         }
         let mut odd = self::request(DECODE, Limits::DEFAULT, "");
-        odd[2 + 3 * 8] = 4;
+        odd[2 + 3 * 8] = 5;
         assert_eq!(handle(&odd).unwrap_err(), "the DWG worker got a request it can't read (a different bridge version?)");
     }
 

@@ -82,6 +82,9 @@ pub enum FreeMemory {
     Read(u64),
     /// Bytes of free memory set with [`MEMORY_ENV`].
     Set(u64),
+    /// What a save may take ([`Limits::for_saving`]): the free memory plus what this process holds.
+    /// Not free memory itself, so a message doesn't call it that.
+    Budget(u64),
 }
 
 /// Environment variable giving the free memory to assume, in gigabytes (a positive number), for
@@ -155,7 +158,7 @@ impl Limits {
     /// without a figure, carrying what was known.
     fn following(memory: FreeMemory) -> Limits {
         let limits = match memory {
-            FreeMemory::Read(free) | FreeMemory::Set(free) => Self::for_memory(free),
+            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => Self::for_memory(free),
             FreeMemory::Fixed | FreeMemory::NotRead => Self::DEFAULT,
         };
         Limits { memory, ..limits }
@@ -194,9 +197,12 @@ fn set_memory() -> Option<u64> {
 }
 
 /// The memory [`Limits::for_saving`] knows: the set figure as it is, else the free memory plus
-/// what the process holds (only the free memory where that isn't known), else that it isn't read.
+/// what the process holds (only the free memory where that isn't known) as the save budget, else
+/// that it isn't read.
 fn saving_memory(set: Option<u64>, free: Option<u64>, held: Option<u64>) -> FreeMemory {
-    known_memory(set, free.map(|f| f.saturating_add(held.unwrap_or(0))))
+    set.map(FreeMemory::Set)
+        .or_else(|| free.map(|f| FreeMemory::Budget(f.saturating_add(held.unwrap_or(0)))))
+        .unwrap_or(FreeMemory::NotRead)
 }
 
 /// [`MEMORY_ENV`]'s value in bytes: a positive number of gigabytes, else nothing (also for one so
@@ -358,11 +364,12 @@ mod native {
     /// [`memory_note`] in a build whose addresses have `pointer_bits` bits.
     pub(super) fn memory_note_in(memory: FreeMemory, pointer_bits: u32) -> Option<String> {
         let most = most_memory(pointer_bits);
-        let (known, set) = match memory {
+        let (known, set, budget) = match memory {
             FreeMemory::Fixed => return None,
-            FreeMemory::NotRead => (None, false),
-            FreeMemory::Read(free) => (Some(free), false),
-            FreeMemory::Set(free) => (Some(free), true),
+            FreeMemory::NotRead => (None, false, false),
+            FreeMemory::Read(free) => (Some(free), false, false),
+            FreeMemory::Set(free) => (Some(free), true, false),
+            FreeMemory::Budget(bytes) => (Some(bytes), false, true),
         };
         let assumed = assumed_memory(known.unwrap_or(0), pointer_bits);
         if assumed >= most {
@@ -380,6 +387,13 @@ mod native {
                     gb(free)
                 )
             }
+            Some(free) if free < Limits::DEFAULT_MEMORY && budget => {
+                format!(
+                    "a save may take only {} (the free memory plus what this process holds), less than the {least} even the smallest limit assumes; \
+                     close other programs to free memory",
+                    gb(free)
+                )
+            }
             Some(free) if free < Limits::DEFAULT_MEMORY => {
                 format!(
                     "only {} of memory is free, less than the {least} even the smallest limit assumes; close other programs to free memory",
@@ -389,6 +403,11 @@ mod native {
             Some(free) if set => format!(
                 "that is as much as the {} set in {MEMORY_ENV} allows at {per_byte} bytes per byte of drawing data; \
                  set it higher to allow more (up to {most})",
+                gb(free)
+            ),
+            Some(free) if budget => format!(
+                "that is as much as the {} a save may take (the free memory plus what this process holds) allows at {per_byte} bytes per byte \
+                 of drawing data; close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume (up to {most})",
                 gb(free)
             ),
             Some(free) => format!(
@@ -3951,15 +3970,21 @@ mod tests {
     /// set variable is taken as it is, as on opening.
     #[test]
     fn saving_counts_the_memory_the_process_holds() {
-        use FreeMemory::{NotRead, Read, Set};
+        use FreeMemory::{Budget, NotRead, Set};
         let opened = Limits::for_memory(48 << 30);
-        assert_eq!(saving_memory(None, Some(24 << 30), Some(24 << 30)), Read(48 << 30));
-        assert_eq!(Limits::following(Read(48 << 30)).max_dxf_bytes, opened.max_dxf_bytes);
-        assert!(Limits::for_memory(24 << 30).max_dxf_bytes < opened.max_dxf_bytes, "the free memory alone gives less");
+        assert_eq!(saving_memory(None, Some(24 << 30), Some(24 << 30)), Budget(48 << 30), "a save budget, not free memory");
+        assert_eq!(Limits::following(Budget(48 << 30)).max_dxf_bytes, opened.max_dxf_bytes);
+        assert_eq!(Limits::following(Budget(48 << 30)).memory, Budget(48 << 30));
+        let free_only = Limits::for_memory(24 << 30).max_dxf_bytes;
+        if cfg!(target_pointer_width = "64") {
+            assert!(free_only < opened.max_dxf_bytes, "the free memory alone gives less");
+        } else {
+            assert_eq!(free_only, opened.max_dxf_bytes, "a 32-bit build keeps the default");
+        }
         assert_eq!(saving_memory(Some(32 << 30), Some(24 << 30), Some(24 << 30)), Set(32 << 30), "set: as it is");
-        assert_eq!(saving_memory(None, Some(24 << 30), None), Read(24 << 30), "what the process holds unknown: the free memory");
+        assert_eq!(saving_memory(None, Some(24 << 30), None), Budget(24 << 30), "what the process holds unknown: the free memory");
         assert_eq!(saving_memory(None, None, Some(24 << 30)), NotRead, "free memory unknown: the default, as on opening");
-        assert_eq!(saving_memory(None, Some(u64::MAX), Some(1 << 30)), Read(u64::MAX), "no overflow");
+        assert_eq!(saving_memory(None, Some(u64::MAX), Some(1 << 30)), Budget(u64::MAX), "no overflow");
     }
 
     /// `MemAvailable` and `VmRSS` come from `/proc` texts, and a cgroup limit on this process's
@@ -4042,7 +4067,7 @@ mod tests {
     #[cfg(not(no_dwg_bridge))]
     #[test]
     fn the_memory_note_says_what_was_known() {
-        use FreeMemory::{Fixed, NotRead, Read, Set};
+        use FreeMemory::{Budget, Fixed, NotRead, Read, Set};
         use native::memory_note_in;
         let note = |memory| memory_note_in(memory, 64).unwrap_or_default();
         assert!(note(Read(32 << 30)).starts_with("that is as much as the 32.0 GB of free memory allows"), "{}", note(Read(32 << 30)));
@@ -4050,10 +4075,12 @@ mod tests {
         assert!(note(Read(4 << 30)).starts_with("only 4.0 GB of memory is free, less than the 16.0 GB"), "{}", note(Read(4 << 30)));
         assert!(note(Set(4 << 30)).starts_with(&format!("{MEMORY_ENV} sets 4.0 GB, less than the 16.0 GB")), "{}", note(Set(4 << 30)));
         assert!(note(NotRead).starts_with("free memory isn't read on this system, so this limit assumes 16.0 GB"), "{}", note(NotRead));
-        for none in [Fixed, Read(128 << 30), Set(u64::MAX)] {
+        assert!(note(Budget(32 << 30)).starts_with("that is as much as the 32.0 GB a save may take"), "{}", note(Budget(32 << 30)));
+        assert!(note(Budget(4 << 30)).starts_with("a save may take only 4.0 GB, less than the 16.0 GB"), "{}", note(Budget(4 << 30)));
+        for none in [Fixed, Read(128 << 30), Set(u64::MAX), Budget(u64::MAX)] {
             assert_eq!(memory_note_in(none, 64), None, "{none:?}");
         }
-        for memory in [NotRead, Read(4 << 30), Read(32 << 30), Set(32 << 30)] {
+        for memory in [NotRead, Read(4 << 30), Read(32 << 30), Set(32 << 30), Budget(32 << 30)] {
             assert_eq!(memory_note_in(memory, 32), None, "32-bit: {memory:?}");
         }
     }
