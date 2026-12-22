@@ -386,6 +386,23 @@ fn a_kept_list_is_written_anew_from_the_indent_of_its_paragraph_style() {
 }
 
 #[test]
+fn a_listed_stop_stays_wherever_it_is_in_a_long_list() {
+    // A list longer than the reader takes and in no order: two of its style's three stops are last.
+    let long: Vec<f32> = (0..140).map(|i| 200.0 + 5.0 * i as f32).chain([90.0, 45.0]).collect();
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Three">{}</style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">a</text:p></office:text></office:body></office:document-content>"#,
+        list_of(&long)
+    );
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Three" style:family="paragraph">{}</style:style></office:styles></office:document-styles>"#,
+        list_of(&[45.0, 90.0, 135.0])
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let near: Vec<f32> = resolved(&d)[0].iter().map(|t| t.pos).filter(|p| *p < 200.0).collect();
+    assert_eq!(near, [45.0, 90.0]);
+}
+
+#[test]
 fn hostile_tab_stops_are_bounded() {
     let many: String = (0..5000).map(|i| format!(r#"<style:tab-stop style:position="{i}pt"/>"#)).collect();
     let xml = format!(
@@ -396,6 +413,13 @@ fn hostile_tab_stops_are_bounded() {
     assert!(t.len() <= 64, "{}", t.len());
     assert!(t.iter().all(|t| t.pos.is_finite() && t.pos.abs() <= 1584.0));
     let _ = export(&d).unwrap();
+    // Nor does an empty list make a clear for each stop of a chain of full styles.
+    let full =
+        |from: i32| (from..from + 64).map(|i| TabStop { pos: i as f32 * 5.0, align: TabAlign::Left, leader: TabLeader::None }).collect::<Vec<_>>();
+    let clears = [full(1), full(65), full(129)].concat().into_iter().map(|t| TabStop { align: TabAlign::Clear, ..t }).collect();
+    let styles = [("One", "Normal", full(1)), ("Two", "One", full(65)), ("Three", "Two", full(129))];
+    let d = import(&export(&styled(&styles, &[("Three", clears)], None)).unwrap()).unwrap();
+    assert!(tabs(&d).len() <= 64, "{}", tabs(&d).len());
 }
 
 #[test]

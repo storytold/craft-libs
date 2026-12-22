@@ -201,6 +201,8 @@ pub(super) fn pt(v: f32) -> String {
 
 /// `style:tab-stops` (ODF 1.3 §17.7–17.8) replaces the whole list. Write the named style's
 /// effective stops, applying any direct edits in the flow's coordinates before omitting clears.
+/// A stop of the style farther than 1584 pt from the indent is written at that limit, where the
+/// reader would put it.
 pub(super) fn style_tabs(
     styles: &craft_wordmodel::styles::StyleSheet,
     id: &str,

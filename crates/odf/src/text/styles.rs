@@ -337,7 +337,8 @@ struct StyleInfo {
 pub(super) const MAX_OWN_TABS: usize = 64;
 
 /// Most tab stops read of one `style:tab-stops`. It replaces the inherited list (§17.7), so next
-/// to its own stops it repeats the inherited ones it keeps; one more shows that it may go on.
+/// to its own stops it repeats the inherited ones it keeps; one more shows that it may go on. Of a
+/// longer list these are the first [`MAX_OWN_TABS`] and the nearest of the others.
 pub(super) const MAX_TABS: usize = 2 * MAX_OWN_TABS + 1;
 
 /// A `style:tab-stop` (ODF 1.3 §17.8), its position from where the style measures; `None` when
@@ -672,10 +673,14 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
             s.drop_cap = Some(((lines.min(10) as u8), distance)).filter(|(l, _)| *l > 1);
         }
         "tab-stop" => {
-            if let Some(t) = s.tabs.as_mut().filter(|t| t.len() < MAX_TABS)
+            if let Some(t) = s.tabs.as_mut()
                 && let Some(stop) = tab_stop(a)
             {
-                t.push(stop);
+                if t.len() < MAX_TABS {
+                    t.push(stop);
+                } else if let Some(far) = t.iter_mut().skip(MAX_OWN_TABS).max_by(|a, b| a.pos.total_cmp(&b.pos)).filter(|far| stop.pos < far.pos) {
+                    *far = stop;
+                }
             }
         }
         "table-properties" => {

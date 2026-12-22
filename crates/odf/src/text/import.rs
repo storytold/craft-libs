@@ -260,18 +260,17 @@ fn custom_styles(blocks: &mut [FBlock], styles: &Styles, odt: Vec<String>) -> (V
 /// An explicit `style:tab-stops` (ODF 1.3 §17.7) replaces the whole list, even when empty.
 /// The model merges by position instead, in margin coordinates. A stop of the style, `base`
 /// ([`stops_of`]), that the list repeats stays inherited, so a later change of the style reaches
-/// it; one missing from the list is cleared.
+/// it; one missing from the list is cleared. At most [`super::styles::MAX_OWN_TABS`] of each kind.
 pub(super) fn replace_tabs(base: &[craft_wordmodel::props::TabStop], tabs: &mut Vec<craft_wordmodel::props::TabStop>) {
     use super::styles::{MAX_OWN_TABS, MAX_TABS};
     use craft_wordmodel::props::{TAB_POS_EPS, TabAlign, TabStop};
     let same = |a: &TabStop, b: &TabStop| (a.pos - b.pos).abs() < TAB_POS_EPS;
     // Written with two decimals from another indent, a repeated stop is up to 0.02 pt off.
     let repeats = |a: &TabStop, b: &TabStop| (a.pos - b.pos).abs() < 0.05 && (a.align, a.leader) == (b.align, b.leader);
-    // A list of `MAX_TABS` stops may go on in the file. Inherited stops after its last one stay,
-    // though the file may clear some of them.
-    let end = tabs.last().filter(|_| tabs.len() >= MAX_TABS).map_or(f32::INFINITY, |t| t.pos);
-    let mut missing = base.to_vec();
-    missing.retain(|stop| stop.pos < end && !tabs.iter().any(|t| same(t, stop)));
+    // The reader takes `MAX_TABS` stops of a longer list, after the first ones the nearest. From
+    // the farthest of those on, inherited stops stay, though the file may clear some of them.
+    let end = if tabs.len() < MAX_TABS { f32::INFINITY } else { tabs.iter().skip(MAX_OWN_TABS).fold(f32::NEG_INFINITY, |end, t| end.max(t.pos)) };
+    let missing: Vec<_> = base.iter().filter(|stop| stop.pos < end && !tabs.iter().any(|t| same(t, stop))).take(MAX_OWN_TABS).collect();
     tabs.retain(|t| !base.iter().any(|stop| repeats(t, stop)));
     tabs.truncate(MAX_OWN_TABS);
     tabs.extend(missing.iter().map(|stop| TabStop { pos: stop.pos, align: TabAlign::Clear, leader: Default::default() }));
