@@ -1648,6 +1648,13 @@ pub struct PrintDialog<'a> {
     /// printer it opens as it does without this.
     #[prop]
     opens_on_printer: bool,
+    /// Shows the dialog in an OS window of its own (`Dialog::viewport`), and in the window it is shown in where the platform
+    /// has none to give.
+    #[prop]
+    own_window: bool,
+    /// Whether the user can resize the dialog; the size it is left at is kept (`Dialog::resizable`).
+    #[prop]
+    resizable: bool,
     /// Makes Print keep the dialog open and report its press in `PrintDialogOutput::held`.
     #[prop(vis = "pub(crate)")]
     hold_ok: bool,
@@ -1744,6 +1751,8 @@ impl<'a> PrintDialog<'a> {
             preview_pager: None,
             printer_search: false,
             opens_on_printer: false,
+            own_window: false,
+            resizable: false,
             hold_ok: false,
             ok_waits: false,
             finish_held: false,
@@ -1785,6 +1794,8 @@ impl<'a> PrintDialog<'a> {
             preview_pager,
             printer_search,
             opens_on_printer,
+            own_window,
+            resizable,
             hold_ok,
             ok_waits,
             finish_held,
@@ -1821,6 +1832,12 @@ impl<'a> PrintDialog<'a> {
         }
         if opens_on_printer && mode == PrintMode::Print {
             form = form.initial_focus(Initial::Default);
+        }
+        if own_window || resizable {
+            form = form.shaped(move |dialog| {
+                let dialog = if resizable { dialog.resizable(true) } else { dialog };
+                if own_window { dialog.viewport() } else { dialog }
+            });
         }
         if let Some(opened) = opened {
             form = form.opened(opened);
@@ -2185,6 +2202,10 @@ pub struct HostedPrint {
     printer_search: bool,
     /// Whether the dialog opens with the focus on the printer list.
     opens_on_printer: bool,
+    /// Whether the dialog shows in an OS window of its own.
+    own_window: bool,
+    /// Whether the user can resize the dialog.
+    resizable: bool,
     /// The destination the user picked, or automation set, not taken yet.
     printer_chosen: Option<Destination>,
     /// `choice: "done"` came in: the next `confirm` answers Done.
@@ -2240,6 +2261,8 @@ impl HostedPrint {
             preview_pager: None,
             printer_search: false,
             opens_on_printer: false,
+            own_window: false,
+            resizable: false,
             printer_chosen: None,
             done_chosen: false,
             hold: false,
@@ -2493,6 +2516,20 @@ impl HostedPrint {
         self
     }
 
+    /// Whether the dialog shows in an OS window of its own ([`PrintDialog::own_window`]).
+    #[must_use]
+    pub fn own_window(mut self, on: bool) -> Self {
+        self.own_window = on;
+        self
+    }
+
+    /// Whether the user can resize the dialog ([`PrintDialog::resizable`]).
+    #[must_use]
+    pub fn resizable(mut self, on: bool) -> Self {
+        self.resizable = on;
+        self
+    }
+
     /// The pager press since the last call.
     pub fn take_preview_step(&mut self) -> Option<PagerStep> {
         self.requests.take_preview_step()
@@ -2649,6 +2686,8 @@ impl StackDialog for HostedPrint {
             .duplex_by_layout(self.duplex_by_layout)
             .printer_search(self.printer_search)
             .opens_on_printer(self.opens_on_printer)
+            .own_window(self.own_window)
+            .resizable(self.resizable)
             .hold_ok(self.hold)
             .ok_waits(ok_waits)
             .finish_held(finish_held)
