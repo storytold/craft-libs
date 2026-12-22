@@ -1332,6 +1332,31 @@ fn compact_document_height_keeps_large_and_panel_tabs_unchanged() {
     assert_eq!(rects(&fixture), standard, "turning compact height off restores the original document tabs");
 }
 
+#[trial]
+fn an_overflowed_document_tab_does_not_restore_standard_height_in_compact_mode() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
+    let mut fixture = Fixture::new(|ui| {
+        let tabs = [
+            DocumentTab::new(0, "Selected document"),
+            DocumentTab::new(1, "Second document"),
+            DocumentTab::new(2, "Third document"),
+            DocumentTab::new(3, "Overflow document"),
+        ];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture.root_value(DocumentTabLook::Semibold).room(egui::vec2(800.0, 100.0)).settle();
+    assert!(fixture.by_label("Overflow document").is_some(), "the last tab is measured before it overflows");
+    fixture.room(egui::vec2(155.0, 100.0)).settle();
+    assert!(fixture.by_label("Overflow document").is_none(), "the last tab overflows the narrow strip");
+    let selected_height = |fixture: &Fixture| fixture.by_label("Selected document").expect("the selected document tab stays visible").rect.height();
+    let standard = selected_height(&fixture);
+    fixture.root_value(DocumentTabHeight::Compact).settle();
+    let compact = selected_height(&fixture);
+    assert!(compact < standard, "the visible tab shrinks: {standard} -> {compact}");
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(selected_height(&fixture), compact, "the overflowed tab does not restore its old height in later frames");
+}
+
 /// Compact underlined document tabs retain room below a large title for the underline stroke.
 #[trial]
 fn a_compact_underlined_document_tab_keeps_its_underline_inside() {
