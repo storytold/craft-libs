@@ -314,7 +314,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 {
                     // Recorded as a context request at the pointer, so a `Trigger::Context` menu on the collection
                     // opens there as it does for a secondary click.
-                    crate::runtime::keys::request_context(&ctx, cx.core.id, egui::Rect::from_min_size(pos, egui::Vec2::ZERO), None);
+                    crate::runtime::keys::request_context(
+                        &ctx,
+                        cx.core.id,
+                        egui::Rect::from_min_size(pos, egui::Vec2::ZERO),
+                        None,
+                        crate::runtime::keys::ContextSource::Pointer,
+                    );
                     let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, pos, local(pos));
                     self.ask_menu(request);
                 }
@@ -495,7 +501,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.events.push(CollectionEvent::Open(OpenChange { key: key.clone(), open: ask.open, all: ask.all }));
         }
         if let Some(rect) = output.menu_request() {
-            crate::runtime::keys::request_context(ctx, id, rect, None);
+            crate::runtime::keys::request_context(ctx, id, rect, None, crate::runtime::keys::ContextSource::Component);
             self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None, pointer: None });
         }
         if let Some(event) = output.into_event() {

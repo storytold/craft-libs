@@ -210,6 +210,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-draw: Pulled String Mode disables the catch-up options
+
+- In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
+  on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
+
 ### craft-draw: a placement menu for Free Transform, and a menu that opens upward
 
 - New `TransformSession::placement_menu` and `has_placement_menu`, off by default, so existing sessions keep the mode
