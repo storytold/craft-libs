@@ -36,6 +36,13 @@ use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 
+mod data_control;
+
+/// Read a marked regular selection through a single ext or wlr data-control offer, if supported.
+pub fn read_data_control_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+    data_control::read_marked(mime, marker, limit, end)
+}
+
 /// Maximum MIME types of one selection: an offer is recorded up to this many, to bound memory on hostile peers, and a
 /// write refuses more, so that the compositor's offer of our own copy is recorded whole.
 const MAX_OFFER_MIMES: usize = 512;
