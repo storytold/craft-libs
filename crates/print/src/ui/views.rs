@@ -92,7 +92,7 @@ fn unprintable(paper: Rect, printable: Rect) -> Vec<Rect> {
 
 /// The edges of `area` inside `within`, each cut where it leaves it. An edge outside is left out rather than drawn along
 /// the border, where the area does not end.
-fn edges_within(area: Rect, within: Rect) -> Vec<[Pos2; 2]> {
+pub(super) fn edges_within(area: Rect, within: Rect) -> Vec<[Pos2; 2]> {
     let seen = area.intersect(within);
     if !seen.is_positive() {
         return Vec::new();

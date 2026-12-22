@@ -235,6 +235,12 @@ pub struct PrintSheet {
     announce: Option<Label>,
 }
 
+/// The `areas` whose place is known: one with a coordinate that is no number is left out, before any arithmetic on it. An
+/// infinite area is known, and reaches past every edge.
+fn known(areas: &[Rect]) -> impl Iterator<Item = Rect> {
+    areas.iter().copied().filter(|area| !area.any_nan())
+}
+
 /// What the content of a sheet that does not fit misses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Missed {
@@ -303,12 +309,17 @@ impl PrintSheet {
         self.paper_color.unwrap_or(Color32::WHITE)
     }
 
+    /// The printable area, when it is known.
+    fn printable_area(&self) -> Option<Rect> {
+        self.printable.filter(|area| !area.any_nan())
+    }
+
     /// What the areas that do not fit miss; `None` while everything fits.
     fn missed(&self) -> Option<Missed> {
         let paper = Rect::from_min_size(Pos2::ZERO, self.paper).expand(PAPER_TOLERANCE);
-        let mut areas = self.overflow.iter().filter(|area| area.is_positive()).peekable();
+        let mut areas = known(&self.overflow).filter(|area| area.is_positive()).peekable();
         areas.peek()?;
-        Some(if areas.all(|area| paper.contains_rect(*area)) { Missed::PrintableArea } else { Missed::Paper })
+        Some(if areas.all(|area| paper.contains_rect(area)) { Missed::PrintableArea } else { Missed::Paper })
     }
 
     /// The image box of an `Image` sheet; none for pages or a message.
@@ -659,6 +670,12 @@ impl Placement {
         Rect::from_min_size(self.point(paper.min), paper.size() * self.scale)
     }
 
+    /// The screen rect of `area`, which may be infinite: each corner is placed by itself, as an infinite size has no
+    /// corner to add to.
+    fn area(self, area: Rect) -> Rect {
+        Rect::from_min_max(self.point(area.min), self.point(area.max))
+    }
+
     /// The screen point of `at`, a point in paper points.
     fn point(self, at: Pos2) -> Pos2 {
         self.origin + at.to_vec2() * self.scale
@@ -799,14 +816,14 @@ impl<'a> PrintPreview<'a> {
     /// pictures. `paper` is the paper on screen.
     fn paint_areas(&self, painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: Placement, paper: Rect) {
         let sheet = self.sheet;
-        if let Some(printable) = sheet.printable.filter(|_| sheet.hatch_unprintable) {
-            views::paint_unprintable(painter, paper, place.rect(printable), style.hatch, style.unprintable);
+        if let Some(printable) = sheet.printable_area().filter(|_| sheet.hatch_unprintable) {
+            views::paint_unprintable(painter, paper, place.area(printable), style.hatch, style.unprintable);
         }
-        for slug in &sheet.slugs {
-            views::paint_dotted(painter, place.rect(*slug), paper, &style.slug);
+        for slug in known(&sheet.slugs) {
+            views::paint_dotted(painter, place.area(slug), paper, &style.slug);
         }
-        for area in &sheet.overflow {
-            views::paint_overflow(painter, place.rect(*area), paper, style.hatch, style.overflow);
+        for area in known(&sheet.overflow) {
+            views::paint_overflow(painter, place.area(area), paper, style.hatch, style.overflow);
         }
     }
 
@@ -917,8 +934,8 @@ impl<'a> PrintPreview<'a> {
         dimension(&words.paper_width, &width, (pos2(paper.min.x, above), pos2(paper.max.x, above)), centre, style.ink);
         let centre = pos2(beside - style.gap - height_size.x / 2.0, paper.center().y);
         dimension(&words.paper_height, &height, (pos2(beside, paper.min.y), pos2(beside, paper.max.y)), centre, style.ink);
-        if let Some(area) = sheet.printable {
-            let seen = place.rect(area).intersect(paper);
+        if let Some(area) = sheet.printable_area() {
+            let seen = place.area(area).intersect(paper);
             let middle = seen.center();
             let sides = [
                 (&words.margin_left, area.min.x, pos2(paper.min.x, middle.y), seen.left_center(), Vec2::X),
@@ -953,11 +970,11 @@ impl<'a> PrintPreview<'a> {
                 }
             });
         });
-        if let Some(printable) = sheet.printable {
+        if let Some(printable) = sheet.printable_area() {
             if sheet.hatch_unprintable {
-                views::paint_unprintable(painter, paper, place.rect(printable), style.hatch, style.unprintable);
+                views::paint_unprintable(painter, paper, place.area(printable), style.hatch, style.unprintable);
             }
-            outline(painter, RuleKind::Grid, place.rect(printable).intersect(paper));
+            outline(painter, RuleKind::Grid, place.area(printable).intersect(paper));
         }
         outline(painter, RuleKind::Edge, paper);
     }
@@ -1183,8 +1200,11 @@ impl Component for PrintPreview<'_> {
         for [from, to] in &sheet.cuts {
             rule(RuleKind::Grid, place.point(*from), place.point(*to));
         }
-        if let Some(area) = sheet.printable {
-            outline(RuleKind::Grid, place.rect(area));
+        match sheet.printable_area() {
+            Some(area) if area.is_finite() => outline(RuleKind::Grid, place.rect(area)),
+            // Only the edges it has.
+            Some(area) => views::edges_within(place.area(area), cx.rect).into_iter().for_each(|[from, to]| rule(RuleKind::Grid, from, to)),
+            None => {}
         }
         for sheet_outline in &sheet.outlines {
             outline(RuleKind::Grid, place.rect(*sheet_outline));

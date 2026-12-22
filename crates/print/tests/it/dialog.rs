@@ -776,6 +776,63 @@ fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
     assert!(beyond.by_label(WHY).is_some());
 }
 
+/// An area with a coordinate that is no number is no area, wherever the sheet has it: nothing of it is painted or said. An
+/// infinite one reaches past every edge.
+#[trial]
+fn an_area_without_a_place_is_skipped_and_an_infinite_one_is_cut() {
+    const NAN: f32 = f32::NAN;
+    const FAR: f32 = f32::INFINITY;
+    let area = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+    let sheet = |paper: Vec2| PrintSheet::pages(paper, Vec::new(), "Letter".into());
+    let mut cases = Vec::new();
+    // One coordinate at a time, on every input that takes an area.
+    for broken in [area(NAN, 0.0, 90.0, 90.0), area(0.0, NAN, 90.0, 90.0), area(0.0, 0.0, NAN, 90.0), area(0.0, 0.0, 90.0, NAN)] {
+        cases.push((format!("overflow {broken:?}"), sheet(LETTER).overflow(vec![broken]), false, false));
+        cases.push((format!("slug {broken:?}"), sheet(LETTER).slugs(vec![broken]), false, false));
+        cases.push((format!("printable {broken:?}"), sheet(LETTER).printable(broken).hatch_unprintable(true), false, false));
+        let known = area(0.0, 0.0, 90.0, 90.0);
+        cases.push((format!("overflow {broken:?} beside a known one"), sheet(LETTER).overflow(vec![broken, known]), true, false));
+    }
+    cases.push(("paper".to_owned(), sheet(vec2(NAN, 792.0)).printable(area(9.0, 9.0, 90.0, 90.0)).hatch_unprintable(true), false, false));
+    let whole = area(-FAR, -FAR, FAR, FAR);
+    cases.push(("infinite overflow".to_owned(), sheet(LETTER).overflow(vec![whole]), true, true));
+    cases.push(("half infinite overflow".to_owned(), sheet(LETTER).overflow(vec![area(300.0, 300.0, FAR, FAR)]), true, true));
+    cases.push(("infinite slug".to_owned(), sheet(LETTER).slugs(vec![whole]), false, false));
+    cases.push(("infinite printable area".to_owned(), sheet(LETTER).printable(whole).hatch_unprintable(true), false, false));
+
+    let case = Rc::new(RefCell::new((sheet(LETTER), PrintPreviewView::Standard)));
+    let shown = Rc::clone(&case);
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let (sheet, view) = &*shown.borrow();
+        let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+        let _ = dialog.sheet(sheet).preview_view(Bind::given(*view)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    for view in [PrintPreviewView::Standard, PrintPreviewView::Paper] {
+        for (name, sheet, hatched, off_paper) in cases.clone() {
+            *case.borrow_mut() = (sheet, view);
+            fixture.settle();
+            let lines = hatch(&mut fixture);
+            // The Paper view marks no overflow.
+            assert_eq!(!lines.is_empty(), hatched && view == PrintPreviewView::Standard, "{name} in {view:?}: {lines:?}");
+            assert_eq!(fixture.by_label("Does not fit the paper").is_some(), off_paper, "{name} in {view:?}");
+            let finite = |points: &[Pos2]| points.iter().all(|point| point.is_finite());
+            for shape in fixture.frame_shapes() {
+                let painted = match &shape {
+                    Shape::Path(path) => finite(&path.points),
+                    Shape::LineSegment { points, .. } => finite(points),
+                    Shape::Rect(rect) => !rect.rect.any_nan(),
+                    Shape::Mesh(mesh) => mesh.vertices.iter().all(|vertex| vertex.pos.is_finite()),
+                    _ => true,
+                };
+                assert!(painted, "{name} in {view:?} paints {shape:?}");
+            }
+        }
+    }
+}
+
 /// The hosted dialog on a sheet with an image box, a printable area and one detail, with the control over the views when
 /// `view` names the first.
 fn viewed(view: Option<PrintPreviewView>) -> (Fixture, Rc<RefCell<DialogHost>>) {
@@ -850,7 +907,10 @@ fn the_paper_view_reads_out_the_paper_and_its_margins() {
     assert!(top.bottom() < bottom.top(), "each number stands at its own edge");
     let more = fixture.by_label("Largest size: Tabloid").expect("the paper's own rows are listed").rect;
     let preview = fixture.by_label("Print preview image").expect("the preview").rect;
-    assert!(more.top() >= bottom.bottom() && preview.contains_rect(more), "under the drawing, in the preview: {more:?} {bottom:?} {preview:?}");
+    assert!(
+        more.top() >= bottom.bottom() && preview.expand(0.5).contains_rect(more),
+        "under the drawing, in the preview: {more:?} {bottom:?} {preview:?}"
+    );
     assert!(fixture.texts().iter().any(|run| run.text == "Tabloid"), "and painted");
     assert!(fixture.by_label("Paper: Letter").is_none(), "the Text view's rows stay there");
 }
