@@ -32,7 +32,8 @@ const BUNDLE: Spec<'static> = Spec {
     legacy_assets_field: Some("assetData"),
 };
 
-/// The top-level document key that lists the [`Feature`]s a version 6 file needs.
+/// The top-level document key that lists the [`Feature`]s a version 6 file needs. Written and read
+/// in version 6 files only.
 const REQUIRED_FEATURES: &str = "requiredFeatures";
 
 #[derive(Debug, thiserror::Error)]
@@ -69,31 +70,35 @@ pub struct Loaded<T> {
 /// A document feature that a reader without it would refuse as damaged, or drop or print wrongly
 /// without saying so.
 ///
-/// A document that uses any of them is written as version 6 with the list of those it uses, and
-/// [`load_supporting`] opens it only for a caller that supports every one. An application can
-/// therefore take a new version of this crate before it reads the features the crate knows, and
-/// adds each feature to its list in the change that makes it readable.
+/// An application names the features its model has in a [`Codec`]. A document that uses any of them
+/// is written as version 6 with the list of those it uses, and opens only for an application that
+/// has every one. A feature stands for exactly the stored forms it describes: a further value or
+/// field gets a feature of its own, because released applications already accept the old name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Feature {
     /// A colour stored as Lab: `{"model": "lab", "l", "a", "b"}`.
     LabColor,
-    /// A swatch with a `mixed` ink recipe, or a mixed ink group.
+    /// A swatch with a `mixed` ink recipe.
     MixedInk,
+    /// A mixed ink group.
+    MixedInkGroup,
     /// An above-line anchored object aligned to the spine or as the text.
     AnchoredAlignment,
     /// An anchored object whose position is locked.
     AnchoredPositionLock,
     /// A radio button form field.
     RadioButton,
-    /// A structure element that holds text of its own.
+    /// A structure element of kind `text`, which holds text of its own.
     StructureText,
     /// A data merge placeholder on an object anchored in text.
     AnchoredPlaceholder,
     /// An endnote with a number of its own.
     FixedEndnoteNumber,
-    /// Endnote numbering that is not continuous, or endnote frames per story.
-    EndnotesByStory,
+    /// Endnote numbering that restarts in every story.
+    EndnotesRestartByStory,
+    /// Endnote frames per story.
+    EndnoteFramesByStory,
     /// Endnotes numbered and collected by a book.
     BookEndnotes,
     /// A cross-reference format with a character style.
@@ -108,13 +113,15 @@ impl Feature {
     pub const ALL: &'static [Feature] = &[
         Feature::LabColor,
         Feature::MixedInk,
+        Feature::MixedInkGroup,
         Feature::AnchoredAlignment,
         Feature::AnchoredPositionLock,
         Feature::RadioButton,
         Feature::StructureText,
         Feature::AnchoredPlaceholder,
         Feature::FixedEndnoteNumber,
-        Feature::EndnotesByStory,
+        Feature::EndnotesRestartByStory,
+        Feature::EndnoteFramesByStory,
         Feature::BookEndnotes,
         Feature::CrossReferenceStyle,
         Feature::RepeatedNestedStyle,
@@ -126,13 +133,15 @@ impl Feature {
         match self {
             Feature::LabColor => "labColor",
             Feature::MixedInk => "mixedInk",
+            Feature::MixedInkGroup => "mixedInkGroup",
             Feature::AnchoredAlignment => "anchoredAlignment",
             Feature::AnchoredPositionLock => "anchoredPositionLock",
             Feature::RadioButton => "radioButton",
             Feature::StructureText => "structureText",
             Feature::AnchoredPlaceholder => "anchoredPlaceholder",
             Feature::FixedEndnoteNumber => "fixedEndnoteNumber",
-            Feature::EndnotesByStory => "endnotesByStory",
+            Feature::EndnotesRestartByStory => "endnotesRestartByStory",
+            Feature::EndnoteFramesByStory => "endnoteFramesByStory",
             Feature::BookEndnotes => "bookEndnotes",
             Feature::CrossReferenceStyle => "crossReferenceStyle",
             Feature::RepeatedNestedStyle => "repeatedNestedStyle",
@@ -141,17 +150,105 @@ impl Feature {
     }
 }
 
-/// The reader capability required by `document`, inferred from its neutral JSON schema and
-/// embedded assets. Traversal beyond 64 levels conservatively requires version 4. A linked
-/// asset (`/assets/<id>/storage == "linked"`) requires version 5, and any [`Feature`] version 6.
-pub fn required_version(document: &Value, assets: &[Asset<'_>]) -> u32 {
-    version_with(&required_features(document), document, assets)
+/// The format as an application reads and writes it whose document model has the `supported`
+/// features. The free functions [`required_version`], [`save`], [`write_to`] and [`load`] are those
+/// of a codec without any.
+///
+/// Data that only looks like a feature the application lacks is ordinary data to it, such as text a
+/// user typed: it does not raise the version, so taking a new version of this crate never changes
+/// how an application writes its documents. Use one codec for both directions.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Codec<'a> {
+    supported: &'a [Feature],
 }
 
-fn version_with(features: &[Feature], document: &Value, assets: &[Asset<'_>]) -> u32 {
-    if !features.is_empty() {
-        return 6;
+impl<'a> Codec<'a> {
+    pub const fn new(supported: &'a [Feature]) -> Self {
+        Codec { supported }
     }
+
+    /// The supported features `document` uses.
+    fn features(&self, document: &Value) -> Vec<Feature> {
+        if self.supported.is_empty() {
+            return Vec::new();
+        }
+        required_features(document).into_iter().filter(|feature| self.supported.contains(feature)).collect()
+    }
+
+    /// [`required_version`], or 6 for a document that uses a supported feature.
+    pub fn required_version(&self, document: &Value, assets: &[Asset<'_>]) -> u32 {
+        if self.features(document).is_empty() { required_version(document, assets) } else { 6 }
+    }
+
+    /// [`save`] with the supported features.
+    pub fn save<T: Serialize>(
+        &self,
+        document: &T,
+        generator: &str,
+        preview: Option<&[u8]>,
+        assets: &[Asset<'_>],
+        proxies: &[Asset<'_>],
+    ) -> Result<Vec<u8>, Error> {
+        let mut out = Cursor::new(Vec::new());
+        self.write_to(&mut out, document, generator, preview, assets, proxies)?;
+        Ok(out.into_inner())
+    }
+
+    /// [`write_to`] with the supported features.
+    pub fn write_to<T: Serialize, W: Write + Seek>(
+        &self,
+        out: W,
+        document: &T,
+        generator: &str,
+        preview: Option<&[u8]>,
+        assets: &[Asset<'_>],
+        proxies: &[Asset<'_>],
+    ) -> Result<(), Error> {
+        let mut value = serde_json::to_value(document).map_err(|error| Error::Io(error.to_string()))?;
+        let embedded: Vec<Asset<'_>> = assets.iter().filter(|asset| !is_linked(&value, asset.id)).copied().collect();
+        let assets = embedded.as_slice();
+        let features = self.features(&value);
+        let version = if features.is_empty() {
+            required_version(&value, assets)
+        } else {
+            let Some(object) = value.as_object_mut() else {
+                return Err(Error::Unsaveable("the document is not an object".into()));
+            };
+            object.insert(REQUIRED_FEATURES.into(), features.iter().map(|feature| feature.name()).collect());
+            6
+        };
+        let json = serde_json::to_vec_pretty(&value).map_err(|error| Error::Io(error.to_string()))?;
+        craft_document_bundle::write_to(out, &json, version, generator, preview, assets, proxies, BUNDLE).map_err(Into::into)
+    }
+
+    /// [`load`] with the supported features. A document that needs any other feature, one this crate
+    /// doesn't know included, is refused as [`Error::TooNew`].
+    pub fn load<T: DeserializeOwned>(&self, bytes: &[u8]) -> Result<Loaded<T>, Error> {
+        let mut package = craft_document_bundle::read(bytes, VERSION, BUNDLE)?;
+        if package.version >= 6 {
+            let listed = package.document.as_object_mut().and_then(|document| document.remove(REQUIRED_FEATURES));
+            if !self.reads(listed.as_ref()) {
+                return Err(Error::TooNew(package.version));
+            }
+        }
+        upgrade_legacy_json(&mut package.document, package.version);
+        let document = serde_json::from_value(package.document).map_err(|error| Error::NotOurs(error.to_string()))?;
+        Ok(Loaded { document, assets: package.assets, proxies: package.proxies })
+    }
+
+    /// Whether every feature a version 6 file lists is supported. The writer always lists at least
+    /// one, so a missing or empty list stands for something unknown.
+    fn reads(&self, listed: Option<&Value>) -> bool {
+        let names = listed.and_then(Value::as_array).filter(|names| !names.is_empty());
+        names.is_some_and(|names| names.iter().all(|name| self.supported.iter().any(|feature| name.as_str() == Some(feature.name()))))
+    }
+}
+
+/// The reader capability required by `document`, inferred from its neutral JSON schema and
+/// embedded assets. Traversal beyond 64 levels conservatively requires version 4. A linked
+/// asset (`/assets/<id>/storage == "linked"`) requires version 5. [`Feature`]s are not looked for:
+/// see [`Codec::required_version`].
+pub fn required_version(document: &Value, assets: &[Asset<'_>]) -> u32 {
     if has_linked_asset(document) {
         return 5;
     }
@@ -163,7 +260,6 @@ fn version_with(features: &[Feature], document: &Value, assets: &[Asset<'_>]) ->
 
 /// Serialize a document, its embedded assets and the proxy previews of its linked assets as a
 /// `.designcraft` ZIP bundle. Linked assets have a record in the document and no `assets` entry.
-/// Read the result with [`load_supporting`] when the document may use a [`Feature`].
 pub fn save<T: Serialize>(
     document: &T,
     generator: &str,
@@ -171,9 +267,7 @@ pub fn save<T: Serialize>(
     assets: &[Asset<'_>],
     proxies: &[Asset<'_>],
 ) -> Result<Vec<u8>, Error> {
-    let mut out = Cursor::new(Vec::new());
-    write_to(&mut out, document, generator, preview, assets, proxies)?;
-    Ok(out.into_inner())
+    Codec::default().save(document, generator, preview, assets, proxies)
 }
 
 /// Like [`save`], streaming the ZIP into `out`. A writer that returns an error (to cancel a
@@ -186,39 +280,14 @@ pub fn write_to<T: Serialize, W: Write + Seek>(
     assets: &[Asset<'_>],
     proxies: &[Asset<'_>],
 ) -> Result<(), Error> {
-    let mut value = serde_json::to_value(document).map_err(|error| Error::Io(error.to_string()))?;
-    let embedded: Vec<Asset<'_>> = assets.iter().filter(|asset| !is_linked(&value, asset.id)).copied().collect();
-    let assets = embedded.as_slice();
-    let features = required_features(&value);
-    let version = version_with(&features, &value, assets);
-    if !features.is_empty() {
-        let Some(object) = value.as_object_mut() else {
-            return Err(Error::Unsaveable("the document is not an object".into()));
-        };
-        object.insert(REQUIRED_FEATURES.into(), features.iter().map(|feature| feature.name()).collect());
-    }
-    let json = serde_json::to_vec_pretty(&value).map_err(|error| Error::Io(error.to_string()))?;
-    craft_document_bundle::write_to(out, &json, version, generator, preview, assets, proxies, BUNDLE).map_err(Into::into)
+    Codec::default().write_to(out, document, generator, preview, assets, proxies)
 }
 
 /// Read a `.designcraft` ZIP or legacy single-file JSON, applying all versioned schema migrations
-/// before deserializing the caller's model. For a caller that reads no [`Feature`]: a document
-/// that needs one is refused as [`Error::TooNew`].
+/// before deserializing the caller's model. A document that needs a [`Feature`] is refused as
+/// [`Error::TooNew`].
 pub fn load<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>, Error> {
-    load_supporting(bytes, &[])
-}
-
-/// [`load`] for a caller whose model reads the `supported` features. A document that needs any
-/// other, one this crate doesn't know included, is refused as [`Error::TooNew`].
-pub fn load_supporting<T: DeserializeOwned>(bytes: &[u8], supported: &[Feature]) -> Result<Loaded<T>, Error> {
-    let mut package = craft_document_bundle::read(bytes, VERSION, BUNDLE)?;
-    let listed = package.document.as_object_mut().and_then(|document| document.remove(REQUIRED_FEATURES));
-    if !supports(listed.as_ref(), package.version, supported) {
-        return Err(Error::TooNew(package.version.max(6)));
-    }
-    upgrade_legacy_json(&mut package.document, package.version);
-    let document = serde_json::from_value(package.document).map_err(|error| Error::NotOurs(error.to_string()))?;
-    Ok(Loaded { document, assets: package.assets, proxies: package.proxies })
+    Codec::default().load(bytes)
 }
 
 /// Whether `bytes` are a native DesignCraft ZIP package.
@@ -237,35 +306,31 @@ pub fn read_preview<R: Read + Seek>(reader: R) -> Option<Vec<u8>> {
     craft_document_bundle::read_unprefixed_preview_from(reader, PREVIEW)
 }
 
-/// Whether a reader of `supported` can open a file of `version` that lists `listed`. A version 6
-/// file always has the list, so one without it needs something unknown.
-fn supports(listed: Option<&Value>, version: u64, supported: &[Feature]) -> bool {
-    let Some(listed) = listed else { return version < 6 };
-    listed.as_array().is_some_and(|names| names.iter().all(|name| supported.iter().any(|feature| name.as_str() == Some(feature.name()))))
-}
-
-/// The features `document` uses, in the order of [`Feature::ALL`]. Reads the whole document: a
-/// feature is never missed for being deep or late in it.
+/// The features whose stored forms `document` holds, in the order of [`Feature::ALL`], whether or not
+/// an application supports them. Reads the whole document, however deep or long it is.
 pub fn required_features(document: &Value) -> Vec<Feature> {
     let mut found = HashSet::new();
     let filled = |key: &str| document.get(key).is_some_and(is_filled);
     if filled("mixedInkGroups") {
-        found.insert(Feature::MixedInk);
+        found.insert(Feature::MixedInkGroup);
     }
     if filled("bookEndnotes") {
         found.insert(Feature::BookEndnotes);
     }
-    let numbering = document.pointer("/endnoteOptions/numbering").and_then(Value::as_str);
-    if filled("endnoteFramesByStory") || numbering.is_some_and(|mode| mode != "continuous") {
-        found.insert(Feature::EndnotesByStory);
+    if filled("endnoteFramesByStory") {
+        found.insert(Feature::EndnoteFramesByStory);
+    }
+    if document.get("endnoteOptions").is_some_and(|options| has_str(options, "numbering", &["restartEveryStory"])) {
+        found.insert(Feature::EndnotesRestartByStory);
     }
     if document.pointer("/settings/legacyFirstBaseline").and_then(Value::as_bool) == Some(true) {
         found.insert(Feature::LegacyFirstBaseline);
     }
     let formats = document.get("xrefFormats").and_then(Value::as_array).into_iter().flatten();
     for format in formats {
-        let tagged = format.get("definition").and_then(Value::as_str).is_some_and(|definition| definition.contains("<cs"));
-        if tagged || format.get("characterStyle").is_some_and(is_filled) {
+        let tagged = format.get("definition").and_then(Value::as_str).is_some_and(has_character_style_tag);
+        let styled = format.get("characterStyle").is_some_and(|style| is_filled(style) && style.as_str() != Some("[None]"));
+        if tagged || styled {
             found.insert(Feature::CrossReferenceStyle);
         }
     }
@@ -318,8 +383,7 @@ fn scan_object(object: &Value, found: &mut HashSet<Feature>) {
     if object.get("tag").is_some_and(Value::is_string) && object.get("content").is_some_and(|content| has_str(content, "kind", &["text"])) {
         found.insert(Feature::StructureText);
     }
-    let notes = object.get("endnotes").and_then(Value::as_array);
-    if notes.is_some_and(|notes| notes.iter().any(|note| note.get("fixedNumber").is_some_and(Value::is_number))) {
+    if object.get("fixedNumber").is_some_and(Value::is_number) {
         found.insert(Feature::FixedEndnoteNumber);
     }
     let repeats = |list: &str| {
@@ -329,6 +393,12 @@ fn scan_object(object: &Value, found: &mut HashSet<Feature>) {
     if repeats("nestedStyles") || repeats("nestedLineStyles") {
         found.insert(Feature::RepeatedNestedStyle);
     }
+}
+
+/// Whether a cross-reference format's definition has a `<cs …>` tag, and not only a longer name such
+/// as `<csv>`.
+fn has_character_style_tag(definition: &str) -> bool {
+    definition.split("<cs").skip(1).any(|rest| rest.starts_with(|next: char| next.is_whitespace() || next == '>' || next == '/'))
 }
 
 fn has_str(value: &Value, key: &str, any: &[&str]) -> bool {

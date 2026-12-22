@@ -216,7 +216,7 @@ fn feature_documents() -> Vec<(Feature, Value)> {
     vec![
         (Feature::LabColor, json!({"swatches":[{"name":"Sea","value":{"kind":"color","color":lab}}]})),
         (Feature::MixedInk, json!({"swatches":[{"name":"Mix","mixed":{"parts":[{"percent":40.0}]}}]})),
-        (Feature::MixedInk, json!({"mixedInkGroups":[{"name":"Tints"}]})),
+        (Feature::MixedInkGroup, json!({"mixedInkGroups":[{"name":"Tints"}]})),
         (Feature::AnchoredAlignment, anchored(json!({"kind":"aboveLine","align":"towardsSpine"}))),
         (Feature::AnchoredAlignment, anchored(json!({"kind":"aboveLine","align":"awayFromSpine"}))),
         (Feature::AnchoredAlignment, anchored(json!({"kind":"aboveLine","align":"textAlign"}))),
@@ -229,8 +229,8 @@ fn feature_documents() -> Vec<(Feature, Value)> {
             placeholder(json!([{"item":{"id":6,"content":{"type":"group","items":[{"id":7,"content":{"type":"none"}}]}}}])),
         ),
         (Feature::FixedEndnoteNumber, story("endnotes", json!([{"id":1},{"id":2,"fixedNumber":7}]))),
-        (Feature::EndnotesByStory, json!({"endnoteOptions":{"numbering":"restartEveryStory"}})),
-        (Feature::EndnotesByStory, json!({"endnoteFramesByStory":{"4":9}})),
+        (Feature::EndnotesRestartByStory, json!({"endnoteOptions":{"numbering":"restartEveryStory"}})),
+        (Feature::EndnoteFramesByStory, json!({"endnoteFramesByStory":{"4":9}})),
         (Feature::BookEndnotes, json!({"bookEndnotes":{"start":12}})),
         (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"<pageNum />","characterStyle":"Emphasis"}]})),
         (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"<cs name=\"Emphasis\"><pageNum /></cs>"}]})),
@@ -246,14 +246,19 @@ fn a_document_with_a_newer_feature_opens_only_where_that_feature_is_supported() 
     for (feature, document) in feature_documents() {
         covered.insert(feature);
         assert_eq!(required_features(&document), [feature], "{document}");
-        let bytes = save(&document, "test", None, &[], &[])?;
+        let bytes = Codec::new(&[feature]).save(&document, "test", None, &[], &[])?;
 
         // An application from before version 6 says that the file is newer.
         assert_eq!(craft_document_bundle::read(&bytes, 5, BUNDLE).err(), Some(craft_document_bundle::Error::TooNew(6)), "{document}");
         assert!(matches!(load::<Value>(&bytes), Err(Error::TooNew(6))), "{document}");
         let others: Vec<Feature> = Feature::ALL.iter().copied().filter(|other| *other != feature).collect();
-        assert!(matches!(load_supporting::<Value>(&bytes, &others), Err(Error::TooNew(6))), "{document}");
-        assert_eq!(load_supporting::<Value>(&bytes, &[feature])?.document, document);
+        assert!(matches!(Codec::new(&others).load::<Value>(&bytes), Err(Error::TooNew(6))), "{document}");
+        assert_eq!(Codec::new(&[feature]).load::<Value>(&bytes)?.document, document);
+
+        // To an application without the feature, the same data is its own and stays as it was.
+        let plain = Codec::new(&others).save(&document, "test", None, &[], &[])?;
+        assert_eq!(craft_document_bundle::read(&plain, VERSION, BUNDLE).map(|package| package.version), Ok(2), "{document}");
+        assert_eq!(load::<Value>(&plain)?.document, document);
     }
     assert_eq!(covered.len(), Feature::ALL.len(), "every feature has a document above");
     Ok(())
@@ -275,12 +280,30 @@ fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
         }),
         json!({"hyperlinks":[{"source":{"kind":"text","story":4}}],"xml":{"elements":{"3":{"tag":"P","content":{"kind":"story","story":4}}}}}),
         json!({"mixedInkGroups":[],"endnoteFramesByStory":{},"bookEndnotes":null,"endnoteOptions":{"numbering":"continuous"}}),
-        json!({"xrefFormats":[{"definition":"<pageNum />","characterStyle":""}],"endnotes":[{"id":1,"fixedNumber":null}]}),
+        json!({"xrefFormats":[{"definition":"<csv> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
+        json!({"endnotes":[{"id":1,"fixedNumber":null}]}),
         json!({"nestedStyles":[{"style":"Bold","repeat":false}],"settings":{"legacyFirstBaseline":false}}),
     ];
     for document in plain {
-        assert_eq!(required_version(&document, &[]), 2, "{document}");
+        assert_eq!(required_features(&document), [], "{document}");
+        assert_eq!(Codec::new(Feature::ALL).required_version(&document, &[]), 2, "{document}");
     }
+}
+
+#[test]
+fn a_document_lists_every_feature_it_uses() {
+    // A book's collected endnotes keep the numbers their documents fixed.
+    let notes = json!([{"id":1,"fixedNumber":7}]);
+    let document = json!({"bookEndnotes":{"section":{"sources":[{"notes":notes}]}},"mixedInkGroups":[{"name":"Tints"}]});
+    assert_eq!(required_features(&document), [Feature::MixedInkGroup, Feature::FixedEndnoteNumber, Feature::BookEndnotes]);
+}
+
+#[test]
+fn a_document_that_holds_the_key_of_the_feature_list_keeps_it_below_version_six() -> Result<(), Box<dyn std::error::Error>> {
+    let document = json!({"requiredFeatures":["mine"]});
+    assert_eq!(load::<Value>(&save(&document, "test", None, &[], &[])?)?.document, document);
+    assert_eq!(load::<Value>(&serde_json::to_vec(&document)?)?.document, document);
+    Ok(())
 }
 
 #[test]
@@ -302,13 +325,14 @@ fn a_feature_is_found_however_deep_or_late_it_is() {
 fn a_version_six_file_that_needs_something_unknown_is_refused_as_newer() -> Result<(), Box<dyn std::error::Error>> {
     let documents = [
         json!({"title":"no list"}),
+        json!({"requiredFeatures":[]}),
         json!({"requiredFeatures":["labColor","fromTheFuture"]}),
         json!({"requiredFeatures":"labColor"}),
         json!({"requiredFeatures":[1]}),
     ];
     for document in documents {
         let bytes = craft_document_bundle::write(&serde_json::to_vec(&document)?, 6, "future", None, &[], &[], BUNDLE)?;
-        assert!(matches!(load_supporting::<Value>(&bytes, Feature::ALL), Err(Error::TooNew(6))), "{document}");
+        assert!(matches!(Codec::new(Feature::ALL).load::<Value>(&bytes), Err(Error::TooNew(6))), "{document}");
     }
     Ok(())
 }
@@ -317,5 +341,5 @@ fn a_version_six_file_that_needs_something_unknown_is_refused_as_newer() -> Resu
 fn a_document_with_a_newer_feature_and_a_linked_asset_needs_version_six() {
     let mut document = linked_doc();
     document["bookEndnotes"] = json!({"start":1});
-    assert_eq!(required_version(&document, &[]), 6);
+    assert_eq!(Codec::new(&[Feature::BookEndnotes]).required_version(&document, &[]), 6);
 }
