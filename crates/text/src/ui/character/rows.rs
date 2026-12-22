@@ -310,8 +310,8 @@ impl Lengths<'_> {
         let PlainRow { label, side, value, range, percent, presets, disabled } = spec;
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-            let field =
-                NumberField::new(label.clone(), Bind::given(value)).range(range.clone()).presets(presets).scrub_by_label().sizing(Sizing::FillWidth);
+            let field = NumberField::new(label.clone(), Bind::given(value)).range(range.clone()).scrub_by_label().sizing(Sizing::FillWidth);
+            let field = if presets.is_empty() { field } else { field.presets(presets) };
             let field = if percent {
                 field.unit_kind(UnitKind::Percent).step(UnitKind::Percent.step())
             } else {
