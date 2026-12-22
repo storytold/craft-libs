@@ -55,6 +55,10 @@ fn ascii_with_polygon_loops_and_several_solids() {
     assert_eq!(s.meshes[0].name, "Bracket");
     // The quad fans into two triangles; the second solid adds one.
     assert_eq!(s.meshes[0].triangle_count(), 3);
+    // Keywords in capitals, as some exporters write them.
+    let capitals = parse(src.to_uppercase().as_bytes()).unwrap();
+    assert_eq!(capitals.meshes[0].name, "BRACKET");
+    assert_eq!((&capitals.meshes[0].positions, &capitals.meshes[0].parts), (&s.meshes[0].positions, &s.meshes[0].parts));
     assert!(parse(b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 zero 0\n").is_err());
     // A name that is not UTF-8, and a facet with a non-finite vertex, which is left out.
     let mut ascii = b"solid caf\xe9\n".to_vec();

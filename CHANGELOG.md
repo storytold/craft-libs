@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh: ASCII STL in capitals
+
+- `stl::read` opens an ASCII STL file whose keywords are in capitals (`FACET NORMAL`, `VERTEX`). It was taken for a binary file and refused as truncated, although the ASCII reader accepts keywords in any case.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

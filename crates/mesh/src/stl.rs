@@ -41,12 +41,12 @@ const HEADER: usize = 84;
 const FACET: usize = 50;
 
 /// Does `bytes` look like an ASCII STL (`solid` first, and a `facet` or `endsolid` in the first
-/// 512 bytes)? Binary STL has no signature to test for.
+/// 512 bytes, in any case)? Binary STL has no signature to test for.
 pub fn is_ascii(bytes: &[u8]) -> bool {
     let head = bytes.get(..bytes.len().min(512)).unwrap_or(&[]);
-    let text = String::from_utf8_lossy(head);
+    let text = String::from_utf8_lossy(head).to_ascii_lowercase();
     let t = text.trim_start();
-    t.get(..5).is_some_and(|k| k.eq_ignore_ascii_case("solid")) && (t.contains("facet") || t.contains("endsolid"))
+    t.starts_with("solid") && (t.contains("facet") || t.contains("endsolid"))
 }
 
 /// Read an STL file (binary or ASCII, detected from the contents) into a scene of one mesh.
