@@ -2351,7 +2351,7 @@ fn swatches_search_keeps_the_children_of_a_matching_group() {
             let mut fixture = Fixture::new(move |ui| {
                 let panel = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).labels(&labels).search(true);
                 let panel = if open_folder { panel.folder_navigation(Some("Grays")) } else { panel };
-                panel.show(ui);
+                let _ = panel.show(ui);
             });
             fixture.room(Vec2::new(480.0, 400.0)).settle();
             assert!(fixture.by_label("Studio Ink, #ff0000").is_some(), "{query}, folder {open_folder}");
