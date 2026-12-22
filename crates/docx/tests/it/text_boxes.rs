@@ -293,25 +293,32 @@ fn box_in_a_note_and_a_comment() -> (Document, u32) {
     (d, note)
 }
 
-/// The footnote and the comment of the saved file, opened again: a text box as its text in
+/// The only footnote and the only comment of the saved file, opened again: a text box as its text in
 /// brackets, the footnote's own number as `#`.
 fn saved_note_and_comment(d: &Document) -> [String; 2] {
     let r = craft_docx::read(&craft_docx::write(d).unwrap()).unwrap();
     [PartKind::Footnote, PartKind::Comment].map(|kind| {
-        let part = r.parts.values().find(|p| p.kind == kind).unwrap();
-        let shown = |o: &InlineObject| o.text_box().map_or("#".into(), |id| format!("[{}]", r.plain_text(craft_wordmodel::StoryRef::Part(id))));
-        part.blocks[0].as_para().unwrap().objects.iter().map(shown).collect()
+        let parts: Vec<_> = r.parts.values().filter(|p| p.kind == kind).collect();
+        assert_eq!(parts.len(), 1, "saved {kind:?} parts");
+        let shown = |o: &InlineObject| match o {
+            InlineObject::NoteRef { .. } => "#".to_string(),
+            o => format!("[{}]", r.plain_text(craft_wordmodel::StoryRef::Part(o.text_box().unwrap()))),
+        };
+        parts[0].blocks[0].as_para().unwrap().objects.iter().map(shown).collect()
     })
 }
 
 /// A story that a footnote's box and a comment's box both show is written once: in the footnote,
-/// when the body cites it. The footnote is saved as if there were no comment, so the story's
-/// reference to it, which isn't written, gives it no number beside a custom mark.
+/// when the body cites it. The footnote is saved as if there were no comment. Cited in the body with
+/// a custom mark, it has no number (ECMA-376 Part 1 §17.11.14, `customMarkFollows`), although the
+/// story and the comment cite it by number.
 #[test]
 fn a_note_keeps_the_text_of_a_box_that_a_comment_shows_too() {
     for (mark, note) in [("", "#[Boxed]"), ("*", "[Boxed]")] {
         let (mut d, id) = box_in_a_note_and_a_comment();
         d.insert_object(&craft_wordmodel::Pos::body(0, 4), note_ref(id, mark), &Default::default()).unwrap();
+        let comment = d.comments[&0].part;
+        d.parts.get_mut(&comment).unwrap().blocks.extend(story("", &[note_ref(id, "")]));
         assert_eq!(saved_note_and_comment(&d), [note, "[]"]);
     }
 }
