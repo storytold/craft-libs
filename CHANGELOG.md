@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-captions: an ASS line keeps its style's italic, bold and underline
+
+- ASS and SSA import: a line in a style that is italic, bold or underlined becomes a cue with `<i>`, `<b>` or `<u>`. `\r` and `\rName` go back to the line's style or to the named one, and `\i`, `\b` and `\u` without a value to the style's own.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

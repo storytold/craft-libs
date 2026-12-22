@@ -1,16 +1,19 @@
 //! Advanced SubStation Alpha and SubStation Alpha (`.ass`, `.ssa`).
 //!
 //! Reading takes the `[Events]` section: its `Format:` line gives the field order (ASS v4+ and SSA
-//! v4 differ in the first field only), each `Dialogue:` line becomes a cue; `Comment:` lines and
-//! the other sections are skipped. A cue gets the `Name` field as its speaker. The text keeps what
-//! the neutral model can show: `\N` and `\n` become a line break and a space, `\h` a no-break
-//! space, and the override tags `\i`, `\b` and `\u` become `<i>`, `<b>` and `<u>`. Every other
+//! v4 differ in the first field only), each `Dialogue:` line becomes a cue; `Comment:` lines are
+//! skipped. A cue gets the `Name` field as its speaker. The text keeps what the neutral model can
+//! show: `\N` and `\n` become a line break and a space, `\h` a no-break space, and italic, bold
+//! and underline, from the line's style in the styles section or from the override tags `\i`, `\b`,
+//! `\u` and `\r`, become `<i>`, `<b>` and `<u>`. The rest of a style is skipped, and every other
 //! override tag (colours, fonts, positions, karaoke, animation) is dropped, and a line that draws
 //! vector shapes (`\p1`) is skipped with a warning.
 //!
 //! Writing gives a minimal ASS v4+ file: one `Default` style, one `Dialogue:` line per cue with
 //! times to the centisecond. Braces in the text, which ASS reads as override blocks, are written
 //! as the full-width `｛` and `｝`.
+
+use std::collections::HashMap;
 
 use crate::time::{TICKS_PER_SECOND, Tick};
 use crate::{Cue, Document, Error, Result};
@@ -48,11 +51,57 @@ fn format_time(t: Tick) -> String {
     format!("{h}:{m:02}:{s:02}.{c:02}")
 }
 
-/// The Text field of a Dialogue line as cue text; `None` when the line draws shapes.
-fn convert_text(raw: &str) -> Option<String> {
+/// The styles of the styles section: whether each is italic, bold and underlined.
+#[derive(Default)]
+struct Styles(HashMap<String, [bool; 3]>);
+
+/// The tag of each flag of a style.
+const LETTERS: [char; 3] = ['i', 'b', 'u'];
+
+impl Styles {
+    /// Add a `Style:` line, whose fields `cols` names.
+    fn add(&mut self, cols: &[String], line: &str) {
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let get = |name: &str| cols.iter().position(|c| c == name).and_then(|i| fields.get(i)).copied();
+        // -1 is on, 0 is off.
+        let on = |name: &str| get(name).and_then(|v| v.parse::<i32>().ok()).is_some_and(|v| v != 0);
+        if let Some(name) = get("name") {
+            self.0.insert(name.to_string(), [on("italic"), on("bold"), on("underline")]);
+        }
+    }
+
+    /// The style a line names, or `Default` when the file has no such style, as players do.
+    fn get(&self, name: &str) -> [bool; 3] {
+        // Old versions write a `*` before the name.
+        self.0.get(name.trim().trim_start_matches('*')).or_else(|| self.0.get("Default")).copied().unwrap_or_default()
+    }
+}
+
+/// Close and open tags at the end of `out` so that `flags` are on; `open` has the open tags, in
+/// the order they were opened.
+fn set_tags(out: &mut String, open: &mut Vec<char>, flags: [bool; 3]) {
+    let on = |letter: char| LETTERS.iter().zip(flags).any(|(l, flag)| *l == letter && flag);
+    // Closing one closes what was opened after it, which then opens again.
+    let keep = open.iter().take_while(|l| on(**l)).count();
+    for o in open.drain(keep..).rev() {
+        out.push_str(&format!("</{o}>"));
+    }
+    for letter in LETTERS {
+        if on(letter) && !open.contains(&letter) {
+            open.push(letter);
+            out.push_str(&format!("<{letter}>"));
+        }
+    }
+}
+
+/// The Text field of a Dialogue line in `style` as cue text; `None` when the line draws shapes.
+fn convert_text(raw: &str, style: [bool; 3], styles: &Styles) -> Option<String> {
     let mut out = String::new();
-    // Open `<i>`, `<b>`, `<u>` in the order they were opened.
     let mut open: Vec<char> = Vec::new();
+    // The style a tag without a value goes back to.
+    let mut base = style;
+    // The flags of the text to come.
+    let mut now = style;
     let mut chars = raw.chars().peekable();
     let mut drawing = false;
     let mut dropped_drawing = false;
@@ -70,6 +119,7 @@ fn convert_text(raw: &str) -> Option<String> {
                 }
                 if !closed {
                     // An unterminated block is literal text.
+                    set_tags(&mut out, &mut open, now);
                     out.push('{');
                     out.push_str(&block);
                     continue;
@@ -79,52 +129,40 @@ fn convert_text(raw: &str) -> Option<String> {
                     let (name, val) = tag.split_at(tag.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(tag.len()));
                     match name {
                         "i" | "b" | "u" => {
-                            let letter = name.chars().next().unwrap_or('i');
-                            let on = val.trim() != "0";
-                            if on && !open.contains(&letter) {
-                                open.push(letter);
-                                out.push_str(&format!("<{letter}>"));
-                            } else if !on && open.contains(&letter) {
-                                // Close back to it, reopening what was opened after.
-                                let at = open.iter().position(|&o| o == letter).unwrap_or(0);
-                                let after: Vec<char> = open.split_off(at + 1);
-                                for o in after.iter().rev() {
-                                    out.push_str(&format!("</{o}>"));
-                                }
-                                open.pop();
-                                out.push_str(&format!("</{letter}>"));
-                                for o in after {
-                                    open.push(o);
-                                    out.push_str(&format!("<{o}>"));
+                            for (k, flag) in now.iter_mut().enumerate() {
+                                if name.starts_with(LETTERS[k]) {
+                                    *flag = if val.trim().is_empty() { base[k] } else { val.trim() != "0" };
                                 }
                             }
+                        }
+                        _ if tag.starts_with('r') => {
+                            let name = tag.get(1..).unwrap_or("");
+                            // `\r` goes back to the line's style, `\rName` to that one.
+                            base = styles.0.get(name).copied().unwrap_or(style);
+                            now = base;
                         }
                         "p" => drawing = val.trim().parse::<u32>().unwrap_or(0) != 0,
                         _ => {}
                     }
                 }
             }
-            '\\' => match chars.peek() {
-                Some('N') => {
+            '\\' => {
+                let shown = match chars.peek() {
+                    Some('N') => Some('\n'),
+                    Some('n') => Some(' '),
+                    Some('h') => Some('\u{a0}'),
+                    _ => None,
+                };
+                if shown.is_some() {
                     chars.next();
-                    out.push('\n');
                 }
-                Some('n') => {
-                    chars.next();
-                    out.push(' ');
-                }
-                Some('h') => {
-                    chars.next();
-                    out.push('\u{a0}');
-                }
-                _ => out.push('\\'),
-            },
+                set_tags(&mut out, &mut open, now);
+                out.push(shown.unwrap_or('\\'));
+            }
+            _ if drawing => dropped_drawing = true,
             c => {
-                if drawing {
-                    dropped_drawing = true;
-                } else {
-                    out.push(c);
-                }
+                set_tags(&mut out, &mut open, now);
+                out.push(c);
             }
         }
     }
@@ -141,7 +179,11 @@ pub fn parse(text: &str) -> Result<Document> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut doc = Document::default();
     let mut in_events = false;
+    let mut in_styles = false;
     let mut saw_events = false;
+    let mut styles = Styles::default();
+    // Column of each field in a Style line.
+    let mut style_cols: Vec<String> = Vec::new();
     // Column of each field in a Dialogue line.
     let mut cols: Vec<String> =
         ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"].map(String::from).to_vec();
@@ -150,16 +192,26 @@ pub fn parse(text: &str) -> Result<Document> {
         let line = line.trim();
         if line.starts_with('[') && line.ends_with(']') {
             in_events = line.eq_ignore_ascii_case("[events]");
+            in_styles = line.to_ascii_lowercase().ends_with("styles]");
             saw_events |= in_events;
             continue;
         }
-        if !in_events {
+        if !in_events && !in_styles {
             continue;
         }
         let Some((key, rest)) = line.split_once(':') else { continue };
         let rest = rest.trim_start();
+        let columns = || rest.split(',').map(|f| f.trim().to_ascii_lowercase()).collect();
+        if in_styles {
+            match key.trim().to_ascii_lowercase().as_str() {
+                "format" => style_cols = columns(),
+                "style" => styles.add(&style_cols, rest),
+                _ => {}
+            }
+            continue;
+        }
         match key.trim().to_ascii_lowercase().as_str() {
-            "format" => cols = rest.split(',').map(|f| f.trim().to_ascii_lowercase()).collect(),
+            "format" => cols = columns(),
             "dialogue" => {
                 // The last column (Text) keeps its commas.
                 let fields: Vec<&str> = rest.splitn(cols.len(), ',').collect();
@@ -168,7 +220,7 @@ pub fn parse(text: &str) -> Result<Document> {
                     doc.warnings.push(format!("line {}: not a Dialogue line this reader understands", n + 1));
                     continue;
                 };
-                let Some(text) = convert_text(raw) else {
+                let Some(text) = convert_text(raw, styles.get(get("style").unwrap_or_default()), &styles) else {
                     drawings += 1;
                     continue;
                 };

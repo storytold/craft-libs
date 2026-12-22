@@ -70,6 +70,24 @@ fn bad_lines_are_skipped_with_a_warning() {
     assert_eq!(doc.warnings.len(), 1);
 }
 
+/// Many files set italics for a whole line with a style, which was skipped: a thought or a song
+/// lost them.
+#[test]
+fn a_line_takes_its_styles_italic_bold_and_underline() {
+    let file = "[V4+ Styles]\nFormat: Name, Fontname, Bold, Italic, Underline\nStyle: Default,Arial,0,0,0\nStyle: Thought,Arial,0,-1,0\nStyle: Sign,Arial,-1,0,-1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    let text = |style: &str, line: &str| {
+        let file = format!("{file}Dialogue: 0,0:00:01.00,0:00:02.00,{style},,0,0,0,,{line}\n");
+        parse(file.as_bytes(), Format::Ass).unwrap().cues.remove(0).text
+    };
+    assert_eq!(text("Default", "plain"), "plain");
+    assert_eq!(text("Missing", "plain"), "plain");
+    assert_eq!(text("Thought", "I wonder"), "<i>I wonder</i>");
+    assert_eq!(text("Thought", r"I {\i0}really{\i} wonder"), "<i>I </i>really<i> wonder</i>");
+    // `\r` goes back to the line's style or to a named one.
+    assert_eq!(text("Default", r"{\b1}one{\r} two {\rThought}three"), "<b>one</b> two <i>three</i>");
+    assert_eq!(text("Sign", "EXIT"), "<b><u>EXIT</u></b>");
+}
+
 fn ffmpeg_run(ff: &std::path::Path, args: &[&str]) {
     let out = Command::new(ff).args(["-v", "error", "-nostdin", "-y"]).args(args).output().expect("run ffmpeg");
     assert!(out.status.success(), "ffmpeg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
