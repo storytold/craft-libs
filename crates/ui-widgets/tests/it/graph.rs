@@ -501,7 +501,7 @@ fn a_wire_released_near_a_port_connects_when_zoomed_out() {
 }
 
 /// Where the reaches of two nodes' ports overlap on screen, the wire goes to the nearer port, whichever node is shown
-/// last, and a port under the pointer that refuses the wire does not pass it on to a neighbour.
+/// last.
 #[trial]
 fn a_wire_released_between_close_ports_takes_the_nearest() {
     let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
@@ -513,8 +513,20 @@ fn a_wire_released_between_close_ports_takes_the_nearest() {
         graph.drag(output, near);
         assert_eq!(graph.wired(), [(port(0, 1), port(node, 0), None)], "the nearer input takes the wire: {:?}", graph.ended());
     }
+}
 
-    graph.drag(graph.at("A in"), b);
+/// A port under the pointer that refuses the wire does not pass it on to a neighbour within reach that would take it.
+#[trial]
+fn a_refusing_port_keeps_the_wire_from_a_compatible_port_beside_it() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
+    // At a quarter of the size, C's output lies 5 points left of B's input.
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(640.0, 40.0), Pos2::new(620.0 - CARD.x, 40.0)];
+    let mut graph = rig(Setup { zoom: 0.25, ..Setup::cards(kinds, places) });
+    let (input, refusing, taking) = (graph.at("A in"), graph.at("B in"), graph.at("C out"));
+    graph.drag(input, taking + Vec2::new(0.0, 5.0));
+    assert_eq!(graph.wired(), [(port(2, 1), port(0, 0), None)], "the output takes the wire from beside it: {:?}", graph.ended());
+
+    graph.drag(input, refusing);
     assert!(graph.wired().is_empty(), "an input refuses a wire from an input: {:?}", graph.wired());
     assert_eq!(graph.refused(), [Some(port(1, 0))], "and names itself");
 }
