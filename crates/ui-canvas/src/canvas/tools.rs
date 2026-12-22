@@ -355,7 +355,7 @@ impl ViewTarget {
 
     /// The bounds Fit on Screen shows: the document's, grown evenly about its centre until they hold the
     /// [`fit_area`](Self::fit_area).
-    fn fitted_bounds(&self) -> Rect {
+    pub fn fitted_bounds(&self) -> Rect {
         let bounds = self.bounds();
         let Some(area) = self.fit_area else { return bounds };
         let (shown, centre) = (bounds.abs(), bounds.center());

@@ -54,6 +54,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `ViewTarget::fit_area(rect)` names an area Fit on Screen shows along with the document, such as a transform box whose
   handles lie outside it. The document stays centred. The scroll limits and the other view commands ignore it.
+- `ViewTarget::fitted_bounds()` gives the bounds Fit on Screen shows, for a window that sizes itself to the result.
 
 ### craft-layers: a panel without the effects badge and disclosure
 
