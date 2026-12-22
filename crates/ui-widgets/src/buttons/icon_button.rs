@@ -14,7 +14,7 @@ use craft_theme::{
     Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
-use egui::{Pos2, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Vec2};
 
 const OVER_PICTURE_LOOK: craft_theme::CustomVariant =
     craft_theme::CustomVariant::new::<IconButtonStyleKey>("craft_ui.over-picture", over_picture_look);
@@ -101,7 +101,18 @@ pub struct IconButtonStyle {
     group_mark_color: Stateful<StyleColor>,
     /// The state layer over the scrim, below the glyph.
     overlay: Option<Stateful<StyleColor>>,
+    /// The fill and edge of the button while its menu hangs from it as from a tab: [`ActiveLook::Tab`](super::ActiveLook::Tab).
+    tab: Option<(Color32, Color32)>,
 }
+
+/// The width of a tab's edge, in points.
+const TAB_EDGE: f32 = 1.0;
+
+/// How far a tab's chevron box reaches over its glyph's, in points.
+const TAB_OVERLAP: f32 = 8.0;
+
+/// How much larger a tab's chevron box is than its glyph's, in points.
+const TAB_ARROW: f32 = 2.0;
 
 /// The mark an icon button shows for the popup it opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -255,6 +266,21 @@ impl Component for IconButton<'_> {
         } else {
             (face.surface, face.glyph)
         };
+        let mut metrics = face.metrics;
+        let (mut mark_inset, mut arrow) = (cx.tokens.space.gap.tight, cx.tokens.size.icon.glyph_sm);
+        let look = cx.env::<super::ActiveLook>();
+        let tab = look.is_tab().then(|| {
+            let (space, colors) = (&cx.tokens.space, &cx.tokens.color);
+            // The glyph and a slightly larger chevron stand close, with room around them for the tab's edge.
+            let height = metrics.min_size.y + space.gap.tight;
+            let wide = if look == super::ActiveLook::WideTab { space.gap.tight } else { 0.0 };
+            metrics = metrics.min_size(Vec2::new(height + space.gap.inline + wide, height));
+            glyph.side = (cx.tokens.size.icon.sm + cx.tokens.size.icon.md) / 2.0;
+            (mark_inset, arrow) = (wide, glyph.side + TAB_ARROW);
+            surface = surface.clone().radius(UiTokens::corner(cx.tokens.shape.radius.surface + 1.0));
+            let opaque = |color: craft_theme::Rgba| crate::style::rgba_color(color);
+            (opaque(colors.surface.background), opaque(colors.line.control_edge))
+        });
         let marker = MarkerStyle::of(cx);
         // On a side menu's brand surface the glyph reads in the menu's ink and its bands lie over the brand colour, as a
         // `Button` row's do.
@@ -274,18 +300,19 @@ impl Component for IconButton<'_> {
         let group_mark_off = States::new(group_mark_rest, group_mark_rest, group_mark_rest, group_mark_rest);
         IconButtonStyle {
             surface,
-            metrics: face.metrics,
+            metrics,
             focus: face::focus(cx),
             glyph,
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,
             mark: PopupMark::tool_group_side(cx),
-            mark_inset: cx.tokens.space.gap.tight,
-            arrow: cx.tokens.size.icon.glyph_sm,
+            mark_inset,
+            arrow,
             mark_color: cx.color(cx.tokens.color.text.faint),
             group_mark_color: Stateful::new(group_mark_rest).off(group_mark_off).on(group_mark_on),
             overlay: over_picture.then(|| cx.state_layer()),
+            tab,
         }
     }
 
@@ -324,24 +351,33 @@ impl Component for IconButton<'_> {
         if let Some(overlay) = &cx.style.overlay {
             draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
         }
+        let tab = cx.style.tab.filter(|_| crate::contract::overlay::opened_from(&cx.core.ctx, cx.id));
+        if let Some((fill, edge)) = tab {
+            let top = |radius| CornerRadius { sw: 0, se: 0, ..UiTokens::corner(radius) };
+            let radius = f32::from(cx.style.surface.radius.nw);
+            let inside = egui::Rect::from_min_max(cx.rect.min + Vec2::splat(TAB_EDGE), Pos2::new(cx.rect.right() - TAB_EDGE, cx.rect.bottom()));
+            draw.fill(&PaintShape::Rect(cx.rect, top(radius)), StyleColor(edge));
+            draw.fill(&PaintShape::Rect(inside, top(radius - TAB_EDGE)), StyleColor(fill));
+        }
         let ink = cx.resolve(&cx.style.glyph.color);
         if mark == Some(PopupMark::Beside) {
             let side = glyph.width();
+            // The chevron's box overlaps its glyph's in a tab: its arms take the middle half of the box.
             let gap = cx.style.mark_inset;
-            let arrow = cx.style.arrow;
+            let arrow = if cx.style.tab.is_some() { cx.style.arrow - TAB_OVERLAP } else { cx.style.arrow };
             let fit = (cx.rect.width() / (side + gap + arrow)).min(1.0);
             let direction = if rtl { -1.0 } else { 1.0 };
             let center = cx.rect.center();
             let icon_center = center - Vec2::new(direction * (gap + arrow) * fit / 2.0, 0.0);
             let arrow_center = center + Vec2::new(direction * (side + gap) * fit / 2.0, 0.0);
             glyph = egui::Rect::from_center_size(icon_center, Vec2::splat(side * fit));
-            let arrow_rect = egui::Rect::from_center_size(arrow_center, Vec2::splat(arrow * fit));
+            let arrow_rect = egui::Rect::from_center_size(arrow_center, Vec2::splat(cx.style.arrow * fit));
             match cx.env.get::<DropdownArrow>() {
                 DropdownArrow::Chevron => {
                     let points = DisclosureGlyph::dropdown_form().path(arrow_rect, cx.env.direction());
                     draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, ink);
                 }
-                DropdownArrow::Triangle => {
+                DropdownArrow::Triangle | DropdownArrow::Strong => {
                     let points = DisclosureGlyph::new(1.0).path(arrow_rect, cx.env.direction());
                     draw.fill(&PaintShape::Polygon(points), ink);
                 }

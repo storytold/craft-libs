@@ -20,7 +20,7 @@ use super::words::PresetWords;
 use crate::buttons::IconButton;
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, MemoProps, Outcome, PaintUi, PartsCx,
+    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Gap, MeasureCx, MemoProps, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
 };
 use crate::layout_components::Stack;
@@ -33,8 +33,8 @@ use crate::runtime::env::{Env, EnvView, Label};
 use crate::runtime::focus::Initial;
 use crate::runtime::memory::StageAccess;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, UiTokens};
-use crate::tile_grid::{CaptionPlace, TileZoom};
+use crate::style::{ComponentStyle, FocusLook, PopupLook, StyleCx, SurfaceLook, UiTokens};
+use crate::tile_grid::{CaptionPlace, GroupHeads, TileZoom};
 use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_behavior::{
     EditEvent, EditEvents, HitLevel, HitPriority, IconId, Intent, Metrics, Mixed, NumberCodec, PartKey, PressPhase, Selection, Sense, Value,
@@ -46,6 +46,10 @@ use std::ops::RangeInclusive;
 
 /// The space between the point and the near edge of a picker opened at it (`open_at`).
 const POINT_GAP: f32 = 8.0;
+
+/// The room a popover whose presets take a height of their own (`browser_height`) may need beside them, in points: its
+/// edges, its padding and the foot under the presets.
+const BROWSER_HEIGHT_ROOM: f32 = 24.0;
 
 /// Where a picker opened at a point (`PresetPicker::at`) sits: after the point in reading order, `POINT_GAP` from it, its top at the point's
 /// height, moved up only as far as the window needs. It never covers the point: where the gap would put it over the
@@ -318,6 +322,16 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// The most rows the popover's browser shows before it scrolls.
     #[prop]
     max_rows: Option<u16>,
+    /// The height the popover's browser offers its presets and the controls over them, in points, in place of the
+    /// popover's own share of the window, which the popover may then pass; more presets scroll.
+    #[prop(quantity = "points")]
+    browser_height: Option<f32>,
+    /// How the popover's browser sets its groups apart.
+    #[prop]
+    group_heads: GroupHeads,
+    /// The popover opens above its field while it has room there, and below it without.
+    #[prop]
+    opens_up: bool,
     /// Whether the popover scrolls the current preset into view as it opens (on by default); off, it opens at the
     /// top of the presets, for a value that is a default the user rarely comes back to.
     #[prop]
@@ -416,6 +430,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable: self.resizable.clone(),
             caption_place: self.caption_place,
             max_rows: self.max_rows,
+            browser_height: self.browser_height,
+            group_heads: self.group_heads,
+            opens_up: self.opens_up,
             reveal_current: self.reveal_current,
             opened: self.opened.as_mut().map(|open| open.reborrowed()),
             at: self.at,
@@ -483,6 +500,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable: None,
             caption_place: None,
             max_rows: None,
+            browser_height: None,
+            group_heads: GroupHeads::Titled,
+            opens_up: false,
             reveal_current: true,
             opened: None,
             at: None,
@@ -551,6 +571,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable,
             caption_place,
             max_rows,
+            browser_height,
+            group_heads,
+            opens_up,
             reveal_current,
             mut opened,
             at,
@@ -643,7 +666,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             // share of the window, as a select's list, and it scrolls beyond. Where its fixed parts (a head, the
             // toolbar, a band, the footer) take that share, the share gives way to them and a row of presets, so a
             // rename or a reveal has its row to show and focus.
-            let floor = session.floor;
+            // A height of the presets' own also wins over the share: cut to it, the last rows would never scroll into view.
+            let asked = browser_height.map(|height| height + BROWSER_HEIGHT_ROOM);
+            let floor = session.floor.into_iter().chain(asked).reduce(f32::max);
             // The most a resize may keep the popover from shrinking to: the room the layer room leaves on the roomier side
             // of its field, where the popover hangs.
             let field_room = face_edit.as_ref().map(|edit| {
@@ -658,6 +683,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                             .place(Place::anchored(anchor, Side::Below, Align::Center))
                             .opening_size(size)
                             .resize_from_start(resizable.is_some()),
+                        (None, Place::Anchored { anchor, .. }) if opens_up => overlay.place(Place::anchored(anchor, Side::Above, Align::Start)),
                         _ => overlay,
                     };
                     match floor {
@@ -738,6 +764,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 if let Some(rows) = max_rows {
                     browser = browser.max_rows(rows);
                 }
+                if let Some(height) = browser_height {
+                    browser = browser.room_height(height);
+                }
+                browser = browser.group_heads(group_heads);
                 browser.show(ui)
             };
             let popover = popover.collection_body().initial_focus(Initial::Default).close_on_enter(close_on_enter);
@@ -746,8 +776,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 None => popover,
             };
             let popup = popover.show(ui, |ui, body| {
-                let out: Option<PresetOutput<K>> = Stack::new()
-                    .fill()
+                let body_stack = Stack::new().fill();
+                // Under a picker's look the presets end a little above the popup's foot.
+                let body_stack = if Env::of(ui).get::<PopupLook>() == PopupLook::Picker {
+                    body_stack.footer(|_, _| {}).footer_gap(Gap::Tight)
+                } else {
+                    body_stack
+                };
+                let out: Option<PresetOutput<K>> = body_stack
                     .header(|ui, cx| {
                         if let Some(head) = head.as_mut() {
                             (head.0)(ui, cx);

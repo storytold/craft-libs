@@ -466,6 +466,7 @@ pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
         ActiveLook::Inverted => filled_parts(cx, cx.tokens.color.surface.inverse, cx.tokens.color.text.on_inverse),
         ActiveLook::Solid => solid_parts(cx),
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
+        ActiveLook::Tab | ActiveLook::WideTab => filled_parts(cx, cx.tokens.color.surface.sunken, cx.tokens.color.text.normal),
         ActiveLook::Bare => glyph_parts(cx, None),
     }
 }

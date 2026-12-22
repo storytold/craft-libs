@@ -135,6 +135,18 @@ pub enum Pad {
     None,
     /// `space.gap.tight`: a hairline frame around a compact group, as a small floating action bar's.
     Tight,
+    /// `space.pad.chip` and the edge: a tool row's small menu ([`PopupLook::Tool`](crate::style::PopupLook::Tool)).
+    Chip,
+    /// Around the rows of a popup card ([`PopupLook::Card`](crate::style::PopupLook::Card)): `space.pad.control` and the
+    /// edge beside them, less above and under them, where rows drawn as plates bring room of their own. A container asks
+    /// for [`POPUP_PAD`]; the look turns it into this.
+    Card,
+    /// Around a resource picker's browser ([`PopupLook::Picker`](crate::style::PopupLook::Picker)): `space.pad.control`,
+    /// and the edge above and under it. A container asks for [`POPOVER_PAD`]; the look turns it into this.
+    Picker,
+    /// `space.pad.chip`: round the rows of a list joined to its field
+    /// ([`PopupLook::Joined`](crate::style::PopupLook::Joined)). A container asks for [`POPUP_PAD`]; the look turns it into this.
+    Joined,
     /// `space.pad.control`.
     Control,
     /// `space.pad.regular`.

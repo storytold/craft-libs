@@ -13,7 +13,7 @@ use super::layout::{
     Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
     normalize_columns, slot_at,
 };
-use super::tile::{AroundPicture, PictureLook};
+use super::tile::{AroundPicture, PictureLook, TilePick};
 use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
@@ -27,7 +27,7 @@ use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
 use crate::runtime::access::Name;
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, Flags, FocusLook, RuleKind, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, Flags, FocusLook, RuleKind, StyleColor, StyleCx, TypeRole};
 use craft_behavior::{
     ColumnKey, ColumnWidth, DisplayOrder as _, DropOperation, EditEvent, HitLevel, HitPriority, Intent, ItemLayout as _, ItemSource, Metrics, Mixed,
     NavShape, PartKey, PointerButton, PressPhase, Roving, Selection, Sense,
@@ -239,6 +239,12 @@ struct GridSizes {
     bare_spacing: ArrangeSpacing,
 }
 
+/// Around the tiles of a grid that picks them as a whole, in points: the popup's padding keeps them off its edge.
+const WHOLE_INSET: f32 = 1.0;
+
+/// Between the tiles of a row in a grid that picks them as a whole, in points: four columns fill a picker.
+const WHOLE_GAP: f32 = 5.0 / 3.0;
+
 impl GridSizes {
     fn of<K: Clone + Eq + Hash + Send + Sync + 'static>(cx: &StyleCx<'_>, grid: &TileGrid<'_, K>) -> GridSizes {
         let card = grid.card;
@@ -247,6 +253,19 @@ impl GridSizes {
             cx.tokens.space.gap.inline,
             grid.items.row_height.of(cx),
         );
+        // Tiles picked as a whole stand closer, the titles over them set by their own lines.
+        let spacing = if !card && cx.env::<TilePick>() == TilePick::Tile {
+            let (gap, typography) = (&cx.tokens.space.gap, &cx.tokens.typography);
+            let mut close = ArrangeSpacing::new(WHOLE_GAP, WHOLE_INSET, grid.items.row_height.of(cx));
+            close.row_air = gap.inline - WHOLE_GAP;
+            if grid.group_heads == GroupHeads::Plain {
+                close.group_header = typography.get(TypeRole::BodyStrong).line_height + gap.item;
+                close.nested_header = Some(typography.get(TypeRole::Caption).line_height + gap.inline);
+            }
+            close
+        } else {
+            spacing
+        };
         GridSizes {
             card: Self::card_side(cx),
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
@@ -467,6 +486,9 @@ pub enum GroupHeads {
     /// Every group after the first starts below a full-width divider row with no title, no disclosure and no Tab
     /// stop; the group is always open.
     Rule,
+    /// A plain title over the tiles of every group, always open: no disclosure, no icon, no Tab stop, and it scrolls
+    /// with the tiles.
+    Plain,
 }
 
 /// A group header as it shows this pass.
@@ -777,7 +799,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             let mut arrangement = arrange(&aspects, &groups, width, tiling, spacing, around);
             arrangement.add_tail(self.tail.len(), tail_height, width, spacing);
             // A rule has nothing to pin.
-            arrangement.header_scroll = if self.group_heads == GroupHeads::Rule { HeaderScroll::WithTiles } else { self.header_scroll };
+            arrangement.header_scroll = if self.group_heads != GroupHeads::Titled { HeaderScroll::WithTiles } else { self.header_scroll };
             if fitted {
                 let occupied = columns.unwrap_or(1) as f32 * (side + around.width()) + columns.unwrap_or(1).saturating_sub(1) as f32 * spacing.gap;
                 let by = vec2((width - occupied).max(0.0) / 2.0, (room.y - arrangement.height).max(0.0) / 2.0);
@@ -840,7 +862,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     fn shown_groups(&self) -> Cow<'a, [TileGroup<K>]> {
         match self.group_heads {
             GroupHeads::Titled => Cow::Borrowed(self.groups),
-            GroupHeads::Rule => Cow::Owned(self.groups.iter().map(|group| group.clone().open(true)).collect()),
+            GroupHeads::Rule | GroupHeads::Plain => Cow::Owned(self.groups.iter().map(|group| group.clone().open(true)).collect()),
         }
     }
 
@@ -909,6 +931,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// The header row of `group`: a heading at the group's depth, with its icon and its detail at the end, and a
     /// disclosure column the grid owns when the groups open and close.
     fn header_row(&self, group: &TileGroup<K>, state: RowState) -> ListRow<'static> {
+        if self.group_heads == GroupHeads::Plain {
+            // A group inside another reads as a caption under its title, not as an indented branch.
+            let row = ListRow::new(group.title.clone());
+            let row = if group.depth == 0 { row.section_heading() } else { row.caption_head() };
+            return row.still().rows(self.items.row_height).node(false).state(state);
+        }
         let mut row = ListRow::new(group.title.clone()).heading().rows(self.items.row_height).node(false).depth(group.depth).state(state);
         if self.collapses() {
             row = row.group(group.open).disclosure_by_host();

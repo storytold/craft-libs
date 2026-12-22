@@ -349,6 +349,13 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// The bar keeps no room around its members: the head of a popup whose own padding stands them off its edge.
+    #[must_use]
+    pub fn flush(mut self) -> Self {
+        self.props = self.props.pad(Pad::None);
+        self
+    }
+
     /// Paints `kind` behind the bar instead of the chrome: a bar that floats on its own, as a canvas's task bar does,
     /// is a floating surface with its corners and shadow. The over-picture look keeps its scrim.
     #[must_use]

@@ -62,6 +62,9 @@ pub struct BlendPairStyle {
 /// - **Modes**: the pair owns its entries, built each pass in the language shown (`tr(mode.label())`).
 /// - **Names**: with [`name`](Self::name), "Blend Mode of {owner}" and "Opacity of {owner}"; else "Blend Mode" and
 ///   "Opacity".
+/// - **List**: the open mode list stops at the dropdown's share of the window and scrolls; with
+///   [`lists_every_option`](Self::lists_every_option) it shows every mode the screen has room for, as a mode list
+///   that reads as a whole does (TextureCraft's).
 /// - **Off**: both controls disabled, the off word their reason, shown in their tooltips and read in their
 ///   descriptions. A pair disabled by its scope is not off: its controls give no reason, so they take no focus.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -76,6 +79,16 @@ pub struct BlendPair {
     #[prop(must_use)]
     arrangement: BlendArrangement,
     off: bool,
+    /// The open mode list shows every mode the screen has room for.
+    every_mode: bool,
+    /// The open mode list slides over its field where neither side holds it.
+    over_field: bool,
+    /// The open mode list's options stand as high and read as large as a menu's rows.
+    menu_rows: bool,
+    /// The open mode list's labels stand close to the edge of their fills.
+    snug_rows: bool,
+    /// The open mode list is at least this wide, in points.
+    list_width: Option<f32>,
     /// Names the controls after `owner`, what the pair belongs to.
     #[prop(must_use, into, name = "name")]
     owner: Option<String>,
@@ -117,6 +130,11 @@ impl BlendPair {
             opacity,
             arrangement: BlendArrangement::default(),
             off: false,
+            every_mode: false,
+            over_field: false,
+            menu_rows: false,
+            snug_rows: false,
+            list_width: None,
             owner: None,
             sizes: [Vec2::ZERO; 2],
             least: [0.0; 2],
@@ -129,6 +147,44 @@ impl BlendPair {
     #[must_use]
     pub fn off(mut self) -> Self {
         self.off = true;
+        self
+    }
+
+    /// Opens the mode list as tall as its modes within the screen, past the dropdown's share of the window, so a long
+    /// list of modes reads as a whole and scrolls only beyond the screen's edge.
+    #[must_use]
+    pub fn lists_every_option(mut self) -> Self {
+        self.every_mode = true;
+        self
+    }
+
+    /// Gives the open mode list a menu's rows: their height and their text size.
+    #[must_use]
+    pub fn menu_rows(mut self) -> Self {
+        self.menu_rows = true;
+        self
+    }
+
+    /// Starts the names of a list with [`menu_rows`](Self::menu_rows) close to the edge of their fills, as a menu of
+    /// commands does (`Select::snug_rows`).
+    #[must_use]
+    pub fn snug_rows(mut self) -> Self {
+        self.snug_rows = true;
+        self
+    }
+
+    /// Opens the mode list at least `width` points wide, so a narrow field's list keeps room beside its names.
+    #[must_use]
+    pub fn list_width(mut self, width: f32) -> Self {
+        self.list_width = Some(width);
+        self
+    }
+
+    /// Lets a mode list too tall for the room above and below the field slide over it, so with
+    /// [`lists_every_option`](Self::lists_every_option) a long list uses the window's whole height.
+    #[must_use]
+    pub fn list_over_field(mut self) -> Self {
+        self.over_field = true;
         self
     }
 
@@ -151,6 +207,14 @@ impl BlendPair {
             BlendArrangement::Inline => (SelectLook::Mark, Sizing::Content),
         };
         let select = Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes).look(look).sizing(sizing).enabled(!self.off);
+        let select = if self.every_mode { select.lists_every_option() } else { select };
+        let select = if self.over_field { select.list_over_field() } else { select };
+        let select = if self.menu_rows { select.menu_rows() } else { select };
+        let select = if self.snug_rows { select.snug_rows() } else { select };
+        let select = match self.list_width {
+            Some(width) => select.list_width(width),
+            None => select,
+        };
         if self.off { select.tooltip(tip.disabled_text(reason.clone())).description(reason.as_str()) } else { select.tooltip(tip) }
     }
 

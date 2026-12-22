@@ -132,6 +132,19 @@ pub enum ActiveLook {
     /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
     /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
     Bare,
+    /// The sunken surface's fill with the normal ink, and an [`IconButton`] whose menu is open stands as a tab over the
+    /// menu: the fill and edge of [`PopupLook::Tool`](crate::style::PopupLook::Tool), open at its foot, where a menu
+    /// shown with [`Menu::tab_of`](crate::menu::Menu::tab_of) joins it. TextureCraft's panel tool rows.
+    Tab,
+    /// [`Tab`](Self::Tab) with more room between the glyph and its arrow. TextureCraft's list bars.
+    WideTab,
+}
+
+impl ActiveLook {
+    /// Whether a button whose menu is open stands as a tab over it.
+    pub(crate) fn is_tab(self) -> bool {
+        matches!(self, ActiveLook::Tab | ActiveLook::WideTab)
+    }
 }
 
 /// How a toggle button that shows a text label shows that it is on, where an app's labelled toggles had another on
@@ -232,6 +245,9 @@ pub enum ButtonFrame {
     /// and edge, the hover fill under the pointer, and the field's text ink. A button that asks for another variant
     /// (primary, ghost, danger) keeps that variant's face.
     Dropdown,
+    /// A box with the control's corners in place of the neutral push face: a step toward the app's background, and an edge
+    /// halfway to the text, so a row of small actions stands out on a dialog. A button that asks for another variant keeps its face.
+    Outlined,
 }
 
 /// When a push button shows the default ring (`line.default_edge`), the mark of the button Enter presses now. A dialog

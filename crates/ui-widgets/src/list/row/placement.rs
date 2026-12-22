@@ -31,7 +31,7 @@ pub(super) struct Sizes {
     /// The side the row's icon and its toggle marks draw at in their slots: the control's icon side, the small
     /// control's in a sub-row.
     pub(super) mark: f32,
-    pad: f32,
+    pub(super) pad: f32,
     pub(super) gap: f32,
     trailing_pad: f32,
     pub(super) min_label: f32,
@@ -48,6 +48,10 @@ pub(super) struct Sizes {
     pub(super) tight: f32,
     /// The room `space_above` adds: `space.gap.row`.
     pub(super) gap_row: f32,
+    /// How far the label is set below the middle of its line, in points: a title's letters against the rows it heads.
+    pub(super) label_drop: f32,
+    /// The label's size against its role's.
+    pub(super) label_scale: f32,
     /// The room a job card ([`ProgressLayout::Card`]) leaves above itself, parting it from the card or row before:
     /// `space.gap.item`.
     pub(super) card_gap: f32,
@@ -122,6 +126,8 @@ impl Sizes {
             fit_pad: 2.0 * tokens.space.gap.row + tokens.stroke.thin,
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
+            label_drop: 0.0,
+            label_scale: 1.0,
             card_gap: tokens.space.gap.item,
             label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
@@ -930,6 +936,8 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         fit_pad: 9.0,
         tight: 2.0,
         gap_row: 0.0,
+        label_drop: 0.0,
+        label_scale: 1.0,
         card_gap: 0.0,
         label_line: 16.0,
         detail_line: 12.0,

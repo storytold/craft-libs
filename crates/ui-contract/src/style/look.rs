@@ -321,6 +321,8 @@ pub struct SurfaceLook {
     pub ring: Option<Stateful<StyleColor>>,
     /// The ring width.
     pub ring_width: f32,
+    /// How far the look stands in from the top and bottom of its rect, in points.
+    pub inset_y: f32,
 }
 
 impl SurfaceLook {
@@ -339,6 +341,7 @@ impl SurfaceLook {
             border_replaces_edge: false,
             ring: None,
             ring_width: 0.0,
+            inset_y: 0.0,
         }
     }
 
@@ -390,6 +393,13 @@ impl SurfaceLook {
     pub fn border(mut self, border: Stateful<StyleColor>, width: f32) -> Self {
         self.border = Some(border);
         self.border_width = width;
+        self
+    }
+
+    /// Draws the look `inset` points in from the top and bottom of its rect, so the rows of a list stand apart while
+    /// the pointer still finds one everywhere between them.
+    pub fn inset_y(mut self, inset: f32) -> Self {
+        self.inset_y = inset;
         self
     }
 
@@ -514,6 +524,30 @@ pub enum TrackFill {
     Plain,
 }
 
+/// How the popup surface under a menu, an open list or a popover is drawn. An app sets it once at its root
+/// (`RootEnv::values`), or around one opener (`with_env`). Dialogs and drag ghosts keep the theme's popup surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PopupLook {
+    /// The theme's popup surface.
+    #[default]
+    Theme,
+    /// A card: the theme's fill inside a `line.divider` hairline, its corners set off from the rows' by a chip's pad.
+    /// TextureCraft's.
+    Card,
+    /// The darker `surface.background` inside a `line.control_edge` hairline, with window corners: the menus of a
+    /// panel's own tool row, over a hard shadow with no blur. TextureCraft's.
+    Tool,
+    /// The theme's fill inside a `line.control_edge` hairline, over a short hard shadow: a picker that hangs from a
+    /// panel's slot. TextureCraft's.
+    Picker,
+    /// A list that stands under its field as one box with it: [`StyleCx::outlined`](super::StyleCx::outlined)'s fill,
+    /// light edge and corners, its rows lower than other lists'. The closed box of a
+    /// `Select` in the scope takes the same look, its chevron pointing up while the list is open. TextureCraft's Export window.
+    Joined,
+}
+
 /// What a modal layer with a scrim (`Backdrop::Scrim`) paints over the window behind it. An app sets it once at its
 /// root (`RootEnv::values`); the default dims the window. Either way the layer takes the presses below it and the
 /// commands the modal rule blocks do not fire there.
@@ -572,6 +606,9 @@ pub enum ScrollBarRest {
     Thin,
     /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
     Solid,
+    /// A collection's thin thumb at the popup's edge, past the rows' end, and only while the pointer is over the rows:
+    /// TextureCraft's resource pickers.
+    Pointed,
 }
 
 /// How thick an app's docked scroll bars ([`ScrollBarKind::Docked`](super::ScrollBarKind)) are. An app sets it once at

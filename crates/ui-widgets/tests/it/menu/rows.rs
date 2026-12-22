@@ -8,8 +8,8 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{
-    ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow, ValueMark,
-    menu_rows,
+    ContextMenuShortcuts, GroupItem, Menu, MenuGutters, MenuHeadingLook, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuRowLook,
+    MenuShortcutType, PanelMenu, PanelRow, ValueMark, menu_rows,
 };
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
@@ -673,6 +673,11 @@ fn a_filled_value_menu_fills_the_current_row_and_draws_no_radio_marks() {
     assert!(fills_in(&shapes, current).is_empty(), "the default value menu paints no fill on its current row");
 
     let (mut fixture, fit, current) = value_menu(ValueMark::Fill);
+    for (name, selected) in [("Fit", false), ("100%", true)] {
+        let row = fixture.by_label(name).expect("value row");
+        assert_eq!(fixture.tree().role_of(row.node), Some(craft_ui::contract::Role::MENU_ITEM_RADIO));
+        assert_eq!(fixture.tree().toggled_of(row.node), Some(craft_behavior::Mixed::Same(selected)));
+    }
     let shapes = fixture.frame_shapes();
     assert!(!paints_circle(&shapes), "a filled value menu paints no radio marks");
     assert_eq!(fills_in(&shapes, current).len(), 1, "the current row paints the selection fill");
@@ -830,6 +835,37 @@ fn a_menu_row_stands_a_menu_row_high() {
     let (standard, menu, control) = (row(&[]), row(&[("size.row.menu", 44.0)]), row(&[("size.control.md", 44.0)]));
     assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
+}
+
+/// The height of the row "Save" under the root value `rows`, in an app whose menu rows are higher than its items and
+/// whose large body type is larger, and the width of its text.
+fn save_row(rows: craft_ui::menu::MenuRows) -> (f32, f32) {
+    let mut sizes = craft_theme::AppSizes::default();
+    for (path, value) in [("size.row.menu", 44.0), ("typography.body_large.size", 24.0), ("typography.body_large.line_height", 28.0)] {
+        sizes.all.insert(path.to_owned(), craft_theme::SizeValue::Number(value));
+    }
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("File").show(ui, |ui, _| {
+            MenuItem::new("Save").show(ui);
+        });
+    });
+    fixture.root(root);
+    fixture.root_value(rows);
+    fixture.settle();
+    let row = fixture.by_label("Save").expect("the row is shown").rect;
+    (row.height(), run(&fixture, "Save").expect("the row's label").width())
+}
+
+/// `MenuRows::Item` lowers a menu's rows to a list item's height and `MenuRows::Large` sets them in the larger type at the
+/// menu row's height.
+#[trial]
+fn menu_rows_take_an_item_row_or_the_large_type() {
+    use craft_ui::menu::MenuRows;
+    let (theme, item, large) = (save_row(MenuRows::Theme), save_row(MenuRows::Item), save_row(MenuRows::Large));
+    assert!(item.0 < theme.0 && (item.1 - theme.1).abs() < 0.5, "an item row is lower, its text the same: {item:?} against {theme:?}");
+    assert!((large.0 - theme.0).abs() < 0.5 && large.1 > theme.1, "a large row is as high, its text larger: {large:?} against {theme:?}");
 }
 
 /// The pointer resting on a disabled row closes the submenu another row opened, as it does on an enabled row (#4136).
@@ -1111,6 +1147,42 @@ fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
     assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
 }
 
+/// The texts an open menu with the heading "Add effect" over a row paints under the root value `look`, and the heading's
+/// accessible name.
+fn heading_texts(look: MenuHeadingLook) -> (bool, bool, bool) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| {
+                let opener = Button::new("Effects").show(ui);
+                Menu::new("Effects menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::heading("Add effect").show(ui);
+                    MenuItem::new("Blur").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Effects").expect("the opener");
+    fixture.click(&opener).settle();
+    let named = fixture.by_label("Add effect").is_some();
+    (run(&fixture, "Add effect").is_some(), run(&fixture, "ADD EFFECT").is_some(), named)
+}
+
+/// An app whose menu headings are overlines (`MenuHeadingLook::Overline`, TextureCraft's) paints a heading in capitals
+/// and keeps its accessible name as written; by default it reads as written.
+#[trial]
+fn overline_menu_headings_read_in_capitals_and_keep_their_name() {
+    let (written, capitals, _) = heading_texts(MenuHeadingLook::Caption);
+    assert!(written && !capitals, "by default the heading reads as written");
+    let (written, capitals, named) = heading_texts(MenuHeadingLook::Overline);
+    assert!(capitals && !written, "an overline heading reads in capitals");
+    assert!(named, "its accessible name stays as written");
+}
+
 /// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.
 fn cut_start(checkable: bool) -> f32 {
     let mut fixture = Fixture::new(move |ui| {
@@ -1226,4 +1298,36 @@ fn both_menu_gutters_keep_even_edges_and_put_the_arrow_past_the_shortcuts() {
     let (fit_row, fit_label, fit_shortcut, fit_arrow) = gutter_parts(craft_ui::menu::MenuGutters::Fit);
     assert!(label.left() - row.left() > fit_label.left() - fit_row.left(), "a menu with no mark still keeps a start slot");
     assert!(fit_arrow.left() < fit_shortcut.right(), "by default the arrow ends where the shortcuts end: {fit_arrow:?} against {fit_shortcut:?}");
+}
+
+/// A plate menu's heading stands over the icons, left of the labels, where a band menu's lines up with them; and a level
+/// that keeps its start slot indents labels that have no icon beside them.
+#[trial]
+fn a_plate_heading_starts_left_of_the_labels_and_a_kept_slot_indents_them() {
+    let starts = |look: MenuRowLook, gutters: MenuGutters| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                    overrides.values.set(gutters);
+                },
+                |ui| {
+                    Menu::inline("Add").show(ui, |ui, _| {
+                        MenuItem::heading("Kinds").show(ui);
+                        MenuItem::new("Fill").show(ui);
+                    })
+                },
+            );
+        });
+        fixture.settle();
+        let left = |text| run(&fixture, text).expect("the row's text is painted").left();
+        (left("Kinds"), left("Fill"))
+    };
+    let band = starts(MenuRowLook::Band, MenuGutters::Start);
+    let plate = starts(MenuRowLook::Plate, MenuGutters::Start);
+    let fit = starts(MenuRowLook::Plate, MenuGutters::Fit);
+    assert!((band.0 - band.1).abs() < 1.0, "a band menu's heading lines up with the labels: {band:?}");
+    assert!(plate.0 + 8.0 < plate.1, "a plate menu's heading stands over the icons: {plate:?}");
+    assert!(plate.1 > fit.1, "a kept start slot moves the labels in: {plate:?}, {fit:?}");
 }

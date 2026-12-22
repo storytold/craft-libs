@@ -4,14 +4,14 @@ use super::ListRowStyleKey;
 use super::output::{RowEvent, RowOutput};
 use super::paint::draw_clip_arrow;
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
-use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
+use super::style::{ChosenOption, FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role,
-    RowPressed, Styled as _, WordSetCx as _,
+    RowHeight, RowPressed, Styled as _, WordSetCx as _,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
@@ -24,8 +24,23 @@ use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook,
 use craft_behavior::{ColumnKey, Metrics, NavShape, PartKey, PartRef, PointerButton, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Contrast, Rgba, Stateful, States, TypeRole, Variant, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
+
+/// The room above and under a group's title in its options' own size, together, in points.
+const CAPTION_HEAD_AIR: f32 = 1.5;
+
+/// The room beside the label of a [`ChosenOption::Sunken`] option, in points.
+const JOINED_OPTION_PAD: f32 = 3.0;
+
+/// How far that label is set below the middle of its line, in points, as the text in the field is.
+const JOINED_OPTION_DROP: f32 = 0.5;
+
+/// How far a group's title is moved in its line, in points: up over the options of a list, down over the tiles of a grid.
+const TITLE_DROP: f32 = 0.5;
+
+/// The size of a caption under a plain title against the caption role's: a little nearer the names of the tiles it heads.
+const PLAIN_CAPTION_SCALE: f32 = 22.0 / 21.0;
 
 pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
 pub(super) const TEXT_CELL: PartKey = PartKey::new("text-cell");
@@ -76,7 +91,7 @@ impl Component for ListRow<'_> {
         let form = RowForm::of(key.option, key.command);
         // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
         let card = key.progress_layout == ProgressLayout::Card;
-        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
+        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form, still: key.still });
         // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
         let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
         // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
@@ -90,8 +105,20 @@ impl Component for ListRow<'_> {
             surface = surface.border(edge, tokens.stroke.thin);
         }
         if form == RowForm::Option {
-            let edge = Stateful::new(c(clear)).when(Flags::SELECTED, c(colors.accent.text)).when(Flags::LEAD, c(colors.line.control_edge));
-            surface = surface.border(edge, tokens.stroke.thin);
+            let outlined = cx.env::<ChosenOption>() != ChosenOption::Tint || cx.contrast() == Contrast::High;
+            let chosen = if outlined { colors.accent.text } else { clear };
+            let edge = Stateful::new(c(clear)).when(Flags::SELECTED, c(chosen)).when(Flags::LEAD, c(colors.line.control_edge));
+            let gap = if key.rows == RowHeight::Menu { tokens.space.gap.tight } else { 0.0 };
+            surface = surface.border(edge, tokens.stroke.thin).inset_y(gap);
+            if cx.env::<ChosenOption>() == ChosenOption::Tint && cx.contrast() != Contrast::High {
+                // The tint stands in a hairline of the controls' fill, with the corner of the menus' plates.
+                let edge = Stateful::new(c(clear)).when(Flags::SELECTED, c(colors.surface.control)).when(Flags::LEAD, c(colors.line.control_edge));
+                let width = if key.snug { 0.0 } else { tokens.stroke.thin };
+                surface = surface.border(edge, width).radius(UiTokens::corner((tokens.shape.radius.window - 1.0).max(0.0)));
+            }
+            if cx.env::<ChosenOption>() == ChosenOption::Sunken && cx.contrast() != Contrast::High {
+                surface = surface.border(Stateful::new(c(clear)), 0.0);
+            }
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
         // The label and text cells of a toned row take its tone's ink; a `Neutral` tone reads `text.normal` below.
@@ -105,7 +132,30 @@ impl Component for ListRow<'_> {
             _ if cx.env::<ControlPlace>() == ControlPlace::SideMenu && !key.sub_row => TypeRole::BodyLarge,
             _ => TypeRole::Body,
         });
-        let sizes = Sizes::of(cx, role, key.rows, key.sub_row, key.label_least);
+        let mut sizes = Sizes::of(cx, role, key.rows, key.sub_row, key.label_least);
+        // A group's title in its options' own size stands at the edge of their fills, no higher than its line needs.
+        if key.caption_head && role != TypeRole::Caption {
+            sizes.pad = 0.0;
+            sizes.row = sizes.label_line + CAPTION_HEAD_AIR;
+            sizes.label_drop = -TITLE_DROP;
+        }
+        // Tinted options in menu rows keep a push button's room beside their label.
+        if form == RowForm::Option && key.rows == RowHeight::Menu && cx.env::<ChosenOption>() == ChosenOption::Tint && !key.caption_head {
+            sizes.pad = if key.snug { tokens.space.gap.tight } else { tokens.space.pad.regular };
+        }
+        // Options joined to their field line up with the text in it.
+        if form == RowForm::Option && cx.env::<ChosenOption>() == ChosenOption::Sunken {
+            sizes.pad = JOINED_OPTION_PAD;
+            sizes.label_drop = JOINED_OPTION_DROP;
+        }
+        // A plain title stands just inside the tiles it heads.
+        if key.still {
+            sizes.pad = tokens.space.gap.inline - tokens.stroke.thin;
+            sizes.label_drop = TITLE_DROP;
+            if key.caption_head {
+                sizes.label_scale = PLAIN_CAPTION_SCALE;
+            }
+        }
         let muted = match key.ink {
             RowInk::Dimmed => text.faint,
             RowInk::Disabled => text.disabled,

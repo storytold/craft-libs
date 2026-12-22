@@ -1,13 +1,14 @@
 //! Menus and their openers: a context menu over a popover, and a second opener's menu beside an open one.
 
 use craft_behavior::IconId;
-use craft_ui::buttons::{Button, IconButton, PopupMark};
-use craft_ui::contract::{Bind, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::buttons::{ActiveLook, Button, IconButton, PopupMark};
+use craft_ui::contract::{Bind, Entry, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSource};
 use craft_ui::runtime::env::Direction;
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::PopupLook;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Pos2, Rect, Shape, pos2};
 use std::cell::Cell;
@@ -549,4 +550,34 @@ fn a_press_outside_nested_menu_chains_closes_the_whole_family() {
     let states = nested_menu_states(&fixture);
     eprintln!("outside all three: A={}, B={}, C={}", states.0, states.1, states.2);
     assert_eq!(states, (false, false, false), "both absorbing menus and their popover family close");
+}
+
+/// A tool row's menu hangs from its button as from a tab (`Menu::tab_of`): it starts at the button's start edge and
+/// laps over its foot, where a plain menu stands clear below the button.
+#[trial]
+fn a_tab_menu_laps_over_the_foot_of_its_button() {
+    let rects = |tab: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let button = IconButton::new(IconId::new("add")).label("Add effect").popup(PopupKind::Menu).show(ui);
+            let mut menu = Menu::new("Add effect menu").opened_by(&button, Trigger::Click);
+            if tab {
+                menu = menu.tab_of(&button);
+            }
+            menu.pick(ui, &[Entry::new(1_u8, "Fill"), Entry::new(2, "Levels")]);
+        });
+        fixture.root_value(PopupLook::Tool);
+        if tab {
+            fixture.root_value(ActiveLook::Tab);
+        }
+        fixture.settle();
+        let button = fixture.by_label("Add effect").expect("the button");
+        fixture.click(&button);
+        fixture.settle();
+        (fixture.by_label("Add effect").expect("the button").rect, menu_rect(&fixture).expect("the menu is open"))
+    };
+    let (button, menu) = rects(true);
+    assert!(menu.top() < button.bottom() && menu.top() > button.center().y, "{menu:?} over the foot of {button:?}");
+    assert!((menu.left() - button.left()).abs() < 1.0, "{menu:?} starts with {button:?}");
+    let (button, menu) = rects(false);
+    assert!(menu.top() >= button.bottom(), "{menu:?} stands clear of {button:?}");
 }

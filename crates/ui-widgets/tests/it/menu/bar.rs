@@ -6,9 +6,9 @@ use std::rc::Rc;
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::menu::MenuItem;
 use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
+use craft_ui::menu::{BarMenuWidth, MenuItem};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Key, Modifiers};
@@ -1473,4 +1473,20 @@ fn after_alt_tab_a_lone_alt_focuses_the_bar_only_where_alt_reaches_it() {
         let on_bar = fixture.focused_stop().is_some_and(|(id, _)| id != layer);
         assert_eq!(on_bar, alt_keys, "alt_keys {alt_keys}: the next lone Alt focuses the bar only where Alt reaches it");
     }
+}
+
+/// An app may hold its bar's menus to a least width of their own (`BarMenuWidth`), so a short menu's shortcuts stand
+/// clear of its labels.
+#[trial]
+fn a_bars_menus_take_the_least_width_the_app_gives_them() {
+    let width = |least: u16| {
+        let mut rig = rig(Direction::Ltr);
+        rig.fixture.root_value(BarMenuWidth(least));
+        rig.fixture.settle();
+        let edit = rig.fixture.by_label("Edit").expect("the Edit title");
+        rig.fixture.click(&edit);
+        rig.fixture.settle();
+        rig.fixture.by_label("Cut").expect("the open menu's row").rect.width()
+    };
+    assert!(width(400) > width(0) + 50.0, "the rows fill the wider menu");
 }

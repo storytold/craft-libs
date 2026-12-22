@@ -32,7 +32,7 @@ pub use zoom_field::{InvalidZoom, ZoomField, ZoomFieldOutput, ZoomScale};
 
 use crate::contract::Bind;
 use crate::primitives::TextKey;
-use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook, UiTokens};
 use craft_behavior::{Insets, Metrics, PartKey};
 use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
@@ -57,6 +57,9 @@ pub struct FieldStyle {
     button: f32,
 }
 
+/// Before the glyph of a picker's search field, in points.
+const PICKER_GLYPH_PAD: f32 = 6.5;
+
 /// The space above the first and below the last of the lines of a multi-line text in a field of `metrics`, its lines
 /// `line` high: that of a single line in its control, so a box of `n` lines shows them whole.
 pub(crate) fn lines_inset(metrics: &Metrics, line: f32) -> f32 {
@@ -79,6 +82,27 @@ impl FieldStyle {
         let off = cx.color(cx.tokens.color.text.disabled);
         let glyph = IconLook::new(control.icon, Stateful::new(ink).off(States::new(ink, ink, ink, off)));
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
+    }
+
+    /// The style of the search field that heads a picker's popup ([`PopupLook::Picker`]): it holds the focus from the
+    /// moment the popup opens, so its edge stays quiet and the caret alone shows it. High contrast keeps the focus edge.
+    pub(crate) fn picker_head(mut self, cx: &StyleCx<'_>) -> FieldStyle {
+        if cx.contrast() != craft_theme::Contrast::High {
+            let edge = Stateful::new(cx.color(cx.tokens.color.line.control_edge));
+            self.surface = self.surface.border(edge, cx.tokens.stroke.thin);
+        }
+        self.surface = self.surface.radius(UiTokens::corner((cx.tokens.shape.radius.window - 1.0).max(0.0)));
+        self.metrics = self.metrics.padding(Insets::horizontal(PICKER_GLYPH_PAD)).gap(PICKER_GLYPH_PAD - cx.tokens.stroke.thin);
+        self.glyph.side = cx.tokens.size.icon.glyph_md + cx.tokens.stroke.thin;
+        self.glyph.color = Stateful::new(cx.color(cx.tokens.color.text.muted));
+        self
+    }
+
+    /// The style with `more` points between the text and its adornments.
+    #[must_use]
+    pub(crate) fn more_gap(mut self, more: f32) -> FieldStyle {
+        self.metrics = self.metrics.gap(self.metrics.gap + more);
+        self
     }
 
     /// The style with its glyph adornments `side` points square: a select's mark at the icon size.

@@ -11,7 +11,7 @@ use crate::contract::{
 };
 use crate::primitives::{Completer, IconSpec, LineBreaks, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{EnvView, Label, Message};
-use crate::style::{FieldLook, Span, TypeRole};
+use crate::style::{FieldLook, PopupLook, Span, TypeRole};
 use craft_behavior::{Codec, EditEvent, Granularity, IconId, Insets, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
 use smallvec::SmallVec;
@@ -65,6 +65,7 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     #[prop]
     pub(super) empty: Option<C::Value>,
     /// The search form: a clear part while there is text, and Escape clears the text.
+    #[style_key]
     search: bool,
     /// Whether a search field shows its clear button while there is text. Off, the field is a plain integrated one
     /// (a find bar's): Escape still clears it.
@@ -589,6 +590,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             FieldLook::Quiet => style.surface = cx.quiet_field(),
             FieldLook::Inline => style = style.look(cx, FieldLook::Inline),
             _ => {}
+        }
+        if key.search && cx.env::<PopupLook>() == PopupLook::Picker {
+            style = style.picker_head(cx);
         }
         style
     }

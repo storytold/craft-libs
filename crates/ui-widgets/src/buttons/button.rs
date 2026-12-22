@@ -15,7 +15,7 @@ use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, Pres
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
-    Rgba, Stateful, Variant,
+    Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Color32, Rect, Response, Vec2};
@@ -34,6 +34,12 @@ const SIDE_MENU_HOVER_ALPHA: u8 = 26;
 const SIDE_MENU_SHOWN_ALPHA: u8 = 46;
 /// A disabled page's name and icon: the ink at a little under half.
 const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
+
+/// The room beside an outlined button's label, in points.
+const OUTLINED_SIDE: f32 = 11.0;
+
+/// The extra room over an outlined button's text, in points, which sets it level with the labels beside the button.
+const OUTLINED_DROP: f32 = 1.0;
 
 /// The style of a push button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -260,6 +266,11 @@ pub struct Button<'a> {
     #[style_key]
     #[prop(flag)]
     tight: bool,
+    /// Disabled, the button keeps its enabled look: for an action of something read-only that says so itself (a
+    /// built-in preset under a lock). It still reads as disabled to assistive technology and takes no press.
+    #[style_key]
+    #[prop(flag)]
+    read_only_look: bool,
     /// The button holds the pointer while it is held (a pad that moves something as it is dragged): the pointer is
     /// hidden, a drag past the window edge keeps reporting motion (`ButtonOutput::drag_delta`), the wheel turned during
     /// the press reaches the button (`ButtonOutput::wheel`), and the pointer comes back where the press began.
@@ -296,6 +307,7 @@ impl<'a> Button<'a> {
             ink: TextInk::Normal,
             frame: super::ButtonFrame::Face,
             tight: false,
+            read_only_look: false,
             holds_pointer: false,
             default_ring: super::DefaultRing::WhileFocused,
         }
@@ -507,9 +519,19 @@ impl Component for Button<'_> {
             surface.inner = None;
             style.surface = surface;
             let (ink, off) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.disabled));
-            let look = Stateful::new(ink).off(craft_theme::States::new(ink, ink, ink, off));
+            let look = Stateful::new(ink).off(States::new(ink, ink, ink, off));
             style.text.color = look.clone();
             style.icon.color = look;
+        }
+        if key.frame == super::ButtonFrame::Outlined && cx.variant == neutral && key.arrangement == Arrangement::Inline {
+            let (colors, ink) = (&cx.tokens.color, cx.ink(Ink::OnPanel));
+            style.surface = cx.outlined();
+            let look = Stateful::new(ink).off(States::new(ink, ink, ink, cx.color(colors.text.disabled)));
+            (style.text.color, style.icon.color) = (look.clone(), look);
+            style.text.role = TypeRole::Body;
+            (style.metrics.padding.start, style.metrics.padding.end) = (OUTLINED_SIDE, OUTLINED_SIDE);
+            style.metrics.padding.top += OUTLINED_DROP;
+            style.metrics.min_size.y = style.metrics.min_size.y.max(cx.tokens.size.control.md + cx.tokens.stroke.thin);
         }
         // A set-aside item's label (and its icons, which read with it) in the shared text ink, in every enabled state;
         // disabled keeps the variant's disabled ink.
@@ -519,7 +541,7 @@ impl Component for Button<'_> {
         if key.ink != TextInk::Normal {
             let muted = if dropdown {
                 let muted = cx.color(cx.tokens.color.text.muted);
-                craft_theme::States::new(muted, muted, muted, muted)
+                States::new(muted, muted, muted, muted)
             } else {
                 cx.variant_look().muted.off
             };
@@ -542,6 +564,14 @@ impl Component for Button<'_> {
             style.icon.color = set_aside(&style.icon.color);
         }
         style.surface = face::default_ring(cx, style.surface, key.default_ring, key.frame);
+        if key.read_only_look {
+            style.surface.fill.off.disabled = style.surface.fill.off.rest;
+            if let Some(edge) = &mut style.surface.border {
+                edge.off.disabled = edge.off.rest;
+            }
+            style.text.color.off.disabled = style.text.color.off.rest;
+            style.icon.color.off.disabled = style.icon.color.off.rest;
+        }
         style
     }
 
