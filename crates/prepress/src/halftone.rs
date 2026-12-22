@@ -13,20 +13,24 @@
 //!
 //! A cell has few pixels. Where cells line up with the pixel grid they would all ink the same
 //! ones, and a tint would round to the levels one cell can show. That happens at multiples of 90°
-//! when a cell is a whole number of pixels, and at 45° when it is a multiple of 1/√2 pixels. So
-//! each cell is moved along and across the screen angle by up to half the width a pixel has in
-//! that direction (half a pixel at 90°, 0.71 pixels at 45°), by amounts that depend only on its
-//! place in the screen, and tints average out over many cells. Rows of lines move as a whole, to
-//! keep the lines straight, and by up to half a pixel at any angle.
+//! when a cell is a whole number of pixels, at 45° when it is a multiple of 1/√2 pixels, and at
+//! angles such as 26.57° and 18.43° when it is a multiple of 1/√5 or 1/√10 pixels. So each cell is
+//! moved along and across the screen angle by up to half the width a pixel has in that direction
+//! (half a pixel at 90°, 0.71 pixels at 45°), by amounts that depend only on its place in the
+//! screen, and tints average out over many cells. Rows of lines move as a whole, to keep the lines
+//! straight, and by up to half a pixel at any angle.
 //!
-//! Measured for tints from 10 to 90%, in points of ink:
+//! The largest errors measured over every tint from 10 to 90%, in points of ink:
 //!
 //! - 75 lpi at 600 dpi and 90° (8 pixels a cell), over 480 × 480 pixels: round and square dots are
-//!   within 0.1, against 10.7 and 16.6 if the cells stayed put. Lines are within 1.7, and within
-//!   0.2 over 2400 × 2400 pixels.
-//! - 45° with cells of 12/√2 pixels, over 480 × 480 pixels: round and square dots are within 0.1,
-//!   against 15.1 and 14.5. Lines are within 0.7, and within 1.1 over 2400 × 2400 pixels.
-//! - Upright lines at 8 pixels a cell: strips 8 lines wide differ by up to 7.8 from each other, as
+//!   within 0.2, against 10.7 and 20.1 if the cells stayed put. Lines are within 2.2, and within
+//!   0.5 over 2400 × 2400 pixels.
+//! - 45° with cells of 12/√2 pixels, over 480 × 480 pixels: round and square dots are within 0.2,
+//!   against 15.1 and 14.9. Lines are within 1.8, and within 2.0 over 2400 × 2400 pixels.
+//! - Cells that line up at an angle other than multiples of 45° keep some error, over 480 × 480 and
+//!   2400 × 2400 pixels alike: dots are up to 2.3 off at 2 to 3 pixels a cell (round, 26.57°, √5
+//!   pixels) and up to 1.5 at 3 to 4 (square, 18.43°, √10 pixels).
+//! - Upright lines at 8 pixels a cell: strips 8 lines wide differ by up to 9.4 from each other, as
 //!   each line is a whole number of pixels thick.
 
 use std::f64::consts::TAU;
@@ -96,6 +100,8 @@ impl DotShape {
         // Dots move over a pixel's width along the axes, because that is a whole number of the
         // steps pixels make there at 0°, 45° and 90°, where cells can line up with them. The side
         // of a pixel is 1.41 steps at 45°, and moving over that favours some tints for good.
+        // Neither is a whole number of steps at the other angles where cells can line up, so a small
+        // error stays there.
         let (along, across, range) = if self == Self::Line { (0.0, 0.0, pixel) } else { (j * ALONG_STEP, i * ACROSS_STEP, width) };
         // Squared, because multiples of the cell's own number fall into step with some cell sizes.
         let by = |spread: f64| (spread - spread.floor() - 0.5) * range;
