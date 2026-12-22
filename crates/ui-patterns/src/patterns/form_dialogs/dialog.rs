@@ -1097,7 +1097,12 @@ fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: 
     for event in shown.picker {
         match event {
             PresetEvent::Rename { key, text, .. } if !presets.built_in.contains(&key) => {
-                events.push(NamedPresetEvent::Rename { key, text });
+                let name = text.to_lowercase();
+                let used = presets.built_in.iter().any(|built_in| built_in.to_lowercase() == name)
+                    || presets.rows.iter().any(|row| row.key != key && row.label.to_lowercase() == name);
+                if !used {
+                    events.push(NamedPresetEvent::Rename { key, text });
+                }
             }
             PresetEvent::Delete(key) if !presets.built_in.contains(&key) => {
                 events.push(NamedPresetEvent::Delete(key));
