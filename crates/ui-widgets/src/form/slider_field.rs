@@ -7,6 +7,7 @@ use crate::contract::{
     Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
     PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
+use crate::primitives::TextRun;
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::{FocusRequest, is_focused};
@@ -191,11 +192,15 @@ pub struct SliderField<'a> {
     /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
     /// own decimals. A set `step` is in `lengths.stored`: the field steps by it converted to `lengths.shown` and snaps
     /// typed values to it unless `typed_decimals` is set; without a `step` the field keeps the shown unit's own step.
-    /// `typed_decimals` then has no other effect, and `field_decimals` and `unit_kind` have none. A `number_codec` reads and
+    /// `typed_decimals` then has no other effect; `typing_decimals` sets an explicit shown-unit typing precision.
+    /// `field_decimals` and `unit_kind` have none. A `number_codec` reads and
     /// writes the field's text in `lengths.shown`, and `scrub_step` is a rate in `lengths.shown`. A `key_policy`
     /// amount is in `lengths.stored`.
     #[prop]
     lengths: Option<LengthUnits>,
+    /// The number field's text precision, independent of its native steps and scrubs. Length values use the shown unit.
+    #[prop]
+    typing_decimals: Option<usize>,
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
     #[prop(into)]
     unit: Option<Label>,
@@ -344,6 +349,7 @@ impl<'a> SliderField<'a> {
             pointer_model_step: None,
             unit_kind: None,
             lengths: None,
+            typing_decimals: None,
             unit: None,
             unit_placement: UnitPlacement::Inside,
             fill: SliderFill::Start,
@@ -430,6 +436,7 @@ impl<'a> SliderField<'a> {
             pointer_model_step: self.pointer_model_step,
             unit_kind: self.unit_kind,
             lengths: self.lengths,
+            typing_decimals: self.typing_decimals,
             unit: self.unit.clone(),
             unit_placement: self.unit_placement,
             fill: self.fill,
@@ -484,6 +491,7 @@ struct Look {
     pointer_model_step: Option<f64>,
     unit_kind: Option<UnitKind>,
     lengths: Option<LengthUnits>,
+    typing_decimals: Option<usize>,
     unit: Option<Label>,
     unit_placement: UnitPlacement,
     fill: SliderFill,
@@ -576,7 +584,7 @@ impl Look {
         // The slider reads the decimals the field shows. A field with a codec, fixed decimals, a length or exact floats
         // does not show the typed ones, so its slider keeps the step's.
         let shows_typed = self.number_codec.is_none() && self.field_decimals == FieldDecimals::Look && self.lengths.is_none() && !self.round_trip_f32;
-        let slider = match self.typed_decimals.filter(|_| shows_typed) {
+        let slider = match self.typing_decimals.or(self.typed_decimals).filter(|_| shows_typed) {
             Some(decimals) => slider.text_decimals(decimals.min(12)),
             None => slider,
         };
@@ -652,6 +660,8 @@ impl Look {
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
+        let whole = !self.round_trip_f32 && typed_decimals == Some(0) && self.typing_decimals.unwrap_or(0) == 0;
+        let field = if whole { field.whole_scalar_values() } else { field };
         // Fixed decimals win over the most decimals and over the percent look.
         let shown = match self.field_decimals {
             FieldDecimals::Look | FieldDecimals::AtMost(_) => None,
@@ -703,6 +713,10 @@ impl Look {
         };
         let field = match &self.unit {
             Some(unit) => field.unit(unit.clone()),
+            None => field,
+        };
+        let field = match self.typing_decimals {
+            Some(places) => field.typing_decimals(places).snap_typed(false),
             None => field,
         };
         if self.blank { field.unit_placement(UnitPlacement::After) } else { field }
@@ -777,7 +791,21 @@ impl Component for SliderField<'_> {
         self.field_size = field;
         match self.layout {
             SliderFieldLayout::Inline => Vec2::new(slider.x + cx.style.inline_gap + field.x, slider.y.max(field.y)),
-            SliderFieldLayout::Stacked => Vec2::new(slider.x.max(cx.style.width), cx.style.row.max(field.y) + cx.gap() + slider.y),
+            SliderFieldLayout::Stacked => {
+                // At its least the line holds the caption and the number field, over a slider at its least. Offered
+                // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
+                // its least, so the slider ends inside its container instead of past its edge.
+                let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x;
+                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
+                let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);
+                let ideal = slider.x.max(cx.style.width).max(least);
+                let width = match (cx.proposal, cx.room) {
+                    (Proposal::Min, _) => least,
+                    (_, Some(room)) if room.is_finite() => ideal.min(room).max(least),
+                    _ => ideal,
+                };
+                Vec2::new(width, cx.style.row.max(field.y) + cx.gap() + slider.y)
+            }
         }
     }
 
