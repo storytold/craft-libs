@@ -241,6 +241,10 @@ mod tests {
         // reads as ફ઼તળ, not as ફળ without its nukta.
         let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\nICONV 1\nICONV x ત\n", "1\nફળ\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "ફ\u{0ABC}xળ"));
+        // A part with a quote is trimmed, as the whole word is.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "3\nઘર\nગામ\nઆજ\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "ઘર-'ગામ"));
+        assert!(is_correct_with(&d, "અાજ-'ઘર"));
     }
 
     #[test]
