@@ -75,6 +75,43 @@ fn process_channel_delete_uses_the_clicked_or_dragged_row() {
     assert_eq!(deleted(&events), [GREEN], "the drop deletes the grabbed row, even with the composite targeted");
 }
 
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose Delete Channel would delete that channel (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let (mut fixture, events) = panel(&[RGB, GREEN, BLUE], true);
+    context(&mut fixture, "Green");
+    assert!(fixture.by_label("Delete Channel").is_some(), "the Green row's menu opened");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Delete Channel").is_none(), "Escape closed it");
+
+    let blue = fixture.by_label("Blue").expect("the Blue row").center();
+    let moved = blue + Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(blue)]);
+    fixture.frame(vec![pointer::secondary(blue, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its Delete Channel must not reach the Green row.
+    if let Some(delete) = fixture.by_label("Delete Channel") {
+        fixture.click(&delete).idle(2);
+    }
+    assert!(!deleted(&events).contains(&GREEN), "the row right-clicked before is not deleted");
+}
+
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
+#[trial]
+fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
+    let (mut fixture, events) = panel(&[RGB, GREEN, BLUE], true);
+    // The lower row first: the menu hangs down from the pointer and leaves the upper row free.
+    context(&mut fixture, "Blue");
+    context(&mut fixture, "Green");
+    let delete = fixture.by_label("Delete Channel").expect("the second row's menu opened");
+    fixture.click(&delete).idle(2);
+    assert_eq!(deleted(&events), [GREEN], "the pick acts on the row right-clicked last");
+}
+
 #[trial]
 fn process_channel_delete_from_the_keyboard_and_footer_requires_one_target() {
     let (mut single, events) = panel(&[GREEN], true);

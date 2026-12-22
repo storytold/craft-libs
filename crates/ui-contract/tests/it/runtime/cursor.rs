@@ -58,6 +58,24 @@ fn painted(frames: &mut Frames, cursor: PaintedCursor) -> Seen {
     frame(frames, &[(Cursor::Painted(cursor), CursorPriority::Tool)])
 }
 
+/// Child document windows have their own OS cursor image and do not borrow the root's last look.
+#[trial]
+fn child_windows_send_their_own_cursor_images() {
+    let mut frames = frames(linux().os(Os::Mac), 2.0);
+    let root = painted(&mut frames, PaintedCursor::anchor_selection(false));
+    let root = root.image.expect("the root sends an image");
+    let child_id = ViewportId::from_hash_of("detached document");
+    let child = frame_in(&mut frames, child_id, &[(Cursor::Painted(PaintedCursor::anchor_selection(true)), CursorPriority::Tool)]);
+    let child_image = child.image.expect("a child document sends its own image");
+    assert_eq!(child.shapes, 0, "the OS cursor image is not also painted in the document");
+    assert_ne!(root.rgba, child_image.rgba, "the child shows its selected-anchor look");
+    let root_again = painted(&mut frames, PaintedCursor::anchor_selection(false));
+    assert_eq!(root_again.image.expect("the root still sends its own image").rgba, root.rgba);
+    let system = frame_in(&mut frames, child_id, &[(Cursor::System(CursorIcon::Text), CursorPriority::Tool)]);
+    assert!(system.image.is_none(), "a system cursor clears the child's previous custom image");
+    assert_eq!(system.icon, egui::CursorIcon::Text);
+}
+
 fn alpha(image: &CustomCursorImage, x: u16, y: u16) -> u8 {
     image.rgba[(usize::from(y) * usize::from(image.size[0]) + usize::from(x)) * 4 + 3]
 }
@@ -109,16 +127,17 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     let whole = painted(&mut frames_mac, PaintedCursor::circle(300.0));
     assert!(whole.image.expect("macOS takes large images").size[0] > 600 && whole.shapes == 0);
 
-    // Only the root window takes an image: the framework's other windows are egui's immediate viewports, which drop
-    // it, so a child window paints its pointer.
+    // Native child windows take the same image at the same scale instead of painting a second pointer.
     let mut frames_child = frames(linux(), 1.0);
-    painted(&mut frames_child, PaintedCursor::circle(20.0));
+    let root = painted(&mut frames_child, PaintedCursor::circle(20.0));
     let child = frame_in(
         &mut frames_child,
         ViewportId::from_hash_of("child window"),
         &[(Cursor::Painted(PaintedCursor::circle(20.0)), CursorPriority::Tool)],
     );
-    assert!(child.image.is_none() && child.shapes > 0 && child.icon == egui::CursorIcon::None, "a child window paints its pointer");
+    assert_eq!(child.image.expect("the child window takes its image").rgba, root.image.expect("the root image").rgba);
+    assert_eq!(child.shapes, 0, "the child does not also paint the OS cursor image");
+    assert_eq!(child.icon, egui::CursorIcon::Crosshair);
 
     // Every pointer the overlay host draws has an image, apart from the badged system cursor (the OS draws its arrow)
     // and the hidden pointer.
@@ -147,6 +166,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::arrow(false),
         PaintedCursor::arrow(true),
         PaintedCursor::BlackArrow,
+        PaintedCursor::badged_arrow(CursorBadge::Target),
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("paint_bucket")),
@@ -597,6 +617,75 @@ fn the_black_arrow_stays_black_under_a_light_cursor_theme() {
     assert!(count(&black, false) > 0, "the black arrow's edge is white");
     assert!(count(&themed, false) > count(&themed, true), "the plain arrow takes the theme's white cursor colour");
     assert_eq!((black.size, black.hotspot), (themed.size, themed.hotspot), "the same arrow, tip on the same hotspot");
+}
+
+/// The badged arrow is the black arrow with a mark of its own beside it: the arrow's pixels are the black arrow's, and
+/// the mark has a black core and a white edge, under a white and a tinted cursor colour, in the themed and the
+/// monochrome look, at both sizes (photocraft#12587).
+#[trial]
+fn the_badged_arrow_and_its_mark_are_black_edged_in_white_in_every_theme() {
+    use craft_ui::primitives::DrawingCursorLook;
+    use craft_ui::runtime::cursor::ToolCursorSize;
+    for light in [true, false] {
+        for look in [DrawingCursorLook::Themed, DrawingCursorLook::Monochrome] {
+            for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+                let mut frames = frames(linux(), 2.0);
+                let mut root = RootEnv::new().library_theme(tinted_theme(light)).mode(ModeChoice::Dark);
+                root.values.set(look);
+                root.values.set(size);
+                frames.root(root);
+                frames.frame(Vec::new(), |_| {});
+                let arrow = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+                let badged = painted(&mut frames, PaintedCursor::badged_arrow(CursorBadge::Target)).image.unwrap();
+                let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+                let (mut dark, mut white) = (0, 0);
+                for y in 0..i32::from(badged.size[1]) {
+                    for x in 0..i32::from(badged.size[0]) {
+                        let p = pixel(&badged, x, y);
+                        // The images centre on the hotspot, so a pixel of one is found in the other by its offset from it.
+                        let (px, py) = (x - bx + ax, y - by + ay);
+                        let inside = (0..i32::from(arrow.size[0])).contains(&px) && (0..i32::from(arrow.size[1])).contains(&py);
+                        let plain = if inside { pixel(&arrow, px, py) } else { [0; 4] };
+                        if plain[3] > 0 {
+                            assert_eq!(p, plain, "{light} {look:?} {size:?}: the mark covers the arrow at ({x}, {y})");
+                        } else if p[3] > 200 {
+                            assert!(p[0] == p[1] && p[1] == p[2], "{light} {look:?} {size:?}: a tinted pixel {p:?}");
+                            dark += usize::from(p[0] < 60);
+                            white += usize::from(p[0] > 225);
+                        }
+                    }
+                }
+                // The outline runs along both sides of the lines, so it covers more than they do.
+                assert!(dark > 0 && white > dark, "{light} {look:?} {size:?}: {dark} black and {white} white pixels in the mark");
+            }
+        }
+    }
+}
+
+/// No mark covers the arrow it rides beside, a wide one or one drawn in a thick theme stroke included.
+#[trial]
+fn no_mark_covers_the_arrow_it_rides_beside() {
+    use craft_theme::SizeValue;
+    for thin in [1.0, 2.0] {
+        let mut frames = frames(linux(), 2.0);
+        let mut root = RootEnv::new();
+        Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), SizeValue::Number(thin));
+        frames.root(root);
+        frames.frame(Vec::new(), |_| {});
+        let arrow = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+        for badge in [CursorBadge::Scissors, CursorBadge::Target, CursorBadge::Copy, CursorBadge::NotAllowed, CursorBadge::Count(CountMark::Add)] {
+            let badged = painted(&mut frames, PaintedCursor::badged_arrow(badge)).image.unwrap();
+            let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+            for y in 0..i32::from(arrow.size[1]) {
+                for x in 0..i32::from(arrow.size[0]) {
+                    let plain = pixel(&arrow, x, y);
+                    if plain[3] == 255 {
+                        assert_eq!(pixel(&badged, x - ax + bx, y - ay + by), plain, "{badge:?}, stroke {thin}: covers the arrow at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// An unchanged pointer hands the window the same image, so the integration uploads it to the OS once; a new size or

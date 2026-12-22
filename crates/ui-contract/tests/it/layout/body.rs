@@ -59,6 +59,38 @@ fn grid_places_children_row_major_with_shared_column_widths() {
     assert!((rtl[0].max.x - region.max.x).abs() < 1.0);
 }
 
+static EVEN: [ColumnWidth; 6] = [ColumnWidth::Even; 6];
+
+/// A content-sized panel holding a grid of six `Even` columns whose cells differ in width (a row of parameter cells
+/// with captions of different lengths): the columns come out as wide as the widest cell, and the panel is wide enough
+/// for all of them, so the last column is not cut.
+#[trial]
+fn even_columns_come_out_equal_and_a_content_sized_panel_holds_them_all() {
+    const WIDTHS: [f32; 6] = [30.0, 80.0, 50.0, 120.0, 40.0, 60.0];
+    let seen: Rc<[RefCell<Seen>; 6]> = Rc::new(Default::default());
+    let window = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown_seen, shown_window) = (Rc::clone(&seen), Rc::clone(&window));
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = Panel::new().id_salt("window").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::grid(&EVEN)).id_salt("grid").show(ui, |ui, _| {
+                for (i, width) in WIDTHS.iter().enumerate() {
+                    Probe::new(&shown_seen[i]).size(Vec2::new(*width, LINE)).id_salt(("cell", i)).show(ui);
+                }
+            });
+        });
+        shown_window.set(shown.output.rect);
+    });
+    fixture.room(Vec2::new(1200.0, 400.0)).settle();
+    let cells: Vec<Rect> = seen.iter().map(|seen| seen.borrow().rect).collect();
+    let (window, widest) = (window.get(), WIDTHS.iter().copied().fold(0.0, f32::max));
+    let dump = format!("window {window:?}, cells {cells:?}");
+    let steps: Vec<f32> = cells.windows(2).map(|pair| pair[1].min.x - pair[0].min.x).collect();
+    assert!(steps.iter().all(|step| (step - steps[0]).abs() < SLACK), "the columns are as wide as each other: {dump}");
+    assert!(steps[0] >= widest - SLACK, "each column is at least as wide as the widest cell: {dump}");
+    assert!(window.max.x >= cells[5].min.x + widest - SLACK, "the panel holds the last column at the common width: {dump}");
+    assert!(cells.iter().all(|cell| window.contains_rect(*cell)), "every cell is inside the panel: {dump}");
+}
+
 /// The length of the text a `Wrap` lays out, its longest word and its line height.
 const TEXT: f32 = 240.0;
 const WORD: f32 = 60.0;

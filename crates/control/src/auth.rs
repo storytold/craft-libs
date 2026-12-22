@@ -381,9 +381,8 @@ fn create_new_file(path: &Path, contents: &[u8]) -> Result<()> {
     f.sync_all()
 }
 
-/// How long creating the token file may take on Windows (#6145). It runs PowerShell;
-/// on some computers a new process is left suspended (security software holding it), and waiting
-/// on it without a limit froze the app.
+/// How long creating the token file may take on Windows (#6145), where a folder on a network drive
+/// or security software can hold it up. Waiting on it without a limit froze the app.
 #[cfg(windows)]
 const CREATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -420,12 +419,12 @@ fn not_waited_for(path: &Path, contents: &[u8], custom_folder: bool) -> Result<(
 /// (`.<name>.<process id>.<count>.tmp`), and the file takes the name `path` only once `private`
 /// has finished, so `path` never holds a file that is still being written: with `replace` by a
 /// rename that replaces a file another launch put there meanwhile, otherwise by [`place_new`],
-/// which leaves that file and fails. When `private` fails with [`ErrorKind::TimedOut`] (a tool
-/// `craft_platform::owner_only` ended after its own limit), [`not_waited_for`] gives the result.
+/// which leaves that file and fails. When `private` fails with [`ErrorKind::TimedOut`] (a network
+/// drive that gave up), [`not_waited_for`] gives the result.
 /// When the thread hasn't finished in time, [`not_waited_for`] gives the result, the thread removes its
 /// file whenever it does finish, and `stuck` counts it until then. While `stuck` counts any
-/// thread, no other thread is started and [`not_waited_for`] answers at once, so a computer that
-/// leaves new processes suspended holds at most the threads that were started together. The
+/// thread, no other thread is started and [`not_waited_for`] answers at once, so a drive that
+/// doesn't answer holds at most the threads that were started together. The
 /// thread's handle is returned for tests.
 #[cfg(any(windows, test))]
 fn create_within(
@@ -483,7 +482,7 @@ fn create_within(
         }
     };
     let placed = match made {
-        // `owner_only` ended a tool that ran out of its own time: the same as not waiting.
+        // The create ran out of time by itself: the same as not waiting.
         Err(e) if e.kind() == ErrorKind::TimedOut => not_waited_for(path, contents, custom_folder),
         made => made.and_then(|()| if replace { std::fs::rename(&staged, path) } else { place_new(&staged, path) }),
     };

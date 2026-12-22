@@ -1,5 +1,8 @@
 """Black-box probe harness: build one-frame Bink files and decode them with ffmpeg."""
 import struct, subprocess, os, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from localpath import local_path
 
 def sample_path():
     """The sample the probes are built on: a 180x139 revision-i file whose frames 0 and 1 are black (BINK_PROBE_SAMPLE)."""
@@ -54,7 +57,9 @@ def planes(yuv, w, h, i=0):
     return f[:w * h], f[w * h:w * h + cw * ch], f[w * h + cw * ch:]
 
 if __name__ == '__main__':
-    f = parse(sys.argv[1]); w, h = f['w'], f['h']
+    base = Path.cwd().resolve(); path = Path(sys.argv[1]).resolve()
+    if not path.is_relative_to(base): raise SystemExit('%s is outside the working directory %s' % (sys.argv[1], base))
+    f = parse(path); w, h = f['w'], f['h']
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     ref, err = decode(f['d'])
     pk = [video_packet(f, i) for i in range(n)]

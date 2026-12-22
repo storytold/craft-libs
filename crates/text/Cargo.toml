@@ -8,6 +8,9 @@ rust-version.workspace = true
 description = "Text processing below the Craft composer: line breaking, bidi and segmentation (hyphenation is craft-proof's)"
 autotests = false
 
+[package.metadata.craft]
+reads = ["crates/ui-contract/fonts/inter/Inter-Regular.ttf"]
+
 [lib]
 # The lib's test target is the crate's one test executable: its trials and, with `screen-testing`, the
 # screen tests in tests/it.
