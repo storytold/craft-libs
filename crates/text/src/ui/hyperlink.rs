@@ -472,6 +472,7 @@ impl HyperlinkDialog {
         let dialog = Dialog::new(title)
             .button_place(ButtonPlace::Side)
             .buttons(buttons)
+            .close_on_enter(true)
             .initial_focus(Initial::Default)
             .opened(Bind::bound(open))
             .refusal(|| refused.as_ref().filter(|(_, answer)| current.borrow().as_ref() == Some(answer)).map(|(reason, _)| reason.clone()))
