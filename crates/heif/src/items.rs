@@ -111,15 +111,16 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
         let size = be32(head, start)?;
         let kind = head.get(start.checked_add(4)?..start.checked_add(8)?)?;
         // (the box's length, and that of its header: 16 bytes when the length is the 64-bit one)
-        let (len, header) = match size {
+        let (len, header): (u64, u64) = match size {
             // a box of unknown size runs to the end of the file: nothing after it is a box
             0 => return (kind == b"meta").then_some((at, u64::MAX)),
             1 => (be64(head, start.checked_add(8)?)?, 16),
             n => (u64::from(n), 8),
         };
         // a box shorter than its header is no box: stepping over it would read the next header
-        // from inside this one, and find a `meta` that a whole-file read does not
-        if len < header {
+        // from inside this one, and find a `meta` that a whole-file read does not (the 16-byte
+        // extended type of a `uuid` box is part of its header)
+        if len < if kind == b"uuid" { header.saturating_add(16) } else { header } {
             return None;
         }
         let end = at.checked_add(len)?;
@@ -134,9 +135,10 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
 /// The byte ranges of the file that hold the photo's EXIF items, in the order [`read`] tries them,
 /// once `bytes` holds the file's `ftyp` and `meta` boxes (the rest may be absent: zeros). An item
 /// stored in the `meta` box's own `idat`, built from other items or kept in another file adds no
-/// range ([`read`] needs none for it), and neither does one with an extent that starts past the end
-/// of `bytes` ([`read`] can't read it from the whole file either). A range whose length the file
-/// leaves open runs to the end of `bytes`. Every range has `start <= end <= bytes.len()`.
+/// range ([`read`] needs none for it), and neither does one [`read`] can't take from the whole file
+/// either: a protected item, one of more than [`MAX_ITEM`] bytes, and one with an extent that runs
+/// past the end of `bytes`. A range whose length the file leaves open runs to the end of `bytes`.
+/// Every range has `start <= end <= bytes.len()`.
 ///
 /// `None` when the items in this file take more than [`MAX_EXIF_RANGES`] extents in all: the
 /// ranges would leave out an item [`read`] may pick, so the whole file is what to read then.
@@ -145,22 +147,23 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
 pub fn exif_ranges(bytes: &[u8]) -> Option<Vec<(u64, u64)>> {
     let Some(c) = Container::read(bytes, MAX_CANDIDATES) else { return Some(Vec::new()) };
     let Some(iloc) = &c.iloc else { return Some(Vec::new()) };
-    let mut order: Vec<(u8, usize)> =
-        c.items.iter().enumerate().filter(|(_, it)| it.kind == Kind::Exif).filter_map(|(i, it)| Some((it.rank(c.primary.is_some())?, i))).collect();
+    let mut order: Vec<(u8, usize)> = c
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.kind == Kind::Exif && !it.protected)
+        .filter_map(|(i, it)| Some((it.rank(c.primary.is_some())?, i)))
+        .collect();
     order.sort_by_key(|&(rank, _)| rank);
     let mut out = Vec::new();
     for (_, i) in order {
         let Some(Some(place)) = c.places.get(i) else { continue };
-        // (an item in `idat` or in another file takes none of the budget: it has no range here)
-        if place.data_reference != 0 || place.method != 0 {
-            continue;
-        }
-        if place.extents > MAX_EXIF_RANGES.saturating_sub(out.len()) {
+        // (an item with no bytes to read from this file takes none of the budget)
+        let Some(ranges) = iloc.file_ranges(place, bytes.len() as u64) else { continue };
+        if ranges.len() > MAX_EXIF_RANGES.saturating_sub(out.len()) {
             return None;
         }
-        if let Some(ranges) = iloc.file_ranges(place, bytes.len() as u64) {
-            out.extend(ranges);
-        }
+        out.extend(ranges);
     }
     Some(out)
 }
@@ -355,6 +358,9 @@ impl<'a> Container<'a> {
         // A complete file without an item `meta` has no item catalog (e.g. a sequence).
         let Some(meta) = top.iter().find(|b| &b.kind == b"meta") else { return Some(c) };
         c.has_meta = true;
+        // (its own budget: what follows `meta` in the file, which a sparse read leaves out, must
+        // not change what is read inside it)
+        let mut budget = MAX_BOXES;
         // `meta` is a full box: version and flags, then the boxes inside it.
         let first = meta.body.saturating_add(4);
         let inside = boxes(bytes, first, meta.end, &mut budget);
@@ -710,14 +716,14 @@ impl<'a> Iloc<'a> {
 
     /// Where an item stored in this file (construction method 0) lies: one `[start, end)` per
     /// extent, a length of 0 running to `file_len`, each with `start <= end <= file_len`. `None`
-    /// for an item kept elsewhere, and for one with an extent that starts past `file_len`: no
-    /// reader gets that item's bytes from this file.
+    /// for an item [`Iloc::gather`] gives no bytes of, at a limit of [`MAX_ITEM`]: one kept
+    /// elsewhere, too large, or with an extent that runs past `file_len`.
     fn file_ranges(&self, place: &Place, file_len: u64) -> Option<Vec<(u64, u64)>> {
         if place.data_reference != 0 || place.method != 0 {
             return None;
         }
         let mut out = Vec::with_capacity(place.extents.min(64));
-        let mut at = place.extents_at;
+        let (mut at, mut total) = (place.extents_at, 0u64);
         for _ in 0..place.extents {
             let field = at.checked_add(self.index_size)?;
             let offset = uint(self.data, field, self.offset_size)?;
@@ -725,11 +731,12 @@ impl<'a> Iloc<'a> {
             let length = uint(self.data, field, self.length_size)?;
             at = field.checked_add(self.length_size)?;
             let start = place.base.checked_add(offset)?;
-            if start > file_len {
+            let end = if length == 0 { file_len } else { start.checked_add(length)? };
+            total = total.saturating_add(end.checked_sub(start)?);
+            if end > file_len || total > MAX_ITEM as u64 {
                 return None;
             }
-            let end = if length == 0 { file_len } else { start.checked_add(length)? };
-            out.push((start, end.min(file_len)));
+            out.push((start, end));
         }
         Some(out)
     }
