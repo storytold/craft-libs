@@ -167,6 +167,9 @@ pub enum Place {
         offset: Option<egui::Vec2>,
         /// A rect the layer keeps clear of, in the layer's own space.
         clear: Option<egui::Rect>,
+        /// A rect at the anchor, in the layer's own space, the layer stands off where it would cover it, past the rect on
+        /// its side or on the other side of the anchor: the mouse pointer, for a tooltip.
+        avoid: Option<egui::Rect>,
         /// Below or above the anchor, a layer that fits on neither side keeps its size and slides over the anchor,
         /// inside its bounds, instead of being cut to the room left beside it: a task bar under a crop frame that
         /// fills the canvas.
@@ -179,14 +182,14 @@ pub enum Place {
 impl Place {
     /// An anchored place.
     pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self {
-        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, covers: false }
+        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, avoid: None, covers: false }
     }
 
     /// The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
     pub const fn flipping_across(self) -> Self {
         match self {
-            Place::Anchored { anchor, side, align, offset, clear, covers, .. } => {
-                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, covers }
+            Place::Anchored { anchor, side, align, offset, clear, avoid, covers, .. } => {
+                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, avoid, covers }
             }
             float => float,
         }
@@ -214,6 +217,14 @@ impl Place {
     pub fn clear_of(mut self, rect: egui::Rect) -> Self {
         if let Place::Anchored { clear, .. } = &mut self {
             *clear = Some(rect);
+        }
+        self
+    }
+
+    /// The place standing off `rect`, at its anchor, where the layer would cover it; no change off `Anchored`.
+    pub fn avoiding(mut self, rect: egui::Rect) -> Self {
+        if let Place::Anchored { avoid, .. } = &mut self {
+            *avoid = Some(rect);
         }
         self
     }

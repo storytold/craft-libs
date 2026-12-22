@@ -105,6 +105,10 @@ pub struct PlaceRequest {
     pub offset: Vec2,
     /// When the shifted overlay would cover this rect, the unshifted one wins.
     pub clear: Option<Rect>,
+    /// A rect at the anchor the overlay stands off, as if the anchor reached to the rect's end on the axis the overlay
+    /// hangs along: the mouse pointer over a control, for a tooltip. An overlay that would not cover the rect stays where
+    /// it is, and so does one that would lose size by standing off it.
+    pub avoid: Option<Rect>,
 }
 
 impl PlaceRequest {
@@ -124,6 +128,7 @@ impl PlaceRequest {
             covers_anchor: false,
             offset: Vec2::ZERO,
             clear: None,
+            avoid: None,
         }
     }
 
@@ -181,6 +186,12 @@ impl PlaceRequest {
         self
     }
 
+    /// Stands off `rect` where the overlay would cover it, without losing size.
+    pub const fn avoid(mut self, rect: Option<Rect>) -> Self {
+        self.avoid = rect;
+        self
+    }
+
     /// Lines up with the anchor's other end, beside it, when that fits and the aligned end does not.
     pub const fn flips_across(mut self, on: bool) -> Self {
         self.flips_across = on;
@@ -233,8 +244,9 @@ fn room(anchor: Rect, bounds: Rect, side: Side, rtl: bool, gap: f32) -> f32 {
 /// request that covers its anchor and fits neither side keeps the preferred side and its height up to the bounds' and
 /// slides over the anchor. Beside the anchor, a request that flips across lines up with the anchor's other end when it
 /// runs past the bounds from the aligned end and fits from the other. The rect is then shifted by the request's
-/// `offset` and clamped again, unless the shifted rect would cover `clear`, in which case the unshifted one stays. The
-/// rect is always finite and inside the bounds.
+/// `offset` and clamped again, unless the shifted rect would cover `clear`, in which case the unshifted one stays. A rect
+/// that would cover `avoid` is placed again off it, on the other side of the anchor when that is where it fits. The rect
+/// is always finite and inside the bounds.
 pub fn place(request: &PlaceRequest) -> Placement {
     place_with_horizontal_fallback(request, false)
 }
@@ -242,6 +254,24 @@ pub fn place(request: &PlaceRequest) -> Placement {
 /// Places an overlay with an optional fallback when neither horizontal side fits its content width.
 /// A side-mounted overlay can then use the viewport width by opening below or above the anchor.
 pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_fallback: bool) -> Placement {
+    let placed = place_at_anchor(request, allow_fallback);
+    let covers = |avoid: Rect, rect: Rect| avoid.intersect(rect).is_positive();
+    let Some(avoid) = request.avoid.map(clean).filter(|avoid| covers(*avoid, placed.rect)) else { return placed };
+    // The anchor grows along the axis the overlay hangs on only, so the overlay keeps its alignment to the anchor.
+    let anchor = clean(request.anchor);
+    let mut grown = anchor.union(avoid);
+    if placed.side.vertical() {
+        (grown.min.x, grown.max.x) = (anchor.min.x, anchor.max.x);
+    } else {
+        (grown.min.y, grown.max.y) = (anchor.min.y, anchor.max.y);
+    }
+    let off = place_at_anchor(&PlaceRequest { anchor: grown, ..*request }, allow_fallback);
+    let whole = off.rect.width() >= placed.rect.width() && off.rect.height() >= placed.rect.height();
+    if whole && !covers(avoid, off.rect) { off } else { placed }
+}
+
+/// [`place_with_horizontal_fallback`] by the anchor alone, whatever the request avoids.
+fn place_at_anchor(request: &PlaceRequest, allow_fallback: bool) -> Placement {
     let anchor = clean(request.anchor);
     let bounds = clean(request.bounds);
     let gap = finite(request.gap).max(0.0);
@@ -271,7 +301,7 @@ pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_fallback: bo
                 .min_width(MinWidth::None)
                 .covers_anchor(false)
                 .offset(Vec2::new(request.offset.x, 0.0));
-            return place(&fallback);
+            return place_at_anchor(&fallback, false);
         }
     }
     let available = if covers_vertically && side.vertical() { bounds.height() } else { available_on_side };
@@ -466,6 +496,41 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_stands_off_the_rect_it_avoids_on_the_axis_it_hangs_along() {
+        let size = Vec2::new(200.0, 40.0);
+        let icon = rect(300.0, 100.0, 24.0, 24.0);
+        let pointer = rect(310.0, 118.0, 16.0, 22.0);
+        let request = PlaceRequest::new(icon, size, BOUNDS);
+        let home = place(&request).rect;
+        assert!(home.intersects(pointer), "the fixture's pointer reaches over the overlay: {home:?}");
+        let off = place(&request.avoid(Some(pointer))).rect;
+        assert!(off.top() >= pointer.bottom() && off.left() == home.left(), "under the pointer, still at the anchor's start: {off:?}");
+
+        let beside = request.side(Side::End);
+        let edge = rect(316.0, 105.0, 16.0, 22.0);
+        assert!(place(&beside).rect.intersects(edge), "beside the anchor the pointer reaches over it too");
+        let off = place(&beside.avoid(Some(edge))).rect;
+        assert!(off.left() >= edge.right() && off.top() == icon.top(), "past the pointer, still level with the anchor: {off:?}");
+
+        let aside = rect(700.0, 118.0, 16.0, 22.0);
+        assert_eq!(place(&request.avoid(Some(aside))).rect, home, "a rect the overlay does not reach moves nothing");
+    }
+
+    #[test]
+    fn an_overlay_that_cannot_stand_off_a_rect_below_opens_above_and_loses_no_size() {
+        let low = rect(300.0, 520.0, 24.0, 24.0);
+        let pointer = rect(310.0, 540.0, 16.0, 22.0);
+        let request = PlaceRequest::new(low, Vec2::new(200.0, 50.0), BOUNDS).avoid(Some(pointer));
+        assert_eq!(place(&request.avoid(None)).side, Side::Below, "it fits below while nothing is in the way");
+        let above = place(&request);
+        assert!(above.side == Side::Above && above.rect.bottom() <= low.top(), "{above:?}");
+
+        let tall = request.size(Vec2::new(200.0, 545.0));
+        let row = PlaceRequest { anchor: rect(300.0, 20.0, 24.0, 24.0), avoid: Some(rect(310.0, 40.0, 16.0, 22.0)), ..tall };
+        assert_eq!(place(&row), place(&row.avoid(None)), "whole on neither side off the rect: it stays where it is whole");
+    }
+
+    #[test]
     fn rect_is_finite_and_inside_the_bounds_for_any_request() {
         let sides = [Side::Below, Side::Above, Side::Start, Side::End];
         let aligns = [Align::Start, Align::Center, Align::End];
@@ -483,7 +548,8 @@ mod tests {
                                     .gap(if i == 1 { 4.0 } else { 0.0 })
                                     .covers_anchor(align != Align::Start)
                                     .offset(Vec2::new(w, y))
-                                    .clear(Some(rect(h, x, w.abs(), y.abs())));
+                                    .clear(Some(rect(h, x, w.abs(), y.abs())))
+                                    .avoid(Some(rect(x, y, h, w)));
                                 let placed = place(&request).rect;
                                 assert!(placed.min.is_finite() && placed.max.is_finite(), "{request:?}");
                                 assert!(BOUNDS.contains_rect(placed), "{request:?} gave {placed:?}");

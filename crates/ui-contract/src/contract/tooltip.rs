@@ -18,6 +18,9 @@
 //! A field (a container with a side label) shows its tooltip while it is hovered. A control inside that takes the
 //! pointer covers it, so such a control with no text of its own to show (no tooltip, command hint, unpainted label or
 //! cut text) shows the field's, as it does with the keyboard on it.
+//! A tooltip the pointer opened stands clear of the pointer's picture ([`PointerExtent`]) where the pointer was when it
+//! opened: past the picture on its side, or on the other side when only that has the room. One that is whole on
+//! neither side stays at the control. A tooltip the keyboard opened hangs at the control wherever the pointer is.
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
@@ -26,6 +29,7 @@ use crate::primitives::sensing::PartDecl;
 use crate::primitives::{TextRun, Wrap};
 use crate::runtime::access::scope::{self, LabelPatch};
 use crate::runtime::access::{Access, Name};
+use crate::runtime::cursor::PointerExtent;
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
 use crate::runtime::env::Env;
@@ -56,6 +60,9 @@ struct TipState {
     subject: Option<PartRef>,
     /// A press on the subject hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on it.
     dismissed: bool,
+    /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
+    /// the tooltip shows and fades, so the card does not follow the pointer.
+    opened_at: Option<egui::Pos2>,
 }
 
 /// When the last tooltip of the context hid.
@@ -447,7 +454,7 @@ fn show_tip(call: TipCall<'_>) {
         TipState::default()
     });
     if state.subject != subject {
-        state = TipState { subject, ..TipState::default() };
+        state = TipState { subject, opened_at: state.opened_at, ..TipState::default() };
     }
     let when_now = spec.is_some_and(|spec| spec.when == TooltipWhen::Now);
     let screen = areas::layer_to_screen(ctx, rect_layer) * rect;
@@ -474,6 +481,9 @@ fn show_tip(call: TipCall<'_>) {
     }
     if state.shown && !show {
         pass_state::with::<Grace, _>(ctx, |grace| grace.0 = Some(now));
+    }
+    if show && !state.shown {
+        state.opened_at = if pointer_on { areas::pointer_pos(ctx) } else { None };
     }
     state.shown = show;
     let tip_id = sub(id, "tip");
@@ -504,6 +514,10 @@ fn show_tip(call: TipCall<'_>) {
         Place::anchored(Anchor::Rect(anchor), side, Align::Start)
     } else {
         Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
+    };
+    let place = match state.opened_at {
+        Some(at) => place.avoiding(env.get::<PointerExtent>().rect_at(ctx, at)),
+        None => place,
     };
     let tooltip = Overlay::tooltip().place(place);
     let layer = Layer { id: tip_id, owner, overlay: &tooltip, anchor, env, exiting: !show, fade: presence.t, size: None, region: None };
@@ -556,7 +570,8 @@ pub struct TipStyle {
     /// What the framework adds around `TipText`: nothing, as the card is its whole paint.
     #[style(metrics)]
     metrics: Metrics,
-    /// How far below the pointer a card drawn at the pointer stands, clear of the cursor.
+    /// The least a card drawn at the pointer stands below or above it; it also clears the pointer's picture
+    /// ([`PointerExtent`]).
     below: f32,
 }
 
@@ -581,9 +596,10 @@ impl TipStyle {
         let run = TextRun::new(text).wrap(Wrap::Wrap);
         let draw = ui.draw();
         let size = self.card_size(clip.width(), |width| draw.layout(&run, width).size());
-        let mut top = at.y + self.below;
+        let pointer = ui.env.get::<PointerExtent>().rect_at(ui.ui.ctx(), at);
+        let mut top = pointer.bottom().max(at.y + self.below);
         if top + size.y > clip.bottom() {
-            top = at.y - self.below - size.y;
+            top = pointer.top().min(at.y - self.below) - size.y;
         }
         let left = at.x.min(clip.right() - size.x).max(clip.left());
         let top = top.min(clip.bottom() - size.y).max(clip.top());

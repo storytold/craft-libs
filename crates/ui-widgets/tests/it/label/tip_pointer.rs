@@ -1,0 +1,202 @@
+//! A tooltip the pointer opened stands clear of the pointer's picture (`PointerExtent`), whose hot spot is on the
+//! control and whose body reaches past it.
+
+use super::kit::PlainStyle;
+use craft_i18n::Direction;
+use craft_ui::buttons::Button;
+use craft_ui::contract::tooltip::{DELAY, TipStyle};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _, TooltipAt, TooltipSpec};
+use craft_ui::runtime::cursor::PointerExtent;
+use craft_ui::runtime::env::Scale;
+use craft_ui::style::StyleCx;
+use craft_ui::testing::pointer::moved;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Pos2, Rect, Response, Vec2};
+
+const WINDOW: Vec2 = Vec2::new(600.0, 400.0);
+const BUTTON: Vec2 = Vec2::new(24.0, 24.0);
+const TIP: &str = "Symbols and their instances";
+const MIDDLE: Pos2 = Pos2::new(300.0, 200.0);
+/// A pointer larger than the standard one, its hot spot at its top left.
+const LARGE: Vec2 = Vec2::new(40.0, 48.0);
+
+fn button_at(center: Pos2) -> Rect {
+    Rect::from_center_size(center, BUTTON)
+}
+
+/// A button at `button` whose tooltip shows by `at`, in a window whose pointer is `LARGE`.
+fn fixture(button: Rect, at: TooltipAt) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Button::new("S").tooltip(TooltipSpec::new(TIP).at(at)).show_at(ui, button);
+    });
+    let extent = PointerExtent::new(LARGE, Vec2::ZERO).expect("a pointer with a size");
+    fixture.window(WINDOW).root_value(extent);
+    fixture
+}
+
+fn tip(fixture: &Fixture) -> Rect {
+    let tips = fixture.by_role(Role::TOOLTIP);
+    let [tip] = &tips[..] else { panic!("one tooltip shows, not {}", tips.len()) };
+    tip.rect
+}
+
+/// The tooltip once the pointer rested at `at` for the delay.
+fn rest(fixture: &mut Fixture, at: Pos2) -> Rect {
+    fixture.settle();
+    fixture.frame(vec![moved(at)]).advance(DELAY).settle();
+    tip(fixture)
+}
+
+/// Whether the pointer's picture of `size` with its hot spot at `at` covers part of `tip`.
+fn covered(tip: Rect, at: Pos2, size: Vec2) -> bool {
+    // Half a point is the pixel a card's place rounds to.
+    tip.shrink(0.5).intersects(Rect::from_min_size(at, size))
+}
+
+#[trial]
+fn a_tooltip_opened_by_the_pointer_stands_under_the_pointers_picture() {
+    let button = button_at(MIDDLE);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for at in [button.center_top() + Vec2::Y, button.center(), button.center_bottom() - Vec2::Y] {
+            let mut fixture = fixture(button, TooltipAt::Control);
+            fixture.direction(direction);
+            let tip = rest(&mut fixture, at);
+            assert!(!covered(tip, at, LARGE), "{direction:?}, pointer at {at:?}: {tip:?}");
+            assert!(tip.top() >= button.bottom(), "still under the control: {tip:?}");
+            let (tip_edge, edge) = if direction == Direction::Ltr { (tip.left(), button.left()) } else { (tip.right(), button.right()) };
+            assert!((tip_edge - edge).abs() < 1.0, "still at the control's start: {tip:?} {button:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_host_that_sets_no_pointer_gets_room_for_the_standard_one() {
+    let button = button_at(MIDDLE);
+    let top_of_tip = |at: Pos2| {
+        let mut fixture = fixture(button, TooltipAt::Control);
+        fixture.root_value(PointerExtent::default());
+        rest(&mut fixture, at).top()
+    };
+    let (high, low) = (top_of_tip(button.center_top() + Vec2::Y), top_of_tip(button.center_bottom() - Vec2::Y));
+    assert!(low > high, "a pointer lower on the control moves its tooltip down: {low} {high}");
+}
+
+#[trial]
+fn a_tooltip_with_no_room_under_the_pointer_opens_over_the_control() {
+    let bottom = button_at(Pos2::new(MIDDLE.x, WINDOW.y - LARGE.y));
+    let at = bottom.center();
+    let above = rest(&mut fixture(bottom, TooltipAt::Control), at);
+    assert!(above.bottom() <= bottom.top() + 0.5, "{above:?} {bottom:?}");
+
+    let end = button_at(Pos2::new(WINDOW.x - BUTTON.x, MIDDLE.y));
+    let inside = rest(&mut fixture(end, TooltipAt::Control), end.center());
+    assert!(inside.right() <= WINDOW.x && !covered(inside, end.center(), LARGE), "at the window's end edge: {inside:?}");
+}
+
+#[trial]
+fn a_shown_tooltip_does_not_follow_the_pointer() {
+    let button = button_at(MIDDLE);
+    let mut fixture = fixture(button, TooltipAt::Control);
+    let opened = rest(&mut fixture, button.center());
+    fixture.frame(vec![moved(button.center_bottom() - Vec2::Y)]).settle();
+    assert_eq!(tip(&fixture), opened, "the pointer moved on the control");
+}
+
+#[trial]
+fn a_tooltip_opened_by_the_keyboard_hangs_at_the_control_wherever_the_pointer_is() {
+    let button = button_at(MIDDLE);
+    let by_keyboard = |pointer: Pos2| {
+        let mut fixture = fixture(button, TooltipAt::Control);
+        fixture.settle();
+        fixture.frame(vec![moved(pointer)]);
+        fixture.key(Key::Tab, Modifiers::NONE).advance(DELAY).settle();
+        tip(&fixture)
+    };
+    let beside = button.center_bottom() + Vec2::new(0.0, BUTTON.y / 4.0);
+    assert_eq!(by_keyboard(beside), by_keyboard(Pos2::new(5.0, 5.0)), "a pointer resting under the control moves nothing");
+}
+
+#[trial]
+fn a_tooltip_at_the_pointer_stands_under_its_picture() {
+    let at = MIDDLE;
+    let tip = rest(&mut fixture(button_at(at), TooltipAt::Pointer), at);
+    assert!(!covered(tip, at, LARGE) && tip.top() > at.y, "{tip:?}");
+}
+
+/// The system's pointer keeps its size on the display when the interface zooms, so it takes half the points at twice
+/// the zoom.
+#[trial]
+fn the_room_for_the_pointer_does_not_grow_with_the_interface_zoom() {
+    const ZOOM: f32 = 2.0;
+    let button = button_at(MIDDLE / ZOOM);
+    let at = button.center_bottom() - Vec2::Y;
+    let mut fixture = fixture(button, TooltipAt::Control);
+    fixture.scale(Scale::new(ZOOM));
+    let tip = rest(&mut fixture, at);
+    assert!(!covered(tip, at, LARGE / ZOOM), "{tip:?}");
+    assert!(tip.top() < at.y + LARGE.y, "no further than the pointer reaches: {tip:?}");
+}
+
+/// Paints a tooltip card at `at`, as a gesture does for its readout.
+#[derive(craft_ui::contract::Component)]
+struct Readout {
+    #[common]
+    common: Common,
+    at: Pos2,
+}
+
+impl Component for Readout {
+    const ROLE: Role = Role::IMAGE;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ReadoutStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        WINDOW
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, _: &Cx<'_, Self>) {
+        let look = TipStyle::of(ui);
+        look.paint(ui, TIP, self.at);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn a_card_painted_at_the_pointer_stands_clear_of_its_picture() {
+    let text_at = |at: Pos2, hotspot: Vec2| {
+        let mut fixture = Fixture::new(move |ui| {
+            Readout { common: Common::new(), at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, WINDOW));
+        });
+        let extent = PointerExtent::new(LARGE, hotspot).expect("a pointer with a size");
+        fixture.window(WINDOW).root_value(extent).settle();
+        fixture.texts().iter().find(|run| run.text == TIP).map(|run| run.rect).expect("the card shows its text")
+    };
+    let under = text_at(MIDDLE, Vec2::ZERO);
+    assert!(under.top() >= MIDDLE.y + LARGE.y, "under the pointer: {under:?}");
+
+    // A pointer drawn round its hot spot reaches over it too.
+    let low = Pos2::new(MIDDLE.x, WINDOW.y - LARGE.y / 2.0);
+    let over = text_at(low, LARGE / 2.0);
+    assert!(over.bottom() <= low.y - LARGE.y / 2.0, "over the pointer near the bottom: {over:?}");
+}
+
+#[trial]
+fn a_pointer_extent_needs_a_size_and_a_hot_spot_inside_it() {
+    assert!(PointerExtent::new(LARGE, LARGE / 2.0).is_some());
+    for (size, hotspot) in [
+        (Vec2::ZERO, Vec2::ZERO),
+        (-LARGE, Vec2::ZERO),
+        (Vec2::new(f32::NAN, LARGE.y), Vec2::ZERO),
+        (Vec2::INFINITY, Vec2::ZERO),
+        (LARGE, LARGE * 2.0),
+    ] {
+        assert_eq!(PointerExtent::new(size, hotspot), None, "{size:?} {hotspot:?}");
+    }
+}

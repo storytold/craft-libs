@@ -317,7 +317,7 @@ pub(super) fn placement(
     let gap = layer.env.tokens.space.inset.screen;
     let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
-        Place::Anchored { side, align, flips_across, offset, clear, .. } => {
+        Place::Anchored { side, align, flips_across, offset, clear, avoid, .. } => {
             memory.forget_top();
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
@@ -341,7 +341,8 @@ pub(super) fn placement(
                 .flips_across(*flips_across)
                 .covers_anchor(covers)
                 .offset(offset.unwrap_or(egui::Vec2::ZERO))
-                .clear(*clear);
+                .clear(*clear)
+                .avoid(*avoid);
             let menu = layer.overlay.keys == OwnerClass::Menu;
             let placed = place_with_horizontal_fallback(&request, menu);
             // The room is what the side the layer took leaves for a body as large as the cap, or for a layer that covers
