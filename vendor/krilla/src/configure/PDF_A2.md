@@ -100,12 +100,15 @@ in case CMYK is used but no profile was provided, export fails.
 states. A soft mask's `/TR` (`Mask::with_transfer`) is a key of the soft-mask dictionary, which
 6.2.5 does not cover. 🔵
 
-6.2.6: krilla does never define a rendering intent. 🔵
+6.2.6: The only rendering intent krilla writes is an image's `Intent`, which is always one of
+the four standard rendering intents. 🟢
 
 6.2.7: krilla is not a reader. 🔵
 
 6.2.8.1: 
-- krilla does not use the `Alternates`/`Intent` keys for images. 🔵
+- krilla does not use the `Alternates` key for images. 🔵
+- krilla writes the `Intent` key of an image only when `Image::with_rendering_intent` gives
+  one, and its value is always one of the four standard rendering intents. 🟢
 - krilla does check whether the `Interpolate` key is used. 🟢
 
 6.2.8.2: krilla does not support thumbnails. 🔵

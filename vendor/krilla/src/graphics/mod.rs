@@ -8,6 +8,7 @@ pub mod image;
 pub mod mask;
 pub mod optional_content;
 pub mod paint;
+pub mod rendering_intent;
 pub(crate) mod device_n;
 pub(crate) mod separation;
 pub(crate) mod shading_function;

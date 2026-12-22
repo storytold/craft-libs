@@ -31,6 +31,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
 | `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
 | `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
+| `patches/24-image-rendering-intent.patch` | Image rendering intent | `configure/{PDF_A1,PDF_A2}.md`, `graphics/{image,mod,rendering_intent}.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -540,3 +541,26 @@ hand beside the generated ones.
 Tests: `crates/pdf/tests/structure_types.rs`.
 
 Dropping the patch: remove it once Krilla can write application-named structure types.
+
+## 24: image rendering intent
+
+`Image::with_rendering_intent` gives an image a `RenderingIntent` (`Perceptual`,
+`RelativeColorimetric`, `Saturation` or `AbsoluteColorimetric`), written as `/Intent` in its
+image XObject dictionary. A reader then converts the image's colours with that intent instead
+of the one in the graphics state it is drawn in
+([ISO 32000-1:2008, section 8.9.5, Table 89](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf)).
+`RenderingIntent` is public at `krilla::rendering_intent::RenderingIntent`, which needs no
+feature, and `krilla::image` re-exports it when `raster-images` is on. An image given `None`, or never given an intent, writes no `/Intent`, so
+documents that don't call it are unchanged. The intent is part of the image's identity: the
+same image drawn with and without an intent, or with two intents, becomes separate XObjects.
+The same pixels drawn with different intents are therefore stored once per intent, soft mask
+included; a caller that draws one image with several intents pays that size. The soft mask of
+an image with alpha gets no `/Intent`; it is DeviceGray.
+
+PDF/A-1 (6.2.9) and PDF/A-2 (6.2.6) allow a rendering intent when it is one of the four
+standard names, and the type allows only those, so the PDF/A notes record it as enforced by
+construction and no validation error is added.
+
+Tests: `crates/pdf/tests/image_intent.rs`.
+
+Dropping the patch: remove it once Krilla can write an image's rendering intent.

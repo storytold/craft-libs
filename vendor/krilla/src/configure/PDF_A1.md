@@ -91,7 +91,9 @@ in case CMYK is used but no profile was provided, export fails. 🟢
   calculator function (`ValidationError::ContainsPostScript`). 🟢
 
 6.2.4: 
-- krilla does not use the `Alternates`/`Intent` keys for images. 🔵
+- krilla does not use the `Alternates` key for images. 🔵
+- krilla writes the `Intent` key of an image only when `Image::with_rendering_intent` gives
+  one, and its value is always one of the four standard rendering intents. 🟢
 - krilla does check whether the `Interpolate` key is used. 🟢
 
 6.2.5: krilla does not use the `OPI`/`Subtype2`/`PS` keys for XObjects. 🔵
@@ -104,7 +106,8 @@ when a PostScript function is used. 🟢
 
 6.2.8: krilla does not use the transfer functions, halftones, TR/HTP/RI/FL keys. 🔵
 
-6.2.9: krilla does never define a rendering intent. 🔵
+6.2.9: The only rendering intent krilla writes is an image's `Intent`, which is always one of
+the four standard rendering intents. 🟢
 
 6.2.10: krilla only uses operators defined in the reference and never uses BX/EX. 🔵
 
