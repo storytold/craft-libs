@@ -255,8 +255,8 @@ pub struct InstalledMember {
 pub struct ResolvedMembers {
     /// Those that are installed, in the user's order.
     pub installed: Vec<InstalledMember>,
-    /// Those that aren't: the font was removed, was replaced by another version, or is only in a
-    /// library folder that isn't one of the catalog's.
+    /// Those not found: the font was removed, was replaced by another version, is only in a library
+    /// folder that isn't one of the catalog's, or its file couldn't be read in the last update.
     pub missing: Vec<FaceId>,
 }
 
