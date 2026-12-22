@@ -43,6 +43,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
 
+### craft-font-marks: the user's font library data, read only
+
+- New crate, `craft`'s `font-marks` feature. `LibraryReader` reads the collections, tags, favorites, library folders and
+  smart filters of the user's font library. It does not watch the file: call `LibraryReader::refresh` to read a changed
+  file again. It never writes, locks or moves the file. A missing, damaged, oversized or newer file gives empty data
+  with the reason in `Library::state`.
+- `FaceIndex` finds the faces those name among a `craft-font-catalog` catalog's fonts. `ResolvedMembers::missing` lists
+  the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
+  scan.
+
+### craft-font-catalog: reading parts of a cataloged font file
+
+- `FaceInfo::is_file_current` says whether a face's file is still the one the catalog read.
+- `open_font_file` opens a font file, and only a regular file. On systems with a known nonblocking flag it does not wait
+  on a named pipe.
+- `read_suitcase_fonts` gives up to 256 fonts of a Mac suitcase font from one read of at most 256 MiB of its resource
+  fork. A damaged fork can give only some of its fonts. Off macOS it gives none. It returns an error when the file or
+  its fork can't be read at the moment.
+- `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
+  `FontFileError::NotAFont`.
+- `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
+
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -52,6 +74,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
+
+### craft-window: macOS displays have a work area
+
+- On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives
+  each display the part of the screen that the menu bar and a visible Dock leave free as `Monitor::work_px`. Placement
+  used to take 48 points off the display's height instead, so a window as tall as the screen allows reopened with a
+  strip of the desktop under it. Displays of different scales are still not listed.
+- `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
+  on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
+  than the work area, its title bar included. A window laid across displays keeps its size as before.
 
 ### craft-pdf: a decode pays for the encoded bytes it reads
 

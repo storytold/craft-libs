@@ -163,6 +163,14 @@ impl FaceInfo {
     pub(crate) fn confinement(&self) -> Option<&Confinement> {
         self.found_in.0.as_ref()
     }
+
+    /// Whether the face's file is still the one the catalog read the face from (its size and modification time), so
+    /// what a caller has just read from the file belongs to this face. Looks at the file's metadata. True for a face
+    /// added as bytes; false when the file is gone, or when it changed while the catalog read it.
+    pub fn is_file_current(&self) -> bool {
+        let Some(path) = &self.path else { return true };
+        self.indexed_stamp.for_fallback().is_some_and(|indexed| crate::catalog::FileStamp::now(path).is_some_and(|now| now.hash() == indexed))
+    }
 }
 
 /// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.

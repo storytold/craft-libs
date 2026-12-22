@@ -638,7 +638,7 @@ impl FileStamp {
         std::fs::metadata(path).ok().map(|m| Self::of(&m))
     }
 
-    fn hash(&self) -> u64 {
+    pub(crate) fn hash(&self) -> u64 {
         let mut h = DefaultHasher::new();
         Hash::hash(self, &mut h);
         h.finish()
@@ -828,6 +828,23 @@ pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
         stamp.record_parse(path, &mut faces);
     }
     faces.into_iter().map(|face| face.info).collect()
+}
+
+/// Opens the font file at `path` for reading only the parts a caller needs. On systems with a known
+/// nonblocking flag, opening a named pipe does not wait. The opened file must be a regular file.
+/// It isn't checked against confined folders: [`FaceInfo::open_file`] opens a cataloged face's file with that check.
+pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = scan::open_nonblocking(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")) }
+}
+
+/// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
+/// place in the list. [`Catalog::load`] reads the whole fork for each face. Empty when the file isn't a suitcase, and
+/// off macOS. A fork past the 256 MiB read cap gives the fonts of that prefix. An error when the file or its fork can't
+/// be read now, which a later call may be able to.
+pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
+    let meta = std::fs::metadata(path)?;
+    if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path, None) } else { Ok(Vec::new()) }
 }
 
 impl Catalog {
@@ -1310,6 +1327,14 @@ impl Catalog {
         Arc::clone(&self.snapshot().infos)
     }
 
+    /// Every cataloged face from one snapshot, including versions omitted from [`Catalog::faces`].
+    /// The listed faces come first in their usual order, followed by their other versions.
+    pub fn faces_with_versions(&self) -> Vec<FaceInfo> {
+        let index = self.snapshot();
+        let others = (0..index.infos.len()).filter_map(|i| index.versions.get(&i)).flatten();
+        index.infos.iter().chain(others).cloned().collect()
+    }
+
     /// The family `name` names: its own name ignoring ASCII case, or any other of its names
     /// (another language, a legacy name) ignoring case and everything but letters and digits.
     pub fn family(&self, name: &str) -> Option<String> {
@@ -1395,7 +1420,7 @@ impl Catalog {
             return Ok(FontData { bytes: within(bytes)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             // Without a limit, a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork.
             let fonts = if max == u64::MAX {
                 crate::suitcase::read_fonts(path, face.confinement())?
@@ -1415,7 +1440,7 @@ impl Catalog {
     /// changes while it is read is an error. A suitcase font's face and a face added as bytes are [`Catalog::load`]'s.
     pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
         let Some(path) = face.path.as_deref().filter(|_| face.blob.is_none()) else { return self.load(face) };
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             return self.load(face);
         }
         Ok(FontData { bytes: single_face_of(&open_font(path, face.confinement())?, face.index, MAX_LOAD)?.into(), index: 0 })
