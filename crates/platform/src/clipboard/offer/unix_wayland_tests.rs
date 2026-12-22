@@ -113,6 +113,8 @@ enum Session {
     DataControl,
     /// Every connection closes before an answer.
     Closes,
+    /// [`Session::Both`], where the process also inherited a `WAYLAND_SOCKET`.
+    Inherited,
 }
 
 /// Serves one client until it disconnects.
@@ -124,7 +126,7 @@ fn serve(stream: UnixStream, session: Session) {
     let mut handle = display.handle();
     handle.create_global::<Compositor, WlSeat, ()>(5, ());
     handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
-    if session == Session::Both {
+    if session != Session::DataControl {
         handle.create_global::<Compositor, WlDataDeviceManager, ()>(3, ());
     }
     let connected = Arc::new(Connected(AtomicBool::new(true)));
@@ -150,13 +152,18 @@ fn run_in_session(name: &str, session: Session) {
             std::thread::spawn(move || serve(stream, session));
         }
     });
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", &format!("clipboard::offer::unix::wayland_tests::{name}"), "--nocapture"])
         .env(CHILD, "1")
         .env("WAYLAND_DISPLAY", &socket)
         .env_remove("WAYLAND_SOCKET")
-        .env("DISPLAY", "craft-no-x-server.invalid:0")
-        .output();
+        .env("DISPLAY", "craft-no-x-server.invalid:0");
+    if session == Session::Inherited {
+        // The child only looks whether it is set, so it names no open descriptor.
+        command.env("WAYLAND_SOCKET", "inherited");
+    }
+    let output = command.output();
     std::fs::remove_file(&socket).unwrap();
     let output = output.unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -178,6 +185,17 @@ fn an_unattached_clipboard_captures_the_data_control_offer() {
     let paste = clipboard.read_paste_from(&offer, 1024, 1).unwrap();
     assert_eq!(paste.svg.as_deref(), Some(SVG_BYTES));
     assert_eq!(paste.text.as_deref().map(str::as_bytes), Some(TEXT_BYTES));
+}
+
+#[test]
+fn offers_are_not_tracked_while_a_read_would_take_an_inherited_socket() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("offers_are_not_tracked_while_a_read_would_take_an_inherited_socket", Session::Inherited);
+    }
+    let mut state = State::new();
+    state.track_offers();
+    assert!(state.offer_client.is_none(), "WAYLAND_DISPLAY can name another compositor than the one reads use");
+    assert!(state.receipt_tracker.is_none(), "the X11 selection can hold another copy");
 }
 
 #[test]

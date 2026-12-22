@@ -428,15 +428,17 @@ const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 impl SystemClipboard {
     /// Starts tracking offers on platforms that deliver clipboard changes to a worker.
     /// Call when installing paste support, so capturing an offer later performs no I/O.
-    /// Without a [`wayland_display`](Self::wayland_display) this asks a Wayland compositor for data control and waits
-    /// for its answer. Calling again replaces an observer whose worker stopped.
+    /// On Linux without a [`wayland_display`](Self::wayland_display) this asks the compositor `WAYLAND_DISPLAY` names for
+    /// data control and waits a bounded time for its answer. While `WAYLAND_SOCKET` is set too, it tracks nothing.
+    /// Calling again starts tracking once that is unset, and replaces an observer whose worker stopped.
     pub fn track_offers(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.offer.track_offers();
     }
 
     /// Captures the current offer without opening the clipboard or requesting a payload.
-    /// Returns `None` when the platform cannot identify the offer.
+    /// Returns `None` when the platform cannot identify the offer. On the BSDs in a Wayland session, that is until a read
+    /// has found that the compositor has no data control.
     pub fn capture_offer(&self) -> Option<SystemClipboardOffer> {
         #[cfg(any(windows, target_os = "macos"))]
         return offer::sequence().map(|sequence| SystemClipboardOffer { sequence });

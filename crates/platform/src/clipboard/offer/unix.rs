@@ -325,6 +325,13 @@ impl State {
             if self.offer_client.as_ref().is_some_and(|client| client.is_running()) {
                 return;
             }
+            // The first data-control read takes an inherited `WAYLAND_SOCKET`, which can lead to another compositor
+            // than `WAYLAND_DISPLAY`, and a second connection can't be opened on it.
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("WAYLAND_SOCKET").is_some() {
+                self.offer_client = None;
+                self.receipt_tracker = None;
+                return;
+            }
             // The start is bounded, so a compositor that stops answering can't hold the caller.
             self.offer_client = match WaylandClipboard::start_data_control("craft-wayland-clipboard-offers") {
                 Ok(client) => client.map(Arc::new),
@@ -339,8 +346,9 @@ impl State {
                 return;
             }
         }
+        // Asking the compositor for data control has no deadline here, so only a read asks.
         #[cfg(not(target_os = "linux"))]
-        if data_control_types(self).is_some() {
+        if self.data_control == Some(true) {
             self.receipt_tracker = None;
             return;
         }
@@ -350,6 +358,11 @@ impl State {
     }
 
     pub(in crate::clipboard) fn capture_x11_offer(&self) -> Option<X11Offer> {
+        // Until a read has found that the compositor has no data control, reads may not use the X11 selection.
+        #[cfg(not(target_os = "linux"))]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() && self.data_control != Some(false) {
+            return None;
+        }
         let client = self.receipt_tracker.as_ref()?;
         let receipt = client.snapshot()?;
         Some(X11Offer { client: Arc::clone(client), receipt })
