@@ -2514,6 +2514,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(_) => None,
                     None => {
                         let group = make(active, look.minimized);
+                        // Measure the content minimum, including padding, before showing the group. A later
+                        // sizing pass under the same id can overwrite the tab row's visible widget rect in the
+                        // enclosing tree's replay record. Keep the id so the content reads its actual state.
+                        let spec = scene.spec(shown);
+                        if reports && spec.least_width_from_content && !spec.host_body && !look.minimized {
+                            let id = group.next_id(ui);
+                            let open = Rect::from_min_size(rect.min, Vec2::splat(SizeLimits::BOUND));
+                            let least = in_room(ui, open, |ui| {
+                                make(active, false).id(id).sizing(Sizing::Content).measure_in(ui, Proposal::Min, |ui, body| {
+                                    panel_body(scene, panels, shown, ui, body);
+                                })
+                            });
+                            if LeastWidths::note(ui.ctx(), scene.dock, PanelKey::of(shown), least.x) {
+                                ui.ctx().request_repaint();
+                            }
+                        }
                         // The host's focus request puts key focus in the panel's body, on its first stop that is not a
                         // text entry; a body with none leaves it on the group's stop.
                         let group = if focus.is_some() { group.take_focus() } else { group };
@@ -2562,22 +2578,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             if let Some((rect, node)) = output.grip {
                 self.report.sources.push(DockSource::new(SourceKind::GroupBar(anchor.clone()), rect, node));
-            }
-            // A panel whose least width follows its content: the group's least width with it shown, its padding
-            // included, which the model applies from the next pass. The group measures as wide as its content in a room
-            // with no bound, so neither the group's rect nor its fill sizing caps the width, and under the id it shows
-            // with, so its content reads the state it shows.
-            let spec = scene.spec(shown);
-            if spec.least_width_from_content && !spec.host_body && !look.minimized {
-                let open = Rect::from_min_size(rect.min, Vec2::splat(SizeLimits::BOUND));
-                let least = in_room(ui, open, |ui| {
-                    make(active, false).id(output.response.id).sizing(Sizing::Content).measure_in(ui, Proposal::Min, |ui, body| {
-                        panel_body(scene, panels, shown, ui, body);
-                    })
-                });
-                if LeastWidths::note(ui.ctx(), scene.dock, PanelKey::of(shown), least.x) {
-                    ui.ctx().request_repaint();
-                }
             }
         }
         // The size `panel` floats at out of this group: the group's width, and the height the group measures at with
