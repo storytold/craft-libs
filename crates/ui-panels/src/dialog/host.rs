@@ -17,6 +17,9 @@ use super::stack::{DialogId, DialogStack};
 use crate::contract::{Pattern, PatternKind, PatternProbe};
 use crate::runtime::requests::ColorRequest;
 
+/// The color a color row draws in place of a color ([`StackDialog::drawn_colors`]).
+pub type DrawnColors = std::sync::Arc<dyn Fn(craft_theme::Srgba) -> craft_theme::Srgba + Send + Sync>;
+
 /// How a dialog on the [`DialogHost`] finished. `T` is the dialog's own answer type: a struct of
 /// values for a form, an enum for a prompt with three buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -163,6 +166,14 @@ pub trait StackDialog: Any + Send {
         let _ = (key, color);
     }
 
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
+    /// nearest printable one); `None` draws each row's own color. Display only: the values, the color requests and the
+    /// accessible values keep the rows' own colors. The hosted parameter and properties dialogs override it; every
+    /// other dialog, one with a color choice of its own included, ignores it by default.
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        let _ = drawn;
+    }
+
     /// A colour row's button press, once; the picked colour is written into row `key` next pass
     /// ([`answer_color`](StackDialog::answer_color)). `None` (the default) for a dialog without colour rows.
     fn take_color_request(&mut self) -> Option<ColorRequest> {
@@ -303,6 +314,8 @@ trait AnyStackDialog: Send {
     /// [`StackDialog::take_actions`].
     fn take_actions(&mut self) -> Vec<Value>;
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>);
+    /// [`StackDialog::drawn_colors`].
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>);
     fn take_color_request(&mut self) -> Option<ColorRequest>;
     fn answer_color(&mut self, key: &str, color: craft_theme::Srgba);
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String>;
@@ -387,6 +400,10 @@ impl<D: StackDialog> AnyStackDialog for D {
 
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
         StackDialog::preview_color(self, key, color);
+    }
+
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        StackDialog::drawn_colors(self, drawn);
     }
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
@@ -915,6 +932,15 @@ impl DialogHost {
     pub fn preview_color(&mut self, id: DialogId, key: &str, color: Option<craft_theme::Srgba>) {
         if let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) {
             dialog.preview_color(key, color);
+        }
+    }
+
+    /// Gives the open dialog with this `id` the color its color rows draw ([`StackDialog::drawn_colors`]); does nothing
+    /// when no dialog has that id or the dialog does not override it. When several openings share the id, the first
+    /// one takes it, as with [`confirm_by_id`](DialogHost::confirm_by_id).
+    pub fn drawn_colors(&mut self, id: DialogId, drawn: Option<DrawnColors>) {
+        if let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) {
+            dialog.drawn_colors(drawn);
         }
     }
 

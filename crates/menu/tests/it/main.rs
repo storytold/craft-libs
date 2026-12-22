@@ -14,6 +14,7 @@ pub(crate) mod help;
 pub(crate) mod keytips;
 pub(crate) mod language;
 pub(crate) mod layout;
+mod lazy_state;
 pub(crate) mod memo;
 pub(crate) mod mnemonic;
 pub(crate) mod native;
@@ -30,21 +31,36 @@ craft_ui::registry!();
 #[cfg(target_os = "macos")]
 const APPKIT_CHILD: &str = "--craft-menu-appkit-child";
 
+/// Run one [`appkit::Case`] in a process of its own: AppKit must own the process main thread, and a process has one
+/// menu bar. The parent remains a normal filterable trial.
+#[cfg(target_os = "macos")]
+fn run_appkit(case: appkit::Case) {
+    let status = std::process::Command::new(std::env::current_exe().expect("menu test executable"))
+        .args([APPKIT_CHILD, case.arg()])
+        .status()
+        .expect("start AppKit test process");
+    assert!(status.success(), "AppKit test process ({}) exited with {status}", case.arg());
+}
+
 #[cfg(target_os = "macos")]
 #[craft_ui::testing::trial]
 fn mac_appkit() {
-    // AppKit must own the process main thread. The parent remains a normal filterable trial.
-    let status = std::process::Command::new(std::env::current_exe().expect("menu test executable"))
-        .arg(APPKIT_CHILD)
-        .status()
-        .expect("start AppKit test process");
-    assert!(status.success(), "AppKit test process exited with {status}");
+    run_appkit(appkit::Case::MenuBar);
+}
+
+#[cfg(target_os = "macos")]
+#[craft_ui::testing::trial]
+fn mac_appkit_closed_menus_with_a_stale_state() {
+    run_appkit(appkit::Case::Stale);
+    run_appkit(appkit::Case::StaleUpdateWhileOpen);
 }
 
 fn main() {
     #[cfg(target_os = "macos")]
-    if std::env::args_os().skip(1).eq([std::ffi::OsString::from(APPKIT_CHILD)]) {
-        return appkit::run();
+    if let [child, case] = std::env::args().skip(1).collect::<Vec<_>>().as_slice()
+        && child == APPKIT_CHILD
+    {
+        return appkit::run(appkit::Case::of(case).expect("an AppKit test case"));
     }
     #[cfg(feature = "suite")]
     let registry = craft_ui::testing::Registry::of(&[register, craft_menu::testing::register]);

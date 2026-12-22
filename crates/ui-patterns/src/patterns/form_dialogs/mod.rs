@@ -23,7 +23,7 @@ pub use dialog::{
 };
 pub use form::{FormButtons, FormCx, FormDialog, FormDialogWords, FormOutput};
 pub use host_requests::{HostRequests, PreviewRequest};
-pub use path_row::{BrowseLook, PathEntry, PathRow, PathRowOutput, PathRowWords};
+pub use path_row::{BrowseLook, PathAction, PathEntry, PathRow, PathRowLook, PathRowOutput, PathRowWords};
 pub use preview::{
     PagerStep, PagerUnit, PaneOverlay, PanePager, PreviewOutput, PreviewPane, PreviewPaneStyle, PreviewState, PreviewView, PreviewWords, PreviewZoom,
     PreviewZoomOutput,
@@ -75,7 +75,7 @@ pub(crate) mod about;
 
 pub use about::{
     AboutAppTab, AboutColumn, AboutDialog, AboutFact, AboutFeatured, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput,
-    AboutTab, AboutWords, CommitShare, Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
+    AboutPages, AboutTab, AboutWords, CommitShare, Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
 };
 
 mod color_choice;

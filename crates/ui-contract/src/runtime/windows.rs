@@ -39,6 +39,7 @@ mod viewport;
 
 pub use band::{OnMoveBand, band_keeps_arrow, band_stands, follow_band};
 pub(crate) use band::{answered_by_platform, band_stands_in};
+pub(crate) use hit::band_double_at;
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
@@ -268,6 +269,8 @@ pub(crate) struct Record {
     last_inner_size: Option<Vec2>,
     /// The window procedure's hit test, once the platform layer installed it.
     sink: Option<HitSink>,
+    /// Where on a drag area the window procedure reported a double click for this pass (`hit::band_double_at`).
+    band_double: Option<Pos2>,
     /// The title the window was opened with, which finds its OS window.
     title: Option<String>,
     /// The OS window, once found.
@@ -981,6 +984,8 @@ pub(crate) fn tool_window_focus_target(
     next_tool_window(owner, current, tools, forward).filter(|viewport| !blocked(*viewport))
 }
 
+/// What Ctrl+F6 (`forward`) or Ctrl+Shift+F6 does from `current`: the next or previous of its owner's open tool
+/// windows, or the owner after the last; with no tool window open, the next or previous pane of `current`, as F6 does.
 pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: bool) {
     if overlay::modal_viewport(ctx, current).is_some() {
         return;
@@ -993,6 +998,13 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
     let (owner, tools) = tool_window_targets(current, &windows, |tool| {
         PerViewport::<Record>::with(ctx, tool, |record| record.is_hidden()) || overlay::modal_viewport(ctx, tool).is_some()
     });
+    if tools.is_empty() {
+        // No tool window is open: the key moves to the next window or pane, as `window.nextPane` (F6) does, and also to
+        // each window a pane holds behind its shown one (`focus::pane_windows`), which it brings to the front: it cycles
+        // every panel of a window whose panels are all docked, a covered one included.
+        crate::runtime::keys::queue_window_cycle(ctx, current, forward);
+        return;
+    }
     let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
     if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {
         // The user moved the focus: a palette shown again keeps it, and no focus is on its way back.

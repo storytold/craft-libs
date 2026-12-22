@@ -1,0 +1,299 @@
+//! Files and folders created with a security descriptor of their own, and the owner and access list of an open one,
+//! read and replaced in this process. `craft_platform::owner_only` decides what a descriptor must say; this module
+//! only passes it to Windows and gives back what Windows holds, as the bytes of a self-relative descriptor. The user
+//! and integrity level this process runs as are read from its access token.
+
+use std::fs::File;
+use std::io;
+use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::io::{AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SetNamedSecurityInfoW,
+};
+use windows_sys::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorLength, GetSecurityDescriptorOwner, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, MoveFileExW, READ_CONTROL};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+/// Memory Windows allocated with `LocalAlloc` for the caller to free. Dropping it frees it, once.
+struct Local(*mut std::ffi::c_void);
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is a block an API documented to use `LocalAlloc` returned (or null, which `LocalFree`
+        // ignores). This value is its only owner, and nothing that borrows from it outlives it.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// A valid self-relative security descriptor.
+pub struct SecurityDescriptor(Local);
+
+impl SecurityDescriptor {
+    /// The descriptor the SDDL text `sddl` stands for.
+    pub fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let sddl = wide(sddl.encode_utf16())?;
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: `sddl` ends in a null and lives through the call, `descriptor` is a valid place for one pointer, and
+        // the size is optional. On success the block written there is `LocalAlloc`ed and the caller's to free.
+        let made = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) };
+        if made == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Self::owning(descriptor)
+    }
+
+    /// The owner and access list of the file or folder `handle` is open on, which needs `READ_CONTROL`.
+    pub fn of_file(handle: BorrowedHandle<'_>) -> io::Result<Self> {
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: `handle` is open for the whole call. The four pointers into the descriptor are optional and not
+        // asked for, and `descriptor` is a valid place for one pointer. On success the block written there is
+        // `LocalAlloc`ed, self-relative and the caller's to free.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        succeeded(status)?;
+        Self::owning(descriptor)
+    }
+
+    /// The owner and access list of the file or folder `path`, whose contents are not opened, so a file open for
+    /// writing elsewhere can be asked about.
+    pub fn of_path(path: &Path) -> io::Result<Self> {
+        let path = wide(path.as_os_str().encode_wide())?;
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: `path` ends in a null and lives through the call. The four pointers into the descriptor are optional
+        // and not asked for, and `descriptor` is a valid place for one pointer. On success the block written there is
+        // `LocalAlloc`ed, self-relative and the caller's to free.
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        succeeded(status)?;
+        Self::owning(descriptor)
+    }
+
+    /// Takes over `descriptor`, a `LocalAlloc`ed descriptor a successful call returned.
+    fn owning(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Self> {
+        if descriptor.is_null() {
+            return Err(io::Error::other("Windows returned no security descriptor"));
+        }
+        Ok(Self(Local(descriptor)))
+    }
+
+    /// A copy of the descriptor's bytes, in the self-relative layout.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        // SAFETY: `self.0` holds a valid descriptor. In the self-relative layout, which both constructors give, the
+        // header, owner and lists are one block of the length `GetSecurityDescriptorLength` returns, all initialized.
+        // The slice is copied before `self` can be dropped.
+        unsafe {
+            let length = GetSecurityDescriptorLength(self.0.0) as usize;
+            std::slice::from_raw_parts(self.0.0.cast::<u8>(), length).to_vec()
+        }
+    }
+
+    /// The access list, which points into `self`. A descriptor with none, or with the null list that lets every
+    /// account in, is an error, so neither is ever handed on as a list to set.
+    fn access_list(&self) -> io::Result<*const ACL> {
+        let (mut present, mut defaulted) = (0, 0);
+        let mut list: *mut ACL = null_mut();
+        // SAFETY: `self.0` holds a valid descriptor and the three out-pointers are valid places for their types.
+        if unsafe { GetSecurityDescriptorDacl(self.0.0, &mut present, &mut list, &mut defaulted) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if present == 0 || list.is_null() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the security descriptor has no access list"));
+        }
+        Ok(list)
+    }
+
+    /// The owner, which points into `self`. A descriptor with none is an error.
+    fn owner(&self) -> io::Result<PSID> {
+        let mut defaulted = 0;
+        let mut owner: PSID = null_mut();
+        // SAFETY: `self.0` holds a valid descriptor and both out-pointers are valid places for their types.
+        if unsafe { GetSecurityDescriptorOwner(self.0.0, &mut owner, &mut defaulted) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if owner.is_null() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the security descriptor has no owner"));
+        }
+        Ok(owner)
+    }
+
+    /// Security attributes that name this descriptor, for a handle that child processes don't inherit. They point
+    /// into `self` and are used only while it is borrowed.
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.0.0, bInheritHandle: 0 }
+    }
+}
+
+/// The SID of the user this process runs as, in the form `S-1-5-21-…`.
+pub fn current_user_sid() -> io::Result<String> {
+    let user = process_token(TokenUser, size_of::<TOKEN_USER>())?;
+    // SAFETY: Windows wrote a `TOKEN_USER` at the start of `user`, which is large enough and aligned for it. The SID it
+    // points to is valid and in the same buffer, which outlives the call.
+    unsafe { sid_text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+}
+
+/// The SID of the mandatory label this process runs at, in the form `S-1-16-…`, whose last number is its integrity
+/// level.
+pub fn current_integrity_sid() -> io::Result<String> {
+    let label = process_token(TokenIntegrityLevel, size_of::<TOKEN_MANDATORY_LABEL>())?;
+    // SAFETY: Windows wrote a `TOKEN_MANDATORY_LABEL` at the start of `label`, which is large enough and aligned for it.
+    // The SID it points to is valid and in the same buffer, which outlives the call.
+    unsafe { sid_text((*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid) }
+}
+
+/// What this process's access token says about `class`, whose structure takes at least `least` bytes. The structure is
+/// at the start of the buffer, and what it points to follows it there. The buffer is of `u64`s, so it is aligned for a
+/// structure that holds a pointer.
+fn process_token(class: TOKEN_INFORMATION_CLASS, least: usize) -> io::Result<Vec<u64>> {
+    let mut token = null_mut();
+    // SAFETY: `GetCurrentProcess` returns a pseudo handle that needs no closing, and `token` is a valid place for one
+    // handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `token` is an open handle that only this value owns and closes.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut size = 0;
+    // SAFETY: a null buffer of length 0 is how the size is asked for: nothing is written but `size`.
+    unsafe { GetTokenInformation(token.as_raw_handle(), class, null_mut(), 0, &mut size) };
+    if (size as usize) < least {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u64; (size as usize).div_ceil(size_of::<u64>())];
+    // SAFETY: `buffer` holds at least `size` writable bytes, and `token` is open for the call.
+    if unsafe { GetTokenInformation(token.as_raw_handle(), class, buffer.as_mut_ptr().cast(), size, &mut size) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(buffer)
+}
+
+/// `sid` as text, `S-1-…`.
+///
+/// # Safety
+///
+/// `sid` points to a valid SID that lives through the call.
+unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = null_mut();
+    // SAFETY: the caller gives a valid SID that is still alive, and `text` is a valid place for one pointer.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let owned = Local(text.cast());
+    // SAFETY: on success `text` is a null-terminated string that `owned` keeps alive until the copy is made, and every
+    // offset read is at or before its terminator.
+    let units: Vec<u16> = unsafe { (0..).map(|at| *text.add(at)).take_while(|&unit| unit != 0).collect() };
+    drop(owned);
+    String::from_utf16(&units).map_err(io::Error::other)
+}
+
+/// Creates the file `path` with `descriptor`, in the one call that creates it, and opens it for writing and for
+/// reading its descriptor. No other handle can be opened on it meanwhile. An existing `path` is an error of kind
+/// [`io::ErrorKind::AlreadyExists`].
+pub fn create_file(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<File> {
+    let path = wide(path.as_os_str().encode_wide())?;
+    let attributes = descriptor.attributes();
+    // SAFETY: `path` ends in a null, and it, `attributes` and the descriptor it points to live through the call. The
+    // template handle is optional.
+    let handle = unsafe { CreateFileW(path.as_ptr(), GENERIC_WRITE | READ_CONTROL, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut()) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `handle` is an open file handle that only this value owns and closes.
+    Ok(File::from(unsafe { OwnedHandle::from_raw_handle(handle) }))
+}
+
+/// Creates the folder `path` with `descriptor`, in the one call that creates it. An existing `path` is an error of
+/// kind [`io::ErrorKind::AlreadyExists`], and a missing parent one of kind [`io::ErrorKind::NotFound`].
+pub fn create_dir(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
+    let path = wide(path.as_os_str().encode_wide())?;
+    let attributes = descriptor.attributes();
+    // SAFETY: `path` ends in a null, and it, `attributes` and the descriptor it points to live through the call.
+    if unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Renames the file `from` to `to` on the same volume. Unlike [`std::fs::rename`], it doesn't replace an existing
+/// `to`: that is an error of kind [`io::ErrorKind::AlreadyExists`].
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let from = wide(from.as_os_str().encode_wide())?;
+    let to = wide(to.as_os_str().encode_wide())?;
+    // SAFETY: both paths end in a null and live through the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Replaces the access list of the file `path` with `descriptor`'s, and stops the file from inheriting its folder's.
+pub fn set_access_list(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
+    let path = wide(path.as_os_str().encode_wide())?;
+    let list = descriptor.access_list()?;
+    // SAFETY: `path` ends in a null and lives through the call, and `list` points into `descriptor`, which is borrowed
+    // through it. The owner, group and audit list are not in the information asked to be set, so they may be null.
+    succeeded(unsafe {
+        SetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            list,
+            null(),
+        )
+    })
+}
+
+/// Makes `descriptor`'s owner the owner of the file `path`.
+pub fn set_owner(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
+    let path = wide(path.as_os_str().encode_wide())?;
+    let owner = descriptor.owner()?;
+    // SAFETY: `path` ends in a null and lives through the call, and `owner` points into `descriptor`, which is
+    // borrowed through it. The group and both lists are not in the information asked to be set, so they may be null.
+    succeeded(unsafe { SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, owner, null_mut(), null(), null()) })
+}
+
+/// The error a security function returned as its result.
+fn succeeded(status: WIN32_ERROR) -> io::Result<()> {
+    if status == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(status as i32)) }
+}
+
+/// `text` with the null Windows ends a string at. Text with a null inside is an error: Windows would use the part
+/// before it.
+fn wide(text: impl Iterator<Item = u16>) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = text.collect();
+    if wide.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the text has a null character in it"));
+    }
+    wide.push(0);
+    Ok(wide)
+}
