@@ -31,14 +31,15 @@ mod compose;
 mod document;
 pub mod font;
 pub mod geom;
-mod notes;
-mod pages;
 pub mod pdf;
-mod policy;
-mod process;
 pub mod raster;
 mod shade;
 pub mod write;
+
+mod notes;
+mod pages;
+mod policy;
+mod process;
 
 /// One page's content as the flattener sees it.
 #[derive(Clone, Debug, PartialEq)]

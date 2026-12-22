@@ -340,7 +340,7 @@ fn write_pages(
                     let at = |source| FlattenDocumentError::Write { page, source };
                     let settings = page_settings(p, list.page).ok_or(at(WriteError::Page))?;
                     write_page(&mut writer, settings, &list, |surface| {
-                        write_flattened_with_strokes(surface, &list, &flat, &color.cms, opts.version, &mut fonts, &notes, &mut picture)
+                        write_flattened_with_strokes(surface, (&list, &notes), &flat, &color.cms, opts.version, &mut fonts, &mut picture)
                     })
                     .map_err(at)?;
                     report.pages.push((page, FlattenPageReport { read, flatten: flat.report, raster: raster.report().clone() }));

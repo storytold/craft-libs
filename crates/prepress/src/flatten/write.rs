@@ -25,21 +25,22 @@ use craft_pdf::write::backend::mask::{Mask as KMask, MaskType, TransferFunction}
 use craft_pdf::write::backend::num::NormalizedF32;
 use craft_pdf::write::backend::page::PageSettings;
 use craft_pdf::write::backend::paint::{Fill, FillRule as KFillRule, LinearGradient, Paint as KPaint, RadialGradient, SpreadMethod, Stop};
-use craft_pdf::write::backend::paint::{LineCap, LineJoin, Stroke, StrokeDash};
 use craft_pdf::write::backend::surface::Surface;
 use craft_pdf::write::backend::tagging::{ContentTag, SpanTag};
 use craft_pdf::write::backend::text::{Font, GlyphId, KrillaGlyph};
 use craft_pdf::write::backend::{Data, SerializeSettings};
 use craft_pdf::write::{self as pdf_write, Metadata, Writer};
 use kurbo::{Affine, BezPath, PathEl};
-use kurbo::{Cap, Join};
 
-use super::notes::{PageNotes, StrokeNote};
 use super::{
     BlendMode, ComplexRegion, DisplayList, FillItem, FillRule, Flattened, FontBytes, GradientGeometry, GroupItem, ImageItem, ImageSpace, Item, Mask,
     MaskKind, Paint, TextFont, TextItem,
 };
 use crate::ink::{Ink, InkColor, InkId, InkSet, Overprint, Process, to_pdf_color};
+
+use super::notes::{PageNotes, StrokeNote};
+use craft_pdf::write::backend::paint::{LineCap, LineJoin, Stroke, StrokeDash};
+use kurbo::{Cap, Join};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -141,16 +142,15 @@ pub fn write_flattened_with_fonts(
     painter.flattened(surface, flat, raster)
 }
 
-/// [`write_flattened_with_fonts`], drawing the fills that `notes` knows as strokes as strokes.
-#[allow(clippy::too_many_arguments)]
+/// [`write_flattened_with_fonts`], drawing the fills that the page's notes know as strokes as
+/// strokes.
 pub(super) fn write_flattened_with_strokes(
     surface: &mut Surface<'_>,
-    list: &DisplayList,
+    (list, notes): (&DisplayList, &PageNotes),
     flat: &Flattened,
     cms: &dyn CmykConversion,
     version: PdfVersion,
     fonts: &mut FontMap,
-    notes: &PageNotes,
     raster: &mut dyn FnMut(&ComplexRegion) -> Result<Option<ImageItem>, WriteError>,
 ) -> Result<(), WriteError> {
     let mut painter = Painter::new(&list.inks, cms, version);

@@ -43,14 +43,6 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   version and conformance keys (for PDF/X-1a:2003, 1.4, `PDF/X-1:2003` and `PDF/X-1a:2003`);
   krilla has no PDF/X validator, so the app keeps its own PDF/X checks. `flatten_page` is its
   one-page case.
-- `flatten_pages` (feature `flatten`): `flatten_document` for a list of pages, each with its own
-  `FlattenSettings`. Beyond the cutting options these set a resolution for pictures a gradient or
-  shading reaches, keep strokes no region cuts as strokes, let a picture fill its region's
-  rectangle, write a flattened page's text as outlines, and turn spot inks into process color where
-  paints overlap or where a color has more inks than the PDF version takes. The report lists each
-  page's regions: rectangle, vector or picture, why, and the resolution. `analyze_pages` gives the
-  same report without making pictures, for a preview. `pdfx1a::flatten_x1a_pages` makes a
-  PDF/X-1a file with the same options.
 
 ## Plates from an exported PDF
 
@@ -129,6 +121,17 @@ The renderer's side limit (`craft_pdf::raster::MAX_SIDE`) also lowers the resolu
 - Non-separable blend modes and groups that blend in RGB are approximated per ink.
 - The graphics state's rendering intent is not read; transfer functions and halftones are not
   applied.
+
+## Flattener settings per page
+
+`flatten::flatten_pages` is `flatten_document` for a list of pages, each with its own
+`FlattenSettings`. Beyond the cutting options these set a resolution for pictures a gradient or
+shading reaches, keep strokes no region cuts as strokes, let a picture fill its region's rectangle,
+write a flattened page's text as outlines, and turn spot inks into process color where paints
+overlap or where a color has more inks than the PDF version takes. The report lists each page's
+regions: rectangle, vector or picture, why, and the resolution. `analyze_pages` gives the same
+report without making pictures, for a preview. `pdfx1a::flatten_x1a_pages` makes a PDF/X-1a file
+with the same options.
 
 ## Coverage and TAC
 

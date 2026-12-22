@@ -45,7 +45,6 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
 use super::font::FontCache;
 #[cfg(test)]
 use super::geom;
-use super::notes::PageNotes;
 use super::shade::{self, Canvas, StopInks};
 use super::{
     BlendMode, DisplayList, FillItem, FillRule, GradientGeometry, GroupItem, ImageItem, ImageSpace, Item, Mask, MaskKind, Paint, PlacedGlyph,
@@ -54,6 +53,8 @@ use super::{
 use crate::cms::{ProfileError, srgb8_to_lab};
 use crate::ink::{Alternate, Ink, InkColor, InkId, InkSet, Overprint, Process, Spot};
 use crate::plates::{self, Conversion, Fallback};
+
+use super::notes::PageNotes;
 
 /// Curve flattening tolerance of outlined strokes, in points.
 const STROKE_TOLERANCE: f64 = 0.01;
