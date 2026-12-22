@@ -213,6 +213,15 @@ impl Reader<'_> {
             if !nonempty {
                 continue;
             }
+            // Each run of a link holds its own copy of the target: at most one for each run of these
+            // paragraphs, and one more where a content control's start, which stays unlinked, splits
+            // a run. Past the file's budget this field stays a field, and so does every later one: a
+            // link round this field must not take its text.
+            let copies: usize = paths.iter().filter_map(|path| self.doc.para(story, path)).map(|p| p.runs.len() + p.objects.len()).sum();
+            self.chunks.link_bytes = self.chunks.link_bytes.saturating_sub(copies.saturating_mul(field.target.len()));
+            if self.chunks.link_bytes == 0 {
+                continue;
+            }
             let link = |props: &mut CharProps| {
                 props.link.get_or_insert_with(|| field.target.clone());
             };
