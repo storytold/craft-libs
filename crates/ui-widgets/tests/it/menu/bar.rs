@@ -311,6 +311,40 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
     assert!(narrow_titles < narrow, "a narrow bar draws titles {narrow_titles} narrower than its natural width {narrow}");
 }
 
+/// A change of title typography must resize both the painted label and its accessible target.
+/// Tightening the padding leaves the larger text intact.
+#[trial]
+fn title_type_and_padding_size_the_hit_target_and_the_painted_label_together() {
+    use craft_ui::menu::{MenuTitlePad, MenuTitleRole};
+    use craft_ui::style::TypeRole;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&Window", |ui| {
+            MenuItem::new("Minimize").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    let widths = |fixture: &Fixture| {
+        let hit = fixture.by_label("Window").expect("the accessible title").rect;
+        let text = fixture.texts().iter().find(|run| run.text == "Window" && !run.elided).expect("the whole title");
+        assert!(hit.contains(text.rect.center()), "the label lies in the title target");
+        (hit.width(), text.rect.width())
+    };
+
+    fixture.os(Os::Linux).root_value(MenuTitlePad::Control).settle();
+    let (normal, label) = widths(&fixture);
+    fixture.root_value(MenuTitleRole::new(TypeRole::Title)).settle();
+    let (large, title) = widths(&fixture);
+    assert!(title > label && large > normal, "the title role enlarges the text and the target");
+    fixture.root_value(MenuTitlePad::Compact).settle();
+    let (compact, same_title) = widths(&fixture);
+    assert!(compact < large && (same_title - title).abs() < 0.5, "compact padding saves space around the same text");
+
+    let window = fixture.by_label("Window").expect("the compact title");
+    fixture.click(&window).settle();
+    assert!(fixture.by_label("Minimize").is_some(), "the compact title opens its menu");
+}
+
 /// Alt draws a title's mnemonic as a separately styled text span. That span must fit in the same measured title
 /// width; otherwise a title that exactly fits with Alt up is elided while its access key is shown.
 #[trial]

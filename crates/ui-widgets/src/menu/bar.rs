@@ -68,6 +68,26 @@ pub enum MenuTitlePad {
     /// The padding inside controls (`space.pad.control`): titles set closer, as in an app bar whose menus share the
     /// line with many controls.
     Control,
+    /// Half the padding inside controls on each side. Adjacent titles share a control pad between their labels.
+    Compact,
+}
+
+/// The text role for menu bar titles, including the overflow title. Popup rows keep their own typography.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct MenuTitleRole(TypeRole);
+
+impl MenuTitleRole {
+    /// Measure and paint the titles with the theme's `role`.
+    pub const fn new(role: TypeRole) -> Self {
+        Self(role)
+    }
+}
+
+impl Default for MenuTitleRole {
+    fn default() -> Self {
+        Self(TypeRole::Label)
+    }
 }
 
 /// How a menu bar's titles stand. An app sets it once at its root (`RootEnv::values`); the default is a menu row's.
@@ -117,6 +137,22 @@ impl TitleFace {
         TitleFace { common: Common::new(), lit, mnemonic }.label(label)
     }
 
+    fn spec<'a>(&self, label: &'a str, role: TypeRole) -> FaceSpec<'a> {
+        FaceSpec {
+            arrangement: crate::buttons::Arrangement::Inline,
+            label,
+            role: (role != TypeRole::Label).then_some(role),
+            lead: None,
+            picture: None,
+            trail: None,
+            loading: false,
+            mnemonic: self.mnemonic,
+            align: crate::primitives::HAlign::Center,
+            chord: None,
+            detail: None,
+        }
+    }
+
     fn sample() -> Self {
         TitleFace::new("Title", false, None)
     }
@@ -138,35 +174,20 @@ impl Component for TitleFace {
             (MenuTitleLook::Button, _) => (surface.radius(UiTokens::corner(tokens.shape.radius.button)), tokens.space.gap.tight, cx.button_height()),
             (MenuTitleLook::Row, MenuTitlePad::Regular) => (surface, tokens.space.pad.regular, control.height),
             (MenuTitleLook::Row, MenuTitlePad::Control) => (surface, tokens.space.pad.control, control.height),
+            (MenuTitleLook::Row, MenuTitlePad::Compact) => (surface, tokens.space.pad.control * 0.5, control.height),
         };
         TitleFaceStyle {
             surface,
             metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(0.0, height)).gap(control.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(TypeRole::Label, ink.clone()),
+            text: TextLook::new(cx.env::<MenuTitleRole>().0, ink.clone()),
             icon: IconLook::new(control.icon, ink),
             face: FaceLook::of(cx),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(
-            cx,
-            &FaceSpec {
-                arrangement: crate::buttons::Arrangement::Inline,
-                label: cx.resolved.label,
-                role: None,
-                lead: None,
-                picture: None,
-                trail: None,
-                loading: false,
-                mnemonic: self.mnemonic,
-                align: crate::primitives::HAlign::Center,
-                chord: None,
-                detail: None,
-            },
-            cx.style.icon.side,
-        )
+        face::measure(cx, &self.spec(cx.resolved.label, cx.style.text.role), cx.style.icon.side)
     }
 
     fn sense(&self) -> Sense {
@@ -178,19 +199,7 @@ impl Component for TitleFace {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let spec = FaceSpec {
-            arrangement: crate::buttons::Arrangement::Inline,
-            label: cx.resolved.label,
-            role: None,
-            lead: None,
-            picture: None,
-            trail: None,
-            loading: false,
-            mnemonic: self.mnemonic,
-            align: crate::primitives::HAlign::Center,
-            chord: None,
-            detail: None,
-        };
+        let spec = self.spec(cx.resolved.label, cx.style.text.role);
         face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
     }
 

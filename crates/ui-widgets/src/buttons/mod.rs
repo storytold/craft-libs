@@ -130,6 +130,9 @@ pub enum ActiveLook {
     /// A labelled toggle with a [`SwitchMeaning`] lit in its tone (`SwitchTones::Status`) keeps its face and its
     /// label's colour and lights only its glyph in the tone (a labelled Record pill's dot).
     Ink,
+    /// Keep the button's own fill and edge while lighting its glyph with the theme's accent indicator.
+    /// A segment uses its pressed fill so it remains distinguishable.
+    Indicator,
     /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
     /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
     Bare,
