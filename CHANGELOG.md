@@ -24,11 +24,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `ParamRows::focus_row` moves the focus to the control of the row with a key, also in the pass its dialog opens in.
 
-### craft-ui-patterns: a click on an option with a field beside it always counts
-
-- `ParamKind::radio` options with a row beside them (`under_option` with `beside_previous`) keep their radio in a pass that
-  also measures the row, so a click in that pass picks the option.
-
 ### craft-ui-contract: a focus request that wins over a dialog's initial focus
 
 - `runtime::focus::request_on_open` moves the focus as `request` does. In the pass a scope opens in, the scope then keeps it

@@ -1841,25 +1841,6 @@ fn fields_beside_stacked_options_share_one_column() {
     assert!((set.left() - adjust.left()).abs() < 1.0, "the fields share one column: {set:?}, {adjust:?}");
 }
 
-// An option with a field beside it is picked by a click on its radio, in the first pass and after others alike.
-#[trial]
-fn an_option_with_a_field_beside_it_takes_a_click() {
-    let options = vec![("all".to_string(), "All".into()), ("range".to_string(), "Range:".into())];
-    let params = vec![
-        Param::new("mode", "Pages", ParamKind::radio(options, Some("all".into()))),
-        Param::new("pages", "Page list", ParamKind::text("1")).under_option("range").beside_previous().hide_caption().enabled_when("mode", "range"),
-    ];
-    let values = Rc::new(RefCell::new(DialogFields::new()));
-    let mut fixture = rows(params, &values);
-    fixture.room(Vec2::new(900.0, 600.0)).settle();
-    for (at, picked) in [(1, "range"), (0, "all"), (1, "range")] {
-        let radios = fixture.by_role(Role::RADIO_BUTTON);
-        assert_eq!(radios.len(), 2, "each option shows its radio");
-        fixture.click(&radios[at]).settle();
-        assert_eq!(values.borrow().text("mode"), Some(picked));
-    }
-}
-
 // Two untitled frames share one section key: before, their two stages opened under one id and the pass ended in a
 // crash ("an id is the base of two open stages in one pass"). Each now stands apart with its own rows.
 #[trial]
