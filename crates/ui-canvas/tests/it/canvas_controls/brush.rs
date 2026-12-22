@@ -219,10 +219,10 @@ fn a_small_tips_image_leaves_a_clear_gap_between_the_tip_and_its_arms() {
 // The brush cursor's rules for a tip too small to read (photocraft#13602): under 3 points across the tip shows inside
 // four crosshair arms that leave it clear; 3 points or more keep the outline.
 pub(crate) mod small_tip_rules {
-    use craft_behavior::kurbo::{Point, Rect as DocRect};
+    use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec2};
     use craft_behavior::{CanvasView, Cursor, CursorBadge, OutlineWeight, PaintedCursor, PointerButton, RingTone};
     use craft_ui::canvas::{ToolContext, ToolPointer};
-    use craft_ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipRings};
+    use craft_ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
     use craft_ui::testing::trial;
     use egui::{Pos2, Rect, Vec2};
 
@@ -253,6 +253,22 @@ pub(crate) mod small_tip_rules {
     /// The farthest point of `rings` from the pointer.
     fn reach_of(rings: &[Vec<Pos2>]) -> f32 {
         rings.iter().flatten().fold(0.0, |far, p| far.max(p.to_vec2().length()))
+    }
+
+    #[track_caller]
+    fn assert_visible_dot(rings: &[Vec<Pos2>]) {
+        let (min_x, max_x, min_y, max_y) = rings
+            .iter()
+            .flatten()
+            .fold((f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY), |(min_x, max_x, min_y, max_y), point| {
+                (min_x.min(point.x), max_x.max(point.x), min_y.min(point.y), max_y.max(point.y))
+            });
+        let dot = PaintedCursor::SMALL_TIP_DOT;
+        assert!(max_x > min_x && max_y > min_y, "the fallback is a visible dot, not a coincident off-centre point");
+        assert!(
+            (min_x + dot).abs() <= 0.01 && (max_x - dot).abs() <= 0.01 && (min_y + dot).abs() <= 0.01 && (max_y - dot).abs() <= 0.01,
+            "the fallback is centred on the hotspot and reaches the minimum dot on both axes: [{min_x}, {max_x}] x [{min_y}, {max_y}]"
+        );
     }
 
     #[track_caller]
@@ -320,6 +336,116 @@ pub(crate) mod small_tip_rules {
             let blank = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(rings.clone()), TipRings::new(rings.clone())));
             let (extent, ring) = small_tip(&paint(BrushCursor::new(&blank), &normal(), &view(1.0), false, None));
             assert!((extent - PaintedCursor::SMALL_TIP_DOT).abs() < 0.01 && (ring - extent).abs() < 0.01, "{rings:?}: the dot, {extent} {ring}");
+        }
+    }
+
+    #[trial]
+    fn outline_only_small_tips_keep_a_minimum_visible_outline_without_changing_defaults() {
+        let options = normal().small_tip_crosshair_arms(false);
+        let round_tip = BrushTip::round(2.0, 1.0);
+        assert!(matches!(round(2.0, 1.0), PaintedCursor::SmallTip { .. }), "the default still has external arms");
+        let small_cell = BrushTip::new(2.0, BrushTipOutline::pixels(DocRect::new(100.0, 100.0, 102.0, 102.0), false));
+        let pointer = Some(Pos2::new(101.0, 101.0));
+        let default_cell = paint(BrushCursor::new(&small_cell).centre(true), &normal(), &view(1.0), false, pointer);
+        assert!(matches!(&default_cell, PaintedCursor::SmallTip { .. }), "a small aliased pixel cell keeps its arms");
+        assert_eq!(
+            paint(BrushCursor::new(&small_cell).centre(true), &options, &view(1.0), false, pointer),
+            default_cell,
+            "the sampled-outline option does not change a small aliased pixel cell"
+        );
+        assert_eq!(
+            paint(BrushCursor::new(&small_cell), &normal(), &view(1.0), false, None),
+            paint(BrushCursor::new(&small_cell), &options, &view(1.0), false, None),
+            "no-pointer crosshair behavior is unchanged"
+        );
+        let regular_cell = BrushTip::new(4.0, BrushTipOutline::pixels(DocRect::new(100.0, 100.0, 104.0, 104.0), false));
+        assert_eq!(
+            paint(BrushCursor::new(&regular_cell), &normal(), &view(1.0), false, pointer),
+            paint(BrushCursor::new(&regular_cell), &options, &view(1.0), false, pointer),
+            "the regular-size aliased pixel cell is unchanged"
+        );
+        let tilted = BrushCursor::new(&round_tip).pose(TipPose::new(DocVec2::new(1.0, 0.0), DocVec2::new(0.35, 0.8)));
+        let legacy = paint(tilted.clone(), &normal(), &view(1.0), false, None);
+        match (legacy, paint(tilted.centre(true).tone(RingTone::Dark), &options, &view(1.0), false, None)) {
+            (PaintedCursor::SmallTip { rings: legacy, .. }, PaintedCursor::Outline { rings, centre: true, tone: RingTone::Dark, .. }) => {
+                assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01, "a readable outline minimum");
+                assert_eq!(rings, legacy, "outline-only keeps the exact projected ellipse geometry");
+            }
+            other => panic!("a small tilted round tip stays a geometry-matched outline, not {other:?}"),
+        }
+        match paint(BrushCursor::new(&round_tip), &options, &view(1.0), false, None) {
+            PaintedCursor::Outline { rings, .. } => assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01),
+            other => panic!("a small round tip keeps a visible outline, not {other:?}"),
+        }
+        match paint(BrushCursor::new(&BrushTip::round(3.0, 1.5)), &options, &view(1.0), false, None) {
+            PaintedCursor::Circle { radius, .. } => assert!((radius - 1.5).abs() < 0.01, "the readable side stays a circle"),
+            other => panic!("an outline-only option does not change the readable side, not {other:?}"),
+        }
+        assert!(
+            matches!(round(3.0, 1.0), PaintedCursor::Circle { radius, .. } if (radius - 1.5).abs() < 0.01),
+            "the default stays unchanged at the threshold"
+        );
+
+        let diamond = TipRings::new(vec![vec![[-0.5, 0.0], [0.0, -0.5], [0.5, 0.0], [0.0, 0.5]]]);
+        let traced = |diameter| BrushTip::new(diameter, BrushTipOutline::traced(diamond.clone(), diamond.clone()));
+        let small = paint(BrushCursor::new(&traced(2.0)).centre(true), &options, &view(1.0), false, None);
+        match small {
+            PaintedCursor::Outline { rings, centre: true, .. } => {
+                assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01, "a traced outline is grown only to the visible minimum");
+                assert!(rings.iter().flatten().all(|point| point.x.is_finite() && point.y.is_finite()));
+            }
+            other => panic!("a small traced tip is an outline without arms, not {other:?}"),
+        }
+        assert!(matches!(paint(BrushCursor::new(&traced(4.0)), &options, &view(1.0), false, None), PaintedCursor::Outline { .. }));
+
+        assert_eq!(
+            paint(BrushCursor::new(&round_tip), &options, &view(1.0), true, None),
+            PaintedCursor::PreciseCrosshair,
+            "Caps Lock still takes precedence"
+        );
+        assert_eq!(
+            paint(BrushCursor::new(&round_tip).painting(true), &options.show_only_crosshair_while_painting(true), &view(1.0), false, None),
+            PaintedCursor::PreciseCrosshair,
+            "the painting override still takes precedence"
+        );
+    }
+
+    #[trial]
+    fn outline_only_small_tips_with_no_drawable_ring_keep_a_visible_dot() {
+        let options = normal().small_tip_crosshair_arms(false);
+        let empty = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(vec![]), TipRings::new(vec![])));
+        match paint(BrushCursor::new(&empty), &options, &view(1.0), false, None) {
+            PaintedCursor::Outline { rings, .. } => {
+                assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01, "an empty traced ring keeps the minimum dot")
+            }
+            other => panic!("an empty traced outline keeps a visible mark, not {other:?}"),
+        }
+
+        let collapsed = TipRings::new(vec![vec![[0.25, 0.0], [0.25, 0.0]]]);
+        let collapsed_tip = BrushTip::new(2.0, BrushTipOutline::traced(collapsed.clone(), collapsed));
+        match paint(BrushCursor::new(&collapsed_tip), &options, &view(1.0), false, None) {
+            PaintedCursor::Outline { rings, .. } => {
+                assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01, "an off-centre zero-length ring becomes the visible minimum dot");
+                assert!(rings.iter().flatten().all(|point| point.x.is_finite() && point.y.is_finite()));
+                assert_visible_dot(&rings);
+            }
+            other => panic!("an off-centre zero-length outline keeps a visible dot, not {other:?}"),
+        }
+    }
+
+    #[trial]
+    fn an_outline_only_small_tip_puts_its_badge_beside_the_pointer_and_a_readable_one_centres_it() {
+        let options = normal().small_tip_crosshair_arms(false);
+        for badge in [CursorBadge::Add, CursorBadge::Subtract] {
+            for diameter in [1.0, 2.0] {
+                let small = paint(BrushCursor::new(&BrushTip::round(diameter, diameter / 2.0)).badge(Some(badge)), &options, &view(1.0), false, None);
+                match small {
+                    PaintedCursor::Outline { badge: b, badge_beside: true, .. } => assert_eq!(b, Some(badge)),
+                    other => panic!("a small outline keeps its badge beside the pointer, not {other:?}"),
+                }
+            }
+            let readable = paint(BrushCursor::new(&BrushTip::round(8.0, 4.0)).badge(Some(badge)), &options, &view(1.0), false, None);
+            assert!(matches!(readable, PaintedCursor::Circle { badge: Some(_), .. }), "a readable tip centres its badge: {readable:?}");
         }
     }
 
