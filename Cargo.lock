@@ -1831,6 +1831,7 @@ dependencies = [
  "craft-cdr",
  "craft-cfb",
  "craft-cloud",
+ "craft-cloud-google-drive",
  "craft-cloud-local",
  "craft-cloud-ui",
  "craft-cms",
@@ -2355,6 +2356,26 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-cloud-google-drive"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-cloud",
+ "craft-suite-account",
+ "craft-ui",
+ "egui",
+ "getrandom 0.3.4",
+ "log",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

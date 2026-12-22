@@ -272,6 +272,7 @@ craft-agent = { workspace = true, optional = true }
 craft-font-cff2 = { workspace = true, optional = true }
 craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
+craft-cloud-google-drive = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -427,6 +428,8 @@ cdr-synth = ["cdr", "craft-cdr/synth"]
 cfb = ["dep:craft-cfb"]
 
 cloud = ["dep:craft-cloud"]
+
+cloud-google-drive = ["dep:craft-cloud-google-drive"]
 
 cloud-local = ["dep:craft-cloud-local"]
 

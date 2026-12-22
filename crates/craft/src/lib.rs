@@ -49,6 +49,8 @@ pub use craft_cdr as cdr;
 pub use craft_cfb as cfb;
 #[cfg(feature = "cloud")]
 pub use craft_cloud as cloud;
+#[cfg(feature = "cloud-google-drive")]
+pub use craft_cloud_google_drive as cloud_google_drive;
 #[cfg(feature = "cloud-local")]
 pub use craft_cloud_local as cloud_local;
 #[cfg(feature = "cloud-ui")]
