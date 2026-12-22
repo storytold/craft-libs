@@ -16,6 +16,9 @@ use write_fonts::types::{GlyphId, NameId, Tag};
 use super::*;
 use crate::{Caller, OsFontFolder, OsFontLayout};
 
+#[cfg(windows)]
+mod windows;
+
 const APP: &str = "drawing-app";
 const SOURCE: &str = "own:drawing-app";
 
@@ -26,10 +29,13 @@ fn font(family: &str, style: &str, width: u16) -> Vec<u8> {
     font_named(&[(1, family), (2, style), (4, &format!("{family} {style}")), (6, &postscript)], width)
 }
 
+fn name_table(names: &[(u16, &str)]) -> Name {
+    Name::new(names.iter().map(|&(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.to_string().into())).collect())
+}
+
 fn font_named(names: &[(u16, &str)], width: u16) -> Vec<u8> {
-    let records = names.iter().map(|&(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.to_string().into())).collect();
     let mut builder = FontBuilder::new();
-    builder.add_table(&Name::new(records)).unwrap();
+    builder.add_table(&name_table(names)).unwrap();
     builder.add_table(&Cmap::from_mappings([('A', GlyphId::new(1))]).unwrap()).unwrap();
     builder.add_table(&Head { units_per_em: 1000, ..Head::default() }).unwrap();
     builder.add_table(&Hhea { number_of_h_metrics: 3, ..Hhea::default() }).unwrap();

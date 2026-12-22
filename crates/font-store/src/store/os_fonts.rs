@@ -15,8 +15,9 @@
 //! (listed before the copy is made, like the copy), loaded into the running session with
 //! `AddFontResourceW`. Windows keeps a loaded font's file from being replaced or deleted, so a
 //! copy is unloaded before either, and its value deleted before it is deleted. A copy that is
-//! still in use elsewhere can't be deleted: the withdrawal fails with that error and the ledger
-//! keeps the copy, so the next withdrawal tries again.
+//! still in use elsewhere can't be deleted: the withdrawal fails with that error, the copy is
+//! registered and loaded again, and the ledger keeps it, so the next withdrawal tries again. An
+//! update that can't delete the earlier build's copy leaves it unregistered until the next one.
 //!
 //! Everything here blocks (hashing, copying, a catalog rescan): call it off the UI thread.
 
@@ -208,6 +209,11 @@ impl OsFontFolder {
         }
     }
 
+    /// Whether the copy's registry value names the copy: an update gives the value to the new build.
+    fn lists(&self, f: &LedgerFile) -> bool {
+        f.registry.as_deref().and_then(craft_font_os_windows::registered).is_some_and(|held| same_path(&held, &f.path))
+    }
+
     /// Undoes [`OsFontFolder::register`] for a copy about to be deleted.
     fn unregister(&self, f: &LedgerFile) -> Result<(), Error> {
         match &f.registry {
@@ -244,13 +250,16 @@ impl OsFontFolder {
     }
 }
 
-/// Whether the file `held` a registry value names (Windows ignores letter case) is where the copy
-/// goes, or the family's copy of an earlier build, whose name differs for a family an app made:
-/// unchanged, or gone.
+/// Whether two Windows paths are the same but for letter case.
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// Whether the file `held` a registry value names is where the copy goes, or the family's copy of
+/// an earlier build, whose name differs for a family an app made: unchanged, or gone.
 fn is_ours(held: &Path, path: &Path, earlier: &[LedgerFile]) -> bool {
-    let same = |p: &Path| p.to_string_lossy().to_lowercase() == held.to_string_lossy().to_lowercase();
     let unchanged = |f: &LedgerFile| std::fs::symlink_metadata(&f.path).is_err() || file_sha256(&f.path).as_ref() == Some(&f.sha256);
-    same(path) || earlier.iter().any(|f| f.mechanism == Mechanism::Copy && same(&f.path) && unchanged(f))
+    same_path(held, path) || earlier.iter().any(|f| f.mechanism == Mechanism::Copy && same_path(held, &f.path) && unchanged(f))
 }
 
 /// Whether `/.flatpak-info` grants write access to `<data>/fonts`. Its `filesystems=` entries
@@ -813,7 +822,7 @@ impl FontStore {
                 if f.mechanism == Mechanism::Present {
                     return false;
                 }
-                match remove_if_unchanged(folder, &dir, f) {
+                match withdraw_copy(folder, &dir, f) {
                     Ok(true) => removed.push(f.path.clone()),
                     Ok(false) => kept.push(f.path.clone()),
                     Err(e) => {
@@ -960,6 +969,32 @@ fn remove_if_unchanged(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Resu
         std::fs::rename(&removing, &f.path).map_err(io(what()))?;
         Ok(false)
     }
+}
+
+/// [`remove_if_unchanged`] for a withdrawal: a copy still in use, which can't be deleted, stays
+/// listed and loaded as it was, unless another program changed it or took its value meanwhile.
+fn withdraw_copy(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, Error> {
+    if !folder.owns(dir, f) || !folder.lists(f) {
+        return remove_if_unchanged(folder, dir, f);
+    }
+    // One that can't be read can't be checked, or loaded again, so it isn't unloaded.
+    if let Err(e) = File::open(&f.path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(io(format!("removing {}", f.path.display()))(e));
+    }
+    let removed = remove_if_unchanged(folder, dir, f);
+    if removed.is_err() {
+        restore_removing(&f.path);
+        let free = || f.registry.as_deref().is_some_and(|name| craft_font_os_windows::registered(name).is_none());
+        if file_sha256(&f.path).as_ref() == Some(&f.sha256)
+            && free()
+            && let Err(e) = folder.register(f)
+        {
+            log::warn!("{} is still in use, but isn't loaded: {e}", f.path.display());
+        }
+    }
+    removed
 }
 
 /// Registers the family's copies, except the `stale` ones about to go, where the OS needs that.
