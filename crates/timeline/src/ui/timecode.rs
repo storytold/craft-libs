@@ -30,7 +30,7 @@ use std::sync::Arc;
 use crate::time::Tick;
 use crate::timecode::{TimeDisplay, TimeFormat, TimecodeError, format_time, parse_time};
 use readout::TimecodeReadout;
-pub use readout::TimecodeScale;
+pub use readout::{TimecodeScale, toolbar_clock};
 
 /// How the timecode fields and the Timecode panel read, app-wide. An app sets it once at its root (`RootEnv::values`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
@@ -348,7 +348,7 @@ impl Component for TimecodeField<'_> {
         let (rate, min) = (self.format.rate, self.min);
         let codec = self.codec();
         let frames = rate.frame_at(min) as f64..=rate.frame_at(self.max.unwrap_or(Tick::MAX)) as f64;
-        let drag = ValueDrag::relative(1.0, frames).warp(true).hide_cursor(true).coarse(LARGE_STEPS);
+        let drag = ValueDrag::relative(1.0, frames).hold_pointer(true).coarse(LARGE_STEPS);
         let scrub =
             Scrub::new(drag, move |time: &Tick| rate.frame_at(*time) as f64, move |frames: f64| codec.clamp(rate.tick_of(frames.round() as i64)));
         Some(scrub.on_field().by_label())

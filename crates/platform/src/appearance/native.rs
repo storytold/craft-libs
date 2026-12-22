@@ -1,11 +1,12 @@
-//! Windows and macOS: the system's animation setting, read on a worker thread once a second.
+//! Windows and macOS: the system's contrast, animation and text size settings, read on a worker thread once a
+//! second.
 //!
 //! Neither system offers a change notification through a safe binding, and the workspace forbids
-//! `unsafe`, so the worker polls. Both reads are safe calls that need no main thread:
-//! `UISettings` is a Windows Runtime object any thread may create, and `NSWorkspace`'s
-//! accessibility query takes no `MainThreadMarker`.
+//! `unsafe`, so the worker polls. The reads are safe calls that need no main thread:
+//! `UISettings` and `AccessibilitySettings` are Windows Runtime objects any thread may create, and
+//! `NSWorkspace`'s accessibility queries take no `MainThreadMarker`.
 
-use super::Shared;
+use super::{Contrast, Shared};
 use std::{
     sync::{Arc, mpsc},
     thread::JoinHandle,
@@ -22,13 +23,22 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// spawned.
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn spawn(shared: Arc<Shared>) -> Option<(mpsc::Sender<()>, mpsc::Receiver<()>, JoinHandle<()>)> {
-    spawn_with(shared, REFRESH, reduced_motion)
+    spawn_with(shared, REFRESH, read)
+}
+
+/// One read of the system's settings; `None` where a setting could not be asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Settings {
+    pub(super) reduced_motion: Option<bool>,
+    pub(super) contrast: Option<Contrast>,
+    /// The text size factor; Windows only.
+    pub(super) text_scale: Option<f32>,
 }
 
 fn spawn_with(
     shared: Arc<Shared>,
     refresh: Duration,
-    mut read: impl FnMut() -> Option<bool> + Send + 'static,
+    mut read: impl FnMut() -> Settings + Send + 'static,
 ) -> Option<(mpsc::Sender<()>, mpsc::Receiver<()>, JoinHandle<()>)> {
     let (stop, stopped) = mpsc::channel::<()>();
     let (done, finished) = mpsc::channel::<()>();
@@ -46,33 +56,52 @@ fn spawn_with(
     Some((stop, finished, thread))
 }
 
-/// A read that fails publishes nothing, so the last answer stands.
-fn publish(shared: &Shared, read: &mut impl FnMut() -> Option<bool>) {
-    if let Some(reduced) = read() {
+/// A setting whose read fails publishes nothing, so its last answer stands. A text scale outside 0.5..=3.0 is no
+/// scaling, as on Linux.
+fn publish(shared: &Shared, read: &mut impl FnMut() -> Settings) {
+    let settings = read();
+    if let Some(reduced) = settings.reduced_motion {
         shared.publish_motion(reduced);
+    }
+    if let Some(contrast) = settings.contrast {
+        shared.publish_contrast(contrast);
+    }
+    if let Some(scale) = settings.text_scale {
+        shared.publish_text_scale(Some(scale).filter(|scale| scale.is_finite() && (0.5..=3.0).contains(scale)));
     }
 }
 
-/// Whether Windows has animation effects off; `None` when the Windows Runtime can't be asked (some
-/// sessions have none).
+/// Windows' animation effects, contrast theme and text size; each `None` when the Windows Runtime can't be asked
+/// (some sessions have none).
 #[cfg(windows)]
-fn reduced_motion() -> Option<bool> {
-    windows::UI::ViewManagement::UISettings::new()
-        .and_then(|settings| settings.AnimationsEnabled())
-        .map(|enabled| !enabled)
-        .map_err(|e| log::debug!("system animation setting: {e}"))
-        .ok()
+fn read() -> Settings {
+    use windows::UI::ViewManagement::{AccessibilitySettings, UISettings};
+    let view = UISettings::new().map_err(|e| log::debug!("system view settings: {e}")).ok();
+    Settings {
+        reduced_motion: view.as_ref().and_then(|view| view.AnimationsEnabled().ok()).map(|enabled| !enabled),
+        contrast: AccessibilitySettings::new()
+            .and_then(|settings| settings.HighContrast())
+            .map(|high| if high { Contrast::High } else { Contrast::Standard })
+            .ok(),
+        text_scale: view.as_ref().and_then(|view| view.TextScaleFactor().ok()).map(|factor| factor as f32),
+    }
 }
 
-/// Whether macOS has Reduce motion on.
+/// macOS's Reduce motion and Increase contrast; macOS has no text size for every app.
 #[cfg(target_os = "macos")]
-fn reduced_motion() -> Option<bool> {
-    Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+fn read() -> Settings {
+    let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    Settings {
+        reduced_motion: Some(workspace.accessibilityDisplayShouldReduceMotion()),
+        contrast: Some(if workspace.accessibilityDisplayShouldIncreaseContrast() { Contrast::High } else { Contrast::Standard }),
+        text_scale: None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::spawn_with;
+    use super::{Settings, spawn_with};
+    use crate::appearance::Contrast;
     use crate::appearance::Shared;
     use std::sync::{
         Arc, PoisonError,
@@ -90,7 +119,7 @@ mod tests {
         let shared = Arc::new(Shared::new(false, Box::new(|| {})));
         let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_secs(3600), move || {
             asked_worker.fetch_add(1, Ordering::AcqRel);
-            Some(false)
+            Settings { reduced_motion: Some(false), ..Settings::default() }
         })
         .ok_or("worker creation failed")?;
 
@@ -119,24 +148,30 @@ mod tests {
             }),
         ));
         let (read_tx, read_rx) = mpsc::channel();
-        let mut answers = [Some(false), Some(true), None].into_iter();
+        // The second read also brings high contrast and a larger text size (Windows' TextScaleFactor), which the
+        // failed third read keeps.
+        let first = Settings { reduced_motion: Some(false), ..Settings::default() };
+        let second = Settings { reduced_motion: Some(true), contrast: Some(Contrast::High), text_scale: Some(1.5) };
+        let mut answers = [first, second, Settings::default()].into_iter();
         let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_millis(1), move || {
-            let answer = answers.next().unwrap_or(None);
+            let answer = answers.next().unwrap_or_default();
             let _ = read_tx.send(answer);
             answer
         })
         .ok_or("worker creation failed")?;
 
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Some(false));
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Some(true));
-        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, None);
+        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, first);
+        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, second);
+        assert_eq!(read_rx.recv_timeout(Duration::from_secs(2))?, Settings::default());
 
         let _ = stop.send(());
         finished.recv_timeout(Duration::from_secs(2))?;
         thread.join().map_err(|_| "worker panicked")?;
 
         assert_eq!(shared.motion.load(Ordering::Acquire), 2, "updated read should publish true and None should keep it");
-        assert_eq!(wakes.load(Ordering::Acquire), 2, "two distinct answers should wake twice");
+        assert_eq!(shared.contrast.load(Ordering::Acquire), 2, "the contrast theme is published and kept");
+        assert_eq!(f32::from_bits(shared.text_scale.load(Ordering::Acquire)), 1.5, "the text size is published and kept");
+        assert_eq!(wakes.load(Ordering::Acquire), 4, "each setting that changed wakes once");
         Ok(())
     }
 }

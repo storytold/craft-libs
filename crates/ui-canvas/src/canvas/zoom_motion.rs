@@ -11,9 +11,10 @@ use crate::runtime::frame;
 use crate::runtime::memory::{global, with_session};
 use crate::runtime::motion::{MotionSpec, spec};
 use craft_behavior::canvas::zoom;
-use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use egui::{Context, Id, Pos2, Rect, Vec2};
+use std::ops::RangeInclusive;
 
 /// One ease a tool asked for ([`ToolContext::ease_view`](super::ToolContext::ease_view)): no other ease on the same
 /// canvas has the same token, so the tool tells its own ease from one that replaced it toward the same view.
@@ -187,6 +188,8 @@ pub(crate) struct ViewMotion {
     pub(crate) scrolled_in: Option<u64>,
     /// The wheel zoom still owed under `NavigationOptions::eased_wheel_zoom`.
     pub(crate) wheel_zoom: WheelZoomEase,
+    /// The captured middle drag's press time and last applied pointer position in screen space.
+    pub(crate) middle_drag: Option<(f64, Pos2)>,
     /// The owned middle press over content: press-time hits, screen origin and drag slop.
     pub(crate) middle_content: Option<MiddleContent>,
     /// The part of a device pixel the canvas's own pans (the wheel and its ease, the touchpad glide, a middle-button
@@ -198,7 +201,7 @@ pub(crate) struct ViewMotion {
 #[derive(Clone, Debug)]
 pub(crate) struct MiddleContent {
     pub(crate) origin: egui::Pos2,
-    pub(crate) dragging: bool,
+    pub(crate) last_drag_pos: Option<Pos2>,
     pub(crate) hit_owners: Vec<egui::Id>,
 }
 
@@ -221,9 +224,10 @@ impl WheelZoomEase {
     /// The longest time one payment counts, in seconds, as egui caps its wheel's frame time.
     const LONGEST_STEP: f64 = 0.1;
 
-    /// Adds a notch's `factor` about `anchor` at the pass clock `now`. An ease that owed nothing starts one frame
-    /// (`frame_dt` seconds) back, so the notch's own pass pays its first part, as egui's wheel does.
-    pub(crate) fn feed(&mut self, factor: f64, anchor: Pos2, now: f64, frame_dt: f64) {
+    /// Adds a notch's `factor` about `anchor` at the pass clock `now`, keeping the owed factor within `limits`.
+    /// An ease that owed nothing starts one frame (`frame_dt` seconds) back, so the notch's own pass pays its first
+    /// part, as egui's wheel does.
+    pub(crate) fn feed(&mut self, factor: f64, anchor: Pos2, now: f64, frame_dt: f64, limits: RangeInclusive<f64>) {
         let log = factor.ln();
         if !log.is_finite() || log == 0.0 {
             return;
@@ -232,7 +236,7 @@ impl WheelZoomEase {
             let back = if frame_dt.is_finite() { frame_dt.clamp(0.0, Self::LONGEST_STEP) } else { 0.0 };
             self.paid_at = now - back;
         }
-        self.owed += log;
+        self.owed = (self.owed + log).min(limits.end().ln()).max(limits.start().ln());
         if !self.owed.is_finite() {
             self.owed = 0.0;
         }
@@ -257,6 +261,11 @@ impl WheelZoomEase {
     /// Whether zoom is still owed.
     pub(crate) fn owes(&self) -> bool {
         self.owed != 0.0
+    }
+
+    /// Takes the full factor still owed, or 1 if none is owed.
+    pub(crate) fn take_factor(&mut self) -> f64 {
+        std::mem::take(&mut self.owed).exp()
     }
 
     /// Drops what is owed when `stop`.
@@ -489,6 +498,12 @@ impl ZoomDrag {
     /// `out` steps the zoom out about the press point; a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
     /// the view stays.
     pub fn release(self, view: &mut CanvasView, out: bool, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
+        self.release_in(view, out, DocRect::new(0.0, 0.0, size.width, size.height), pixels_per_point, least, scheme);
+    }
+
+    /// [`release`](Self::release) for a document that covers `document`, which may start anywhere.
+    pub fn release_in(self, view: &mut CanvasView, out: bool, document: DocRect, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
+        let size = document.size();
         let Some(corner) = self.corner else { return };
         let rect = Rect::from_two_pos(self.anchor, corner);
         if rect.width() < least || rect.height() < least || rect.width() <= 0.0 || rect.height() <= 0.0 {
@@ -502,7 +517,7 @@ impl ZoomDrag {
         }
         let on_document = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|at| {
             let at = view.to_doc(at);
-            (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y)
+            (document.x0..=document.x1).contains(&at.x) && (document.y0..=document.y1).contains(&at.y)
         });
         // The ratio of two screen lengths scales the zoom in any unit.
         let (across, down) = (view.rect.width() / rect.width(), view.rect.height() / rect.height());

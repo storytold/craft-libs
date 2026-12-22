@@ -47,7 +47,8 @@ captured output.
   (storytold/pdfcraft#3752). A tray the job names wins, as does one in the user's `lpoptions`
   defaults, which `lp` adds to every job. `apply_queue_defaults` puts the same choice in the
   driver's tray option: `AUTO_SELECT` (an empty keyword, which `lp_args` never sends), labelled
-  "Auto Select", first and as the default unless the user's defaults name another tray. Apps
+  "Auto Select", first and as the default unless the user's defaults name another tray. Options
+  listed by `lpoptions` because no local PPD gives any don't get this choice. Apps
   may show their own translation of the label. Other CUPS builds don't know `AP_D_InputSlot`,
   so Linux jobs are unchanged.
 - **Flatpak:** the Freedesktop runtime has libcups but not `lpstat`/`lp`/`lpoptions`, so the app
@@ -58,9 +59,12 @@ captured output.
   - `--system-talk-name=org.freedesktop.Avahi`: driverless network printers (`lpstat -e`).
     Without it the list keeps the spooler's queues and loses only those.
   - `lp`: submitting jobs.
-  - Driver options (`printer_options`) come from the queue's PPD in `/etc/cups/ppd`; `lpoptions`
-    only marks which choices are current. Flatpak reserves `/etc`, so the host's PPDs, and with
-    them these options, are out of reach in a Flatpak whether or not `lpoptions` is there.
+  - `lpoptions` and `--share=network`: driver options (`printer_options`). For a queue of the
+    local scheduler they come from its PPD in `/etc/cups/ppd`, and `lpoptions` marks the current
+    choices. When that PPD gives none of them, as in a Flatpak, where the host's
+    `/etc` is hidden, or for a queue on a remote server, the options and their choices come from
+    `lpoptions -p NAME -l`. With CUPS 2.4.7 and only `--socket=cups`, `lpoptions` can't get the
+    PPD ("No printer-uri found") and the list is empty.
   - `--filesystem=~/.cups:ro`: the user's default printer and saved options, and a server named
     in their `client.conf`. A network server also needs `--share=network`. A server named only
     in the host's `/etc/cups/client.conf` is invisible in the sandbox, as is all of `/etc`;
@@ -76,7 +80,7 @@ captured output.
   support, which can wait on the device (a networked printer in power save); `printer_queues`
   lists the same queues without asking any driver, so a Print dialog's list never waits on a
   device, and `two_sided(name)` asks the driver of just the printer picked. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
-  page sizes; empty elsewhere, where a CUPS queue's papers are in `printer_options`). A job asks the
+  page sizes; empty elsewhere, where `cups::media_catalog` lists a CUPS queue's papers). A job asks the
   driver too before it is sent; `submit_cancellable` with a
   `Cancel` token lets the app stop a job still waiting on it, and a cancelled job is never
   sent. A job is drawn as vectors by the in-box `Windows.Data.Pdf` with Direct2D
@@ -142,6 +146,23 @@ colour. Completing the PdfCraft migration requires setting the flag only after c
 paint sources, or delegating grayscale to the shared path once it covers the necessary
 content. A v3 transparency-flattening step must preserve the grayscale result.
 
+`Job::windows_route` set to `WindowsRoute::GdiRaster` sends a Windows job through winprint's
+`GdiPdfPrinter` instead of the XPS print API. Each page is drawn as a bitmap of at most 300 dpi on a
+GDI printer DC created with the ticket's DEVMODE, at its own size from the sheet's corner. The route
+is for a printer whose driver does not render XPS (`xps_driver(name)` is `Some(false)`) and refuses
+jobs on the XPS route. A job for a driver that renders XPS, or whose driver type can't be read, is
+refused before anything is sent. The route is chosen before submission: a job that fails on one route
+is never sent again on the other. The ticket goes through the same driver validation as on the XPS
+route, and the DEVMODE it converts to is converted back and checked for the same paper,
+orientation, scaling, copies, collation, sides and color. Each job is followed in the spooler:
+submission returns once the spooler reports it printed or sent to the printer whole. A job deleted
+before that, a job that leaves the queue with neither status, and a job the spooler reports nothing
+new about for two minutes are reported as `Failure::OutcomeUnknown` with the job's ID. A document
+that can't be opened, a ticket that can't become a DEVMODE, a printer DC that can't be created and
+a failed `StartDoc` are `Failure::NotSubmitted` for the first copy; every other failure is
+`Failure::OutcomeUnknown`. The output is raster: text and vector art reach the printer as pixels, so
+the route does not suit cutters, engravers or plotters, which follow vector paths.
+
 A missing completion notification times out after two minutes after the native print control
 is closed and requests cancellation. Calls into a driver and interactive output-file dialogs
 are not covered by this notification timeout. Windows answers when the job is in
@@ -181,8 +202,9 @@ simplex/duplex and grayscale requests before sending. Collation must be retained
 the page count and copy count exceed one. A driver that offers one of these options and drops
 or changes it is refused; select supported options or flatten grayscale into the print-ready
 page content. A queue with no duplex feature accepts simplex. A queue with no colour feature
-accepts grayscale. When the driver exposes no collation control, craft-print sets the ticket to
-one copy and orders the pages itself. Collated copies repeat the document. Uncollated copies
+accepts grayscale. When the driver exposes no collation control for several pages, prints fewer
+copies than the job asks for, or drops the copy count, craft-print sets the ticket to one copy
+and arranges the copies itself. Collated copies repeat the document. Uncollated copies
 repeat each sheet, keeping its front and back together. On duplex jobs an odd page count gets a
 blank back wherever another sheet follows. If one job can't safely hold the ordered sheets
 (for example, due to annotations, encryption, or finishing settings), craft-print sends collated
@@ -333,7 +355,8 @@ A `PrintSheet` with `count(n)` more than one shows Previous, "{n} of {count}" an
 
 Automation lists `section`, `sheet`, `preset` and, in the editor, `name` beside the settings keys. `choice: "done"`
 makes the next `confirm` answer Done; any other value is refused. `held_ok` keeps the dialog open until the app
-answers its Print with `answer_ok`; an `Err` shows its reason under the sections.
+answers its Print or Done with `answer_ok`, and the Done button files its answer for `take_ok` as `choice: "done"`
+does; an `Err` shows its reason under the sections.
 
 Apps render typed `Feedback` using their own translations. `poll` requests occasional repaints
 while work is pending. Refresh disables submission until the new printer list arrives, preserves

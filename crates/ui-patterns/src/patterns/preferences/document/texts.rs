@@ -25,8 +25,9 @@ pub(super) struct PageText {
     /// The English title and additional search words, including their translations.
     pub(super) keywords: String,
     pub(super) custom: bool,
-    /// The titled groups in the order of their first row.
-    pub(super) groups: Vec<String>,
+    /// The groups in the order of their first row: each one's translated title, or for an untitled group its name, and
+    /// whether it is untitled ([`SettingRule::untitled_group`](super::SettingRule::untitled_group)).
+    pub(super) groups: Vec<(String, bool)>,
     pub(super) rows: Vec<RowText>,
 }
 
@@ -41,6 +42,8 @@ pub(super) struct RowText {
     tooltip: Option<String>,
     /// The index in [`PageText::groups`].
     pub(super) group: Option<usize>,
+    /// The row stands in its group's second column.
+    second_column: bool,
     shape: Shape,
 }
 
@@ -93,7 +96,8 @@ fn shape_of(rule: Option<&SettingRule>, value: Option<&toml::Value>) -> Option<S
 
 /// A choice row of the translated `options`, with `value` chosen.
 fn choice_kind<'a>(options: &'a [(String, Label)], counted: Option<UnitKind>, value: &'a str) -> RowKind<'a> {
-    let kind = RowKind::choice(value, options.iter().map(|(id, label)| Entry::new(id.as_str(), label.clone())).collect());
+    let entry = |(id, label): &'a (String, Label)| if id.is_empty() { Entry::separator() } else { Entry::new(id.as_str(), label.clone()) };
+    let kind = RowKind::choice(value, options.iter().map(entry).collect());
     match counted {
         Some(unit) => kind.counting(unit),
         None => kind,
@@ -191,7 +195,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             let rule = self.rules.get(&path);
             let Some(mut shape) = shape_of(rule, table.and_then(|t| t.get(&key))) else { continue };
             if let Shape::Choice(options, None) = &mut shape {
-                for (id, label) in options.iter_mut() {
+                for (id, label) in options.iter_mut().filter(|(id, _)| !id.is_empty()) {
                     *label = Label::from(self.translate(&format!("setting.{path}.{id}"), label.as_str()));
                 }
             }
@@ -203,10 +207,10 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             if rule.is_some_and(|rule| rule.restart) {
                 help.push(self.own.restart.as_str().to_owned());
             }
-            let group = rule.and_then(|rule| rule.group.as_deref()).map(|english| {
-                let title = self.translate(&format!("settingGroup.{english}"), english);
-                page.groups.iter().position(|g| *g == title).unwrap_or_else(|| {
-                    page.groups.push(title);
+            let group = rule.and_then(|rule| rule.group.as_deref().map(|group| (group, rule.untitled))).map(|(english, untitled)| {
+                let title = if untitled { english.to_owned() } else { self.translate(&format!("settingGroup.{english}"), english) };
+                page.groups.iter().position(|g| *g == (title.clone(), untitled)).unwrap_or_else(|| {
+                    page.groups.push((title, untitled));
                     page.groups.len() - 1
                 })
             });
@@ -217,6 +221,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
                 tooltip,
                 key: path,
                 group,
+                second_column: rule.is_some_and(|rule| rule.second_column),
                 shape,
             });
         }
@@ -252,7 +257,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             (Shape::CustomRows, _) => RowKind::CustomRows,
             _ => return None,
         };
-        let spec = RowSpec::new(&row.key, &row.label, kind).keywords(&row.keywords).visible(self.row_visible(&row.key));
+        let spec =
+            RowSpec::new(&row.key, &row.label, kind).keywords(&row.keywords).visible(self.row_visible(&row.key)).second_column(row.second_column);
         let spec = match &row.help {
             Some(help) => spec.help(help),
             None => spec,

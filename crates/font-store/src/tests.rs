@@ -308,6 +308,100 @@ fn format_1_2_adds_tags_and_samples_and_1_1_still_loads() {
     reject(&mut check, &|v| &mut v["families"][3]["notice_file"]["path"], json!("apache/testvar/TestVar[wght].ttf"), "notice named like a font");
 }
 
+/// An excerpt of craft-font-index's ArtCraft Fonts index, format 1.3.
+const ARTCRAFT_1_3: &str = include_str!("testdata/artcraft-fonts-1.3.json");
+
+#[test]
+fn format_1_3_reads_entry_urls_sha256_templates_archives_and_more_licences() {
+    let v: serde_json::Value = serde_json::from_str(ARTCRAFT_1_3).unwrap();
+    let index = index_of(&v).unwrap();
+    let mirror = |kind: &str, sha: &str| format!("https://fonts.artcraft.build/v1/{kind}/{sha}");
+
+    // The source's templates: the mirror by sha256, then GitHub by path.
+    let aboreto = index.family("Aboreto").unwrap();
+    let file = &aboreto.files[0];
+    let urls = index.file_urls(aboreto, file);
+    assert_eq!(urls[0], mirror("files", &file.sha256));
+    assert!(urls[1].starts_with("https://cdn.jsdelivr.net/gh/domija/Aboreto@") && urls[1].ends_with(&file.path), "{urls:?}");
+    assert_eq!(aboreto.license_spdx.as_deref(), Some("OFL-1.1"));
+    // An extra file is located like the licence, by its own templates.
+    let extra = &aboreto.extra_files[0];
+    assert_eq!(extra.kind.as_deref(), Some("authors"));
+    assert_eq!(index.text_file_urls(aboreto, extra)[0], mirror("licences", &extra.sha256));
+    assert_eq!(index.license_urls(aboreto)[0], mirror("licences", &aboreto.license_file.as_ref().unwrap().sha256));
+
+    // A family's own templates replace the source's: GitLab, not GitHub.
+    let adwaita = index.family("Adwaita Mono").unwrap();
+    let urls = index.file_urls(adwaita, &adwaita.files[0]);
+    assert_eq!(urls.len(), 2);
+    assert!(urls[1].starts_with("https://gitlab.gnome.org/") && urls[1].ends_with("/mono/AdwaitaMono-Bold.ttf"), "{urls:?}");
+
+    // A file in an archive has no URL by path upstream.
+    let cascadia = index.family("Cascadia Code NF").unwrap();
+    let file = &cascadia.files[0];
+    assert_eq!(index.file_urls(cascadia, file), [mirror("files", &file.sha256)]);
+    assert_eq!(file.archive.as_ref().map(|a| a.member.as_str()), Some(file.path.as_str()));
+
+    // A licence this build doesn't know is kept from a built-in source and shown as written, and
+    // left out of a user's; a known one is kept from both.
+    let mut other = v.clone();
+    other["families"][0]["license"] = json!("IPA");
+    let built_in = index_of(&other).unwrap();
+    assert_eq!(built_in.family("Aboreto").unwrap().license, "IPA");
+    assert_eq!(built_in.family("Agave").unwrap().license, "MIT");
+    let user = Index::from_user_bytes(other.to_string().as_bytes(), "https://fonts.example.org/index.json").unwrap();
+    assert!(user.families_named("Aboreto").next().is_none() && user.families_named("Agave").next().is_some());
+    assert!(user.sources()[0].warnings.iter().any(|w| w.contains("IPA")));
+
+    // A file whose name the store can't write is left out; an unsafe path still refuses the index.
+    let mut odd = v.clone();
+    odd["families"][0]["files"][0]["path"] = json!("fonts/ttf/Aboreto 体.ttf");
+    let read = index_of(&odd).unwrap();
+    assert_eq!(read.family("Aboreto").unwrap().files.len(), 1);
+    assert!(read.sources()[0].warnings.iter().any(|w| w.starts_with("Aboreto has files left out")));
+    odd["families"][0]["files"][0]["path"] = json!("fonts/../Aboreto-Regular.ttf");
+    assert!(index_of(&odd).is_err());
+
+    // Templates name a path or a sha256, on an https host; archives are https with a relative member.
+    let rejected = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut bad = v.clone();
+        edit(&mut bad);
+        index_of(&bad).is_err()
+    };
+    assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://fonts.artcraft.build/v1/files/")));
+    assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://{sha256}.example.org/")));
+    assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://mirror-{sha256}.example.org/{path}")));
+    assert!(rejected(&|b| b["families"][1]["file_urls"][1] = json!("http://gitlab.gnome.org/{path}")));
+    assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["url"] = json!("http://example.org/a.zip")));
+    assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["member"] = json!("../ttf/CascadiaCodeNF.ttf")));
+    assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["sha256"] = json!("abc")));
+    // A licence without a sha256 needs a template that names its path.
+    assert!(rejected(&|b| {
+        b["source_info"]["file_urls"] = json!(["https://fonts.artcraft.build/v1/files/{sha256}"]);
+        b["families"][0]["license_file"] = json!(null);
+        b["families"][0]["license_path"] = json!("OFL.txt");
+    }));
+
+    // A host's consumers fetch by URL only: a file there needs one besides its archive.
+    let host = |v: &serde_json::Value| Index::from_host_bytes(v.to_string().as_bytes(), "fonts-host");
+    assert!(host(&v).is_ok());
+    let mut archive_only = v.clone();
+    archive_only["families"][2]["file_urls"] = json!(["https://github.com/microsoft/cascadia-code/releases/download/{ref}/{path}"]);
+    assert!(index_of(&archive_only).is_ok());
+    assert!(host(&archive_only).is_err());
+}
+
+/// The compiled-in copy is the pinned `sources.json` and every index it lists, and each reads.
+#[cfg(feature = "bundled-index")]
+#[test]
+fn the_bundled_indexes_are_the_pinned_ones_and_load() {
+    let index = Index::bundled().unwrap();
+    let listed = SourcesFile::from_json(include_bytes!("../index/sources.json")).unwrap();
+    let ids: Vec<&str> = index.sources().iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, listed.indexes.iter().map(|e| e.source.as_str()).collect::<Vec<_>>());
+    assert!(index.problems().is_empty() && index.sources().iter().all(|s| s.families > 0));
+}
+
 const NOTO_COMMIT: &str = "93fac8abebe6c7fed0c5b7d2456d8fa484fa146c";
 const VAR_PATH: &str = "fonts/NotoSerifTest/full/variable-ttf/NotoSerifTest[wdth,wght].ttf";
 const CJK_PATH: &str = "Sans/OTF/Japanese/NotoSansCJKtest-Regular.otf";
@@ -1235,6 +1329,107 @@ mod store {
         broken.set_previews_enabled(true).unwrap();
         assert_eq!(host(Network::On).network(), Network::Off);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_in_an_archive_is_unpacked_from_a_checked_archive_and_a_plain_member() {
+        use craft_zip::{Compression, Writer};
+
+        use crate::store::archive::unpack_member;
+
+        let regular = font("Test Sans", "Regular", 400);
+        let bold = font("Test Sans", "Bold", 700);
+        let licence = b"SIL Open Font License".to_vec();
+        let mut w = Writer::new();
+        w.add_directory("ttf/").unwrap();
+        w.add("ttf/TestSans-Regular.ttf", &regular, Compression::Deflated).unwrap();
+        w.add("ttf/TestSans-Bold.ttf", &bold, Compression::Stored).unwrap();
+        w.add("OFL.txt", &licence, Compression::Deflated).unwrap();
+        let zip = w.finish().unwrap();
+
+        // Only a file member, within the size asked for, comes out.
+        assert_eq!(unpack_member(&zip, "ttf/TestSans-Bold.ttf", 1 << 20).unwrap(), bold);
+        assert!(unpack_member(&zip, "ttf/", 1 << 20).is_err(), "a folder");
+        assert!(unpack_member(&zip, "ttf/Missing.ttf", 1 << 20).is_err(), "a missing member");
+        assert!(unpack_member(&zip, "ttf/TestSans-Regular.ttf", regular.len() as u64 - 1).is_err(), "a member over the size");
+        assert!(unpack_member(b"not a zip", "OFL.txt", 1 << 20).is_err());
+
+        // An install fetches the archive once, after the mirror's 404, and checks each file.
+        let server = Server::start();
+        server.serve("user", "release.zip", Reply::Ok(zip.clone()));
+        let archive = |member: &str| json!({"url": "https://fonts.example.org/release.zip", "sha256": sha256_hex(&zip), "member": member});
+        let entry = |path: &str, bytes: &[u8], weight: u16| {
+            let mut e = file_entry(path, bytes, "normal", weight, json!([]), &[]);
+            e["archive"] = archive(path);
+            e
+        };
+        let mut v = json!({
+            "schema": 1, "version": "1.3", "source": "artcraft-fonts", "commit": COMMIT,
+            "source_info": {"id": "artcraft-fonts", "name": "ArtCraft Fonts", "curated": true,
+                "file_urls": ["https://fonts.example.org/v1/files/{sha256}", "https://raw.githubusercontent.com/{repo}/{ref}/{path}"]},
+            "families": [{"family": "Test Sans", "license": "OFL", "license_spdx": "OFL-1.1", "repo": "owner/name", "ref": "v1",
+                "license_file": {"path": "OFL.txt", "size": licence.len(), "sha256": sha256_hex(&licence), "archive": archive("OFL.txt"),
+                    "file_urls": ["https://fonts.example.org/v1/licences/{sha256}"]},
+                "files": [entry("ttf/TestSans-Bold.ttf", &bold, 700), entry("ttf/TestSans-Regular.ttf", &regular, 400)]}]
+        });
+        let index = index_of(&v).unwrap();
+        let dir = temp("archive");
+        let store = user_store(&server, &dir);
+        let family = index.family("Test Sans").unwrap();
+        let mut seen = Vec::new();
+        store.install_family(&index, family, &Cancel::new(), &mut |p| seen.push(p)).unwrap();
+        assert_eq!(entries(&dir.join(family.dir())), ["OFL.txt", "TestSans-Bold.ttf", "TestSans-Regular.ttf"]);
+        assert_eq!(server.requests().iter().filter(|r| r.as_str() == "/user/release.zip").count(), 1, "{:?}", server.requests());
+        assert!(server.requests().iter().all(|r| !r.starts_with("/raw/")), "a file in an archive has no URL by path");
+        // Files from the archive count towards the progress.
+        assert_eq!(seen.last().map(|p| p.done), Some(family.size()));
+        store.remove_family(&family.source, &family.family).unwrap();
+
+        // Downloading without installing gets every file, from the archive too.
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        assert_eq!(store.download_files(&index, family, &files, &Cancel::new(), &mut |_| {}).unwrap(), [bold.clone(), regular.clone()]);
+        // A cancel stops the next file even when it comes from the archive already downloaded.
+        let mut by_path = v.clone();
+        by_path["source_info"]["file_urls"] = json!(["https://raw.githubusercontent.com/{repo}/{ref}/{path}"]);
+        let index = index_of(&by_path).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        let cancel = Cancel::new();
+        let got = store.download_files(&index, family, &files, &cancel, &mut |_| cancel.cancel());
+        assert!(matches!(got, Err(Error::Cancelled)), "{got:?}");
+
+        // Each file's own declared archive size holds, also when another file downloaded the archive.
+        let mut sized = v.clone();
+        sized["families"][0]["files"][1]["archive"]["size"] = json!(zip.len() + 1);
+        let index = index_of(&sized).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        assert!(store.install_family(&index, family, &Cancel::new(), &mut none).is_err());
+        sized["families"][0]["files"][1]["archive"]["size"] = json!(zip.len());
+        let index = index_of(&sized).unwrap();
+        store.install_family(&index, index.family("Test Sans").unwrap(), &Cancel::new(), &mut none).unwrap();
+        store.remove_family(&family.source, &family.family).unwrap();
+
+        // An archive that isn't the one the index names is not unpacked.
+        v["families"][0]["files"][0]["archive"]["sha256"] = json!(sha256_hex(b"another archive"));
+        let index = index_of(&v).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let face = index.find_face("Test Sans", "Bold").unwrap();
+        assert!(store.install_face(&index, face, &Cancel::new(), &mut none).is_err());
+        assert!(!dir.join(family.dir()).join("TestSans-Bold.ttf").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_archives_one_install_keeps_stay_within_a_budget() {
+        use crate::store::archive::Archives;
+
+        let mut archives = Archives::with_budget(15);
+        archives.insert("a".into(), Ok(vec![0; 10]));
+        archives.insert("failed".into(), Err("404".into()));
+        archives.make_room(5);
+        assert_eq!(archives.retained(), 10);
+        archives.make_room(6);
+        assert_eq!(archives.retained(), 0);
     }
 
     #[test]
