@@ -55,7 +55,7 @@ wasmi = { version = "2", default-features = false, features = ["std", "validate"
 # `/etc/localtime`, read from the system's time zone files, or the one iana-time-zone finds when those can't be read.
 [target.'cfg(unix)'.dependencies]
 iana-time-zone = "0.1"
-jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
+jiff = { workspace = true, features = ["tzdb-zoneinfo"] }
 
 # Android keeps its time zone files in one.
 [target.'cfg(target_os = "android")'.dependencies]

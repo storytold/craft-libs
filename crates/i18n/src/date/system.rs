@@ -58,6 +58,7 @@ fn platform_offset(_unix: i64) -> i64 {
 
 #[cfg(unix)]
 mod zone {
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
@@ -67,6 +68,9 @@ mod zone {
     /// How long a zone is kept before `TZ` and `/etc/localtime` are read again, so a change of the system's zone shows
     /// in a running app. jiff's own copy of the system's zone is kept for five minutes.
     const KEPT: Duration = Duration::from_secs(1);
+
+    /// The folders that hold the system's time zone files, after the one `TZDIR` names.
+    const FOLDERS: [&str; 4] = ["/usr/share/zoneinfo", "/share/zoneinfo", "/etc/zoneinfo", "/usr/share/lib/zoneinfo"];
 
     /// The system's time zone, read at most once a second.
     pub(super) fn system() -> TimeZone {
@@ -79,22 +83,27 @@ mod zone {
         }
         // The lock is free while the zone is read: jiff logs, and a logger may write the local time.
         let tz = std::env::var("TZ").ok();
-        let zone = read(tz.as_deref(), || TimeZone::get(&iana_time_zone::get_timezone().ok()?).ok());
+        let folders: Vec<PathBuf> = std::env::var_os("TZDIR").into_iter().map(PathBuf::from).chain(FOLDERS.map(PathBuf::from)).collect();
+        let zone = read(tz.as_deref(), &folders, || TimeZone::get(&iana_time_zone::get_timezone().ok()?).ok());
         *held() = Some((Instant::now(), zone.clone()));
         zone
     }
 
     /// The zone `tz`, the `TZ` variable, names, or `/etc/localtime`'s without one. When that can't be read, the zone the
-    /// system names elsewhere (`named`), else UTC.
-    fn read(tz: Option<&str>, named: impl FnOnce() -> Option<TimeZone>) -> TimeZone {
-        let file = |path: &str| TimeZone::tzif("", &std::fs::read(path).ok()?).ok();
-        let tz = tz.unwrap_or("localtime");
-        let zone = match tz.strip_prefix(':').unwrap_or(tz) {
-            _ if tz == "localtime" => file("/etc/localtime"),
-            // jiff takes the end of a path for a zone's name, and reads the system's file of that name.
-            path if path.starts_with('/') => file(path),
-            // Rules may have spaces around them.
-            _ => TimeZone::try_system_with_tz_env(Some(tz.as_bytes())).or_else(|_| TimeZone::posix(tz.trim_ascii())).ok(),
+    /// system names elsewhere (`named`), else UTC. A name is the path of a file in one of `folders`.
+    fn read(tz: Option<&str>, folders: &[PathBuf], named: impl FnOnce() -> Option<TimeZone>) -> TimeZone {
+        let file = |path: &Path| TimeZone::tzif("", &std::fs::read(path).ok()?).ok();
+        let zone = match tz.unwrap_or("localtime") {
+            "" => Some(TimeZone::UTC),
+            "localtime" => file(Path::new("/etc/localtime")),
+            tz => {
+                let name = tz.strip_prefix(':').unwrap_or(tz);
+                // The whole name first: jiff's `try_system_with_tz_env` takes what follows `zoneinfo/` for the name, and its
+                // `get` leaves out the folders `posix` and `right`. `join` gives an absolute path as it is.
+                let whole = folders.iter().find_map(|folder| file(&folder.join(name)));
+                // Rules may have spaces around them. jiff finds a name in any letter case, and in Android's one file.
+                whole.or_else(|| TimeZone::posix(tz.trim_ascii()).or_else(|_| TimeZone::get(name)).ok())
+            }
         };
         zone.or_else(named).unwrap_or(TimeZone::UTC)
     }
@@ -115,7 +124,18 @@ mod zone {
         }
 
         fn posix(tz: &str) -> TimeZone {
-            read(Some(tz), || panic!("{tz} is a zone's rules, which need no file"))
+            read(Some(tz), &[], || panic!("{tz} is a zone's rules, which need no file"))
+        }
+
+        /// A TZif file (RFC 8536) with one type and no change: 12:34:56 ahead of UTC, named `XYZ`.
+        fn write_tzif(path: &Path) {
+            let mut tzif = b"TZif".to_vec();
+            tzif.extend([0; 16]);
+            tzif.extend([0u32, 0, 0, 0, 1, 4].map(u32::to_be_bytes).concat());
+            tzif.extend(45_296i32.to_be_bytes());
+            tzif.extend(b"\0\0XYZ\0");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, tzif).unwrap();
         }
 
         // The hour skipped in March and the one repeated in November, on both sides of each change; the same rules past
@@ -140,18 +160,25 @@ mod zone {
         // A file of the app's own, whose path ends in the name of a zone the system has.
         #[test]
         fn a_tz_with_a_path_reads_that_file() {
-            // A TZif file (RFC 8536) with one type and no change: 12:34:56 ahead of UTC, named `XYZ`.
-            let mut tzif = b"TZif".to_vec();
-            tzif.extend([0; 16]);
-            tzif.extend([0u32, 0, 0, 0, 1, 4].map(u32::to_be_bytes).concat());
-            tzif.extend(45_296i32.to_be_bytes());
-            tzif.extend(b"\0\0XYZ\0");
             let dir = craft_testkit::TempDir::new("tz-path").unwrap();
             let path = dir.path().join("zoneinfo/America/New_York");
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, tzif).unwrap();
+            write_tzif(&path);
             for tz in [path.display().to_string(), format!(":{}", path.display())] {
-                assert_eq!(offset(&read(Some(&tz), || None), 0), 45_296, "{tz}");
+                assert_eq!(offset(&read(Some(&tz), &[PathBuf::from("/none")], || None), 0), 45_296, "{tz}");
+            }
+        }
+
+        // The end of a name can be the name of another zone, which the system may have.
+        #[test]
+        fn a_tz_with_a_name_reads_the_file_of_the_whole_name() {
+            let dir = craft_testkit::TempDir::new("tz-name").unwrap();
+            let folders = [PathBuf::from("/none"), dir.path().to_path_buf()];
+            let named = || TimeZone::posix("JST-9").ok();
+            for tz in ["custom/zoneinfo/America/New_York", "right/America/New_York", "posix/America/New_York"] {
+                assert_eq!(offset(&read(Some(tz), &folders, named), 0), 32_400, "{tz} without a file");
+                write_tzif(&dir.path().join(tz));
+                assert_eq!(offset(&read(Some(tz), &folders, named), 0), 45_296, "{tz}");
+                assert_eq!(offset(&read(Some(&format!(":{tz}")), &folders, named), 0), 45_296, ":{tz}");
             }
         }
 
@@ -159,9 +186,9 @@ mod zone {
         #[test]
         fn a_tz_that_cannot_be_read_gives_the_zone_the_system_names() {
             let named = || TimeZone::posix("JST-9").ok();
-            assert_eq!(offset(&read(Some("No/Such_Zone"), named), 0), 32_400);
-            assert_eq!(offset(&read(Some("No/Such_Zone"), || None), 0), 0);
-            assert_eq!(offset(&read(Some(""), named), 0), 0, "an empty TZ is UTC");
+            assert_eq!(offset(&read(Some("No/Such_Zone"), &[], named), 0), 32_400);
+            assert_eq!(offset(&read(Some("No/Such_Zone"), &[], || None), 0), 0);
+            assert_eq!(offset(&read(Some(""), &[], named), 0), 0, "an empty TZ is UTC");
         }
     }
 }
