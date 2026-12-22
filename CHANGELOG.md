@@ -4,14 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-web-host: a host can leave out the app's title bar and File tab
-
-- New `Chrome`, read from `?chrome=none|notitlebar|nofiletab` on the frame's URL or `data-chrome` on the canvas
-  (`Chrome::detect`, and `web::chrome(canvas)` in a web build), with GridCraft's values (`ChromeValue`): an embedding
-  host that owns the files can keep the app's own Open and Save As out of reach. Anything else keeps the whole frame.
-  New `Host::post_ready_honouring_chrome` sends `ready` with `chrome`, the values the app names, so the host knows
-  whether it still has to cover the app's frame (storytold/craft-libs#610).
-
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -1158,6 +1150,14 @@ Breaking (migrate as shown):
 - `BrowserFiles::page_saves_for` hands the page hook the `WriteIntent`. Copies bypass the older boolean `page_saves` hook and download in the browser.
 - `<app>:save` carries `saveAs` and `export` (`SaveKind`): a copy posts `saveAs: false, export: true`, Save As `saveAs: true, export: false`. `Host::post_save_kind` and `files::page_save_for` post it; `post_save` stays.
 - A host advertises `export: true` in its `<app>:host` reply to receive copies separately. For a host without that capability, direct calls to `Host::post_save_kind(..., SaveKind::Export)` return an error for the caller to handle. `BrowserFiles` falls back to a browser download when configured with `files::page_save_for`.
+
+### craft-web-host: a host can leave out the app's title bar and File tab
+
+- New `Chrome`, read from `?chrome=none|notitlebar|nofiletab` on the frame's URL or `data-chrome` on the canvas
+  (`Chrome::detect`, and `web::chrome(canvas)` in a web build), with GridCraft's values (`ChromeValue`): an embedding
+  host that owns the files can keep the app's own Open and Save As out of reach. Anything else keeps the whole frame.
+  New `Host::post_ready_honouring_chrome` sends `ready` with `chrome`, the values the app names, so the host knows
+  whether it still has to cover the app's frame (storytold/craft-libs#610).
 
 ### craft-ui-widgets: compact text field
 
