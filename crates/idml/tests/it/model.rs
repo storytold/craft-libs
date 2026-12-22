@@ -611,17 +611,17 @@ fn part_transparency_settings_keep_their_element_and_unique_stop_ids() {
 /// Every attribute `EffectAttributes` holds, each with its own value, beside the ones
 /// `TransparencySetting` reads.
 const EFFECT_ATTRIBUTES: &str = r#"<TransparencySetting>
-    <DropShadowSetting Mode="Drop" Size="5" Noise="2" KnockedOut="false" HonorOtherEffects="true" UseGlobalLight="true"/>
-    <FeatherSetting Mode="Standard" Width="6" ChokeAmount="21" Noise="30"/>
-    <InnerShadowSetting Applied="true" Size="8" Noise="11"/>
-    <OuterGlowSetting Applied="true" Size="22" Noise="12"/>
-    <InnerGlowSetting Applied="true" Size="15" Noise="13"/>
-    <BevelAndEmbossSetting Applied="true" Angle="90" Technique="ChiselHard" Direction="Down" Soften="3" Altitude="67" HighlightBlendMode="Overlay" ShadowBlendMode="Screen"/>
-    <DirectionalFeatherSetting Applied="true" TopWidth="2" Noise="14" ChokeAmount="40" Angle="-65" FollowShapeMode="AllEdges"/>
+    <DropShadowSetting Mode="Drop" Size="4.3" Noise="17.25" KnockedOut="false" HonorOtherEffects="true" UseGlobalLight="true"/>
+    <FeatherSetting Mode="Standard" Width="9.1" ChokeAmount="23.5" Noise="34.75"/>
+    <InnerShadowSetting Applied="true" Size="6.7" Noise="41.5"/>
+    <OuterGlowSetting Applied="true" Size="12.9" Noise="52.25"/>
+    <InnerGlowSetting Applied="true" Size="16.3" Noise="58.5"/>
+    <BevelAndEmbossSetting Applied="true" Angle="71.5" Technique="ChiselHard" Direction="Down" Soften="8.25" Altitude="44.5" HighlightBlendMode="Overlay" ShadowBlendMode="ColorBurn"/>
+    <DirectionalFeatherSetting Applied="true" TopWidth="3.7" Noise="63.5" ChokeAmount="28.75" Angle="106.5" FollowShapeMode="AllEdges"/>
     <GradientFeatherSetting Applied="true" Type="Linear">
         <OpacityGradientStop Opacity="100" Location="0"/>
-        <OpacityGradientStop Opacity="60" Location="40" Midpoint="27.5"/>
-        <OpacityGradientStop Opacity="0" Location="100" Midpoint="61.25"/>
+        <OpacityGradientStop Opacity="56.5" Location="35.5" Midpoint="33.5"/>
+        <OpacityGradientStop Opacity="0" Location="100" Midpoint="71.25"/>
     </GradientFeatherSetting>
 </TransparencySetting>"#;
 
@@ -679,8 +679,8 @@ fn effect_attributes_change_only_what_is_set() {
     // one, and entries past the last stop are ignored.
     for (list, expected) in [
         (vec![], [None, Some("50"), Some("50")]),
-        (vec![Some(10.0), Some(20.0)], [None, Some("20"), Some("50")]),
-        (vec![None, None, Some(30.0), Some(40.0)], [None, Some("50"), Some("30")]),
+        (vec![Some(15.5), Some(24.5)], [None, Some("24.5"), Some("50")]),
+        (vec![None, None, Some(36.5), Some(45.5)], [None, Some("50"), Some("36.5")]),
     ] {
         let mut feather = GradientFeatherAttributes::default();
         feather.midpoints = list;
