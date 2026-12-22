@@ -335,8 +335,6 @@ impl Sections<'_> {
         let plain = self.work.standard == Standard::None;
         let compatibility = self.work.compatibility;
         let plaintext_rule = enabled(self.work, "security.plaintextMetadata");
-        // craft-pdf decides when the encryption is weak; the Summary lists the same warning.
-        let weak = self.work.warnings(&()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
         let security = &mut self.work.security;
         let switches = &mut *self.switches;
         let mut open = false;
@@ -366,6 +364,9 @@ impl Sections<'_> {
             let name = Encryption::for_compatibility(compatibility).label();
             note_text(ui, words.encryption_note.fill(&[("name", name)]));
         });
+        // craft-pdf decides when the encryption is weak; the Summary lists the same warning. It is decided after
+        // the password fields above are edited, so it shows or clears in the same frame.
+        let weak = self.work.warnings(&()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
         // Beside the passwords, not only in the Summary: it appears as a password is typed, away from the focus.
         if let Some(weak) = weak {
             Notice::new(Tone::Warn, Label::from(weak)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
