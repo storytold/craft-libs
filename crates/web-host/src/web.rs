@@ -240,6 +240,10 @@ struct Inner {
     /// host or another canvas: only a `host` message on this connection's own target sets it, and only through the
     /// first connection whose `host` listener registered (see [`ExportState`]).
     export: Rc<ExportState>,
+    commands: PendingCommands,
+    queued_bytes: Cell<usize>,
+    queued_id_bytes: Cell<usize>,
+    repaint: SharedRepaint,
 }
 
 /// What the connections to one host share about export support.
@@ -297,6 +301,15 @@ pub(crate) fn connected() -> Option<Host> {
     CONNECTED.with(|connected| connected.borrow().clone())
 }
 
+/// Commands the host sent, waiting for the next frame: (id, params JSON, request id).
+type PendingCommands = RefCell<Vec<(String, String, Option<String>)>>;
+
+/// A callback that wakes the frame loop when a command is queued.
+type Repaint = Rc<dyn Fn()>;
+
+/// The callback `set_repaint` installs, if any.
+type SharedRepaint = RefCell<Option<Repaint>>;
+
 impl Transport {
     /// Whether both reach the same host: the same canvas (a canvas mounted later is another host until its own `host`
     /// message arrives, so it never inherits another's export support), or the same parent window and origin.
@@ -340,7 +353,16 @@ impl Host {
         // Connections to the same host (same app id and target) share one export flag; another host starts without
         // export support until it advertises it.
         let export = export_flag(app, &transport);
-        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export }));
+        let host = Self(Rc::new(Inner {
+            app,
+            transport,
+            dirty: Cell::new(None),
+            export,
+            commands: RefCell::new(Vec::new()),
+            queued_bytes: Cell::new(0),
+            queued_id_bytes: Cell::new(0),
+            repaint: RefCell::new(None),
+        }));
         CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
         Some(host)
     }
@@ -405,6 +427,10 @@ impl Host {
     }
 
     fn receive(&self, kind: Incoming, data: &JsValue, applies_export: bool) -> Option<Message> {
+        if kind == Incoming::Cmd {
+            receive_cmd(self, data);
+            return None;
+        }
         let message = read(kind, data)?;
         if applies_export && matches!(message, Message::Host { .. }) {
             self.0.export.advertised.set(get(data, "export").as_bool() == Some(true));
@@ -471,6 +497,40 @@ impl Host {
             fields.push(("id", id.into()));
         }
         self.post(Outgoing::Failed, &fields, None)
+    }
+
+    /// Tell the host how a command (`<app>:cmd`) ended.
+    pub fn post_response(&self, id: &str, request_id: Option<&str>, ok: bool, text: Option<&str>) {
+        let mut fields: Vec<(&str, JsValue)> = vec![("id", JsValue::from(id))];
+        if let Some(request_id) = request_id {
+            fields.push(("requestId", JsValue::from(request_id)));
+        }
+        fields.push(("ok", JsValue::from(ok)));
+        if ok {
+            if let Some(value) = text {
+                fields.push(("value", JsValue::from(value)));
+            }
+        } else {
+            fields.push(("error", JsValue::from(text.unwrap_or("unknown failure"))));
+        }
+        let _ = self.post(Outgoing::Response, &fields, None);
+    }
+
+    /// Tell the host the document it opened has closed.
+    pub fn post_doc_closed(&self) {
+        let _ = self.post(Outgoing::DocClosed, &[], None);
+    }
+
+    /// Let the host wake the frame loop when a command is queued.
+    pub fn set_repaint(&self, f: Rc<dyn Fn()>) {
+        *self.0.repaint.borrow_mut() = Some(f);
+    }
+
+    /// Commands the host sent since the last frame, oldest first: (id, params JSON, request id).
+    pub fn take_commands(&self) -> Vec<(String, String, Option<String>)> {
+        self.0.queued_bytes.set(0);
+        self.0.queued_id_bytes.set(0);
+        std::mem::take(&mut *self.0.commands.borrow_mut())
     }
 
     /// Pass the host a file another app edits; it answers [`Message::HandoffDone`] or, when no
@@ -551,6 +611,8 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
         Incoming::HandoffDone => {
             Message::HandoffDone { name: string(data, "name").unwrap_or_default(), app: string(data, "app").unwrap_or_default() }
         }
+        // Commands have their own intake (`receive_cmd`); they never become an Inbox message.
+        Incoming::Cmd => return None,
     })
 }
 
@@ -659,6 +721,117 @@ pub(crate) fn string(data: &JsValue, key: &str) -> Option<String> {
     get(data, key).as_string()
 }
 
+/// The identifier under `key`, with its length checked on the JavaScript side before the text is
+/// copied into WebAssembly memory. `Err(len)` means it is longer than [`crate::MAX_ID_BYTES`];
+/// `Ok(None)` means it is missing, empty, or not a string.
+fn bounded_string(data: &JsValue, key: &str) -> Result<Option<String>, usize> {
+    let value = get(data, key);
+    let Some(js) = value.dyn_ref::<js_sys::JsString>() else { return Ok(None) };
+    let js_len = js.length() as usize;
+    if js_len > crate::MAX_ID_BYTES {
+        return Err(js_len);
+    }
+    let text = value.as_string().unwrap_or_default();
+    if text.len() > crate::MAX_ID_BYTES {
+        return Err(text.len());
+    }
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// Handles one `<app>:cmd` message, then wakes the frame loop.
+fn receive_cmd(host: &Host, data: &JsValue) {
+    // Read requestId first so an oversized `id` refusal can still echo a valid requestId.
+    let request_id = match bounded_string(data, "requestId") {
+        Ok(id) => id,
+        Err(_) => {
+            let id_text = bounded_string(data, "id").ok().flatten().unwrap_or_default();
+            host.post_response(&id_text, None, false, Some(&format!("requestId is larger than {} bytes", crate::MAX_ID_BYTES)));
+            return;
+        }
+    };
+
+    let id_raw = match bounded_string(data, "id") {
+        Ok(id) => id,
+        Err(_) => {
+            // Do not echo the oversized id; echo the already-validated requestId for correlation.
+            host.post_response("", request_id.as_deref(), false, Some(&format!("id is larger than {} bytes", crate::MAX_ID_BYTES)));
+            return;
+        }
+    };
+
+    let Some(id) = id_raw.filter(|i| !i.trim().is_empty()) else {
+        host.post_response("", request_id.as_deref(), false, Some("a command needs an id"));
+        return;
+    };
+
+    let id_bytes = id.len() + request_id.as_deref().map(str::len).unwrap_or(0);
+
+    // Reserve a queue slot before reading `params` so a reentrant command dispatched by a
+    // `params` getter cannot jump ahead of this one (preserve arrival order).
+    if !crate::has_room(host.0.commands.borrow().len(), host.0.queued_bytes.get(), host.0.queued_id_bytes.get(), 0, id_bytes) {
+        host.post_response(&id, request_id.as_deref(), false, Some("too many commands are waiting; try again"));
+        return;
+    }
+    let slot = host.0.commands.borrow().len();
+    host.0.queued_id_bytes.set(host.0.queued_id_bytes.get().saturating_add(id_bytes));
+    host.0.commands.borrow_mut().push((id.clone(), String::new(), request_id.clone()));
+
+    let fail = |host: &Host, id: &str, request_id: Option<&str>, slot: usize, id_bytes: usize, msg: &str| {
+        // Remove the reserved slot (may have shifted if nested commands were queued).
+        let mut cmds = host.0.commands.borrow_mut();
+        if slot < cmds.len() {
+            cmds.remove(slot);
+        }
+        drop(cmds);
+        host.0.queued_id_bytes.set(host.0.queued_id_bytes.get().saturating_sub(id_bytes));
+        host.post_response(id, request_id, false, Some(msg));
+    };
+
+    let params_value = match js_sys::Reflect::get(data, &JsValue::from_str("params")) {
+        Err(_) => return fail(host, &id, request_id.as_deref(), slot, id_bytes, "params could not be read"),
+        Ok(v) => v,
+    };
+
+    let params = if params_value.is_undefined() || params_value.is_null() {
+        "{}".to_string()
+    } else {
+        let Some(js) = params_value.dyn_ref::<js_sys::JsString>() else {
+            return fail(host, &id, request_id.as_deref(), slot, id_bytes, "params must be a string of valid JSON");
+        };
+        let js_len = js.length() as usize;
+        if js_len > crate::MAX_PARAMS_BYTES {
+            return fail(host, &id, request_id.as_deref(), slot, id_bytes, &format!("params are larger than {} bytes", crate::MAX_PARAMS_BYTES));
+        }
+        match params_value.as_string() {
+            Some(text) if text.len() <= crate::MAX_PARAMS_BYTES => text,
+            Some(_) => {
+                return fail(host, &id, request_id.as_deref(), slot, id_bytes, &format!("params are larger than {} bytes", crate::MAX_PARAMS_BYTES));
+            }
+            None => return fail(host, &id, request_id.as_deref(), slot, id_bytes, "params must be a string of valid JSON"),
+        }
+    };
+
+    // Enforce params byte budget now that we know the size (slot/count/id already reserved).
+    let pending_bytes = host.0.queued_bytes.get();
+    if pending_bytes.saturating_add(params.len()) > crate::MAX_PENDING_PARAMS_BYTES {
+        return fail(host, &id, request_id.as_deref(), slot, id_bytes, "too many commands are waiting; try again");
+    }
+
+    // Fill the reserved slot in place (keeps arrival order even if nested commands were queued).
+    let mut cmds = host.0.commands.borrow_mut();
+    if let Some(entry) = cmds.get_mut(slot) {
+        entry.1 = params.clone();
+    } else {
+        cmds.push((id, params.clone(), request_id));
+    }
+    drop(cmds);
+    host.0.queued_bytes.set(host.0.queued_bytes.get().saturating_add(params.len()));
+    let _repaint_cb = host.0.repaint.borrow().clone();
+    if let Some(f) = _repaint_cb {
+        f();
+    }
+}
+
 /// Browser tests for parsing and delivery of a host's objects, including origin/source checks.
 #[cfg(test)]
 mod tests {
@@ -676,6 +849,10 @@ mod tests {
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
             export: Rc::new(ExportState::default()),
+            commands: RefCell::new(Vec::new()),
+            queued_bytes: Cell::new(0),
+            queued_id_bytes: Cell::new(0),
+            repaint: RefCell::new(None),
         }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
