@@ -591,6 +591,20 @@ fn the_cap_on_added_styles_reached_inside_a_paragraph_covers_that_paragraph() {
 }
 
 #[test]
+fn the_cap_on_added_styles_is_logged_only_when_something_is_left_out() {
+    // After the last style that fits: paragraphs that need none and don't ask for contextual spacing.
+    import_near_the_cap(0, r"\pard Text\par\pard\contextualspace0 Off\par");
+    assert!(!model::Dropped::Styles.reported(), "nothing is left out");
+    // List items of two styles don't ask for it either, but the built-in list style has it on. The
+    // second item gets no style of its own, which takes the space between them.
+    let d = import_near_the_cap(0, r"\pard\s1\ls1\ilvl0 One\par\pard\s2\ls1\ilvl0 Two\par");
+    let [.., one, two] = doc_paras(&d)[..] else { panic!("two list items") };
+    assert_eq!(one.props.style, two.props.style);
+    assert!(d.styles.resolve_para(&one.props).contextual_spacing);
+    assert!(model::Dropped::Styles.reported(), "the second item's style is left out");
+}
+
+#[test]
 fn default_font_is_deff_or_font_zero() {
     // Text that never selects a font is in the default font: \deff, else font 0.
     let d = import(br"{\rtf1\ansi{\fonttbl{\f0\fnil Times New Roman Cyr;}{\f1 Arial;}}\plain x\par}").unwrap();

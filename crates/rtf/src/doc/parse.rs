@@ -350,15 +350,15 @@ impl ParagraphStyles {
             Kind::Normal | Kind::Rule if p.list.is_some() => "ListParagraph".into(),
             Kind::Normal | Kind::Rule => default.into(),
         };
-        let id = format!("Rtf{number}{base}");
-        if self.used.len() >= MAX_ADDED_STYLES && !self.used.contains_key(&id) {
-            self.past_the_cap(p);
-            return;
-        }
         // Reserve the story's default for style zero. For other kinds keep the first
         // source style on the usual built-in, and distinguish aliases only as needed.
         let first = if base == default { 0 } else { number };
         if *self.first.entry(base.clone()).or_insert(first) == number {
+            return;
+        }
+        let id = format!("Rtf{number}{base}");
+        if self.used.len() >= MAX_ADDED_STYLES && !self.used.contains_key(&id) {
+            model::dropped(model::Dropped::Styles);
             return;
         }
         self.used.entry(id.clone()).or_insert_with(|| Style {
@@ -378,8 +378,9 @@ impl ParagraphStyles {
         if self.used.len() >= MAX_ADDED_STYLES
             && let Some(x) = &mut p.extra
             && x.style.is_none()
+            && x.contextual_spacing == Some(true)
         {
-            x.contextual_spacing = x.contextual_spacing.filter(|on| !on);
+            x.contextual_spacing = None;
             model::dropped(model::Dropped::Styles);
         }
     }
