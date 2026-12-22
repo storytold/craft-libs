@@ -14,8 +14,8 @@ default = []
 bundled-index = []
 
 [dependencies]
-base64 = "0.22"
-brotli-decompressor = "5"
+base64 = "0.23"
+brotli-decompressor = "6"
 craft-font-info = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The public keys of the signed index records: SubjectPublicKeyInfo PEM and DER.
@@ -50,7 +50,7 @@ tar = { version = "0.4", default-features = false }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
-write-fonts = "0.54"
+write-fonts = "0.55"
 
 [lints]
 workspace = true
