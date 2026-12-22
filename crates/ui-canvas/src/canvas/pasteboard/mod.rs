@@ -379,8 +379,9 @@ fn name_color(style: &PasteboardStyle, active: Option<bool>, fill: Option<DataCo
     let active = active == Some(true);
     let Some(fill) = fill else { return if active { style.name_active_on_surround } else { style.name_on_surround } };
     // A fill that lets something through is judged as it looks over the surround's colour.
-    let ground = Rgba(style.surround.fill.blend(fill.0).to_array());
-    let contrast = |ink: StyleColor| craft_theme::contrast_ratio(Rgba(ink.egui().to_array()), ground);
+    let ground = style.surround.fill.blend(fill.0);
+    // So is a translucent ink of the theme, over that.
+    let contrast = |ink: StyleColor| craft_theme::contrast_ratio(Rgba(ground.blend(ink.egui()).to_array()), Rgba(ground.to_array()));
     let reads = |ink: StyleColor| contrast(ink) >= style.name_contrast;
     let ink = if active { style.name_active } else { style.name };
     if reads(ink) {
@@ -450,9 +451,11 @@ impl Component for Pasteboard<'_> {
         let color = &tokens.color;
         let (ground, least) = (color.surface.canvas, craft_theme::text_contrast_min(cx.contrast()));
         // The active name goes all the way to white or black, so it stays stronger than the muted ones moved to the least.
-        let active_reads = craft_theme::contrast_ratio(color.text.normal, ground) >= least;
+        // A translucent ink is judged, and moved, as it looks over the surround.
+        let [muted, normal] = [color.text.muted, color.text.normal].map(|ink| craft_theme::over(ink, ground));
+        let active_reads = craft_theme::contrast_ratio(normal, ground) >= least;
         let extreme = craft_theme::extreme_ink([ground]);
-        let name_active = if active_reads { color.text.normal } else { extreme };
+        let name_active = if active_reads { normal } else { extreme };
         let cast = cx.surface(SurfaceKind::Floating).shadow;
         let (ink, offset) =
             cast.map_or((Color32::TRANSPARENT, Vec2::ZERO), |cast| (cast.color, Vec2::new(f32::from(cast.offset[0]), f32::from(cast.offset[1]))));
@@ -467,7 +470,7 @@ impl Component for Pasteboard<'_> {
             edge: tokens.stroke.thin,
             name: cx.color(color.text.muted),
             name_active: cx.color(color.text.normal),
-            name_on_surround: cx.color(craft_theme::ensure_contrast(color.text.muted, ground, least)),
+            name_on_surround: cx.color(craft_theme::ensure_contrast(muted, ground, least)),
             name_active_on_surround: cx.color(name_active),
             // White and black: the ink that reads best on the one is the other.
             name_extremes: [cx.color(extreme), cx.color(craft_theme::extreme_ink([extreme]))],

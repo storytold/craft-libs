@@ -5,17 +5,19 @@
 
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, EditEvent, PixelSize};
-use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, text_contrast_min};
+use craft_theme::{Contrast, Mode, ModeChoice, Rgba, contrast_ratio, format, text_contrast_min};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Key, Mesh, Modifiers, Pos2, Shape, TextureId, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[trial]
 fn the_menu_key_on_the_focused_canvas_asks_for_the_pasteboard_menu_at_the_views_centre() {
@@ -454,6 +456,13 @@ fn ink_of(shapes: &[Shape], name: &str) -> Color32 {
 
 /// The inks of the active and the other page name on a canvas with the pasteboard `color`, in `mode`.
 fn name_inks(color: PasteboardColor, mode: Mode) -> [Color32; 2] {
+    name_inks_in(color, |fixture| {
+        fixture.theme(mode, Contrast::Standard);
+    })
+}
+
+/// The same inks in the theme `look` sets.
+fn name_inks_in(color: PasteboardColor, look: impl FnOnce(&mut Fixture)) -> [Color32; 2] {
     let room = vec2(400.0, 300.0);
     let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, room), Point::new(200.0, 150.0), 1.0);
     let mut fixture = Fixture::new(move |ui| {
@@ -465,7 +474,8 @@ fn name_inks(color: PasteboardColor, mode: Mode) -> [Color32; 2] {
             let _ = Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect);
         });
     });
-    fixture.theme(mode, Contrast::Standard).room(room).settle();
+    look(&mut fixture);
+    fixture.room(room).settle();
     let shapes = fixture.frame_shapes();
     ["One", "Two"].map(|name| ink_of(&shapes, name))
 }
@@ -500,5 +510,33 @@ fn page_names_on_a_clear_pasteboard_colour_keep_the_inks_of_the_surround() {
     let clear = PasteboardColor::Custom(DataColor::new(Color32::TRANSPARENT));
     for mode in [Mode::Light, Mode::Dark] {
         assert_eq!(name_inks(clear, mode), name_inks(PasteboardColor::Default, mode), "{mode:?}");
+    }
+}
+
+/// A theme whose text inks let most of a white pasteboard through: black, painted as a light grey.
+const FAINT_INKS: &str = r##"{
+    "schema": "craft-design-theme", "schema_version": 1,
+    "id": "trial.faint-inks", "name": "Faint inks",
+    "seeds": {
+        "neutral": "#808080", "accent": "#3366CC",
+        "status": { "good": "#00AA00", "warn": "#DDAA00", "bad": "#CC0000", "info": "#0066CC" }
+    },
+    "light": { "surface.canvas": "#FFFFFF", "text.normal": "#00000060", "text.muted": "#00000040" }
+}"##;
+
+/// A translucent text ink is judged as it is painted, not by its own channels.
+#[trial]
+fn page_names_in_translucent_theme_inks_read_as_painted() {
+    let theme = Arc::new(format::parse(FAINT_INKS.as_bytes()).expect("the trial's theme parses").theme);
+    let ground = Color32::WHITE;
+    for color in [PasteboardColor::Default, PasteboardColor::Custom(DataColor::new(ground))] {
+        let inks = name_inks_in(color, |fixture| {
+            fixture.root(RootEnv::new().library_theme(theme.clone()).mode(ModeChoice::Light));
+        });
+        for (name, ink) in ["One", "Two"].into_iter().zip(inks) {
+            let painted = ground.blend(ink);
+            let ratio = contrast_ratio(Rgba(painted.to_array()), Rgba(ground.to_array()));
+            assert!(ratio >= text_contrast_min(Contrast::Standard), "{name} in {ink:?} is painted {painted:?}, {ratio:.2}:1");
+        }
     }
 }
