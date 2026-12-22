@@ -466,7 +466,10 @@ impl ListRow<'_> {
         text.wrap && self.selectable.contains(&text.column)
     }
 
-    pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
+    /// `label_top` is the top of the label's line, where single-line cells align; `None` when no label is painted
+    /// (thumbnails only), and such cells centre on the row. A field's suffix centres on its field instead, which
+    /// stands centred on the label band even when a detail below the label lifts the label line.
+    pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, label_top: Option<f32>) {
         let sizes = &cx.style.sizes;
         let rtl = cx.env.direction().is_rtl();
         for (column, color) in &self.cell_swatches {
@@ -503,8 +506,12 @@ impl ListRow<'_> {
                 room = split_field_text(room, rtl, width, sizes.gap).1;
             }
             let layout = ui.draw().layout(&run, room.width());
-            let top =
-                if text.wrap { room.top() + ((room.height() - layout.size().y) / 2.0).max(0.0) } else { room.center().y - sizes.label_line / 2.0 };
+            let (line_top, line_height) = if text.wrap {
+                (room.top(), room.height())
+            } else {
+                (label_top.filter(|_| !field).unwrap_or(room.center().y - sizes.label_line / 2.0), sizes.label_line)
+            };
+            let top = line_top + (line_height - layout.size().y).max(0.0) / 2.0;
             let x = ui.draw().text_x(room, &run, &layout);
             if self.cell_selects(*at) {
                 ui.selectable_text(TEXT_CELL.at(*position as u64), Rect::from_min_size(Pos2::new(x, top), layout.size()), &run);

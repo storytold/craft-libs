@@ -742,7 +742,7 @@ impl Component for ListRow<'_> {
             let face = if progress.tone == Tone::Neutral { face } else { face.variant(Variant::look(Emphasis::Solid, progress.tone)) };
             ui.face(PROGRESS, face);
         }
-        self.paint_cells(ui, cx, &placed);
+        self.paint_cells(ui, cx, &placed, (!self.thumbnails_only).then_some(label_rect.top()));
         self.paint_statuses(ui, cx, &placed);
         self.paint_cell_fields(ui, cx, &placed);
         self.paint_trailing(ui, cx, &placed);
