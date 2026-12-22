@@ -530,6 +530,25 @@ fn a_plain_flow_keeps_the_space_between_styles_it_cannot_tell_apart() {
 }
 
 #[test]
+fn past_the_cap_on_added_styles_a_paragraph_reads_as_without_contextual_spacing() {
+    // Two more styles than the import adds, each on a paragraph of its own, then a paragraph
+    // without a style and the first style again.
+    let n = parse::MAX_ADDED_STYLES + 2;
+    let sheet: String = (1..=n).map(|i| format!("{{\\s{i} Style {i};}}")).collect();
+    let body: String = (1..=n).chain([0, 1]).map(|i| format!("\\pard\\s{i}\\sa600\\contextualspace Text\\par\n")).collect();
+    let rtf = format!("{{\\rtf1\\ansi{{\\stylesheet{sheet}}}\n{body}}}");
+    let without = import(rtf.replace("\\contextualspace", "").as_bytes()).unwrap();
+    assert!(!model::Dropped::Styles.reported(), "nothing is left out");
+    let d = import(rtf.as_bytes()).unwrap();
+    assert_eq!(d.styles.styles.len(), without.styles.styles.len() + parse::MAX_ADDED_STYLES);
+    let props = |d: &Document| doc_paras(d).iter().map(|p| p.props.clone()).collect::<Vec<_>>();
+    let (props, plain) = (props(&d), props(&without));
+    assert_eq!(props[n - 2..=n], plain[n - 2..=n]);
+    assert_eq!(props[n + 1], props[0], "a style that was added stays in use");
+    assert!(model::Dropped::Styles.reported(), "the rest is logged");
+}
+
+#[test]
 fn default_font_is_deff_or_font_zero() {
     // Text that never selects a font is in the default font: \deff, else font 0.
     let d = import(br"{\rtf1\ansi{\fonttbl{\f0\fnil Times New Roman Cyr;}{\f1 Arial;}}\plain x\par}").unwrap();

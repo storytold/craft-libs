@@ -293,6 +293,10 @@ fn finalize(mut r: Reader) -> Parsed {
     }
 }
 
+/// Most styles [`ParagraphStyles`] adds to a document. One style of a file can need ten, and a
+/// `.doc` is saved with at most 4,000 styles and a `.docx` read with at most 10,000.
+pub(super) const MAX_ADDED_STYLES: usize = 1_000;
+
 /// Contextual spacing compares style ids. Give different RTF styles that flow maps to the
 /// same id distinct identities, inheriting the formatting they would otherwise have had.
 #[derive(Default)]
@@ -341,13 +345,22 @@ impl ParagraphStyles {
             Kind::Normal | Kind::Rule if p.list.is_some() => "ListParagraph".into(),
             Kind::Normal | Kind::Rule => default.into(),
         };
+        let id = format!("Rtf{number}{base}");
+        if self.used.len() >= MAX_ADDED_STYLES && !self.used.contains_key(&id) {
+            // From here on the built-in style stands for several of the file's, and contextual
+            // spacing would take the space between them: read the paragraph as without it.
+            if let Some(x) = &mut p.extra {
+                x.contextual_spacing = None;
+            }
+            model::dropped(model::Dropped::Styles);
+            return;
+        }
         // Reserve the story's default for style zero. For other kinds keep the first
         // source style on the usual built-in, and distinguish aliases only as needed.
         let first = if base == default { 0 } else { number };
         if *self.first.entry(base.clone()).or_insert(first) == number {
             return;
         }
-        let id = format!("Rtf{number}{base}");
         self.used.entry(id.clone()).or_insert_with(|| Style {
             id: id.clone(),
             name: self.names.get(&number).cloned().unwrap_or_else(|| base.clone()),

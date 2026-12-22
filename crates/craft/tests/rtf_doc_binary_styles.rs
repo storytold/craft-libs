@@ -46,3 +46,24 @@ fn imported_styles_whose_names_the_doc_reader_would_join_keep_their_formatting()
     assert_eq!(before.len(), 3);
     assert_eq!(looks(&reopened), before);
 }
+
+#[cfg(feature = "docx")]
+#[test]
+fn an_import_adds_no_more_styles_than_a_saved_doc_or_docx_keeps() {
+    // Each of 700 styles on a paragraph of each of six heading levels: 4,200 pairs, where a .doc
+    // is saved with at most 4,000 styles.
+    let sheet: String = (1..=700).map(|n| format!(r"{{\s{n} Style {n};}}")).collect();
+    let body: String = (0..6).flat_map(|level| (1..=700).map(move |n| format!(r"\pard\s{n}\outlinelevel{level}\contextualspace\par"))).collect();
+    let imported = craft::rtf::doc::import(format!(r"{{\rtf1\ansi{{\stylesheet{sheet}}}{body}}}").as_bytes()).unwrap();
+    // The name of each paragraph's style, `None` for a style that the document does not define.
+    let names = |doc: &Document| -> Vec<Option<String>> {
+        let names: std::collections::HashMap<_, _> = doc.styles.styles.iter().map(|s| (&s.id, &s.name)).collect();
+        doc.body.iter().filter_map(|block| block.as_para()).map(|p| names.get(p.props.style.as_ref()?).map(|name| name.to_string())).collect()
+    };
+    let before = names(&imported);
+    assert!(before.len() >= 4200 && before.iter().all(Option::is_some));
+    let doc = craft::doc_binary::read(&craft::doc_binary::write(&imported).unwrap()).unwrap();
+    assert!(names(&doc) == before);
+    let docx = craft::docx::read(&craft::docx::write(&imported).unwrap()).unwrap();
+    assert!(names(&docx) == before);
+}
