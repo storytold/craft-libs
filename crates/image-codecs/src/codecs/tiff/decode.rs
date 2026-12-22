@@ -110,6 +110,21 @@ impl<'a> TiffBands<'a> {
     /// against `limits`; on 64-bit targets its `max_alloc` bounds each group of bands, not the
     /// whole image.
     pub fn open(bytes: &'a [u8], page: Option<usize>, limits: &Limits) -> Result<Self, CodecError> {
+        let (mut bands, file, dir) = Self::open_bare(bytes, page, limits)?;
+        bands.meta = metadata(&file, &dir, &mut bands.icc);
+        Ok(bands)
+    }
+
+    /// [`TiffBands::open`] for a caller that keeps only the pixels and their colour: the metadata
+    /// (a layered file's layers among it) isn't copied. `icc` and `meta` stay empty, and the
+    /// page's ICC profile comes beside the bands, still in the file.
+    pub(crate) fn open_pixels(bytes: &'a [u8], page: Option<usize>, limits: &Limits) -> Result<(Self, Option<&'a [u8]>), CodecError> {
+        let (bands, file, dir) = Self::open_bare(bytes, page, limits)?;
+        Ok((bands, icc_profile(&file, &dir)))
+    }
+
+    /// The page checked and ready to decode, without its metadata, and where that is read from.
+    fn open_bare(bytes: &'a [u8], page: Option<usize>, limits: &Limits) -> Result<(Self, File<'a>, Ifd), CodecError> {
         if !cfg!(feature = "tiff") {
             return Err(CodecError::feature_missing(F, "tiff"));
         }
@@ -124,13 +139,12 @@ impl<'a> TiffBands<'a> {
                 p.w, p.h, limits.max_alloc
             )));
         }
-        let mut icc = None;
-        let meta = metadata(&file, &dir, &mut icc);
         let stored = ifd::orientation_of(&file, &dir);
         // Extra samples are dropped here only on 32-bit targets, where the whole image counts.
         let mut warnings = prepared_warnings(&p);
         warnings.extend(more);
-        Ok(TiffBands { b: bytes, p, stored, turn: 1, cap: limits.max_alloc, icc, meta, warnings })
+        let bands = TiffBands { b: bytes, p, stored, turn: 1, cap: limits.max_alloc, icc: None, meta: Metadata::default(), warnings };
+        Ok((bands, file, dir))
     }
 
     /// The bands turned upright for the page's Orientation tag, as [`Image::oriented`] turns a
@@ -180,6 +194,12 @@ impl<'a> TiffBands<'a> {
 
     pub fn sample_type(&self) -> SampleType {
         self.p.lay.out
+    }
+
+    /// Decodes groups of at most `max` bytes (at least one strip or row of tiles), below the
+    /// `max_alloc` the page was opened with: for a caller that holds other buffers beside them.
+    pub fn cap_group_bytes(&mut self, max: u64) {
+        self.cap = self.cap.min(max);
     }
 
     /// Bands decoded at once: about [`GROUP_BYTES`], at least one per worker, at most `max_alloc`.
@@ -288,9 +308,14 @@ pub(crate) fn orientation(bytes: &[u8], page: Option<usize>) -> u16 {
         .map_or(1, |d| ifd::orientation_of(&file, &d))
 }
 
+/// The page's ICC profile, in the file.
+fn icc_profile<'a>(f: &File<'a>, dir: &Ifd) -> Option<&'a [u8]> {
+    f.tag_bytes(dir, Tag::IccProfile.to_u16()).filter(|b| !b.is_empty())
+}
+
 /// The page's metadata; the ICC profile goes to `icc`.
 fn metadata(f: &File<'_>, dir: &Ifd, icc: &mut Option<Vec<u8>>) -> Metadata {
-    *icc = f.tag_bytes(dir, Tag::IccProfile.to_u16()).filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
+    *icc = icc_profile(f, dir).map(<[u8]>::to_vec);
     let text = |tag: u16| {
         let b = f.tag_bytes(dir, tag)?;
         let s = std::str::from_utf8(b).ok()?.trim_end_matches('\0');

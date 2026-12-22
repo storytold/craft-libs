@@ -211,6 +211,9 @@ pub struct PngDecodeRows<B: AsRef<[u8]>> {
     /// True once the pixel reader has been finished and the tail is known.
     tail: bool,
     done: bool,
+    /// Whether the text chunks are left unread and the EXIF block uncopied
+    /// ([`PngDecodeRows::new_pixel_streaming`]).
+    pixels_only: bool,
     /// Test-only count of the pixel finalization: metadata yields must not repeat it.
     #[cfg(test)]
     pixel_finalizations: u32,
@@ -325,6 +328,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             text: TextScan::default(),
             tail: false,
             done: false,
+            pixels_only: false,
             #[cfg(test)]
             pixel_finalizations: 0,
         })
@@ -350,6 +354,14 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             decoder.check_full_output()?;
         }
         Ok(decoder)
+    }
+
+    /// [`PngDecodeRows::new_bounded_streaming`] for a caller that keeps only the pixels and what
+    /// describes their colour: the text chunks, which may inflate to `max_alloc` beside what the
+    /// sink retains, aren't read, and [`PngExtras::meta`] has neither them nor the EXIF block
+    /// ([`PngExtras::orientation`] still says how it turns the picture).
+    pub(crate) fn new_pixel_streaming(bytes: B, limits: &Limits) -> Result<Self, CodecError> {
+        Ok(Self { pixels_only: true, ..Self::new_bounded_streaming(bytes, limits)? })
     }
 
     fn check_full_output(&self) -> Result<(), CodecError> {
@@ -564,6 +576,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         }
         self.text_end = usize::try_from(self.at.load(std::sync::atomic::Ordering::Relaxed)).map_err(|_| err("invalid PNG reader position"))?;
         self.text.remaining = self.limits.alloc_usize();
+        self.text.done = self.pixels_only;
         self.tail = true;
         Ok(())
     }
@@ -738,7 +751,9 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
     fn extras(&mut self) -> PngExtras {
         let info = self.reader.info();
         let icc = info.icc_profile.as_ref().map(|c| c.to_vec());
-        let mut meta = Metadata { exif: info.exif_metadata.as_ref().map(|c| c.to_vec()), ..Default::default() };
+        let exif = info.exif_metadata.as_deref();
+        let orientation = exif.map_or(1, crate::orientation::exif_orientation);
+        let mut meta = Metadata { exif: exif.filter(|_| !self.pixels_only).map(<[u8]>::to_vec), ..Default::default() };
         meta.content_light_level = info.content_light_level.map(|light| crate::cicp::ContentLightLevel {
             max_content_light_level: light.max_content_light_level,
             max_frame_average_light_level: light.max_frame_average_light_level,
@@ -758,7 +773,6 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         if self.images > 1 {
             warnings.push(DecodeWarning::MoreFrames { total: u32::try_from(self.images).ok() });
         }
-        let orientation = meta.exif.as_deref().map_or(1, crate::orientation::exif_orientation);
         let cicp = info.coding_independent_code_points.map(|c| crate::cicp::Cicp {
             primaries: u16::from(c.color_primaries),
             transfer: u16::from(c.transfer_function),
