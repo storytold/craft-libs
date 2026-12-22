@@ -356,7 +356,7 @@ impl<W: Clone, H: Clone> Live<W, H> {
     }
 
     /// The app accepting agents now: `None` when there is no connection file, or one left by an
-    /// app that crashed (nothing listens on its port).
+    /// app that crashed (nothing listens on its port, or its process is gone).
     fn find_app(&self) -> Result<Option<Window>, String> {
         find_window(&self.cfg.config_dir, &self.cfg.app_name)
     }
@@ -364,9 +364,14 @@ impl<W: Clone, H: Clone> Live<W, H> {
 
 /// The window accepting agents with its settings in `dir`, with the token from its token file;
 /// `None` when no app accepts agents there. `app_name` names the app in errors.
+///
+/// Another program can take the port of an app that crashed, so the token is read only while the
+/// app's own process still runs. A system that doesn't tell counts as running. The process id may
+/// belong to another program by now, so authenticate with a challenge, which gives the token to no
+/// listener that doesn't hold it.
 pub fn find_window(dir: &Path, app_name: &str) -> Result<Option<Window>, String> {
     let Some(c): Option<Connection> = read_connection(dir).map_err(|e| e.to_string())? else { return Ok(None) };
-    if !probe(c.port, PROBE_TIMEOUT) {
+    if !probe(c.port, PROBE_TIMEOUT) || crate::auth::process_running(c.pid) == Some(false) {
         return Ok(None);
     }
     let token = read_token(&c.token_file).map_err(|e| format!("{app_name}'s agent token: {e}"))?;

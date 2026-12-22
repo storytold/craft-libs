@@ -40,6 +40,11 @@ fn publish(dir: &Path) -> (TcpListener, Connection) {
     (listener, c)
 }
 
+/// A process other than this one that always runs: the system's first (Windows: System).
+const OTHER_PROCESS: u32 = if cfg!(windows) { 4 } else { 1 };
+/// A process id no system gives: above the highest on Linux and macOS, and not a multiple of 4 as on Windows.
+const NO_PROCESS: u32 = 99_999_999;
+
 // ---- The launcher's switch ----------------------------------------------------------------------
 
 /// With the `AI-MCP` flag only the launcher's switch decides; without it the app's earlier consent.
@@ -303,8 +308,8 @@ fn an_open_app_takes_the_call_and_keeps_its_client_until_it_restarts() {
     assert_eq!(made.connects.load(Ordering::Relaxed), 1, "the same window keeps its client");
     assert!(matches!(live.current(), Some(Route::Window(_))));
 
-    write_connection(dir.path(), &Connection { pid: c.pid.wrapping_add(1), ..c.clone() }).unwrap();
-    assert_eq!(window(live.resolve()).pid, c.pid.wrapping_add(1));
+    write_connection(dir.path(), &Connection { pid: OTHER_PROCESS, ..c.clone() }).unwrap();
+    assert_eq!(window(live.resolve()).pid, OTHER_PROCESS);
     assert_eq!(made.connects.load(Ordering::Relaxed), 2, "a restarted app gets a new client");
     assert_eq!(made.sessions.load(Ordering::Relaxed), 0);
 }
@@ -410,6 +415,19 @@ fn a_crashed_apps_connection_file_counts_as_closed() {
     drop(publish(dir.path()).0);
     let made = Arc::new(Made::default());
     headless_folders(TestLive::new(config(dir.path(), Consent::default(), &made)).resolve());
+    assert_eq!(find_window(dir.path(), "Test").unwrap(), None);
+}
+
+/// A connection file whose app is gone counts as a closed app also when another program has taken
+/// the port: nothing connects to it.
+#[test]
+fn a_crashed_apps_port_taken_by_another_program_counts_as_closed() {
+    let dir = temp_dir("taken");
+    let (_other_program, c) = publish(dir.path());
+    write_connection(dir.path(), &Connection { pid: NO_PROCESS, ..c }).unwrap();
+    let made = Arc::new(Made::default());
+    headless_folders(TestLive::new(config(dir.path(), Consent::default(), &made)).resolve());
+    assert_eq!(made.connects.load(Ordering::Relaxed), 0);
     assert_eq!(find_window(dir.path(), "Test").unwrap(), None);
 }
 

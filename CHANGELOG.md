@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-control: an agent's CLI gives no token to a program that took a crashed app's port
+
+- `find_window`, and so `Live`, reads the token only while the process named in the connection file still runs. Before, any program listening on the port of an app that had crashed counted as the app, and the CLI connected to it. A system that doesn't tell whether a process runs counts as before.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
