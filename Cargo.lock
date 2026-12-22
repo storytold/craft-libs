@@ -2963,6 +2963,7 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-font-cmap",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "encoding_rs",
@@ -2993,7 +2994,9 @@ dependencies = [
 name = "craft-font-cmap"
 version = "0.1.0"
 dependencies = [
+ "skrifa 0.47.0",
  "thiserror 2.0.21",
+ "write-fonts 0.54.1",
 ]
 
 [[package]]
@@ -3012,6 +3015,7 @@ version = "0.1.0"
 name = "craft-font-info"
 version = "0.1.0"
 dependencies = [
+ "craft-font-cmap",
  "icu_locale_core",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
@@ -3024,6 +3028,7 @@ dependencies = [
  "chrono",
  "craft-behavior",
  "craft-font-catalog",
+ "craft-font-cmap",
  "craft-font-info",
  "craft-font-manager",
  "craft-font-store",
@@ -3101,6 +3106,7 @@ dependencies = [
  "cap-primitives",
  "craft-atomic",
  "craft-font-catalog",
+ "craft-font-cmap",
  "craft-font-info",
  "craft-font-os-windows",
  "craft-zip",
