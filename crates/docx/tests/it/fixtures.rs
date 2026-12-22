@@ -5232,23 +5232,32 @@ mod field_markers {
         }
     }
 
-    /// The reader holds back 100,000 pieces of a result. An end that comes after them is still
-    /// kept: an editable range without its end runs to the end of the document, and a content
-    /// control without its end isn't saved.
+    /// The reader holds back 100,000 pieces of a result, and as many markers. An end that comes
+    /// after them is still kept: an editable range without its end runs to the end of the
+    /// document, and a content control without its end isn't saved. The result stays in its
+    /// field: that of a `SET` is never shown.
     #[test]
     fn an_end_after_a_full_result_is_kept() {
         let start = r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#;
         let end = r#"<w:permEnd w:id="3"/>"#;
         let control =
             |content: &str| format!(r#"<w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#);
-        let full = format!("{}<w:r>{}</w:r>", complex("QUOTE x"), "<w:tab/>".repeat(100_000));
+        let full = |code: &str| format!("{}<w:r>{}</w:r>", complex(code), "<w:tab/>".repeat(100_000));
+        let (quote, set) = (full("QUOTE x"), full("SET name other"));
         let nested = format!("{}{}{end}{END}", complex("NUMPAGES"), t("7"));
-        for body in [format!("{start}{}{end}{END}", control(&full)), format!("{start}{}{END}", control(&format!("{full}{nested}")))] {
+        for body in [
+            format!("{start}{}{end}{END}", control(&quote)),
+            format!("{start}{}{END}", control(&format!("{quote}{nested}"))),
+            format!("{start}{}{end}{}{END}", control(&set), t("In")),
+            format!("{start}{}{end}{END}", control(&format!("{}{}", complex("QUOTE x"), r#"<w:commentRangeEnd w:id="1"/>"#.repeat(100_000)))),
+        ] {
             let doc = read_body(&format!("<w:p>{body}{}</w:p>", t("Out")));
             assert_eq!(doc.control_ranges(StoryRef::Body).len(), 1);
             let editable = &doc.perm_ranges()[0];
             assert_eq!(editable.end.path, Path::top(0));
-            assert!(doc.body[0].as_para().unwrap().text[editable.end.off..].ends_with("Out"));
+            let text = &doc.body[0].as_para().unwrap().text;
+            assert!(text[editable.end.off..].ends_with("Out"));
+            assert!(!text.contains('\t') && !text.contains("In"));
         }
     }
 

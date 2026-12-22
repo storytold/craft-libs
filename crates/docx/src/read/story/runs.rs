@@ -2,8 +2,10 @@ use craft_wordmodel::math::MathJc;
 use craft_wordmodel::props::BreakClear;
 
 use super::{
-    CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, MAX_RESULT, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx,
-    StoryCtx, TextColor, children_of_choice, clean_text, fields::shows_nothing, int, measure, on_off_attr, placeholder_of, sink,
+    CharProps, El, FieldState, InlineObject, Item, MAX_FORM, MAX_INSTR, MAX_RESULT, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels,
+    RevisionKind, RunCtx, StoryCtx, TextColor, children_of_choice, clean_text,
+    fields::{is_result_marker, shows_nothing},
+    int, measure, on_off_attr, placeholder_of, sink,
 };
 
 impl Reader<'_> {
@@ -139,7 +141,7 @@ impl Reader<'_> {
         self.read_inline_children(sc, pb, content, rels, ctx, depth + 1);
         // The end takes the formatting of what comes before it where it goes: the result of the
         // field buffering markers now, or the paragraph.
-        let before = match Self::marker_field(sc) {
+        let before = match Self::marker_field(&sc.fields) {
             Some(field) => sc.fields.get(field).and_then(|f| f.buf.last()).map(|(_, p)| p.clone()),
             None => pb.runs.last().map(|r| r.props.clone()),
         };
@@ -456,27 +458,41 @@ impl Reader<'_> {
     /// content, while it is in its result. None while any field is still collecting its code (a
     /// field nested in a code is folded into that code, which holds no objects) or while a
     /// legacy form field is open: there markers go straight into the paragraph, as before.
-    fn marker_field(sc: &StoryCtx) -> Option<usize> {
-        if sc.fields.iter().any(|f| !f.form.is_empty() || (!f.spilled && !f.range && f.phase == Phase::Instr)) {
+    fn marker_field(fields: &[FieldState]) -> Option<usize> {
+        if fields.iter().any(|f| !f.form.is_empty() || (!f.spilled && !f.range && f.phase == Phase::Instr)) {
             return None;
         }
-        let i = sc.fields.iter().rposition(|f| !f.range)?;
-        let f = sc.fields.get(i)?;
+        let i = fields.iter().rposition(|f| !f.range)?;
+        let f = fields.get(i)?;
         (!f.spilled && f.phase == Phase::Result).then_some(i)
     }
 
-    fn emit_marker(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
-        if Self::marker_field(sc).is_some() {
-            self.emit_obj(sc, pb, o, props);
-        } else {
-            pb.push_obj(o, props);
+    pub(super) fn emit_marker(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
+        Self::hold_marker(&mut sc.fields, pb, o, props);
+    }
+
+    /// Put a marker into the result that takes it, of one of `fields`, or into the paragraph.
+    fn hold_marker(fields: &mut [FieldState], pb: &mut PB, o: InlineObject, props: &CharProps) {
+        let i = Self::marker_field(fields).unwrap_or(fields.len());
+        let (around, [f, ..]) = fields.split_at_mut(i) else { return pb.push_obj(o, props) };
+        if f.markers == MAX_RESULT {
+            // Too many to hold back. A lost marker would leave its partner alone, so those held
+            // go before the field, in order.
+            f.markers = 0;
+            for (item, p) in f.buf.extract_if(.., |(it, _)| is_result_marker(it)) {
+                if let Item::Obj(o) = item {
+                    Self::hold_marker(around, pb, *o, &p);
+                }
+            }
         }
+        f.markers += 1;
+        f.buf.push((Item::Obj(Box::new(o)), props.clone()));
     }
 
     pub(super) fn emit_text(&mut self, sc: &mut StoryCtx, pb: &mut PB, s: &str, props: &CharProps) {
         match sink(sc) {
             Some(f) => {
-                if f.phase == Phase::Result && f.buf.len() < MAX_RESULT {
+                if f.phase == Phase::Result && f.buf.len() < MAX_RESULT + f.markers {
                     f.buf.push((Item::Text(s.to_string()), props.clone()));
                 }
             }
@@ -507,14 +523,9 @@ impl Reader<'_> {
     }
 
     pub(super) fn emit_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
-        // A full result drops what follows. A marker lost that way would leave its partner alone,
-        // so the open fields spill first and the marker goes into the paragraph.
-        if o.is_marker() && Self::marker_field(sc).and_then(|i| sc.fields.get(i)).is_some_and(|f| f.buf.len() >= MAX_RESULT) {
-            self.spill_fields(sc, pb);
-        }
         match sink(sc) {
             Some(f) => {
-                if f.phase == Phase::Result && f.buf.len() < MAX_RESULT {
+                if f.phase == Phase::Result && f.buf.len() < MAX_RESULT + f.markers {
                     f.buf.push((Item::Obj(Box::new(o)), props.clone()));
                 }
             }

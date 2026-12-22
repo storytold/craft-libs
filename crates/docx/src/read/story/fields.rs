@@ -32,7 +32,7 @@ pub(super) fn shows_nothing(instr: &str) -> bool {
 
 /// A bookmark's, comment's, editable range's or content control's boundary in a field's result. It
 /// shows nothing, so its run properties aren't the result's. A nested field's boundaries don't count.
-fn is_result_marker(item: &Item) -> bool {
+pub(super) fn is_result_marker(item: &Item) -> bool {
     matches!(item, Item::Obj(o) if o.is_marker() && !matches!(**o, InlineObject::FieldStart { .. } | InlineObject::FieldEnd))
 }
 
@@ -97,6 +97,7 @@ impl Reader<'_> {
             phase: Phase::Instr,
             spilled: false,
             buf: Vec::new(),
+            markers: 0,
             props,
             locked,
             dirty,
@@ -182,10 +183,7 @@ impl Reader<'_> {
                     }
                 }
                 before = p.link.clone();
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
-                }
+                self.emit_piece(sc, pb, it, &p);
             }
             return;
         }
@@ -241,10 +239,7 @@ impl Reader<'_> {
                 &f.props,
             );
             for (it, p) in f.buf {
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
-                }
+                self.emit_piece(sc, pb, it, &p);
             }
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
@@ -291,17 +286,24 @@ impl Reader<'_> {
         self.emit_result_markers(sc, pb, pieces.into_iter());
     }
 
-    fn emit_result_markers(&mut self, sc: &mut StoryCtx, pb: &mut PB, pieces: impl Iterator<Item = (Item, CharProps)>) {
-        for (item, props) in pieces.filter(|(item, _)| is_result_marker(item)) {
-            if let Item::Obj(o) = item {
-                self.emit_obj(sc, pb, *o, &props);
-            }
+    /// Put a piece of a field's result where the field goes.
+    fn emit_piece(&mut self, sc: &mut StoryCtx, pb: &mut PB, item: Item, props: &CharProps) {
+        let marker = is_result_marker(&item);
+        match item {
+            Item::Text(t) => self.emit_text(sc, pb, &t, props),
+            Item::Obj(o) if marker => self.emit_marker(sc, pb, *o, props),
+            Item::Obj(o) => self.emit_obj(sc, pb, *o, props),
         }
     }
 
-    /// At a paragraph end, or at a marker after a full result, open fields can't keep
-    /// buffering: emit them (empty result) and let the rest of their result flow as ordinary
-    /// text.
+    fn emit_result_markers(&mut self, sc: &mut StoryCtx, pb: &mut PB, pieces: impl Iterator<Item = (Item, CharProps)>) {
+        for (item, props) in pieces.filter(|(item, _)| is_result_marker(item)) {
+            self.emit_piece(sc, pb, item, &props);
+        }
+    }
+
+    /// At a paragraph end, open fields can't keep buffering: emit them (empty result) and
+    /// let the rest of their result flow as ordinary text.
     pub(super) fn spill_fields(&mut self, sc: &mut StoryCtx, pb: &mut PB) {
         for f in sc.fields.iter_mut() {
             if f.spilled || f.range {
