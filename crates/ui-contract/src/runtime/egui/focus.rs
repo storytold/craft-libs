@@ -24,6 +24,11 @@ pub(crate) fn has_focus(ctx: &Context, id: Id) -> bool {
     ctx.memory(|memory| memory.has_focus(id))
 }
 
+/// Whether the text widget already held focus before the current pass.
+pub(crate) fn had_focus(ctx: &Context, id: Id) -> bool {
+    ctx.memory(|memory| memory.had_focus_last_frame(id))
+}
+
 pub(crate) fn focused(ctx: &Context) -> Option<Id> {
     ctx.memory(|memory| memory.focused())
 }
@@ -176,9 +181,9 @@ pub(crate) fn primary_press_origin(ctx: &Context) -> Option<Pos2> {
 pub(crate) fn event_filter(keep: crate::runtime::focus::KeepKeys, escape: bool) -> EventFilter {
     use crate::runtime::focus::KeepKeys;
     EventFilter {
-        tab: keep == KeepKeys::Tab,
-        horizontal_arrows: matches!(keep, KeepKeys::InlineArrows | KeepKeys::BlockArrows),
-        vertical_arrows: keep == KeepKeys::BlockArrows,
+        tab: keep.keeps_tab(),
+        horizontal_arrows: keep == KeepKeys::InlineArrows || keep.keeps_block_arrows(),
+        vertical_arrows: keep.keeps_vertical_arrows(),
         escape,
     }
 }

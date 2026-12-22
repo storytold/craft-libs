@@ -148,7 +148,9 @@ impl BodyHooks<'_> {
         let ctx = core.ctx.clone();
         let double = band.press.double_pressed() && {
             let pass = pointer::pass_pointer(&ctx);
-            pass.frame.as_ref().and_then(|frame| frame.press).is_some_and(|press| {
+            // When the first release and second press share a frame, the press machine reports Down a pass
+            // later. Its own origin still identifies the press even when the current frame has only a release.
+            band.press.phase.start().is_some_and(|press| {
                 let under = pointer::under_at(&ctx, press.origin, pass.press_targets);
                 under.press.click.is_none_or(|(_, root)| root == core.id)
                     && under.hover_top.is_none_or(|(winner, _)| !pointer::idle_control(&ctx, winner.owner))

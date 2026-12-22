@@ -5,12 +5,12 @@
 //! the pointer during a gesture paint here too, for the pass that asks.
 
 use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
-use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
-use crate::runtime::drag::{self, DragPreview, DropMark};
+use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextRun, outline};
+use crate::runtime::drag::{self, DragBadgeLook, DragPreview, DropMark};
 use crate::runtime::egui::areas;
 use crate::runtime::env::{Env, EnvValue, EnvView, Label};
 use crate::runtime::{cursor, pointer};
-use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look};
+use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look, surface_style};
 use craft_behavior::{Flow, IconId};
 use craft_theme::variant::Tone;
 use egui::{Context, CornerRadius, Pos2, Rect, Vec2, vec2};
@@ -254,7 +254,7 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
     match &session.preview {
         DragPreview::Badge(label) => {
             let label = env.view().resolve(label);
-            paint_drag_badge(draw, env, at, label.as_str());
+            paint_drag_badge(draw, env, at, label.as_str(), session.mark.is_some());
         }
         DragPreview::Frame { size, label } => {
             let frame = Rect::from_center_size(at, *size);
@@ -290,7 +290,8 @@ fn paint_item((painter, draw): (&egui::Painter, &Draw<'_>), env: &Env, at: Pos2,
             crate::runtime::egui::textures::paint(painter, picture, rect, uv, tint, CornerRadius::ZERO);
             rect
         }
-        None => paint_drag_badge(draw, env, at, env.view().resolve(label).as_str()),
+        // The verdict mark says whether a release would drop: the chip keeps the popup surface's own edge.
+        None => paint_drag_badge(draw, env, at, env.view().resolve(label).as_str(), false),
     };
     let corner = if env.direction.is_rtl() { body.left_bottom() } else { body.right_bottom() };
     let mark = Rect::from_center_size(corner, Vec2::splat(tokens.size.icon.md));
@@ -464,14 +465,21 @@ impl<'a> NameChip<'a> {
     }
 }
 
-/// The badge of `text` by the pointer `at`, on the popup surface; the rect it took.
-fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) -> Rect {
+/// The badge beside the pointer at `at`: `text` on the popup surface; the rect it took. Under
+/// [`DragBadgeLook::Status`] its edge is the accent while the drag `lands` on a target, so the badge itself says whether
+/// a release would drop; otherwise it keeps the popup surface's own edge.
+fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str, lands: bool) -> Rect {
     let space = &env.tokens.space;
     let run = TextRun::new(text);
     let layout = draw.layout(&run, f32::INFINITY);
     let pad = Vec2::splat(space.pad.control);
     let outer = Rect::from_min_size(at + Vec2::splat(space.gap.inline), layout.size() + pad * 2.0);
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
+    if lands && env.get::<DragBadgeLook>() == DragBadgeLook::Status {
+        // The popup surface's own corners, so the accent edge lies over the surface's border.
+        let radius = surface_style(&env.tokens, SurfaceKind::Popup).radius;
+        draw.stroke(&PaintShape::Rect(outer, radius), StrokeWidth::Thin, draw.role(|color| color.accent.indicator));
+    }
     draw.galley(outer.min + pad, &layout);
     outer
 }
@@ -506,6 +514,7 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
             outline(area).chain(line.map(|[from, to]| (from, to))).collect()
         }
+        DropMark::None => return,
     };
     let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
     // Every halo before any band, so the halo of one side never covers the band of the side before it.
