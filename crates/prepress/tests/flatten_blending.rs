@@ -266,10 +266,13 @@ fn cyan_under_a_group(cs: &str, content: &str, glyph: &str) -> Vec<u8> {
     let gold = "[/Separation /Gold /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.3 1 0] /N 1 >>]";
     out += "20 0 obj << /XObject << /A 5 0 R >> >> endobj\n";
     out += &format!("22 0 obj << /Font << /F1 21 0 R >> /ColorSpace << /Gold {gold} >>");
-    out += " /ExtGState << /OP << /OP true /op true /OPM 1 >> /D << /BM /Difference >> >>";
+    out += " /ExtGState << /OP << /OP true /op true /OPM 1 >> /D << /BM /Difference >>";
+    out += " /Invert << /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >> >>";
     // From x 15 to 25 only.
-    out += &format!(" /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace {gold} /Coords [15 0 25 0]");
-    out += " /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >> >> >> >> >> endobj\n";
+    out += &format!(
+        " /Pattern << /P0 << /PatternType 2 /Shading 23 0 R >> >> /Shading << /S0 23 0 R >> >> endobj\n23 0 obj << /ShadingType 2 /ColorSpace {gold}"
+    );
+    out += " /Coords [15 0 25 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >> >> endobj\n";
     out += "21 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >>";
     out += " /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >> endobj\n";
     out += "trailer << /Root 1 0 R >>\n%%EOF";
@@ -312,6 +315,12 @@ fn an_overprinting_shading_covers_the_page_only_where_it_paints() {
     let (painted, past_its_end) = (at(&pdf, Blending::PageGroup, (20, 20)), at(&pdf, Blending::PageGroup, (8, 20)));
     assert!(painted[0] < 10 && painted[4] > 240, "the isolated group has no cyan there: {painted:?}");
     assert!(past_its_end[0] > 240 && past_its_end[4] < 10, "{past_its_end:?}");
+}
+
+#[test]
+fn an_overprinting_shading_with_a_transfer_function_adds_no_ink_it_does_not_name() {
+    let got = at(&cyan_under_a_group("", "/OP gs /Invert gs /S0 sh", ""), Blending::PageGroup, (20, 20));
+    assert!(got[..4].iter().all(|v| *v < 10), "{got:?}");
 }
 
 #[test]

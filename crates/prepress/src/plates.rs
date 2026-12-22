@@ -104,11 +104,16 @@ pub enum Blending {
     /// on spot inks (11.7.4.2), as the non-separable modes do. An ink that an overprinting paint
     /// leaves alone keeps its amount while the paint covers the page (11.7.4.3).
     ///
-    /// Plates, and the flattener's pictures, leave some of this out. The cells of tiling patterns,
-    /// soft masks and the elements of knockout groups blend as with [`Self::OnPaper`]. An
-    /// overprinting paint with a blend mode of its own leaves the inks it doesn't name as they
-    /// are. In a group that isn't isolated, an overprinting paint doesn't count as covering the
-    /// page for those inks, so an isolated group around it knocks out too little of them.
+    /// Plates, and the flattener's pictures, leave some of this out:
+    ///
+    /// - The cells of tiling patterns and soft masks blend as with [`Self::OnPaper`].
+    /// - An overprinting paint with a blend mode of its own leaves the amount of the inks it
+    ///   doesn't name as it is.
+    /// - An overprinting paint doesn't count as covering the page for the inks it doesn't name in a
+    ///   knockout group, in a transparent path or text that is filled and stroked at once (which is
+    ///   a knockout group), and in a group that isn't isolated but has an opacity, a blend mode or a
+    ///   soft mask. An isolated group around it then knocks out too little of those inks, and a
+    ///   later blend mode finds less to blend with.
     PageGroup,
 }
 
