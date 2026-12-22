@@ -702,6 +702,7 @@ pub(crate) fn family_field_keyed(
         let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
                 .properties(source.properties)
+                .sample_texts(source.sample_texts)
                 .search_styles(source.search_styles)
                 .emoji_section(source.emoji_section)
                 .escape_leaves(source.escape_leaves)
@@ -721,6 +722,9 @@ pub(crate) fn family_field_keyed(
             }
             if let Some(text) = source.preview_text {
                 field = field.preview_text(text);
+            }
+            if let Some(save) = source.popup_size.clone() {
+                field = field.remember_popup_size(save);
             }
             if let Some(key) = key {
                 field = field.doc_key(key);
