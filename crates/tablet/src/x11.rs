@@ -3,7 +3,8 @@
 //! Adapted from PhotoCraft's `photocraft-tablet` (`crates/tablet/src/x11.rs`, storytold/photocraft
 //! at `b609bc7`, MIT OR Apache-2.0), by way of TextureCraft (storytold/texturecraft#818). Unlike it,
 //! events are keyed by `sourceid`, the physical device, as storytold/photocraft#6871 found Xwayland
-//! needs.
+//! needs, a master's copy of a pen's raw event is read once ([`RawCopies`]), and Xwayland's virtual mouse beside a
+//! pen's event does not end the pen ([`PenCompanions`], from storytold/texturecraft#1015).
 
 use std::collections::HashMap;
 
@@ -14,15 +15,16 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 use crate::Error;
-use crate::pen::{Device, Sample, State, Update};
-use crate::xi::{self, Rediscovery, fp3232, valuators};
+use crate::ReadingUpdate as Update;
+use crate::pen::{Device, State};
+use crate::xi::{self, PenCompanions, RawCopies, Rediscovery, fp3232, valuators};
 
 /// `XIAllDevices`: slaves included.
 const ALL_DEVICES: u16 = 0;
 
 pub(crate) fn spawn(
     thread_name: &str,
-    mut on_update: impl FnMut(Option<Sample>) + Send + 'static,
+    mut on_update: impl FnMut(Option<crate::Reading>) + Send + 'static,
     on_closed: impl FnOnce() + Send + 'static,
 ) -> Result<(), Error> {
     let unavailable = Error::Unavailable;
@@ -78,8 +80,10 @@ struct Reader {
 impl Reader {
     /// Ends when the X connection closes. `retry_kinds` asks for another device query because the
     /// first one could not read the devices' XInput types.
-    fn run(&mut self, conn: &RustConnection, retry_kinds: bool, on_update: &mut dyn FnMut(Option<Sample>)) {
+    fn run(&mut self, conn: &RustConnection, retry_kinds: bool, on_update: &mut dyn FnMut(Option<crate::Reading>)) {
         let mut rediscovery = Rediscovery::default();
+        let mut copies = RawCopies::default();
+        let mut companions = PenCompanions::default();
         if retry_kinds {
             rediscovery.request();
         }
@@ -110,22 +114,40 @@ impl Reader {
             {
                 look_up_tool(conn, &mut self.state, &mut self.lookups, e.deviceid, self.serial_ids);
             }
+            let kind = match &event {
+                Event::XinputRawButtonPress(_) => 1,
+                Event::XinputRawButtonRelease(_) => 2,
+                _ => 0,
+            };
+            let (time, from_xwayland) = match &event {
+                Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => {
+                    (e.time, self.state.is_xwayland(e.sourceid))
+                }
+                _ => (0, false),
+            };
             let update = match event {
+                Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e)
+                    if copies.is_copy(e.deviceid, e.sourceid, e.time, kind) =>
+                {
+                    Update::Keep
+                }
                 Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => {
                     let values: Vec<f64> = e.axisvalues.iter().map(|v| fp3232(v.integral, v.frac)).collect();
                     let raw: Vec<f64> = e.axisvalues_raw.iter().map(|v| fp3232(v.integral, v.frac)).collect();
                     let raw = valuators(&e.valuator_mask, &raw).map(|(_, r)| r).chain(std::iter::repeat(f64::NAN));
                     let valuators = valuators(&e.valuator_mask, &values).zip(raw).map(|((n, v), r)| (n, v, r));
                     if self.lookups.get(&e.sourceid).is_some_and(|&lookup| sequence < lookup) {
-                        self.state.handle_raw_before_tool_read(e.sourceid, valuators)
+                        self.state.handle_raw_reading_before_tool_read(e.sourceid, valuators)
                     } else {
-                        self.state.handle_raw(e.sourceid, valuators)
+                        self.state.handle_raw_reading(e.sourceid, valuators)
                     }
                 }
                 _ => Update::Keep,
             };
-            if let Update::Set(sample) = update {
-                on_update(sample);
+            if let Update::Set(sample) = companions.filter_reading(time, kind, from_xwayland, update) {
+                // A panic in the app's callback must not end the reader thread, which nothing joins: the pen would
+                // silently become a mouse. The next event calls it again.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_update(sample)));
             }
         }
     }

@@ -115,6 +115,65 @@ fn a_request_in_a_press_pass_keeps_the_focus_from_the_press() {
     assert_eq!(egui_focused(&frames.ctx), Some(editor), "the request of the press's pass holds");
 }
 
+/// A Cmd chord shows the focus ring of a shortcut recorder focused by a pointer press.
+#[trial]
+fn a_cmd_chord_shows_focus_on_a_shortcut_recorder() {
+    use craft_behavior::Sense;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::click;
+    use egui::{Key, Modifiers};
+
+    let recorder = named_id("shortcut_recorder");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, recorder);
+        register_stop(ui.ctx(), Stop::new(recorder, KeyUse::RECORDER));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, recorder);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    click(&mut frames, rect.get().center(), &mut show);
+    assert!(is_focused(&frames.ctx, recorder), "the pointer focuses the recorder");
+    assert!(!focus_visible(&frames.ctx, recorder), "the pointer hides the ring");
+
+    frames.frame(vec![key_press(Key::Z, Modifiers::COMMAND)], &mut show);
+    assert!(focus_visible(&frames.ctx, recorder), "the recorder's chord shows the ring");
+}
+
+#[trial]
+fn an_ime_commit_shows_focus_after_a_modified_press() {
+    use craft_behavior::{Input, Sense};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::click;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+
+    for mods in [Modifiers::CTRL | Modifiers::ALT, Modifiers::COMMAND] {
+        let field = named_id("ime_ring_field");
+        let rect = Cell::new(Rect::NOTHING);
+        let mut show = |ui: &mut Ui| {
+            let bounds = widget(ui, field);
+            register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+            press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, field);
+            rect.set(bounds);
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        click(&mut frames, rect.get().center(), &mut show);
+        assert!(is_focused(&frames.ctx, field), "the pointer focuses the text stop");
+        assert!(!focus_visible(&frames.ctx, field), "the pointer hides the ring");
+        frames.frame(vec![key_press(Key::Quote, mods)], &mut show);
+        assert!(!focus_visible(&frames.ctx, field), "a chord without a commit stays quiet");
+        frames.frame(vec![key_release(Key::Quote, mods)], &mut show);
+        frames.frame(vec![key_press(Key::Quote, mods), Event::Ime(ImeEvent::Commit("{".into()))], &mut show);
+        assert!(focus_visible(&frames.ctx, field), "the associated input-method commit shows the ring");
+    }
+}
+
 /// A popover opened with nothing focused closes while a stop in it holds the focus: from the first pass of its exit
 /// fade, while its body still draws, the focus is nowhere, so a key pressed during the fade is not the stop's
 /// (VectorCraft: Cmd+A after the Artboards flyout closed still selected the list's rows).

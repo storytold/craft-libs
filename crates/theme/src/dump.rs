@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use crate::{
     BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
     FontSlot, Gaps, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaletteSizes,
-    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes,
+    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes, ThumbFits,
     ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
@@ -61,7 +61,9 @@ fn decimals(v: f32, places: usize) -> String {
 fn edge(e: Edge) -> String {
     match e {
         Edge::Flat => "flat".to_owned(),
-        Edge::Bevel { light, dark, width } => format!("bevel {} {} {}", hex(light), hex(dark), len(width)),
+        Edge::Bevel { light, midlight, shadow, dark, width } => {
+            format!("bevel {} {} {} {} {}", hex(light), hex(midlight), hex(shadow), hex(dark), len(width))
+        }
     }
 }
 
@@ -158,9 +160,10 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     let RailSizes { width, button } = rail;
     out.line("size.rail.width", len(*width));
     out.line("size.rail.button", len(*button));
-    let BarSizes { title, tab, tab_large, status, options, options_narrow, column } = bar;
+    let BarSizes { title, dialog_title, tab, tab_large, status, options, options_narrow, column } = bar;
     for (k, v) in [
         ("title", title),
+        ("dialog_title", dialog_title),
         ("tab", tab),
         ("tab_large", tab_large),
         ("status", status),
@@ -173,15 +176,20 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.panel_header", len(*panel_header));
     out.line("size.popup_min", len(*popup_min));
     out.line("size.popover_max", len(*popover_max));
-    let ThumbSizes { sm, md, lg, card, sample } = thumbs;
+    let ThumbSizes { sm, md, lg, card, band, sample, fit } = thumbs;
     out.line("size.thumb.sm", len(*sm));
     out.line("size.thumb.md", len(*md));
     out.line("size.thumb.lg", len(*lg));
     out.line("size.thumb.card", len(*card));
+    out.line("size.thumb.band", len(*band));
     let ThumbSamples { sm, md, lg } = sample;
     out.line("size.thumb.sample.sm", len(*sm));
     out.line("size.thumb.sample.md", len(*md));
     out.line("size.thumb.sample.lg", len(*lg));
+    let ThumbFits { sm, md, lg } = fit;
+    out.line("size.thumb.fit.sm", len(*sm));
+    out.line("size.thumb.fit.md", len(*md));
+    out.line("size.thumb.fit.lg", len(*lg));
     let HandleSizes { sm, md, ring } = handle;
     out.line("size.handle.sm", len(*sm));
     out.line("size.handle.md", len(*md));
@@ -216,6 +224,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.ramp.groove", len(*ramp_groove));
     out.line("size.pointer_tip.x", len(pointer_tip.x));
     out.line("size.pointer_tip.y", len(pointer_tip.y));
+    out.line("size.pointer_tip.corner", len(pointer_tip.corner));
     let FloatSizes { width, height } = float;
     out.line("size.float.width", len(*width));
     out.line("size.float.height", len(*height));

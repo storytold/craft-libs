@@ -1,6 +1,6 @@
 //! Clip edges, trims and snapping.
 
-use crate::clips::{ClipEdge, EdgeZones, SnapTargets, edge_at, edge_zone, snap_time};
+use crate::clips::{ClipEdge, EdgeZones, SnapTargets, edge_at, edge_zone, snap_time, snap_time_except};
 use crate::model::ClipId;
 use crate::time::{TICKS_PER_SECOND, Tick, TimeRange, TimeView};
 use craft_ui::testing::trial;
@@ -105,20 +105,20 @@ fn a_drag_never_snaps_to_its_own_clips() {
     // 10 points a second: a 5 point reach is half a second
     let near_own_start = Tick(seconds(10).0 + TICKS_PER_SECOND / 10);
 
-    let (_, free) = snap_time(&targets, near_own_start, &view(), 5.0, &[]);
+    let (_, free) = snap_time(&targets, near_own_start, &view(), 5.0);
     assert_eq!(free, Some(seconds(10)), "without except, the clip's own start is a target");
 
-    let (snapped, skipped) = snap_time(&targets, near_own_start, &view(), 5.0, &[ClipId(1)]);
+    let (snapped, skipped) = snap_time_except(&targets, near_own_start, &view(), 5.0, &[ClipId(1)]);
     assert_ne!(skipped, Some(seconds(10)), "the dragged clip's own start is skipped");
     assert_ne!(snapped, seconds(10));
 
     // another clip's edge still snaps while clip 1 is skipped
     let near_other = Tick(seconds(30).0 - TICKS_PER_SECOND / 10);
-    let (_, other) = snap_time(&targets, near_other, &view(), 5.0, &[ClipId(1)]);
+    let (_, other) = snap_time_except(&targets, near_other, &view(), 5.0, &[ClipId(1)]);
     assert_eq!(other, Some(seconds(30)));
 
     // an ownerless time at the same place is never skipped
     targets.push(seconds(10));
-    let (_, ownerless) = snap_time(&targets, near_own_start, &view(), 5.0, &[ClipId(1)]);
+    let (_, ownerless) = snap_time_except(&targets, near_own_start, &view(), 5.0, &[ClipId(1)]);
     assert_eq!(ownerless, Some(seconds(10)));
 }

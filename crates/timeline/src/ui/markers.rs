@@ -302,7 +302,7 @@ impl<'a> MarkerStrip<'a> {
                 let mut others = SnapTargets::new();
                 others.extend(targets.times().filter(|target| Some(*target) != own));
                 // The marker's own place is filtered by value above, so no owner is skipped.
-                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach, &[]).0
+                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach).0
             }
             None => t.max(Tick::ZERO),
         }
@@ -421,7 +421,7 @@ impl Component for MarkerStrip<'_> {
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
             bin_idle: cx.color(tokens.color.text.muted),
-            bin_hot: cx.color(tokens.color.accent.solid),
+            bin_hot: cx.color(tokens.color.accent.indicator),
             flag_width: tokens.size.handle.md,
             reach: tokens.size.hit.target,
             pad: tokens.space.gap.inline,

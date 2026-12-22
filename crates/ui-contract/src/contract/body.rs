@@ -8,8 +8,8 @@ use crate::runtime::memory::SaveKey;
 use crate::runtime::motion::Presence;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::ResizeEdge;
-use craft_behavior::ScrollPos;
-use egui::{Rect, Ui, Vec2};
+use craft_behavior::{ScrollPos, WheelRoom, WheelTaker};
+use egui::{Id, Rect, Ui, Vec2};
 use std::sync::Arc;
 
 mod hooks;
@@ -20,6 +20,7 @@ mod placement;
 mod presses;
 mod regions;
 mod reorder;
+
 pub(crate) mod scroll;
 mod size;
 pub(crate) use size::EnvFacts;
@@ -28,7 +29,7 @@ mod window;
 
 pub(crate) use open::unshown;
 pub(crate) use pane::holds_pane_grip;
-pub(crate) use placement::shown_placement;
+pub(crate) use placement::{forget_drop, saved_layer_size, shown_placement};
 #[doc(hidden)]
 pub(crate) use regions::PartSlots;
 pub use regions::pad_of;
@@ -61,7 +62,7 @@ pub(super) struct BodyHooks<'b> {
     measured_end: Option<Vec2>,
     /// The trailing controls box as the measuring run found it; `None` in the measuring run and without a record this pass.
     measured_controls: Option<Vec2>,
-    /// The measuring run measures a closed layer whose exit fade still shows it as if it were open.
+    /// A closed layer still uses its full body extent while the overlay fades out.
     shown_closed: bool,
     /// A record of this pass may serve instead of a measuring run: in a real pass's step 5 and in a sizing pass, not
     /// in `measure_in`, which measures the content it is given.
@@ -75,6 +76,13 @@ pub(super) struct BodyHooks<'b> {
     end_gap: f32,
     /// The space between a stacked header and the body (`HeaderRegion::gap`), zero without one.
     header_gap: f32,
+    /// Where a ruled stacked header stands against the padding (`HeaderRoom`), nothing for any other.
+    header_room: regions::HeaderPlace,
+    /// The room a header that gave up part of its room (`HeaderPlace::short`) freed for a body that scrolls, beyond the
+    /// view the body measured: zero for any other (`BodyHooks::fit_header_room`).
+    header_freed: f32,
+    /// The shortened header released more room than the body can use: cap its real scroll view at the body line.
+    header_view_capped: bool,
     /// The bands the rules between the regions take.
     rules: regions::RuleBands,
     /// The least width of the content, from `ContainerProps::least_width`.
@@ -145,6 +153,8 @@ pub(super) struct BodyHooks<'b> {
     end_fit: Option<f32>,
     end_unfit: Option<f32>,
     extent: Option<Vec2>,
+    /// Where the keyed children started in this run, when it laid the scrolled content out; recorded with `extent`.
+    child_starts: Option<scroll::ChildStarts>,
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
@@ -153,6 +163,8 @@ pub(super) struct BodyHooks<'b> {
     /// width, where content whose height follows its width (wrapped text) may fit without the bar.
     lane_overflows: Option<(f32, f32)>,
     view: Option<Rect>,
+    /// The scroll taker and reset room from the parts step, registered after sensing settles the clip.
+    scroll_wheel: Option<(WheelTaker<Id>, WheelRoom)>,
     save: Option<SaveKey>,
     layer: bool,
     /// How open the body is: 0 to 1, animating when the container's `Collapse` does.
@@ -167,12 +179,18 @@ pub(super) struct BodyHooks<'b> {
     reports: Vec<PlacementChange>,
     /// The host gives the container a rect of its own size: a full window, an OS viewport or a layer the user sized.
     fixed: bool,
+    /// The container shows in an OS window of its own that takes its size from the container's content
+    /// (`mount::window_sized_by_content`). In the window it fills the window (`fixed`); its measuring runs size it from
+    /// its content in the room its fallback layer would have, so the size they find never follows the window's.
+    window_from_content: bool,
     /// The axes (horizontal, vertical) the container is given: it fills them, and its own container was given them
     /// too or it is shown at a rect. Along the others it sizes from its content.
     given: (bool, bool),
     /// The container is given both axes in a finite room and is not a share of a scrolling view
     /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
     takes_room: bool,
+    /// `pass_extent` took the `fixed_extent` shortcut without running `measured_extent` in this pass.
+    fixed_shortcut: bool,
     /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
     flow_unbounded: bool,
     /// The height follows content up to a cap. A settled row line is a minimum, so it does not fix the height.
@@ -235,6 +253,9 @@ impl<'b> BodyHooks<'b> {
             region_gap: 0.0,
             end_gap: 0.0,
             header_gap: 0.0,
+            header_room: regions::HeaderPlace::default(),
+            header_freed: 0.0,
+            header_view_capped: false,
             rules: regions::RuleBands::default(),
             least_width: 0.0,
             most_width: f32::INFINITY,
@@ -275,9 +296,11 @@ impl<'b> BodyHooks<'b> {
             end_fit: None,
             end_unfit: None,
             extent: None,
+            child_starts: None,
             view_moves: None,
             lane_overflows: None,
             view: None,
+            scroll_wheel: None,
             save: None,
             layer: false,
             presence: Presence { t: 1.0, visible: true, exiting: false },
@@ -286,8 +309,10 @@ impl<'b> BodyHooks<'b> {
             pane_grip: None,
             reports: Vec::new(),
             fixed: false,
+            window_from_content: false,
             given: (false, false),
             takes_room: false,
+            fixed_shortcut: false,
             flow_unbounded: false,
             content_capped: false,
             fills_share: false,

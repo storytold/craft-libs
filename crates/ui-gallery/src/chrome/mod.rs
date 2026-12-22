@@ -16,6 +16,5 @@ pub use dock::GallerySpecs;
 pub use inspect::{Inspect, Inspected, region_key};
 pub use options::options_bar;
 pub use overview::{Spec, SpecStory, overview_card};
-pub use panels::ThemePanels;
 pub use persist::Persisted;
 pub use shell::Gallery;
