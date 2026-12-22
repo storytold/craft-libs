@@ -315,7 +315,7 @@ pub fn read_preview<R: Read + Seek>(reader: R) -> Option<Vec<u8>> {
     craft_document_bundle::read_unprefixed_preview_from(reader, PREVIEW)
 }
 
-/// The features whose stored forms `document` holds, in the order of [`Feature::ALL`], whether or not
+/// The features whose stored forms `document` holds, in the order of the enum, whether or not
 /// an application supports them. Reads the whole document, however deep or long it is.
 pub fn features_in(document: &Value) -> Vec<Feature> {
     let mut found = HashSet::new();
