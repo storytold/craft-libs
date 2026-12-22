@@ -2874,14 +2874,23 @@ fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
             }
             let active = selected.borrow().preview.clone().expect("the keyboard previews a family beyond the first rows");
             assert!(active.starts_with("Zulu Fixture "), "the keyboard reached the served rows: {active}");
+            // Read both the painted shapes and accessibility bounds from the same frame.
+            let shapes = fx.frame_clipped_shapes();
             let row = fx.by_label(&active).expect("the active row is accessible").rect;
             assert!(row.height() > 0.0, "the active row is visible in the list: {kind:?}, resizable={resizable}, {active}, {row:?}");
             assert!(
-                fx.frame_clipped_shapes().iter().any(|(clip, shape)| {
+                shapes.iter().any(|(clip, shape)| {
                     matches!(shape, egui::Shape::Text(text) if text.galley.job.text == active
                     && row.contains(text.visual_bounding_rect().center()) && clip.contains(text.visual_bounding_rect().center()))
                 }),
-                "the active row's text is painted inside the viewport"
+                "the active row's text is painted inside the viewport: {kind:?}, resizable={resizable}, {active}, {row:?}, {:?}",
+                shapes
+                    .iter()
+                    .filter_map(|(clip, shape)| match shape {
+                        egui::Shape::Text(text) => Some((text.galley.job.text.as_str(), text.visual_bounding_rect(), clip)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
             );
         }
     }
