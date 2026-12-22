@@ -40,7 +40,7 @@ pub(crate) struct Layer<'a> {
     pub region: Option<Rect>,
     /// A window gesture of the layer runs (a drag of its move band or a grip, or the keyboard Move or Size mode): its
     /// placement holds the gesture's rect only until a cancel puts the one from before back, so a centered float keeps
-    /// the top it opened at meanwhile.
+    /// the top it opened at meanwhile. Unset when the caller gives the position.
     pub gesture: bool,
 }
 

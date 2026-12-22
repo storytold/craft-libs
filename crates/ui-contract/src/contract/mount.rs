@@ -304,6 +304,10 @@ impl Host for LayerHost {
             ShowAt::Rect(rect) => rect.size(),
             ShowAt::Flow => self.size,
         });
+        // A position the caller gives is not the gesture's: the float centres afresh once the caller takes it back.
+        let caller_placed = self.overlay.placed.is_some()
+            || self.overlay.placed_at.is_some()
+            || matches!(&self.overlay.place, Place::Float(float) if !float.is_centered());
         let layer = Layer {
             id,
             owner: self.owner.unwrap_or(id),
@@ -314,7 +318,7 @@ impl Host for LayerHost {
             fade: self.fade,
             size: Some(size),
             region,
-            gesture: self.gesture,
+            gesture: self.gesture && !caller_placed,
         };
         let out = overlay::host(&ctx, &layer, &mut |ui| {
             // A layer the user sized with no position of its own shows at that size where the host placed it from its
