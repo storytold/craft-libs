@@ -1246,6 +1246,7 @@ impl Renderer {
                 // Craft patch (hard edges): an image's alpha mask is drawn as an image, which keeps
                 // anti-aliased edges (and draws no strokes).
                 edges: Edges::ANTIALIASED,
+                plate_group: None,
             };
             let mut mask_pix = offscreen_pixmap(self.ctx.width(), self.ctx.height(), false);
             let rgb_data = ImageData::Rgb(RgbData {
@@ -1802,6 +1803,7 @@ impl Renderer {
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
             edges: self.edges,
+            plate_group: None,
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         t.interpret(&mut renderer, initial_transform, is_stroke);
@@ -1877,6 +1879,7 @@ impl Renderer {
                 unsupported: false,
             },
             edges: self.edges,
+            plate_group: None,
             knockout: Vec::new(),
             erasing: false,
             erase_groups: 0,
