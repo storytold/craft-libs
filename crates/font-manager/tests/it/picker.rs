@@ -2879,12 +2879,14 @@ fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
             let shapes = fx.frame_clipped_shapes();
             let row = fx.by_label(&active).expect("the active row is accessible").rect;
             assert!(row.height() > 0.0, "the active row is visible in the list: {kind:?}, resizable={resizable}, {active}, {row:?}");
+            // A row's text is painted with the row's visible part as its clip, so that clip holds the whole row only when no edge is cut off.
             assert!(
                 shapes.iter().any(|(clip, shape)| {
-                    matches!(shape, egui::Shape::Text(text) if text.galley.job.text == active
-                    && row.contains(text.visual_bounding_rect().center()) && clip.contains(text.visual_bounding_rect().center()))
+                    let egui::Shape::Text(text) = shape else { return false };
+                    let ink = text.visual_bounding_rect();
+                    text.galley.job.text == active && row.expand(0.01).contains_rect(ink) && clip.expand(0.01).contains_rect(row)
                 }),
-                "the active row's text is painted inside the viewport: {kind:?}, resizable={resizable}, {active}, {row:?}, {:?}",
+                "the whole active row and its text are painted inside the viewport: {kind:?}, resizable={resizable}, {active}, {row:?}, {:?}",
                 shapes
                     .iter()
                     .filter_map(|(clip, shape)| match shape {
