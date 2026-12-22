@@ -160,7 +160,7 @@ fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -172,7 +172,7 @@ mod tests {
 
     /// A resource fork holding `fonts` as `sfnt` resources and one other resource (a `vers`), as
     /// a font utility writes them.
-    fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
         let mut data = Vec::new();
         let mut offsets = Vec::new();
         for body in fonts.iter().map(Vec::as_slice).chain([&b"1.0"[..]]) {

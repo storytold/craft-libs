@@ -579,7 +579,7 @@ font-features = ["dep:craft-font-features"]
 
 font-info = ["dep:craft-font-info"]
 
-font-manager = ["dep:craft-font-manager"]
+font-manager = ["dep:craft-font-manager", "font-cmap"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-marks = ["dep:craft-font-marks"]
