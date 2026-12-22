@@ -201,3 +201,120 @@ fn preview_uses_the_strict_signature_path_without_losing_cursor_independence() -
     assert_eq!(read_preview(std::io::Cursor::new(prefixed)), None);
     Ok(())
 }
+
+/// For each feature, a document that uses it and nothing else that needs version 6.
+fn feature_documents() -> Vec<(Feature, Value)> {
+    let story = |key: &str, value: Value| json!({"stories":{"4":{"text":"x", key: value}}});
+    let anchored = |position: Value| story("objects", json!([{"item":{"id":7,"content":{"type":"none"}},"position":position}]));
+    let placeholder = |objects: Value| {
+        json!({
+            "dataMerge":{"placeholders":[{"id":1,"field":"Photo","anchor":{"kind":"item","id":7}}]},
+            "stories":{"4":{"tables":{"2":{"cells":[{"story":{"objects":objects}}]}}}}
+        })
+    };
+    let lab = json!({"model":"lab","l":54.0,"a":-12.5,"b":30.0});
+    vec![
+        (Feature::LabColor, json!({"swatches":[{"name":"Sea","value":{"kind":"color","color":lab}}]})),
+        (Feature::MixedInk, json!({"swatches":[{"name":"Mix","mixed":{"parts":[{"percent":40.0}]}}]})),
+        (Feature::MixedInk, json!({"mixedInkGroups":[{"name":"Tints"}]})),
+        (Feature::AnchoredAlignment, anchored(json!({"kind":"aboveLine","align":"towardsSpine"}))),
+        (Feature::AnchoredAlignment, anchored(json!({"kind":"aboveLine","align":"awayFromSpine"}))),
+        (Feature::AnchoredAlignment, anchored(json!({"kind":"aboveLine","align":"textAlign"}))),
+        (Feature::AnchoredPositionLock, story("objects", json!([{"item":{"id":7},"preventManualPositioning":true}]))),
+        (Feature::RadioButton, json!({"spreads":[{"items":[{"id":7,"formField":{"name":"Size","kind":"radioButton"}}]}]})),
+        (Feature::StructureText, json!({"xml":{"elements":{"3":{"tag":"note","content":{"kind":"text","text":"Imported"}}}}})),
+        (Feature::AnchoredPlaceholder, placeholder(json!([{"item":{"id":7,"content":{"type":"none"}}}]))),
+        (
+            Feature::AnchoredPlaceholder,
+            placeholder(json!([{"item":{"id":6,"content":{"type":"group","items":[{"id":7,"content":{"type":"none"}}]}}}])),
+        ),
+        (Feature::FixedEndnoteNumber, story("endnotes", json!([{"id":1},{"id":2,"fixedNumber":7}]))),
+        (Feature::EndnotesByStory, json!({"endnoteOptions":{"numbering":"restartEveryStory"}})),
+        (Feature::EndnotesByStory, json!({"endnoteFramesByStory":{"4":9}})),
+        (Feature::BookEndnotes, json!({"bookEndnotes":{"start":12}})),
+        (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"<pageNum />","characterStyle":"Emphasis"}]})),
+        (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"<cs name=\"Emphasis\"><pageNum /></cs>"}]})),
+        (Feature::RepeatedNestedStyle, json!({"styles":{"paragraph":[{"para":{"nestedStyles":[{"style":"Bold"},{"repeat":true,"count":1}]}}]}})),
+        (Feature::RepeatedNestedStyle, json!({"styles":{"paragraph":[{"para":{"nestedLineStyles":[{"style":"Bold"},{"repeat":true,"lines":1}]}}]}})),
+    ]
+}
+
+#[test]
+fn a_document_with_a_newer_feature_opens_only_where_that_feature_is_supported() -> Result<(), Box<dyn std::error::Error>> {
+    let mut covered = HashSet::new();
+    for (feature, document) in feature_documents() {
+        covered.insert(feature);
+        assert_eq!(required_features(&document), [feature], "{document}");
+        let bytes = save(&document, "test", None, &[], &[])?;
+
+        // An application from before version 6 says that the file is newer.
+        assert_eq!(craft_document_bundle::read(&bytes, 5, BUNDLE).err(), Some(craft_document_bundle::Error::TooNew(6)), "{document}");
+        assert!(matches!(load::<Value>(&bytes), Err(Error::TooNew(6))), "{document}");
+        let others: Vec<Feature> = Feature::ALL.iter().copied().filter(|other| *other != feature).collect();
+        assert!(matches!(load_supporting::<Value>(&bytes, &others), Err(Error::TooNew(6))), "{document}");
+        assert_eq!(load_supporting::<Value>(&bytes, &[feature])?.document, document);
+    }
+    assert_eq!(covered.len(), Feature::ALL.len(), "every feature has a document above");
+    Ok(())
+}
+
+#[test]
+fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
+    let plain = [
+        // Spine alignment of a paragraph, and the alignments an above-line object has always had.
+        json!({"paras":[{"attrs":{"align":"towardsSpine"}}]}),
+        json!({"objects":[{"item":{"id":7},"position":{"kind":"aboveLine","align":"center"},"preventManualPositioning":false}]}),
+        // Script labels are the user's own keys and text.
+        json!({"labels":{"model":"lab","mixed":"yes","preventManualPositioning":"true","formField":"radioButton"}}),
+        // A placeholder on an object that stands on the page, beside an anchored object.
+        json!({
+            "dataMerge":{"placeholders":[{"anchor":{"kind":"item","id":7}},{"anchor":{"kind":"text","story":4}}]},
+            "spreads":[{"items":[{"id":7,"content":{"type":"none"}}]}],
+            "stories":{"4":{"objects":[{"item":{"id":8,"content":{"type":"none"}}}]}}
+        }),
+        json!({"hyperlinks":[{"source":{"kind":"text","story":4}}],"xml":{"elements":{"3":{"tag":"P","content":{"kind":"story","story":4}}}}}),
+        json!({"mixedInkGroups":[],"endnoteFramesByStory":{},"bookEndnotes":null,"endnoteOptions":{"numbering":"continuous"}}),
+        json!({"xrefFormats":[{"definition":"<pageNum />","characterStyle":""}],"endnotes":[{"id":1,"fixedNumber":null}]}),
+        json!({"nestedStyles":[{"style":"Bold","repeat":false}]}),
+    ];
+    for document in plain {
+        assert_eq!(required_version(&document, &[]), 2, "{document}");
+    }
+}
+
+#[test]
+fn a_feature_is_found_however_deep_or_late_it_is() {
+    let lab = || json!({"model":"lab","l":1,"a":2,"b":3});
+    let mut deep = lab();
+    for _ in 0..100 {
+        deep = json!([deep]);
+    }
+    assert_eq!(required_features(&deep), [Feature::LabColor]);
+    let mut wide = vec![Value::Null; 1_000_001];
+    wide[0] = lab();
+    assert_eq!(required_features(&json!(wide)), [Feature::LabColor]);
+    wide.reverse();
+    assert_eq!(required_features(&json!(wide)), [Feature::LabColor]);
+}
+
+#[test]
+fn a_version_six_file_that_needs_something_unknown_is_refused_as_newer() -> Result<(), Box<dyn std::error::Error>> {
+    let documents = [
+        json!({"title":"no list"}),
+        json!({"requiredFeatures":["labColor","fromTheFuture"]}),
+        json!({"requiredFeatures":"labColor"}),
+        json!({"requiredFeatures":[1]}),
+    ];
+    for document in documents {
+        let bytes = craft_document_bundle::write(&serde_json::to_vec(&document)?, 6, "future", None, &[], &[], BUNDLE)?;
+        assert!(matches!(load_supporting::<Value>(&bytes, Feature::ALL), Err(Error::TooNew(6))), "{document}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_document_with_a_newer_feature_and_a_linked_asset_needs_version_six() {
+    let mut document = linked_doc();
+    document["bookEndnotes"] = json!({"start":1});
+    assert_eq!(required_version(&document, &[]), 6);
+}

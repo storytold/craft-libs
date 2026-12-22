@@ -14,7 +14,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub const MIME: &str = "application/vnd.designcraft+zip";
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const EXTENSION: &str = "designcraft";
 pub const PREVIEW: &str = "preview.png";
 pub const PROXIES_DIRECTORY: &str = "proxies";
@@ -31,6 +31,9 @@ const BUNDLE: Spec<'static> = Spec {
     format_name: "designcraft",
     legacy_assets_field: Some("assetData"),
 };
+
+/// The top-level document key that lists the [`Feature`]s a version 6 file needs.
+const REQUIRED_FEATURES: &str = "requiredFeatures";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -63,10 +66,88 @@ pub struct Loaded<T> {
     pub proxies: Vec<(String, Vec<u8>)>,
 }
 
+/// A document feature that a reader without it would refuse as damaged, or drop or print wrongly
+/// without saying so.
+///
+/// A document that uses any of them is written as version 6 with the list of those it uses, and
+/// [`load_supporting`] opens it only for a caller that supports every one. An application can
+/// therefore take a new version of this crate before it reads the features the crate knows, and
+/// adds each feature to its list in the change that makes it readable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Feature {
+    /// A colour stored as Lab: `{"model": "lab", "l", "a", "b"}`.
+    LabColor,
+    /// A swatch with a `mixed` ink recipe, or a mixed ink group.
+    MixedInk,
+    /// An above-line anchored object aligned to the spine or as the text.
+    AnchoredAlignment,
+    /// An anchored object whose position is locked.
+    AnchoredPositionLock,
+    /// A radio button form field.
+    RadioButton,
+    /// A structure element that holds text of its own.
+    StructureText,
+    /// A data merge placeholder on an object anchored in text.
+    AnchoredPlaceholder,
+    /// An endnote with a number of its own.
+    FixedEndnoteNumber,
+    /// Endnote numbering that is not continuous, or endnote frames per story.
+    EndnotesByStory,
+    /// Endnotes numbered and collected by a book.
+    BookEndnotes,
+    /// A cross-reference format with a character style.
+    CrossReferenceStyle,
+    /// A nested or line style list that repeats.
+    RepeatedNestedStyle,
+}
+
+impl Feature {
+    pub const ALL: &'static [Feature] = &[
+        Feature::LabColor,
+        Feature::MixedInk,
+        Feature::AnchoredAlignment,
+        Feature::AnchoredPositionLock,
+        Feature::RadioButton,
+        Feature::StructureText,
+        Feature::AnchoredPlaceholder,
+        Feature::FixedEndnoteNumber,
+        Feature::EndnotesByStory,
+        Feature::BookEndnotes,
+        Feature::CrossReferenceStyle,
+        Feature::RepeatedNestedStyle,
+    ];
+
+    /// The name stored in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::LabColor => "labColor",
+            Feature::MixedInk => "mixedInk",
+            Feature::AnchoredAlignment => "anchoredAlignment",
+            Feature::AnchoredPositionLock => "anchoredPositionLock",
+            Feature::RadioButton => "radioButton",
+            Feature::StructureText => "structureText",
+            Feature::AnchoredPlaceholder => "anchoredPlaceholder",
+            Feature::FixedEndnoteNumber => "fixedEndnoteNumber",
+            Feature::EndnotesByStory => "endnotesByStory",
+            Feature::BookEndnotes => "bookEndnotes",
+            Feature::CrossReferenceStyle => "crossReferenceStyle",
+            Feature::RepeatedNestedStyle => "repeatedNestedStyle",
+        }
+    }
+}
+
 /// The reader capability required by `document`, inferred from its neutral JSON schema and
 /// embedded assets. Traversal beyond 64 levels conservatively requires version 4. A linked
-/// asset (`/assets/<id>/storage == "linked"`) requires version 5.
+/// asset (`/assets/<id>/storage == "linked"`) requires version 5, and any [`Feature`] version 6.
 pub fn required_version(document: &Value, assets: &[Asset<'_>]) -> u32 {
+    version_with(&required_features(document), document, assets)
+}
+
+fn version_with(features: &[Feature], document: &Value, assets: &[Asset<'_>]) -> u32 {
+    if !features.is_empty() {
+        return 6;
+    }
     if has_linked_asset(document) {
         return 5;
     }
@@ -78,6 +159,7 @@ pub fn required_version(document: &Value, assets: &[Asset<'_>]) -> u32 {
 
 /// Serialize a document, its embedded assets and the proxy previews of its linked assets as a
 /// `.designcraft` ZIP bundle. Linked assets have a record in the document and no `assets` entry.
+/// Read the result with [`load_supporting`] when the document may use a [`Feature`].
 pub fn save<T: Serialize>(
     document: &T,
     generator: &str,
@@ -100,18 +182,36 @@ pub fn write_to<T: Serialize, W: Write + Seek>(
     assets: &[Asset<'_>],
     proxies: &[Asset<'_>],
 ) -> Result<(), Error> {
-    let value = serde_json::to_value(document).map_err(|error| Error::Io(error.to_string()))?;
+    let mut value = serde_json::to_value(document).map_err(|error| Error::Io(error.to_string()))?;
     let embedded: Vec<Asset<'_>> = assets.iter().filter(|asset| !is_linked(&value, asset.id)).copied().collect();
     let assets = embedded.as_slice();
-    let version = required_version(&value, assets);
+    let features = required_features(&value);
+    let version = version_with(&features, &value, assets);
+    if !features.is_empty() {
+        let Some(object) = value.as_object_mut() else {
+            return Err(Error::Unsaveable("the document is not an object".into()));
+        };
+        object.insert(REQUIRED_FEATURES.into(), features.iter().map(|feature| feature.name()).collect());
+    }
     let json = serde_json::to_vec_pretty(&value).map_err(|error| Error::Io(error.to_string()))?;
     craft_document_bundle::write_to(out, &json, version, generator, preview, assets, proxies, BUNDLE).map_err(Into::into)
 }
 
 /// Read a `.designcraft` ZIP or legacy single-file JSON, applying all versioned schema migrations
-/// before deserializing the caller's model.
+/// before deserializing the caller's model. For a caller that reads no [`Feature`]: a document
+/// that needs one is refused as [`Error::TooNew`].
 pub fn load<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>, Error> {
+    load_supporting(bytes, &[])
+}
+
+/// [`load`] for a caller whose model reads the `supported` features. A document that needs any
+/// other, one this crate doesn't know included, is refused as [`Error::TooNew`].
+pub fn load_supporting<T: DeserializeOwned>(bytes: &[u8], supported: &[Feature]) -> Result<Loaded<T>, Error> {
     let mut package = craft_document_bundle::read(bytes, VERSION, BUNDLE)?;
+    let listed = package.document.as_object_mut().and_then(|document| document.remove(REQUIRED_FEATURES));
+    if !supports(listed.as_ref(), package.version, supported) {
+        return Err(Error::TooNew(package.version.max(6)));
+    }
     upgrade_legacy_json(&mut package.document, package.version);
     let document = serde_json::from_value(package.document).map_err(|error| Error::NotOurs(error.to_string()))?;
     Ok(Loaded { document, assets: package.assets, proxies: package.proxies })
@@ -131,6 +231,112 @@ pub fn starts_designcraft(prefix: &[u8]) -> bool {
 /// Nonmatching signatures are rejected after at most four bytes read.
 pub fn read_preview<R: Read + Seek>(reader: R) -> Option<Vec<u8>> {
     craft_document_bundle::read_unprefixed_preview_from(reader, PREVIEW)
+}
+
+/// Whether a reader of `supported` can open a file of `version` that lists `listed`. A version 6
+/// file always has the list, so one without it needs something unknown.
+fn supports(listed: Option<&Value>, version: u64, supported: &[Feature]) -> bool {
+    let Some(listed) = listed else { return version < 6 };
+    listed.as_array().is_some_and(|names| names.iter().all(|name| supported.iter().any(|feature| name.as_str() == Some(feature.name()))))
+}
+
+/// The features `document` uses, in the order of [`Feature::ALL`]. Reads the whole document: a
+/// feature is never missed for being deep or late in it.
+pub fn required_features(document: &Value) -> Vec<Feature> {
+    let mut found = HashSet::new();
+    let filled = |key: &str| document.get(key).is_some_and(is_filled);
+    if filled("mixedInkGroups") {
+        found.insert(Feature::MixedInk);
+    }
+    if filled("bookEndnotes") {
+        found.insert(Feature::BookEndnotes);
+    }
+    let numbering = document.pointer("/endnoteOptions/numbering").and_then(Value::as_str);
+    if filled("endnoteFramesByStory") || numbering.is_some_and(|mode| mode != "continuous") {
+        found.insert(Feature::EndnotesByStory);
+    }
+    let formats = document.get("xrefFormats").and_then(Value::as_array).into_iter().flatten();
+    for format in formats {
+        let tagged = format.get("definition").and_then(Value::as_str).is_some_and(|definition| definition.contains("<cs"));
+        if tagged || format.get("characterStyle").is_some_and(is_filled) {
+            found.insert(Feature::CrossReferenceStyle);
+        }
+    }
+    let placeholders: HashSet<u64> = document
+        .pointer("/dataMerge/placeholders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|placeholder| placeholder.get("anchor"))
+        .filter(|anchor| has_str(anchor, "kind", &["item"]))
+        .filter_map(|anchor| anchor.get("id").and_then(Value::as_u64))
+        .collect();
+
+    // The flag is true inside an anchored object, where an item with a placeholder counts.
+    let mut stack = vec![(document, false)];
+    while let Some((value, anchored)) = stack.pop() {
+        match value {
+            Value::Object(object) => {
+                scan_object(value, &mut found);
+                if anchored && object.contains_key("content") && object.get("id").and_then(Value::as_u64).is_some_and(|id| placeholders.contains(&id))
+                {
+                    found.insert(Feature::AnchoredPlaceholder);
+                }
+                stack.extend(object.iter().map(|(key, child)| (child, anchored || (key == "objects" && child.is_array()))));
+            }
+            Value::Array(children) => stack.extend(children.iter().map(|child| (child, anchored))),
+            _ => {}
+        }
+    }
+    Feature::ALL.iter().copied().filter(|feature| found.contains(feature)).collect()
+}
+
+/// The features a single object of the document shows by itself.
+fn scan_object(object: &Value, found: &mut HashSet<Feature>) {
+    if has_str(object, "model", &["lab"]) && ["l", "a", "b"].iter().all(|channel| object.get(channel).is_some_and(Value::is_number)) {
+        found.insert(Feature::LabColor);
+    }
+    if object.get("mixed").is_some_and(Value::is_object) {
+        found.insert(Feature::MixedInk);
+    }
+    if has_str(object, "kind", &["aboveLine"]) && has_str(object, "align", &["towardsSpine", "awayFromSpine", "textAlign"]) {
+        found.insert(Feature::AnchoredAlignment);
+    }
+    if object.get("preventManualPositioning").and_then(Value::as_bool) == Some(true) {
+        found.insert(Feature::AnchoredPositionLock);
+    }
+    if object.get("formField").is_some_and(|field| has_str(field, "kind", &["radioButton"])) {
+        found.insert(Feature::RadioButton);
+    }
+    if object.get("tag").is_some_and(Value::is_string) && object.get("content").is_some_and(|content| has_str(content, "kind", &["text"])) {
+        found.insert(Feature::StructureText);
+    }
+    let notes = object.get("endnotes").and_then(Value::as_array);
+    if notes.is_some_and(|notes| notes.iter().any(|note| note.get("fixedNumber").is_some_and(Value::is_number))) {
+        found.insert(Feature::FixedEndnoteNumber);
+    }
+    let repeats = |list: &str| {
+        let entries = object.get(list).and_then(Value::as_array);
+        entries.is_some_and(|entries| entries.iter().any(|entry| entry.get("repeat").and_then(Value::as_bool) == Some(true)))
+    };
+    if repeats("nestedStyles") || repeats("nestedLineStyles") {
+        found.insert(Feature::RepeatedNestedStyle);
+    }
+}
+
+fn has_str(value: &Value, key: &str, any: &[&str]) -> bool {
+    value.get(key).and_then(Value::as_str).is_some_and(|text| any.contains(&text))
+}
+
+/// Neither null nor an empty string, list or map.
+fn is_filled(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    }
 }
 
 fn is_linked(document: &Value, id: &str) -> bool {
