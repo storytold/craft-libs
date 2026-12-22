@@ -125,15 +125,14 @@ pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &Env
 
 /// The display scale container `id` lays out at, in physical pixels per point, for the sizes it rounds to whole pixels
 /// such as its rules' bands. A viewport mount shown in an OS window of its own runs in its opener's pass but lays out
-/// and paints in its window's, so it takes its window's scale (its monitor's, with the interface zoom) once the window
-/// has reported one; every other container, the running pass's.
+/// and paints in its window's, so it takes the scale its window's pass runs at (with the interface zoom) once the
+/// window has run one; every other container, the running pass's.
 pub(super) fn layout_scale(props: &ContainerProps, ctx: &Context, id: Id) -> f32 {
     let running = crate::runtime::egui::scale::pixels_per_point(ctx);
     match &props.mount {
-        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => windows::WindowHost::of(ctx)
-            .facts(viewports::viewport_id(id))
-            .and_then(|facts| facts.scale)
-            .map_or(running, |scale| scale * ctx.zoom_factor()),
+        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => {
+            windows::WindowHost::of(ctx).native_scale(viewports::viewport_id(id)).map_or(running, |scale| scale * ctx.zoom_factor())
+        }
         _ => running,
     }
 }
