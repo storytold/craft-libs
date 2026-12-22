@@ -661,6 +661,25 @@ fn a_table_ending_the_document_gets_a_paragraph_after_it() {
     assert_eq!(texts(&r), vec![String::new()]);
 }
 
+/// A TC80 has one of 16 colours for a cell's border: one it can't have is written once more, with
+/// the exact colour, for the run of cells that has it.
+#[test]
+fn a_cells_border_colour_is_written_exactly() {
+    use craft_wordmodel::Rgb;
+    let framed = |color: Option<Rgb>| {
+        let mut c = cell("x");
+        c.props.borders = Some(Borders { top: Some(Border { color, ..Border::single(1.0) }), ..Default::default() });
+        c
+    };
+    let (blue, red) = (Some(Rgb(0x4F, 0x81, 0xBD)), Some(Rgb(0xFF, 0, 0)));
+    let t = table_of(vec![50.0; 5], vec![vec![framed(None), framed(blue), framed(blue), framed(red), framed(blue)]]);
+    let row = super::tables::row_end(&t, 0, 1, None);
+    let exact: Vec<&[u8]> = crate::sprm::iter(&row.0).filter(|p| p.op == 0xD62F).map(|p| p.operand).collect();
+    // The size, the cells from and to, the side (1: top) and the border, its colour first.
+    let starts: Vec<_> = exact.iter().map(|o| &o[..7]).collect();
+    assert_eq!(starts, [&[11, 1, 3, 1, 0x4F, 0x81, 0xBD][..], &[11, 4, 5, 1, 0x4F, 0x81, 0xBD]]);
+}
+
 #[test]
 fn rows_wider_than_the_format_keep_their_first_cells() {
     let cells: Vec<Cell> = (0..80).map(|i| cell(&format!("c{i}"))).collect();

@@ -308,6 +308,12 @@ const ICO: [Rgb; 16] = [
     Rgb(192, 192, 192),
 ];
 
+/// Whether border `brc` has a colour of Word's 16-colour palette, or none.
+pub(crate) fn in_palette(brc: &[u8; 8]) -> bool {
+    let [r, g, b, ..] = *brc;
+    ICO.contains(&Rgb(r, g, b))
+}
+
 /// The palette entry nearest `c` (by squared distance), 1-based.
 pub(crate) fn nearest_ico(c: Rgb) -> u8 {
     let d = |p: &Rgb| {

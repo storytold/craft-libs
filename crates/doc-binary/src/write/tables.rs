@@ -5,7 +5,7 @@
 use craft_wordmodel::props::{Align, Border, Borders, HeightRule, VAlign, VMerge};
 use craft_wordmodel::table::Table;
 
-use super::grpprl::{Grpprl, brc, brc80, shd, twips};
+use super::grpprl::{Grpprl, brc, brc80, in_palette, shd, twips};
 
 const T_JC90: u16 = 0x5400;
 const T_JC: u16 = 0x548A;
@@ -20,6 +20,7 @@ const T_DEF_TABLE: u16 = 0xD608;
 const T_DEF_TABLE_SHD: [u16; 3] = [0xD612, 0xD616, 0xD60C];
 const T_TABLE_BORDERS: u16 = 0xD613;
 const T_TABLE_WIDTH: u16 = 0xF614;
+const T_SET_BRC: u16 = 0xD62F;
 const T_VERT_MERGE: u16 = 0xD62B;
 const T_VERT_ALIGN: u16 = 0xD62C;
 const T_CELL_PADDING_DEFAULT: u16 = 0xD634;
@@ -111,6 +112,8 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     }
     // TDefTableOperand: cb, itcMac, rgdxaCenter, rgTc80.
     let mut body = vec![n as u8];
+    // The top, left, bottom and right border of each cell.
+    let mut drawn: [Vec<Option<[u8; 8]>>; 4] = Default::default();
     for e in &edges {
         body.extend_from_slice(&e.to_le_bytes());
     }
@@ -129,14 +132,16 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
         body.extend_from_slice(&grf.to_le_bytes());
         body.extend_from_slice(&(twips(widths.get(ci).copied().unwrap_or(0.0)) as u16).to_le_bytes());
         let cb = cell_borders(&borders, cell.props.borders.as_ref(), ri, rows, ci, n);
-        for side in [cb.top, cb.left, cb.bottom, cb.right] {
+        for (side, sides) in [cb.top, cb.left, cb.bottom, cb.right].iter().zip(&mut drawn) {
             body.extend_from_slice(&side.as_ref().map_or([0; 4], brc80));
+            sides.push(side.as_ref().map(brc));
         }
     }
     let cb = u16::try_from(body.len() + 1).unwrap_or(u16::MAX);
     let mut op = cb.to_le_bytes().to_vec();
     op.extend_from_slice(&body);
     g.raw(T_DEF_TABLE, &op);
+    exact_borders(&mut g, &drawn);
 
     // Cell shading, in three arrays of up to 22 cells each.
     if cells.iter().any(|c| c.props.shading.is_some()) || tp.shading.is_some() {
@@ -177,6 +182,26 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
         }
     }
     g
+}
+
+/// The borders of a row's cells (`sides`: top, left, bottom, right) whose colour isn't one of the
+/// 16 a TC80 can have, once more with the exact one: a TableBrcOperand for each run of cells with
+/// the same border.
+fn exact_borders(g: &mut Grpprl, sides: &[Vec<Option<[u8; 8]>>; 4]) {
+    for (side, cells) in [1u8, 2, 4, 8].into_iter().zip(sides) {
+        let mut first = 0usize;
+        for same in cells.chunk_by(|a, b| a == b) {
+            let end = first + same.len();
+            if let Some(Some(b)) = same.first()
+                && !in_palette(b)
+            {
+                let mut op = vec![first as u8, end as u8, side];
+                op.extend_from_slice(b);
+                g.var(T_SET_BRC, &op);
+            }
+            first = end;
+        }
+    }
 }
 
 fn valign_bits(v: Option<VAlign>) -> u16 {

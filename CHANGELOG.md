@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: border colours of table cells in saved `.doc` files
+
+- Saving as `.doc` writes the exact colours of table borders. They came out as the nearest of Word 97's 16 colours: a theme's blue border turned grey.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
