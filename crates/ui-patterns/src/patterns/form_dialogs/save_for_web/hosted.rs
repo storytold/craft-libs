@@ -4,7 +4,7 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant, reduction_drops_edits,
 };
 use super::options::apply_preset;
 use super::{
@@ -344,7 +344,7 @@ impl HostedSaveForWeb {
 
     /// Drops the edits of the generated table when the field's change moved the palette's reduction.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
-        if self.options.reduction() != before {
+        if reduction_drops_edits(before, self.options.reduction()) {
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
     }

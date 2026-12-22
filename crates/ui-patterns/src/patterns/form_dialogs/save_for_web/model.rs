@@ -100,6 +100,44 @@ pub enum ColorTable {
     BlackWhite,
     /// Evenly spaced greys.
     Grayscale,
+    /// The table as the user edited it by hand. A host that lists it sees the dialog switch to it when the user changes
+    /// the table's colours in the Color Table.
+    Custom,
+    /// The fixed system palette of the classic Macintosh desktop.
+    SystemMac,
+    /// The fixed system palette of the 256-colour Windows desktop.
+    SystemWindows,
+}
+
+/// Whether a change of the palette's reduction from `before` to `after` drops the host's edits of the generated table:
+/// any change of the format, the colour count or the table, except a switch to the Custom table, which is those edits.
+pub(super) fn reduction_drops_edits(before: (WebFormat, ColorTable, u16), after: (WebFormat, ColorTable, u16)) -> bool {
+    let (format, table, colors) = after;
+    format != before.0 || colors != before.2 || (table != before.1 && table != ColorTable::Custom)
+}
+
+/// The groups of the Color Table list; a separator stands between entries of different groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TableGroup {
+    /// Palettes the encoder generates from the image.
+    Generated,
+    /// The table as edited by hand.
+    Custom,
+    /// Fixed palettes that do not depend on the image.
+    Fixed,
+}
+
+impl ColorTable {
+    /// The group of the Color Table list the entry belongs to.
+    pub(super) fn group(self) -> TableGroup {
+        match self {
+            ColorTable::Perceptual | ColorTable::Selective | ColorTable::Adaptive | ColorTable::Restrictive | ColorTable::Exact => {
+                TableGroup::Generated
+            }
+            ColorTable::Custom => TableGroup::Custom,
+            ColorTable::BlackWhite | ColorTable::Grayscale | ColorTable::SystemMac | ColorTable::SystemWindows => TableGroup::Fixed,
+        }
+    }
 }
 
 /// How an indexed format spreads colour error.
