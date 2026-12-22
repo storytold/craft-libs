@@ -1409,3 +1409,75 @@ fn a_box_shorter_than_its_header_ends_the_search_for_meta() {
     let ok = [rest, &1u32.to_be_bytes(), b"free", &16u64.to_be_bytes(), meta].concat();
     assert_eq!(meta_extent(&ok).map(|(a, _)| a), Some(ftyp as u64 + 16));
 }
+
+/// The buffer a header read fills: `f`'s first bytes through `meta`, and its [`exif_ranges`].
+fn sparse_exif(f: &[u8]) -> Option<Vec<u8>> {
+    let mut sparse = vec![0u8; f.len()];
+    let meta_end = meta_extent(f)?.1;
+    for (a, b) in [(0, meta_end)].into_iter().chain(exif_ranges(f)?) {
+        let (a, b) = (usize::try_from(a).unwrap(), usize::try_from(b).unwrap());
+        sparse[a..b].copy_from_slice(&f[a..b]);
+    }
+    Some(sparse)
+}
+
+/// An EXIF item [`read`] can't take (protected, too large, or running past the end of the file)
+/// uses none of the range budget, so the readable item after it is still planned.
+#[test]
+fn exif_items_read_skips_take_no_ranges() {
+    let two = |extents| {
+        Heif::new()
+            .item(2, b"Exif", exif_item(&[], &tiff_with("Skipped")), Store::File, extents)
+            .cdsc(2, &[1])
+            .item(3, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::File, 1)
+            .cdsc(3, &[1])
+    };
+    let mut files = Vec::new();
+    for extents in [MAX_EXIF_RANGES, 4 * MAX_EXIF_RANGES] {
+        let mut f = two(extents).build();
+        // (item 2's `infe`: its id, the protection index, its type)
+        let at = f.windows(8).position(|w| w == b"\0\x02\0\0Exif").unwrap() + 3;
+        f[at] = 1;
+        files.push(("protected", f));
+    }
+    // the first item's one extent, given another length: past the end of the file, then past MAX_ITEM in a file that holds it
+    let f = two(1).build();
+    let (start, end) = exif_ranges(&f).unwrap()[0];
+    let field = [u32::try_from(start).unwrap().to_be_bytes(), u32::try_from(end - start).unwrap().to_be_bytes()].concat();
+    let at = f.windows(8).position(|w| w == field).unwrap() + 4;
+    let mut past = f.clone();
+    past[at..at + 4].copy_from_slice(&(u32::try_from(f.len()).unwrap()).to_be_bytes());
+    files.push(("past the end", past));
+    let mut large = f.clone();
+    large[at..at + 4].copy_from_slice(&(u32::try_from(MAX_ITEM).unwrap() + 1).to_be_bytes());
+    large.resize(f.len() + MAX_ITEM + 1, 0);
+    files.push(("too large", large));
+    for (name, f) in files {
+        assert_eq!(read(&f).unwrap().0, Some(SWEEP_TIFF.to_vec()), "{name}: the whole file");
+        assert_eq!(exif_ranges(&f).map(|r| r.len()), Some(1), "{name}");
+        assert_eq!(read(&sparse_exif(&f).unwrap()).unwrap().0, Some(SWEEP_TIFF.to_vec()), "{name}: the ranges");
+    }
+}
+
+/// The boxes after `meta` don't change what is read inside it: a header read leaves them out.
+#[test]
+fn boxes_after_meta_do_not_use_up_its_budget() {
+    let f = Heif::new().item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::Idat, 1).cdsc(2, &[1]).build();
+    let f = [f, bx(b"free", &[]).repeat(MAX_BOXES)].concat();
+    assert_eq!(read(&f).unwrap().0, Some(SWEEP_TIFF.to_vec()));
+    assert_eq!(read(&sparse_exif(&f).unwrap()).unwrap().0, read(&f).unwrap().0);
+}
+
+/// The extended type of a `uuid` box is part of its header, so a shorter one is no box.
+#[test]
+fn a_uuid_box_without_its_extended_type_ends_the_search_for_meta() {
+    let good = Heif::new().item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::Idat, 1).cdsc(2, &[1]).build();
+    let ftyp = usize::try_from(meta_extent(&good).unwrap().0).unwrap();
+    let with = |uuid: &[u8]| [&good[..ftyp], &bx(b"uuid", uuid), &good[ftyp..]].concat();
+    for short in [0, 15] {
+        let bad = with(&vec![0; short]);
+        assert_eq!(meta_extent(&bad), None, "{short} bytes");
+        assert!(read(&bad).map(|(exif, _)| exif).unwrap_or(None).is_none(), "{short} bytes");
+    }
+    assert_eq!(meta_extent(&with(&[0; 16])).map(|(a, _)| a), Some(ftyp as u64 + 24));
+}
