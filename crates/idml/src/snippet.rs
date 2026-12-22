@@ -5,7 +5,7 @@
 //! root holds the colours, swatches, styles and layers the items use, the items themselves in a
 //! `Spread`, and their stories. The elements are IDML's, so [`crate::model`] reads them.
 
-use craft_xml::{El, Event, Limits, Options, to_utf8};
+use craft_xml::{El, Event, Limits, Node, Options, to_utf8};
 
 use crate::part::{XML_LIMITS, is_part_ref, part_ref_warnings, snippet_type_xml};
 use crate::{Error, Result};
@@ -22,8 +22,8 @@ const SNIFF_BYTES: usize = 4096;
 /// The `SnippetType` of a file of page items.
 const PAGE_ITEMS: &str = "PageItem";
 
-/// The limits a snippet is read and written with. A path point costs one node and about four
-/// attributes.
+/// The limits a snippet is read and written with. A path point costs three attributes
+/// and, with the whitespace after it, two nodes until its array ends.
 const LIMITS: Limits =
     Limits { max_input: MAX_SNIPPET_BYTES, max_depth: MAX_SNIPPET_DEPTH, max_nodes: 4_000_000, max_attrs_total: 12_000_000, ..XML_LIMITS };
 
@@ -69,6 +69,19 @@ impl Snippet {
     pub fn top(&self) -> impl Iterator<Item = &El> {
         self.root.elements().filter(|c| !is_part_ref(c))
     }
+
+    /// The elements of [`Self::top`], moved out: the slice that [`crate::model`]'s readers of
+    /// resources and stories take.
+    pub fn into_top(self) -> Vec<El> {
+        self.root
+            .children
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::El(e) if !is_part_ref(&e) => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// Reads a snippet file. A file [`is_snippet`] does not accept and a root that is not `Document`
@@ -110,13 +123,14 @@ fn xml_error(e: craft_xml::Error) -> Error {
 /// as a part is ([`crate::part_xml`]).
 ///
 /// The file is read back before it is returned, so [`read_snippet`] accepts every file this
-/// returns, and a tree whose file it would refuse is refused with its error.
+/// returns, and a tree whose file it would refuse is refused with its error. A tree read from a
+/// file close to a limit can be refused, because the indentation and escapes written count too.
 ///
 /// Reading the file gives a tree equal to `root` except that empty text nodes and comments are
 /// gone, adjacent text nodes are one, a CDATA section is text with its line ends as line feeds,
 /// blank text beside child elements is dropped (see [`Snippet::root`]), an instruction's data
-/// loses the whitespace it starts with, and what XML cannot carry is left out (see
-/// [`El::write_xml`]).
+/// loses the whitespace it starts with, and what XML cannot carry is left out: characters,
+/// attributes and instructions, and elements with everything in them (see [`El::write_xml`]).
 pub fn snippet_xml(root: &El) -> Result<Vec<u8>> {
     write_within(root, LIMITS)
 }

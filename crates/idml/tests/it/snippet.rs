@@ -126,6 +126,7 @@ fn a_reference_to_a_package_part_is_left_out_with_a_warning() {
     let part = El::new("idPkg:Graphic").with_attr("src", "Resources/Graphic.xml");
     let snippet = read_snippet(&snippet_xml(&document().with_child(part)).unwrap()).unwrap();
     assert!(snippet.top().eq(document().elements()));
+    assert!(snippet.clone().into_top().iter().eq(document().elements()));
     assert!(matches!(&snippet.warnings[..], [line] if line.contains("Resources/Graphic.xml")));
 }
 

@@ -185,6 +185,7 @@ instruction whose `SnippetType` is `PageItem`; ICML files and packages don't hav
 `snippet::read_snippet` reads a file that has it into its `Document` element (`root`) and
 `warnings`. `Snippet::top` gives the root's children without references to package parts (a
 snippet has none), each named in a warning; references further down are not looked for.
+`Snippet::into_top` moves them out as the list that `model`'s readers take.
 
 If an element has a child element and all its text is spaces, tabs, carriage returns or line
 feeds, that text is dropped. All other text is kept.
@@ -201,10 +202,13 @@ How many page items and how large an embedded image to accept is the caller's ch
 
 `snippet::snippet_xml` writes a `Document` with the two `<?aid?>` instructions that mark the
 file. It reads the file back before returning it, so `read_snippet` accepts every file it
-returns, and a tree whose file would be refused is refused with the same error. The tree read
-back is equal except that:
+returns, and a tree whose file would be refused is refused with the same error. A tree read from
+a file close to a limit can be refused, because the indentation and escapes written count too.
+The tree read back is equal except that:
 
-- empty text nodes, comments, and names and characters XML cannot carry are gone;
+- empty text nodes and comments are gone;
+- characters, attributes and instructions XML cannot carry are gone, and so is an element whose
+  name XML cannot carry, with everything in it;
 - adjacent text nodes are joined, and a CDATA section is text with its line ends as line feeds;
 - blank text beside child elements is dropped, as is the whitespace an instruction's data starts
   with.
