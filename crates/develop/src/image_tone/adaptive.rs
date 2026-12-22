@@ -1,12 +1,13 @@
-//! The curves that depend on the image: Contrast and Whites up.
+//! The curves that depend on the image: Contrast, Whites up and Blacks down.
 //!
 //! Contrast is the same S on every image, but where it crosses and how far it moves the darks and
 //! lights follows the image's tones. Whites up lifts by an amount that grows with how far the
 //! image's brightest tones lie below white. Mean error on photographs left out of the fit, one at a
 //! time (L*): Contrast 0.16 to 0.51 down and 0.19 to 0.79 up, Whites up 0.10 (+25), 0.33 (+50)
-//! and 1.27 (+100).
+//! and 1.27 (+100). Blacks down, and Whites up on images without bright tones, are interpolated from
+//! grey ramps of six ranges of levels.
 
-use super::curves::{Row, STEPS};
+use super::curves::{self, Row, STEPS};
 use crate::camera_raw::util::{linear_to_srgb, srgb_to_linear};
 
 /// An image's tones: the 1st, 50th and 99th percentiles and the mean of its log2 luminance.
@@ -16,6 +17,11 @@ pub(super) struct Tones {
     pub median: f32,
     pub high: f32,
     pub mean: f32,
+    /// The 1st percentile of each pixel's darkness: halfway between its luminance and its smallest
+    /// channel in log2, which fits the coloured test pictures best.
+    pub darkest: f32,
+    /// The 99th percentile of each pixel's largest channel in log2.
+    pub brightest: f32,
 }
 
 /// The slider values the adaptive curves were fitted at, and their knots in L*: −60, −55, …, 100.
@@ -138,13 +144,115 @@ static WHITES_UP: [[[f32; WHITES_KNOTS]; 4]; 3] = [
     ],
 ];
 
+/// Blacks down follows the image's darkest tones: at -100 everything up to a black point goes to
+/// black and the rest is stretched up to white. Measured on grey ramps that start at these levels
+/// (the 1st percentile of [`Tones::darkest`], sRGB-encoded).
+const DARKEST_AT: [f32; 5] = [0.01, 0.1334, 0.2571, 0.5059, 0.7551];
+/// The black point at -100 for each of them.
+const BLACK_POINTS: [f32; 5] = [0.2325, 0.2565, 0.3588, 0.6855, 0.8118];
+/// The result at -100 from the black point to white, in sixteenths.
+#[rustfmt::skip]
+static BLACKS_100: [[f32; 17]; 5] = [
+    [0.0, 0.059, 0.1206, 0.1882, 0.2557, 0.3194, 0.3791, 0.4424, 0.5104, 0.5779, 0.644, 0.7085, 0.7692, 0.8326, 0.8884, 0.9472, 1.0],
+    [0.0, 0.0637, 0.1302, 0.2035, 0.269, 0.3306, 0.3902, 0.4537, 0.5224, 0.5886, 0.6545, 0.7167, 0.7788, 0.8371, 0.8921, 0.946, 1.0],
+    [0.0, 0.0616, 0.1289, 0.1973, 0.2642, 0.3278, 0.3946, 0.4629, 0.5314, 0.6018, 0.668, 0.7233, 0.7786, 0.834, 0.8893, 0.9447, 1.0],
+    [0.0, 0.0338, 0.0842, 0.1432, 0.2173, 0.292, 0.3706, 0.4531, 0.5396, 0.6222, 0.6969, 0.76, 0.8229, 0.8742, 0.9252, 0.9646, 1.0],
+    [0.0, 0.0353, 0.0863, 0.1569, 0.2353, 0.3176, 0.4, 0.4902, 0.5765, 0.6549, 0.7294, 0.7922, 0.8471, 0.8941, 0.9373, 0.9725, 1.0],
+];
+/// The move at -50 from the darkest tone to white, in eighths.
+#[rustfmt::skip]
+static BLACKS_50: [[f32; 9]; 5] = [
+    [-0.0118, -0.0588, -0.0471, -0.0353, -0.0275, -0.0196, -0.0083, -0.0039, 0.0],
+    [-0.0863, -0.0667, -0.0471, -0.0353, -0.0275, -0.0157, -0.0078, -0.0035, 0.0],
+    [-0.0784, -0.0588, -0.0471, -0.0353, -0.0235, -0.0157, -0.0088, -0.0044, 0.0],
+    [-0.0784, -0.0667, -0.051, -0.0353, -0.0235, -0.0157, -0.0078, -0.0039, 0.0],
+    [-0.0275, -0.0235, -0.0196, -0.0157, -0.0118, -0.0078, -0.0039, 0.0, 0.0],
+];
+
+/// The Blacks curve at `amount` (-100 to 0) for an image of `tones`. On an image whose darkest tones
+/// are near black it is the curve measured on the full grey ramp ([`curves::blacks`]).
+pub(super) fn blacks_down(amount: f32, tones: Tones) -> Row {
+    let full = [amount, -50.0, -100.0].map(curves::blacks);
+    let low = linear_to_srgb(tones.darkest.exp2().min(1.0)).clamp(DARKEST_AT[0], DARKEST_AT[4]);
+    let i = DARKEST_AT.windows(2).position(|w| low <= w[1]).unwrap_or(DARKEST_AT.len() - 2);
+    let t = (low - DARKEST_AT[i]) / (DARKEST_AT[i + 1] - DARKEST_AT[i]);
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    let point = mix(BLACK_POINTS[i], BLACK_POINTS[i + 1]);
+    let at_100 = |v: f32| {
+        let x = (v - point) / (1.0 - point) * 16.0;
+        mix(knot(&BLACKS_100[i], x), knot(&BLACKS_100[i + 1], x))
+    };
+    let at_50 = |v: f32| {
+        let x = (v - low) / (1.0 - low) * 8.0;
+        (v + mix(knot(&BLACKS_50[i], x), knot(&BLACKS_50[i + 1], x))).max(0.0)
+    };
+    // How far the amount lies between the two, as on the full ramp.
+    let middle = |row: &Row| row[STEPS / 4..].iter().sum::<f32>();
+    let [here, half, whole] = [middle(&full[0]), middle(&full[1]), middle(&full[2])];
+    let none = (STEPS / 4..STEPS).map(|k| k as f32 / (STEPS - 1) as f32).sum::<f32>();
+    // The change against the full ramp's own row, which the nearest images keep exactly.
+    let nearness = ((low - DARKEST_AT[0]) / (DARKEST_AT[1] - DARKEST_AT[0])).clamp(0.0, 1.0);
+    let mut row: Row = std::array::from_fn(|k| {
+        let v = k as f32 / (STEPS - 1) as f32;
+        let adapted = if amount < -50.0 {
+            let f = (here - half) / (whole - half);
+            at_50(v) + (at_100(v) - at_50(v)) * f
+        } else {
+            v + (at_50(v) - v) * (none - here) / (none - half)
+        };
+        full[0][k] + (adapted - full[0][k]) * nearness
+    });
+    row[0] = 0.0;
+    row[STEPS - 1] = 1.0;
+    rising(row)
+}
+
+/// How far the brightest tone lies below white (stops) up to where the photographs' fit holds, and the
+/// grey ramps measured beyond it.
+const FIT_TO: f32 = 0.27;
+const DULL_AT: [f32; 4] = [0.453, 0.95, 2.25, 4.33];
+/// The lift in stops those ramps got at +50 and +100, at -8, -7.5, …, 0 stops from the brightest tone.
+#[rustfmt::skip]
+static DULL: [[[f32; 17]; 4]; 2] = [
+    // +50
+    [
+        [0.0, 0.0, 0.0, 0.0, 0.057, 0.077, 0.122, 0.156, 0.185, 0.23, 0.281, 0.346, 0.417, 0.452, 0.464, 0.448, 0.389],
+        [0.0, 0.0, 0.0, 0.0, 0.055, 0.074, 0.087, 0.12, 0.173, 0.228, 0.286, 0.349, 0.432, 0.513, 0.547, 0.553, 0.531],
+        [0.0, 0.0, 0.0, 0.0, 0.088, 0.119, 0.14, 0.192, 0.278, 0.366, 0.458, 0.556, 0.664, 0.795, 0.95, 1.084, 1.129],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.059, 0.142, 0.233, 0.3, 0.431, 0.582, 0.75, 0.916, 1.078, 1.244],
+    ],
+    // +100
+    [
+        [0.314, 0.314, 0.379, 0.521, 0.717, 0.955, 1.144, 1.34, 1.553, 1.787, 1.966, 2.024, 1.954, 1.768, 1.582, 1.582, 1.582],
+        [0.494, 0.494, 0.597, 0.82, 1.129, 1.504, 1.851, 2.117, 2.306, 2.375, 2.353, 2.445, 2.403, 2.236, 1.992, 1.986, 1.986],
+        [1.004, 1.004, 1.212, 1.666, 2.293, 3.054, 3.759, 4.3, 4.683, 4.825, 4.779, 4.581, 4.375, 4.375, 4.375, 4.375, 4.375],
+        [3.511, 3.511, 3.511, 3.511, 3.511, 3.511, 4.133, 5.039, 5.909, 6.563, 6.785, 6.681, 6.544, 6.544, 6.544, 6.544, 6.544],
+    ],
+];
+/// Of the lift at +50, what +25 gives.
+const QUARTER: f32 = 0.42;
+
+/// The Whites lift at `x` stops from the brightest tone, for an image where that lies `g` stops
+/// below white (above [`FIT_TO`]).
+fn dull_lift(at: usize, g: f32, x: f32) -> f32 {
+    let (rows, scale) = if at == 0 { (&DULL[0], QUARTER) } else { (&DULL[at - 1], 1.0) };
+    let i = DULL_AT.windows(2).position(|w| g <= w[1]).unwrap_or(DULL_AT.len() - 2);
+    let t = ((g - DULL_AT[i]) / (DULL_AT[i + 1] - DULL_AT[i])).clamp(0.0, 1.0);
+    let [a, b] = [&rows[i], &rows[i + 1]].map(|r| knot(r, (x + 8.0) / 0.5));
+    (a + (b - a) * t) * scale
+}
+
 /// The Whites curve at `amount` (0 to 100) for an image of `tones`.
 pub(super) fn whites_up(amount: f32, tones: Tones) -> Row {
     let (g, m) = ((-tones.high).max(0.0), (tones.high - tones.median).max(0.0));
     // The move at one fitted slider value, at log2 luminance `u`.
-    let fitted = |t: &[[f32; WHITES_KNOTS]; 4], u: f32| {
-        let at = |r: usize| knot(&t[r], (u - tones.high + 10.0) / 0.5);
-        at(0) + at(1) * g + at(2) * g * g + at(3) * m / 10.0
+    let near = g.min(FIT_TO);
+    let bright = (-tones.brightest).max(0.0);
+    let dull = ((bright - FIT_TO) / (DULL_AT[0] - FIT_TO)).clamp(0.0, 1.0);
+    let fitted = |k: usize, u: f32| {
+        let at = |r: usize| knot(&WHITES_UP[k][r], (u - tones.high + 10.0) / 0.5);
+        let photo = at(0) + at(1) * near + at(2) * near * near + at(3) * m / 10.0;
+        photo + (dull_lift(k, bright, u - tones.brightest) - photo) * dull
     };
     // Between fitted values the move interpolates (from none at 0).
     let a = amount.min(100.0);
@@ -152,10 +260,10 @@ pub(super) fn whites_up(amount: f32, tones: Tones) -> Row {
     let from = if k == 0 { 0.0 } else { WHITES_UP_AT[k - 1] };
     let f = (a - from) / (WHITES_UP_AT[k] - from);
     let lift = |u: f32| {
-        let hi = fitted(&WHITES_UP[k], u);
-        let lo = if k == 0 { 0.0 } else { fitted(&WHITES_UP[k - 1], u) };
+        let hi = fitted(k, u);
+        let lo = if k == 0 { 0.0 } else { fitted(k - 1, u) };
         // Whites up never darkens, and stays within what was measured.
-        (lo + (hi - lo) * f).clamp(0.0, 4.0)
+        (lo + (hi - lo) * f).clamp(0.0, 7.0)
     };
     rising(std::array::from_fn(|k| {
         let v = srgb_to_linear(k as f32 / (STEPS - 1) as f32);

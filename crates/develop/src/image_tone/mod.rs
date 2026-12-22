@@ -1,16 +1,17 @@
 //! Exposure, Contrast, Highlights, Shadows, Whites and Blacks on rendered pixels, as measured.
 //!
 //! The six controls work on display-referred sRGB pixels (an adjustment layer's input), not on
-//! scene-linear raw data. All but Exposure, Whites down and Blacks depend on the whole image:
-//! Contrast and Whites up on its tones, Highlights and Shadows on each pixel's surroundings. So the
-//! image is measured once, on a copy of at most [`COPY_SIDE`] cells a side ([`ImageCopy`]), and the
-//! resolved controls ([`ImageTone`]) then change any part of the image on its own, with the same
-//! result however the image is cut into tiles.
+//! scene-linear raw data. Exposure, Whites down and Blacks up are the same curve on every image.
+//! Contrast, Whites up and Blacks down follow the image's tones, Highlights and Shadows each pixel's
+//! surroundings. So the image is measured once, on a copy of at most [`COPY_SIDE`] cells a side
+//! ([`ImageCopy`]), and the resolved controls ([`ImageTone`]) then change any part of the image on
+//! its own, with the same result however the image is cut into tiles.
 //!
 //! Provenance: the reference application was measured as a black box on synthetic images and on
 //! photographs and renders owned by a contributor (grey ramps in, levels out); none of its code or
 //! data was used. The tables, their interpolation and the models are this crate's own. The
-//! measurements and models are from storytold/photocraft#12228 by @fusaocom.
+//! measurements and models are from storytold/photocraft#12228 by @fusaocom, those on ramps that
+//! leave out the brightest or darkest levels from storytold/photocraft#6543.
 //!
 //! Order: Exposure, Contrast, Highlights, Shadows, Whites, Blacks. Exposure, Contrast and the
 //! directions that clip (Whites up, Blacks down) act on linear ProPhoto RGB with the hue kept: the
@@ -79,7 +80,7 @@ impl ToneControls {
     /// Whether the result depends on the whole image, so [`ImageTone::new`] needs its copy.
     pub fn reads_image(self) -> bool {
         let c = self.sanitized();
-        c.contrast != 0.0 || c.highlights != 0.0 || c.shadows != 0.0 || c.whites > 0.0
+        c.contrast != 0.0 || c.highlights != 0.0 || c.shadows != 0.0 || c.whites > 0.0 || c.blacks < 0.0
     }
 }
 
@@ -141,19 +142,26 @@ impl ImageCopy {
 
     /// The tones of the cells that hold something.
     fn tones(&self) -> Tones {
-        let mut u: Vec<f32> = self.cells.iter().flatten().map(|c| log_luminance(*c)).collect();
+        let of = |f: &dyn Fn([f32; 3]) -> f32| self.cells.iter().flatten().map(|c| f(*c)).collect::<Vec<f32>>();
+        let (mut u, mut darkest, mut brightest) = (
+            of(&log_luminance),
+            of(&|c| 0.5 * (log_luminance(c) + (c.into_iter().fold(f32::INFINITY, f32::min).max(0.0) + FLOOR).log2())),
+            of(&|c| (c.into_iter().fold(0.0, f32::max) + FLOOR).log2()),
+        );
         if u.is_empty() {
-            return Tones { low: -16.0, median: -1.0, high: 0.0, mean: -1.0 };
+            return Tones { low: -16.0, median: -1.0, high: 0.0, mean: -1.0, darkest: -16.0, brightest: 0.0 };
         }
         let mean = (u.iter().map(|v| f64::from(*v)).sum::<f64>() / u.len() as f64) as f32;
-        u.sort_by(f32::total_cmp);
-        let at = |q: f32| {
+        for v in [&mut u, &mut darkest, &mut brightest] {
+            v.sort_by(f32::total_cmp);
+        }
+        let at = |u: &[f32], q: f32| {
             let x = (u.len() - 1) as f32 * q;
             let i = (x as usize).min(u.len() - 1);
             let j = (i + 1).min(u.len() - 1);
             u[i] + (u[j] - u[i]) * (x - i as f32)
         };
-        Tones { low: at(0.01), median: at(0.5), high: at(0.99), mean }
+        Tones { low: at(&u, 0.01), median: at(&u, 0.5), high: at(&u, 0.99), mean, darkest: at(&darkest, 0.01), brightest: at(&brightest, 0.99) }
     }
 
     /// The log2 luminance of every cell, the mean where a cell holds nothing.
@@ -181,6 +189,19 @@ enum On {
     Luminance,
 }
 
+impl On {
+    /// The linear pixel `c` through `row`.
+    fn changed(self, c: [f32; 3], row: &Row) -> [f32; 3] {
+        match self {
+            On::Channels => hue_kept(c, row),
+            On::Luminance => {
+                let l = luminance(c);
+                if l > 1e-7 { c.map(|v| v * (curves::at(row, l) / l)) } else { c }
+            }
+        }
+    }
+}
+
 /// The controls resolved for one image: [`apply`](Self::apply) changes any part of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageTone {
@@ -205,7 +226,7 @@ impl ImageTone {
             highlights: None,
             shadows: None,
             whites: (c.whites < 0.0).then(|| (curves::whites_down(c.whites), On::Luminance)),
-            blacks: (c.blacks != 0.0).then(|| (curves::blacks(c.blacks), if c.blacks < 0.0 { On::Channels } else { On::Luminance })),
+            blacks: (c.blacks > 0.0).then(|| (curves::blacks(c.blacks), On::Luminance)),
         };
         let Some(copy) = copy.filter(|_| c.reads_image()) else { return out };
         // Each control reads the image as the ones before it left it.
@@ -228,6 +249,12 @@ impl ImageTone {
         out.shadows = local(Slider::Shadows, c.shadows, SHADOWS_COLOUR);
         if c.whites > 0.0 {
             out.whites = Some((adaptive::whites_up(c.whites, image.tones()), On::Channels));
+        }
+        if c.blacks < 0.0 {
+            if let Some((row, on)) = &out.whites {
+                image.map(|c| on.changed(c, row));
+            }
+            out.blacks = Some((adaptive::blacks_down(c.blacks, image.tones()), On::Channels));
         }
         out
     }
@@ -260,13 +287,7 @@ impl ImageTone {
             c = moved(c, d, colour * d);
         }
         for (row, on) in [&self.whites, &self.blacks].into_iter().flatten() {
-            c = match on {
-                On::Channels => hue_kept(c, row),
-                On::Luminance => {
-                    let l = luminance(c);
-                    if l > 1e-7 { c.map(|v| v * (curves::at(row, l) / l)) } else { c }
-                }
-            };
+            c = on.changed(c, row);
         }
         c
     }

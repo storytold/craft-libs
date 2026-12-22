@@ -246,7 +246,8 @@ pub(super) fn whites_down(amount: f32) -> Row {
     interpolate(&WHITES_AT, &WHITES_DOWN, amount)
 }
 
-/// The Blacks curve at `amount` (-100 to 100).
+/// The Blacks curve at `amount` (-100 to 100) of the full ramp; Blacks down adapts to the image
+/// ([`super::adaptive`]).
 pub(super) fn blacks(amount: f32) -> Row {
     interpolate(&BLACKS_AT, &BLACKS, amount)
 }

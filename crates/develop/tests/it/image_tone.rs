@@ -84,6 +84,28 @@ fn the_ramp_comes_out_as_measured() {
     }
 }
 
+/// Levels read from the reference application on grey ramps that leave out the brightest or the darkest levels.
+#[test]
+fn a_ramp_without_white_or_black_comes_out_as_measured() {
+    let (whites, blacks) = (|v| ToneControls { whites: v, ..ZERO }, |v| ToneControls { blacks: v, ..ZERO });
+    // (first level, last level, controls, [(level in, level out)])
+    let rows = [
+        (0, 128, whites(50.0), [(30, 34.0), (60, 74.0), (90, 122.0), (128, 183.0)]),
+        (0, 128, whites(100.0), [(8, 22.0), (23, 110.0), (38, 196.0), (90, 255.0)]),
+        (64, 192, whites(100.0), [(64, 134.0), (87, 191.0), (109, 228.0), (162, 255.0)]),
+        (64, 192, blacks(-100.0), [(87, 0.0), (109, 28.0), (139, 78.0), (192, 168.0)]),
+        (128, 255, blacks(-50.0), [(128, 107.0), (165, 153.0), (203, 198.0), (255, 255.0)]),
+        (128, 255, blacks(-100.0), [(165, 0.0), (195, 56.0), (225, 178.0), (255, 255.0)]),
+    ];
+    for (first, last, c, levels) in rows {
+        let out = toned(&grey(256, 64, |x, _| first as f32 + ((last - first) * x) as f32 / 255.0), 256, c);
+        for (at, want) in levels {
+            let got = level(&out, 256, (at - first) * 255 / (last - first), 32);
+            assert!((got - want).abs() <= 7.0, "{first} to {last}, {c:?}: {at} became {got}, measured {want}");
+        }
+    }
+}
+
 #[test]
 fn a_flat_image_has_no_highlights_or_shadows_to_move() {
     let flat = grey(64, 48, |_, _| 128.0);
@@ -94,9 +116,9 @@ fn a_flat_image_has_no_highlights_or_shadows_to_move() {
 }
 
 #[test]
-fn contrast_and_whites_follow_the_image_but_not_the_place() {
+fn contrast_whites_and_blacks_follow_the_image_but_not_the_place() {
     let (flat, halves) = (grey(400, 400, |_, _| 128.0), halves());
-    for c in [ToneControls { contrast: 100.0, ..ZERO }, ToneControls { whites: 100.0, ..ZERO }] {
+    for c in [ToneControls { contrast: 100.0, ..ZERO }, ToneControls { whites: 100.0, ..ZERO }, ToneControls { blacks: -100.0, ..ZERO }] {
         let one = level(&toned(&flat, 400, c), 400, 200, 200);
         let two = toned(&halves, 800, c);
         let (left, right) = (level(&two, 800, 200, 200), level(&two, 800, 600, 200));
