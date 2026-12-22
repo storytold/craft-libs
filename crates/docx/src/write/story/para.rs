@@ -260,7 +260,7 @@ impl Writer<'_> {
             }
             match piece {
                 Piece::Obj(o, _) => {
-                    self.object(w, o, props, rels, depth);
+                    self.object(w, o, props, &source.run_attrs(i), rels, depth);
                     i += 1;
                 }
                 _ => {

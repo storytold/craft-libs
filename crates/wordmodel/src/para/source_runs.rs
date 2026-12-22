@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 /// Original run boundaries, guarded by a text fingerprint. No copy of deleted text is
 /// retained. Changing the text invalidates the hints; changing its formatting
-/// does not. The fingerprint is a compatibility hint, not a security checksum.
+/// does not. [`super::Paragraph`]'s editing methods drop the hints when they change the text; the
+/// fingerprint guards hints that reach a paragraph another way (a native document, text assigned
+/// directly). It is a compatibility hint, not a security checksum.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRuns {

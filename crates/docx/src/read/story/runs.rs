@@ -2,8 +2,8 @@ use craft_wordmodel::math::MathJc;
 use craft_wordmodel::props::BreakClear;
 
 use super::{
-    CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx, StoryCtx,
-    TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
+    BufferedRun, CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind,
+    RunCtx, StoryCtx, TextColor, buffering, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
 };
 
 impl Reader<'_> {
@@ -168,6 +168,7 @@ impl Reader<'_> {
 
     fn read_run(&mut self, sc: &mut StoryCtx, pb: &mut PB, r: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
         let run_start = pb.text.len();
+        let buffered = buffering(sc);
         let props = match r.child("w:rPr") {
             Some(p) => self.run_props(p, ctx),
             None => self.run_props_none(ctx),
@@ -182,17 +183,21 @@ impl Reader<'_> {
         // A bookmark/control before the first run has its own model offset.
         // Keep the run start too, otherwise its revision hint is discarded.
         pb.run_boundaries.push(run_start);
-        pb.run_boundaries.push(pb.text.len());
-        if pb.text.len() > run_start
-            && let Some(id) = r.attr("w:rsidRPr")
+        let (formatting, editing) = (r.attr("w:rsidRPr").map(str::to_string), r.attr("w:rsidR").map(str::to_string));
+        // A run in a field's result is buffered with the result: its ids follow the text to
+        // wherever the result ends up.
+        if let (Some((field, from)), Some((same, to))) = (buffered, buffering(sc))
+            && field == same
+            && to > from
+            && let Some(f) = sc.fields.get_mut(field)
         {
-            pb.run_formatting_revisions.push((run_start, id.to_string()));
+            f.sources.push(BufferedRun { items: from..to, formatting, editing });
+            pb.run_boundaries.push(pb.text.len());
+            return;
         }
-        if pb.text.len() > run_start
-            && let Some(id) = r.attr("w:rsidR")
-        {
-            pb.run_editing_revisions.push((run_start, id.to_string()));
-        }
+        // The run that ends a field puts the buffered result into the text: that part came
+        // from the result's own runs, not from this one.
+        pb.note_run(run_start.max(pb.flushed_to), pb.text.len(), formatting, editing);
     }
 
     fn read_run_child(

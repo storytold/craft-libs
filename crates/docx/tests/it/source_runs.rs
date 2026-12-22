@@ -73,3 +73,37 @@ fn a_revision_id_that_is_not_eight_hex_digits_is_not_written_back() {
     let saved = craft_docx::write(&craft_docx::read(&docx(body)).unwrap()).unwrap();
     assert_eq!(runs(&saved), [run("", "", "AV"), run("", "", "AT")]);
 }
+
+#[test]
+fn text_deleted_and_typed_again_does_not_take_the_old_boundaries_and_ids_back() {
+    let mut d = craft_docx::read(&docx(THREE_RUNS)).unwrap();
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("no paragraph") };
+    let props = p.props_at(1).clone();
+    p.delete(1, 3).unwrap();
+    p.insert_text(1, "VA", &props).unwrap();
+    assert_eq!(p.text, "AVATAR");
+    assert_eq!(runs(&craft_docx::write(&d).unwrap()), [run("", "", "AVATAR")]);
+}
+
+/// The result of a complex field is held back until the run that ends the field.
+#[test]
+fn the_runs_of_a_hyperlink_fields_result_keep_their_own_ids_not_the_closing_runs() {
+    let fld = |kind: &str| format!(r#"<w:r w:rsidR="00333333" w:rsidRPr="00BBBBBB"><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let body = format!(
+        r#"<w:p>{}<w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com/" </w:instrText></w:r>{}<w:r w:rsidR="00111111"><w:t>AV</w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:t>AT</w:t></w:r>{}<w:r w:rsidR="00444444"><w:t>AR</w:t></w:r></w:p>"#,
+        fld("begin"),
+        fld("separate"),
+        fld("end")
+    );
+    let want = [run("00111111", "", "AV"), run("00222222", "00AAAAAA", "AT"), run("00444444", "", "AR")];
+    let once = craft_docx::write(&craft_docx::read(&docx(&body)).unwrap()).unwrap();
+    assert_eq!(runs(&once), want);
+    assert_eq!(runs(&craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap()), want);
+}
+
+#[test]
+fn a_positional_tab_keeps_the_ids_of_its_run() {
+    let body = r#"<w:p><w:r w:rsidR="00111111"><w:t>AV</w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r><w:r><w:t>AR</w:t></w:r></w:p>"#;
+    let saved = craft_docx::write(&craft_docx::read(&docx(body)).unwrap()).unwrap();
+    assert_eq!(runs(&saved), [run("00111111", "", "AV"), run("00222222", "00AAAAAA", ""), run("", "", "AR")]);
+}

@@ -33,7 +33,8 @@ pub use run::{COLUMN_BREAK, LINE_BREAK, NB_HYPHEN, NBSP, OBJ, PAGE_BREAK, Run, S
 pub struct Paragraph {
     pub text: String,
     pub runs: Vec<Run>,
-    /// Original DOCX run boundaries; not part of semantic equality or layout.
+    /// Original DOCX run boundaries; not part of semantic equality or layout. Every method here
+    /// that changes the text drops them, so text that is typed again never takes them back.
     #[serde(default, rename = "sourceRuns", skip_serializing_if = "Option::is_none")]
     pub source_runs: Option<Box<SourceRuns>>,
     #[serde(default, skip_serializing_if = "ParaProps::is_empty")]
@@ -289,6 +290,7 @@ impl Paragraph {
             return Ok(0);
         }
         self.text.insert_str(off, &clean);
+        self.source_runs = None;
         self.insert_run(off, clean.len(), props.clone());
         self.touch();
         Ok(clean.len())
@@ -299,6 +301,7 @@ impl Paragraph {
         self.check(off)?;
         let k = self.objects_before(off);
         self.text.insert(off, OBJ);
+        self.source_runs = None;
         self.objects.insert(k.min(self.objects.len()), obj);
         self.insert_run(off, OBJ.len_utf8(), props.clone());
         self.touch();
@@ -314,6 +317,7 @@ impl Paragraph {
             return 0;
         }
         self.text.push_str(&clean);
+        self.source_runs = None;
         self.push_run(clean.len(), props);
         self.touch();
         clean.len()
@@ -323,6 +327,7 @@ impl Paragraph {
     /// the objects already there.
     pub fn push_object(&mut self, obj: InlineObject, props: &CharProps) {
         self.text.push(OBJ);
+        self.source_runs = None;
         self.objects.push(obj);
         self.push_run(OBJ.len_utf8(), props);
         self.touch();
@@ -420,6 +425,7 @@ impl Paragraph {
             self.objects.drain(k0..k1);
         }
         self.text.replace_range(a..b, "");
+        self.source_runs = None;
         let mut start = 0;
         for r in &mut self.runs {
             let (rs, re) = (start, start + r.len);
@@ -497,6 +503,9 @@ impl Paragraph {
         self.check(off)?;
         let k = self.objects_before(off);
         let tail_text = self.text.split_off(off);
+        if !tail_text.is_empty() {
+            self.source_runs = None;
+        }
         let tail_objs = if k <= self.objects.len() { self.objects.split_off(k) } else { Vec::new() };
         let mut tail_runs = Vec::new();
         let mut start = 0;
@@ -538,6 +547,9 @@ impl Paragraph {
     /// Append `other`'s content (its paragraph properties are dropped; its section break kept).
     pub fn append(&mut self, other: Paragraph) {
         let Paragraph { text, runs, objects, section, .. } = other;
+        if !text.is_empty() {
+            self.source_runs = None;
+        }
         self.text.push_str(&text);
         self.runs.extend(runs);
         self.objects.extend(objects);
