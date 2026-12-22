@@ -5,7 +5,13 @@ use egui::{Context, ViewportId};
 
 /// The pass number of `viewport`; it counts every pass, discard passes included.
 pub(crate) fn pass_nr(ctx: &Context, viewport: ViewportId) -> u64 {
-    match frame::running(ctx) {
+    pass_nr_beside(ctx, frame::running(ctx), viewport)
+}
+
+/// The pass number of `viewport` while `running` is the running pass: for a sweep over the records of every viewport,
+/// which reads the running pass once.
+pub(crate) fn pass_nr_beside(ctx: &Context, running: Option<frame::PassFacts>, viewport: ViewportId) -> u64 {
+    match running {
         Some(facts) if facts.viewport == viewport => facts.pass_nr,
         _ => ctx.cumulative_pass_nr_for(viewport),
     }
@@ -27,6 +33,7 @@ pub(crate) fn root_frame_nr(ctx: &Context) -> u64 {
 
 /// The viewport whose pass is running.
 #[doc(hidden)]
+#[inline]
 pub fn current_viewport(ctx: &Context) -> ViewportId {
     match frame::running(ctx) {
         Some(facts) => facts.viewport,

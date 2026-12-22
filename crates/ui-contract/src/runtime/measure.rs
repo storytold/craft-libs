@@ -383,6 +383,18 @@ pub fn last_pass_access_builds(ctx: &Context) -> u32 {
     last_totals(ctx, |log| log.access_builds, 0)
 }
 
+/// Counts `reads` part declarations and faces a component's part report read in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_part_reads(ctx: &Context, reads: u32) {
+    totals(ctx, |log| log.part_reads += reads);
+}
+
+/// The part declarations and faces the part reports of the last pass read, lookups included.
+#[cfg(feature = "testing")]
+pub fn last_pass_part_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.part_reads, 0)
+}
+
 /// Counts a tooltip text built in this pass.
 #[cfg(feature = "testing")]
 pub(crate) fn count_tip_text(ctx: &Context) {
@@ -418,6 +430,18 @@ pub(crate) fn count_resolve(ctx: &Context, what: Resolve) {
 #[cfg(feature = "testing")]
 pub fn last_pass_resolves(ctx: &Context, what: Resolve) -> u32 {
     last_totals(ctx, |log| log.resolves[what as usize], 0)
+}
+
+/// Counts a reader's read of a command's state in this pass, kept or resolved.
+#[cfg(feature = "testing")]
+pub(crate) fn count_command_read(ctx: &Context) {
+    totals(ctx, |log| log.command_reads += 1);
+}
+
+/// The reads of command states the readers of the last pass made, kept or resolved.
+#[cfg(feature = "testing")]
+pub fn last_pass_command_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.command_reads, 0)
 }
 
 /// Counts a kept resolution a wake walked to compare its key.
@@ -470,14 +494,14 @@ pub enum MemoRun {
 }
 
 /// How each memoized view took part in one pass (real runs only), and in every pass of one frame (every call, the
-/// calls of sizing and measuring runs included).
+/// calls of sizing and measuring runs included, each with its pass).
 #[cfg(feature = "testing")]
 #[derive(Default)]
 pub(crate) struct MemoLog {
     pass: u64,
     runs: Vec<(&'static str, Id, MemoRun)>,
     frame: u64,
-    frame_runs: Vec<(&'static str, Id, MemoRun)>,
+    frame_runs: Vec<(u64, &'static str, Id, MemoRun)>,
 }
 
 /// Counts how the view `name` (`id`) took part in a call of this pass; `real` for a call in a real run. Fed by
@@ -494,7 +518,7 @@ pub(crate) fn count_memo_run(ctx: &Context, name: &'static str, id: Id, run: Mem
             log.frame = frame;
             log.frame_runs.clear();
         }
-        log.frame_runs.push((name, id, run));
+        log.frame_runs.push((pass, name, id, run));
         if real {
             if log.pass != pass {
                 log.pass = pass;
@@ -518,6 +542,13 @@ pub fn last_pass_memo_runs(ctx: &Context) -> Vec<(&'static str, Id, MemoRun)> {
 /// none.
 #[cfg(feature = "testing")]
 pub fn last_frame_memo_runs(ctx: &Context) -> Vec<(&'static str, Id, MemoRun)> {
+    last_frame_memo_runs_by_pass(ctx).into_iter().map(|(_, name, id, run)| (name, id, run)).collect()
+}
+
+/// [`last_frame_memo_runs`] with the pass of each call (`Context::cumulative_pass_nr` during it): the last of them is
+/// the pass the frame showed, [`last_pass_memo_runs`]'s, and the passes before it were discarded.
+#[cfg(feature = "testing")]
+pub fn last_frame_memo_runs_by_pass(ctx: &Context) -> Vec<(u64, &'static str, Id, MemoRun)> {
     let viewport = super::egui::pass::current_viewport(ctx);
     let last = super::egui::pass::frame_nr(ctx, viewport).saturating_sub(1);
     pass_state::with::<MemoLog, _>(ctx, |log| if log.frame == last { log.frame_runs.clone() } else { Vec::new() })
@@ -531,10 +562,13 @@ pub(crate) struct Totals {
     pass: u64,
     key_bytes: usize,
     text_layouts: u32,
+    text_edit_runs: u32,
     chord_texts: u32,
     access_builds: u32,
+    part_reads: u32,
     tip_texts: u32,
     resolves: [u32; 3],
+    command_reads: u32,
     wake_walks: u32,
     asks: Vec<(&'static str, u32)>,
 }
@@ -643,6 +677,21 @@ pub(crate) fn count_text_layout(ctx: &Context) {
 #[cfg(feature = "testing")]
 pub fn last_pass_text_layouts(ctx: &Context) -> u32 {
     last_totals(ctx, |log| log.text_layouts, 0)
+}
+
+/// Counts a run of egui's text edit widget (`text_edit::show`) in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_text_edit_run(ctx: &Context) {
+    if uncounted(ctx) {
+        return;
+    }
+    totals(ctx, |log| log.text_edit_runs += 1);
+}
+
+/// The runs of egui's text edit widget in the last pass.
+#[cfg(feature = "testing")]
+pub fn last_pass_text_edit_runs(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.text_edit_runs, 0)
 }
 
 /// Counts a measure call of a leaf component of the type `name` in this pass.

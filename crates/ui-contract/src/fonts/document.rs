@@ -23,13 +23,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use egui::epaint::text::{Blob, FontTweak, VariationCoords};
 use egui::{Context, FontData};
 
 use super::FontRef;
-use crate::runtime::egui::{fonts as egui_fonts, memory, pass, repaint};
+use crate::runtime::egui::repaint::JobWake;
+use crate::runtime::egui::{fonts as egui_fonts, memory, pass};
 use crate::runtime::env::Env;
 use crate::runtime::{frame, replay};
 
@@ -127,12 +127,16 @@ struct Registered {
 struct Queue {
     lanes: usize,
     queue: Arc<JobQueue<String, Option<FaceBytes>>>,
+    /// The queue's wake, armed while loads are queued or running.
+    wake: JobWake,
 }
 
 /// The context's document faces, by family name.
 struct Registry {
     faces: HashMap<String, Registered>,
     failed: HashSet<String>,
+    /// Failed faces whose asker settles them: a view that shows one may replay, and the asker retries it itself.
+    settled: HashSet<String>,
     /// Loads queued or running, with the frame each was last asked for in.
     loading: HashMap<String, u64>,
     queue: Option<Queue>,
@@ -149,6 +153,7 @@ impl Default for Registry {
         Registry {
             faces: HashMap::new(),
             failed: HashSet::new(),
+            settled: HashSet::new(),
             loading: HashMap::new(),
             queue: None,
             withdrawn: 0,
@@ -243,19 +248,20 @@ enum Known {
     New,
 }
 
-/// The queue of `ctx`'s catalog loads: made on first use on the context's jobs (`Env::jobs_of`) and kept
-/// for the context's life, as `TextureLoader::in_context` keeps its own.
-fn queue_of(ctx: &Context, registry: &mut Registry) -> Arc<JobQueue<String, Option<FaceBytes>>> {
+/// The queue of `ctx`'s catalog loads, with its wake armed for `ctx`: made on first use on the context's jobs
+/// (`Env::jobs_of`) and kept for the context's life, as `TextureLoader::in_context` keeps its own.
+fn queue_of(ctx: &Context, registry: &mut Registry) -> (Arc<JobQueue<String, Option<FaceBytes>>>, JobWake) {
     if let Some(queue) = &registry.queue {
-        return Arc::clone(&queue.queue);
+        queue.wake.arm(ctx);
+        return (Arc::clone(&queue.queue), queue.wake.clone());
     }
     let jobs = Env::jobs_of(ctx);
-    let wake_ctx = ctx.clone();
-    let wake = Wake::new(move || repaint::request(&wake_ctx));
+    let wake = JobWake::default();
     let lanes = QueueOptions::default_lanes();
-    let queue = Arc::new(JobQueue::new(jobs, wake, QueueOptions { lanes, name: "craft-document-faces", ..QueueOptions::default() }));
-    registry.queue = Some(Queue { lanes, queue: Arc::clone(&queue) });
-    queue
+    let queue = Arc::new(JobQueue::new(jobs, wake.wake(), QueueOptions { lanes, name: "craft-document-faces", ..QueueOptions::default() }));
+    wake.arm(ctx);
+    registry.queue = Some(Queue { lanes, queue: Arc::clone(&queue), wake: wake.clone() });
+    (queue, wake)
 }
 
 /// The begin-pass step: drops the loads no frame asked for lately, serves the faces that landed, marks unavailable the
@@ -264,6 +270,12 @@ fn begin_pass(ctx: &Context) {
     let now = pass::root_frame_nr(ctx);
     let inline = memory::with::<Registry, _>(ctx, |registry| {
         registry.frame = now;
+        if let Some(queue) = &registry.queue {
+            queue.wake.arm_while(ctx, || {
+                let counts = queue.queue.counts();
+                counts.queued + counts.running
+            });
+        }
         registry.queue.as_ref().filter(|queue| queue.lanes == 0).map(|queue| Arc::clone(&queue.queue))
     });
     // Without lanes (wasm32) one load runs per pass, here.
@@ -276,6 +288,13 @@ fn begin_pass(ctx: &Context) {
             let loading = &mut registry.loading;
             loading.retain(|_, asked| *asked + 1 >= now);
             queue.reprioritize(|key, priority| loading.contains_key(key).then_some(priority));
+            // The waiting loads it dropped end without calling the wake.
+            if let Some(own) = &registry.queue {
+                own.wake.arm_while(ctx, || {
+                    let counts = queue.counts();
+                    counts.queued + counts.running
+                });
+            }
             // A job leaves the running ones and files its result under the queue's one lock, so a key neither queued
             // nor running here is among the results taken after, or its job ended without one.
             let mut lost: Vec<String> = loading.keys().filter(|key| !queue.contains(key)).cloned().collect();
@@ -339,10 +358,35 @@ fn begin(ctx: &Context) {
     }
 }
 
+/// What callers of [`DocumentFaces::face`] keep across passes, of type `S` (`FacesCx::faces_state`): a service of its
+/// own, so a caller holding it can ask for faces.
+#[derive(Default)]
+struct Kept<S>(S);
+
 /// The document faces: the families drawn from font files a document names. Reached through `FacesCx`.
 pub(crate) struct DocumentFaces;
 
 impl DocumentFaces {
+    /// Permit a retry of a failed load. A pending job or a ready face keeps its registration.
+    pub(crate) fn retry_failed(ctx: &Context, key: &str) {
+        let name = Kind::Alone.family_name(key);
+        memory::with::<Registry, _>(ctx, |registry| {
+            registry.settled.remove(&name);
+            registry.failed.remove(&name)
+        });
+    }
+
+    /// Let a view that shows the failed face under `key` replay: its asker retries the face itself, so the face's
+    /// failure need not rerun the view in every pass. Ends with the next retry.
+    pub(crate) fn settle_failed(ctx: &Context, key: &str) {
+        let name = Kind::Alone.family_name(key);
+        memory::with::<Registry, _>(ctx, |registry| {
+            if registry.failed.contains(&name) {
+                registry.settled.insert(name);
+            }
+        });
+    }
+
     /// The face registered under `key` as a family of its own. The load `job()` makes reads it from a font catalog:
     /// `job` is called only for a key the registry does not know, and its load runs as a job, once per key while the
     /// face is kept; the face is ready from the pass after the job ends. A load that returns `None`, bytes egui cannot
@@ -354,7 +398,15 @@ impl DocumentFaces {
     {
         let name = Kind::Alone.family_name(key);
         match Self::known(ctx, &name) {
-            Known::Failed => FaceState::Unavailable,
+            Known::Failed => {
+                // A catalog rescan can make this key retryable without changing the view's
+                // props. Recheck on the next pass, without scheduling a repaint or a load, unless the
+                // asker settled the failure and retries it itself.
+                if !memory::with::<Registry, _>(ctx, |registry| registry.settled.contains(&name)) {
+                    frame::note_unsettled(ctx);
+                }
+                FaceState::Unavailable
+            }
             Known::Ready => Self::ready(ctx, &name),
             Known::Loading => {
                 // The asking view runs again in the next pass (its replay would hold the loading state) and keeps the
@@ -368,9 +420,11 @@ impl DocumentFaces {
                 frame::request_repaint(ctx);
                 let load = job();
                 memory::with::<Registry, _>(ctx, |registry| {
-                    let queue = queue_of(ctx, registry);
+                    let (queue, wake) = queue_of(ctx, registry);
+                    let mut live = wake.job();
                     registry.loading.insert(name.clone(), registry.frame);
                     queue.submit(name, Priority::VISIBLE, move |cancel| {
+                        live.started();
                         if cancel.is_cancelled() {
                             return None;
                         }
@@ -410,6 +464,11 @@ impl DocumentFaces {
                 }
             }
         }
+    }
+
+    /// Runs `f` on the context's [`Kept`] state of type `S`, made on first use.
+    pub(crate) fn kept<S: Default + Send + 'static, R>(ctx: &Context, f: impl FnOnce(&mut S) -> R) -> R {
+        memory::with::<Kept<S>, _>(ctx, |kept| f(&mut kept.0))
     }
 
     /// The bytes of the face registered under `key` to be drawn alone, once it is ready.

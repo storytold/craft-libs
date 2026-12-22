@@ -517,8 +517,12 @@ pub struct ParaProps {
     /// Tab stops (replaces the inherited list; `TabAlign::Clear` stops remove inherited ones).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tabs: Option<Vec<TabStop>>,
+    /// A fixed paragraph fill. `None` inherits unless `shading_auto` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<Rgb>,
+    /// Explicit automatic/no fixed fill, replacing an inherited color. A fixed `shading` wins.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shading_auto: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<Borders>,
     /// The theme colours `shading` and the borders' colours came from, as the file gave them
@@ -602,12 +606,13 @@ impl ParaProps {
     fn overlay_layout(&mut self, patch: &ParaProps) {
         overlay_fields!(self, patch; style, align, kashida, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
             space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs);
-        // The shading and the borders go with their theme colour records that count, as a run's
-        // colours do (`CharProps::overlay`; a `nil` shading sets nothing here either); the borders
-        // replace the inherited ones whole.
+        // The shading, a colour or automatic, and the borders go with their theme colour records
+        // that count, as a run's colours do (`CharProps::overlay`; a `nil` shading sets nothing
+        // here either); the borders replace the inherited ones whole.
         let theirs = patch.held_color_sources();
-        if patch.shading.is_some() || theirs.shading.as_ref().is_some_and(|s| !s.is_nil()) {
+        if patch.shading.is_some() || patch.shading_auto || theirs.shading.as_ref().is_some_and(|s| !s.is_nil()) {
             self.shading = patch.shading;
+            self.shading_auto = patch.shading_auto && patch.shading.is_none();
             put(&mut self.color_sources, |s| &mut s.shading, theirs.shading, BlockColorSources::is_empty);
         }
         if patch.borders.is_some() || !theirs.borders.is_empty() {

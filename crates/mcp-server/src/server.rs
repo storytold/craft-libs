@@ -20,6 +20,15 @@ const RESOURCE_NOT_FOUND: i64 = -32002;
 
 /// Most messages in one JSON-RPC batch.
 const MAX_BATCH: usize = 1000;
+/// Most bytes in the reply line of one JSON-RPC batch: a tool result can copy much of a document,
+/// so a batch of a thousand such calls would otherwise hold a thousand copies until its reply is
+/// written. A result that would not leave room for the errors still owed to the messages after it
+/// is replaced by a short error, and every request after it gets one too.
+pub(crate) const MAX_BATCH_OUTPUT: usize = 64 << 20;
+/// The error that replaces a result left out of a batch's reply (the request ran).
+const LEFT_OUT: &str = "the request ran, but its result is left out: the batch's reply would pass 64 MiB";
+/// The error for a request in a batch that stopped before it (the request did not run).
+const NOT_RUN: &str = "the batch's reply would pass 64 MiB; not run";
 /// Most suggestions in one `completion/complete` reply (the MCP limit).
 const MAX_COMPLETIONS: usize = 100;
 
@@ -166,6 +175,35 @@ pub fn read_message(input: &mut impl BufRead, max_line: usize) -> std::io::Resul
     }))
 }
 
+/// What a message is, as [`Server::handle`] sees it before running anything.
+enum Envelope<'a> {
+    /// Answered without running anything: an error for a malformed message, or nothing for a
+    /// response.
+    Answered(Option<Value>),
+    /// A notification with this method.
+    Notification(&'a str),
+    /// A request with this id (as echoed back) and method.
+    Request(Value, &'a str),
+}
+
+/// Length of `v` written as compact JSON, counted without keeping the text.
+fn json_len(v: &Value) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Writing a `Value` to a sink that never fails cannot fail.
+    let _ = serde_json::to_writer(&mut count, v);
+    count.0
+}
+
 /// The JSON-RPC response to request `id`, as [`Server::handle`] sends it.
 pub fn response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -219,48 +257,107 @@ impl<T: Tools> Server<T> {
         let reply = match serde_json::from_str::<Value>(line) {
             Ok(Value::Array(batch)) if batch.is_empty() => Some(error(Value::Null, INVALID_REQUEST, "empty batch")),
             Ok(Value::Array(batch)) if batch.len() > MAX_BATCH => Some(error(Value::Null, INVALID_REQUEST, "batch too large")),
-            Ok(Value::Array(batch)) => {
-                let replies: Vec<Value> = batch.into_iter().filter_map(|m| self.handle(m)).collect();
-                (!replies.is_empty()).then_some(Value::Array(replies))
-            }
+            Ok(Value::Array(batch)) => self.handle_batch(batch),
             Ok(msg) => self.handle(msg),
             Err(e) => Some(error(Value::Null, PARSE_ERROR, format!("parse error: {e}"))),
         };
         reply.map(|r| r.to_string())
     }
 
-    pub fn handle(&mut self, msg: Value) -> Option<Value> {
-        let Value::Object(o) = &msg else { return Some(error(Value::Null, INVALID_REQUEST, "message must be an object")) };
-        let id = o.get("id").cloned();
+    /// Answer each message in a batch (1 to [`MAX_BATCH`] messages) while the reply line stays
+    /// within [`MAX_BATCH_OUTPUT`]. Room is kept for the error each later message would get, so a
+    /// result that does not fit beside them is replaced by an error (the request still ran), and
+    /// the messages after it are not run: each gets what [`Server::handle`] would answer without
+    /// running it. A batch whose errors alone would not fit is refused whole.
+    fn handle_batch(&mut self, batch: Vec<Value>) -> Option<Value> {
+        // What each message takes in the reply line, with its comma, if it is answered by an error.
+        let fallback: Vec<usize> = batch
+            .iter()
+            .map(|m| match self.envelope(m) {
+                Envelope::Answered(r) => r.map_or(0, |r| json_len(&r) + 1),
+                Envelope::Notification(_) => 0,
+                Envelope::Request(id, _) => json_len(&error(id, INTERNAL_ERROR, LEFT_OUT)) + 1,
+            })
+            .collect();
+        // The array's brackets, less the comma the first reply does not have (each reply is counted
+        // with its comma), then the errors still owed to the messages not yet answered.
+        let mut used = 1usize;
+        let mut owed = fallback.iter().fold(0usize, |a, &f| a.saturating_add(f));
+        if used.saturating_add(owed) > MAX_BATCH_OUTPUT {
+            return Some(error(Value::Null, INVALID_REQUEST, "batch too large for its reply"));
+        }
+        let mut stopped = false;
+        let mut replies: Vec<Value> = Vec::new();
+        for (m, f) in batch.into_iter().zip(fallback) {
+            owed -= f;
+            if stopped {
+                let r = match self.envelope(&m) {
+                    Envelope::Answered(r) => r,
+                    Envelope::Notification(_) => None,
+                    Envelope::Request(id, _) => Some(error(id, INTERNAL_ERROR, NOT_RUN)),
+                };
+                replies.extend(r);
+                continue;
+            }
+            let Some(r) = self.handle(m) else { continue };
+            let len = json_len(&r) + 1;
+            if used.saturating_add(len).saturating_add(owed) > MAX_BATCH_OUTPUT {
+                // Only a request's result can be larger than its error, so this is a request's reply.
+                let id = r.get("id").cloned().unwrap_or(Value::Null);
+                replies.push(error(id, INTERNAL_ERROR, LEFT_OUT));
+                used += f;
+                stopped = true;
+            } else {
+                replies.push(r);
+                used += len;
+            }
+        }
+        (!replies.is_empty()).then_some(Value::Array(replies))
+    }
+
+    /// Classify `msg` as [`Server::handle`] does, without running anything or changing state.
+    fn envelope<'a>(&self, msg: &'a Value) -> Envelope<'a> {
+        let Value::Object(o) = msg else { return Envelope::Answered(Some(error(Value::Null, INVALID_REQUEST, "message must be an object"))) };
+        let id = o.get("id");
         let Some(method) = o.get("method").and_then(Value::as_str) else {
             // A response to a request of ours (we send none) or junk.
             if o.contains_key("result") || o.contains_key("error") {
-                return None;
+                return Envelope::Answered(None);
             }
             let echoed = match id {
-                Some(id) if !self.options.strict_request_ids || id.is_string() || id.is_number() => id,
+                Some(id) if !self.options.strict_request_ids || id.is_string() || id.is_number() => id.clone(),
                 _ => Value::Null,
             };
-            return Some(error(echoed, INVALID_REQUEST, "missing `method`"));
+            return Envelope::Answered(Some(error(echoed, INVALID_REQUEST, "missing `method`")));
         };
         // A malformed envelope must not dispatch a tool or change notification state.
         if o.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return Some(error(Value::Null, INVALID_REQUEST, "`jsonrpc` must be \"2.0\""));
+            return Envelope::Answered(Some(error(Value::Null, INVALID_REQUEST, "`jsonrpc` must be \"2.0\"")));
         }
-        let params = o.get("params").cloned().unwrap_or(Value::Null);
-        let Some(id) = id else {
-            if method == "notifications/initialized" {
-                self.initialized = true;
-            }
-            return None;
-        };
+        let Some(id) = id else { return Envelope::Notification(method) };
         if self.options.strict_request_ids && !(id.is_string() || id.is_number()) {
-            return Some(error(Value::Null, INVALID_REQUEST, "`id` must be a string or number"));
+            return Envelope::Answered(Some(error(Value::Null, INVALID_REQUEST, "`id` must be a string or number")));
         }
-        Some(match self.request(method, &params) {
-            Ok(r) => response(id, r),
-            Err((code, m)) => error(id, code, m),
-        })
+        Envelope::Request(id.clone(), method)
+    }
+
+    pub fn handle(&mut self, msg: Value) -> Option<Value> {
+        match self.envelope(&msg) {
+            Envelope::Answered(r) => r,
+            Envelope::Notification(method) => {
+                if method == "notifications/initialized" {
+                    self.initialized = true;
+                }
+                None
+            }
+            Envelope::Request(id, method) => {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                Some(match self.request(method, &params) {
+                    Ok(r) => response(id, r),
+                    Err((code, m)) => error(id, code, m),
+                })
+            }
+        }
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
