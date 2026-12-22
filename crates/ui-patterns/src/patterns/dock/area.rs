@@ -977,6 +977,8 @@ struct Look {
     in_window: bool,
     /// The group shows in an iconic column's flyout, a popup of its own: it draws there, never apart from the tree.
     flyout: bool,
+    /// The group is a tool rail alone in a compact floating window ([`Pass::bare_rail`]): it shows no grip strip.
+    bare: bool,
 }
 
 /// What a group's header shows besides its panels' bodies: the tab titles, whether the host gave any panel menu rows,
@@ -1082,6 +1084,8 @@ struct ColumnAt<P> {
     open: Option<P>,
     /// Which outer inset the column's card takes, a docked column's in a dock that shows cards ([`DockSizes::card_place`]).
     card: Option<CardInset>,
+    /// The column is a tool rail alone in a compact floating window whose band holds the grip mark ([`Pass::bare_rail`]).
+    bare: bool,
 }
 
 /// What a column reported.
@@ -2008,7 +2012,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     body,
                     members,
                     *active,
-                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false },
+                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false, bare: false },
                     GroupAt::Show(rect),
                 );
             }
@@ -2026,7 +2030,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     for (entry, height) in entries.iter().zip(&heights) {
                         let section = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), *height));
                         top += height;
-                        let look = Look { id: None, minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false };
+                        let look = Look { id: None, minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false, bare: false };
                         self.group(ui, inner, std::slice::from_ref(&entry.panel), 0, look, GroupAt::Show(section));
                     }
                 });
@@ -2152,8 +2156,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let focus = scene.focus.filter(|panel| members.contains(panel));
         let active = focus.and_then(|panel| members.iter().position(|member| member == panel)).unwrap_or(front);
         // A tool rail (a panel with a grid) that the host shows itself gets the dock's grip strip on top, under its
-        // column bar, as the references' toolbar: the host's view takes the room under it.
-        let grip = if members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
+        // column bar, as the references' toolbar: the host's view takes the room under it. A rail alone in a compact
+        // window has the window's band as its grip and gets none.
+        let grip = if !look.bare && members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
         // A measure runs in child `Ui`s with the scopes the show below runs in (the group's child `Ui`, and inside it
         // the host view's room), so the group measures under the ids it shows with: a memoized view inside it then
         // takes its shown run's measure instead of running in every measure.
@@ -2563,7 +2568,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// A group of a column, docked or in a floating window (`in_window`), in its column or in an iconic column's
     /// flyout (`flyout`).
     fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool, flyout: bool) -> Option<f32> {
-        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout };
+        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout, bare: false };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
 
@@ -2589,7 +2594,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             let card = plan.cards.get(at).copied().flatten();
             let place = ("docked", plan.edge, at);
-            let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card };
+            let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false };
             self.shown_column(ui, &name, column, at, place);
         }
     }
@@ -2812,7 +2817,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 bounds.is_positive().key(&mut key);
             }
         }
-        key.feed_hash(&(at.edge, at.bar, at.card));
+        key.feed_hash(&(at.edge, at.bar, at.card, at.bare));
         // A window's column shows every group in its window, and an iconic column in its flyout; an expanded docked
         // column leaves a group shown apart to the area.
         let inline = self.revealing_dock || in_window || column.iconic;
@@ -3126,13 +3131,41 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         Some(height)
     }
 
-    /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]).
+    /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]), and at least the height
+    /// of its groups at their least heights (`stacked_height`), which the column lays them out at and scrolls them
+    /// under in a shorter body. A rail alone in a compact window ([`Pass::bare_rail`]) fills the body and keeps none.
     fn measure_groups(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> f32 {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        let bare = in_window && self.bare_rail(ui, column, width);
         let mut height = 0.0;
         for group in &column.groups {
-            height += self.group_of(ui, body, group, GroupAt::Measure(width), in_window, false).unwrap_or(0.0);
+            let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout: false, bare };
+            height += self.group(ui, body, &group.panels, group.active, look, GroupAt::Measure(width)).unwrap_or(0.0);
         }
-        height
+        if bare { height } else { height.max(stacked_height(column, &spec, &scene.sizes)) }
+    }
+
+    /// Whether the floating window of `column`, `width` wide, shows a tool rail alone in a compact window whose band
+    /// holds the grip mark: the column is stepped ([`DockSizes::stepped`]), so the window fits its body to the rail's
+    /// rows, its only group is open and shows a panel with a grid, every panel of the column asks for a compact window
+    /// (`PanelSpec::compact_window`), the window's title row is not a grip (`DockConfig::floating_grip`), and the band
+    /// has room for the mark beside Close and the double arrow (`FloatingGroup::compact_band_holds_grip`). The band is
+    /// then the rail's grip: the rail shows no grip strip of its own and fills the window's body. A rail in a band too
+    /// narrow for the mark keeps its grip strip.
+    fn bare_rail(&self, ui: &Ui, column: &Column<P>, width: f32) -> bool {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        let [group] = column.groups.as_slice() else { return false };
+        let active = scene.focus.filter(|panel| group.panels.contains(panel)).or_else(|| group.active_panel());
+        let closes = scene.config.close_button && column.panels().all(|panel| scene.permissions(panel).closable);
+        !column.iconic
+            && !group.minimized
+            && !scene.config.floating_grip
+            && active.is_some_and(|panel| scene.spec(panel).grid.is_some())
+            && column.panels().all(|panel| scene.spec(panel).compact_window)
+            && scene.sizes.stepped(column, &spec).is_some()
+            && FloatingGroup::compact_band_holds_grip(ui, width, usize::from(closes), self.arrow_of(column) != ColumnArrow::Fixed)
     }
 
     /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
@@ -3185,7 +3218,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
         let dock = self.dock;
-        let ColumnAt { mut cell, edge, bar, within, open, card } = at;
+        let ColumnAt { mut cell, edge, bar, within, open, card, bare } = at;
         let in_window = bar == ColumnBar::Window;
         if in_window {
             DockTargets::<P>::register_room(ui.ctx(), dock, cell);
@@ -3305,7 +3338,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
             let arrow = self.arrow_of(column);
             let column_id = placement_id.with("expanded column");
+            // A tool rail alone in a compact window fills the window's body, which is as tall as the rail's rows: it
+            // keeps no group's least height there and never scrolls.
             let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
+                let fill = bare.then_some(rect);
                 let shown = DockColumn::new(name.clone(), dock, column, &spec)
                     .id(column_id)
                     .saved_height_floors(scrolling)
@@ -3320,16 +3356,26 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(place) => shown.card(place),
                     None => shown,
                 };
-                shown.show_groups_at(ui, rect, |group, rect, ui, body| {
+                shown.show_groups_at(ui, rect, |group, at, ui, body| {
                     // Measuring and replay may invoke this callback again, so the position comes from the layout.
                     let index = column.groups.iter().position(|candidate| std::ptr::eq(candidate, group));
-                    let look =
-                        Look { id: Some(column_id.with(("group", index))), minimized: group.minimized, section: None, in_window, flyout: false };
-                    pass.group(ui, body, &group.panels, group.active, look, GroupAt::Show(rect));
+                    let look = Look {
+                        id: Some(column_id.with(("group", index))),
+                        minimized: group.minimized,
+                        section: None,
+                        in_window,
+                        flyout: false,
+                        bare,
+                    };
+                    pass.group(ui, body, &group.panels, group.active, look, GroupAt::Show(fill.unwrap_or(at)));
                 })
             };
             let bar_height = if bar == ColumnBar::Own { scene.sizes.bar } else { 0.0 };
-            let height = stacked_height(column, &spec, &scene.sizes) + bar_height + card.map_or(0.0, |_| 2.0 * scene.sizes.card);
+            let height = if bare {
+                cell.height()
+            } else {
+                stacked_height(column, &spec, &scene.sizes) + bar_height + card.map_or(0.0, |_| 2.0 * scene.sizes.card)
+            };
             let output = if height <= cell.height() {
                 show(ui, cell, false, self)
             } else {
@@ -3490,11 +3536,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let group_id = dock.with("window");
             let continued = scene.continue_move.filter(|(panel, _)| window.panels().any(|held| held == *panel)).map(|(_, grab)| grab);
             // An OS window lays out at its own monitor's scale, which sizes its chrome; one in the app window at the
-            // main window's. A grip title row draws no rule under it.
-            let ruled = !scene.config.floating_grip;
+            // main window's. A grip title row and a compact one, which a window of panels that all ask for it shows,
+            // draw no rule under them.
+            let compact = !specs.is_empty() && specs.iter().all(|spec| spec.compact_window);
+            let ruled = !scene.config.floating_grip && !compact;
             let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
             let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
             let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
+            // The window's column lays out as it was measured at that width.
+            let bare = self.bare_rail(ui, &window.column, width);
             if opening.spec.is_some() && moving.is_some_and(|gesture| gesture.window == window.id) {
                 *moving = None;
             }
@@ -3563,6 +3613,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .resizable(specs.iter().all(|spec| spec.allow_float_resize))
                 .actions(actions)
                 .grip(scene.config.floating_grip)
+                .compact(compact)
                 .rounded_body(scene.config.floating_rounded_body)
                 .window_of(anchor.clone())
                 .takes_drops(target, &dropped)
@@ -3596,6 +3647,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let area_dock = std::mem::replace(&mut self.dock, dock);
             let drawn = self.report.sources.len();
             let first_group = self.report.shown.len();
+            let first_action = self.report.actions.len();
             let shown = group.show_group(ui, |ui, body| {
                 for (command, state) in states.iter().cloned() {
                     body.publish(command, state);
@@ -3606,7 +3658,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // An OS window's flyouts and other layers take the room around the window (`overlay::layer_room`); an
                 // in-app window's stay in the float area.
                 let within = if opening.spec.is_some() { Rect::NOTHING } else { scene.bounds };
-                let at = ColumnAt { cell: body.rect, edge, bar: ColumnBar::Window, within, open: open.clone(), card: None };
+                let at = ColumnAt { cell: body.rect, edge, bar: ColumnBar::Window, within, open: open.clone(), card: None, bare };
                 let name = Label::from(body.words::<DockWords>().panels.as_str().to_owned());
                 self.shown_column(ui, &name, &window.column, at, window.id);
             });
@@ -3692,8 +3744,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // A fit records the shown size of an in-app window at rest when it shows every panel it holds and every
             // panel may move.
             let at_rest = output.placed.is_none() && !output.moving && began.is_none() && continued.is_none();
+            // Record the fit with the selection that it was measured for. A click can override
+            // the host's focus request for this pass.
+            let transient_focus = scene.focus.is_some_and(|focus| {
+                window.column.groups.iter().any(|group| group.panels.contains(focus) && group.active_panel() != Some(focus))
+                    && !self.report.actions[first_action..].iter().any(|action| matches!(action, Action::Activate { panel, .. } if panel == focus))
+            });
             let fitted = shape.fitted.filter(|_| {
                 at_rest
+                    && !transient_focus
                     && opening.spec.is_none()
                     && scene
                         .unpruned

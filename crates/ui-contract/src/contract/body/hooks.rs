@@ -28,7 +28,7 @@ use crate::primitives::SurfaceSlot;
 use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
-use crate::runtime::egui::{alloc, areas, child, repaint, response, sizing, style};
+use crate::runtime::egui::{alloc, areas, child, pass, repaint, response, sizing, style};
 use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -249,7 +249,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
 
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         if let Some((taker, reset_room)) = self.scroll_wheel.take() {
-            wheel::register_scroll_body(&cx.core.ctx, taker, reset_room, cx.core.clip);
+            wheel::register_scroll_body(&cx.core.ctx, taker, reset_room, self.scroll_reader, cx.core.clip);
         }
         self.reorder_keys(comp.props(Internal::new()), cx.core);
     }
@@ -728,12 +728,6 @@ impl BodyHooks<'_> {
                 // A region takes an axis only while its content overflows there, and hands the wheel on at its ends.
                 let max = self.max_offset(view.size());
                 let (vertical, horizontal) = (scroll.vertical_on() && max.y > 0.0, scroll.horizontal_on() && max.x > 0.0);
-                let (before, after) = (
-                    Vec2::new(self.offset.x as f32, self.offset.y as f32),
-                    Vec2::new((max.x - self.offset.x) as f32, (max.y - self.offset.y) as f32),
-                );
-                // A positive wheel moves the offset back on y, and on x in left-to-right flow.
-                let (positive, negative) = if rtl { (Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { (before, after) };
                 if vertical || horizontal {
                     let reset_extent = Vec2::new(max.x as f32, max.y as f32);
                     let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
@@ -744,7 +738,7 @@ impl BodyHooks<'_> {
                             .scrolls(true)
                             .gated(here.scope.wheel == crate::runtime::env::WheelScope::Gated)
                             .notch(notch)
-                            .room(WheelRoom::new(positive, negative)),
+                            .room(self.wheel_room(max, rtl)),
                         WheelRoom::new(reset_positive, reset_extent - reset_positive),
                     ));
                 }
@@ -1221,7 +1215,22 @@ impl BodyHooks<'_> {
             self.offset.y = f64::from((self.last_extent.1 - view.y).max(0.0));
         }
         self.clamp_offset(scroll, view);
+        // A body in a window of its own uses the resolved offset when the window next splits the wheel.
+        if !quiet {
+            let reader = pass::current_viewport(&ctx);
+            self.scroll_reader = Some(reader);
+            wheel::update_hosted_room(&ctx, reader, id, self.wheel_room(self.max_offset(view), rtl));
+        }
         self.view_offset = self.offset;
+    }
+
+    /// The room the offset leaves on each axis between zero and `max`, as wheel scroll (`WheelRoom`).
+    fn wheel_room(&self, max: ScrollPos, rtl: bool) -> WheelRoom {
+        let before = Vec2::new(self.offset.x as f32, self.offset.y as f32);
+        let after = Vec2::new((max.x - self.offset.x) as f32, (max.y - self.offset.y) as f32);
+        // A positive wheel moves the offset back on y, and on x in left-to-right flow.
+        let (positive, negative) = if rtl { (Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { (before, after) };
+        WheelRoom::new(positive, negative)
     }
 
     /// Step 13 of a body, without the component: what `updated` does for every container type, kept out of the

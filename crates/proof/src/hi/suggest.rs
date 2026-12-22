@@ -9,9 +9,30 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
     suggest_in(&super::dictionary(), word, max)
 }
 
-/// [`suggest`] against a given dictionary.
+/// [`suggest`] against a given dictionary. A word with a vowel letter typed in parts (`अ` + `ा`
+/// for `आ`) is corrected as it should be typed ([`crate::vowel_letters`]), since the dictionary
+/// spells its words so; that spelling comes first (as the dictionary shows its words, with its
+/// nukta letters spelled as the dictionary lists them) when the dictionary has it and the word is
+/// one the ranking takes (one word, not too long). The word as typed is never offered.
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
-    crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT)
+    // The shared search trims its input, so the typed word is left out as trimmed.
+    let word = word.trim();
+    let Some(fixed) = crate::vowel_letters::compose(word, crate::vowel_letters::DEVANAGARI) else {
+        return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
+    };
+    if max == 0 {
+        return Vec::new();
+    }
+    let variant = crate::devanagari::nukta_variant as fn(&str) -> Option<String>;
+    let mut out: Vec<String> = crate::vowel_letters::fixed_suggestion(d, word, &fixed, Some(variant)).into_iter().collect();
+    // The shared search leaves out its own input, not the word as typed, which OCONV can give
+    // back, so it is asked for one more.
+    for s in crate::affix_suggest::suggest_in(d, &fixed, max.saturating_add(1), &Tuning::DEFAULT) {
+        if out.len() < max && s != word && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -43,6 +64,31 @@ mod tests {
             assert!(!res.contains(&"zqप्रतिबंधित".to_string()), "{word}: {res:?}");
             assert!(res.iter().all(|s| !s.is_empty() && crate::hi::is_correct(s)), "{word}: {res:?}");
         }
+    }
+
+    #[test]
+    fn vowel_letters_typed_in_parts_are_ranked_as_typed_right() {
+        // A second slip is still corrected; with none, the word typed right comes first.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "2\nआज\nआजकल\n", &[]).unwrap();
+        assert!(suggest_in(&d, "अाजकलल", 8).contains(&"आजकल".into()));
+        assert_eq!(suggest_in(&d, "अाज", 8).first().map(String::as_str), Some("आज"));
+        assert!(suggest_in(&d, "अाज", 0).is_empty());
+        // A dictionary that lists the nukta letter precomposed gets its own spelling first.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nआ\u{095B}ाद\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "अाज\u{093C}ाद", 8).first().map(String::as_str), Some("आ\u{095B}ाद"));
+        // Shown as the dictionary shows its words (OCONV); never the input, and then it takes no
+        // slot: two asked for, two given.
+        let d = AffixDict::from_hunspell("SET UTF-8\nOCONV 1\nOCONV आ X\n", "1\nआज\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "अाज", 8).first().map(String::as_str), Some("Xज"));
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 2\nREP आज औज\nREP आज एज\nOCONV 1\nOCONV औ अा\n", "3\nआज\nऔज\nएज\n", &[]).unwrap();
+        let s = suggest_in(&d, "अाज", 2);
+        assert_eq!(s, ["आज", "एज"]);
+        // Not a word kept from suggestions (NOSUGGEST), through another case of it either.
+        let d = AffixDict::from_hunspell("SET UTF-8\nNOSUGGEST N\n", "2\nxआ\nXआ/N\n", &[]).unwrap();
+        assert!(!suggest_in(&d, "Xअा", 8).contains(&"Xआ".into()));
+        // Only for one word.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nआज घर\n", &[]).unwrap();
+        assert!(suggest_in(&d, "अाज घर", 8).is_empty());
     }
 
     /// A NOSUGGEST stem stays correct spelling, but the Hindi collector never offers it or any

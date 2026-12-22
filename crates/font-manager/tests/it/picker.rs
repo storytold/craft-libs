@@ -2586,6 +2586,24 @@ fn the_sample_text_dropdown_shows_without_bound_filters() {
     assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
 }
 
+#[trial]
+fn explicitly_picking_the_fallback_sample_replaces_an_unavailable_key() {
+    let mut initial = FontPickerSettings::default();
+    initial.sample_text = Some("gone".to_owned());
+    let settings = Rc::new(RefCell::new(initial));
+    let mut fx = sample_texts_rig(Rc::clone(&settings), true);
+    assert!(fx.by_label("Inter: Hello").is_some(), "the first offered sample is shown");
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("gone"), "opening preserves the unavailable choice");
+
+    let dropdown = fx.by_label("Sample Text").expect("sample text dropdown");
+    fx.click(&dropdown).settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("gone"), "opening the dropdown still preserves the choice");
+    let fallback = fx.by_label("Selected Text").expect("first offered sample");
+    fx.click(&fallback).settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("selection"), "an explicit pick replaces the unavailable key");
+    assert!(fx.by_label("Inter: Hello").is_some(), "the preview remains the chosen sample");
+}
+
 /// The repository's Noto Sans CJK SC subset (CFF): its line (hhea 1160/-288) is taller than Inter's.
 const CJK_SUBSET: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
 

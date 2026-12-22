@@ -1,7 +1,7 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
 //! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
-//! (the `display` module), and the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`). Windows
-//! only; the crate is empty elsewhere.
+//! (the `display` module), the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`), and the
+//! owner and access list of files (`security`). Windows only; the crate is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.
@@ -18,6 +18,7 @@ use winsafe::{self as w, co, msg};
 pub mod display;
 pub mod keyboard;
 pub mod pointer_hooks;
+pub mod security;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
