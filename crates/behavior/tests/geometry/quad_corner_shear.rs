@@ -26,20 +26,40 @@ fn moved_corners(state: &BoxState, by: Vec2) -> [bool; 4] {
     })
 }
 
-/// The corner takes its neighbour on the top or bottom edge along, so the box stays a parallelogram; the reference
-/// point keeps its place in it.
+/// The side the drag mostly follows goes with the corner, so the box stays a parallelogram; the reference point keeps
+/// its place in it. Measured in the reference application on this box: (100, 50), (30, 100) and (60, 80) from the top
+/// left, (80, -20) and (-20, -80) from the bottom right.
 #[test]
 fn a_cmd_corner_drag_shears_a_box_that_refuses_distorting() {
-    let by = Vec2::new(40.0, 20.0);
-    for (corner, edge) in
-        [(0, [true, true, false, false]), (1, [true, true, false, false]), (2, [false, false, true, true]), (3, [false, false, true, true])]
-    {
+    let [top, right, bottom, left] = [[true, true, false, false], [false, true, true, false], [false, false, true, true], [true, false, false, true]];
+    for (corner, by, side) in [
+        (0, (100.0, 50.0), top),
+        (0, (30.0, 100.0), left),
+        (0, (60.0, 80.0), left),
+        (1, (-60.0, 20.0), top),
+        (1, (20.0, -60.0), right),
+        (2, (80.0, -20.0), bottom),
+        (2, (-20.0, -80.0), right),
+        (3, (60.0, 20.0), bottom),
+        (3, (20.0, 60.0), left),
+    ] {
+        let by = Vec2::from(by);
         let state = dragged(corner, by, Mods::CMD, &shearing());
-        assert_eq!(moved_corners(&state, by), edge, "corner {corner}");
-        assert!(state.is_parallelogram(), "corner {corner}");
+        assert_eq!(moved_corners(&state, by), side, "corner {corner} by {by:?}");
+        assert!(state.is_parallelogram(), "corner {corner} by {by:?}");
         let centre: Point = state.quad[0].midpoint(state.quad[2]);
-        assert!((state.pivot - centre).hypot() < 1e-6, "corner {corner}: the reference point stays central");
+        assert!((state.pivot - centre).hypot() < 1e-6, "corner {corner} by {by:?}: the reference point stays central");
     }
+}
+
+/// The sides are the box's own: turned by 30°, a drag down the page runs mostly along its top side (measured).
+#[test]
+fn a_turned_box_picks_the_side_in_its_own_frame() {
+    let start = start().turned_about_pivot(30_f64.to_radians());
+    let by = Vec2::new(40.0, 80.0);
+    let state = drag(&start, &start, BoxPart::Corner(0), start.quad[0], start.quad[0] + by, Mods::CMD, &shearing());
+    let went: [f64; 4] = std::array::from_fn(|k| (state.quad[k] - start.quad[k]).hypot());
+    assert!(went[0] > 1.0 && went[1] > 1.0 && went[2] < 1e-9 && went[3] < 1e-9, "the top side moves alone: {went:?}");
 }
 
 /// Everything else keeps its drag: other keys, content that distorts, content that does not skew, Scale mode, and a box

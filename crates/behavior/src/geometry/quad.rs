@@ -124,8 +124,8 @@ pub struct BoxAllow {
     pub distort: bool,
     /// Warping is allowed.
     pub warp: bool,
-    /// Where distorting is refused, ⌘ on a corner in Free Transform shears: the corner and its neighbour on the top or
-    /// bottom edge move together. Off, that drag scales, as a box shown only while ⌘ is held needs.
+    /// Where distorting is refused, ⌘ on a corner in Free Transform shears: the whole side the drag mostly follows moves
+    /// with the corner. Off, that drag scales, as a box shown only while ⌘ is held needs.
     pub corner_shear: bool,
 }
 
@@ -482,17 +482,8 @@ fn apply_mode_drag(g: &Gesture, p: Point, rules: &BoxRules, mut mods: Mods) -> B
         // A corner moves alone along one of its two edges, whichever the drag mostly follows; ⌥
         // moves the opposite corner the other way.
         (BoxDrag::SlideCorner, BoxPart::Corner(i)) => {
-            let (i, d, q0) = (usize::from(i), p - g.start, g.quad0);
-            let along = |j: usize| {
-                let e = q0[i] - q0[j];
-                let l = e.hypot();
-                let u = if l > 0.0 { e / l } else { Vec2::ZERO };
-                u * d.dot(u)
-            };
-            // The neighbour along the top or bottom edge, and along the left or right one.
-            let (hn, vn) = ([1, 0, 3, 2][i], [3, 2, 1, 0][i]);
-            let (h, v) = (along(hn), along(vn));
-            let (m, partner) = if h.hypot() >= v.hypot() { (h, hn) } else { (v, vn) };
+            let (i, q0) = (usize::from(i), g.quad0);
+            let (partner, m) = followed_side(&q0, i, p - g.start);
             let moved: &[usize] = if parallel { &[i, partner] } else { &[i] };
             let mut q = q0;
             for (k, corner) in q.iter_mut().enumerate() {
@@ -521,6 +512,21 @@ fn apply_mode_drag(g: &Gesture, p: Point, rules: &BoxRules, mut mods: Mods) -> B
         }
         _ => apply_drag(g, p, mode_mods(mode, g.part, mods), rules),
     }
+}
+
+/// Which of corner `i`'s two sides the drag `d` mostly follows: the corner at that side's other end, and the drag's run
+/// along the side. A tie follows the top or bottom side.
+fn followed_side(quad: &[Point; 4], i: usize, d: Vec2) -> (usize, Vec2) {
+    let along = |j: usize| {
+        let e = quad[i] - quad[j];
+        let l = e.hypot();
+        let u = if l > 0.0 { e / l } else { Vec2::ZERO };
+        u * d.dot(u)
+    };
+    // The neighbour along the top or bottom side, and along the left or right one.
+    let (hn, vn) = ([1, 0, 3, 2][i], [3, 2, 1, 0][i]);
+    let (h, v) = (along(hn), along(vn));
+    if h.hypot() >= v.hypot() { (hn, h) } else { (vn, v) }
 }
 
 fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
@@ -567,12 +573,13 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
             BoxState { quad, pivot: carry_pivot(q0, quad, c) }
         }
         BoxPart::Corner(i) if rules.shears_corner(mods) => {
-            // The corner follows the pointer and its neighbour on the top or bottom edge goes along, so the box stays a
-            // parallelogram: a skew and a scale about the opposite edge.
+            // The corner follows the pointer and the side the drag mostly follows goes along whole, so the box stays a
+            // parallelogram: a skew and a scale about the opposite side.
             let i = usize::from(i) % 4;
+            let (partner, _) = followed_side(&q0, i, d);
             let mut quad = q0;
             quad[i] += d;
-            quad[[1, 0, 3, 2][i]] += d;
+            quad[partner] += d;
             BoxState { quad, pivot: carry_pivot(q0, quad, c) }
         }
         BoxPart::Corner(i) if mods.cmd => {
