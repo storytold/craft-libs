@@ -303,8 +303,9 @@ impl Reader<'_> {
         }
     }
 
-    /// At a paragraph end, open fields can't keep buffering: emit them (empty result) and
-    /// let the rest of their result flow as ordinary text.
+    /// At a paragraph end, or at a marker after a full result, open fields can't keep
+    /// buffering: emit them (empty result) and let the rest of their result flow as ordinary
+    /// text.
     pub(super) fn spill_fields(&mut self, sc: &mut StoryCtx, pb: &mut PB) {
         for f in sc.fields.iter_mut() {
             if f.spilled || f.range {

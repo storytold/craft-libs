@@ -43,6 +43,8 @@ const MAX_VML_GROUP_DEPTH: usize = 8;
 const MAX_INSTR: usize = 2 * 1024 * 1024;
 /// Longest legacy form field definition (`w:ffData`) we keep.
 const MAX_FORM: usize = 64 * 1024;
+/// Most pieces of a field's result we hold back until its end.
+const MAX_RESULT: usize = 100_000;
 
 /// Inherited run context (from `w:hyperlink`, `w:ins`, `w:del` wrappers).
 #[derive(Clone, Default)]
