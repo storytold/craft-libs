@@ -188,7 +188,10 @@ pub struct PasteboardStyle {
     /// A page name in the muted ink, and in the normal ink for the active artboard.
     name: StyleColor,
     name_active: StyleColor,
-    /// A page name on a pasteboard colour the canvas sets, where the inks above are too close to it.
+    /// The same two inks moved to read on the surround.
+    name_on_surround: StyleColor,
+    name_active_on_surround: StyleColor,
+    /// A page name on a pasteboard colour the canvas sets, where `name` and `name_active` are too close to it.
     name_white: StyleColor,
     name_black: StyleColor,
     /// The least contrast of a page name against the pasteboard.
@@ -370,12 +373,15 @@ fn name_run<'n>(name: &'n str, color: StyleColor) -> TextRun<'n> {
     TextRun::new(name).role(TypeRole::Caption).color(color)
 }
 
-/// The ink of a page name on the pasteboard: the style's, which reads on the theme's surround. On a colour the canvas
-/// sets (`fill`) it gives way to white or black where it does not read.
+/// The ink of a page name on the pasteboard. On the theme's surround it is the style's ink for it. On a colour the canvas
+/// sets (`fill`) it is the theme's own ink, or white or black where that does not read.
 fn name_color(style: &PasteboardStyle, active: Option<bool>, fill: Option<DataColor>) -> StyleColor {
-    let ink = if active == Some(true) { style.name_active } else { style.name };
-    let Some(fill) = fill else { return ink };
-    let contrast = |ink: StyleColor| craft_theme::contrast_ratio(Rgba(ink.egui().to_array()), Rgba(fill.0.to_array()));
+    let active = active == Some(true);
+    let Some(fill) = fill else { return if active { style.name_active_on_surround } else { style.name_on_surround } };
+    // A fill that lets something through is judged as it looks over the surround's colour.
+    let ground = Rgba(style.surround.fill.blend(fill.0).to_array());
+    let contrast = |ink: StyleColor| craft_theme::contrast_ratio(Rgba(ink.egui().to_array()), ground);
+    let ink = if active { style.name_active } else { style.name };
     if contrast(ink) >= style.name_contrast {
         ink
     } else if contrast(style.name_white) >= contrast(style.name_black) {
@@ -455,8 +461,10 @@ impl Component for Pasteboard<'_> {
             outline: cx.color(color.line.border),
             active_edge: cx.color(color.accent.indicator),
             edge: tokens.stroke.thin,
-            name: cx.color(craft_theme::ensure_contrast(color.text.muted, ground, least)),
-            name_active: cx.color(name_active),
+            name: cx.color(color.text.muted),
+            name_active: cx.color(color.text.normal),
+            name_on_surround: cx.color(craft_theme::ensure_contrast(color.text.muted, ground, least)),
+            name_active_on_surround: cx.color(name_active),
             name_white: cx.color(Rgba::WHITE),
             name_black: cx.color(Rgba::BLACK),
             name_contrast: least,
