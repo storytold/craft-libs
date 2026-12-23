@@ -887,6 +887,18 @@ even when the embedding binary disables defaults.
 - Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
   above the row, which handed them to the layer above when it took them.
 
+### craft-layers: the app rules on where a layer move lands
+
+- New `LayerTree::accepts_layer_move(movement)`, given the `LayerMove` a drop of layers would report: the target layer
+  and the side of it. Its default takes every move, so existing apps are unchanged. `accepts_drop` gets a position among
+  the displayed rows, which counts open groups' layers and effects rows; an app that keeps a layer in place, such as a
+  Background at the bottom, asks here instead. A refused move shows no marker and no canvas preview and reports no drop;
+  the stacking commands (`LayersPanelCommands::event`) make none either (storytold/photocraft#27083).
+- The stacking commands name a place as a drag does (`LayerMove`): `Into` a group at its first slot, `After` a
+  layer whose effects or Smart Filter rows show above the place, else `Before` the next sibling, else `After` the last
+  one. They used to report `After` the layer passed on the way down.
+- `LayerPosition` is `PlainData`.
+
 ### craft-layers: an app's hint on a layer row's lock
 
 - New `LayerInfo::lock_hint`, `None` by default, so existing rows are unchanged. With a text, the row's lock indicator

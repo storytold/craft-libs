@@ -8,8 +8,10 @@ use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionCh
 use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, sub_row};
+use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{
-    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
+    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, LayersPanelCommands, MaskMove,
+    MenuTarget,
 };
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
@@ -161,6 +163,151 @@ fn a_mask_thumbnail_dropped_on_another_layer_moves_the_mask_there() {
     assert_eq!(mask_drops(&seen), [MaskMove::new(MASKED, LayerPart::LayerMask, 4, true)], "Alt copies");
     drag_onto(&mut fixture, from, "Levels 1");
     assert_eq!(mask_drops(&seen), [], "Levels 1 has a layer mask already");
+}
+
+/// The same named slot is legal with the group's children open or closed.
+#[trial]
+fn a_host_rule_applies_to_the_resolved_layer_move() {
+    for expanded in [false, true] {
+        let mut tree = FakeLayers::sample();
+        tree.layers[0].open = expanded;
+        tree.keep_background_at_bottom = true;
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let preview = Rc::new(RefCell::new(None));
+        let pending = Rc::clone(&preview);
+        let mut settings = LayersSettings::default();
+        settings.options.preview_on_canvas_when_reordering = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let out = LayersPanel::new(&tree).settings(&settings).show(ui);
+            *pending.borrow_mut() = out.drop_preview;
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        let from = node(&fixture, "Title").center();
+        let background = node(&fixture, "Background").rect;
+        let x = background.center().x;
+        let above = Pos2::new(x, background.top() + 1.0);
+        let below = Pos2::new(x, background.bottom() - 1.0);
+        let expected = LayerMove::new(vec![4], 9, LayerPosition::Before, false);
+        let drops = || {
+            seen.borrow_mut()
+                .drain(..)
+                .filter_map(|event| match event {
+                    LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. }) => Some(movement),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        fixture.drag_hold_at(from, below - from).idle(2);
+        assert_eq!(craft_ui::runtime::drag::mark(fixture.ctx()), None, "the refused destination has no hover marker");
+        assert!(preview.borrow().is_none(), "the refused destination has no preview");
+        fixture.release_at(below).idle(2);
+        assert!(drops().is_empty(), "the refused destination emits no move");
+        fixture.drag_hold_at(from, above - from).idle(2);
+        assert!(craft_ui::runtime::drag::mark(fixture.ctx()).is_some(), "the accepted destination has a hover marker");
+        assert_eq!(preview.borrow().as_ref(), Some(&expected));
+        fixture.release_at(above).idle(2);
+        assert_eq!(drops(), [expected]);
+    }
+}
+
+/// The stacking commands move no layer to a place the host refuses, and still move it elsewhere.
+#[trial]
+fn a_host_rule_applies_to_the_stacking_commands() {
+    let mut tree = FakeLayers::sample();
+    tree.keep_background_at_bottom = true;
+    tree.selection.layers = vec![8];
+    for command in [LayersPanelCommands::MoveDown, LayersPanelCommands::MoveToBottom] {
+        assert!(command.event(&tree, "Move").is_none(), "{command:?} would land below the Background");
+    }
+    assert!(LayersPanelCommands::MoveUp.event(&tree, "Move").is_some(), "a place above the Background is taken");
+
+    // A place the host names as a drag reports it is refused to a command that reaches it from the other side.
+    tree.selection.layers = vec![7];
+    assert!(LayersPanelCommands::MoveDown.event(&tree, "Move").is_some());
+    tree.refused_layer_move = Some((9, LayerPosition::Before));
+    assert!(LayersPanelCommands::MoveDown.event(&tree, "Move").is_none(), "right above the Background is refused");
+}
+
+/// A stacking command names a place as a drag there does: into a group at its first slot, after a layer whose effects or
+/// Smart Filter rows show above the place, else before the next sibling, else after the last one.
+#[trial]
+fn stacking_commands_name_a_place_as_a_drag_does() {
+    let place = |sub_rows: bool, layer: u32, command: LayersPanelCommands| {
+        let mut tree = FakeLayers::sample();
+        for shown in &mut tree.layers {
+            shown.effects_open = sub_rows;
+        }
+        tree.selection.layers = vec![layer];
+        match command.event(&tree, "Move") {
+            Some(LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. })) => Some((movement.target, movement.position)),
+            _ => None,
+        }
+    };
+    use LayersPanelCommands::{MoveDown, MoveToTop, MoveUp};
+    for sub_rows in [false, true] {
+        assert_eq!(place(sub_rows, 3, MoveUp), Some((1, LayerPosition::Into)));
+        assert_eq!(place(sub_rows, 3, MoveToTop), Some((1, LayerPosition::Into)));
+        assert_eq!(place(sub_rows, 7, MoveDown), Some((9, LayerPosition::Before)));
+        assert_eq!(place(sub_rows, 8, MoveDown), Some((9, LayerPosition::After)));
+    }
+    // Between "Smart Object" and "Styled", and between "Styled" and "Hidden", with and without their sub-rows.
+    assert_eq!(place(false, 8, MoveUp), Some((7, LayerPosition::Before)));
+    assert_eq!(place(true, 8, MoveUp), Some((6, LayerPosition::After)));
+    assert_eq!(place(false, 6, MoveDown), Some((8, LayerPosition::Before)));
+    assert_eq!(place(true, 6, MoveDown), Some((7, LayerPosition::After)));
+
+    // Open effects with nothing to list show no row.
+    let mut tree = FakeLayers::sample();
+    tree.layers[6].effects = Some(SubRows::headless(Vec::new()));
+    tree.layers[6].effects_open = true;
+    tree.selection.layers = vec![6];
+    tree.refused_layer_move = Some((8, LayerPosition::Before));
+    assert!(MoveDown.event(&tree, "Move").is_none(), "the place is before the next layer, which is refused");
+}
+
+#[trial]
+fn the_expanded_group_hover_checks_the_same_destination_as_the_drop() {
+    for allow_into in [true, false] {
+        let mut tree = FakeLayers::sample();
+        tree.refused_layer_move = Some(if allow_into { (2, LayerPosition::Before) } else { (1, LayerPosition::Into) });
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let preview = Rc::new(RefCell::new(None));
+        let pending = Rc::clone(&preview);
+        let mut settings = LayersSettings::default();
+        settings.options.preview_on_canvas_when_reordering = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let out = LayersPanel::new(&tree).settings(&settings).show(ui);
+            *pending.borrow_mut() = out.drop_preview;
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        let from = node(&fixture, "Title").center();
+        let group = node(&fixture, "Group 1").center();
+        let expected = allow_into.then(|| LayerMove::new(vec![4], 1, LayerPosition::Into, false));
+        fixture.drag_hold_at(from, group - from).idle(2);
+        let mark = craft_ui::runtime::drag::mark(fixture.ctx());
+        if allow_into {
+            assert!(matches!(mark, Some(craft_ui::runtime::drag::DropMark::Into(_))));
+        } else {
+            assert_eq!(mark, None);
+        }
+        assert_eq!(*preview.borrow(), expected);
+        fixture.release_at(group).idle(2);
+        let drops = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. }) => Some(movement),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(drops, expected.into_iter().collect::<Vec<_>>());
+    }
 }
 
 /// The mask releases among the events reported since the last call: the layer, the mask and the row's layer, with
