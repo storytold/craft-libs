@@ -393,10 +393,14 @@ fn the_listed_about_is_a_wide_dialog() {
 #[trial]
 fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
     let width = |tab: AboutTab| {
+        let licenses = [AboutLicense::new("MIT License", "Permission is hereby granted")];
         let mut fixture = Fixture::new(move |ui| {
-            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Column).tab(Bind::given(tab)).show(ui);
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Column).licenses(&licenses).tab(Bind::given(tab)).show(ui);
         });
         fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        if tab == AboutTab::Licenses {
+            assert!(fixture.texts().iter().any(|run| run.text.contains("Permission is hereby granted")), "Licenses tab renders license text");
+        }
         fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
     };
     let about = width(AboutTab::About);
@@ -410,10 +414,14 @@ fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
 #[trial]
 fn the_centred_abouts_credit_tabs_are_wider_than_its_about_tab() {
     let width = |tab: AboutTab| {
+        let licenses = [AboutLicense::new("MIT License", "Permission is hereby granted")];
         let mut fixture = Fixture::new(move |ui| {
-            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Centred).tab(Bind::given(tab)).show(ui);
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Centred).licenses(&licenses).tab(Bind::given(tab)).show(ui);
         });
         fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        if tab == AboutTab::Licenses {
+            assert!(fixture.texts().iter().any(|run| run.text.contains("Permission is hereby granted")), "Licenses tab renders license text");
+        }
         fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
     };
     let about = width(AboutTab::About);
