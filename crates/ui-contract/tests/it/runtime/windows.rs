@@ -2561,6 +2561,24 @@ fn a_tool_window_in_a_palettes_popover_stands_above_it_on_return() {
     assert!(bed.windows.in_front(tool, bed.popup), "the tool window stands above the popover it is shown from");
 }
 
+/// A popover and the tool window in its body, opened in the frame their palette comes back up, come up once: the tool
+/// window opens at the level its popover opens at.
+#[trial]
+fn a_tool_window_that_opens_with_its_popover_as_the_user_returns_comes_up_once() {
+    let bed = PaletteLayer::with_the_layer_closed(Os::Linux, WindowSpec::tool(), Overlay::popover());
+    bed.inner_tool.set(true);
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.palette);
+    bed.frame(vec![]);
+    bed.open.set(true);
+    let level = |out: Out| out.builders.into_iter().find(|(_, b)| b.title.as_deref() == Some("inner tool")).map(|(_, b)| b.window_level);
+    let mut levels: Vec<_> = (0..PAST_THE_WAIT).filter_map(|_| level(bed.frame(vec![]))).collect();
+    levels.dedup();
+    let (below, top) = (Some(egui::WindowLevel::AlwaysOnBottom), Some(egui::WindowLevel::AlwaysOnTop));
+    assert_eq!(levels, [below, top], "the tool window opens low with its popover and comes up once");
+}
+
 /// A tool window that opens together with the popover around it stands above the active app from the start, also when
 /// that frame runs its pass twice.
 #[trial]
@@ -5092,6 +5110,57 @@ fn a_tool_palette_moved_to_a_windowless_root_drops_while_the_app_is_inactive() {
     let inactive = settled(ViewportId::from_hash_of("no window"));
     let builder = builder_titled(&inactive, "tool").1;
     assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnBottom), "the inactive app's unowned palette goes to the bottom");
+}
+
+/// On Windows, a palette that moves from a document window to a windowless root loses its OS owner, and no longer owns
+/// the window of its open popover: the popover changes its level with the palette from then on.
+#[trial]
+fn a_popover_follows_its_palette_that_moves_to_a_windowless_root() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())).windowless_root());
+    let (open, closed) = (Cell::new(false), RefCell::default());
+    let tool = egui::Id::unique("tool");
+    let show_tool = |ui: &mut egui::Ui| {
+        Palette::new("tool", Some(WindowSpec::tool())).id(tool).show(ui, |ui, _| {
+            let mut shown = open.get();
+            let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::popover())));
+            let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut shown)), closed: &closed };
+            layer.id_salt("layer").show(ui, |_, _| {});
+            open.set(shown);
+        });
+    };
+    let frame = |from_document: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("doc", Some(WindowSpec::document())).show(ui, |ui, _| {
+                if from_document {
+                    show_tool(ui);
+                }
+            });
+            if !from_document {
+                show_tool(ui);
+            }
+        })
+    };
+    windows.child_info(focus(false));
+    let first = after_frames(3, || frame(true));
+    let (palette, doc) = (builder_titled(&first, "tool").0, builder_titled(&first, "doc").0);
+    windows.focus(palette);
+    after_frames(3, || frame(true));
+    open.set(true);
+    let opened = after_frames(3, || frame(true));
+    let popup = opened.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette, doc].contains(id));
+    let popup = popup.expect("the popover shows in a popup window");
+    let settled = |focused, from_document| {
+        windows.focus(focused);
+        let out = after_frames(PAST_THE_WAIT, || frame(from_document));
+        let builder = out.builders.iter().find(|(id, _)| *id == popup).map(|(_, builder)| (builder.owner, builder.window_level));
+        builder.expect("the popover stays open")
+    };
+    assert_eq!(settled(popup, true), (Some(palette), Some(egui::WindowLevel::Normal)), "the owned palette owns the popover's window");
+    // A window that lost its owner names itself.
+    assert_eq!(settled(popup, false), (Some(popup), Some(egui::WindowLevel::AlwaysOnTop)), "the moved palette owns it no more");
+    let away = settled(ViewportId::from_hash_of("another app"), false);
+    assert_eq!(away, (Some(popup), Some(egui::WindowLevel::AlwaysOnBottom)), "the popover goes behind the other app with its palette");
 }
 
 /// A windowless root's focus goes back to the document window that had it last, which is resolved when the palette is

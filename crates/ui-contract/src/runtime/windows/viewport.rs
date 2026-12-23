@@ -110,7 +110,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     let (standing, owned, builder_owner) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
-        record.owned = (record.owned && spec.kind != WindowKind::Document) || owned_by_opener(spec, level, opener_has_window);
+        // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open.
+        let popup = record.opener.is_some() && !record.lifted;
+        let stays = record.owned && spec.kind != WindowKind::Document && !popup;
+        record.owned = stays || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
@@ -141,6 +144,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // A popup that waits for its opener keeps the level it has, which a modal may have lowered.
         let behind = away != state.away && record.stood_away.is_some_and(|(stood, _)| stood == away);
         let kept = record.stood_at.filter(|_| behind);
+        // Known before the body runs, so a window that opens from the body in this pass opens at the same level.
+        record.stood_away.get_or_insert((away, None));
         (Standing { level: kept.unwrap_or(standing.level), ..standing }, record.owned, builder_owner)
     });
     let app = app_id(ctx);
@@ -350,10 +355,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
-        record.stood_away = match record.stood_away {
-            Some((stood, _)) if stood != away => Some((away, Some(frame))),
-            kept => kept.or(Some((away, None))),
-        };
+        if record.stood_away.is_some_and(|(stood, _)| stood != away) {
+            record.stood_away = Some((away, Some(frame)));
+        }
         let before = record.in_front_since;
         record.in_front_since = match before {
             _ if hidden || waiting_to_reveal => None,

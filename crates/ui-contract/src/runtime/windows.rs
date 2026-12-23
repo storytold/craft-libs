@@ -214,7 +214,8 @@ pub(crate) struct Record {
     /// The viewport that opened this window.
     owner: Option<ViewportId>,
     /// Whether the builder names the current opener as its owner (`spec::owned_by_opener`). Once true, this stays
-    /// true until the viewport closes or becomes a document, even if the current opener is a windowless root.
+    /// true until the viewport closes or becomes a document, even if the current opener is a windowless root. A popup
+    /// window is the exception: its host decides it in each pass.
     owned: bool,
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,

@@ -96,7 +96,8 @@ impl WindowLevel {
 /// Whether the builder starts naming the opener as its owner. A dialog always names its opener. A tool window at the
 /// palette level without a taskbar entry names its opener when `spec` requests ownership ([`WindowSpec::owned`]) and
 /// `opener_has_window` is true. Once a mount qualifies, its builder names the current opener until the mount closes or
-/// becomes a document. A document has no OS owner. Windows keeps an owned window above its owner and minimizes it with it.
+/// becomes a document. A popup window's builder names its opener only while the popup qualifies. A document has no OS
+/// owner. Windows keeps an owned window above its owner and minimizes it with it.
 pub(super) fn owned_by_opener(spec: &WindowSpec, level: WindowLevel, opener_has_window: bool) -> bool {
     spec.kind == WindowKind::Dialog
         || (opener_has_window && spec.owned && spec.kind == WindowKind::Tool && level == WindowLevel::Palette && !spec.taskbar)
