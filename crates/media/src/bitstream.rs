@@ -3,7 +3,8 @@
 //! - [`BitReader`]: MSB-first reader with Exp-Golomb (`ue(v)`, `se(v)`), as used by H.264/HEVC/AV1 headers.
 //! - [`BitWriter`]: the matching writer (for encoders and header rewriting).
 //! - [`unescape_rbsp`] / [`escape_rbsp`]: remove/insert H.264/HEVC emulation-prevention bytes.
-//! - [`annexb_nals`] / [`length_prefixed_nals`]: split Annex-B byte streams and AVCC/HVCC samples into NAL units.
+//! - [`annexb_nals`] / [`length_prefixed_nals`]: split Annex-B byte streams and AVCC/HVCC samples into NAL units;
+//!   [`length_prefixed_nal_units`] walks a sample's units one at a time instead.
 
 use std::fmt;
 
@@ -398,29 +399,62 @@ pub fn annexb_nals(data: &[u8]) -> Vec<&[u8]> {
 
 /// Split a length-prefixed sample (AVCC/HVCC, `length_size` 1 to 4 bytes) into NAL units.
 /// Any other `length_size` returns [`BitError::InvalidNalLengthSize`], even for empty data.
+///
+/// The list costs 16 bytes a unit (8 on 32-bit targets) where an empty unit costs the sample
+/// only its prefix; [`length_prefixed_nal_units`] walks the same units without listing them.
 pub fn length_prefixed_nals(data: &[u8], length_size: usize) -> Result<Vec<&[u8]>> {
-    if !(1..=4).contains(&length_size) {
-        return Err(BitError::InvalidNalLengthSize);
-    }
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < data.len() {
-        if length_size > data.len() - i {
-            return Err(BitError::Eof);
-        }
-        let mut len = 0usize;
-        for k in 0..length_size {
-            len = (len << 8) | data[i + k] as usize;
-        }
-        i += length_size;
-        if len > data.len() - i {
-            return Err(BitError::Eof);
-        }
-        out.push(&data[i..i + len]);
-        i += len;
-    }
-    Ok(out)
+    length_prefixed_nal_units(data, length_size).collect()
 }
+
+/// Walk the NAL units of a length-prefixed sample (AVCC/HVCC: each unit behind its big-endian
+/// length in `length_size` bytes) one at a time, empty units included, holding none of them.
+///
+/// A `length_size` outside 1 to 4 yields [`BitError::InvalidNalLengthSize`] before any unit, even
+/// for empty data. A prefix or a unit that runs past the end of `data` yields [`BitError::Eof`]
+/// after the units before it. The walk ends after an error.
+pub fn length_prefixed_nal_units(data: &[u8], length_size: usize) -> LengthPrefixedNalUnits<'_> {
+    let invalid_size = (!(1..=4).contains(&length_size)).then_some(BitError::InvalidNalLengthSize);
+    LengthPrefixedNalUnits { rest: data, length_size, invalid_size }
+}
+
+/// The NAL units of a length-prefixed sample, one at a time (see [`length_prefixed_nal_units`]).
+#[derive(Clone, Debug)]
+pub struct LengthPrefixedNalUnits<'a> {
+    /// The bytes not walked yet; an error empties it, which ends the walk.
+    rest: &'a [u8],
+    length_size: usize,
+    /// The error for a `length_size` outside 1 to 4, until the walk reports it.
+    invalid_size: Option<BitError>,
+}
+
+impl<'a> LengthPrefixedNalUnits<'a> {
+    /// Take the next unit off `rest`, which must not be empty.
+    fn take_unit(&mut self) -> Result<&'a [u8]> {
+        let (prefix, after) = self.rest.split_at_checked(self.length_size).ok_or(BitError::Eof)?;
+        let len = prefix.iter().fold(0usize, |len, &byte| (len << 8) | usize::from(byte));
+        let (unit, rest) = after.split_at_checked(len).ok_or(BitError::Eof)?;
+        self.rest = rest;
+        Ok(unit)
+    }
+}
+
+impl<'a> Iterator for LengthPrefixedNalUnits<'a> {
+    type Item = Result<&'a [u8]>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let unit = match self.invalid_size.take() {
+            Some(error) => Err(error),
+            None if self.rest.is_empty() => return None,
+            None => self.take_unit(),
+        };
+        if unit.is_err() {
+            self.rest = &[];
+        }
+        Some(unit)
+    }
+}
+
+impl std::iter::FusedIterator for LengthPrefixedNalUnits<'_> {}
 
 /// CRC-32 (IEEE, reflected) — used by containers (e.g. Matroska CRC-32 elements, PNG).
 pub fn crc32(data: &[u8]) -> u32 {

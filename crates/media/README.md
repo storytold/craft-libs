@@ -142,6 +142,9 @@ Other differences:
 - `unescape_rbsp` / `escape_rbsp`: remove or insert H.264/HEVC emulation-prevention bytes.
 - `annexb_nals` / `length_prefixed_nals`: split Annex-B byte streams and AVCC/HVCC samples into
   NAL units.
+- `length_prefixed_nal_units`: walk an AVCC/HVCC sample's NAL units one at a time, by the rules of
+  `length_prefixed_nals`, without a list of them. A damaged sample of empty units (a run of zeros)
+  makes that list up to 16 times the sample's size.
 - `crc32`: CRC-32 (IEEE), as used by Matroska and PNG.
 
 ## `isobmff`
@@ -701,7 +704,7 @@ hold.
 as stored. For H.264 and HEVC, `Stream::nal_framing()` says what they are: nothing (parameter sets in
 the chunks), Annex B parameter sets (a file written with global headers) or an `avcC` / `hvcC` record
 (a stream copied from MP4, whose chunks are then length-prefixed by the size it gives;
-`bitstream::length_prefixed_nals` splits them). Uncompressed video
+`bitstream::length_prefixed_nal_units` walks them). Uncompressed video
 is `CodecId::Unknown` with the FourCC in `tag`.
 
 Differences from `filmcraft-avi`: `ByteSource` is `craft_media::ByteSource`; `Error::Io` holds the
