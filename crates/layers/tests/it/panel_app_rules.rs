@@ -146,3 +146,16 @@ fn a_row_without_a_picture_or_a_mask_names_no_target() {
         assert_eq!(said.contains("pixels targeted"), named, "{size:?}, thumbnail {thumbnail}, mask {mask}: {said}");
     }
 }
+
+/// With the lock column on, a locked row has no second lock at its end.
+#[trial]
+fn the_lock_column_replaces_the_lock_at_the_rows_end() {
+    for column in [true, false] {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Plate", LayerKind::Layer);
+        info.locks.all = true;
+        tree.add(None, info, false);
+        let (fixture, _) = rig(tree, move |panel| panel.lock_column(column));
+        assert_eq!((fixture.by_label("Unlock Plate").is_some(), fixture.by_label("Lock Plate").is_some()), (!column, column));
+    }
+}

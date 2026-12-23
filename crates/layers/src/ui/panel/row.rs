@@ -410,7 +410,12 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
-        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
+        let lock = ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name));
+        // The hint tells how to unlock, which the indicator at the row's end says where there is no column.
+        row = row.toggle(match info.lock_hint.as_deref().filter(|hint| info.locks.any() && !hint.is_empty()) {
+            Some(hint) => lock.tooltip(hint.to_owned()),
+            None => lock,
+        });
     }
     row
 }
@@ -624,7 +629,10 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
-    row = lock_indicator(row, words, &info);
+    // The lock column shows the lock already.
+    if !cx.lock_column {
+        row = lock_indicator(row, words, &info);
+    }
     if has_effects_disclosure(&info, cx.effects_parts) {
         let open = cx.tree.sub_rows_open(id, SubRowGroup::Effects);
         let pattern = if open { &words.collapse_effects } else { &words.expand_effects };
