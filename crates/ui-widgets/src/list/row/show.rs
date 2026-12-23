@@ -649,7 +649,7 @@ impl Component for ListRow<'_> {
             let node = access.node(target.part(), if button.is_some() { Role::BUTTON } else { Role::IMAGE });
             node.bounds(rect);
             node.name = Name::Text(named(name, label));
-            node.description = description.as_ref().or_else(|| self.thumb_tip_of(*target)).map(|text| text.as_str().to_owned());
+            node.description = description.as_ref().or_else(|| self.thumb_tip_of(*target)).map(|text| cx.env.resolve(text).as_str().to_owned());
             if let Some(Some(open)) = button {
                 node.expanded(open);
             }
