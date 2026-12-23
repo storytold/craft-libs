@@ -64,9 +64,9 @@ struct MarqueePress {
     last: Point,
     /// The corners the gesture last gave, once it has begun.
     corners: Option<MarqueeRect>,
-    /// Whether the same drag, not held inside the document, has area: a Fixed Ratio box with none by its ratio (a drag
-    /// along one axis) still selects a pixel, as before; one that only the document's edge left with none selects
-    /// nothing.
+    /// Whether a box with no room inside the document selects nothing: the same drag, not held inside the document,
+    /// has area, or its press is outside the document. A Fixed Ratio box with none by its ratio (a drag along one axis)
+    /// from a press inside the document still selects the pixel under the press, as before.
     open: bool,
 }
 
@@ -252,7 +252,9 @@ impl MarqueeTool {
             if stays_inside {
                 // The gesture is at `end` already: following it again without Space only reads the box back.
                 let free = press.gesture.size_to(end, false, constraint).rect();
-                press.open = free.width() > 0.0 && free.height() > 0.0;
+                // A drag along one axis collapses to its press point, which is the pixel under it only inside the
+                // document; from outside, holding it inside would put a pixel at the edge that the press is not on.
+                press.open = (free.width() > 0.0 && free.height() > 0.0) || !canvas.contains(free.origin());
             }
         }
     }

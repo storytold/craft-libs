@@ -425,6 +425,41 @@ fn a_fixed_ratio_drag_along_one_axis_inside_the_document_selects_a_pixel() {
     assert_eq!(events, [commit((20.0, 40.0, 21.0, 41.0), SelectionOperation::Add)]);
 }
 
+/// A 1 : 1 drag along one axis from a press outside the document selects nothing, whichever side it is on: New
+/// deselects, Add and Subtract leave the selection. The canvas shows the document at a quarter of its size in its middle, so a
+/// press can be beside it.
+#[trial]
+fn a_fixed_ratio_drag_along_one_axis_outside_the_document_selects_nothing() {
+    fn quarter_size(room: ScreenRect) -> craft_behavior::CanvasView {
+        craft_behavior::CanvasView::new(room, Point::new(200.0, 150.0), 0.25)
+    }
+    let selected = Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0));
+    let mut marquee = ToolFixture::with_view("Marquee", Owned::new(MarqueeTool::new(MarqueeKind::Rectangle), selected), quarter_size, |_, _| {});
+    marquee.tool_mut().tool().constraint(Constraint::Ratio(1.0, 1.0));
+    marquee.fixture().frame(Vec::new());
+    // The screen point that shows a document point.
+    let screen = |point: (f64, f64)| (point.0 / 4.0 + 50.0, point.1 / 4.0 + 37.5);
+    // The document points of the press and the pointer.
+    for (from, to) in [
+        ((-50.5, 40.5), (-10.5, 40.5)),
+        ((-50.5, -30.5), (-10.5, -30.5)),
+        ((-20.0, 40.5), (-20.0, 80.5)),
+        ((400.0, 40.5), (450.0, 40.5)),
+        ((100.5, 300.0), (140.5, 300.0)),
+    ] {
+        let (from, to) = (screen(from), screen(to));
+        let events = stroke(&mut marquee, from, to, NONE, NONE);
+        assert_eq!(events, [SelectEvent::Deselect], "{from:?} to {to:?}");
+        for mods in [Mods::SHIFT, Mods::ALT] {
+            let events = stroke(&mut marquee, from, to, mods, mods);
+            assert_eq!(events, [], "{from:?} to {to:?} with {mods:?}");
+        }
+    }
+    // The control: the same drag from a press inside the document selects the pixel under the press.
+    let events = stroke(&mut marquee, screen((20.5, 40.5)), screen((60.5, 40.5)), NONE, NONE);
+    assert_eq!(events, [commit((20.0, 40.0, 21.0, 41.0), SelectionOperation::New)]);
+}
+
 /// With a selection, the same drag with Add or Subtract reports nothing, so the selection stays.
 #[trial]
 fn a_fixed_ratio_drag_beside_the_document_keeps_the_selection_with_add_or_subtract() {
