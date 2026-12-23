@@ -162,15 +162,31 @@ impl TransformRow {
     }
 }
 
-/// What each field's running gesture began from, so every value it reports is made from that row and is read against
-/// the start box of that moment: the row and the start box.
+/// What each field's running gesture began from, so every value it reports is made from one row and is read against
+/// the start box of that moment.
 #[derive(Clone, Debug, Default)]
-struct Bases([Option<(GestureId, TransformRow, Rect)>; 7]);
+struct Bases([Option<Base>; 7]);
+
+/// The rows and the start box of a gesture. The rows differ only when a step or the end of another gesture came first in
+/// the pass the gesture began.
+#[derive(Clone, Copy, Debug)]
+struct Base {
+    id: GestureId,
+    /// The row the gesture began from, which its cancel restores.
+    began: TransformRow,
+    /// The row its boxes are made from: the pass's, since a step through 0 leaves a box with no way back.
+    from: TransformRow,
+    /// The row whose value the field was given. The field keeps getting this value: another one would read as the app
+    /// changing it, which cancels the gesture.
+    given: TransformRow,
+    /// The start box.
+    rect: Rect,
+}
 
 impl Bases {
-    /// The row the gesture `id` of `field` began from; `fallback` when it has no record.
-    fn origin(&self, field: TransformField, id: GestureId, fallback: &TransformRow) -> TransformRow {
-        self.0[field as usize].filter(|(of, ..)| *of == id).map_or(*fallback, |(_, row, _)| row)
+    /// The record of the gesture `id` of `field`.
+    fn of(&self, field: TransformField, id: GestureId) -> Option<Base> {
+        self.0[field as usize].filter(|base| base.id == id)
     }
 }
 
@@ -642,17 +658,17 @@ impl Cells<'_> {
     fn field(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, field: TransformField, form: Form) {
         let (side, name) = self.side_and_name(field, form);
         let sizing = form.sizing();
-        // A running gesture of this field is shown the value it began from, read against the start box it began with:
+        // A running gesture of this field is shown the value of the pass it began in, read against its start box then:
         // the host's write-back of the gesture's own values, or a start box it moves with them, must not look like the
         // app changing the field under it.
         let running = pass.bases.0[field as usize];
-        let began = running.map(|(.., rect)| Conversion { rect, ..pass.conversion.clone() });
+        let began = running.map(|base| Conversion { rect: base.rect, ..pass.conversion.clone() });
         let conversion = began.as_ref().unwrap_or(&pass.conversion);
         let (kind, decimals) = conversion.format(field);
         let bound = conversion.bound(field);
         let step = conversion.step(field);
-        let basis = running.map_or(pass.before, |(_, row, _)| row);
-        let current = conversion.shown_row(&basis, field);
+        let given = running.map_or(pass.before, |base| base.given);
+        let current = conversion.shown_row(&given, field);
         let codec = conversion.codec(&self.units, field);
         let unit = Label::from(self.units.symbol(kind));
         let percent = kind == UnitKind::Percent;
@@ -708,22 +724,28 @@ impl Cells<'_> {
         let size = matches!(field, TransformField::W | TransformField::H);
         let steps_to = |value: f64| stepped && !(size && (value == 0.0 || value.abs() >= bound));
         // Each value counts as an edit from the one before it, so Up and Down in one pass end where they began, and a
-        // gesture begins from the last one. A step's box is made from the pass's, since one through 0 has no way back.
+        // gesture begins from the last one. Every box is made from the pass's, since one through 0 has no way back. A step
+        // that ends a gesture counts from the value the gesture left: `current` is the one it was given at first.
         let (mut held, mut row) = (current, pass.before);
         for event in events {
-            if let EditEvent::Set { after: Some(value), .. } = event {
-                let least = if steps_to(value) { rounding * STEP_NOISE } else { rounding };
-                if (value - held).abs() < least {
-                    continue;
+            match event {
+                EditEvent::Set { after: Some(value), .. } => {
+                    let least = if steps_to(value) { rounding * STEP_NOISE } else { rounding };
+                    if (value - held).abs() < least {
+                        continue;
+                    }
+                    held = value;
                 }
-                held = value;
+                EditEvent::Commit { after: Some(value), .. } | EditEvent::Cancel { before: Some(Mixed::Same(Some(value))), .. } => held = value,
+                _ => {}
             }
-            let from = if matches!(event, EditEvent::Set { .. }) { pass.before } else { row };
-            let lifted = lift(&mut pass.bases, &from, conversion, field, event);
-            if let Some(mut lifted) = lifted {
-                if let EditEvent::Set { before, after, .. } = &mut lifted {
-                    *before = Mixed::Same(row);
-                    row = *after;
+            let lifted = lift(&mut pass.bases, &row, &pass.before, &given, conversion, field, event);
+            if let Some(lifted) = lifted {
+                match &lifted {
+                    EditEvent::Set { after: left, .. }
+                    | EditEvent::Commit { after: left, .. }
+                    | EditEvent::Cancel { before: Some(Mixed::Same(left)), .. } => row = *left,
+                    _ => {}
                 }
                 self.report(cx, lifted, TransformSource::Field(field));
             }
@@ -980,13 +1002,16 @@ impl Cells<'_> {
 /// The share of a field's rounding under which a step is no change: the float noise of a skew read back at its limit.
 const STEP_NOISE: f64 = 1e-6;
 
-/// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
-/// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
-/// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
-/// restores nothing).
+/// A field's event as an event of the row. `before` is the row the event starts from, `from` the one its box is made
+/// from and `given` the one whose value the field was given this pass. Every value of a gesture is made from the `from`
+/// it began with; a cancel restores the row it began from only while the fields still hold the gesture's base and the
+/// field's cancel restores something (a new edit target clears the bases, also when the earlier target is shown again; a
+/// document that moved restores nothing).
 fn lift(
     bases: &mut Bases,
     before: &TransformRow,
+    from: &TransformRow,
+    given: &TransformRow,
     conversion: &Conversion,
     field: TransformField,
     event: EditEvent<Option<f64>>,
@@ -994,25 +1019,25 @@ fn lift(
     let slot = field as usize;
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
-            bases.0[slot] = Some((id, *before, conversion.rect));
+            bases.0[slot] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect });
             Some(EditEvent::begin(id, Mixed::Same(*before), label, doc_key))
         }
         EditEvent::Update { id, value: Some(value), .. } => {
-            let origin = bases.origin(field, id, before);
-            Some(EditEvent::update(id, conversion.row(&origin, field, value)))
+            let from = bases.of(field, id).map_or(*from, |base| base.from);
+            Some(EditEvent::update(id, conversion.row(&from, field, value)))
         }
         EditEvent::Commit { id, after: Some(value), .. } => {
-            let origin = bases.origin(field, id, before);
+            let (began, from) = bases.of(field, id).map_or((*before, *from), |base| (base.began, base.from));
             bases.0[slot] = None;
-            Some(EditEvent::commit(id, Mixed::Same(origin), conversion.row(&origin, field, value)))
+            Some(EditEvent::commit(id, Mixed::Same(began), conversion.row(&from, field, value)))
         }
         EditEvent::Cancel { id, reason, before: restored, .. } => {
-            let origin = restored.and_then(|_| bases.0[slot].filter(|(of, ..)| *of == id).map(|(_, row, _)| Mixed::Same(row)));
+            let began = restored.and_then(|_| bases.of(field, id)).map(|base| Mixed::Same(base.began));
             bases.0[slot] = None;
-            Some(EditEvent::cancel(id, reason, origin))
+            Some(EditEvent::cancel(id, reason, began))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
-            Some(EditEvent::set(Mixed::Same(*before), conversion.row(before, field, value), label, doc_key))
+            Some(EditEvent::set(Mixed::Same(*before), conversion.row(from, field, value), label, doc_key))
         }
         _ => None,
     }

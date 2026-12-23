@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits, Ticks};
+use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::Bind;
@@ -961,15 +961,27 @@ fn up_and_down_in_one_pass_end_where_they_began() {
     assert!(close(h.number("X position"), before), "{} from {before}", h.number("X position"));
 }
 
+/// The commits and cancels of `h`'s events.
+fn ends(h: &Harness) -> (usize, usize) {
+    let host = h.host.borrow();
+    let count = |ended: fn(&EditEvent<TransformRow>) -> bool| host.events.iter().filter(|event| ended(event)).count();
+    (count(|event| matches!(event, EditEvent::Commit { .. })), count(|event| matches!(event, EditEvent::Cancel { .. })))
+}
+
 /// A wheel run that begins in the pass of a step begins from the step's value, so taking the run back keeps the step.
+/// The run goes on in the next passes and commits when the wheel rests.
 #[trial]
 fn a_wheel_run_after_a_step_in_the_same_pass_begins_from_the_step() {
     let mut h = harness();
+    let before = h.number("X position");
     let field = h.target("X position");
     h.fixture.click(&field);
     h.fixture.frame(vec![moved(field.center())]);
     h.host.borrow_mut().events.clear();
-    h.fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), wheel_lines(1.0)]).idle(3);
+    h.fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), wheel_lines(1.0)]).idle(1);
+    h.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(ends(&h), (1, 0), "{:?}", h.host.borrow().events);
+    assert!(close(h.number("X position"), before + 2.0), "{} from {before}", h.number("X position"));
     let host = h.host.borrow();
     let stepped = host.events.iter().find_map(|event| match event {
         EditEvent::Set { after, .. } => Some(*after),
@@ -982,6 +994,45 @@ fn a_wheel_run_after_a_step_in_the_same_pass_begins_from_the_step() {
     assert!(stepped.is_some() && began == stepped, "{:?}", host.events);
 }
 
+/// A notch in the pass that ends one wheel run begins the next one, and both commit.
+#[trial]
+fn a_wheel_run_that_begins_as_another_ends_commits() {
+    let mut h = harness();
+    let before = h.number("X position");
+    let field = h.target("X position");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![moved(field.center())]);
+    h.host.borrow_mut().events.clear();
+    h.fixture.frame(vec![wheel_lines(1.0)]);
+    h.fixture.advance(GESTURE_GAP * 2.0).frame(vec![wheel_lines(1.0)]).idle(1);
+    h.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(ends(&h), (2, 0), "{:?}", h.host.borrow().events);
+    assert!(close(h.number("X position"), before + 2.0), "{} from {before}", h.number("X position"));
+}
+
+/// An arrow key that ends a wheel run steps from the run's last value, also back to the value the run began from.
+#[trial]
+fn a_step_that_takes_a_wheel_run_back_applies() {
+    let mut h = harness();
+    let before = h.number("X position");
+    let field = h.target("X position");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![moved(field.center())]);
+    h.host.borrow_mut().events.clear();
+    h.fixture.frame(vec![wheel_lines(1.0)]);
+    h.fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE)]).idle(3);
+    let committed = h.host.borrow().events.iter().find_map(|event| match event {
+        EditEvent::Commit { after, .. } => Some(*after),
+        _ => None,
+    });
+    let stepped_from = h.host.borrow().events.iter().find_map(|event| match event {
+        EditEvent::Set { before: Mixed::Same(before), .. } => Some(*before),
+        _ => None,
+    });
+    assert!(committed.is_some() && stepped_from == committed, "{:?}", h.host.borrow().events);
+    assert!(close(h.number("X position"), before), "{} from {before}", h.number("X position"));
+}
+
 /// Two steps in one pass that take a linked side through 0 flip the box and do not leave it collapsed.
 #[trial]
 fn two_steps_through_zero_in_one_pass_flip_the_box() {
@@ -990,6 +1041,21 @@ fn two_steps_through_zero_in_one_pass_flip_the_box() {
     let field = h.target("Width");
     h.fixture.click(&field);
     h.fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)]).idle(3);
+    assert!(close(h.number("Width"), -1.0), "{}", h.number("Width"));
+}
+
+/// A wheel notch that goes on from a step to 0 in the same pass flips the box too.
+#[trial]
+fn a_wheel_run_through_zero_after_a_step_in_the_same_pass_flips_the_box() {
+    let mut h = harness();
+    h.type_into("Width", "1");
+    let field = h.target("Width");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![moved(field.center())]);
+    h.host.borrow_mut().events.clear();
+    h.fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), wheel_lines(-1.0)]).idle(1);
+    h.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(ends(&h), (1, 0), "{:?}", h.host.borrow().events);
     assert!(close(h.number("Width"), -1.0), "{}", h.number("Width"));
 }
 
