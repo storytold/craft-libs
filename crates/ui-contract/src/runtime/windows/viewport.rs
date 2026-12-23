@@ -304,7 +304,6 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
-    super::native::own_on_x11(ctx, viewport);
     if transparent {
         // A changed native window style can drop the layered style while the viewport is drawn.
         set_popup_opacity(ctx, viewport, true);
@@ -383,6 +382,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if appeared && spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner) {
         act(ctx, viewport, WindowAction::Raise);
     }
+    // After the visibility above, so a window that stays hidden is not looked for and one just shown is.
+    super::native::own_on_x11(ctx, viewport);
 }
 
 /// Whether `viewport`, shown from `owner`'s window, stands in this frame as a window of an app without the focus, where
