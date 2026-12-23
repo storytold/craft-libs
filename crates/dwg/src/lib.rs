@@ -269,7 +269,8 @@ fn known_memory(set: Option<u64>, read: Option<u64>) -> FreeMemory {
 
 /// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports where a
 /// file says it (Linux: `MemAvailable` in `/proc/meminfo`, the memory a program can take without
-/// swapping, and no more than this process's cgroup leaves), else nothing. So on Windows and
+/// swapping, and no more than this process's cgroup v2 group leaves, which is placed in the mounted
+/// hierarchy; in a cgroup v2 group that no mount holds, nothing), else nothing. So on Windows and
 /// macOS the limit stays at [`Limits::DEFAULT`]'s 1 GB of DXF unless the variable is set.
 pub fn free_memory() -> Option<u64> {
     set_memory().or_else(os_free_memory)
