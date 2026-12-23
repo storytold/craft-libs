@@ -246,10 +246,13 @@ impl<'b> BodyHooks<'b> {
     }
 
     /// Whether the container centres its body's line in the height it is given: its body is a row that does not scroll
-    /// along the height, and that height is a fixed extent (`fixed_height`). Its padding then keeps the members off the
+    /// along the height and has a fixed extent or asks to centre in its share. Padding then keeps the members off the
     /// start and end edges only (`pad_edges`).
     pub(super) fn centres_line(&self, props: &ContainerProps) -> bool {
-        self.given.1 && self.fixed_height && unwrapped_row(props) && !scroll_of(props).is_some_and(|scroll| scroll.vertical_on())
+        self.given.1
+            && (self.fixed_height || props.center_line)
+            && unwrapped_row(props)
+            && !scroll_of(props).is_some_and(|scroll| scroll.vertical_on())
     }
 
     /// The edges the container's padding tier applies to: `ContainerProps::pad_edges`, or the start and end edges where

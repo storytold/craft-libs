@@ -5,7 +5,7 @@
 
 /// An egui layer, as an inspected region's record names the layer its rects are in.
 pub use crate::runtime::egui::areas::LayerKey;
-pub use crate::runtime::egui::areas::layer_above_background_at;
+pub use crate::runtime::egui::areas::{FloatingWindow, floating_front_to_back, layer_above_background_at, note_floating_dialog, note_floating_group};
 pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups, family, is_open, request_close, top};
 
 pub(crate) mod container_open;
