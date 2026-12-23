@@ -254,7 +254,8 @@ pub enum DisclosureTurn {
     #[default]
     Down,
     /// Along an axis: on `Axis::X` it points to the end edge while open and to the start edge while closed, mirrored in a
-    /// right-to-left interface; on `Axis::Y` it points down while open and up while closed.
+    /// right-to-left interface unless the disclosure declares `ltr_axis`; on `Axis::Y` it points down while open and up
+    /// while closed.
     Along(Axis),
 }
 
@@ -339,7 +340,7 @@ impl Component for Disclosure<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
         let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
-        let points = DisclosureGlyph::new(open).turned(self.turn).path(rect, cx.env.direction());
+        let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
         ui.draw().fill(&PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
     }
 

@@ -1,4 +1,4 @@
-//! Windows and macOS: the system's contrast, animation, text size and caret-blink settings, read on a worker
+//! Windows and macOS: the system's mode, contrast, animation, text size and caret-blink settings, read on a worker
 //! thread once a second.
 //!
 //! Neither system offers a change notification through a safe binding, and the workspace forbids
@@ -7,9 +7,9 @@
 //! `NSWorkspace`'s accessibility queries take no `MainThreadMarker`, `NSUserDefaults` is thread-safe, and
 //! the rest are craft-win32's and craft-appkit's wrappers of plain functions.
 
-use super::{CaretBlink, Contrast, Shared};
+use super::{CaretBlink, Contrast, Shared, Theme};
 use std::{
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic::Ordering, mpsc},
     thread::JoinHandle,
     time::Duration,
 };
@@ -30,6 +30,8 @@ pub(super) fn spawn(shared: Arc<Shared>) -> Option<(mpsc::Sender<()>, mpsc::Rece
 /// One read of the system's settings; `None` where a setting could not be asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Settings {
+    /// The system's own mode, whatever mode the app gives its windows.
+    pub(super) theme: Option<Theme>,
     pub(super) reduced_motion: Option<bool>,
     pub(super) contrast: Option<Contrast>,
     /// The text size factor; Windows only.
@@ -48,10 +50,14 @@ fn spawn_with(
     let thread = std::thread::Builder::new()
         .name("desktop-appearance".into())
         .spawn(move || {
-            publish(&shared, read());
+            let mut ask = || {
+                let theme = shared.value.load(Ordering::Acquire);
+                publish(&shared, theme, read());
+            };
+            ask();
             shared.settle();
             while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(refresh) {
-                publish(&shared, read());
+                ask();
             }
             let _ = done.send(());
         })
@@ -60,8 +66,11 @@ fn spawn_with(
 }
 
 /// A setting whose read fails publishes nothing, so its last answer stands. A text scale outside 0.5..=3.0 is no
-/// scaling, as on Linux.
-fn publish(shared: &Shared, settings: Settings) {
+/// scaling, as on Linux. `theme` is the slot's theme before the read ([`Shared::publish_theme`]).
+fn publish(shared: &Shared, theme: u64, settings: Settings) {
+    if let Some(answer) = settings.theme {
+        shared.publish_theme(theme, answer);
+    }
     if let Some(reduced) = settings.reduced_motion {
         shared.publish_motion(reduced);
     }
@@ -76,36 +85,52 @@ fn publish(shared: &Shared, settings: Settings) {
     }
 }
 
-/// Windows' animation effects, contrast theme and text size, each `None` when the Windows Runtime can't be asked
-/// (some sessions have none), and its caret blink time.
+/// Windows' mode for apps, animation effects, contrast theme and text size, each `None` when the Windows Runtime can't
+/// be asked (some sessions have none), and its caret blink time.
 #[cfg(windows)]
 fn read() -> Settings {
-    use windows::UI::ViewManagement::{AccessibilitySettings, UISettings};
+    use windows::UI::ViewManagement::{AccessibilitySettings, UIColorType, UISettings};
     let view = UISettings::new().map_err(|e| log::debug!("system view settings: {e}")).ok();
+    let contrast_theme = || AccessibilitySettings::new().and_then(|settings| settings.HighContrast()).ok();
+    let contrast_before = contrast_theme();
+    let text = view.as_ref().and_then(|view| view.GetColorValue(UIColorType::Foreground).ok());
+    let contrast_theme = contrast_theme();
     Settings {
+        theme: super::mode::from_windows(text.map(|color| [color.R, color.G, color.B]), contrast_before, contrast_theme),
         reduced_motion: view.as_ref().and_then(|view| view.AnimationsEnabled().ok()).map(|enabled| !enabled),
-        contrast: AccessibilitySettings::new()
-            .and_then(|settings| settings.HighContrast())
-            .map(|high| if high { Contrast::High } else { Contrast::Standard })
-            .ok(),
+        contrast: contrast_theme.map(|high| if high { Contrast::High } else { Contrast::Standard }),
         text_scale: view.as_ref().and_then(|view| view.TextScaleFactor().ok()).map(|factor| factor as f32),
         caret: caret(),
     }
 }
 
-/// macOS's Reduce motion, Increase contrast and caret blink; macOS has no text size for every app. The worker has no
-/// autorelease pool of its own, so each read drains what the system's calls leave in one.
+/// macOS's mode, Reduce motion, Increase contrast and caret blink; macOS has no text size for every app. The worker has
+/// no autorelease pool of its own, so each read drains what the system's calls leave in one.
 #[cfg(target_os = "macos")]
 fn read() -> Settings {
     objc2::rc::autoreleasepool(|_| {
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
         Settings {
+            theme: theme(),
             reduced_motion: Some(workspace.accessibilityDisplayShouldReduceMotion()),
             contrast: Some(if workspace.accessibilityDisplayShouldIncreaseContrast() { Contrast::High } else { Contrast::Standard }),
             text_scale: None,
             caret: caret(),
         }
     })
+}
+
+/// macOS' mode, from the user defaults and the app's `Info.plist`: only the main thread may ask `NSApplication` for
+/// its appearance.
+#[cfg(target_os = "macos")]
+fn theme() -> Option<Theme> {
+    use objc2_foundation::{NSBundle, NSNumber, NSString, NSUserDefaults};
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let style = defaults.stringForKey(&NSString::from_str("AppleInterfaceStyle")).map(|style| style.to_string());
+    let aqua = NSString::from_str("NSRequiresAquaSystemAppearance");
+    let default = defaults.objectForKey(&aqua).map(|_| defaults.boolForKey(&aqua));
+    let bundle = NSBundle::mainBundle().objectForInfoDictionaryKey(&aqua).and_then(|value| Some(value.downcast_ref::<NSNumber>()?.as_bool()));
+    super::mode::from_macos(style.as_deref(), default, bundle)
 }
 
 /// Windows' caret blink time; `None` when the call fails, which it reports as 0.
@@ -143,7 +168,7 @@ fn caret_period(object: &objc2_foundation::NSObject) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{Settings, spawn_with};
-    use crate::appearance::{CaretBlink, Contrast, Shared};
+    use crate::appearance::{CaretBlink, Contrast, Shared, Theme};
     use craft_testkit::deadline::with_deadline;
     use std::sync::{
         Arc, PoisonError,
@@ -231,7 +256,7 @@ mod tests {
         // The second read also brings high contrast and a larger text size (Windows' TextScaleFactor), which the
         // failed third read keeps.
         let first = Settings { reduced_motion: Some(false), ..Settings::default() };
-        let second = Settings { reduced_motion: Some(true), contrast: Some(Contrast::High), text_scale: Some(1.5), caret: None };
+        let second = Settings { reduced_motion: Some(true), contrast: Some(Contrast::High), text_scale: Some(1.5), ..Settings::default() };
         let mut answers = [first, second, Settings::default()].into_iter();
         let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_millis(1), move || {
             let answer = answers.next().unwrap_or_default();
@@ -253,6 +278,91 @@ mod tests {
         assert_eq!(f32::from_bits(shared.text_scale.load(Ordering::Acquire)), 1.5, "the text size is published and kept");
         assert_eq!(wakes.load(Ordering::Acquire), 4, "each setting that changed wakes once");
         Ok(())
+    }
+
+    /// A window fixed to one mode reports no change of the system's, so the worker's reading of it is published and
+    /// wakes the app. A mode the window does report counts at once, without a wake, and a failed read keeps it.
+    #[test]
+    fn the_systems_mode_changes_without_a_report_from_the_window() -> Result<(), Box<dyn std::error::Error>> {
+        const HANG_GUARD: Duration = Duration::from_secs(60);
+        let (woken, wakes) = mpsc::channel();
+        let shared = Arc::new_cyclic(|shared: &std::sync::Weak<Shared>| {
+            let shared = shared.clone();
+            // Each wake reports what an app that reads the mode then finds.
+            Shared::new(
+                true,
+                Box::new(move || {
+                    let _ = woken.send(shared.upgrade().map(|shared| (shared.get(), shared.generation.load(Ordering::Acquire))));
+                }),
+            )
+        });
+        // Each read waits for its answer; the worker asks for the next one only after it published the last.
+        let (answer, answers) = mpsc::channel::<Option<Theme>>();
+        let (ask, asked) = mpsc::channel();
+        let (stop, finished, thread) = spawn_with(Arc::clone(&shared), Duration::from_millis(1), move || {
+            let _ = ask.send(());
+            Settings { theme: answers.recv().ok().flatten(), ..Settings::default() }
+        })
+        .ok_or("worker creation failed")?;
+        let asked = with_deadline(HANG_GUARD, "the first read", move || asked.recv().map(|()| asked))?;
+
+        answer.send(Some(Theme::Dark))?;
+        let asked = with_deadline(HANG_GUARD, "the second read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(wakes.try_recv(), Ok(Some((Some(Theme::Dark), 1))));
+
+        answer.send(Some(Theme::Light))?;
+        let asked = with_deadline(HANG_GUARD, "the third read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(wakes.try_recv(), Ok(Some((Some(Theme::Light), 2))), "a change the window kept to itself");
+
+        shared.report_theme(Theme::Dark);
+        assert_eq!(shared.get(), Some(Theme::Dark), "a report does not wait for the next read");
+        assert_eq!(shared.generation.load(Ordering::Acquire), 3);
+        shared.report_theme(Theme::Dark);
+        assert_eq!(shared.generation.load(Ordering::Acquire), 3, "the same mode again is no change");
+
+        // The third read began before the report, so its answer is the older one.
+        answer.send(Some(Theme::Light))?;
+        let asked = with_deadline(HANG_GUARD, "the fourth read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(shared.get(), Some(Theme::Dark), "a read under way does not undo a report");
+
+        answer.send(None)?;
+        let asked = with_deadline(HANG_GUARD, "the fifth read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(shared.get(), Some(Theme::Dark), "a failed read keeps the mode");
+        assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty), "a report wakes nobody: the host is drawing");
+
+        // Two reports during the fifth read bring back the mode it began with.
+        shared.report_theme(Theme::Light);
+        shared.report_theme(Theme::Dark);
+        answer.send(Some(Theme::Light))?;
+        let asked = with_deadline(HANG_GUARD, "the sixth read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(shared.get(), Some(Theme::Dark), "the read is older than both reports");
+        assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        // A power of two of reports during the sixth read brings a count of 16 bits or fewer round to where it was.
+        for _ in 0..1 << 16 {
+            shared.report_theme(Theme::Dark);
+        }
+        answer.send(Some(Theme::Light))?;
+        let asked = with_deadline(HANG_GUARD, "the seventh read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(shared.get(), Some(Theme::Dark), "the read is older than every report");
+        assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        answer.send(Some(Theme::Light))?;
+        with_deadline(HANG_GUARD, "the eighth read", move || asked.recv())?;
+        assert_eq!(wakes.try_recv(), Ok(Some((Some(Theme::Light), 6))), "the system's mode replaces a report it differs from");
+
+        let _ = stop.send(());
+        drop(answer);
+        with_deadline(HANG_GUARD, "the worker's end", move || finished.recv())?;
+        thread.join().map_err(|_| "worker panicked")?;
+        Ok(())
+    }
+
+    /// The running system answers with a mode, from a thread other than the main one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_gives_its_mode_off_the_main_thread() {
+        assert!(with_deadline(Duration::from_secs(60), "the system's settings", super::read).theme.is_some());
     }
 
     /// A changed caret blink wakes the app, a failed read keeps the last one, and a setting the user removes is gone.

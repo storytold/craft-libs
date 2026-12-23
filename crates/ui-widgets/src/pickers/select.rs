@@ -548,7 +548,13 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let face = |(text, picture): (Label, bool)| cx.face(self.sized_face(text, picture, fit));
         let size = if self.look.fits_pick() {
             let (text, muted) = self.shown(cx.value(), &mixed);
-            face((cx.env.resolve(text.unwrap_or(&Label::Empty)), !muted))
+            let shown = self.sized_face(cx.env.resolve(text.unwrap_or(&Label::Empty)), !muted, fit);
+            // The entry's own icon also takes room before its text.
+            let icon = self.position(cx.value()).and_then(|at| self.entries[at].icon_spec()).filter(|_| self.face_icon.is_none());
+            cx.face(match icon {
+                Some(icon) => shown.leading(icon.clone()),
+                None => shown,
+            })
         } else {
             let entries = self.entries.iter().filter(|entry| entry.is_item()).map(|entry| (entry.face_label(), true));
             let (unlisted, muted) = self.unlisted_face();
@@ -608,7 +614,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 cx.wheel_run(wheel.phase, None);
             } else if !wheel_held
                 && let StepResult::Set(along) =
-                    wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.env.direction().is_rtl())
+                    wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.flow.is_rtl())
                 && along != 0.0
             {
                 let notches = (along.abs().round() as usize, along < 0.0);

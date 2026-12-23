@@ -1,5 +1,5 @@
 //! Desktop colour, contrast, motion, text-scale and caret-blink preferences and GNOME's window-button
-//! layout through the XDG Settings portal, the system's contrast, animation, text size and caret-blink
+//! layout through the XDG Settings portal, the system's mode, contrast, animation, text size and caret-blink
 //! settings on Windows and macOS, plus the browser's contrast and motion media queries on the web.
 //!
 //! Derived from PdfCraft's activation-safe subscription and GNOME schema fallback,
@@ -35,8 +35,14 @@ pub enum Contrast {
     High,
 }
 
+/// The bits of [`Shared::value`] that hold the theme's code.
+const THEME_CODE: u64 = 0b11;
+
 struct Shared {
-    value: AtomicU8,
+    /// The theme in the bits of [`THEME_CODE`]: 0 unknown, 1 dark, 2 light. The bits above count the reports of the
+    /// host's window ([`Shared::report_theme`]), in 62 bits: no read is under way long enough for the count to come
+    /// round to the same number.
+    value: AtomicU64,
     /// 0 unknown, 1 standard, 2 high.
     contrast: AtomicU8,
     /// 0 unknown, 1 animations allowed, 2 reduced motion.
@@ -72,7 +78,7 @@ impl Shared {
     #[cfg(not(target_arch = "wasm32"))]
     fn new(active: bool, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         Self {
-            value: AtomicU8::new(0),
+            value: AtomicU64::new(0),
             contrast: AtomicU8::new(0),
             motion: AtomicU8::new(0),
             text_scale: AtomicU32::new(0),
@@ -93,7 +99,7 @@ impl Shared {
         }
     }
     fn get(&self) -> Option<Theme> {
-        match self.value.load(Ordering::Acquire) {
+        match self.value.load(Ordering::Acquire) & THEME_CODE {
             1 => Some(Theme::Dark),
             2 => Some(Theme::Light),
             _ => None,
@@ -132,6 +138,30 @@ impl Shared {
         self.generation.fetch_add(1, Ordering::AcqRel);
         if self.active.load(Ordering::Acquire) {
             (self.wake)();
+        }
+    }
+    /// The theme as the system's own settings say it, from a worker that asks them. `before` is `value` as it was
+    /// before the worker asked: a report since then is newer than the answer and stands.
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    fn publish_theme(&self, before: u64, theme: Theme) {
+        let value = before & !THEME_CODE | if theme == Theme::Dark { 1 } else { 2 };
+        if value != before && self.value.compare_exchange(before, value, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            self.changed();
+        }
+    }
+    /// The theme as the host heard it from its window, ahead of the worker's next read. Runs no wake: the host is
+    /// drawing the frame it tells this in.
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    fn report_theme(&self, theme: Theme) {
+        let code = if theme == Theme::Dark { 1 } else { 2 };
+        // Counted whatever it says, so a read under way sees a report that brought the same theme back.
+        let counted = |value: u64| (value & !THEME_CODE).wrapping_add(THEME_CODE + 1) | code;
+        let mut before = self.value.load(Ordering::Acquire);
+        while let Err(now) = self.value.compare_exchange_weak(before, counted(before), Ordering::AcqRel, Ordering::Acquire) {
+            before = now;
+        }
+        if before & THEME_CODE != code {
+            self.generation.fetch_add(1, Ordering::AcqRel);
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -220,8 +250,8 @@ impl Watcher {
     /// startup failure return `None`; browser targets never start a desktop watcher.
     ///
     /// Linux and the BSDs subscribe to the XDG Settings portal. Windows and macOS start a worker
-    /// that reads the system's contrast, animation, caret-blink and (Windows) text size settings once a
-    /// second; the theme stays `None` there.
+    /// that reads the system's mode, contrast, animation, caret-blink and (Windows) text size settings
+    /// once a second.
     pub fn start_active(active: bool, wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
         {
@@ -240,6 +270,14 @@ impl Watcher {
         }
     }
     /// Read the cached preference without blocking; `None` means no known preference.
+    ///
+    /// - Linux and the BSDs: the portal's `org.freedesktop.appearance` `color-scheme`, else GNOME's.
+    /// - Windows: the mode for apps, from the text color of `UISettings`; light under a contrast theme.
+    /// - macOS: the user default `AppleInterfaceStyle`; light in an app whose defaults or
+    ///   `Info.plist` set `NSRequiresAquaSystemAppearance`.
+    ///
+    /// Windows and macOS are read once a second, whatever mode the app gives its windows. A change the
+    /// host hears sooner from its window ([`SystemReader::report_theme`]) counts at once.
     pub fn current(&self) -> Option<Theme> {
         self.shared.get()
     }
@@ -379,7 +417,7 @@ impl Watcher {
     ///
     /// Returns early, with `current()`, when the portal is absent and the `gsettings` fallback
     /// found nothing, or when the desktop reports no preference; on Windows and macOS after the
-    /// first read of the system's settings, always with `None`. Call it once while building the
+    /// first read of the system's settings. Call it once while building the
     /// first frame so a light desktop does not flash dark:
     ///
     /// ```ignore
@@ -505,6 +543,8 @@ fn is_gnome_session(var: &dyn Fn(&str) -> Option<String>) -> bool {
 mod desktop;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod files;
+#[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+mod mode;
 #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
 mod native;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]

@@ -117,6 +117,25 @@ fn a_quiet_select_fits_the_entry_it_shows() {
     assert!(short > 0.0 && short < long, "the quiet select is narrower showing the short entry: {short} against {long}");
 }
 
+/// A quiet select showing an entry with a swatch is wider by the swatch, so the entry's name still fits.
+#[trial]
+fn a_quiet_select_has_room_for_the_swatch_of_the_entry_it_shows() {
+    let widths = Rc::new(Cell::new([0.0f32; 2]));
+    let seen = widths.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        // Wider than the least box and narrower than the widest one.
+        let named = || Entry::new(0u8, "Headline and text");
+        let marked = named().swatch(craft_theme::Srgba::rgb(0.2, 0.4, 0.8));
+        seen.set([("Plain", named()), ("Marked", marked)].map(|(label, entry)| {
+            let entries = [entry];
+            Select::new(label, Bind::given(0u8), &entries).look(SelectLook::Quiet).show(ui).response.rect.width()
+        }));
+    });
+    fixture.settle();
+    let [plain, marked] = widths.get();
+    assert!(marked > plain + 4.0, "the swatch adds its room: {marked} against {plain}");
+}
+
 /// A quiet select showing a short entry is at least `size.length.short` wide on its own; in a row that is short of
 /// room beside a number field it narrows past that, and the two do not overlap.
 #[trial]
