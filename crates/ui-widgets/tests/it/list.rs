@@ -2661,6 +2661,39 @@ fn a_selected_rows_part_buttons_tint_the_selection_and_read_in_its_ink() {
     }
 }
 
+/// A toggle that is on at the end of a selected row shows a plate that tints the selection more than an off toggle's
+/// does under the pointer, and its glyph reads in the selection's ink. That holds too in an app whose toggles light only
+/// their glyph in the accent, which may be the selection's own color.
+#[trial]
+fn a_selected_rows_on_toggle_stands_out_from_an_off_one() {
+    use craft_ui::buttons::ActiveLook;
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    for active in [ActiveLook::Accent, ActiveLook::Ink] {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(active);
+                },
+                |ui| {
+                    let row = ListRow::new("Track").selected(true);
+                    let row = row.trailing_part(TrailingPart::new(0), TrailingFace::toggle(part_icon(), true), "Solo");
+                    let row = row.trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), false), "Mute");
+                    craft_ui::testing::show_as_only_item(ui, row);
+                },
+            );
+        });
+        fixture.settle();
+        let (on, off) = (fixture.by_label("Solo").expect("the on toggle").rect, fixture.by_label("Mute").expect("the off toggle").rect);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(off.center())]).settle();
+        let shapes = fixture.frame_shapes();
+        let ((on_plate, on_glyph), (off_plate, _)) = (part_look(&shapes, on), part_look(&shapes, off));
+        let (on_plate, off_plate) = (on_plate.expect("the on toggle's plate"), off_plate.expect("the hovered toggle's plate"));
+        assert!(on_plate.a() > off_plate.a() && on_plate.a() < u8::MAX, "{active:?}: the on plate {on_plate:?} tints more than {off_plate:?}");
+        assert_eq!(on_glyph, [ink_of(&shapes, "Track")], "{active:?}: the on glyph reads in the selection's ink");
+    }
+}
+
 /// A status tone fills its row over the selection, so a part's button there looks as it does on the same row while it
 /// is not selected.
 #[trial]

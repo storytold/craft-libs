@@ -457,9 +457,24 @@ pub fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     icon_face_on(cx, &active_parts(cx, look))
 }
 
-/// The on plate, edge and ink of `look`.
+/// The opacity of the host's ink in the on plate of a button on a fill of its host: more than its pressed fill's, so an
+/// off button under the pointer does not look on.
+const ON_FILL_ON_ALPHA: u8 = 72;
+
+/// The on look of a button on a fill of its host (`StyleCx::on_fill`): a plate in a tint of the host's ink, the glyph in
+/// that ink.
+fn on_fill_parts(cx: &StyleCx<'_>) -> VariantParts {
+    let off = cx.variant_look();
+    let text = cx.host_ink(off.text.clone());
+    let plate = cx.color(Rgba::from(text.off.rest.egui()).with_alpha(ON_FILL_ON_ALPHA));
+    VariantParts { fill: Stateful::new(plate), text, edge: None, ..off }
+}
+
+/// The on plate, edge and ink of `look`. On a fill of its host a look that shows on in the accent takes `on_fill_parts`:
+/// the accent may be that fill, and the off glyph there reads in the brighter ink.
 pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
     match look {
+        ActiveLook::Accent | ActiveLook::Indicator | ActiveLook::Ink if cx.on_fill() => on_fill_parts(cx),
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control, cx.tokens.color.text.normal),

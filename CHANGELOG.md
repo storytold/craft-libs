@@ -9,7 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
   press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
   panel's own hover fill, which showed as a gray box on a colored selection. The row's trailing disclosure takes the ink
-  too, and so do the parts of the highlighted row of a command list. The plate of a toggle that is on is unchanged.
+  too, and so do the parts of the highlighted row of a command list. A toggle there that is on, and that would show it in
+  the accent, shows a stronger tint of the ink, because the accent can be the selection's own color.
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 - `PageList::show_open_locks(true)` shows the open lock on every unlocked row. It is off by default: the open lock then
