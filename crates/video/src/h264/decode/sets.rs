@@ -1,9 +1,10 @@
 //! The parameter sets the decoder keeps, and which NAL units it takes.
 
-use crate::access_unit::{ParameterSets, Unit};
-use crate::h264::decode::error::{Error, Result, unsupported};
+use crate::access_unit::{ParameterSets, Unit, slice_start};
+use crate::frame::ColorTags;
+use crate::h264::decode::error::{Error, Result, invalid, unsupported};
 use crate::h264::decode::params::{Pps, Sps};
-use crate::h264::decode::slice::{NalHeader, nal_type};
+use crate::h264::decode::slice::{NalHeader, SliceHeader, nal_type};
 use craft_media::bitstream::unescape_rbsp;
 use std::sync::Arc;
 
@@ -37,9 +38,9 @@ impl ParameterSets for Sets {
         Ok(match header.nal_unit_type {
             nal_type::SPS => {
                 let sps = Sps::parse(&unescape_rbsp(payload))?;
-                let id = sps.id as usize;
+                let (id, color) = (sps.id as usize, sps.color());
                 self.spss[id] = Some(Arc::new(sps));
-                Unit::Other
+                Unit::Sps(color)
             }
             nal_type::PPS => {
                 let pps = Pps::parse_with(&unescape_rbsp(payload), |sps_id| self.spss[sps_id as usize].as_deref())?;
@@ -53,5 +54,19 @@ impl ParameterSets for Sets {
             // SEI, AUD, filler, SPS extension, prefix NAL, subset SPS, auxiliary and extension slices: skipped.
             _ => Unit::Other,
         })
+    }
+
+    fn pps_id(nal: &[u8], header: NalHeader) -> Option<u32> {
+        let mut id = None;
+        let start = slice_start(nal.get(1..)?);
+        let _ = SliceHeader::parse(&start, header, |pps_id| {
+            id = Some(pps_id);
+            invalid("the rest of the header isn't wanted")
+        });
+        id
+    }
+
+    fn color(&self, pps_id: u32) -> Option<ColorTags> {
+        self.named_by(pps_id).ok().map(|(_, sps)| sps.color())
     }
 }

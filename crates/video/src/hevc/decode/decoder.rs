@@ -364,7 +364,7 @@ impl Decoder {
                 self.submit_pending();
                 self.after_eos = true;
             }
-            Unit::Other => {}
+            Unit::Sps(_) | Unit::Other => {}
         }
         Ok(())
     }

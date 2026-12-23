@@ -49,6 +49,7 @@ mod transform;
 pub(crate) use decoder::hvcc_nals;
 pub use decoder::{DecodeStats, Decoder};
 pub use error::{Error, Result};
+pub(crate) use sets::Sets;
 
 /// Colour description from the VUI (ITU-T H.273 code points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

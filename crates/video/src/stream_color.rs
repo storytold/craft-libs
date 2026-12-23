@@ -4,8 +4,7 @@
 //!
 //! [`from_configuration`] reads the parameter sets in the track's codec configuration.
 //! [`from_picture`] reads those a picture decodes with, for a track that keeps them in its
-//! samples. Both read the records and parse the parameter sets with the decoders' own code, so the
-//! colour is the one a decoded picture is tagged with, and neither decodes a picture.
+//! samples. Neither decodes a picture, and both take the parameter sets with the decoders' own code.
 //!
 //! What the container says, which source wins and what is assumed where none says anything are the
 //! caller's to decide. So is how large a sample may be to be read: these functions take bytes that
@@ -14,21 +13,27 @@
 use craft_media::{CodecId, CodecParams};
 
 use crate::frame::ColorTags;
+#[cfg(feature = "h264-decode")]
+use crate::h264;
+#[cfg(feature = "hevc-decode")]
+use crate::hevc;
+#[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
+use crate::track;
 
 /// The colour that the codec configuration of the track `params` describes states: its `avcC`,
 /// `hvcC` or `av1C` record, or Annex B parameter sets.
 ///
-/// `None` when the configuration holds no parameter set a decoder can read, so only the samples can
-/// say ([`from_picture`]), and for a codec that is not H.264, HEVC or AV1 or has no decoder in this
-/// build. A parameter set that states no colour gives [`ColorTags::UNSPECIFIED`]. Of several SPSs the
-/// first answers, as only a picture names its own; of several sequence headers the last, which is the
-/// one a decoder keeps.
+/// `None` when the configuration holds no parameter set, so only the samples can say
+/// ([`from_picture`]), when the decoder refuses anything in it, and for a codec that is not H.264, HEVC
+/// or AV1 or has no decoder in this build. A parameter set that states no colour gives
+/// [`ColorTags::UNSPECIFIED`]. Of several SPSs the first answers, as only a picture names its own; of
+/// several sequence headers the last, which is the one a decoder keeps.
 pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
     match params.codec {
         #[cfg(feature = "h264-decode")]
-        CodecId::H264 => h264(params)?.configured(),
+        CodecId::H264 => h264(params)?.configured,
         #[cfg(feature = "hevc-decode")]
-        CodecId::Hevc => hevc(params)?.configured(),
+        CodecId::Hevc => hevc(params)?.configured,
         #[cfg(feature = "av1-decode")]
         CodecId::Av1 => obu::Track::new(params).stated(),
         _ => None,
@@ -45,15 +50,17 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
 /// Samples are as [`TrackDecoder::decode`](crate::TrackDecoder::decode) takes them:
 /// length-prefixed NAL units when the configuration is an `avcC` or `hvcC` record, else Annex B.
 ///
-/// A sample before the picture's counts as far as a decoder takes it: not at all when the framing of
-/// its NAL units is broken, and else up to a parameter set that the decoder refuses. A slice or frame
-/// that it refuses goes unnoticed, as only decoding tells. The picture's own sample counts up to where
+/// For a stream that follows its standard, this is the colour of the decoded picture. In a damaged one
+/// it follows the decoder through parameter sets and framing, but not through slices or frames that the
+/// decoder refuses. So a sample before the picture's counts not at all when the framing of its NAL units
+/// is broken, and else up to a parameter set that is refused. The picture's own sample counts up to where
 /// it is cut short, and when that is before the picture, the last SPS or sequence header is the best
 /// guess.
 ///
-/// `None` when the picture leads to no parameter set, and for the codecs [`from_configuration`] does
-/// not read. `None` also when the picture is an AV1 frame shown again and can't be told from others of
-/// another colour, which only a stream that changes its colour without a shown key frame has.
+/// `None` when the picture leads to no parameter set, when the decoder refuses the configuration, and
+/// for the codecs [`from_configuration`] does not read. `None` also when the picture is an AV1 frame
+/// shown again and can't be told from others of another colour, which only a stream that changes its
+/// colour without a shown key frame has.
 pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<ColorTags> {
     match params.codec {
         #[cfg(feature = "h264-decode")]
@@ -67,232 +74,92 @@ pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<C
 }
 
 #[cfg(feature = "h264-decode")]
-fn h264(params: &CodecParams) -> Option<nal::Track<'_, crate::h264::decode::params::Sps>> {
-    nal::Track::new(params, |record| boxed(crate::h264::decode::avcc_parameter_sets(record)), nal::h264_unit)
+fn h264(params: &CodecParams) -> Option<nal::Track<h264::decode::Sets>> {
+    nal::Track::open(&params.extradata, track::check_h264_annex_b, h264::decode::avcc_parameter_sets)
 }
 
 #[cfg(feature = "hevc-decode")]
-fn hevc(params: &CodecParams) -> Option<nal::Track<'_, ()>> {
-    nal::Track::new(params, |record| boxed(crate::hevc::decode::hvcc_nals(record)), nal::hevc_unit)
-}
-
-/// What a decoder reads in an `avcC` or `hvcC` record, as [`nal::Track::new`] takes it for either.
-#[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
-fn boxed<'a, E>(record: Result<(usize, impl IntoIterator<Item = &'a [u8]> + 'a), E>) -> Option<nal::Record<'a>> {
-    record.ok().map(|(length_size, sets)| (length_size, Box::new(sets.into_iter()) as _))
+fn hevc(params: &CodecParams) -> Option<nal::Track<hevc::decode::Sets>> {
+    nal::Track::open(&params.extradata, track::check_hevc_annex_b, hevc::decode::hvcc_nals)
 }
 
 /// H.264 and HEVC, whose slices lead to their SPS in the same way.
 #[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
 mod nal {
-    use craft_media::CodecParams;
-    use craft_media::bitstream::{BitReader, unescape_rbsp};
+    use craft_media::bitstream::annexb_nal_units;
 
-    use crate::access_unit::{leading_nal_units, nal_units};
+    use crate::access_unit::{ParameterSets, Unit, leading_nal_units, nal_units};
+    use crate::error::VideoError;
     use crate::frame::ColorTags;
+    use crate::track::is_annex_b;
 
-    /// What an `avcC` or `hvcC` record holds: the size of the length before each NAL unit of a
-    /// sample, and the record's own NAL units, one at a time as a hostile one can hold millions.
-    pub(super) type Record<'a> = (usize, Box<dyn Iterator<Item = &'a [u8]> + 'a>);
-
-    /// What leads from a picture to its colour, as a NAL unit states it.
-    pub(super) enum Unit<S> {
-        /// `sps` is what a later unit is read with.
-        Sps {
-            id: u32,
-            color: ColorTags,
-            sps: S,
-        },
-        Pps {
-            id: u32,
-            sps_id: u32,
-        },
-        Slice {
-            pps_id: u32,
-        },
-        /// One that leads nowhere.
-        Other,
-    }
-
-    /// Reads a NAL unit of a codec with the SPSs before it, by id: `None` for one that the decoder
-    /// refuses.
-    type ReadUnit<S> = fn(&[u8], &[Option<S>]) -> Option<Unit<S>>;
-
-    /// The parameter sets a decoder keeps, each in place of the one before it with its id.
-    struct Sets<S> {
-        // H.264 has 32 SPS ids and 256 PPS ids, and HEVC fewer.
-        spss: Vec<Option<S>>,
-        colors: [Option<ColorTags>; 32],
-        pps_sps_ids: [Option<u32>; 256],
+    /// What a decoder of a track holds that a picture's colour depends on.
+    pub(super) struct Track<P> {
+        sets: P,
+        /// The size of the length before each NAL unit of a sample; `None` for Annex B samples.
+        length_size: Option<usize>,
+        /// The colour of the first SPS in the configuration.
+        pub(super) configured: Option<ColorTags>,
         /// The colour of the last SPS.
         last: Option<ColorTags>,
     }
 
-    impl<S> Sets<S> {
-        fn new() -> Self {
-            Sets { spss: std::iter::repeat_with(|| None).take(32).collect(), colors: [None; 32], pps_sps_ids: [None; 256], last: None }
-        }
-
-        /// Keeps `unit` if it is a parameter set.
-        fn keep(&mut self, unit: Unit<S>) {
-            match unit {
-                Unit::Sps { id, color, sps } => {
-                    if let (Some(slot), Some(slot_color)) = (self.spss.get_mut(id as usize), self.colors.get_mut(id as usize)) {
-                        (*slot, *slot_color, self.last) = (Some(sps), Some(color), Some(color));
-                    }
-                }
-                Unit::Pps { id, sps_id } => {
-                    if let Some(slot) = self.pps_sps_ids.get_mut(id as usize) {
-                        *slot = Some(sps_id);
-                    }
-                }
-                Unit::Slice { .. } | Unit::Other => {}
+    impl<P: ParameterSets> Track<P> {
+        /// The track with the configuration `extradata`, `None` when a decoder can't open it. `check`
+        /// refuses what Annex B may not hold there, and `record` reads an `avcC` or `hvcC` record: its
+        /// length size and its NAL units.
+        pub(super) fn open<'a, N: IntoIterator<Item = &'a [u8]>, E>(
+            extradata: &'a [u8],
+            check: impl Fn(&[u8]) -> Result<(), VideoError>,
+            record: impl Fn(&'a [u8]) -> Result<(usize, N), E>,
+        ) -> Option<Self> {
+            let mut track = Track { sets: P::default(), length_size: None, configured: None, last: None };
+            if extradata.is_empty() || is_annex_b(extradata) {
+                check(extradata).ok()?;
+                track.configure(annexb_nal_units(extradata))?;
+            } else {
+                let (length_size, nals) = record(extradata).ok()?;
+                track.length_size = Some(length_size);
+                track.configure(nals)?;
             }
+            Some(track)
         }
 
-        /// The colour of the SPS that the PPS `pps_id` names.
-        fn color(&self, pps_id: u32) -> Option<ColorTags> {
-            let sps_id = (*self.pps_sps_ids.get(pps_id as usize)?)?;
-            *self.colors.get(sps_id as usize)?
-        }
-    }
-
-    /// A track's configuration, and how its samples are read.
-    pub(super) struct Track<'a, S> {
-        /// The NAL units in the configuration.
-        configuration: Box<dyn Iterator<Item = &'a [u8]> + 'a>,
-        /// The size of the length before each NAL unit of a sample; `None` for Annex B samples.
-        length_size: Option<usize>,
-        unit: ReadUnit<S>,
-    }
-
-    impl<'a, S> Track<'a, S> {
-        /// `record` reads an `avcC` or `hvcC` record. `None` when it cannot, as the decoder cannot.
-        pub(super) fn new(params: &'a CodecParams, record: fn(&'a [u8]) -> Option<Record<'a>>, unit: ReadUnit<S>) -> Option<Self> {
-            let extradata = params.extradata.as_slice();
-            if extradata.is_empty() || crate::track::is_annex_b(extradata) {
-                return Some(Track { configuration: Box::new(leading_nal_units(extradata, None)), length_size: None, unit });
+        fn configure<'a>(&mut self, nals: impl IntoIterator<Item = &'a [u8]>) -> Option<()> {
+            for nal in nals {
+                self.take(nal)?;
+                self.configured = self.configured.or(self.last);
             }
-            let (length_size, configuration) = record(extradata)?;
-            Some(Track { configuration, length_size: Some(length_size), unit })
+            Some(())
         }
 
-        /// The colour of the first SPS in the configuration.
-        pub(super) fn configured(mut self) -> Option<ColorTags> {
-            self.configuration.find_map(|nal| if let Some(Unit::Sps { color, .. }) = (self.unit)(nal, &[]) { Some(color) } else { None })
+        /// `None` when the decoder refuses `nal`.
+        fn take(&mut self, nal: &[u8]) -> Option<Unit<P>> {
+            let unit = self.sets.take(nal).ok()?;
+            if let Unit::Sps(color) = unit {
+                self.last = Some(color);
+            }
+            Some(unit)
         }
 
         /// The colour of the SPS that the picture in the last sample of `run` decodes with.
-        pub(super) fn picture<T: AsRef<[u8]>>(self, run: &[T]) -> Option<ColorTags> {
+        pub(super) fn picture<T: AsRef<[u8]>>(mut self, run: &[T]) -> Option<ColorTags> {
             let (picture, before) = run.split_last()?;
-            let Track { configuration, length_size, unit } = self;
-            let mut sets = Sets::new();
-            for nal in configuration {
-                if let Some(unit) = unit(nal, &sets.spss) {
-                    sets.keep(unit);
-                }
-            }
             // The decoder takes nothing from a sample whose framing is broken, and leaves out what
             // follows a unit that it refuses.
-            for nals in before.iter().filter_map(|sample| nal_units(sample.as_ref(), length_size).ok()) {
-                for nal in nals {
-                    let Some(unit) = unit(nal, &sets.spss) else { break };
-                    sets.keep(unit);
+            for sample in before {
+                let Ok(mut nals) = nal_units(sample.as_ref(), self.length_size) else { continue };
+                let _ = nals.try_for_each(|nal| self.take(nal).map(drop));
+            }
+            for nal in leading_nal_units(picture.as_ref(), self.length_size) {
+                if let Some(Unit::Slice(header)) = self.take(nal)
+                    && let Some(pps_id) = P::pps_id(nal, header)
+                {
+                    return self.sets.color(pps_id);
                 }
             }
-            for nal in leading_nal_units(picture.as_ref(), length_size) {
-                match unit(nal, &sets.spss) {
-                    Some(Unit::Slice { pps_id }) => return sets.color(pps_id),
-                    Some(unit) => sets.keep(unit),
-                    None => {}
-                }
-            }
-            sets.last
+            self.last
         }
-    }
-
-    #[cfg(feature = "h264-decode")]
-    pub(super) fn h264_unit(nal: &[u8], spss: &[Option<crate::h264::decode::params::Sps>]) -> Option<Unit<crate::h264::decode::params::Sps>> {
-        use crate::h264::decode::{
-            params::{Pps, Sps},
-            slice::{NalHeader, nal_type},
-        };
-        let Some((&header, payload)) = nal.split_first() else { return Some(Unit::Other) };
-        match NalHeader::parse(header).ok()?.nal_unit_type {
-            nal_type::SPS => {
-                let sps = Sps::parse(&unescape_rbsp(payload)).ok()?;
-                let vui = sps.vui.clone().unwrap_or_default();
-                let color = ColorTags {
-                    primaries: vui.colour_primaries,
-                    transfer: vui.transfer_characteristics,
-                    matrix: vui.matrix_coefficients,
-                    full_range: vui.full_range,
-                };
-                Some(Unit::Sps { id: sps.id, color, sps })
-            }
-            nal_type::PPS => {
-                let pps = Pps::parse(&unescape_rbsp(payload), spss).ok()?;
-                Some(Unit::Pps { id: pps.id, sps_id: pps.sps_id })
-            }
-            nal_type::SLICE | nal_type::IDR => {
-                let start = rbsp_start(payload);
-                let mut r = BitReader::new(&start);
-                let _first_mb_in_slice = r.read_ue().ok()?;
-                let _slice_type = r.read_ue().ok()?;
-                Some(Unit::Slice { pps_id: r.read_ue().ok()? })
-            }
-            nal_type::SLICE_DPA | nal_type::SLICE_DPB | nal_type::SLICE_DPC => None,
-            _ => Some(Unit::Other),
-        }
-    }
-
-    #[cfg(feature = "hevc-decode")]
-    pub(super) fn hevc_unit(nal: &[u8], _: &[Option<()>]) -> Option<Unit<()>> {
-        use crate::hevc::decode::{
-            params::{Pps, Sps, Vps},
-            slice::{NalHeader, nal_type},
-        };
-        // The decoder skips one too short for a header.
-        let Some((_, payload)) = nal.split_at_checked(2) else { return Some(Unit::Other) };
-        let header = NalHeader::parse(nal).ok()?;
-        // The decoder skips what isn't the base layer's, as a spatial video's other eye.
-        if header.layer_id != 0 {
-            return Some(Unit::Other);
-        }
-        match header.nal_type {
-            nal_type::VPS => Vps::parse(&unescape_rbsp(payload)).ok().map(|_| Unit::Other),
-            nal_type::SPS => {
-                let sps = Sps::parse(&unescape_rbsp(payload)).ok()?;
-                let vui = sps.vui.unwrap_or_default();
-                let color = ColorTags {
-                    primaries: vui.colour_primaries,
-                    transfer: vui.transfer_characteristics,
-                    matrix: vui.matrix_coefficients,
-                    full_range: vui.full_range,
-                };
-                Some(Unit::Sps { id: sps.id, color, sps: () })
-            }
-            nal_type::PPS => {
-                let pps = Pps::parse(&unescape_rbsp(payload)).ok()?;
-                Some(Unit::Pps { id: pps.id, sps_id: pps.sps_id })
-            }
-            nal_type::TRAIL_N..=nal_type::RASL_R | nal_type::BLA_W_LP..=nal_type::CRA => {
-                let start = rbsp_start(payload);
-                let mut r = BitReader::new(&start);
-                let _first_slice_segment_in_pic = r.read_flag().ok()?;
-                // A random access picture also has no_output_of_prior_pics_flag.
-                if header.is_irap() {
-                    r.read_flag().ok()?;
-                }
-                Some(Unit::Slice { pps_id: r.read_ue().ok()? })
-            }
-            _ => Some(Unit::Other),
-        }
-    }
-
-    /// Enough of a slice's payload for the PPS id it starts with, so that a large one isn't copied.
-    fn rbsp_start(payload: &[u8]) -> Vec<u8> {
-        unescape_rbsp(payload.get(..32).unwrap_or(payload))
     }
 }
 

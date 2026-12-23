@@ -1,5 +1,6 @@
 //! Sequence and picture parameter sets (7.3.2.1, 7.3.2.2) including VUI and scaling lists.
 
+use crate::frame::ColorTags;
 use crate::h264::decode::error::{Result, ensure, unsupported};
 use crate::h264::decode::tables::{DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA, ZIGZAG4, ZIGZAG8};
 use craft_media::bitstream::BitReader;
@@ -337,6 +338,16 @@ pub struct Sps {
 }
 
 impl Sps {
+    /// The colour the VUI states, which its pictures are tagged with.
+    pub(crate) fn color(&self) -> ColorTags {
+        self.vui.as_ref().map_or(ColorTags::UNSPECIFIED, |vui| ColorTags {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: vui.full_range,
+        })
+    }
+
     pub fn parse(rbsp: &[u8]) -> Result<Sps> {
         let mut r = BitReader::new(rbsp);
         let profile_idc = r.read_bits(8)? as u8;

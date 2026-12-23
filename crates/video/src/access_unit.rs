@@ -1,6 +1,8 @@
 //! The NAL units of the data one H.264 or HEVC `decode` call takes, and what they are to its decoder.
 
-use craft_media::bitstream::{BitError, annexb_nal_units, length_prefixed_nal_units};
+use craft_media::bitstream::{BitError, annexb_nal_units, length_prefixed_nal_units, unescape_rbsp};
+
+use crate::frame::ColorTags;
 
 /// The NAL units of `data`: a sample of length-prefixed units when `length_size` is set (by an
 /// `avcC` or `hvcC` record), else an Annex B byte stream.
@@ -34,15 +36,28 @@ pub(crate) trait ParameterSets: Default {
     /// Keeps the NAL unit `nal` if it is a parameter set, and says what it is otherwise. A unit that is
     /// refused is an error, and the units after it in its sample are not decoded.
     fn take(&mut self, nal: &[u8]) -> Result<Unit<Self>, Self::Error>;
+
+    /// The id of the PPS that the slice `nal` names, `None` when it ends before that.
+    fn pps_id(nal: &[u8], header: Self::Header) -> Option<u32>;
+
+    /// The colour of the SPS that the PPS `pps_id` names.
+    fn color(&self, pps_id: u32) -> Option<ColorTags>;
 }
 
 /// A NAL unit that a decoder's [`ParameterSets`] took.
 pub(crate) enum Unit<P: ParameterSets> {
+    /// An SPS, kept now, by the colour it states.
+    Sps(ColorTags),
     /// A slice of a picture, not read past its NAL unit header.
     Slice(P::Header),
     EndOfSequence,
-    /// A parameter set, kept now, or a unit that decoding skips.
+    /// Another parameter set, kept now, or a unit that decoding skips.
     Other,
+}
+
+/// Enough of a slice's `payload` for the PPS id it starts with, so that a large one isn't copied.
+pub(crate) fn slice_start(payload: &[u8]) -> Vec<u8> {
+    unescape_rbsp(payload.get(..32).unwrap_or(payload))
 }
 
 /// The NAL units of an Annex B `stream` as a sample of units behind 4-byte lengths.

@@ -356,7 +356,7 @@ impl Decoder {
         match self.sets.take(nal)? {
             Unit::Slice(hdr) => self.handle_slice(nal, hdr, pts),
             Unit::EndOfSequence => self.submit_pending(),
-            Unit::Other => Ok(()),
+            Unit::Sps(_) | Unit::Other => Ok(()),
         }
     }
 

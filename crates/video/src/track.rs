@@ -580,13 +580,25 @@ const H264_CONFIG_NALS: [u8; 6] = [6, 7, 8, 9, 13, 15];
 #[cfg(feature = "hevc-decode")]
 const HEVC_CONFIG_NALS: [u8; 6] = [32, 33, 34, 35, 39, 40];
 
+/// Annex B H.264 `extradata` holds only [`H264_CONFIG_NALS`].
+#[cfg(feature = "h264-decode")]
+pub(crate) fn check_h264_annex_b(extradata: &[u8]) -> Result<(), VideoError> {
+    check_annex_b("H.264", extradata, |b| b & 0x1f, &H264_CONFIG_NALS)
+}
+
+/// Annex B HEVC `extradata` holds only [`HEVC_CONFIG_NALS`].
+#[cfg(feature = "hevc-decode")]
+pub(crate) fn check_hevc_annex_b(extradata: &[u8]) -> Result<(), VideoError> {
+    check_annex_b("HEVC", extradata, |b| (b >> 1) & 0x3f, &HEVC_CONFIG_NALS)
+}
+
 /// Apply H.264 `extradata`: an `avcC` record, Annex B parameter sets, or nothing.
 #[cfg(feature = "h264-decode")]
 fn configure_h264(dec: &mut h264::decode::Decoder, extradata: &[u8]) -> Result<(), VideoError> {
     if extradata.is_empty() {
         Ok(())
     } else if is_annex_b(extradata) {
-        check_annex_b("H.264", extradata, |b| b & 0x1f, &H264_CONFIG_NALS)?;
+        check_h264_annex_b(extradata)?;
         dec.decode(extradata, 0)?;
         Ok(())
     } else {
@@ -600,7 +612,7 @@ fn configure_hevc(dec: &mut hevc::decode::Decoder, extradata: &[u8]) -> Result<(
     if extradata.is_empty() {
         Ok(())
     } else if is_annex_b(extradata) {
-        check_annex_b("HEVC", extradata, |b| (b >> 1) & 0x3f, &HEVC_CONFIG_NALS)?;
+        check_hevc_annex_b(extradata)?;
         dec.decode(extradata, 0)?;
         Ok(())
     } else {

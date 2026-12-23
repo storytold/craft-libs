@@ -186,10 +186,12 @@ fn an_earlier_sample_counts_as_far_as_the_decoder_takes_it() {
         let start = |set: &[u8]| set[..if codec == CodecId::Hevc { 3 } else { 2 }].to_vec();
         let invalid = vec![0x80, 1];
         let other = if codec == CodecId::Hevc { start(&pq.sets[0]) } else { vec![0x42, 0x80] };
+        let skipped = if codec == CodecId::Hevc { vec![8 << 1, 1, 0] } else { vec![6] };
         let track = params(codec, &hlg.bare_record);
         for (case, units, cut_short, refused, stated) in [
             ("a new SPS", vec![sps.clone()], false, false, PQ_FULL),
             ("a new SPS after an empty unit", vec![Vec::new(), sps.clone()], false, false, PQ_FULL),
+            ("a new SPS after an empty SEI, or in HEVC a RASL slice without a PPS id", vec![skipped, sps.clone()], false, false, PQ_FULL),
             ("a new SPS, then a damaged one", vec![sps.clone(), start(sps)], false, true, PQ_FULL),
             ("a new SPS, then a unit that is cut short", vec![sps.clone()], true, true, HLG),
             ("a new SPS after a damaged one", vec![start(sps), sps.clone()], false, true, HLG),
@@ -250,6 +252,46 @@ fn obu(obu_type: u8, payload: &[u8]) -> Vec<u8> {
 fn payload(unit: &[u8], obu_type: u8) -> &[u8] {
     let (payload, rest) = unit[2..].split_at(unit[1].into());
     if unit[0] == (obu_type << 3) | 2 { payload } else { self::payload(rest, obu_type) }
+}
+
+/// Only a configuration that a decoder opens the track with states a colour, that of its first SPS.
+#[test]
+fn a_configuration_that_a_decoder_refuses_states_no_colour() {
+    let check = |codec: CodecId, configuration: &[u8], sample: Vec<u8>, stated: Option<ColorTags>, case: &str| {
+        let track = params(codec, configuration);
+        assert_eq!(TrackDecoder::new(&track).is_ok(), stated.is_some(), "{codec:?}: {case}: opened");
+        assert_eq!((from_configuration(&track), from_picture(&track, &[sample])), (stated, stated), "{codec:?}: {case}");
+    };
+    for (codec, id_at) in [(CodecId::H264, 8 + 24), (CodecId::Hevc, 16 + 104)] {
+        let [hlg, pq] = [HLG, PQ_FULL].map(|color| encode(codec, color));
+        let [others @ .., sps, pps] = hlg.sets.as_slice() else { panic!("{codec:?} without an SPS and a PPS") };
+        let second = with_one_at(&pq.sets[others.len()], id_at);
+        let damaged = sps[..3].to_vec();
+        for (case, spss, stated) in [
+            ("a second SPS", [sps, &second], Some(HLG)),
+            ("a damaged SPS first", [&damaged, sps], None),
+            ("a damaged SPS last", [sps, &damaged], None),
+        ] {
+            let spss = spss.map(Clone::clone);
+            let sets = [others, &spss, std::slice::from_ref(pps)].concat();
+            check(codec, &with_spss(&hlg, spss.to_vec()), prefixed(&hlg.pictures[0], 4), stated, case);
+            check(codec, &annex_b(&sets), annex_b(&hlg.pictures[0]), stated, &format!("{case}, as Annex B"));
+        }
+        let picture = [hlg.sets.as_slice(), &hlg.pictures[0]].concat();
+        check(codec, &annex_b(&picture), annex_b(&hlg.pictures[0]), None, "a picture");
+    }
+}
+
+/// The record of `e` with the SPSs `spss` in place of its own.
+fn with_spss(e: &Encoded, spss: Vec<Vec<u8>>) -> Vec<u8> {
+    if e.codec == CodecId::H264 {
+        let mut config = AvcConfig::parse(&e.record).unwrap();
+        config.sps = spss;
+        return config.to_bytes();
+    }
+    let mut config = HevcConfig::parse(&e.record).unwrap();
+    config.arrays.iter_mut().find(|array| array.nal_type == 33).unwrap().nalus = spss;
+    config.to_bytes()
 }
 
 /// The bits of `bytes`, and `bits` as bytes.
@@ -382,6 +424,7 @@ fn a_picture_answers_with_the_sps_its_slice_names() {
             ("an SPS the decoder leaves out", vec![vec![left_out, slice(0)]], Some(HLG)),
             ("a PPS with an unusable id", vec![vec![unusable(), slice(0)]], Some(HLG)),
             ("the same, and an SPS after it", vec![vec![unusable(), sps(pq), slice(0)]], Some(PQ_FULL)),
+            ("a slice without a PPS id before it", vec![vec![header.clone(), slice(0)]], Some(HLG)),
             ("a slice whose PPS is nowhere", vec![vec![sps(pq), slice(5)]], None),
             ("no slice", vec![vec![sps(pq)]], Some(PQ_FULL)),
         ] {

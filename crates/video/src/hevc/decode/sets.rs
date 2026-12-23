@@ -1,9 +1,10 @@
 //! The parameter sets the decoder keeps, and which NAL units it takes.
 
-use crate::access_unit::{ParameterSets, Unit};
-use crate::hevc::decode::error::{Error, Result};
+use crate::access_unit::{ParameterSets, Unit, slice_start};
+use crate::frame::ColorTags;
+use crate::hevc::decode::error::{Error, Result, invalid};
 use crate::hevc::decode::params::{Pps, Sps, Vps};
-use crate::hevc::decode::slice::{NalHeader, nal_type};
+use crate::hevc::decode::slice::{NalHeader, SliceHeader, nal_type};
 use craft_media::bitstream::unescape_rbsp;
 use std::sync::Arc;
 
@@ -47,9 +48,9 @@ impl ParameterSets for Sets {
             }
             nal_type::SPS => {
                 let sps = Sps::parse(&unescape_rbsp(payload))?;
-                let id = sps.id as usize;
+                let (id, color) = (sps.id as usize, sps.color());
                 self.spss[id] = Some(Arc::new(sps));
-                Unit::Other
+                Unit::Sps(color)
             }
             nal_type::PPS => {
                 let pps = Pps::parse(&unescape_rbsp(payload))?;
@@ -62,5 +63,24 @@ impl ParameterSets for Sets {
             // AUD, SEI, filler, reserved and unspecified NAL units are skipped
             _ => Unit::Other,
         })
+    }
+
+    fn pps_id(nal: &[u8], header: NalHeader) -> Option<u32> {
+        let mut id = None;
+        let start = slice_start(nal.get(2..)?);
+        let _ = SliceHeader::parse(
+            &start,
+            header,
+            |pps_id| {
+                id = Some(pps_id);
+                invalid("the rest of the header isn't wanted")
+            },
+            None,
+        );
+        id
+    }
+
+    fn color(&self, pps_id: u32) -> Option<ColorTags> {
+        self.named_by(pps_id).ok().map(|(_, sps)| sps.color())
     }
 }
