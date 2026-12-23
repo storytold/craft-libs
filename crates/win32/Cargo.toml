@@ -1,12 +1,16 @@
 [package]
 autotests = false
 name = "craft-win32"
-description = "The Win32 window-procedure subclassing, window-handle, metafile, display colour-profile and file security calls that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The Win32 window-procedure subclassing, window-handle, picture-window, metafile, display colour-profile and file security calls that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+
+[features]
+# `screen_color`, for a test of what a window looks like.
+testing = []
 
 [[test]]
 name = "it"

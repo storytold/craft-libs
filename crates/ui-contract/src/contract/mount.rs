@@ -513,6 +513,8 @@ impl Host for ViewportHost {
         if windows::take_close_request(&ctx, id) {
             self.unopened = Some(CloseReason::Requested);
         }
+        // The window's pass has read the drag's pointer and keys, so a drag that ended in it shows no mark.
+        windows::lift_drop_mark(&ctx, id);
     }
 
     fn dismissed(&self) -> Option<CloseReason> {

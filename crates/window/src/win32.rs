@@ -1,14 +1,15 @@
 //! The Win32 side of [`crate::native`]: a window procedure that answers `WM_NCHITTEST` from the app's frame parts and
 //! reports the maximize button's pointer events, finding an app window among the thread's windows, layered-window
-//! opacity, and the borderless guard of an undecorated window.
+//! opacity, the borderless guard of an undecorated window, and the window of [`RectsWindow`].
 //!
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
 use crate::Button;
 use crate::native::{CaptionEvent, Hits, hit_code, near_origin};
+use crate::system::{FilledRect, RectsWindow, ShownRects};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use winsafe::{self as w, co};
+use winsafe::{self as w, co, prelude::Handle as _};
 
 /// `HTMAXBUTTON`, the hit-test result and the `wParam` of the non-client messages over the maximize button.
 const HT_MAX_BUTTON: usize = 9;
@@ -415,4 +416,120 @@ fn track_leave(window: &w::HWND) {
     track.hwndTrack = Hwnd::of(window).handle();
     // A failed request only means the leave is noticed at the next move over another zone.
     let _ = w::TrackMouseEvent(&mut track);
+}
+
+/// A window with no graphics surface: the system itself composes it from a picture with alpha, whose place, size and pixels
+/// change in one call. No frame shows a part of the old rects with the new ones.
+///
+/// It is as large as what its rects cover on the desktop, to keep the picture small. It opens on the thread of the app's
+/// windows and so with their DPI awareness: its physical pixels are theirs.
+pub(crate) struct Rects {
+    window: Hwnd,
+    /// `None` while the window is hidden.
+    shown: Option<ShownRects>,
+}
+
+impl Rects {
+    /// `None` where the system gives no window.
+    pub(crate) fn open() -> Option<Self> {
+        Some(Rects { window: Hwnd::of(&craft_win32::picture_window().ok()?), shown: None })
+    }
+
+    /// Applies `change` and leaves the window's place, its size and the focus alone.
+    fn set(&self, order: w::HwndPlace, change: co::SWP) -> bool {
+        let keep = co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOACTIVATE;
+        self.window.handle().SetWindowPos(order, w::POINT::default(), w::SIZE::default(), keep | change).is_ok()
+    }
+}
+
+impl RectsWindow for Rects {
+    fn show(&mut self, origin: [i32; 2], size: [u32; 2], rects: &[FilledRect]) -> bool {
+        let next = ShownRects { origin, size, rects: rects.to_vec() };
+        if self.shown.as_ref() != Some(&next) {
+            let Some(picture) = Picture::of(&next, desktop()) else { return self.hide() };
+            if picture.put(&self.window.handle()).is_err() {
+                return false;
+            }
+            self.shown = Some(next);
+        }
+        // Every time: nothing tells that another topmost window came in front.
+        self.set(w::HwndPlace::Place(co::HWND_PLACE::TOPMOST), co::SWP::SHOWWINDOW)
+    }
+
+    fn hide(&mut self) -> bool {
+        self.shown.take().is_none() || self.set(w::HwndPlace::None, co::SWP::NOZORDER | co::SWP::HIDEWINDOW)
+    }
+}
+
+impl Drop for Rects {
+    fn drop(&mut self) {
+        // An error means the window is gone already.
+        let _ = self.window.handle().DestroyWindow();
+    }
+}
+
+/// The left, top, right and bottom of the desktop, all displays together, in physical pixels.
+fn desktop() -> [i64; 4] {
+    let [left, top, width, height] = [co::SM::XVIRTUALSCREEN, co::SM::YVIRTUALSCREEN, co::SM::CXVIRTUALSCREEN, co::SM::CYVIRTUALSCREEN]
+        .map(|of| i64::from(w::GetSystemMetrics(of)));
+    [left, top, left + width, top + height]
+}
+
+/// The part of `a` inside `b`, both a left, top, right and bottom; `None` when it is empty.
+fn overlap(a: [i64; 4], b: [i64; 4]) -> Option<[i64; 4]> {
+    let both = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    (both[0] < both[2] && both[1] < both[3]).then_some(both)
+}
+
+/// The pixels of a window.
+struct Picture {
+    at: w::POINT,
+    size: w::SIZE,
+    /// The rows from the top, each pixel its alpha, red, green and blue from the highest byte down.
+    pixels: Vec<u32>,
+}
+
+impl Picture {
+    /// What `shown` shows on `desktop`, in the smallest window that holds it; `None` for nothing.
+    fn of(shown: &ShownRects, desktop: [i64; 4]) -> Option<Self> {
+        let ([x, y], [width, height]) = (shown.origin.map(i64::from), shown.size.map(i64::from));
+        let inside = overlap([x, y, x + width, y + height], desktop)?;
+        let on_desktop = |filled: &FilledRect| {
+            let [left, top, right, bottom] = filled.rect.map(i64::from);
+            Some((overlap([left + x, top + y, right + x, bottom + y], inside)?, filled.color))
+        };
+        let parts: Vec<_> = shown.rects.iter().filter_map(on_desktop).collect();
+        let around = |a: [i64; 4], b: [i64; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+        let [left, top, right, bottom] = parts.iter().map(|(part, _)| *part).reduce(around)?;
+        // Within the desktop, so every number fits.
+        let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+        let mut pixels = vec![0; width * height];
+        for ([from, above, to, below], [red, green, blue, alpha]) in parts {
+            let columns = (from - left) as usize..(to - left) as usize;
+            for row in pixels.chunks_exact_mut(width).take((below - top) as usize).skip((above - top) as usize) {
+                row[columns.clone()].fill(u32::from_be_bytes([alpha, red, green, blue]));
+            }
+        }
+        Some(Picture { at: w::POINT::with(left as i32, top as i32), size: w::SIZE::with(width as i32, height as i32), pixels })
+    }
+
+    /// Gives `window` this place, size and look at once.
+    fn put(mut self, window: &w::HWND) -> w::SysResult<()> {
+        let source = w::HDC::NULL.CreateCompatibleDC()?;
+        let bitmap = w::HBITMAP::CreateBitmap(self.size, 1, u32::BITS, self.pixels.as_mut_ptr().cast())?;
+        let _selected = source.SelectObject(&*bitmap)?;
+        let mut blend = w::BLENDFUNCTION::default();
+        blend.SourceConstantAlpha = u8::MAX;
+        let corner = w::POINT::default();
+        window.UpdateLayeredWindow(
+            None,
+            Some(&self.at),
+            Some(&self.size),
+            Some(&source),
+            Some(&corner),
+            w::COLORREF::from_rgb(0, 0, 0),
+            &blend,
+            co::ULW::ALPHA,
+        )
+    }
 }

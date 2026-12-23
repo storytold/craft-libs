@@ -935,10 +935,11 @@ pub(crate) fn runs_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// The pointer in `viewport` for a drag that started in another window: the desktop pointer mapped into this
-/// window, when it lies inside. `None` without a session, in the source window, or outside this window.
+/// window, when it lies inside. `None` without a session, in the source window, outside this window, or in a window that
+/// only shows the drop mark of another one.
 #[doc(hidden)]
 pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
-    runs_elsewhere(ctx, viewport).then(|| WindowHost::of(ctx).pointer_in(viewport)).flatten()
+    (runs_elsewhere(ctx, viewport) && !windows::shows_mark(ctx, viewport)).then(|| WindowHost::of(ctx).pointer_in(viewport)).flatten()
 }
 
 /// The pointer of the running session in screen space, whatever its payload: the pointer `dragging_of` pairs with a
@@ -1023,6 +1024,24 @@ pub(crate) fn moves_viewport(ctx: &Context) -> bool {
 #[doc(hidden)]
 pub fn moves(ctx: &Context, viewport: ViewportId) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.moving.viewport == Some(viewport)))
+}
+
+/// The window the running drag moves, if it moves one.
+pub(crate) fn moving_window(ctx: &Context) -> Option<ViewportId> {
+    board(ctx, |board| board.session.as_ref().and_then(|session| session.moving.viewport))
+}
+
+/// While the running drag moves the window `moving`: the root frame the drag began in, and the other window, if any,
+/// whose target marks where a drop would land. `None` once the drag is over, its release included.
+pub(crate) fn marked_window(ctx: &Context, moving: ViewportId) -> Option<(u64, Option<ViewportId>)> {
+    if delivering(ctx) {
+        return None;
+    }
+    board(ctx, |board| {
+        let session = board.session.as_ref().filter(|session| session.moving.viewport == Some(moving))?;
+        let mark = session.mark.as_ref().filter(|mark| mark.viewport != moving && mark.shown.mark != DropMark::None);
+        Some((session.began, mark.map(|mark| mark.viewport)))
+    })
 }
 
 /// Whether `source` started the running session, which after its release lives until a target in another window has
@@ -1646,32 +1665,28 @@ pub(crate) struct Ghost {
     pub env: Option<Env>,
     /// What the target that would take a drop shows, and the tokens of the target's region.
     pub mark: Option<(Marked, Arc<UiTokens>)>,
+    /// Whether this window paints `mark`: not while a window above it shows the whole mark ([`windows::mark_is_lifted`]).
+    pub paints_mark: bool,
     /// A drop here would be taken: the verdict the cursor shows, which the item ghost's mark shows too.
     pub would_take: bool,
 }
 
-/// The running session's ghost data for the running viewport. The mark paints in the window whose target registered
-/// it, and also in the window the session moves, mapped to the same desktop place: that window lies over the mark,
-/// which would otherwise show only through it.
+/// The running session's ghost data for the running viewport. The window the session moves lies over the mark of a
+/// target in another window, so a window above both shows the mark, which stays in place while the drag goes on
+/// ([`windows::lift_drop_mark`]). The target's own window paints it until that one is on the screen
+/// ([`windows::mark_is_lifted`]). Where that one shows only the mark's opaque lines, the target's paints the rest
+/// ([`windows::takes_lines`]).
 pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
     if delivering(ctx) {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this, would_take) = board(ctx, |board| {
-        board.session.as_ref().map(|session| {
-            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.moving.viewport == Some(viewport), session.would_take)
-        })
+    let (preview, env, mark, would_take) = board(ctx, |board| {
+        board.session.as_ref().map(|session| (session.preview.clone(), session.env.clone(), session.mark.clone(), session.would_take))
     })?;
     let mark = mark.and_then(|mark| {
-        let offset = if mark.viewport == viewport {
-            Vec2::ZERO
-        } else if moves_this {
-            WindowHost::of(ctx).offset_between(mark.viewport, viewport)?
-        } else {
-            return None;
-        };
-        Some((mark.shown.mapped(|point| point + offset), mark.tokens))
+        let scale = if mark.viewport == viewport { 1.0 } else { windows::shows_mark_of(ctx, viewport, mark.viewport)? };
+        Some((mark.shown.mapped(|point| point * scale), mark.tokens))
     });
-    Some(Ghost { preview, env, mark, would_take })
+    Some(Ghost { preview, env, mark, paints_mark: !windows::mark_is_lifted(ctx, viewport), would_take })
 }

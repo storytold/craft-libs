@@ -2,16 +2,18 @@
 //! the main window draws under it. Such a layer stays in its window, where its input, focus and keys are, and is also
 //! painted into an OS window above the palettes, at the place it has on the desktop. The pointer events that window
 //! gets go back to the layer's own window.
+//!
+//! The mark of a drop target is lifted too while a drag moves another window over it ([`lift_drop_mark`]).
 
 use super::host::desktop_scale_of;
 use super::native::{WindowAction, act};
-use super::shell::{base_shell, os_of};
+use super::shell::{SeeThrough, base_shell, os_of, see_through};
 use super::viewport::{ViewportOpen, show_viewport, stands_above_layers, take_close_request, yield_to_inline_popup};
-use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
+use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, mark_window, opens_over, shared};
 use crate::runtime::egui::{areas, files, input as raw_input, pass, viewports};
 use crate::runtime::frame::{PerViewport, WindowInput, window_input};
-use crate::runtime::memory::sub;
-use crate::runtime::{cursor, overlay};
+use crate::runtime::memory::{sub, unique};
+use crate::runtime::{cursor, drag, overlay};
 use craft_behavior::{Cursor, CursorPriority};
 use craft_host::target::Os;
 use egui::{Context, Event, Id, PointerButton, Pos2, Rect, ViewportId};
@@ -34,13 +36,19 @@ pub(crate) struct LiftOpen {
     pub takes_pointer: bool,
 }
 
-/// A layer shown in a window above the palettes.
+/// A layer or a drop mark shown in a window above the palettes.
 #[derive(Clone, Debug)]
 struct Lift {
     window: ViewportId,
-    /// The window the layer is in.
+    /// The window the layer is in, which the lifted window's input and focus belong to. For a drop mark, the window that
+    /// had the focus as the mark appeared.
     owner: ViewportId,
     layer: Id,
+    /// The window whose drop marks this one is for, and whether it showed one in the frame it was last shown in; `None`
+    /// for a layer.
+    marks: Option<(ViewportId, bool)>,
+    /// Whether the window was on the screen above every palette before the frame it was last shown in.
+    on_top: bool,
     rect: Rect,
     /// The factor from the owner's points to the lifted window's points.
     ratio: f32,
@@ -92,6 +100,9 @@ pub(super) struct Lifts {
     waiting: Vec<Waiting>,
     /// Keeps each owner's ghost paint in screen space for its lifted windows' next pass.
     ghosts: Vec<(ViewportId, Vec<egui::epaint::ClippedShape>)>,
+    /// The windows whose targets the drag that began in this root frame has marked while it moved a window: each has a
+    /// window for its marks until the drag ends ([`lift_drop_mark`]).
+    marked: (Option<u64>, Vec<ViewportId>),
 }
 
 /// A native event received in a lift and waiting for its owner.
@@ -278,6 +289,7 @@ pub(super) fn drop_closed_owners(ctx: &Context) {
         lifts.waiting.retain(|waiting| open.contains(&waiting.owner));
         lifts.running.retain(|(owner, _)| open.contains(owner));
         lifts.ghosts.retain(|(owner, _)| open.contains(owner));
+        lifts.marked.1.retain(|target| open.contains(target));
     });
 }
 
@@ -286,7 +298,7 @@ pub(super) fn has_topmost_window(ctx: &Context) -> bool {
     let frame = pass::root_frame_nr(ctx);
     let shown: Vec<_> = shared(ctx, |shared| {
         let lifts = &shared.lifts;
-        lifts.shown.iter().filter(|lift| lifts.stands(lift, frame)).map(|lift| lift.window).collect()
+        lifts.shown.iter().filter(|lift| lift.marks.is_none() && lifts.stands(lift, frame)).map(|lift| lift.window).collect()
     });
     shown.into_iter().any(|window| {
         PerViewport::<Record>::with_existing(ctx, window, |record| !record.is_hidden() && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
@@ -313,7 +325,7 @@ pub(crate) fn has_lift_state(ctx: &Context, owner: ViewportId) -> bool {
 /// Keeps the running owner's ghost paint for its lifted windows and schedules a pass when that paint changes.
 pub(crate) fn keep_lifted_ghost(ctx: &Context) {
     let (owner, frame) = (pass::current_viewport(ctx), pass::root_frame_nr(ctx));
-    let live = shared(ctx, |shared| shared.lifts.shown.iter().any(|lift| lift.owner == owner && lift.live(frame)));
+    let live = shared(ctx, |shared| shared.lifts.shown.iter().any(|lift| lift.owner == owner && lift.marks.is_none() && lift.live(frame)));
     if !live {
         shared(ctx, |shared| shared.lifts.ghosts.retain(|(of, _)| *of != owner));
         return;
@@ -419,7 +431,6 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     }
     // While the app is away the palettes stand among the ordinary windows behind the other app's windows.
     // The popup stays in its owner until the app returns.
-    let windows = os_of(ctx) == Os::Windows;
     if app_away(ctx) {
         shared(ctx, |shared| {
             let resting = &mut shared.lifts.resting;
@@ -428,9 +439,9 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         });
         return;
     }
-    // An opening or translucent popup stays in its owner on Windows, where it can blend with the
-    // background. Overlapping palettes yield while the popup opens, and ignore an exiting popup.
-    if windows && (open.fading || open.opacity < 1.0) {
+    // An opening or translucent popup stays in its owner, where it can blend with the background, if a window of its own
+    // cannot. Overlapping palettes yield while the popup opens, and ignore an exiting popup.
+    if see_through(ctx) == SeeThrough::Never && (open.fading || open.opacity < 1.0) {
         if open.takes_pointer {
             for palette in below_palettes.filter(|palette| overlaps(palette)) {
                 yield_to_inline_popup(ctx, palette.window);
@@ -441,14 +452,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if palettes.iter().any(|palette| palette.above && palette.shown && overlaps(palette)) {
         return;
     }
-    let id = sub(open.id, "lifted");
-    let window = viewports::viewport_id(id);
-    // The owner keeps the first frame's paint while the lifted window opens.
-    let on_screen = shared(ctx, |shared| shared.lifts.shown.iter().any(|lift| lift.window == window && lift.since < frame && lift.live(frame)))
-        && PerViewport::<Record>::with(ctx, window, |record| record.has_reported_place && !record.hidden && !record.awaiting_first_paint);
-    // The window may be on a display of another density than its owner's: the factor from the owner's points to its.
-    let lifted = PerViewport::<Record>::with(ctx, window, |record| record.facts);
-    let ratio = lifted.map_or(1.0, |lifted| desktop_scale_of(ctx, &facts) / desktop_scale_of(ctx, &lifted));
+    let ratio = lift_ratio(ctx, open.id, &facts);
     let mut shapes = areas::layer_shapes(ctx, open.layer, -open.rect.min.to_vec2());
     let ghost = shared(ctx, |shared| shared.lifts.ghosts.iter().find(|(of, _)| *of == owner).map(|(_, shapes)| shapes.clone()));
     if let Some(mut ghost) = ghost {
@@ -462,21 +466,95 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
             shape.transform(egui::emath::TSTransform::from_scaling(ratio));
         }
     }
-    let under_modal = overlay::popup_under_modal(ctx, open.id);
+    // The layers around it were decided first in this pass, so their windows are known.
+    let outer: Vec<ViewportId> = shared(ctx, |shared| {
+        let outer = |lift: &&Lift| lift.owner == owner && shared.lifts.stands(lift, frame) && around.contains(&lift.layer);
+        shared.lifts.shown.iter().filter(outer).map(|lift| lift.window).collect()
+    });
+    let lift = LiftWindow {
+        layer: open.id,
+        owner,
+        marks: None,
+        rect: open.rect,
+        origin,
+        ratio,
+        takes_pointer: open.takes_pointer,
+        under_modal: overlay::popup_under_modal(ctx, open.id),
+        below: below_palettes.filter(|palette| palette.shown).map(|palette| palette.window).chain(outer).collect(),
+        owner_facts: facts,
+    };
+    let on_screen = open_lift(ctx, &lift, |ui| areas::paint_shapes(ui.ctx(), shapes.clone()));
+    if open.opacity < 1.0 && on_screen == Some(true) {
+        areas::clip_layer_out(ctx, open.layer, open.rect);
+    }
+}
+
+/// The OS window of the lifted layer or drop mark `layer`.
+fn lift_window(layer: Id) -> (Id, ViewportId) {
+    let id = sub(layer, "lifted");
+    (id, viewports::viewport_id(id))
+}
+
+/// The factor from the points of the window with `facts` to those of the window `layer` is lifted into, which may be on a
+/// display of another density.
+fn lift_ratio(ctx: &Context, layer: Id, facts: &viewports::Facts) -> f32 {
+    let lifted = PerViewport::<Record>::with(ctx, lift_window(layer).1, |record| record.facts);
+    lifted.map_or(1.0, |lifted| desktop_scale_of(ctx, facts) / desktop_scale_of(ctx, &lifted))
+}
+
+/// A window above the palettes, as [`open_lift`] opens or keeps it.
+struct LiftWindow {
+    layer: Id,
+    owner: ViewportId,
+    /// For a drop mark's window: the window of the target, and whether the mark shows in this frame.
+    marks: Option<(ViewportId, bool)>,
+    /// What it shows, in the points of the window it is lifted from, whose corner on the desktop is `origin`.
+    rect: Rect,
+    origin: egui::Vec2,
+    /// The factor from those points to the lifted window's.
+    ratio: f32,
+    takes_pointer: bool,
+    under_modal: bool,
+    /// The shown windows it goes above.
+    below: Vec<ViewportId>,
+    owner_facts: viewports::Facts,
+}
+
+/// Whether the lifted window `window` was on the screen before this frame, and also in front of all of `below`.
+fn on_screen_above(ctx: &Context, window: ViewportId, below: &[ViewportId]) -> (bool, bool) {
+    let frame = pass::root_frame_nr(ctx);
+    let (known, above) = shared(ctx, |shared| {
+        let known = shared.lifts.shown.iter().find(|lift| lift.window == window && lift.since < frame && lift.live(frame));
+        (known.is_some(), known.is_some_and(|known| below.iter().all(|window| known.below.contains(window))))
+    });
+    let on_screen =
+        known && PerViewport::<Record>::with(ctx, window, |record| record.has_reported_place && !record.hidden && !record.awaiting_first_paint);
+    (on_screen, on_screen && above)
+}
+
+/// Opens or keeps the window `lift` and runs `body` in it. Returns whether the window was on the screen before this
+/// frame, or `None` where it did not open.
+fn open_lift(ctx: &Context, lift: &LiftWindow, mut body: impl FnMut(&mut egui::Ui)) -> Option<bool> {
+    let LiftWindow { layer, owner, marks, rect, origin, ratio, .. } = *lift;
+    let frame = pass::root_frame_nr(ctx);
+    let (id, window) = lift_window(layer);
+    // The owner keeps the first frame's paint while the lifted window opens.
+    let (on_screen, on_top) = on_screen_above(ctx, window, &lift.below);
     PerViewport::<Record>::with(ctx, window, |record| {
         record.opener = Some(owner);
         record.lifted = true;
-        record.under_modal = under_modal;
+        record.under_modal = lift.under_modal;
+        record.marks = marks.map(|(target, shows)| MarkOf { target, ratio, shows });
     });
     // On macOS the window opens shown, as showing it later would give it the keys a second time. Elsewhere its first
     // pass runs hidden: on Windows that pass routes the window's messages, so the window shows with a press in it
     // already leaving the focus alone. Where the OS window is not found then, a press can activate it, and the owner
     // takes the focus back below.
     let late = os_of(ctx) != Os::Mac;
-    let spec = WindowSpec::popup().takes_focus(false).passes_pointer(!open.takes_pointer).shown_after_first_paint(late);
+    let spec = WindowSpec::popup().takes_focus(false).passes_pointer(!lift.takes_pointer).shown_after_first_paint(late);
     // The title is never shown; the platform layer finds the OS window by it.
     let title = format!("layer {:x}", id.value());
-    let place = on_desktop(open.rect.translate(origin), ratio);
+    let place = on_desktop(rect.translate(origin), ratio);
     let mount = ViewportOpen {
         id,
         title: &title,
@@ -493,27 +571,22 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     };
     let pointed = cursor::for_lift(ctx);
     show_viewport(ctx, &mount, |ui| {
-        areas::paint_shapes(ui.ctx(), shapes.clone());
+        body(ui);
         cursor::request(ui.ctx(), Cursor::System(pointed), CursorPriority::Part);
     });
     if take_close_request(ctx, id) {
-        shared(ctx, |shared| shared.lifts.failed.push((owner, open.id, frame)));
-        return;
+        shared(ctx, |shared| shared.lifts.failed.push((owner, layer, frame)));
+        return None;
     }
     // What one frame's output tells several windows reaches them in no set order. This window comes in front of another
     // one in the frame after that one came in front, so it always ends above.
-    let outer: Vec<ViewportId> = shared(ctx, |shared| {
-        let outer = |lift: &&Lift| lift.owner == owner && shared.lifts.stands(lift, frame) && around.contains(&lift.layer);
-        shared.lifts.shown.iter().filter(outer).map(|lift| lift.window).collect()
-    });
-    let shown = below_palettes.filter(|palette| palette.shown).map(|palette| palette.window);
     let in_front = |window: &ViewportId| PerViewport::<Record>::with(ctx, *window, |record| record.in_front_since).is_some_and(|since| since < frame);
-    let (below, coming): (Vec<ViewportId>, Vec<ViewportId>) = shown.chain(outer).partition(in_front);
+    let (below, coming): (Vec<ViewportId>, Vec<ViewportId>) = lift.below.iter().copied().partition(in_front);
     if !coming.is_empty() {
         raw_input::request_repaint_of(ctx, owner);
     }
     // The window is part of its owner, not one of the app's windows; one that could not open is not among the shown.
-    let opens = shared(ctx, |shared| {
+    let (opens, covered) = shared(ctx, |shared| {
         let before = shared.shown.len();
         shared.shown.retain(|shown| *shown != window);
         if shared.shown.len() == before {
@@ -522,37 +595,35 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         match shared.lifts.shown.iter_mut().find(|lift| lift.window == window) {
             Some(lift) => {
                 let covered = below.iter().any(|window| !lift.below.contains(window));
-                (lift.rect, lift.ratio, lift.frame, lift.below) = (open.rect, ratio, frame, below);
+                (lift.rect, lift.ratio, lift.frame, lift.below, lift.on_top, lift.marks) = (rect, ratio, frame, below, on_top, marks);
                 Some((false, covered))
             }
             None => {
-                let at = open.rect.min;
                 shared.lifts.shown.push(Lift {
                     window,
                     owner,
-                    layer: open.id,
-                    rect: open.rect,
+                    layer,
+                    marks,
+                    on_top,
+                    rect,
                     ratio,
                     frame,
                     since: frame,
                     below,
                     down: Vec::new(),
-                    at,
+                    at: rect.min,
                     hovered_files: Vec::new(),
                 });
                 Some((true, false))
             }
         }
-    });
-    let Some((opens, covered)) = opens else { return };
-    if open.opacity < 1.0 && on_screen {
-        areas::clip_layer_out(ctx, open.layer, open.rect);
-    }
+    })?;
     if covered && !PerViewport::<Record>::with(ctx, window, |record| record.lowered) {
         viewports::restack(ctx, window);
         PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
     }
-    if opens && os_of(ctx) != Os::Windows && facts.focus_reported {
+    let owner_focused = lift.owner_facts.focus_reported;
+    if opens && os_of(ctx) != Os::Windows && owner_focused {
         // The window system may give the new window the focus.
         let until = pass::now(ctx) + FOCUS_HANDOFF_WAIT;
         shared(ctx, |shared| shared.lifts.focus_until = until);
@@ -563,9 +634,176 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
         (focused, std::mem::replace(&mut record.lift_focused, focused))
     });
-    if !facts.minimized && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && facts.focus_reported)) {
+    if !lift.owner_facts.minimized && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && owner_focused)) {
         act(ctx, owner, WindowAction::Focus);
+        if lift.below.contains(&owner) {
+            // The focus brings a palette in front of this window, which goes above it again in the next frame.
+            PerViewport::<Record>::with(ctx, owner, |record| record.in_front_since = Some(frame));
+            shared(ctx, |shared| {
+                if let Some(lift) = shared.lifts.shown.iter_mut().find(|lift| lift.window == window) {
+                    lift.below.retain(|window| *window != owner);
+                    lift.on_top = false;
+                }
+            });
+            raw_input::request_repaint_of(ctx, owner);
+        }
     }
+    Some(on_screen)
+}
+
+/// The drop mark a window above the palettes shows ([`lift_drop_mark`]).
+#[derive(Clone, Copy)]
+pub(super) struct MarkOf {
+    /// The window whose target marks the drop.
+    target: ViewportId,
+    /// The factor from the points of that window to those of the window that shows the mark.
+    ratio: f32,
+    /// Whether the mark shows in this frame; otherwise the window stays open and shows nothing.
+    shows: bool,
+}
+
+/// Shows the mark of the drop target the running drag is over in a window above the container window `moving`, while the
+/// drag moves that window and the target lies in another one. The mark's window has the place and size of the target
+/// window's content, so the drag does not move it, and it lets the pointer through. Its own pass paints the mark
+/// ([`drag::ghost`]). Call it after the pass of `moving`, in the window that shows it.
+///
+/// Each window whose targets the drag marks gets a window for its marks, which stays open until the drag ends. It shows
+/// nothing while the drag is over no target of that window or the app is away, so a mark that comes back needs no new OS
+/// window.
+///
+/// It takes the mark over from the target's window once it is on the screen ([`mark_is_lifted`]). Where no window can be
+/// placed or it does not open, the target's window alone paints the mark, which then shows through the moved window as far as
+/// that one is faded.
+///
+/// This window is as large as the target's, so it must show what lies behind it. Where that is not certain
+/// ([`SeeThrough`]) one window outside egui shows the mark's opaque lines, as the root's pass ends ([`mark_window`]), and the
+/// target's window paints only the wash of a region under it.
+pub(crate) fn lift_drop_mark(ctx: &Context, moving: Id) {
+    let moving = viewports::viewport_id(moving);
+    if mark_window::is_used(ctx) {
+        mark_window::note_moving(ctx, moving);
+        return;
+    }
+    let Some((drag, marked)) = lifted_mark(ctx, moving) else { return };
+    let targets = shared(ctx, |shared| {
+        let (of, targets) = &mut shared.lifts.marked;
+        if *of != Some(drag) {
+            (*of, *targets) = (Some(drag), Vec::new());
+        }
+        if let Some(target) = marked.filter(|target| !targets.contains(target)) {
+            targets.push(target);
+        }
+        targets.clone()
+    });
+    for target in targets {
+        show_mark_window(ctx, moving, target, marked == Some(target));
+    }
+}
+
+/// While a drag moves the window `moving`: the root frame the drag began in, and the window, if any, whose drop mark shows
+/// above it now. `None` without such a drag, and where no window can be placed. This alone decides which mark is lifted.
+pub(super) fn lifted_mark(ctx: &Context, moving: ViewportId) -> Option<(u64, Option<ViewportId>)> {
+    if crate::runtime::measure::active(ctx) || !base_shell(ctx).window_positions() {
+        return None;
+    }
+    let (drag, marked) = drag::marked_window(ctx, moving)?;
+    // While the app is away the palettes stand among the ordinary windows behind the other app's windows.
+    Some((drag, marked.filter(|target| !app_away(ctx) && mark_place(ctx, *target).is_some())))
+}
+
+/// The window of a drop target as it stands on the desktop.
+pub(super) struct MarkPlace {
+    facts: viewports::Facts,
+    /// Its content, in its points.
+    pub(super) inner: Rect,
+}
+
+/// Where the drop marks of `target` show, `None` while a window above it can show none.
+pub(super) fn mark_place(ctx: &Context, target: ViewportId) -> Option<MarkPlace> {
+    if !opens_over(ctx, target) {
+        return None;
+    }
+    let facts = PerViewport::<Record>::with_existing(ctx, target, |record| record.facts).flatten()?;
+    let inner = facts.inner.filter(|inner| !facts.minimized && inner.is_positive() && inner.is_finite())?;
+    Some(MarkPlace { facts, inner })
+}
+
+/// Opens or keeps the window above the palettes for the drop marks of `target`, while a drag moves the window `moving`.
+/// It shows the running drag's mark when `shows`, else nothing.
+fn show_mark_window(ctx: &Context, moving: ViewportId, target: ViewportId, shows: bool) {
+    let frame = pass::root_frame_nr(ctx);
+    let layer = unique("craft_ui.drop_mark").with(target);
+    let (refused, kept) = shared(ctx, |shared| {
+        let lifts = &mut shared.lifts;
+        // A window that closed since opens anew.
+        lifts.shown.retain(|lift| lift.layer != layer || lift.live(frame));
+        let refused = lifts.failed.iter_mut().find(|(_, failed, _)| *failed == layer).map(|(_, _, shown)| *shown = frame);
+        (refused.is_some(), lifts.shown.iter().find(|lift| lift.layer == layer).map(|lift| lift.owner))
+    });
+    if refused {
+        return;
+    }
+    let Some(MarkPlace { facts, inner }) = mark_place(ctx, target) else { return };
+    let facts_of = |window: ViewportId| PerViewport::<Record>::with_existing(ctx, window, |record| record.facts).flatten();
+    let owner = kept.unwrap_or_else(|| {
+        let has_focus = |window: &ViewportId| facts_of(*window).is_some_and(|facts| facts.focus_reported);
+        let open = viewports::reported(ctx).into_iter().map(|(window, _)| window);
+        std::iter::once(moving).chain(open).find(has_focus).unwrap_or(moving)
+    });
+    let (_, window) = lift_window(layer);
+    let lift = LiftWindow {
+        layer,
+        owner,
+        marks: Some((target, shows)),
+        rect: Rect::from_min_size(Pos2::ZERO, inner.size()),
+        origin: inner.min.to_vec2(),
+        ratio: lift_ratio(ctx, layer, &facts),
+        takes_pointer: false,
+        under_modal: false,
+        below: palettes_under_mark(ctx, window),
+        owner_facts: facts_of(owner).unwrap_or_default(),
+    };
+    open_lift(ctx, &lift, |_| {});
+}
+
+/// The windows the window `window` of a drop mark goes above: every palette that shows.
+fn palettes_under_mark(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
+    palettes_beside(ctx, window).into_iter().filter(|palette| palette.shown).map(|palette| palette.window).collect()
+}
+
+/// Whether `window` is one for the drop marks of another window ([`lift_drop_mark`]).
+pub(crate) fn shows_mark(ctx: &Context, window: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, window, |record| record.marks.is_some()).unwrap_or(false)
+}
+
+/// The factor from the points of the window `target` to those of `window`, when `window` shows the drop mark of `target`
+/// ([`lift_drop_mark`]).
+pub(crate) fn shows_mark_of(ctx: &Context, window: ViewportId, target: ViewportId) -> Option<f32> {
+    let marks = PerViewport::<Record>::with_existing(ctx, window, |record| record.marks).flatten()?;
+    (marks.shows && marks.target == target).then_some(marks.ratio)
+}
+
+/// Whether the running window `target` leaves its drop mark to the window that shows it above the palettes
+/// ([`lift_drop_mark`]), since two paints of a translucent mark add up. It does so only in a frame in which that window
+/// shows the mark, and once it is on the screen above the palettes, so every frame shows the mark.
+pub(crate) fn mark_is_lifted(ctx: &Context, target: ViewportId) -> bool {
+    let frame = pass::root_frame_nr(ctx);
+    let lifted = shared(ctx, |shared| {
+        let lifts = &shared.lifts;
+        let lift = lifts.shown.iter().find(|lift| lift.marks.is_some_and(|(of, _)| of == target) && lift.live(frame))?;
+        let shows = lift.on_top && lift.marks.is_some_and(|(_, shows)| shows);
+        (!lifts.refused(lift.owner, lift.layer)).then_some((lift.window, (lift.frame == frame).then_some(shows)))
+    });
+    let window = match lifted {
+        None => return false,
+        Some((_, Some(shows))) => return shows,
+        Some((window, None)) => window,
+    };
+    // The mark's window runs after the moved one. If that one is still to come in this frame, what decides then decides now.
+    // The root's pass ends after every other window's.
+    let to_come = |moving: &ViewportId| target != ViewportId::ROOT && !shared(ctx, |shared| shared.shown.contains(moving));
+    let marked = drag::moving_window(ctx).filter(to_come).and_then(|moving| lifted_mark(ctx, moving)).and_then(|(_, marked)| marked);
+    marked == Some(target) && on_screen_above(ctx, window, &palettes_under_mark(ctx, window)).1
 }
 
 /// `rect` of a window with the desktop scale `scale` ([`desktop_scale_of`]), in the space the app's windows share.
@@ -861,6 +1099,8 @@ pub(crate) mod trials {
             window: ViewportId::from_hash_of(id),
             owner,
             layer: memory::unique(("lift trial", id)),
+            marks: None,
+            on_top: false,
             rect: Rect::ZERO,
             ratio: 1.0,
             frame: 0,
