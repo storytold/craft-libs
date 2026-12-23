@@ -4,7 +4,7 @@
 //! - [`BitWriter`]: the matching writer (for encoders and header rewriting).
 //! - [`unescape_rbsp`] / [`escape_rbsp`]: remove/insert H.264/HEVC emulation-prevention bytes.
 //! - [`annexb_nals`] / [`length_prefixed_nals`]: split Annex-B byte streams and AVCC/HVCC samples into NAL units;
-//!   [`length_prefixed_nal_units`] walks a sample's units one at a time instead.
+//!   [`annexb_nal_units`] / [`length_prefixed_nal_units`] walk the same units one at a time instead.
 
 use std::fmt;
 

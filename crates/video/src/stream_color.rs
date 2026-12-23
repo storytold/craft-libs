@@ -53,7 +53,7 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
 ///
 /// `None` when the picture leads to no parameter set, and for the codecs [`from_configuration`] does
 /// not read. `None` also when the picture is an AV1 frame shown again and can't be told from others of
-/// another colour, which only a stream that changes its colour without a key frame has.
+/// another colour, which only a stream that changes its colour without a shown key frame has.
 pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<ColorTags> {
     match params.codec {
         #[cfg(feature = "h264-decode")]

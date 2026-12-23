@@ -169,5 +169,5 @@ parameter sets of an H.264, HEVC or AV1 track, with the decoders' own parsing:
 Both return the `ColorTags` a decoded picture has, `ColorTags::UNSPECIFIED` when the parameter set
 states no colour, and `None` when there is no parameter set to read. `from_picture` also returns
 `None` for an AV1 frame shown again that can't be told from others of another colour, which no
-conforming stream has. Each codec needs its decoder feature. The caller limits how much of a file it reads for this, and decides between the stream and
-the container.
+conforming stream has. Each codec needs its decoder feature. The caller limits how much of a file it
+reads for this, and decides between the stream and the container.
