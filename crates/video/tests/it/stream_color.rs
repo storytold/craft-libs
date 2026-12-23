@@ -284,8 +284,9 @@ fn a_configuration_that_a_decoder_refuses_states_no_colour() {
     let (av1c, header, [unit, _]) = av1(HLG);
     let frame = without_header(&unit, &header);
     check(CodecId::Av1, &av1c, frame.clone(), Some(HLG), "a sequence header");
-    check(CodecId::Av1, &[av1c.as_slice(), &obu(1, &[0])].concat(), frame.clone(), None, "a damaged sequence header last");
-    check(CodecId::Av1, &[av1c.as_slice(), &frame].concat(), frame, None, "a picture");
+    // These samples state a colour themselves, so that a refused configuration can't pass for an absent one.
+    check(CodecId::Av1, &[av1c.as_slice(), &obu(1, &[0])].concat(), unit.clone(), None, "a damaged sequence header last");
+    check(CodecId::Av1, &[av1c.as_slice(), &frame].concat(), unit, None, "a picture");
 }
 
 /// The record of `e` with the SPSs `spss` in place of its own.
