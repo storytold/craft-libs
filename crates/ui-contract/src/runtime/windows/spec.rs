@@ -18,11 +18,12 @@ pub enum WindowLevel {
     /// app's windows has focus, so it stays shown without covering other apps or the modal. Hidden while the main
     /// window is minimized, except on macOS, where the app stays active and its palettes stay. A palette other than a
     /// document window also hides while the main window shows an app-modal layer, or a popup over the palette's window;
-    /// a document window stays shown, and stands as an ordinary window under the modal like any palette, so the modal
-    /// is not covered. Where the platform can place windows, a modal layer of the main window or of a document window is
-    /// shown above the document windows too, and a document window keeps its place under it. On Windows a palette owned by the window it was opened from ([`WindowSpec::owned`]) stands as an
-    /// ordinary window in every state, and Windows keeps it above that window: once the app is inactive it stays shown
-    /// above its owner, behind the activated app's windows. It hides while an OS owner reached through owners or popup
+    /// a document window stays shown. Where the platform can place windows, a modal layer of the main window or of a
+    /// document window is shown above the document windows, which keep their place under it. Where the modal cannot show
+    /// above them, a document window stands as an ordinary window under the modal, or hides if its OS owner keeps it in
+    /// front. On Windows a palette owned by the window it was opened from ([`WindowSpec::owned`]) stands as an ordinary
+    /// window in every state, and Windows keeps it above that window: once the app is inactive it stays shown above its
+    /// owner, behind the activated app's windows. It hides while an OS owner reached through owners or popup
     /// openers shows a modal, unless the palette stands above that modal. An owned tool palette without a modal of its
     /// own also hides while a window reached through OS owners or popup openers is minimized.
     ///
@@ -149,7 +150,8 @@ pub struct WindowSpec {
     pub over_full_screen: bool,
     /// Whether the window is transparent where its content draws nothing, as around a popup's rounded frame.
     pub transparent: bool,
-    /// Whether a tool window at the palette level without a taskbar entry names its opener as its owner on Windows. Its
+    /// Whether a window at the palette level names its opener as its owner: a tool window without a taskbar entry on
+    /// Windows, and a document window, with a taskbar entry or without, on Windows and, from the main window, on X11. Its
     /// builder starts naming the opener the first time the window qualifies, when it opens or in a later pass, and names
     /// the current opener until the window closes or becomes a document. When the opener changes, the builder names
     /// the new opener. A later `owned(false)` or taskbar entry leaves this behavior in place. The window has an OS
@@ -303,8 +305,8 @@ impl WindowSpec {
         self
     }
 
-    /// Sets whether a tool window at the palette level without a taskbar entry names its opener as its owner on Windows
-    /// ([`owned`](Self::owned)). Once the mount qualifies, the builder names the window the mount is shown from in the
+    /// Sets whether a tool window without a taskbar entry, or a document window, names its opener as its owner at the
+    /// palette level ([`owned`](Self::owned)). Once the mount qualifies, the builder names the window the mount is shown from in the
     /// current pass. Moving the mount to another window changes the owner. If the mount becomes a document that does not
     /// ask for an owner, the builder names the document itself until the mount qualifies again.
     #[must_use]

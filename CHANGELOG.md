@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
+### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
 
 - A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
   `WM_TRANSIENT_FOR` on X11 where that is the main window. It stays in front of the main window while a dialog is open

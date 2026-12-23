@@ -460,8 +460,9 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     }
     let placed = on_desktop(open.rect.translate(origin), desktop_scale_of(ctx, &facts));
     let overlaps = |palette: &PaletteAt| palette.place.is_none_or(|place| place.intersects(placed));
-    // A document that made way for a modal would cover it again once shown, so the modal still counts it.
-    let below_palettes = palettes.iter().filter(|palette| !palette.above && (open.modal || !palette.made_way));
+    // A tool palette hides or is lowered under a modal, so only a document keeps the modal lifted: also one that made way
+    // for it, which would cover it again once shown.
+    let below_palettes = palettes.iter().filter(|palette| !palette.above && if open.modal { palette.document } else { !palette.made_way });
     if over_lifted != Some(true) && !below_palettes.clone().any(overlaps) {
         return;
     }
@@ -658,6 +659,8 @@ struct PaletteAt {
     place: Option<Rect>,
     /// Whether it shows; otherwise only a popup hides it, and it shows again once the popup is lifted.
     shown: bool,
+    /// Whether it is a document window, which stays shown under a modal.
+    document: bool,
     /// Whether it is a document window that is hidden, as one that makes way for a modal is.
     made_way: bool,
     /// Whether this palette stands above the owner's layers.
@@ -675,7 +678,7 @@ fn palettes_beside(ctx: &Context, owner: ViewportId) -> Vec<PaletteAt> {
             (palette && (covers || made_way) && !record.awaiting_first_paint).then(|| (record.facts.unwrap_or(listed), !record.hidden, made_way))
         })??;
         let place = facts.outer.or(facts.inner).map(|place| on_desktop(place, desktop_scale_of(ctx, &facts)));
-        (!facts.minimized).then(|| PaletteAt { window, place, shown, made_way, above: stands_above_layers(ctx, window, owner) })
+        (!facts.minimized).then(|| PaletteAt { window, place, shown, document, made_way, above: stands_above_layers(ctx, window, owner) })
     };
     viewports::reported(ctx).into_iter().filter(|(window, _)| *window != owner).filter_map(covering).collect()
 }

@@ -3933,6 +3933,8 @@ fn a_main_window_menu_returns_inline_when_a_palette_level_modal_overlaps_it() {
 /// A main window with a floating document window over its middle, and app-modal dialogs in the main window.
 struct DialogUnderDocument {
     windows: Windows,
+    /// The window over the middle, a document unless a trial puts a tool palette there.
+    floating: WindowSpec,
     system: Arc<FakeSystem>,
     /// Whether the main window has the focus; the document's never does unless the kit gives it the focus.
     focused: Cell<bool>,
@@ -3948,6 +3950,10 @@ impl DialogUnderDocument {
     const TITLES: [&str; 2] = ["Levels", "Alert"];
 
     fn on(os: Os) -> Self {
+        Self::with(os, WindowSpec::document().level(WindowLevel::Palette).owned(true))
+    }
+
+    fn with(os: Os, floating: WindowSpec) -> Self {
         let system = Arc::new(FakeSystem::new());
         let shell = ShellInfo::default().os(os).caps(Caps::native(os));
         let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
@@ -3955,6 +3961,7 @@ impl DialogUnderDocument {
         windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
         let bed = DialogUnderDocument {
             windows,
+            floating,
             system,
             focused: Cell::new(true),
             dialogs: Cell::new(0),
@@ -3972,7 +3979,7 @@ impl DialogUnderDocument {
         let place = Rect::from_center_size(desktop.center(), Vec2::splat(500.0));
         self.windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
         self.windows.frame(vec![], vec![], |ui| {
-            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette).owned(true))).show(ui, |_, _| {});
+            Palette::new("document", Some(self.floating.clone())).show(ui, |_, _| {});
             let mut titles = Self::TITLES[..self.dialogs.get()].to_vec();
             if self.top_first.get() {
                 titles.reverse();
@@ -4057,6 +4064,22 @@ fn a_dialog_shows_above_a_floating_document_that_stays_in_front_of_the_main_wind
         after_frames(8, || bed.frame());
         assert!(bed.windows.in_front(levels, document), "{os:?}: a click on the document leaves the dialog in front of it");
         assert!(bed.windows.in_front(alert, levels), "{os:?}: and the second dialog in front of the first");
+    }
+}
+
+/// A tool palette hides under a dialog of the main window, so the dialog over it opens no window of its own, not even for
+/// the frame before the palette hides.
+#[trial]
+fn a_dialog_over_a_tool_palette_opens_no_window_of_its_own() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::with(os, WindowSpec::tool());
+        let palette = builder_titled(&bed.frame(), "document").0;
+        bed.dialogs.set(1);
+        for at in 0..8 {
+            let out = bed.frame();
+            assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "Levels"), "{os:?}: the dialog shows in frame {at}");
+            assert!(out.builders.iter().all(|(id, _)| [ViewportId::ROOT, palette].contains(id)), "{os:?}: only in the main window in frame {at}");
+        }
     }
 }
 

@@ -317,14 +317,15 @@ pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window
 
 /// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
 /// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
-/// window is found by its title and place, which may just have changed ([`X11Search`]).
+/// window is found by its title and place, which may just have changed ([`X11Search`]). The window manager does not list
+/// a hidden window, so the search waits until it shows.
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
     let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
     let now = pass::now(ctx);
     let target = PerViewport::<Record>::with(ctx, viewport, |record| {
         let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
         let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
-        record.title.clone().zip(record.facts).filter(|_| wanted)
+        record.title.clone().zip(record.facts).filter(|_| wanted && !record.hidden)
     });
     let Some((title, facts)) = target else { return };
     let Some(origin) = client_origin(ctx, &facts) else { return };
