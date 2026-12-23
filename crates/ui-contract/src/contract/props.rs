@@ -200,7 +200,7 @@ pub trait Props: Meta + Sized {
     }
 
     /// [`with_changes`](Self::with_changes) for a component measured in `env`, with no `Ui`
-    /// (`ShowContainer::measure_with_env`).
+    /// (`ShowContainer::measure_with_env`). The component is then shown in that scope or in one inside it.
     fn with_changes_of(self, env: &crate::runtime::env::Env) -> Self
     where
         Self: super::Component,

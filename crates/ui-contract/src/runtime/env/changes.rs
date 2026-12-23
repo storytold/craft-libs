@@ -68,4 +68,12 @@ impl Changes {
     pub(crate) fn after(&self, ran: usize) -> &[ScopedChange] {
         self.0.get(ran..).unwrap_or_default()
     }
+
+    /// Tells the first `ran` of these changes from those of another scope.
+    #[cfg(debug_assertions)]
+    pub(crate) fn mark(&self, ran: usize) -> u32 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.0.get(..ran).hash(&mut hasher);
+        hasher.finish() as u32
+    }
 }

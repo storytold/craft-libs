@@ -17,13 +17,16 @@ pub trait Changeable: Meta {
 pub struct ChangeCx<'a> {
     /// The scope the component shows in, for the app's own values.
     pub env: &'a Env,
-    /// The component's label, which tells apart several of one type in a dialog.
+    /// The component's label, which tells apart several of one type in a dialog: as its owner gave it, or as a change
+    /// that ran before this one left it.
     pub label: &'a Label,
 }
 
 /// Changes the options of every `C` shown in a scope, those a dialog, a panel or another composite builds inside
 /// included. It runs once on the component as its owner built it, before it is measured and shown, so it calls the
 /// setters an app calls on a component of its own. What its owner sets after measuring it wins over the change.
+///
+/// It is for one type, its parameters included: a `Change<Select<String>>` leaves a `Select<UnitKind>` as it is.
 ///
 /// ```ignore
 /// const EVERY_MODE: Change<Select<String>> = Select::change("myapp.every-mode", |select, _| select.lists_every_option());
@@ -102,13 +105,22 @@ pub(crate) struct Taken {
     /// How many of the scope's changes ran on it. Every component run keeps its `Common` on the stack while its children
     /// run, so this takes no more room there than it needs.
     ran: u16,
+    /// Which they were ([`Changes::mark`]): the count tells what is left only in the same scope or one inside it. Kept in
+    /// debug builds.
+    #[cfg(debug_assertions)]
+    which: u32,
     /// It was measured, so a change that runs on it now would show it at a size it was not measured at. Kept in debug
     /// builds.
     measured: bool,
 }
 
 impl Taken {
-    pub(crate) const NONE: Taken = Taken { ran: 0, measured: false };
+    pub(crate) const NONE: Taken = Taken {
+        ran: 0,
+        #[cfg(debug_assertions)]
+        which: 0,
+        measured: false,
+    };
 }
 
 /// `comp` with the changes of `env`, each run on it once: a component that was measured with them is shown as it is.
@@ -137,18 +149,27 @@ pub(crate) fn change_kept<C: Component>(slot: &mut Option<C>, env: &Env) {
 fn run<C: Component>(mut comp: C, env: &Env) -> C {
     let changes = env.get::<Changes>();
     let taken = comp.common(Internal::new()).taken;
+    #[cfg(debug_assertions)]
+    assert!(
+        taken.ran == 0 || taken.which == changes.mark(usize::from(taken.ran)),
+        "{} took the changes of a scope it is not shown in. Give it those of the scope that shows it, or of one around that",
+        std::any::type_name::<C>()
+    );
     let left = changes.after(usize::from(taken.ran));
     if left.is_empty() {
         return comp;
     }
     debug_assert!(!taken.measured || !left.iter().any(|scoped| concerns::<C>(scoped)), "{}", unchanged::<C>());
-    if left.iter().any(|scoped| C::takes_change(scoped.change.function())) {
+    for change in left.iter().map(|scoped| scoped.change.function()).filter(|change| C::takes_change(*change)) {
         let label = comp.common(Internal::new()).label.clone();
-        for scoped in left {
-            comp = comp.changed(scoped.change.function(), &ChangeCx { env, label: &label });
-        }
+        comp = comp.changed(change, &ChangeCx { env, label: &label });
     }
-    comp.common_mut(Internal::new()).taken = Taken { ran: u16::try_from(changes.len()).unwrap_or(u16::MAX), ..taken };
+    comp.common_mut(Internal::new()).taken = Taken {
+        ran: u16::try_from(changes.len()).unwrap_or(u16::MAX),
+        #[cfg(debug_assertions)]
+        which: changes.mark(changes.len()),
+        ..taken
+    };
     comp
 }
 

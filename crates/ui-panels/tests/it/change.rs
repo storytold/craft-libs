@@ -291,6 +291,23 @@ fn a_kept_component_takes_a_change_once() {
     assert_eq!(texts, ["Apply+"]);
 }
 
+/// Marks the label again.
+static MARKED_AGAIN: Change<Button<'static>> = Button::change("test.marked-again", |button, cx| button.label(format!("{}*", cx.label.as_str())));
+
+/// A change reads the label as the one before it left it, in one scope and in a scope inside another.
+#[trial]
+fn a_change_reads_the_label_the_one_before_it_left() {
+    let inside = marked(|ui| {
+        let button = Button::new("Apply").with_changes(ui);
+        with_env(ui, |scope| _ = scope.change(&MARKED_AGAIN), |ui| button.show(ui));
+    });
+    let mut together =
+        Fixture::new(|ui| with_env(ui, |scope| _ = scope.change(&MARKED).change(&MARKED_AGAIN), |ui| _ = Button::new("Apply").show(ui)));
+    together.settle();
+    let together: Vec<String> = together.texts().iter().map(|text| text.text.clone()).collect();
+    assert_eq!([inside, together].map(|texts| texts.concat()), ["Apply+*", "Apply+*"]);
+}
+
 /// Has the id of `MARKED` by mistake.
 static SAME_ID: Change<Button<'static>> = Button::change("test.marked", |button, _| button.icon(IconId::new("plus")));
 
@@ -424,6 +441,19 @@ fn a_measure_without_the_change_is_caught() {
         );
     }
     assert_eq!(stopped(|ui| _ = Text::new("Note").measure_in(ui, Proposal::Ideal)), None, "no change concerns a text");
+}
+
+/// A component that took the changes of one scope and is shown in another beside it stops a debug build: what is left to
+/// run can't be told there.
+#[cfg(debug_assertions)]
+#[trial]
+fn a_component_shown_in_another_scope_than_it_took_changes_of_is_caught() {
+    let text = stopped(|ui| {
+        let button = with_env(ui, |scope| _ = scope.change(&LINKS), |ui| Button::new("Apply").with_changes(ui));
+        with_env(ui, |scope| _ = scope.change(&MARKED_AGAIN), |ui| drop(button.show(ui)));
+    });
+    let text = text.expect("the build stops");
+    assert!(text.contains("Button") && text.contains("took the changes of a scope it is not shown in"), "{text}");
 }
 
 /// `Row` with a body measured by hand, as an app sizes a box around one: its body shows with the changes.
