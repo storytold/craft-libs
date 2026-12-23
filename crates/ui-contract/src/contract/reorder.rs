@@ -169,23 +169,32 @@ fn tree_line(row: Rect, rtl: bool, step: f32, depth: usize, y: f32) -> DropMark 
     DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
 }
 
-/// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
-/// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
-pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
-    let parent = parent_of(outline, grabbed);
-    let depth = outline.depth(grabbed);
+/// The rows that share row `at`'s parent, `at` included, and the end of that parent's run (the row past its last one).
+fn siblings_of(outline: &dyn NavOutline, at: usize) -> (Vec<usize>, usize) {
+    let (parent, depth) = (parent_of(outline, at), outline.depth(at));
     let start = parent.map_or(0, |row| row + 1);
     let end =
         parent.map_or(outline.len(), |row| (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len()));
-    let siblings: Vec<usize> = (start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect();
+    ((start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect(), end)
+}
+
+/// The row past the subtree at `row`, at most `end`.
+fn past_subtree(outline: &dyn NavOutline, row: usize, end: usize) -> usize {
+    (row + 1..end).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(end)
+}
+
+/// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
+/// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
+pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let (siblings, end) = siblings_of(outline, grabbed);
     let first = *siblings.first()?;
     let mut gaps = vec![(first, row_rect(first).top())];
     for row in siblings {
-        let after = (row + 1..end).find(|&below| outline.depth(below) <= depth).unwrap_or(end);
+        let after = past_subtree(outline, row, end);
         gaps.push((after, row_rect(after - 1).bottom()));
     }
     let (insert, y) = gaps.into_iter().min_by(|a, b| (a.1 - at.y).abs().total_cmp(&(b.1 - at.y).abs()))?;
-    Some(TreeGap { insert, parent, mark: tree_line(row_rect(first), rtl, step, depth, y) })
+    Some(TreeGap { insert, parent: parent_of(outline, grabbed), mark: tree_line(row_rect(first), rtl, step, outline.depth(grabbed), y) })
 }
 
 /// The row that holds a row of `depth` placed right below row `above`: the nearest row from `above` upward that is
@@ -312,4 +321,24 @@ pub fn key_move(len: usize, tree: Option<&dyn NavOutline>, places: &[usize], tow
         held = parent(row);
     }
     Some(gap)
+}
+
+/// [`key_move`] for items that stay in their group: `places` are siblings, and one place is past the sibling before or
+/// after them, with everything in it. `None` when they are already at that end of the group.
+pub(crate) fn key_move_among_siblings(outline: &dyn NavOutline, places: &[usize], toward_end: bool, all_the_way: bool) -> Option<KeyGap> {
+    let (&first, &last) = (places.first()?, places.last()?);
+    let (mut siblings, end) = siblings_of(outline, first);
+    // The rows of a group's own parts share its children's depth.
+    siblings.retain(|&row| !outline.is_part(row));
+    let place = |row: usize| siblings.iter().position(|&sibling| sibling == row);
+    let (from, to) = (place(first)?, place(last)?);
+    let packed = to - from + 1 == places.len();
+    let insert = match (toward_end, all_the_way) {
+        (false, false) => siblings[from.checked_sub(1)?],
+        (true, false) => past_subtree(outline, *siblings.get(to + 1)?, end),
+        (false, true) if !(from == 0 && packed) => siblings[0],
+        (true, true) if !(to + 1 == siblings.len() && packed) => past_subtree(outline, *siblings.last()?, end),
+        _ => return None,
+    };
+    Some(KeyGap { insert, parent: parent_of(outline, first) })
 }

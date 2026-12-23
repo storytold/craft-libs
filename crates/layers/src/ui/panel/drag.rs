@@ -236,6 +236,12 @@ pub(super) fn accepts_gap<K: Clone + PartialEq>(
     })
 }
 
+/// Whether the dragged `rows` are layers that lie only at the top level. Effects and Smart Filters belong to a layer and
+/// move between layers, so the tree is not asked about them.
+pub(super) fn only_on_top<T: LayerTree>(tree: &T, rows: &[LayerRowKey<T::Id>]) -> bool {
+    rows.iter().all(LayerRowKey::is_layer) && tree.top_level_only(rows)
+}
+
 /// Whether two rows lie in the same group of the tree: layers with one parent, or sub-rows of one layer.
 pub(super) fn share_group<T: LayerTree>(tree: &T, a: &LayerRowKey<T::Id>, b: &LayerRowKey<T::Id>) -> bool {
     if a.is_layer() && b.is_layer() { tree.parent(a.layer()) == tree.parent(b.layer()) } else { a.layer() == b.layer() }
@@ -258,8 +264,8 @@ pub(super) fn accepts_drop<T: LayerTree>(
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
             // Check the resolved parent even when a flattened view matches neighbors alone: a drop beside a top-level
-            // layer must still obey the tree's top-level restriction, as must a gap below its effects.
-            if parent.is_none() && !tree.top_level_takes(&mv.keys) {
+            // layer must still obey the tree's top-level restrictions, as must a gap below its effects.
+            if parent.is_none() && !tree.top_level_takes(&mv.keys) || parent.is_some() && only_on_top(tree, &mv.keys) {
                 return false;
             }
             tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)

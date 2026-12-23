@@ -665,3 +665,23 @@ fn an_empty_top_level_layer_lines_up_with_the_others_when_the_app_asks() {
         assert_eq!(start(&fixture, "Empty") == start(&fixture, "One"), leaves == TreeLeaves::Aligned, "{leaves:?}");
     }
 }
+
+/// The effects of layers bound to the top level still go onto another layer: the tree is asked about dragged layers only.
+#[trial]
+fn effects_of_a_layer_bound_to_the_top_level_go_onto_another_layer() {
+    let mut tree = FakeLayers::default();
+    let [styled, plain] = ["Styled", "Plain"].map(|name| tree.add(None, LayerInfo::new(name, LayerKind::Layer), false));
+    let layer = tree.layer_mut(styled);
+    layer.info.has_effects = true;
+    (layer.effects, layer.effects_open) = (Some(effects(&["Glow"])), true);
+    tree.only_on_top = vec![styled, plain];
+    let (mut fixture, events) = rig(tree, |panel| panel);
+    let _ = drag_over(&mut fixture, "Glow", "Plain");
+    let middle = fixture.by_label("Plain").expect("the row has a node").rect.center();
+    fixture.frame(vec![pointer::moved(middle)]).frame(vec![pointer::moved(middle)]).frame(vec![pointer::release(middle)]).idle(2);
+    let went = events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, LayersEvent::Drop(edit) if matches!(edit.value(), Some(LayerDrop::Transfer(transfer)) if transfer.to == plain)));
+    assert!(went, "{:?}", events.borrow());
+}

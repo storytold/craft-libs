@@ -904,6 +904,14 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         true
     }
 
+    /// Whether the dragged items lie only at the top level of a tree whose reorder rule lands `into_groups`, never inside
+    /// a root row. A drop anywhere over the rows then takes the nearest gap between two root rows, each with everything in
+    /// it, and a stacking key moves them past whole root rows. Items that [`top_level_takes`](Self::top_level_takes)
+    /// refuses there have no place at all. A `siblings_only` rule does not ask.
+    fn top_level_only(&self, _drag: &ListDrag<Self::Key>) -> bool {
+        false
+    }
+
     /// Whether the items `a` and `b` share a parent, for [`DragScope::Siblings`]. `None`,
     /// the default, reads it from the depths of the shown items. A collection that shows items without the groups that
     /// hold them, as a filtered tree does, answers from its own tree.

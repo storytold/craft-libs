@@ -23,8 +23,8 @@ use egui::Ui;
 
 use super::context::PanelContext;
 use super::drag::{
-    LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask, reorderable,
-    share_group,
+    LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, only_on_top, own_mask,
+    reorderable, share_group,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
@@ -109,6 +109,7 @@ pub(super) fn show_body<T: LayerTree>(
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| accepts_gap(drag, rows, order, (over, insert)))
         .accepts_move(|mv| accepts_drop(tree, mv, order, relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx)))
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
+        .top_level_only(|drag| only_on_top(tree, &drag.keys))
         .drag_payload({
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))
