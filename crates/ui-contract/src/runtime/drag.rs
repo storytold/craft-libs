@@ -946,8 +946,8 @@ pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2>
 }
 
 /// The place `spot` of a drag that started in another window, in `viewport`'s window at that window's own scale
-/// ([`WindowHost::desktop_for`]): `None` outside it, and where a window at the top level, such as a palette, stands over
-/// it ([`windows::covered_at`]), other than the window the drag moves. Every window maps the same desktop pointer and
+/// ([`WindowHost::desktop_for`]): `None` outside it, and where a window that stands above it, such as a palette, lies
+/// over it ([`windows::covered_at`]), other than the window the drag moves. Every window maps the same desktop pointer and
 /// their targets have no order between windows, so a covered window would take the drop the person aimed at the window
 /// over it (a main window that floats a release no spot takes, under a palette's tab row). Files the OS drags keep the
 /// plain mapping of the desktop point: their targets find the pointer through the system pointer ([`os_files_pointer`]),

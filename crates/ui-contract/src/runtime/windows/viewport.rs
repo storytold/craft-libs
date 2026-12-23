@@ -421,18 +421,18 @@ pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, spot: Spot, moved:
     let host = super::WindowHost::of(ctx);
     let Some(place) = host.place_for(viewport, spot) else { return false };
     let reported = viewports::reported(ctx);
-    let lifted_over = reported.iter().any(|(window, listed)| {
-        takes_desktop_pointer(ctx, *window, listed)
+    let lifted_over = reported.iter().any(|(window, _)| {
+        takes_desktop_pointer(ctx, *window, &reported)
             && PerViewport::<Record>::with_existing(ctx, *window, |record| record.lifted && record.opener == Some(viewport)).unwrap_or(false)
             && host.holds(*window, place, false)
     });
     if lifted_over {
         return false;
     }
-    reported.into_iter().any(|(window, listed)| {
+    reported.iter().any(|&(window, _)| {
         window != viewport
             && Some(window) != moved
-            && takes_desktop_pointer(ctx, window, &listed)
+            && takes_desktop_pointer(ctx, window, &reported)
             && stands_above(ctx, window, viewport)
             && PerViewport::<Record>::with_existing(ctx, window, |record| record.opener.is_none()).unwrap_or(false)
             && host.holds(window, place, true)
@@ -446,7 +446,8 @@ fn stands_above(ctx: &Context, window: ViewportId, other: ViewportId) -> bool {
     kept_above(ctx, window).contains(&other) || (at_top_level(ctx, window) && !at_top_level(ctx, other))
 }
 
-/// The OS owners the window system keeps `window` above, at whatever level it stands: Windows does so.
+/// The OS owners the window system keeps `window` above, at whatever level it stands, and hides it with when they are
+/// minimized: Windows does so.
 fn kept_above(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
     if os_of(ctx) == Os::Windows { os_owners(ctx, window) } else { Vec::new() }
 }
@@ -464,15 +465,19 @@ fn at_top_level(ctx: &Context, window: ViewportId) -> bool {
     at_top(window) || kept_above(ctx, window).into_iter().any(at_top)
 }
 
-/// Whether `window`, which the root's input lists with the facts `listed`, shows on the desktop and takes the pointer
-/// there: neither that listing nor the window's own pass reports it minimized, the app's state shows it, its first pass
-/// has run and the pointer does not pass through it. A window the app keeps no record of is not counted.
-fn takes_desktop_pointer(ctx: &Context, window: ViewportId, listed: &viewports::Facts) -> bool {
-    !listed.minimized
-        && PerViewport::<Record>::with_existing(ctx, window, |record| {
-            !record.is_hidden() && !record.awaiting_first_paint && !record.passes_pointer && !record.facts.is_some_and(|facts| facts.minimized)
-        })
+/// Whether `window`, one of the windows `reported` that the root's input lists, shows on the desktop and takes the
+/// pointer there: neither that listing nor a window's own pass reports it or an owner it is hidden with
+/// ([`kept_above`]) minimized, the app's state shows it, its first pass has run and the pointer does not pass through
+/// it. A window the app keeps no record of is not counted.
+fn takes_desktop_pointer(ctx: &Context, window: ViewportId, reported: &[(ViewportId, viewports::Facts)]) -> bool {
+    let minimized = |window: ViewportId| {
+        reported.iter().any(|(listed, facts)| *listed == window && facts.minimized)
+            || PerViewport::<Record>::with_existing(ctx, window, |record| record.facts.is_some_and(|facts| facts.minimized)).unwrap_or(false)
+    };
+    PerViewport::<Record>::with_existing(ctx, window, |record| !record.is_hidden() && !record.awaiting_first_paint && !record.passes_pointer)
         .unwrap_or(false)
+        && !minimized(window)
+        && !kept_above(ctx, window).into_iter().any(minimized)
 }
 
 /// The level `window` was last built at when it is a shown palette window other than one showing a lifted layer;
