@@ -181,7 +181,9 @@ struct Renaming<K> {
     proposed: bool,
     /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
     /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
-    /// the rename that ended, for the one that continues it.
+    /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
+    /// keys typed in the open field would otherwise count as a start from the keyboard. `Some(true)` does not turn the
+    /// ring on: a press in the field hides it, as a press anywhere does, and it stays hidden at the end.
     ring: Option<bool>,
 }
 

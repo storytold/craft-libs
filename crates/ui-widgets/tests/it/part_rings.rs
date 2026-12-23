@@ -501,6 +501,41 @@ fn a_press_between_two_renames_hides_the_ring_of_the_second() {
     assert!(!holder_ringed(&mut fixture, "second"), "the rename the pointer started leaves no ring");
 }
 
+/// A host's start that replaces an open rename continues it: the keys typed in the first field are no start from the
+/// keyboard.
+#[trial]
+fn a_start_that_replaces_an_open_rename_keeps_its_ring() {
+    for keyboard in [false, true] {
+        let (mut fixture, seen) = renaming(Renames::List);
+        if keyboard {
+            rename_by_keys(&mut fixture, Renames::List);
+        } else {
+            rename_by_pointer(&mut fixture, Renames::List, 0);
+        }
+        fixture.type_text("Dropped").settle();
+        request_rename(fixture.ctx(), holder_id(), &2_usize);
+        fixture.settle();
+        assert_renaming(&fixture, Renames::List);
+        fixture.type_text("Kept").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(seen.borrow().last(), Some(&(2, "Kept".into())), "keyboard {keyboard}: the second rename commits");
+        assert_eq!(holder_ringed(&mut fixture, "replaced"), keyboard, "keyboard {keyboard}: the ring of the first rename");
+    }
+}
+
+/// A press in the field of a rename the keyboard started hides the ring, and the host's end leaves it hidden.
+#[trial]
+fn a_press_in_the_field_of_a_keyboard_rename_hides_its_ring() {
+    let (mut fixture, _) = renaming(Renames::List);
+    rename_by_keys(&mut fixture, Renames::List);
+    let (owner, _) = fixture.focused_stop().expect("the field has the focus");
+    let field = fixture.node_of(owner).expect("the field shows");
+    fixture.click(&field).settle();
+    assert_renaming(&fixture, Renames::List);
+    commit_rename::<usize>(fixture.ctx(), holder_id());
+    fixture.settle();
+    assert!(!holder_ringed(&mut fixture, "pressed"), "the press hid the ring");
+}
+
 /// The host's own ends of a rename (`cancel_rename`, `commit_rename`) leave the ring as Escape and Enter do. A start the
 /// host asks for with its commit opens the next field, which takes the typing, and ends without a ring too.
 #[trial]
