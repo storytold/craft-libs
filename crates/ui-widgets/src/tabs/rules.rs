@@ -150,7 +150,8 @@ pub enum TabCloseLook {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PanelTabLook {
-    /// The shown tab on the panel surface, square and as tall as the strip.
+    /// The shown tab on the panel surface, square and as tall as the strip. Short of room, the other tabs shrink to
+    /// their first three letters, and a cut label ends in an ellipsis where the three letters leave room for one.
     #[default]
     Plain,
     /// VectorCraft's tabs: the shown tab on a filled pill (`surface.control` with `shape.radius.control` corners), a
@@ -171,8 +172,9 @@ pub enum PanelTabLook {
 }
 
 impl PanelTabLook {
-    /// Whether a label too long for its tab is clipped at the tab's edge, where the tab shrinks to its first letters,
-    /// instead of ending in an ellipsis: every look but [`Block`](Self::Block) and [`Underline`](Self::Underline).
+    /// Whether a tab too narrow for its [`least_letters`](Self::least_letters) and an ellipsis shows as many letters as
+    /// fit with no ellipsis, so the ellipsis does not take one of them: every look but [`Block`](Self::Block) and
+    /// [`Underline`](Self::Underline). A cut label in a wider tab ends in an ellipsis under every look.
     pub fn clips_label(self) -> bool {
         !matches!(self, Self::Block | Self::Underline)
     }

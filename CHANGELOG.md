@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a cut panel tab name ends in an ellipsis in the default look too
+
+- A panel tab too narrow for its name ends it in an ellipsis under `PanelTabLook::Plain` (the default), `Pill` and
+  `PillCaption`, as under `Block` and `Underline` (craft-libs#10890). These looks used to cut the name after the last
+  letter that fit, with nothing to show that more follows.
+- A tab too narrow for three letters and the ellipsis still shows the letters alone. The tabs keep their widths, and a
+  strip sends tabs to the overflow menu at the same widths as before.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
