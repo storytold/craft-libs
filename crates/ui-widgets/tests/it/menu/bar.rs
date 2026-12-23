@@ -1492,6 +1492,37 @@ fn a_press_on_a_title_of_the_focused_bar_opens_its_menu() {
     assert_ne!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "the menu has the keyboard");
 }
 
+/// A control that goes away in the pass of the press gets no keyboard back: nothing holds it then.
+#[trial]
+fn a_press_that_removes_the_control_the_bar_took_the_keyboard_from_leaves_it_nowhere() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    let button = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&button);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        Bar::new("Tools", BarKind::Tool).show(ui, |ui, _| {
+            Button::new("Brush").show(ui);
+        });
+        if !ui.input(|input| input.pointer.primary_down()) {
+            seen.set(Some(Button::new("Layer").show(ui).response.id));
+        }
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    let layer = button.get().expect("the button ran");
+    focus_layer(&mut fixture, layer);
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some_and(|(id, _)| id != layer), "the bar takes the keyboard");
+    let brush = fixture.by_label("Brush").expect("the tool button shows");
+    fixture.press(&brush);
+    assert_eq!(fixture.focused_stop(), None, "the button is gone, so nothing holds the keyboard");
+}
+
 /// With `alt_keys` off a released lone Alt leaves the keyboard where it was and Alt with a title's letter opens no
 /// menu, while F10, a letter on the bar F10 focused and a click on a title still work. Ctrl+Alt with a letter (AltGr on
 /// Windows) opens no menu either way. With `alt_keys` on, the default, the same keys focus and open the bar.

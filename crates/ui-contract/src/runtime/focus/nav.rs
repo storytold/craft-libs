@@ -1060,11 +1060,13 @@ impl State {
         self.find_stop(opener).map(PickedFocus::To)
     }
 
-    /// Takes the keyboard off the menu bar, as Escape on the bar does: focus goes back to the stop the bar took it from,
-    /// or to none when it took it from none. `None` when the focus is not on the bar.
+    /// Takes the keyboard off the menu bar at the pass's end, as Escape on the bar does: focus goes back to the stop the
+    /// bar took it from, or to none when it took it from none or the pass no longer has that stop. `None` when the focus
+    /// is not on the bar.
     fn leave_bar(&mut self) -> Option<Vec<Act>> {
         let on = self.stop_of_focus().filter(|rec| self.is_menu_bar(rec.stop.id))?.stop;
-        let held = self.bar_return.take().filter(|(bar, _)| *bar == on.id).and_then(|(_, held)| self.find_stop(held));
+        let held = self.bar_return.take().filter(|(bar, _)| *bar == on.id).map(|(_, held)| held);
+        let held = self.stops.iter().find(|rec| Some(rec.stop.key()) == held && !self.fading(rec.scope)).cloned();
         Some(match held {
             Some(rec) => self.focus_stop_in_place(rec),
             None => {
