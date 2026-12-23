@@ -67,7 +67,7 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     Text::new(words.categories.clone()).show(ui);
     // lean: rows are counted at the control height; the cap follows the room, so a taller dialog shows more categories.
-    let row = craft_ui::style::StyleCx::with_root(ui.ctx(), |style| style.control().height);
+    let row = craft_ui::style::StyleCx::of_env(ui.ctx(), &craft_ui::runtime::env::Env::of(ui)).control().height;
     let rows = ((ui.available_height() * CATEGORY_SHARE / row.max(1.0)).floor() as u16).max(CATEGORY_ROWS);
     let labels: Vec<String> = state.areas.iter().map(|area| area.label.clone()).collect();
     let at = state.areas.iter().position(|area| area.id == state.area);

@@ -511,6 +511,13 @@ pub(crate) fn take_close(ctx: &Context, id: Id) -> Option<CloseReason> {
     })
 }
 
+/// Forgets the closes of `id` queued before the root frame `frame`: the layer opened anew in `frame`, and a close is
+/// for the showing it was queued against. A carried close of a layer whose owner did not run until the layer opened
+/// again would otherwise close the new showing in the pass it opens.
+pub(crate) fn forget_closes_before(ctx: &Context, id: Id, frame: u64) {
+    pass_state::with::<Closes, _>(ctx, |closes| closes.0.retain(|(closed, _, queued, _)| *closed != id || *queued >= frame));
+}
+
 /// The queued close of `id`, left queued.
 pub(crate) fn peek_close(ctx: &Context, id: Id) -> Option<CloseReason> {
     pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))
@@ -913,6 +920,21 @@ pub(crate) fn note_activated(ctx: &Context, id: Id) {
     with_pass(ctx, |pass| pass.activated.push((id, closes)));
 }
 
+/// Records a pick made in the body of the innermost running layer by a control that does not activate as a menu row
+/// does (a swatch picked in a submenu): the layer and the menus the walk out of it crosses close on it as on a row's
+/// run (`Dismiss.on_activate`). Nothing in a measuring run.
+#[doc(hidden)]
+pub fn note_pick(ctx: &Context) {
+    if !crate::runtime::measure::effect(ctx, "overlay::note_pick") {
+        return;
+    }
+    let Some(layer) = with_pass(ctx, |pass| pass.drawing.last().map(|(layer, _)| *layer)) else {
+        return;
+    };
+    let closes = crate::runtime::focus::menus_closed_from(ctx, layer);
+    with_pass(ctx, |pass| pass.activated.push((layer, closes)));
+}
+
 /// Records that the activation of `component` in this pass toggled a popup it opens: an opener's activation opens
 /// its popup and is no pick, so the layers it sits in stay open. Called before or after `note_activated`.
 pub(crate) fn claim_activation(ctx: &Context, component: Id) {
@@ -1273,7 +1295,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let pressed = pointer_frame.press.map(|press| press.origin);
     let primary_held = pointer_frame.buttons.contains(craft_behavior::Buttons::PRIMARY);
     let now = pass::root_frame_nr(ctx);
-    let (order, lifted, floats, asked) = with_persist(ctx, viewport, |persist| {
+    let (order, lifted, floats, asked, modal_changed) = with_persist(ctx, viewport, |persist| {
         let carried = std::mem::take(&mut persist.raise_again);
         let carried_count = carried.len();
         let raise: Vec<Id> = carried.into_iter().chain(raise).collect();
@@ -1375,8 +1397,11 @@ pub(crate) fn end_pass(ctx: &Context) {
             }
         }
         let top = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
-        persist.modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
-        persist.top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
+        let modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
+        let top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
+        let frame_changed = std::mem::replace(&mut persist.modal, modal) != modal;
+        let modal_changed = frame_changed || persist.top_modal.map(|entry| entry.id) != top_modal.map(|entry| entry.id);
+        persist.top_modal = top_modal;
         persist.modals = current
             .iter()
             .filter(|entry| entry.blocks_window() && !entry.exiting)
@@ -1405,8 +1430,12 @@ pub(crate) fn end_pass(ctx: &Context) {
         persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {
             members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
         });
-        (order, lifted, floats, asked)
+        (order, lifted, floats, asked, modal_changed)
     });
+    // Palettes drawn earlier in the frame read the previous modal state of this window.
+    if modal_changed {
+        crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+    }
     // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the
     // raise order, a raise carried from the last pass and a raise asked in this one cannot go up together: the carried
     // one would stay above the newer one. Only this pass's raises go up then, and `held_back` asks every raise again in
@@ -1530,6 +1559,15 @@ pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
     })
 }
 
+/// Whether a popup layer in the running viewport is below a framework modal or first showed in an earlier root frame
+/// than the app-reported modal in that viewport.
+pub(crate) fn popup_under_modal(ctx: &Context, layer: Id) -> bool {
+    modal_above(ctx, layer)
+        || crate::runtime::frame::app_modal(ctx).is_some_and(|(viewport, since)| {
+            viewport == pass::current_viewport(ctx) && appeared_at(ctx, layer).is_some_and(|(opened, _)| opened < since)
+        })
+}
+
 /// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last
 /// finished pass (`Persist::modal`), or the app's own egui modal (`FrameInput::app_modal`), which blocks the app's other
 /// windows as a modal layer does. With both, the one that opened later is the window's top modal.
@@ -1547,17 +1585,18 @@ fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (V
     })
 }
 
-/// The viewport whose modal blocks `viewport`: of the other viewports whose top modal opened in a later frame than
-/// `viewport`'s own (any, when it has none), the one that opened last, the window a blocked press raises.
+/// The window a blocked press raises: the viewport outside `viewport`'s modal family with the latest modal, if it
+/// opened in a later frame than every modal in the family.
 pub(crate) fn modal_viewport(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
-    let own = modal_viewports(ctx).find(|(shown, _)| *shown == viewport).map(|(_, opened)| opened);
+    let family = crate::runtime::windows::modal_family(ctx, viewport);
+    let own = modal_viewports(ctx).filter(|(shown, _)| family.contains(shown)).map(|(_, opened)| opened).max();
     modal_viewports(ctx)
-        .filter(|(other, opened)| *other != viewport && own.is_none_or(|own| *opened > own))
+        .filter(|(other, opened)| !family.contains(other) && own.is_none_or(|own| *opened > own))
         .max_by_key(|(_, opened)| *opened)
         .map(|(other, _)| other)
 }
 
-/// The viewport at the top of the modal stack (`modal_viewports`): the window that blocks the app's other windows.
+/// The window of the app's top modal. See [`modal_viewport`] for which modal blocks a given window.
 pub(crate) fn app_modal_viewport(ctx: &Context) -> Option<ViewportId> {
     app_modal_among(ctx, pass::live_viewports(ctx))
 }
@@ -1565,7 +1604,12 @@ pub(crate) fn app_modal_viewport(ctx: &Context) -> Option<ViewportId> {
 /// [`app_modal_viewport`] among the viewports `open`, for the end of a root pass: the live ones leave out a window that
 /// opened in the frame and hold one that closed in it.
 pub(crate) fn app_modal_among(ctx: &Context, open: Vec<ViewportId>) -> Option<ViewportId> {
-    modals_among(ctx, open).max_by_key(|(_, opened)| *opened).map(|(viewport, _)| viewport)
+    app_modal_with_opened_among(ctx, open).map(|(viewport, _)| viewport)
+}
+
+/// The top modal's window and opened frame among the viewports `open`.
+pub(crate) fn app_modal_with_opened_among(ctx: &Context, open: Vec<ViewportId>) -> Option<(ViewportId, u64)> {
+    modals_among(ctx, open).max_by_key(|(_, opened)| *opened)
 }
 
 /// Whether a layer of key class `class` that is not fading out was shown last frame and the screen point `at` lies in

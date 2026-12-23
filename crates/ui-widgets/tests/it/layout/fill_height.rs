@@ -47,3 +47,26 @@ fn a_fill_height_menu_takes_its_content_width_and_the_rows_height() {
     assert!(row.bottom() - footer.bottom() < 40.0, "the footer {footer:?} sits at the menu's foot {menu:?}");
     assert!(page.left() >= menu.right() - SNAP && (page.right() - row.right()).abs() <= SNAP, "the page {page:?} takes the rest of {row:?}");
 }
+
+/// A group of controls can centre beside two lines of content without taking any more width.
+#[trial]
+fn a_row_centres_its_controls_in_the_height_of_a_taller_sibling() {
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Button::new("First").show(ui);
+                Button::new("Second").show(ui);
+            });
+            Row::new().sizing(Sizing::FillHeight).center_line().show(ui, |ui, _| {
+                Button::new("Play").show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let first = fixture.by_label("First").expect("top button").rect;
+    let second = fixture.by_label("Second").expect("bottom button").rect;
+    let play = fixture.by_label("Play").expect("neighbouring button").rect;
+    let column = first.union(second);
+    assert!(play.left() >= column.right() - SNAP);
+    assert!((play.center().y - column.center().y).abs() <= SNAP, "{play:?} beside {column:?}");
+}

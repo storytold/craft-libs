@@ -631,7 +631,8 @@ impl FooterButton {
 
     /// Stands the button at `place` in a row, counted from the start edge, on every OS whatever its role. A row whose
     /// buttons all have a place stands them by it; otherwise the places are ignored. A column ignores them. The
-    /// unsaved-changes question asks in one order everywhere with them; apps cannot set them.
+    /// unsaved-changes question asks in one order everywhere with them; an app's own prompt takes them through
+    /// `StandardPrompt::preserve_button_order`.
     #[must_use]
     pub(crate) const fn fixed_place(mut self, place: u8) -> Self {
         self.fixed_place = Some(place);
@@ -1206,11 +1207,12 @@ impl FooterBar {
         // A bar with leading controls is first measured with its end group on one line, in this pass, to find whether
         // the group runs past the bar's line once the leading controls have narrowed; the bar then shows the group on
         // more lines if it does, in its measuring run and its real run alike.
-        let placement = if probed { self.end_group_runs_past(ui, |ui, bar, end| body(ui, bar, end)) } else { EndPlacement::default() };
+        let (placement, line) =
+            if probed { self.end_group_runs_past(ui, |ui, bar, end| body(ui, bar, end)) } else { (EndPlacement::default(), None) };
         if placement.below {
             self.props.layout = self.props.layout.clone().wrap(true);
         }
-        let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { wraps: placement.wraps }));
+        let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { wraps: placement.wraps, line }));
         let inner = shown.inner.unwrap_or_default();
         let mods = if inner.dropped.is_some() {
             crate::runtime::drag::drop_modifiers(ui.ctx())
@@ -1230,8 +1232,9 @@ impl FooterBar {
         (output, led)
     }
 
-    /// The probes measure the end group on one line and with wrapping after the leading controls narrow.
-    fn end_group_runs_past(&mut self, ui: &Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown) -> EndPlacement {
+    /// The probes measure the end group on one line and with wrapping after the leading controls narrow. Returns the
+    /// placement they find and the group's one-line width.
+    fn end_group_runs_past(&mut self, ui: &Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown) -> (EndPlacement, Option<f32>) {
         let owner = self.next_id(ui);
         let mut room = crate::layout::room_in_flow(ui, owner, self.props.sizing);
         if !room.x.is_finite() {
@@ -1243,7 +1246,7 @@ impl FooterBar {
         }
         if !room.x.is_finite() {
             // Both rows wrap for minimum-width measurement or when there is no finite viewport width.
-            return EndPlacement { wraps: true, below: true };
+            return (EndPlacement { wraps: true, below: true }, None);
         }
         // The probes and the kept placements take their ids from the id the bar is shown under next, and the shown
         // placement goes with the bar's other shown state.
@@ -1267,12 +1270,12 @@ impl FooterBar {
         .id(id);
         // Each probe hands its answer forward inside its own measure, so a measure that serves again without running
         // the body, in this pass or a later one, brings back the answer it found.
-        let wraps_id = placement_id.with("wraps");
+        let (wraps_id, line_id) = (placement_id.with("wraps"), placement_id.with("line"));
         let ran_past = Cell::new(None);
         // The leading controls read the memory of the body of the bar shown under `owner`.
         let state = crate::runtime::memory::sub(owner, "body");
         probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
-            body(ui, bar, EndGroup::Probe(&ran_past, state));
+            body(ui, bar, EndGroup::Probe { ran_past: &ran_past, line_id, state });
             hand_forward(ui.ctx(), wraps_id, ran_past.get());
         });
         let ctx = ui.ctx();
@@ -1303,7 +1306,7 @@ impl FooterBar {
                 }
             }
         }
-        placement
+        (placement, crate::runtime::layout_memory::width(ctx, line_id))
     }
 }
 
@@ -1312,12 +1315,19 @@ impl FooterBar {
 enum EndGroup<'a> {
     /// The bar's probe (`FooterBar::end_group_runs_past`): the group stays on one line, and whether it runs past the
     /// bar's line in the run is set here; a later run of the measure sets it again.
-    /// The id is the body id of the bar shown next, whose memory the leading controls read (`run_leading`).
-    Probe(&'a Cell<Option<bool>>, Id),
+    /// `state` is the body id of the bar shown next, whose memory the leading controls read (`run_leading`). The
+    /// group's one-line width goes forward through layout memory under `line_id`.
+    Probe {
+        ran_past: &'a Cell<Option<bool>>,
+        line_id: Id,
+        state: Id,
+    },
     WrappedProbe(&'a Cell<Option<bool>>, Id),
-    /// The bar shown: the group continues on a new line when `wraps`.
+    /// The bar shown: the group continues on a new line when `wraps`. `line` is the group's one-line width as the
+    /// probe of this pass measured it.
     Show {
         wraps: bool,
+        line: Option<f32>,
     },
 }
 
@@ -1366,7 +1376,7 @@ fn member_id(base: Id, at: usize) -> Id {
 /// next, so the controls show the state they show in its real run, while the probe keeps its own id, layout records
 /// and member ids. The probe is a measuring run, so its stage writes nothing back.
 fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading: &mut impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> R {
-    let (EndGroup::Probe(_, state) | EndGroup::WrappedProbe(_, state)) = end else {
+    let (EndGroup::Probe { state, .. } | EndGroup::WrappedProbe(_, state)) = end else {
         return leading(ui, bar);
     };
     let own = bar.read_memory_of(Some(state));
@@ -1380,17 +1390,20 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// is on one line, measured, with nothing shown.
 ///
 /// With `held_apart`, a group on one line keeps the room between itself and the leading controls in the bar's flow in
-/// the real run, as wide as the line leaves past the group's width last pass: a bar its dialog sizes from its content gives a filling
-/// row no more than its own width, so without it the group and the leading controls would stand together at one edge.
+/// the real run, as wide as the line leaves past the group's one-line width: a bar its dialog sizes from its content
+/// gives a filling row no more than its own width, so without it the group and the leading controls would stand
+/// together at one edge. The width is the probe's, not the one the group was last shown at: the room held before the
+/// group limits that one, so a group that grew would keep its old width and run past the bar's end.
 fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
     let align = if held_apart { RowAlign::End } else { RowAlign::EndEachLine };
     match end {
-        EndGroup::Probe(ran_past, _) => {
+        EndGroup::Probe { ran_past, line_id, .. } => {
             let room = ui.max_rect();
             // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
             // a drop slot in the group a room of NaN width.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
             let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            crate::runtime::layout_memory::emit_width(ui.ctx(), line_id, line.x);
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
                 // Half a point: less than a pixel shows at any scale the box runs.
@@ -1410,24 +1423,23 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
                 ran_past.set(Some(past || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
             });
         }
-        EndGroup::Show { wraps } => {
-            let width_id = crate::runtime::memory::sub(bar.id, "footer.end_width");
-            // Only the real run holds the room: a measuring run that held it would widen a dialog sized from its content
-            // to the room it was offered, pass after pass.
-            if held_apart && !wraps && !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()) {
-                let last = crate::runtime::memory::with_session(ui.ctx(), width_id, |width: &mut f32| *width);
-                let room = ui.max_rect().right() - ui.cursor().left();
+        EndGroup::Show { wraps, line } => {
+            // A group held apart on one line stands at its own width, as the probe placed it: a filling row would take
+            // the held room again. Only the real run holds the room: a measuring run that held it would widen a dialog
+            // sized from its content to the room it was offered, pass after pass.
+            let line = line.filter(|_| held_apart && !wraps);
+            if let Some(line) = line.filter(|_| !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx())) {
+                // The room left on the line, in either direction of the row.
+                let room = ui.available_rect_before_wrap().width();
                 let gap = ui.spacing().item_spacing.x;
-                let apart = room - last - gap;
-                if room.is_finite() && last > 0.0 && apart > 0.5 {
+                let apart = room - line - gap;
+                if room.is_finite() && line > 0.0 && apart > 0.5 {
                     let _ = crate::layout::place_in_flow(ui, Vec2::new(apart, 0.0));
                 }
             }
-            let shown = Row::new().fill_width().align(align).wrap(wraps).show(ui, |ui, _| body(ui));
-            if held_apart && !ui.is_sizing_pass() {
-                let width = shown.output.rect.width();
-                crate::runtime::memory::with_session(ui.ctx(), width_id, |held: &mut f32| *held = width);
-            }
+            let row = Row::new().align(align).wrap(wraps);
+            let row = if line.is_some() { row } else { row.fill_width() };
+            row.show(ui, |ui, _| body(ui));
         }
     }
 }

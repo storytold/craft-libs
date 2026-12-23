@@ -665,6 +665,40 @@ fn fitted(width: f32, direction: craft_i18n::Direction, fitted: bool) -> impl Fn
     move |label: &str| fixture.by_label(label).map(|node| node.rect)
 }
 
+/// A toolbar with its own edge spacing can reach the start of an empty title bar. Platform controls keep their room.
+#[trial]
+fn title_bar_edge_padding_applies_only_at_unoccupied_ends() {
+    use craft_ui::contract::Pad;
+
+    let shown = |frame: Frame, flush: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = TitleBar::new().frame(frame.clone());
+            let bar = if flush { bar.edge_pad(Pad::None) } else { bar };
+            let _ = bar.show_fitted(
+                ui,
+                |ui, _| {
+                    Button::new("Home").show(ui);
+                },
+                |_, _| {},
+            );
+        });
+        fixture.room(vec2(800.0, 80.0)).settle();
+        let home = fixture.by_label("Home").expect("the leading control").rect;
+        (home, fixture.by_label("Close").map(|button| button.rect))
+    };
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let (padded, close) = shown(frame.clone(), false);
+    let (flush, kept) = shown(frame, true);
+    assert!(flush.left() < padded.left() && flush.width() == padded.width());
+    assert_eq!(kept, Some(close.expect("the window's Close button")));
+
+    let lights = MacInset::default();
+    let inset = lights.leading;
+    let (home, _) = shown(Frame::Inset(lights), true);
+    assert!(home.left() >= inset, "Home at {home:?} must clear the traffic lights at {inset}");
+}
+
 /// A fitted bar with a Home button and a menu bar at its start and two buttons at its end puts `space.gap.item`
 /// between Home and the first menu title and between the two trailing buttons.
 #[trial]
