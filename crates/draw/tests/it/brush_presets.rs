@@ -279,6 +279,25 @@ fn modified_clicks_in_the_brushes_panel_select_several_brushes_that_delete_repor
     }
 }
 
+/// The Delete key acts on the brushes that show selected, never on the one a Ctrl or Cmd click just took out.
+#[trial]
+fn delete_in_the_brushes_panel_leaves_a_brush_that_was_taken_out_of_the_selection() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let (mut fixture, picks) = brushes_panel(view);
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        let deleted = |fixture: &mut Fixture| {
+            picks.borrow_mut().clear();
+            fixture.key(Key::Delete, Modifiers::NONE).settle();
+            let picks = picks.borrow();
+            picks.iter().filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(deleted(&mut fixture), [HARD], "{view:?}: the brush still selected");
+        click_with(&mut fixture, "Hard Round", Modifiers::COMMAND);
+        assert!(deleted(&mut fixture).is_empty(), "{view:?}: nothing is selected");
+    }
+}
+
 struct Host {
     current: Option<u32>,
     state: BrushPickerState<u32>,

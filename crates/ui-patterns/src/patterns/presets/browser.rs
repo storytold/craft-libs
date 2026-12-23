@@ -462,8 +462,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     group_search: bool,
     /// Keep selection in the view. Seed it from the host when its selection changes or the selected rows are removed.
     /// Editing the search clears the view and reports the change without writing to the host binding.
-    /// A pick that holds no preset (a group's row) leaves the selection. The host does not hold it, so the row menu's
-    /// Delete on a selected preset and the footer's Delete report `PresetEvent::Delete` for each selected preset.
+    /// A pick that holds no preset (a group's row) leaves the selection. The host does not hold it, so the
+    /// Delete keys, the row menu's Delete on a selected preset and the footer's Delete report `PresetEvent::Delete` for
+    /// each selected preset.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -1992,6 +1993,13 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 // Delete and Backspace give the same event as the row menu's Delete and the footer button; an
                 // open rename field takes the keys itself.
                 Seen::Delete(keys) => {
+                    // The keys name the lead alone when it is not selected, such as a preset just toggled off. The view's
+                    // own selection is what the user sees outlined, so Delete acts on that; on a group it acts on the group.
+                    let on_group = keys.iter().filter_map(BrowserKey::app::<K>).any(|key| row_of(&key).is_some_and(|at| rows[at].is_group()));
+                    if props.view_selection && !on_group {
+                        events.extend(selected_deletes(&held, rows, source));
+                        continue;
+                    }
                     for key in keys {
                         if let Some(key) = key.app::<K>()
                             && source.can_delete(&key)

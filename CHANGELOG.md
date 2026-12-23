@@ -20,8 +20,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
   brushes from the last one to the one clicked. A plain click still selects one brush and loads it. Select All stays with
   the app.
-- With `PresetBrowser::view_selection`, Delete in the row menu of a selected preset and the footer's Delete report one
-  `PresetEvent::Delete` for each selected preset, in display order. The footer still reports
+- With `PresetBrowser::view_selection`, the Delete keys, Delete in the row menu of a selected preset and the footer's
+  Delete report one `PresetEvent::Delete` for each selected preset, in display order. The footer still reports
   `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
 - With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
   title removed the loaded brush's outline.
