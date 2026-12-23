@@ -77,18 +77,26 @@ impl X11Window {
     }
 
     /// Marks this process's window titled `title` whose client area starts at `client_origin` (physical screen pixels) as
-    /// belonging to this one. Returns whether there was exactly one and the server took the mark. Without a window manager
-    /// that lists its windows there is none.
-    pub fn own_titled(self, title: &str, client_origin: [i32; 2]) -> bool {
-        let Some(server) = Server::get() else { return false };
+    /// belonging to this one, and returns it. `None` unless there was exactly one and the server took the mark. Without a
+    /// window manager that lists its windows there is none.
+    pub fn own_titled(self, title: &str, client_origin: [i32; 2]) -> Option<X11Window> {
+        let server = Server::get()?;
         let process = std::process::id();
         let titled = server
             .numbers(server.root, server.client_list)
             .into_iter()
             .filter(|window| *window != self.0 && server.numbers(*window, server.pid).first() == Some(&process) && server.is_titled(*window, title));
-        let Some(window) = only_at(titled.filter_map(|window| Some((window, server.origin(window)?))), client_origin) else { return false };
+        let window = only_at(titled.filter_map(|window| Some((window, server.origin(window)?))), client_origin)?;
         let set = server.connection.change_property32(PropMode::REPLACE, window, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[self.0]);
-        set.is_ok_and(|cookie| cookie.check().is_ok())
+        set.ok()?.check().ok()?;
+        Some(X11Window(window))
+    }
+
+    /// Takes back the mark of [`Self::own_titled`]: the window belongs to no other.
+    pub fn disown(self) {
+        let Some(server) = Server::get() else { return };
+        // A window that closed meanwhile answers with an error, which changes nothing.
+        let _ = server.connection.delete_property(self.0, AtomEnum::WM_TRANSIENT_FOR.into()).map(|cookie| cookie.check());
     }
 }
 

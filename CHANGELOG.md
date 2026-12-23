@@ -7,7 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
 
 - A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
-  `WM_TRANSIENT_FOR` on X11. It stays in front of the main window while a dialog is open and while another app is active,
+  `WM_TRANSIENT_FOR` on X11 where that is the main window. It stays in front of the main window while a dialog is open and while another app is active,
   and does not cover that app. Before, it went behind the main window in both cases.
 - An app-modal layer that such a window overlaps also shows in a window above it, as menus do. Where that window cannot
   open, the document makes way for the dialog as before, or hides where its owner keeps it in front.

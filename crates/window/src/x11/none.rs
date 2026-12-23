@@ -13,7 +13,12 @@ impl X11Window {
     }
 
     /// Never called: there is no such window.
-    pub fn own_titled(self, _title: &str, _client_origin: [i32; 2]) -> bool {
+    pub fn own_titled(self, _title: &str, _client_origin: [i32; 2]) -> Option<X11Window> {
+        match self.0 {}
+    }
+
+    /// Never called: there is no such window.
+    pub fn disown(self) {
         match self.0 {}
     }
 }

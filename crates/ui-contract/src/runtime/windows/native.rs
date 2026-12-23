@@ -326,7 +326,7 @@ pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
     let now = pass::now(ctx);
     let target = PerViewport::<Record>::with(ctx, viewport, |record| {
         let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
-        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && !record.x11_owned;
+        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
         let (tries, due) = record.x11_search;
         record.title.clone().zip(record.facts).filter(|_| wanted && tries < X11_SEARCHES && now >= due)
     });
@@ -337,11 +337,11 @@ pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
         record.x11_owned = owned;
         let tries = record.x11_search.0;
         let wait = X11_SEARCH_SECONDS * 2f64.powi(tries);
-        record.x11_search = if owned { (0, 0.0) } else { (tries + 1, now + wait) };
+        record.x11_search = if owned.is_some() { (0, 0.0) } else { (tries + 1, now + wait) };
         wait
     });
     // An owned window stands at another level.
-    repaint::request_after(ctx, ViewportId::ROOT, if owned { 0.0 } else { wait });
+    repaint::request_after(ctx, ViewportId::ROOT, if owned.is_some() { 0.0 } else { wait });
 }
 
 /// The OS took the press that started a move or resize of `viewport`'s window: [`input_hook`] ends it once the system

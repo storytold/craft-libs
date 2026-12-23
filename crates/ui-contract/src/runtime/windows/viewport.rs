@@ -103,11 +103,14 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
     let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew));
-    let (standing, owned, builder_owner) = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let (standing, owned, builder_owner, released) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
         record.owned = (record.owned && spec.kind != WindowKind::Document) || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
-        record.x11_owned &= record.has_os_owner && owner == ViewportId::ROOT;
+        let released = record.x11_owned.take_if(|_| !record.has_os_owner || owner != ViewportId::ROOT);
+        if !record.has_os_owner {
+            record.x11_search = (0, 0.0);
+        }
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
         record.passes_pointer = spec.passes_pointer;
@@ -133,8 +136,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // The builder names the current opener while owned. After conversion it names itself to replace the old owner.
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
-        (level.standing(modal_lowers, state, os, record.kept_above_owner(os)), record.owned, builder_owner)
+        (level.standing(modal_lowers, state, os, record.kept_above_owner(os)), record.owned, builder_owner, released)
     });
+    if let Some(window) = released {
+        window.disown();
+    }
     let app = app_id(ctx);
     let mut builder = viewports::builder(&viewports::Spec {
         title: open.title,
@@ -171,6 +177,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record.native = None;
             record.sink = None;
             record.searched = None;
+            (record.x11_owned, record.x11_search) = (None, (0, 0.0));
             record.opacity_yields_to_popup = false;
         }
         // A window saved maximized opens maximized, over the saved normal size it opens at, which it comes back to when

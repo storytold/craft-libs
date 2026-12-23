@@ -222,8 +222,8 @@ pub(crate) struct Record {
     owned: bool,
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,
-    /// Whether the X11 window was marked as belonging to the root window ([`native::own_on_x11`]).
-    x11_owned: bool,
+    /// The window's X11 window, once it is marked as belonging to the root window ([`native::own_on_x11`]).
+    x11_owned: Option<craft_window::native::X11Window>,
     /// How often the X11 window was looked for in vain, and the pass time of the next search.
     x11_search: (i32, f64),
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
@@ -352,7 +352,7 @@ pub(crate) struct Record {
 impl Record {
     /// Whether the window system keeps the window above its owner's.
     fn kept_above_owner(&self, os: Os) -> bool {
-        self.has_os_owner && (os == Os::Windows || self.x11_owned)
+        self.has_os_owner && (os == Os::Windows || self.x11_owned.is_some())
     }
 }
 
