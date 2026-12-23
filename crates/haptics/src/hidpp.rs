@@ -84,7 +84,7 @@ fn reply(report: &[u8], index: u8, function: u8) -> Reply<'_> {
     }
 }
 
-/// [`reply`] to [`get_feature`]: the feature's index, 0 when the device doesn't have it.
+/// `reply` to [`get_feature`]: the feature's index, 0 when the device doesn't have it.
 pub fn feature_reply(report: &[u8], index: u8) -> Option<Result<u8, ()>> {
     match reply(report, index, GET_FEATURE) {
         Reply::Answer(params) => Some(Ok(params.first().copied().unwrap_or(0))),
@@ -93,7 +93,7 @@ pub fn feature_reply(report: &[u8], index: u8) -> Option<Result<u8, ()>> {
     }
 }
 
-/// [`reply`] to [`ping`] with `tag`: true once the device answered it (or refused, which also
+/// `reply` to [`ping`] with `tag`: true once the device answered it (or refused, which also
 /// means it's awake). An echo of another tag is a late answer to an earlier ping.
 pub fn ping_answered(report: &[u8], index: u8, tag: u8) -> bool {
     match reply(report, index, PING) {

@@ -4,7 +4,7 @@
 //!
 //! References:
 //!  - HID Usage Tables, Haptics page (0x0E)
-//!  - https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/input-haptics-implementation-guide
+//!  - <https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/input-haptics-implementation-guide>
 //!
 //! The descriptor comes from a device, so it is treated as hostile: every read is
 //! bounds checked and every field size is capped.
