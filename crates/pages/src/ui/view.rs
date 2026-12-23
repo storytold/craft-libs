@@ -92,9 +92,10 @@ pub struct PageViewState {
     pub cover: bool,
     /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads are the mirror image
     /// of left to right, the earlier page of each pair on the right and the cover alone left of the
-    /// centre line, while a page alone at the end stays centred (PdfCraft's #2339). The view lays
-    /// out with this value, not the `rtl` of the options it is given, as it does for `display`,
-    /// `cover` and `continuous`.
+    /// centre line, while a page alone at the end stays centred (PdfCraft's #2339); at a spread's
+    /// edge plain Left turns forward and Right back, while Cmd or Ctrl with them, Page Up and Down,
+    /// Home, End, Up and Down keep document order. The view lays out with this value, not the
+    /// `rtl` of the options it is given, as it does for `display`, `cover` and `continuous`.
     pub rtl: bool,
     /// Separate pages with a gap and shadow; off joins adjacent page edges.
     pub page_gaps: bool,
@@ -1503,11 +1504,11 @@ impl Pending {
         }
         // Turned by Left or Right at an edge, a row wider than the view starts at the edge the reader comes from, so
         // the next key scrolls across it rather than turning again.
-        if let Some(forward) = keys.across.filter(|_| state.current != before_turn)
+        if let Some(right) = keys.across.filter(|_| state.current != before_turn)
             && let Some(row) = row_rect(&geo, state.current, &options)
             && row.width() + 2.0 * build.spacing.side > vw
         {
-            want.0 = if forward { row.x0 - build.spacing.side } else { row.x1 + build.spacing.side - vw };
+            want.0 = if right { row.x0 - build.spacing.side } else { row.x1 + build.spacing.side - vw };
         }
         if let Some(bar) = bar_want {
             want = bar.offset;
@@ -1723,7 +1724,8 @@ struct KeyMoves {
     to_end: bool,
     /// Turn to the next (`true`) or previous row or spread.
     turn: Option<bool>,
-    /// The turn is Right's (`true`) or Left's at the row's edge: a wide row lands at the edge the reader comes from.
+    /// The turn is Right's (`true`) or Left's at the row's edge: a wide row lands at the edge the reader comes from,
+    /// its left edge after Right and its right edge after Left, whichever way the turn went.
     across: Option<bool>,
     /// Where to take the view.
     go_to: Option<GoTo>,
@@ -1737,7 +1739,8 @@ impl KeyMoves {
     /// Page Up and Down a screen less a key line (a row when not continuous, and with Cmd), Home and End the first
     /// and last page, Up and Down a key line (not continuous, a turn once the row is at its edge that way), Left and
     /// Right a key line sideways while the current page or spread has more to show that way, else a turn of a page or
-    /// spread; Cmd with Left or Right turns at once. Home and End with Shift, or with Cmd off macOS (which gives Cmd
+    /// spread (in right-to-left two-page view Left turns forward and Right back); Cmd with Left or Right turns at once,
+    /// Right forward in either order. Home and End with Shift, or with Cmd off macOS (which gives Cmd
     /// with them no move), and Page Up, Page Down, Up and
     /// Down with Shift and Cmd together, go to the first or last page; Alt, and Shift alone with the other keys,
     /// leave them to nothing.
@@ -1786,14 +1789,16 @@ impl KeyMoves {
         if direction.y != 0.0 && !lead {
             moves.line_down(direction.y > 0.0, state, geo, rect, line);
         } else if direction.x != 0.0 {
-            let forward = direction.x > 0.0;
+            let right = direction.x > 0.0;
             if lead {
-                moves.turn = Some(forward);
-            } else if side_edge(geo, state, options, rect, forward) {
-                moves.turn = Some(forward);
-                moves.across = Some(forward);
+                // Next and previous page: document order, whichever way the spreads run.
+                moves.turn = Some(right);
+            } else if side_edge(geo, state, options, rect, right) {
+                // Right-to-left spreads run leftwards, so Left turns forward there.
+                moves.turn = Some(right != (options.rtl && options.display == PageDisplay::TwoUp));
+                moves.across = Some(right);
             } else {
-                moves.pan.0 += if forward { line } else { -line };
+                moves.pan.0 += if right { line } else { -line };
             }
         }
         moves

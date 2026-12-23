@@ -2243,6 +2243,83 @@ fn right_scrolls_a_page_wider_than_the_view_then_turns_at_its_edge() {
     assert!(left >= 0.0 && shown.rects[1].x1 - shown.offset.0 > view, "the next page shows from its left edge: {left}");
 }
 
+/// In right-to-left two-page view the spreads run leftwards: plain Left turns forward and Right back, while Cmd or
+/// Ctrl with them are next and previous page in document order.
+#[trial]
+fn right_to_left_spreads_turn_forward_with_left_and_keep_document_order_with_command() {
+    let (mut fixture, state, _) = layout_rig(
+        6,
+        state_with(|s| {
+            s.fit = Fit::Page;
+            s.display = PageDisplay::TwoUp;
+            s.rtl = true;
+        }),
+    );
+    focus_canvas(&mut fixture);
+    let mut press = |key, modifiers| {
+        let before = state.borrow().current;
+        fixture.key(key, modifiers);
+        fixture.idle(2);
+        (before, state.borrow().current)
+    };
+    let (before, after) = press(Key::ArrowLeft, Modifiers::NONE);
+    assert!(after > before, "Left turns forward: {before} to {after}");
+    let (before, after) = press(Key::ArrowRight, Modifiers::NONE);
+    assert!(after < before, "Right turns back: {before} to {after}");
+    let (before, after) = press(Key::ArrowRight, Modifiers::COMMAND);
+    assert!(after > before, "Cmd+Right is the next page: {before} to {after}");
+    let (before, after) = press(Key::ArrowLeft, Modifiers::COMMAND);
+    assert!(after < before, "Cmd+Left is the previous page: {before} to {after}");
+}
+
+/// A right-to-left spread wider than the view, turned to by Left, shows from its right edge, so Left scrolls across
+/// to its left page before turning again; Right back shows the earlier spread from its left edge. No page is skipped.
+#[trial]
+fn a_wide_right_to_left_spread_is_entered_at_the_edge_the_reader_comes_from() {
+    let (mut fixture, state, out) = layout_rig(
+        6,
+        state_with(|s| {
+            s.continuous = false;
+            s.display = PageDisplay::TwoUp;
+            s.rtl = true;
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        }),
+    );
+    focus_canvas(&mut fixture);
+    // Presses of `key` until the current page changes, and how many it took.
+    let mut until_turn = |key| {
+        let before = state.borrow().current;
+        let mut presses = 0;
+        while state.borrow().current == before {
+            fixture.key(key, Modifiers::NONE);
+            fixture.idle(2);
+            presses += 1;
+            assert!(presses < 300, "{key:?} never turned from page {before}");
+        }
+        presses
+    };
+    let row = |out: &Out, pages: Range<usize>| pages.map(|page| out.rects[page]).reduce(|a, b| a.union(b)).expect("pages");
+
+    until_turn(Key::ArrowLeft);
+    assert_eq!(state.borrow().current, 2, "Left turns forward to the next spread");
+    {
+        let shown = out.borrow();
+        let (spread, view) = (row(&shown, 2..4), f64::from(shown.view.width()));
+        assert!(spread.width() > view, "precondition: the spread is wider than the view");
+        assert!(spread.x1 - shown.offset.0 <= view && spread.x0 < shown.offset.0, "the spread shows from its right edge: {spread:?}");
+    }
+    let presses = until_turn(Key::ArrowLeft);
+    assert!(presses > 3, "Left scrolled across the spread to its left page before turning ({presses} presses)");
+    assert_eq!(state.borrow().current, 4, "the next Left turn goes on to the spread after");
+
+    until_turn(Key::ArrowRight);
+    assert_eq!(state.borrow().current, 2, "Right turns back");
+    let shown = out.borrow();
+    let (spread, view) = (row(&shown, 2..4), f64::from(shown.view.width()));
+    assert!(spread.x0 >= shown.offset.0 && spread.x1 - shown.offset.0 > view, "the earlier spread shows from its left edge: {spread:?}");
+}
+
 /// In a continuous view the current page is the one that shows the most of itself, the topmost of a tie; the page
 /// gone to stays current while it shows wholly or as much as any other, as the reader scrolls (production's rule,
 /// not the page under the view's middle).
