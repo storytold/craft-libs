@@ -145,6 +145,13 @@ enum Held {
 }
 
 impl Held {
+    /// The press rests before it drags: with Shift up on a label, a Shift that goes down from now on locks the move.
+    fn rests(&mut self, on_label: bool, shift: bool) {
+        if let Self::Move { lock, .. } = self {
+            lock.armed |= on_label && !shift;
+        }
+    }
+
     fn began(&self) -> bool {
         match self {
             Held::Move { run, .. } => run.began(),
@@ -308,11 +315,7 @@ impl<'a> ArtboardOverlay<'a> {
                         };
                     }
                 }
-                PressPhase::Held { .. } if part.key == LABEL && !press.mods.shift => {
-                    if let Held::Move { lock, .. } = &mut held {
-                        lock.armed = true;
-                    }
-                }
+                PressPhase::Held { .. } => held.rests(part.key == LABEL, press.mods.shift),
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                     // A drag is no click: the next press on the label starts no double click.
                     *cx.memory::<LabelPressed>() = LabelPressed::default();

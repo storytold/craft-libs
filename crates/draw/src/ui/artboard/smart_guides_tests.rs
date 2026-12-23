@@ -27,6 +27,8 @@ struct Host {
     items: Vec<ArtboardItem>,
     selected: Vec<usize>,
     options: SnapOptions,
+    /// A board that is no snap target, so that its own edges cannot hold it where it is.
+    untargeted: Option<usize>,
     view: Option<CanvasView>,
     /// The lines the host reported in the last pass.
     snapped: Vec<SnapLine>,
@@ -40,11 +42,11 @@ struct Rig {
     host: Rc<RefCell<Host>>,
 }
 
-/// The targets the app builds: the document's bounds and centre, and each board's edges and centre.
-fn targets(items: &[ArtboardItem], options: &SnapOptions) -> SnapTargets {
+/// The targets the app builds: the document's bounds and centre, and the edges and centre of each board but `untargeted`.
+fn targets(items: &[ArtboardItem], untargeted: Option<usize>, options: &SnapOptions) -> SnapTargets {
     let mut targets = SnapTargets::new().reach_past_spans().with_document(options, Rect::from_origin_size(Point::ORIGIN, SIZE), [], None);
     if options.on && options.layers {
-        for item in items {
+        for (_, item) in items.iter().enumerate().filter(|(index, _)| Some(*index) != untargeted) {
             targets.add_rect(item.rect, SnapKind::LayerEdge, SnapKind::LayerCenter);
         }
     }
@@ -58,6 +60,7 @@ impl Rig {
             items,
             selected,
             options,
+            untargeted: None,
             view: None,
             snapped: Vec::new(),
             outlined: Vec::new(),
@@ -72,7 +75,7 @@ impl Rig {
             host.view = Some(view);
             let mut navigation = NavigationOptions::default();
             navigation.overscroll = true;
-            let snap = Snap::new(Arc::new(targets(&host.items, &host.options)), host.options);
+            let snap = Snap::new(Arc::new(targets(&host.items, host.untargeted, &host.options)), host.options);
             let canvas = Canvas::new("Document").document(SIZE).navigation(navigation).view(view).snap(snap);
             let (items, selected, tool) = (&host.items[..], &host.selected[..], &mut host.tool);
             let mut hosted = None;
@@ -278,11 +281,13 @@ fn a_centre_guide_runs_to_the_board_as_drawn() {
 fn a_shift_locked_label_drag_does_not_snap_off_its_axis() {
     let start = Rect::new(599.0, BOARD_1.y0 + 4.0, 799.0, BOARD_1.y1 + 4.0);
     let mut rig = Rig::new(vec![filled("Artboard 1", BOARD_1), filled("Artboard 2", start)], vec![1], SnapOptions::default());
+    rig.host.borrow_mut().untargeted = Some(1);
     // The view shows half size: 10 screen points above the corner, on the name.
     let grab = (start.x0 + 16.0, start.y0 - 20.0);
     rig.hold_drag(grab, &[(grab.0 + 30.0, grab.1)]);
     rig.fixture.hold(Modifiers::SHIFT);
-    let to = (grab.0 + 70.0, grab.1 + 10.0);
+    // Further down than snapping reaches (14), so only the lock can bring the board back to its row.
+    let to = (grab.0 + 70.0, grab.1 + 18.0);
     let pos = rig.at(to.0, to.1);
     rig.fixture.frame(vec![pointer::moved(pos)]);
     rig.release(to);
