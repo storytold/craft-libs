@@ -251,7 +251,7 @@ impl<'a> SelectionStatsReadout<'a> {
     }
 
     fn run<'t>(text: &'t str, style: &SelectionStatsReadoutStyle) -> TextRun<'t> {
-        TextRun::new(text).role(style.text.role)
+        TextRun::new(text).look(&style.text)
     }
 }
 

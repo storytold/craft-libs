@@ -500,7 +500,7 @@ impl Component for StyleRow<'_> {
             }
         }
         self.pressed = pressed;
-        let name = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
+        let name = TextRun::new(self.line.label.as_str()).look(&style.name).color(cx.resolve(&style.name.color)).elide();
         ui.draw().text(name_slot.inset(Insets::horizontal(style.pad)), &name);
         let band = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + self.top(style)), cx.rect.max);
         ui.child("sample", band, self.sample_leaf());

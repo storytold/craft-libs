@@ -801,7 +801,7 @@ impl Component for MenuFieldRow<'_> {
         register_row(cx.ui.ctx(), &level, cx.id, cx.resolved.label, None, cx.resolved.enabled);
         self.measure_field(cx);
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
-        let label = cx.layout_at(&TextRun::new(text.as_str()).role(cx.style.text.role), f32::INFINITY).size();
+        let label = cx.layout_at(&TextRun::new(text.as_str()).look(&cx.style.text), f32::INFINITY).size();
         let width = label_start(cx.ui.ctx()) + label.x + cx.gap() + self.size.x;
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), label.y.max(self.size.y))
     }

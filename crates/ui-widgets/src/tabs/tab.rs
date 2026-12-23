@@ -509,7 +509,7 @@ impl<'a> Tab<'a> {
     }
 
     fn label_run<'t>(&self, style: &TabStyle, text: &'t str) -> TextRun<'t> {
-        label_text(style, text).role(style.label.role)
+        label_text(style, text).look(&style.label)
     }
 
     /// Whether the marker dot shows: the tab's content has something to show, or the document is modified and the
@@ -607,7 +607,7 @@ impl<'a> Tab<'a> {
         }
         let band = flow.rect();
         let label_natural = natural(&self.label_run(style, label));
-        let detail_natural = self.detail_text().map_or(0.0, |text| natural(&TextRun::new(text).role(style.detail.role)));
+        let detail_natural = self.detail_text().map_or(0.0, |text| natural(&TextRun::new(text).look(&style.detail)));
         // The marks keep their room; the label is cut first, then the detail.
         let mark_width = if self.starred(style, label) { natural(&self.mark_run(style)) } else { 0.0 };
         let marker_width = if self.dotted(style) { gap + style.marker } else { 0.0 };
@@ -878,7 +878,7 @@ impl Component for Tab<'_> {
         let capped = if cx.style.shrinking { label_width.min(width(&self.label_run(cx.style, &"0".repeat(MAX_NAME_DIGITS)))) } else { label_width };
         let mut natural = parts + capped;
         if let Some(detail) = self.detail_text() {
-            natural += gap + width(&TextRun::new(detail).role(cx.style.detail.role));
+            natural += gap + width(&TextRun::new(detail).look(&cx.style.detail));
         }
         if self.starred(cx.style, label) {
             natural += width(&self.mark_run(cx.style));
@@ -1029,7 +1029,7 @@ impl Component for Tab<'_> {
             draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
         }
         if let (Some(at), Some(detail)) = (placed.detail, self.detail_text()) {
-            draw.text(at, &TextRun::new(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide());
+            draw.text(at, &TextRun::new(detail).look(&style.detail).color(cx.resolve(&style.detail.color)).elide());
         }
         if let Some(at) = placed.mark {
             draw.text(at, &self.mark_run(style).color(cx.resolve(&style.label.color)));

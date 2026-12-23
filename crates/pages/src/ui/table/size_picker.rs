@@ -169,7 +169,7 @@ impl Component for TableSizePicker {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let step = cx.style.cell + cx.style.gap;
-        let label = cx.layout(&TextRun::new(cx.env.resolve(&cx.label()).as_str()).role(cx.style.label.role)).size().y;
+        let label = cx.layout(&TextRun::new(cx.env.resolve(&cx.label()).as_str()).look(&cx.style.label)).size().y;
         vec2(COLUMNS as f32 * step - cx.style.gap, label + cx.style.gap + ROWS as f32 * step - cx.style.gap)
     }
 
@@ -220,7 +220,7 @@ impl Component for TableSizePicker {
             draw.surface_styled(Self::cell_rect(rect, index, cx.style, cx.flow.is_rtl()), look);
         }
         let label = Rect::from_min_max(rect.min, pos2(rect.max.x, Self::grid_rect(rect, cx.style).min.y));
-        draw.text(label, &TextRun::new(self.text(&words, cx)).role(cx.style.label.role).color(cx.resolve(&cx.style.label.color)));
+        draw.text(label, &TextRun::new(self.text(&words, cx)).look(&cx.style.label).color(cx.resolve(&cx.style.label.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TableSizePickerOutput {

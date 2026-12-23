@@ -191,7 +191,7 @@ impl Component for SlipMonitor<'_> {
             if shown.is_none() {
                 let draw = ui.draw();
                 draw.stroke(&PaintShape::Rect(slots[i], CornerRadius::ZERO), StrokeWidth::Thin, cx.style.edge);
-                let run = TextRun::new(caption.as_str()).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)).elide();
+                let run = TextRun::new(caption.as_str()).look(&cx.style.caption).color(cx.resolve(&cx.style.caption.color)).elide();
                 let size = draw.layout(&run, slots[i].width()).size();
                 draw.text(Rect::from_center_size(slots[i].center(), size), &run);
             }
@@ -223,7 +223,7 @@ impl Component for SlipMonitor<'_> {
                 let run = if i == 0 {
                     TextRun::new(*name).role(TypeRole::BodyStrong).color(cx.style.strong)
                 } else {
-                    TextRun::new(*name).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color))
+                    TextRun::new(*name).look(&cx.style.caption).color(cx.resolve(&cx.style.caption.color))
                 }
                 .align(HAlign::Center)
                 .elide();

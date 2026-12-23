@@ -1332,7 +1332,7 @@ impl Component for Tile<'_> {
         if self.glyph_layout == GlyphLayout::Wide
             && let Some(glyph) = &self.glyph
         {
-            let text = cx.layout_at(&Self::glyph_run(glyph, self.glyph_layout).role(cx.style.glyph.role), f32::INFINITY).size();
+            let text = cx.layout_at(&Self::glyph_run(glyph, self.glyph_layout).look(&cx.style.glyph), f32::INFINITY).size();
             let natural = Vec2::splat(side).max(text + Vec2::new(self.lamp_room(sizes), 0.0));
             let width = cx.room.map_or(natural.x + column, |room| room.min(natural.x + column));
             return Vec2::new(width, natural.y + caption);
@@ -1379,7 +1379,7 @@ impl Component for Tile<'_> {
             && let Some(detail) = &self.detail
         {
             let line = placed.name;
-            let measured = cx.layout_at(&TextRun::new(detail.as_str()).role(cx.style.detail.role), f32::INFINITY).size().x;
+            let measured = cx.layout_at(&TextRun::new(detail.as_str()).look(&cx.style.detail), f32::INFINITY).size().x;
             let (detail, rest) = Flow::new(line, rtl).take_end(measured.min(line.width()));
             placed.detail = Some(detail);
             placed.name = rest.take_end(sizes.inset).1.rect();
@@ -1701,7 +1701,7 @@ impl Tile<'_> {
             } else {
                 Flow::new(picture, rtl).take_start(icon_side + style.sizes.tight).1.rect()
             };
-            Some((area, TextRun::new(label).role(style.name.role).elide()))
+            Some((area, TextRun::new(label).look(&style.name).elide()))
         } else if self.caption != CaptionPlace::None && !self.renaming {
             let look = if matches!(self.status, TileStatus::Offline(_)) { &style.name_failed } else { &style.name };
             let run = TextRun::new(label).role(look.role);
@@ -1788,7 +1788,7 @@ impl Tile<'_> {
         if !centered {
             if let Some(detail) = &self.detail {
                 // The description wraps, onto the two lines the card reserves for it, as production's cards do.
-                let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(Wrap::Wrap);
+                let run = TextRun::new(detail.as_str()).look(&style.detail).color(cx.resolve(&style.detail.color)).wrap(Wrap::Wrap);
                 let mut layout = draw.layout(&run, picture.width());
                 // More than the two reserved lines would run into the action: cut that description with an ellipsis.
                 if layout.galley.rows.len() > 2 {
@@ -1796,7 +1796,7 @@ impl Tile<'_> {
                 }
                 draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), icon.bottom() + style.sizes.tight), &layout);
             }
-            let run = TextRun::new(action).role(style.detail.role).color(style.range).elide();
+            let run = TextRun::new(action).look(&style.detail).color(style.range).elide();
             let layout = draw.layout(&run, picture.width());
             draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), picture.bottom() - layout.size().y), &layout);
         }
@@ -1867,7 +1867,7 @@ impl Tile<'_> {
         let icon = Rect::from_center_size(glyph.center(), Vec2::splat(style.band_icon.side));
         draw.icon(icon, &IconSpec::svg(IconId::new("unlink")).color(cx.resolve(&style.band_icon.color)));
         let message = text.as_ref().unwrap_or(&words.offline);
-        let run = TextRun::new(message.as_str()).role(style.band_text.role).color(cx.resolve(&style.band_text.color)).elide();
+        let run = TextRun::new(message.as_str()).look(&style.band_text).color(cx.resolve(&style.band_text.color)).elide();
         draw.text(rest.take_start(style.sizes.inset).1.rect(), &run);
     }
 
@@ -1960,7 +1960,7 @@ impl Tile<'_> {
             }
         }
         if let (Some(detail), Some(rect)) = (&self.detail, placed.detail) {
-            let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(Wrap::ElideMiddle);
+            let run = TextRun::new(detail.as_str()).look(&style.detail).color(cx.resolve(&style.detail.color)).wrap(Wrap::ElideMiddle);
             let layout = draw.layout(&run, rect.width());
             // Under a name of fewer lines than the card keeps, the detail follows the name.
             let top = if style.sizes.name_lines > 1 { name_bottom } else { rect.top() };

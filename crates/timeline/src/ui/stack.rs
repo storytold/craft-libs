@@ -2114,7 +2114,7 @@ impl TrackRow<'_> {
         if let Some((_, name)) = self.group_places(style.sizes.unit, cx.flow.is_rtl()) {
             let flow = craft_behavior::Flow::new(name, cx.flow.is_rtl());
             let text = flow.inset(craft_behavior::Insets::horizontal(style.pad));
-            draw.text(text, &TextRun::new(group.info.name).role(style.name.role).color(cx.resolve(&style.name.color)).elide());
+            draw.text(text, &TextRun::new(group.info.name).look(&style.name).color(cx.resolve(&style.name.color)).elide());
         }
         if let (Some(lane), Some(axis), true) = (self.cell(&LANE), time_axis(&cx.env), group.folded) {
             let fill = DataColor::new(tint.unwrap_or_else(|| style.clip.neutral.egui()));
@@ -2169,7 +2169,7 @@ impl TrackRow<'_> {
             // The name on its own line; a muted track's in the muted ink, as its detail would be.
             let flow = craft_behavior::Flow::new(band, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
-            let run = TextRun::new(self.track.name).role(style.name.role).elide();
+            let run = TextRun::new(self.track.name).look(&style.name).elide();
             let run = run.color(if self.track.muted == Some(true) { style.detail } else { cx.resolve(&style.name.color) });
             draw.text(text, &run);
         } else if let Some(cell) = self.cell(&NAME) {

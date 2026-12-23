@@ -478,7 +478,7 @@ impl Component for PageViewRulers<'_> {
                         // One character per line, centred in the strip, as the canvas rulers write them.
                         let layouts: Vec<_> = label
                             .chars()
-                            .map(|ch| draw.layout(&TextRun::new(ch.to_string()).role(style.label.role).color(color), f32::INFINITY))
+                            .map(|ch| draw.layout(&TextRun::new(ch.to_string()).look(&style.label).color(color), f32::INFINITY))
                             .collect();
                         let mut y = match face {
                             RulerFace::Edge => at + style.pad,
@@ -501,7 +501,7 @@ impl Component for PageViewRulers<'_> {
                             galleys.extend(placed);
                         }
                     } else {
-                        let layout = draw.layout(&TextRun::new(label).role(style.label.role).color(color), f32::INFINITY);
+                        let layout = draw.layout(&TextRun::new(label).look(&style.label).color(color), f32::INFINITY);
                         let boxed = match face {
                             RulerFace::Edge => Rect::from_min_size(pos2(at + style.pad, strip.top() + style.pad), layout.size()),
                             RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()),
@@ -523,9 +523,10 @@ impl Component for PageViewRulers<'_> {
         }
 
         // The corner names the unit the rulers count.
-        let symbol = draw.layout(&TextRun::new(text.unit_name(&numbers)).role(style.label.role).color(color), f32::INFINITY);
+        let symbol = draw.layout(&TextRun::new(text.unit_name(&numbers)).look(&style.label).color(color), f32::INFINITY);
         // The corner is made for the caption role, whose line may be as high as the strips are thick.
-        let fits = style.label.role == LABEL_ROLE || symbol.size().y <= style.thickness;
+        let caption = draw.layout(&TextRun::new("x").role(LABEL_ROLE), f32::INFINITY).size().y;
+        let fits = symbol.size().y <= style.thickness.max(caption);
         if symbol.size().x <= corner.width() && fits {
             draw.galley(corner.center() - symbol.size() / 2.0, &symbol);
         }

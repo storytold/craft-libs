@@ -595,7 +595,7 @@ impl<'a> TitleRow<'a> {
             band = rest;
         }
         let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).galley.size().x;
-        let title = width(&TextRun::new(cx.resolved.label).role(cx.style.text.role));
+        let title = width(&TextRun::new(cx.resolved.label).look(&cx.style.text));
         let note = self.note.as_ref().map_or(0.0, |note| width(&note_run(note.as_str())) + cx.gap());
         let mut subtitle = None;
         if let Some(text) = &self.subtitle {

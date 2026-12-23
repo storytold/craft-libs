@@ -263,8 +263,8 @@ impl Component for ListRow<'_> {
         // The label band holds the detail line under the label, so it is as wide as the wider of the two.
         // A detail after the label adds its width and the gap before it.
         let label = match (self.detail.as_ref().filter(|_| self.detail_line()), self.detail_after_label()) {
-            (Some(detail), _) => label.max(cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x),
-            (None, Some(detail)) => label + sizes.gap + cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x,
+            (Some(detail), _) => label.max(cx.layout(&self.detail_run(detail).look(&cx.style.detail)).size().x),
+            (None, Some(detail)) => label + sizes.gap + cx.layout(&self.detail_run(detail).look(&cx.style.detail)).size().x,
             (None, None) => label,
         };
         // A component beside the bar leaves the bar a label's least width.

@@ -666,12 +666,12 @@ impl Component for Histogram<'_> {
         let labels = geometry.guide_rects(cx.rect, &self.guide_sizes);
         for (text, area) in GUIDE_LABELS.iter().zip(labels) {
             if let Some(area) = area {
-                let _ = draw.text(area, &TextRun::new(*text).role(style.caption.role).color(style.guide_label));
+                let _ = draw.text(area, &TextRun::new(*text).look(&style.caption).color(style.guide_label));
             }
         }
         for (level, text, size) in &self.shaped {
             if let Some(area) = Self::caption_rect(rect, bins, *level, *size, geometry) {
-                let _ = draw.text(area, &TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color)));
+                let _ = draw.text(area, &TextRun::new(text.as_str()).look(&style.caption).color(cx.resolve(&style.caption.color)));
             }
         }
         if self.stale.is_some() {

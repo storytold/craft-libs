@@ -336,7 +336,7 @@ impl Component for SelectFace<'_> {
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }
         if self.name {
-            let run = TextRun::new(cx.resolved.label).role(look.role).elide().color(cx.resolve(&look.color));
+            let run = TextRun::new(cx.resolved.label).look(&look).elide().color(cx.resolve(&look.color));
             match self.detail_run(&cx.style.caption) {
                 Some(detail) => {
                     let detail = detail.color(cx.resolve(&cx.style.caption.color));

@@ -367,7 +367,7 @@ impl Component for OutlineBand<'_> {
             let shape = PaintShape::Rect(face, style.radius);
             draw.fill(&shape, style.button);
             draw.stroke(&shape, StrokeWidth::Thin, style.ink);
-            let run = TextRun::new(button.glyph()).role(style.text.role).color(cx.resolve(&style.text.color));
+            let run = TextRun::new(button.glyph()).look(&style.text).color(cx.resolve(&style.text.color));
             let layout = draw.layout(&run, face.width());
             draw.galley(face.center() - layout.size() / 2.0, &layout);
         }

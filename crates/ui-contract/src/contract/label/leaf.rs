@@ -297,7 +297,7 @@ impl Component for LabelLeaf {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let (padding, least) = (cx.style.metrics.padding, cx.style.metrics.min_size.y);
         self.padding.set(padding);
-        let line = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.name.role));
+        let line = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.name));
         let name = line.size();
         if let Some(glyph) = &self.glyph {
             let (shown, baseline) = match glyph {
@@ -323,7 +323,7 @@ impl Component for LabelLeaf {
             craft_behavior::Proposal::Width(width) => Some(width - padding.start - padding.end),
             _ => cx.room,
         };
-        let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).role(cx.style.name.role)).size().x);
+        let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).look(&cx.style.name)).size().x);
         let icon = self.lead_width(cx.style.icon, cx.style.gap);
         let trailing = self.trailing_width(cx.style.gap);
         // A name wider than the room the icon, colon, content and slot leave wraps there.
@@ -333,7 +333,7 @@ impl Component for LabelLeaf {
         {
             let left = (room - self.slot - icon - colon - trailing).max(0.0);
             if name.x > left {
-                name = cx.layout_at(&TextRun::new(cx.resolved.label).role(cx.style.name.role).wrap(Wrap::Wrap), left).size();
+                name = cx.layout_at(&TextRun::new(cx.resolved.label).look(&cx.style.name).wrap(Wrap::Wrap), left).size();
             }
         }
         let wrapped = name.y > line.size().y;
@@ -432,9 +432,9 @@ impl Component for LabelLeaf {
         let icon_of = |icon: &IconSpec<'static>| IconSpec { color: ink.or(icon.color), ..icon.clone() };
         // A wrapped name starts on the first line, which the icon and the content share; a one-line label sits at the
         // row's vertical centre.
-        let line = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role), f32::INFINITY).size();
+        let line = draw.layout(&TextRun::new(cx.core.resolved.label).look(&cx.style.name), f32::INFINITY).size();
         let wrapped = (self.after || self.wrap_name) && self.glyph.is_none() && {
-            let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).role(cx.style.name.role), f32::INFINITY).size().x);
+            let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).look(&cx.style.name), f32::INFINITY).size().x);
             let icon = self.lead_width(cx.style.icon, cx.style.gap);
             line.x > rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon
         };
@@ -483,7 +483,7 @@ impl Component for LabelLeaf {
             }
             // A name wider than its room elides, or wraps after its control; the full text stays the accessible name.
             let name_ink = hue.unwrap_or_else(|| cx.resolve(&cx.style.name.color));
-            let colon = self.colon.as_deref().map(|colon| TextRun::new(colon).role(cx.style.name.role).color(name_ink));
+            let colon = self.colon.as_deref().map(|colon| TextRun::new(colon).look(&cx.style.name).color(name_ink));
             let colon_width = colon.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().x);
             let underline = cx.style.underline.filter(|_| self.link && !wrapped);
             let named = if self.link && underline.is_none() {
@@ -491,7 +491,7 @@ impl Component for LabelLeaf {
             } else {
                 TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
             };
-            let run = named.role(cx.style.name.role).color(name_ink);
+            let run = named.look(&cx.style.name).color(name_ink);
             let run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
             let name = draw.layout(&run, (rest.rect().width() - colon_width).max(0.0)).size();
             let (name_rect, after) = rest.take_start(name.x);

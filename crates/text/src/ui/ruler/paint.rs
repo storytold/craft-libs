@@ -78,7 +78,7 @@ impl TextRuler<'_> {
             let color: StyleColor = cx.resolve(&style.label.color);
             for pair in self.columns.windows(2) {
                 let [left, right] = pair else { continue };
-                let run = TextRun::new(text.format_value(&units, f64::from((right - left).abs()), 0.0)).role(style.label.role).color(color);
+                let run = TextRun::new(text.format_value(&units, f64::from((right - left).abs()), 0.0)).look(&style.label).color(color);
                 let size = draw.layout(&run, f32::INFINITY).size();
                 let boxed = Rect::from_center_size(pos2(g.x((left + right) / 2.0), g.strip.center().y), size);
                 draw.fill(&rect(boxed), style.fill);
@@ -166,7 +166,7 @@ impl TextRuler<'_> {
             }
             let x = g.x(at(tick));
             let label = text.tick_label(&numbers, tick.value, tick.step);
-            let run = TextRun::new(label).role(style.label.role).color(color);
+            let run = TextRun::new(label).look(&style.label).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
             let boxed = match style.face {
                 RulerFace::Edge => {

@@ -409,7 +409,7 @@ impl FamilyCard {
     fn plan(&self, cx: &MeasureCx<'_, Self>, width: f32) -> Plan {
         let style = cx.style;
         let words = cx.env.words::<FontsBrowseWords>();
-        let name = cx.layout(&TextRun::new(self.data.name.as_str()).role(style.name.role)).size();
+        let name = cx.layout(&TextRun::new(self.data.name.as_str()).look(&style.name)).size();
         let end: Vec<(End, Vec2)> = self
             .ends()
             .into_iter()
@@ -513,9 +513,9 @@ impl Component for FamilyCard {
         let words = cx.env.words::<FontsBrowseWords>();
         {
             let draw = ui.draw();
-            draw.text(placed.name, &TextRun::new(self.data.name.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide());
+            draw.text(placed.name, &TextRun::new(self.data.name.as_str()).look(&style.name).color(cx.resolve(&style.name.color)).elide());
             if let Some(meta) = placed.meta {
-                draw.text(meta, &TextRun::new(self.data.meta.as_str()).role(style.meta.role).color(cx.resolve(&style.meta.color)).elide());
+                draw.text(meta, &TextRun::new(self.data.meta.as_str()).look(&style.meta).color(cx.resolve(&style.meta.color)).elide());
             }
             draw.edge_rule(RuleKind::Divider, cx.content_rect, RectSide::Bottom);
         }

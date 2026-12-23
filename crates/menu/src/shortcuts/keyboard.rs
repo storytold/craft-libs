@@ -525,9 +525,9 @@ impl Component for KeyCaps {
                 CapNames::Elided => {
                     let (top, bottom) = inner.split_top_bottom_at_fraction(0.5);
                     if let Some(title) = &view.title {
-                        draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                        draw.text(top, &TextRun::new(title.as_str()).look(&style.text).color(ink).wrap(Wrap::Elide));
                     }
-                    draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                    draw.text(bottom, &TextRun::new(view.legend.as_str()).look(&style.text).color(ink).wrap(Wrap::Elide));
                 }
                 // The legend keeps the cap's last line; the command's name wraps over the lines above it, up to three,
                 // and only a name longer than that ends in an ellipsis. A cap with no line to spare above its legend
@@ -538,7 +538,7 @@ impl Component for KeyCaps {
                         let lines = (2..=3_u8).rev().find(|&n| top.height() >= f32::from(n) * style.line).unwrap_or(1);
                         draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Clamp(lines)));
                     }
-                    draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                    draw.text(bottom, &TextRun::new(view.legend.as_str()).look(&style.text).color(ink).wrap(Wrap::Elide));
                 }
             }
         }

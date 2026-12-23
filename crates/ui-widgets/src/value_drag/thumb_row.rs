@@ -1222,7 +1222,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .filter_map(|span| span.caption.as_ref())
             .map(|caption| {
                 let text = cx.env.resolve(caption);
-                cx.layout(&TextRun::new(text.as_str()).role(cx.style.caption.role)).size().y
+                cx.layout(&TextRun::new(text.as_str()).look(&cx.style.caption)).size().y
             })
             .fold(0.0_f32, f32::max);
         let size = &cx.tokens.size;
@@ -1499,7 +1499,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .filter_map(|span| span.caption.as_ref())
             .map(|caption| {
                 let text = cx.env.resolve(caption);
-                draw.layout(&TextRun::new(text.as_str()).role(style.caption.role), f32::INFINITY).size().y
+                draw.layout(&TextRun::new(text.as_str()).look(&style.caption), f32::INFINITY).size().y
             })
             .fold(style.span, f32::max);
         let blocks = self.span_face == SpanFace::Blocks;
@@ -1519,7 +1519,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 }
                 if let Some(caption) = &span.caption {
                     let text = cx.env.resolve(caption);
-                    let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                    let run = TextRun::new(text.as_str()).look(&style.caption).color(cx.resolve(&style.caption.color));
                     let size = draw.layout(&run, f32::INFINITY).size();
                     if size.x <= rect.width() {
                         draw.text(Rect::from_center_size(rect.center(), size), &run);
@@ -1555,7 +1555,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         if let Some(texts) = &self.value_texts {
             for i in 0..N {
                 let text = cx.env.resolve(&texts[i]);
-                let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                let run = TextRun::new(text.as_str()).look(&style.caption).color(cx.resolve(&style.caption.color));
                 let size = draw.layout(&run, f32::INFINITY).size();
                 // beside a blocks thumb's line, beside a triangle's edge otherwise
                 let half = if blocks { 0.0 } else { style.thumb.x / 2.0 };

@@ -688,7 +688,7 @@ impl CommandRow<'_> {
             spans.push(Span::new(" ").muted());
             spans.push(Span::new(words.cycles.as_str()).muted());
         }
-        let run = TextRun::spans(spans).role(cx.style.label.role).color(cx.resolve(&cx.style.label.color)).elide();
+        let run = TextRun::spans(spans).look(&cx.style.label).color(cx.resolve(&cx.style.label.color)).elide();
         ui.draw().text(area, &run);
     }
 

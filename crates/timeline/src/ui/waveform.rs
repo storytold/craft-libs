@@ -778,7 +778,7 @@ impl<'a> WaveformStrip<'a> {
                     draw.faded(Opacity::TINT, |draw| draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade));
                     if let Some(caption) = &region.caption {
                         let text = cx.env.resolve(caption);
-                        let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.style.ink);
+                        let run = TextRun::new(text.as_str()).look(&cx.style.text).color(cx.style.ink);
                         let size = draw.layout(&run, rect.width()).size();
                         if size.x <= span.width() && size.y <= span.height() {
                             draw.text(Rect::from_center_size(pos2(span.center().x, span.bottom() - size.y / 2.0), size), &run);
@@ -810,7 +810,7 @@ impl<'a> WaveformStrip<'a> {
             draw.fill(&PaintShape::Rect(Rect::from_min_size(pos2(x - cap / 2.0, rect.top()), vec2(cap, cap)), CornerRadius::ZERO), ink);
             if let Some(mark) = &grip.mark {
                 let text = cx.env.resolve(mark);
-                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(ink);
+                let run = TextRun::new(text.as_str()).look(&cx.style.text).color(ink);
                 let size = draw.layout(&run, rect.width()).size();
                 let left = if grip.mark_end { x - cx.style.pad - size.x } else { x + cx.style.pad };
                 draw.text(Rect::from_min_size(pos2(left, rect.bottom() - size.y), size), &run);
@@ -1156,7 +1156,7 @@ impl Component for WaveformStrip<'_> {
         let label = match self.data {
             WaveData::Pending | WaveData::Silent => {
                 let text = if matches!(self.data, WaveData::Pending) { &words.pending } else { &words.silent };
-                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+                let run = TextRun::new(text.as_str()).look(&cx.style.text).color(cx.resolve(&cx.style.text.color));
                 let size = ui.draw().layout(&run, rect.width()).size();
                 Some((Rect::from_center_size(rect.center(), size), run))
             }

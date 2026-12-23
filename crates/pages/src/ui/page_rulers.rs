@@ -358,7 +358,7 @@ impl Component for VerticalRuler<'_> {
         let mut runs = Vec::new();
         for tick in ticks.iter().filter(|tick| matches!(tick.rank, TickRank::Major)) {
             let y = self.y((tick.value / per_doc) as f32);
-            let run = TextRun::new(text.tick_label(&numbers, tick.value, tick.step)).role(style.label.role).color(color);
+            let run = TextRun::new(text.tick_label(&numbers, tick.value, tick.step)).look(&style.label).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
             let boxed = match face {
                 RulerFace::Edge => Rect::from_min_size(pos2(rect.min.x, y + style.pad), vec2(rect.width(), size.y)),

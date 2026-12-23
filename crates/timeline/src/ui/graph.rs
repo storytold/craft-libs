@@ -1175,7 +1175,7 @@ impl Component for GraphEditor<'_> {
             painter.grid_lines(&grid, &GridInk::new());
         }
         for (y, text) in labels {
-            let layout = draw.layout(&TextRun::new(text).role(style.label.role).color(color), f32::INFINITY);
+            let layout = draw.layout(&TextRun::new(text).look(&style.label).color(color), f32::INFINITY);
             // A label sits on its line, kept inside the plot: the top line's would stand above it.
             let top = (y - layout.size().y).clamp(plot.top(), (plot.bottom() - layout.size().y).max(plot.top()));
             draw.galley(Pos2::new(plot.left() + style.pad, top), &layout);
@@ -1225,7 +1225,7 @@ impl Component for GraphEditor<'_> {
                 if pressed {
                     let decimals = curve.decimals.map_or(decimals + 1, usize::from);
                     let text = numbers.number(key.value + shift_value, decimals..=decimals);
-                    let layout = draw.layout(&TextRun::new(text).role(style.readout.role).color(cx.resolve(&style.readout.color)), f32::INFINITY);
+                    let layout = draw.layout(&TextRun::new(text).look(&style.readout).color(cx.resolve(&style.readout.color)), f32::INFINITY);
                     let corner = centre + Vec2::new(style.key_side, -style.key_side - layout.size().y);
                     draw.galley(corner, &layout);
                 }
