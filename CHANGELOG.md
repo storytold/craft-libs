@@ -4,22 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-aaf: a track's own gain and pan
+### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
-- `Preview::open_with_track_mix` with `Preview::track_mix`, and `turnover::read_with` with `Options::with_track_mix()`
-  (`AudioTrack::mix`), return the gain and pan an editor put on a whole sound track, one value or a line, as the new
-  `model::TrackMix`. Clip gain is then the clip's own alone. `aaf::write_with_track_mix` writes them.
-- What the other functions return is unchanged. `turnover::AudioTrack` is now `#[non_exhaustive]`.
-
-### craft-aaf: a turnover can return clip gain, dissolves and markers
-
-- `turnover::read_with` and `read_from_with` with `Options::with_mix()` return each cut's gain, static or a line, and
-  the dissolves over its start and end (`Cut::mix`), and the composition's markers (`Turnover::markers`). The cuts stay
-  where they are. The warnings then name only what is still left out, such as pan and plug-ins, and a gain line that is
-  only close to the stored one.
-- `read` and `read_from` return the same edits and warnings as before. `Cut` and `Turnover` are now
-  `#[non_exhaustive]`, so other crates can't build one themselves. SoundCraft, the only app that uses them, doesn't.
-- A time far outside a day in a damaged file no longer overflows while it is converted.
+- The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
+  painted: along the control, clear of a label above or beside it. The end of a body under its label now scrolls into
+  view.
+- A body that scrolls along both axes scrolls until the end of its content is beside the bars. The last bar's width and
+  height of the content used to stay under them. The wheel, the thumbs, the scroll actions of assistive technology,
+  `BodyCx::reveal_widget` and `Scroll::anchored_end` all end there. Its content no longer paints under bars with their
+  own lanes or takes their presses. A drag held near an edge scrolls by its distance from the edge of the content that
+  shows, and one held over a bar scrolls on toward it.
+- A body with scroll strips that also scrolls along x (`Scroll::both().strips()`) shows its horizontal bar below them
+  when the body is tall enough for whole strips and the bar.
+- A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
+  whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
+  fits along an axis until the other bar takes its lane gets a bar there too.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
@@ -88,6 +87,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
   as before craft-libs#7965. An app that wants the button turns the setting on.
 
+### craft-timeline, craft-ui-widgets, craft-layers, craft-font-manager: widgets follow their own axis under a right-to-left interface
+
+- Right Arrow on a focused `TimelineRuler` steps the playhead to a later frame under a right-to-left interface too, and
+  Left Arrow to an earlier one. They were swapped, while the ruler itself runs left to right in both.
+- A `NumberField`, `Select` or `FontPicker` that declares `ltr_axis` reads a sideways wheel in that order.
+- The marks a `SplitButton`, `Disclosure`, `TextField`, `ListRow`, `FindingsSummary` or `FontPicker` draws, and the
+  controls inside a `SliderField`, `LinkedFields` or `BlendPair`, follow the widget's `ltr_axis` as its parts do. They
+  used to mirror with the interface, so a `FontPicker`'s warning icon stood away from the part its tooltip hangs on.
+- Under a right-to-left interface a long title of a `ListRow` with `heading` no longer runs under the row's detail.
+
 ### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
 
 - `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
@@ -107,6 +116,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-ui-contract: what a component with a left-to-right axis shows from its paint keeps that order
+
+- The children, labeled children, containers and faces that a component with `ltr_axis` shows from `paint` and
+  `paint_over`, or measures through `MeasureCx`, run left to right under a right-to-left interface, as its own parts
+  do. They used to mirror. Directional icons it draws with `PaintUi::draw` keep that order too. A layer opened from inside still follows the
+  interface.
+- A face or a member of a collection's run (`Collection::MEMBERS`) that declares `ltr_axis` itself keeps its order, and
+  the member's accessibility node, or the face's part's, reports it. The declaration used to have no effect there.
+- A horizontal scrub drag (`Component::scrub`) on a component with `ltr_axis` raises the value to the right under either
+  interface direction.
 
 ### craft-ui-contract: a collection or an edge pane with a left-to-right axis uses one direction
 
@@ -541,6 +561,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a screen pixel shows one texel, and the source chooses what that texel holds for its block of document pixels, so
   the preview stays black and white there only if the source does not average when it reads at the reduced factor.
   Turning it on or off reads the textures again once (storytold/photocraft#9831).
+
+### craft-aaf: a track's own gain and pan
+
+- `Preview::open_with_track_mix` with `Preview::track_mix`, and `turnover::read_with` with `Options::with_track_mix()`
+  (`AudioTrack::mix`), return the gain and pan an editor put on a whole sound track, one value or a line, as the new
+  `model::TrackMix`. Clip gain is then the clip's own alone. `aaf::write_with_track_mix` writes them.
+- What the other functions return is unchanged. `turnover::AudioTrack` is now `#[non_exhaustive]`.
 
 ### craft-psd: stricter 1-bit plane and layer RGBA conversion
 
@@ -1116,6 +1143,16 @@ even when the embedding binary disables defaults.
   found by identity, never by a guessed path. Their mob and source identities, and each subclip's track routing, are
   kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
   Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
+
+### craft-aaf: a turnover can return clip gain, dissolves and markers
+
+- `turnover::read_with` and `read_from_with` with `Options::with_mix()` return each cut's gain, static or a line, and
+  the dissolves over its start and end (`Cut::mix`), and the composition's markers (`Turnover::markers`). The cuts stay
+  where they are. The warnings then name only what is still left out, such as pan and plug-ins, and a gain line that is
+  only close to the stored one.
+- `read` and `read_from` return the same edits and warnings as before. `Cut` and `Turnover` are now
+  `#[non_exhaustive]`, so other crates can't build one themselves. SoundCraft, the only app that uses them, doesn't.
+- A time far outside a day in a damaged file no longer overflows while it is converted.
 
 ### craft-audio: waveform overviews saved to disk
 
