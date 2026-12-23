@@ -99,6 +99,83 @@ fn each_choice_follows_the_previous_one() {
     }
 }
 
+/// A Save sheet on screen as macOS 27.3 takes names: one whose extension has the system type of the file is dropped.
+/// `svg` and `svgz` share a type; any other extension has its own.
+struct Sheet {
+    shown: String,
+    /// The extension the file has the type of: the shown name's, or the type's chosen first for a name without one.
+    file: String,
+    allowed: Vec<String>,
+}
+
+/// Whether two extensions have one system type.
+fn share_a_type(a: &str, b: &str) -> bool {
+    a == b || (["svg", "svgz"].contains(&a) && ["svg", "svgz"].contains(&b))
+}
+
+impl Sheet {
+    fn new(name: &str, file: &str) -> Self {
+        Self { shown: name.to_owned(), file: file.to_owned(), allowed: Vec::new() }
+    }
+
+    fn choose(&mut self, filters: &[Filter], at: usize) -> Option<String> {
+        choose(&self.shown.clone(), filters, &entries(filters), at, share_a_type, |allowed, name| {
+            self.allowed = allowed.to_vec();
+            if let Some(ext) = extension(name).filter(|ext| !share_a_type(ext, &self.file)) {
+                self.shown = name.to_owned();
+                self.file = ext;
+            }
+        })
+    }
+}
+
+/// Two types whose extensions share a system type rename the file in both directions, from a third type too, and the
+/// extension a name passes through is neither shown nor allowed afterwards.
+#[trial]
+fn types_that_share_a_system_type_rename_the_file() {
+    let all = [Filter::new("Drawing", &["ai"]), Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    for (opened, file, choices) in [
+        ("art.svg", "svg", &[(2, "art.svgz"), (1, "art.svg")][..]),
+        ("art.svgz", "svgz", &[(1, "art.svg"), (0, "art.ai"), (2, "art.svgz")]),
+        ("v1.2", "ai", &[(1, "v1.2.svg"), (2, "v1.2.svgz")]),
+        // The sheet counts a name without a listed extension as the type chosen before.
+        ("logo", "svg", &[(2, "logo.svgz")]),
+        ("art.v2", "svgz", &[(1, "art.v2.svg")]),
+    ] {
+        let mut sheet = Sheet::new(opened, file);
+        for &(at, expected) in choices {
+            assert_eq!(sheet.choose(&all, at).as_deref(), Some(expected), "{opened}");
+            assert_eq!(sheet.shown, expected, "{opened}");
+            assert_eq!(sheet.allowed, allowed(&all, &entries(&all), at), "{opened}");
+        }
+    }
+}
+
+/// A choice that keeps the name, or gives it an extension of another system type, gives the panel one name; a position
+/// the menu doesn't have, none. A name between two extensions of one system type is passed through another.
+#[trial]
+fn a_name_passes_through_another_only_within_a_system_type() {
+    let all = [Filter::new("Drawing", &["ai"]), Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    let given = |name: &str, at: usize| {
+        let mut given = Vec::new();
+        let _ = choose(name, &all, &entries(&all), at, share_a_type, |_, name| given.push(name.to_owned()));
+        given
+    };
+    assert_eq!(given("art.svg", 1), ["art.svg"], "kept");
+    assert_eq!(given("", 1), [""]);
+    assert_eq!(given("art.svg", 0), ["art.ai"], "another system type");
+    assert!(given("art.svg", 9).is_empty());
+    let through = given("art.svg", 2);
+    assert_eq!(through.len(), 2);
+    assert!(is_passing(&through[0]) && !is_passing(&through[1]), "{through:?}");
+    // A panel that took the first name and not the second: the next choice drops the extension, and a name returned
+    // with it, or with an allowed extension the panel added, is not one to write.
+    assert_eq!(given(&through[0], 0).last().map(String::as_str), Some("art.ai"));
+    assert_eq!(given(&through[0], 2).last().map(String::as_str), Some("art.svgz"));
+    assert!(is_passing(&format!("{}.svgz", through[0])));
+    assert!(!is_passing("craft-format"), "a name without an extension");
+}
+
 /// The chosen type's extension comes first, so AppKit adds it to a bare name; the others stay allowed.
 #[trial]
 fn the_chosen_type_is_allowed_first() {

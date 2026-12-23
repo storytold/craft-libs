@@ -87,6 +87,44 @@ pub(crate) fn renamed(name: &str, chosen: &Filter, filters: &[Filter]) -> String
     }
 }
 
+/// The extension a name has for a moment while [`choose`] renames it: no system type and no app's file type has it.
+const PASSING: &str = "craft-format";
+
+/// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the name
+/// given last, the one [`renamed`] makes of `name`, or `None` for a position the menu doesn't have.
+///
+/// A sheet on screen takes a new name only when the name's system type changes. `share_a_type` says whether two
+/// extensions have one system type: `svg` and `svgz` are both `public.svg-image`, so `art.svg` stayed `art.svg` with
+/// the `svgz` type chosen. Between two such extensions the name passes through [`PASSING`], whose type is no other's. So
+/// does a name without a listed extension: the sheet counts it as the type chosen before, which may be such a type.
+pub(crate) fn choose(
+    name: &str,
+    filters: &[Filter],
+    entries: &[usize],
+    selected: usize,
+    share_a_type: impl Fn(&str, &str) -> bool,
+    mut set: impl FnMut(&[String], &str),
+) -> Option<String> {
+    let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
+    // The passing extension of a name whose last rename stopped half way is not part of the name.
+    let name = name.strip_suffix(PASSING).and_then(|stem| stem.strip_suffix('.')).unwrap_or(name);
+    let new_name = renamed(name, chosen, filters);
+    let listed = extension(name).filter(|ext| filters.iter().any(|f| lists(f, ext)));
+    let another_type = listed.zip(extension(&new_name)).is_some_and(|(old, new)| !share_a_type(&old, &new));
+    if new_name != name && !another_type {
+        set(&[PASSING.to_owned()], &Path::new(&new_name).with_extension(PASSING).to_string_lossy());
+    }
+    set(&allowed(filters, entries, selected), &new_name);
+    Some(new_name)
+}
+
+/// Whether `name`, a name the panel returned, still has the extension [`choose`] passes names through: the panel took
+/// that name and not the one after it, and no file may be written under it. The panel may have added an allowed
+/// extension after it.
+pub(crate) fn is_passing(name: &str) -> bool {
+    name.split('.').skip(1).any(|part| part == PASSING)
+}
+
 /// The extensions the panel allows with menu position `selected` chosen: that type's first, so that AppKit adds it
 /// to a name typed without one, then the other listed types', so that a name typed with one of theirs is kept.
 pub(crate) fn allowed(filters: &[Filter], entries: &[usize], selected: usize) -> Vec<String> {
