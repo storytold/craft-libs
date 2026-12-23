@@ -667,6 +667,13 @@ pub(crate) mod viewport_tests {
                 // Focus in a scoped panel: its chain has replaced the last-focused one.
                 board.views.entry(viewport).or_default().last_focused = vec![own_tools];
                 assert_eq!(board.pick(ui.ctx(), canvas.name(), &in_panel), Some(expected), "this window's canvas beats another window's chain");
+                // A canvas in the other window holds a momentary tool open: it beats this window's last-focused and own
+                // instances, but not the focus of this window.
+                let held = if viewport == left { right_canvas } else { left_canvas };
+                board.held_open = Some(held);
+                assert_eq!(board.pick(ui.ctx(), canvas.name(), &off), Some(held), "a held-open canvas in another window beats this window's own");
+                assert_eq!(board.pick(ui.ctx(), canvas.name(), &from), Some(expected), "the focus of this window beats a held-open canvas");
+                board.held_open = None;
             });
         }
     }

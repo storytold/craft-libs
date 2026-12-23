@@ -819,10 +819,12 @@ pub trait Commands: CommandAccess {
 
 /// Fires `command` from a surface that has no component of its own: a menu, the palette or automation. Scoped
 /// commands go to the live instance that contains key focus in the running viewport, else the canvas that holds a
-/// momentary tool open, else the one that contained the focus of this viewport most recently, else the first live one
-/// of this viewport. Only when none of these is an instance of the scope does the command go to one in another
-/// viewport, the one around its focus first. Returns whether the command was queued: a disabled command, or a scoped
-/// command with no live instance, is not.
+/// momentary tool open (the app has one such canvas, and it can be in any viewport: a dialog in its own window reaches
+/// the canvas it holds open), else the one that contained the focus of this viewport most recently, else the first live
+/// one of this viewport. Only when none of these is an instance of the scope does the command go to one in another
+/// viewport: the one around that viewport's focus first, and when no focus chain holds an instance, the first live
+/// instance of any viewport. Returns whether the command was queued: a disabled command, or a scoped command with no
+/// live instance, is not.
 pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::fire") {
         return false;
