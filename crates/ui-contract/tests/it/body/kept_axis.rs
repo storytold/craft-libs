@@ -7,8 +7,8 @@ use craft_behavior::{Axis, PartKey, Sense};
 use craft_ui::contract::overlay::{Anchor, Place};
 use craft_ui::contract::{
     BodyCx, Bracket, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterPlace, FooterRegion, HeaderEdge, HeaderParts, HeaderRegion,
-    MeasureCx, Mount, Overlay, PartsCx, Props as _, Role, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, THUMB, reset_scroll,
-    scroll_position,
+    MeasureCx, Mount, Overlay, PaneEdge, PartsCx, Props as _, Role, Scroll, ShellPane, Show as _, ShowContainer as _, SideLabel, Sizing, THUMB,
+    reset_scroll, scroll_position,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::env::Direction;
@@ -160,6 +160,21 @@ fn a_kept_axis_has_its_bars_where_a_left_to_right_body_has_them() {
     body.fixture.drag_at(thumb.center(), vec2(40.0, 0.0)).settle();
     assert!(body.x() > 0.0, "a drag to the right scrolls on");
     assert!(body.part(BAR_X.at(THUMB)).left() > thumb.left(), "the thumb follows the pointer");
+}
+
+/// A thumb follows the whole drag, including the first motion past slop, in the bar's own direction.
+#[trial]
+fn a_scroll_thumb_keeps_its_grip_through_the_first_move() {
+    for (direction, kept) in [(Direction::Ltr, false), (Direction::Rtl, false), (Direction::Rtl, true)] {
+        let mut body = Wide::new(Scroll::both(), direction, kept, false);
+        let forward = if direction == Direction::Rtl && !kept { -1.0 } else { 1.0 };
+        for (bar, by) in [(BAR_X, vec2(forward * 40.0, 0.0)), (BAR_Y, vec2(0.0, 40.0))] {
+            let from = body.part(bar.at(THUMB)).center();
+            body.fixture.drag_at(from, by).settle();
+            let moved = body.part(bar.at(THUMB)).center() - from;
+            assert!((moved - by).length() <= 1.0, "{direction:?}, kept {kept}: thumb moved {moved:?} for a drag of {by:?}");
+        }
+    }
 }
 
 /// Bars that take their own lanes leave the corner free. With overlay bars, the horizontal track spans the full width.
@@ -534,6 +549,38 @@ fn a_kept_axis_measured_without_a_width_limit_holds_its_content() {
             assert!(outer.expand(0.5).contains_rect(label), "{outer:?} holds {label:?}");
         } else {
             assert!(starts_at_edge.get(), "the left-to-right body measures from the finite edge of its parent's room");
+        }
+    }
+}
+
+/// A pane docked at a side of the window has its grip on the edge toward the centre, on the side the interface docks it
+/// at, also when its content keeps its axis order: a drag of that edge toward the centre widens the pane.
+#[trial]
+fn a_pane_of_a_kept_axis_resizes_from_the_edge_toward_the_centre() {
+    for (direction, kept) in [(Direction::Ltr, false), (Direction::Rtl, false), (Direction::Rtl, true)] {
+        for edge in [PaneEdge::Start, PaneEdge::End] {
+            let id = Id::unique("side pane");
+            let rect = Rc::new(Cell::new(Rect::NOTHING));
+            let shown = rect.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                in_region(ui, view(), |ui| {
+                    let pane = Slab::new(ContainerProps::new().mount(Mount::Pane(ShellPane::new("side").edge(edge)))).id(id);
+                    let pane = if kept { pane.ltr_axis() } else { pane };
+                    shown.set(pane.show(ui, |_, _| ()).output.rect);
+                });
+            });
+            fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).direction(direction).settle();
+            let case = format!("{direction:?}, kept {kept}, {edge:?}");
+            let before = rect.get();
+            let on_left = before.center().x < view().center().x;
+            assert_eq!(on_left, (edge == PaneEdge::Start) == (direction == Direction::Ltr), "{case}: the pane's side: {before:?}");
+
+            let grip = fixture.part_rect(id, PartKey::new("pane_grip")).expect("the grip is registered");
+            assert_eq!(grip.center().x > before.center().x, on_left, "{case}: the grip is on the edge toward the centre: {grip:?} in {before:?}");
+            let inward = if on_left { 30.0 } else { -30.0 };
+            fixture.drag_at(grip.center(), vec2(inward, 0.0)).settle();
+            let after = rect.get();
+            assert!(after.width() > before.width(), "{case}: the drag widens the pane: {before:?} -> {after:?}");
         }
     }
 }

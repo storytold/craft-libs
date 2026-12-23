@@ -21,6 +21,13 @@ pub fn is_interactive(tree: &AccessTree, key: NodeKey) -> bool {
         .any(|action| tree.declares_key(key, action))
 }
 
+/// Whether the node is a control a user operates: it declares a user action ([`is_interactive`]) and is not the root of
+/// a window or a dialog, which takes focus to hold its contents and is not itself operated.
+pub fn is_control(tree: &AccessTree, key: NodeKey) -> bool {
+    let root = matches!(tree.role_of(key), Some(Role::Node(accesskit::Role::Window | accesskit::Role::Dialog | accesskit::Role::AlertDialog)));
+    !root && is_interactive(tree, key)
+}
+
 /// A node's number in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeKey(u64);
@@ -81,6 +88,8 @@ pub enum Declared {
     ScrollLeft,
     /// Scroll right by a page.
     ScrollRight,
+    /// Scroll the node's scroll owners until the node shows.
+    ScrollIntoView,
 }
 
 impl Declared {
@@ -100,6 +109,7 @@ impl Declared {
             Declared::ScrollDown => Action::ScrollDown,
             Declared::ScrollLeft => Action::ScrollLeft,
             Declared::ScrollRight => Action::ScrollRight,
+            Declared::ScrollIntoView => Action::ScrollIntoView,
         }
     }
 }
@@ -133,7 +143,12 @@ pub struct AccessTree {
 struct TreeSnapshot {
     update: TreeUpdate,
     rows: OnceLock<HashMap<NodeId, usize>>,
+    /// The nodes below a hidden node: assistive technology does not report them, so no lookup finds them.
     below_hidden: OnceLock<HashSet<NodeId>>,
+    /// The nodes that have a tooltip or a command hint.
+    hinted: HashSet<NodeId>,
+    /// The clip each node showed under in the pass that made the update, as the platform's bounds are cut to it.
+    clips: HashMap<NodeId, egui::Rect>,
 }
 
 impl TreeSnapshot {
@@ -150,8 +165,24 @@ impl TreeSnapshot {
 }
 
 impl AccessTree {
-    pub(crate) fn new(update: TreeUpdate) -> Self {
-        AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new() }) }
+    /// The tree with the clips its nodes showed under ([`AccessTree::clipped`]).
+    pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>, clips: HashMap<NodeId, egui::Rect>) -> Self {
+        AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new(), hinted, clips }) }
+    }
+
+    /// Whether the clip the node showed under cuts its laid-out bounds: a scrolling body hides part of it. A node
+    /// the tree has no clip for, or none finds, answers false.
+    pub fn clipped(&self, key: NodeKey) -> bool {
+        let id = NodeId(key.0);
+        let Some(bounds) = self.lookup(id).and_then(Node::bounds) else { return false };
+        self.snapshot.clips.get(&id).is_some_and(|clip| super::node::clipped(bounds, *clip) != bounds)
+    }
+
+    /// Whether the node has a tooltip or a command hint, read apart from the merged description.
+    /// A node no lookup finds (below a hidden node, or not in this update) answers false.
+    pub fn hinted(&self, key: NodeKey) -> bool {
+        let id = NodeId(key.0);
+        self.snapshot.hinted.contains(&id) && self.lookup(id).is_some()
     }
 
     /// The AccessKit update the tree reads, hidden nodes included.
@@ -166,7 +197,11 @@ impl AccessTree {
     /// The tree of a frame that made none.
     #[cfg(feature = "testing")]
     pub(crate) fn none() -> Self {
-        AccessTree::new(TreeUpdate { nodes: Vec::new(), tree: None, tree_id: accesskit::TreeId::ROOT, focus: NodeId(0) })
+        AccessTree::new(
+            TreeUpdate { nodes: Vec::new(), tree: None, tree_id: accesskit::TreeId::ROOT, focus: NodeId(0) },
+            HashSet::new(),
+            HashMap::new(),
+        )
     }
 
     fn node(&self, id: Id) -> Option<&Node> {
@@ -505,9 +540,28 @@ impl AccessTree {
         self.update().nodes.iter().filter(move |(key, node)| !node.is_hidden() && !hidden.contains(key)).map(|(key, node)| (NodeKey(key.0), node))
     }
 
-    /// Every node that assistive technology reports.
+    /// Every node that assistive technology reports, in document order: depth first from the root, each node before
+    /// its children and children in their order. A reported node no path from the root reaches follows, in the
+    /// update's order.
     pub fn keys(&self) -> Vec<NodeKey> {
-        self.reported().map(|(key, _)| key).collect()
+        let hidden = self.below_hidden();
+        let reported: HashMap<NodeId, &Node> =
+            self.update().nodes.iter().filter(|(key, node)| !node.is_hidden() && !hidden.contains(key)).map(|(key, node)| (*key, node)).collect();
+        let mut ordered = Vec::with_capacity(reported.len());
+        let mut walked = HashSet::with_capacity(reported.len());
+        // A stack, not recursion: the tree comes from the app and may be deep. `walked` keeps a node listed twice from
+        // being listed twice or looping.
+        let mut pending: Vec<NodeId> = self.update().tree.as_ref().map(|tree| tree.root).into_iter().collect();
+        while let Some(id) = pending.pop() {
+            let Some(node) = reported.get(&id) else { continue };
+            if !walked.insert(id) {
+                continue;
+            }
+            ordered.push(NodeKey(id.0));
+            pending.extend(node.children().iter().rev());
+        }
+        ordered.extend(self.reported().map(|(key, _)| key).filter(|key| !walked.contains(&NodeId(key.0))));
+        ordered
     }
 
     /// The number of nodes that assistive technology reports.
