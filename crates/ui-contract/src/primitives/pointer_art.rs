@@ -17,7 +17,7 @@ pub(crate) use art::Art;
 #[doc(hidden)]
 pub use art::raster_builds;
 use art::{Mark, Outline};
-use craft_behavior::{CountMark, CursorBadge, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
+use craft_behavior::{CountMark, CursorBadge, CursorIcon, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 use craft_i18n::Direction;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use fit::Fit;
@@ -169,6 +169,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
             let hotspot = icon.as_ref().and_then(SvgIcon::tip).unwrap_or(*hotspot);
             tool(&pen, icon, hotspot, *badge, side);
         }
+        PaintedCursor::Badged { base: CursorIcon::Crosshair, badge, .. } => self::badge(&pen, v(CROSSHAIR_BADGE), *badge),
         PaintedCursor::Badged { badge, .. } => badge_beside(&pen, *badge),
         PaintedCursor::Turn { toward, .. } => turn(&pen, *toward),
         PaintedCursor::Distort { dir, .. } => distort(&pen, *dir),
@@ -207,6 +208,9 @@ const TONED_HALO_ALPHA: u8 = 64;
 pub(crate) const ICON_UNITS: f32 = 24.0;
 /// Where a badge sits beside a system pointer arrow: toward its lower right.
 const BADGE_BESIDE: [f32; 2] = [12.0, 12.0];
+/// Where a badge sits beside the system crosshair: between its right and lower arms, which leave more room than the
+/// arrow's body.
+const CROSSHAIR_BADGE: [f32; 2] = [8.0, 9.0];
 /// Half the side of a badge glyph.
 const BADGE_HALF: f32 = 3.5;
 /// The scissors badge: how far its blades' ends sit from the axis, and the radius of its handle rings, as fractions of
