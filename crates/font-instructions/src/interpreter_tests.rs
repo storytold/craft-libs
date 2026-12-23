@@ -1,4 +1,4 @@
-//! The interpreter's limits on the work of one instruction, which are local changes in `vendor/craft-skrifa`.
+//! The local changes to the interpreter in `vendor/craft-skrifa`.
 
 use skrifa::outline::pen::SvgPen;
 use skrifa::raw::ReadError;
@@ -200,6 +200,38 @@ fn a_loop_count_over_the_stack_is_an_error_in_pedantic_mode() -> Result<(), Read
             assert_eq!(matches!(drawn, Err(InterpreterError::HintingFailed(_))), fails, "{name}, a count of {count} for two points");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn mirp_places_a_twilight_point_at_the_whole_distance() -> Result<(), ReadError> {
+    const MIRP: u8 = 0xE0;
+    const MDRP: u8 = 0xC0;
+    const SZP0: u8 = 0x13;
+    const SZP1: u8 = 0x14;
+    const WCVTP: u8 = 0x44;
+    // MIRP puts twilight point 0 one pixel from point 0 of the glyph, and MDRP keeps point 5 at its distance from it.
+    let program = [
+        &[SVTCA_X, PUSHB, 0, PUSHB, 64, WCVTP, PUSHB, 0, SRP0, PUSHB, 0, SZP1, PUSHB, 0, PUSHB, 0, MIRP][..],
+        &[PUSHB, 0, SZP0, PUSHB, 1, SZP1, PUSHB, 0, SRP0, PUSHB, 5, MDRP],
+        // Move point 6, which shows that the program came this far.
+        &[PUSHB, 6, PUSHB, 64, SHPIX],
+    ]
+    .concat();
+    let drawn = Programs { glyph: &program, control_values: 1, limits: &[(MAX_TWILIGHT, 1)], ..Programs::default() }.draw()?;
+    assert_eq!(drawn, draw(&[SVTCA_X, PUSHB, 6, PUSHB, 64, SHPIX])?);
+    Ok(())
+}
+
+#[test]
+fn isect_takes_the_largest_difference_of_two_points() -> Result<(), ReadError> {
+    const ISECT: u8 = 0x0F;
+    const SVTCA_Y: u8 = 0x00;
+    // Point 4 moves by -2^31, which is 2^14 doubled 17 times, away from point 0.
+    let far = [&[SVTCA_Y, PUSHB, 4][..], &push(16_384), &[DUP, ADD].repeat(17), &[SHPIX]].concat();
+    // Point 5 goes to where the line through points 1 and 2 meets the line through points 0 and 4.
+    let program = [&far[..], &[PUSHB, 5, PUSHB, 1, PUSHB, 2, PUSHB, 0, PUSHB, 4, ISECT, PUSHB, 6, PUSHB, 64, SHPIX]].concat();
+    assert_ne!(draw(&program)?, draw(&far)?, "the instructions after ISECT run");
     Ok(())
 }
 

@@ -112,6 +112,9 @@ pub struct Faces {
     read: HashMap<usize, Vec<Rc<Face>>>,
     /// The Type 42 fonts among them by FID.
     by_fid: HashMap<usize, Rc<Face>>,
+    /// The length of the data last read from an `sfnts` array, by the address of its storage and its start and length in
+    /// it. The font read from it keeps the storage.
+    by_array: HashMap<(usize, usize, usize), usize>,
     /// The program points left ([`FaceOutlines::program_points`]). One takes about a millisecond at most, which its
     /// steps can't show: a glyph of a few points may run a million instructions.
     points: usize,
@@ -123,7 +126,7 @@ impl Faces {
     /// 200,000 program points at the default step limit, and in proportion at another.
     pub fn new(steps: u64) -> Self {
         let points = usize::try_from(steps / 250).unwrap_or(usize::MAX);
-        Self { read: HashMap::new(), by_fid: HashMap::new(), points, started: Vec::new() }
+        Self { read: HashMap::new(), by_fid: HashMap::new(), by_array: HashMap::new(), points, started: Vec::new() }
     }
 }
 
@@ -177,7 +180,6 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
     let (array, strings) = sfnts(ip, font)?;
     let len = strings.iter().fold(0usize, |len, s| len.saturating_add(s.len & !1));
     let steps = len.div_ceil(DATA_BYTES_PER_STEP) as u64;
-    let mut changed = None;
     // A kept font is compared with the strings as they are, so finding it again takes no memory.
     for at in (0..ip.faces.read.get(&len).map_or(0, Vec::len)).rev() {
         let Some(face) = ip.faces.read.get(&len).and_then(|faces| faces.get(at)).cloned() else { continue };
@@ -186,17 +188,8 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
         if is_joined(&face.data, &strings) {
             return Some(face);
         }
-        if Rc::ptr_eq(&face.array.buf, &array.buf) && face.array.off == array.off {
-            changed = Some(at);
-        }
     }
-    if let Some(at) = changed
-        && let Some(faces) = ip.faces.read.get_mut(&len)
-        && Rc::into_inner(faces.remove(at)).is_some()
-    {
-        // No font with an FID holds the old data, so its memory is free again.
-        ip.memory = ip.memory.saturating_sub(len.saturating_add(KEPT_FACE_BYTES));
-    }
+    drop_changed(ip, &array, len)?;
     // One string can be in the array many times, so the data is charged before it is joined.
     ip.alloc(len.saturating_add(KEPT_FACE_BYTES)).ok()?;
     ip.charge(steps).ok()?;
@@ -215,6 +208,22 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
     let face = Rc::new(Face { data, array, programs, glyphs: RefCell::default() });
     ip.faces.read.entry(len).or_default().push(face.clone());
     Some(face)
+}
+
+/// Forget the data that was read from `array` before the file changed it. `len` is the length of its data now.
+fn drop_changed(ip: &mut Interp, array: &PArr, len: usize) -> Option<()> {
+    let key = |array: &PArr| (Rc::as_ptr(&array.buf).addr(), array.off, array.len);
+    let Some(old) = ip.faces.by_array.insert(key(array), len) else { return Some(()) };
+    // The search for the font is work too.
+    ip.charge(ip.faces.read.get(&old).map_or(0, Vec::len) as u64 / 16).ok()?;
+    if let Some(faces) = ip.faces.read.get_mut(&old)
+        && let Some(at) = faces.iter().position(|face| key(&face.array) == key(array))
+        && Rc::into_inner(faces.remove(at)).is_some()
+    {
+        // No font with an FID holds the old data, so its memory is free again.
+        ip.memory = ip.memory.saturating_sub(old.saturating_add(KEPT_FACE_BYTES));
+    }
+    Some(())
 }
 
 /// Glyph `gid` of `face` in em units, with its advance.
@@ -362,6 +371,24 @@ mod tests {
     }
 
     #[test]
+    fn a_glyph_over_the_memory_limit_ends_the_text() {
+        let width = |limit: Option<usize>| {
+            let mut ip = interp();
+            let font = font(&mut ip, INSTRUCTED_FAMILY);
+            font.put_name(b"FontType", Obj::Int(42));
+            ip.limits.memory = limit.unwrap_or(ip.limits.memory);
+            ip.gs.font = Some(font);
+            ip.push(Obj::Str(PStr::new(b"A".to_vec()), false)).expect("the stack has room");
+            (crate::read::font::stringwidth(&mut ip), ip.memory)
+        };
+        let (drawn, memory) = width(None);
+        assert!(drawn.is_ok());
+        assert!(width(Some(memory)).0.is_ok());
+        // Keeping the glyph is the last thing that takes memory.
+        assert!(matches!(width(Some(memory - 1)).0, Err(PsErr::Fatal(why)) if why == "out of memory"));
+    }
+
+    #[test]
     fn the_strings_of_a_font_are_charged_before_they_are_copied() {
         let thousand = |key: &[u8], obj: Obj| {
             let font = PDict::new(2);
@@ -420,6 +447,15 @@ mod tests {
         assert_eq!(ip.memory, memory, "one version is kept");
         assert_eq!(ip.steps - steps, 100 * 6, "the list, two comparisons and a copy");
 
+        // A longer string in place of the first one.
+        let Some(Obj::Array(array, _)) = font.get_name(b"sfnts") else { panic!("the font has the array") };
+        assert!(array.set(0, Obj::Str(PStr::new(vec![7; 2000]), false)));
+        assert!(face(&mut ip, &font).is_some());
+        assert_eq!(ip.memory - memory, 1000, "the shorter version is dropped");
+        assert!(array.set(0, Obj::Str(string.clone(), false)));
+        assert!(face(&mut ip, &font).is_some());
+        assert_eq!(ip.memory, memory);
+
         // A font with an FID keeps the data it was first drawn with.
         let first = face_by_fid(&mut ip, &font, 1).expect("the font has data");
         let memory = ip.memory;
@@ -472,6 +508,23 @@ mod tests {
             assert!(Rc::ptr_eq(&first, &again));
         }
         assert_eq!(ip.memory - memory, 300 * KEPT_FID_BYTES);
+    }
+
+    /// `getinterval` gives a part of an array that shares its storage.
+    #[test]
+    fn fonts_whose_data_starts_in_one_array_are_both_kept() {
+        let mut ip = interp();
+        let string = |byte| Obj::Str(PStr::new(vec![byte; 100]), false);
+        let whole = PArr::new(vec![string(1), string(2)]);
+        let part = PArr { len: 1, ..whole.clone() };
+        let fonts = [whole, part].map(|array| {
+            let font = PDict::new(1);
+            font.put_name(b"sfnts", Obj::Array(array, false));
+            font
+        });
+        let mut read = || fonts.each_ref().map(|font| face(&mut ip, font).expect("the font has data"));
+        let (first, again) = (read(), read());
+        assert!(first.iter().zip(&again).all(|(first, again)| Rc::ptr_eq(first, again)));
     }
 
     #[test]

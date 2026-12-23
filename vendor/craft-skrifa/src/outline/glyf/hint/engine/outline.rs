@@ -525,8 +525,9 @@ impl Engine<'_> {
                 let d = cvt_distance.to_bits();
                 let p2 = gs.zp0().original(gs.rp0)?;
                 let p1 = gs.zp1_mut().original_mut(p)?;
-                p1.x = p2.x + F26Dot6::from_bits(math::mul(d, fv.x));
-                p1.y = p2.y + F26Dot6::from_bits(math::mul(d, fv.y));
+                // Craft patch (arithmetic of FreeType): the vector is 2.14.
+                p1.x = p2.x + F26Dot6::from_bits(math::mul14(d, fv.x));
+                p1.y = p2.y + F26Dot6::from_bits(math::mul14(d, fv.y));
                 *p1
             };
             *gs.zp1_mut().point_mut(p)? = point;
@@ -637,7 +638,10 @@ impl Engine<'_> {
         let dx = pb0.x.wrapping_sub(pa0.x);
         let dy = pb0.y.wrapping_sub(pa0.y);
         use math::mul_div;
-        let discriminant = mul_div(dax, -dby, 0x40).wrapping_add(mul_div(day, dbx, 0x40));
+        // Craft patch (arithmetic of FreeType): the smallest value has no
+        // negative.
+        let neg_dby = dby.wrapping_neg();
+        let discriminant = mul_div(dax, neg_dby, 0x40).wrapping_add(mul_div(day, dbx, 0x40));
         let dotproduct = mul_div(dax, dbx, 0x40).wrapping_add(mul_div(day, dby, 0x40));
         // Useful context from FreeType:
         //
@@ -652,7 +656,7 @@ impl Engine<'_> {
         //
         // See <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/truetype/ttinterp.c#L5986>
         if discriminant.wrapping_abs().wrapping_mul(19) > dotproduct.wrapping_abs() {
-            let v = mul_div(dx, -dby, 0x40).wrapping_add(mul_div(dy, dbx, 0x40));
+            let v = mul_div(dx, neg_dby, 0x40).wrapping_add(mul_div(dy, dbx, 0x40));
             let x = mul_div(v, dax, discriminant);
             let y = mul_div(v, day, discriminant);
             let point = gs.zp2_mut().point_mut(point_ix)?;

@@ -499,10 +499,8 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                         crate::read::composite::Key2::Code(c) => outline(ip, &leaf, c),
                         crate::read::composite::Key2::Cid(cid) => cid_outline(ip, &leaf, cid),
                     };
-                    if g.is_none() {
-                        // Font data over the memory limit ends the run here; the font is not without the glyph.
-                        ip.alloc(0)?;
-                    }
+                    // A font or glyph over the memory limit ends the run here; the font is not without the glyph.
+                    ip.alloc(0)?;
                     // Empty outlines (usually spaces) still advance but need little work; their
                     // outline cache/decoder has already charged what it actually did.
                     ip.charge(if g.as_ref().is_some_and(|g| g.path.is_empty()) { 1 } else { GLYPH_STEPS })?;

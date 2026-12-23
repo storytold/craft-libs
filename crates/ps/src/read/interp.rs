@@ -372,7 +372,8 @@ impl Interp {
     }
 
     /// Charge memory for `n` bytes made (new objects and copies alike; the cap bounds what one
-    /// conversion makes in all, not only what it keeps).
+    /// conversion makes in all, not only what it keeps). The one exception is the TrueType data of a font that a file
+    /// writes over: its memory is given back, and `steps` bound the copies.
     pub fn alloc(&mut self, n: usize) -> R {
         self.memory = self.memory.saturating_add(n);
         if self.memory > self.limits.memory { Err(PsErr::Fatal("out of memory".into())) } else { Ok(()) }

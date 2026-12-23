@@ -10,6 +10,7 @@
   "local_patches": [
     "In `src/outline/glyf/hint/engine/outline.rs`, FLIPPT, SHP, SHPIX, IP and ALIGNRP do nothing but reset the loop counter when the stack holds fewer values than its count, or give an error in pedantic mode. Up to 65,535 repeats for each instruction used to run on an empty stack. The craft-font-instructions tests in `src/interpreter_tests.rs` cover it.",
     "In `src/outline/glyf/hint/definition.rs` and `definition.rs`, `misc.rs`, `mod.rs`, `outline.rs` and `stack.rs` in `src/outline/glyf/hint/engine`, the limit on skipped instructions also counts the values that one instruction pushes or moves, the definitions it searches, the contours it walks and the instructions of a definition's body. The same tests cover it.",
+    "In `src/outline/glyf/hint/engine/outline.rs`, MIRP with a twilight point multiplies by the freedom vector as a 2.14 number, and ISECT negates with wrapping, as FreeType does. The same tests cover it.",
     "In `Cargo.toml` and `Cargo.lock`, the package is named `craft-skrifa` and the library `craft_skrifa`, so that projects that take craft-font-instructions by git get this copy without a patch entry."
   ],
   "files": [
@@ -71,7 +72,7 @@
     { "path": "src/outline/glyf/hint/engine/logical.rs", "source_sha256": "09c02861f23e944c46f1c54bed3f4bda57742ad442e650723b0c798c3ed283f9", "source_git_blob": null, "sha256": "09c02861f23e944c46f1c54bed3f4bda57742ad442e650723b0c798c3ed283f9" },
     { "path": "src/outline/glyf/hint/engine/misc.rs", "source_sha256": "8f634623d818f2f6e66d1b324596397b9e71c6e1e60c249ec9d96395cc559d2d", "source_git_blob": null, "sha256": "bdd7c69d1738c303c4b16276ffdc2c783e11778018ff3352b599a03e18933f51" },
     { "path": "src/outline/glyf/hint/engine/mod.rs", "source_sha256": "553bb4c6babe0024c2c3c83a3363b795a83ee84dab926916fee030d06d4e9bd7", "source_git_blob": null, "sha256": "d7c7baeb0cd708d5e4b23101432a99d9c3cc4fde001f3ce56eb055444e3fba22" },
-    { "path": "src/outline/glyf/hint/engine/outline.rs", "source_sha256": "0976cf403e3e4cdc639351d8c60bd699c762b744d6e3062a1910eadf9e83215d", "source_git_blob": null, "sha256": "6d53ef8a7714e7b027b19590ddbba2f8cf64c9169fb593d5c0144359359bccfd" },
+    { "path": "src/outline/glyf/hint/engine/outline.rs", "source_sha256": "0976cf403e3e4cdc639351d8c60bd699c762b744d6e3062a1910eadf9e83215d", "source_git_blob": null, "sha256": "afdff9db791a1e8691e567e5968c2b6e0d50b574954cdc0140abe163be9af125" },
     { "path": "src/outline/glyf/hint/engine/round.rs", "source_sha256": "b9ea0f7614226768ff43eafe5f7f7eb0603092ddaee9e90837536dc49263a136", "source_git_blob": null, "sha256": "b9ea0f7614226768ff43eafe5f7f7eb0603092ddaee9e90837536dc49263a136" },
     { "path": "src/outline/glyf/hint/engine/stack.rs", "source_sha256": "54d664a2d61d40ba8148c28eace13e23edd6a198592eed180784cd9e63a43ce9", "source_git_blob": null, "sha256": "173fb57bc3b3a3a8cdcec4dbf9b7bf6bc05ca42385c8ce6ea0b502fe9622f527" },
     { "path": "src/outline/glyf/hint/engine/storage.rs", "source_sha256": "9dcb8b35ffa7e2be400ddaa4283f5c24ff7207eedf2cf663a2d051e0f0940798", "source_git_blob": null, "sha256": "9dcb8b35ffa7e2be400ddaa4283f5c24ff7207eedf2cf663a2d051e0f0940798" },
