@@ -28,6 +28,9 @@ pub(crate) mod stories;
 mod tool;
 mod words;
 
+#[cfg(test)]
+pub(crate) mod label_click_tests;
+
 pub use bar::{ArtboardBar, ArtboardBarOutput, ArtboardBarTarget, ArtboardCommand};
 pub use overlay::{ArtboardOverlay, ArtboardOverlayOutput};
 pub use properties::{ArtboardProperties, ArtboardPropertiesOutput};
