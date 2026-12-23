@@ -29,9 +29,11 @@ struct R<'a, 'b> {
     budget: usize,
     /// Outcome of the source-clip search under each segment: deterministic, so it is made once.
     clip_search: HashMap<u32, std::result::Result<Option<u32>, SearchLimit>>,
-    /// Visits and queued references left for source-clip and timecode searches over the whole document:
+    /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
+    /// Visited and listed components left for timecode searches over the whole document.
+    timecode_budget: usize,
 }
 
 /// Components one document may expand into timeline items; a small file can reference the same
@@ -46,6 +48,8 @@ const MAX_CLIP_SEARCH_VISITS: usize = 100_000;
 const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
 /// Work all source-clip searches in one document may spend together.
 const MAX_DOCUMENT_SEARCH_WORK: usize = 2_000_000;
+/// Work all timecode searches in one document may spend together.
+const MAX_TIMECODE_SEARCH_WORK: usize = 1_000_000;
 
 pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read_with_budget(bytes, report, MAX_COMPONENT_VISITS)
@@ -68,6 +72,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         budget,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
+        timecode_budget: MAX_TIMECODE_SEARCH_WORK,
     };
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
     let mob_list = if mob_list.is_empty() {
@@ -212,7 +217,7 @@ impl R<'_, '_> {
             tracks: Vec::new(),
             markers: Vec::new(),
         };
-        let mut has_timecode = false;
+        let mut lacks_timecode = true;
         if self.is_set(m, "OMFI:CMOB:DefFadeLength") {
             self.report.warn(FADES_WARNING);
         }
@@ -221,6 +226,7 @@ impl R<'_, '_> {
         for s in slots {
             if self.budget == 0 {
                 self.report.warn(BUDGET_WARNING);
+                lacks_timecode = false;
                 break;
             }
             // Every slot spends a unit, skipped ones too: a list of up to 65,535 repeated slots
@@ -230,11 +236,18 @@ impl R<'_, '_> {
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
             let kind = self.data_kind(seg);
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
-                if let Some((offset, tc)) = self.first_timecode(seg, 0) {
-                    has_timecode = true;
-                    comp.rate = FrameRate::new(rate.0, rate.1);
-                    comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset);
-                    comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
+                match self.first_timecode(seg, 0) {
+                    Ok(Some((offset, tc))) => {
+                        lacks_timecode = false;
+                        comp.rate = FrameRate::new(rate.0, rate.1);
+                        comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset);
+                        comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
+                    }
+                    Ok(None) => {}
+                    Err(SearchLimit) => {
+                        lacks_timecode = false;
+                        self.report.warn("an OMF composition's timecode is too large to search (it was not imported)");
+                    }
                 }
                 continue;
             }
@@ -269,35 +282,32 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
-        if !has_timecode && self.budget > 0 && self.search_budget > 0 {
+        if lacks_timecode {
             self.report.info(super::NO_TIMECODE);
         }
         comp
     }
 
     /// The first timecode at or under `seg`, which is one or a sequence of them, and its offset there
-    /// in edit units.
-    fn first_timecode(&mut self, seg: u32, depth: usize) -> Option<(i64, u32)> {
-        if self.search_budget == 0 {
-            self.report.warn("an OMF composition's timecode is too large to search (it may be missing)");
-            return None;
-        }
-        self.search_budget -= 1;
+    /// in edit units. `Err` when a limit ended the search.
+    fn first_timecode(&mut self, seg: u32, depth: usize) -> std::result::Result<Option<(i64, u32)>, SearchLimit> {
+        self.timecode_budget = self.timecode_budget.checked_sub(1).ok_or(SearchLimit)?;
         match &self.class(seg) {
-            b"TCCP" => Some((0, seg)),
-            b"SEQU" if depth < 32 => {
+            b"TCCP" => Ok(Some((0, seg))),
+            b"SEQU" if depth > 32 => Err(SearchLimit),
+            b"SEQU" => {
                 let components = self.refs(seg, "OMFI:SEQU:Components");
-                self.search_budget = self.search_budget.saturating_sub(components.len());
+                self.timecode_budget = self.timecode_budget.saturating_sub(components.len());
                 let mut offset = 0i64;
                 for c in components {
-                    if let Some((inner, tc)) = self.first_timecode(c, depth + 1) {
-                        return Some((offset.saturating_add(inner), tc));
+                    if let Some((inner, tc)) = self.first_timecode(c, depth + 1)? {
+                        return Ok(Some((offset.saturating_add(inner), tc)));
                     }
                     offset = offset.saturating_add(self.len(c));
                 }
-                None
+                Ok(None)
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 
@@ -674,6 +684,7 @@ mod tests {
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            timecode_budget: MAX_TIMECODE_SEARCH_WORK,
         };
         r.first_clip_within(root, max_visits, max_pending, &mut 0)
     }
@@ -750,6 +761,7 @@ mod tests {
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            timecode_budget: MAX_TIMECODE_SEARCH_WORK,
         };
         let first = r.first_clip(s).ok();
         assert!(matches!(first, Some(Some(_))));
@@ -795,6 +807,7 @@ mod tests {
             budget,
             clip_search: HashMap::new(),
             search_budget,
+            timecode_budget: MAX_TIMECODE_SEARCH_WORK,
         };
         let out = f(&mut r);
         (out, report)

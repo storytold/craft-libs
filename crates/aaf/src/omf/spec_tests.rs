@@ -9,10 +9,12 @@ use crate::{Report, omf::write, testdoc};
 
 const FADES: &str = "clip fades were not imported";
 const GAIN_AROUND_SEVERAL: &str = "audio gain around several clips was not imported";
+const MASTER: [u8; 12] = [2; 12];
+const FILE: [u8; 12] = [1; 12];
 /// The length of every component built here, in samples.
 const LEN: i32 = 48_000;
 
-/// An OMF file being built: one composition with one sound track, over one file source.
+/// An OMF file being built: one composition, whose clips are of one master mob.
 struct File {
     w: Writer,
     sound: u32,
@@ -62,8 +64,11 @@ impl File {
         o
     }
     fn clip(&mut self) -> u32 {
+        self.clip_of(MASTER)
+    }
+    fn clip_of(&mut self, mob: [u8; 12]) -> u32 {
         let o = self.component(b"SCLP", self.sound);
-        self.w.set(o, "OMFI:SCLP:SourceID", "omfi:UID", &[1; 12]);
+        self.w.set(o, "OMFI:SCLP:SourceID", "omfi:UID", &mob);
         self.number(o, "OMFI:SCLP:SourceTrackID", 1);
         o
     }
@@ -112,20 +117,27 @@ impl File {
         self.reference(o, "OMFI:MSLT:Segment", segment);
         o
     }
-    fn file_source(&mut self) -> u32 {
+    /// A mob of `class` with `segment` as its only track.
+    fn mob(&mut self, class: &[u8; 4], id: [u8; 12], segment: u32) -> u32 {
+        let track = self.object(b"TRKD");
+        self.number(track, "OMFI:TRKD:TrackID", 1);
+        let slot = self.slot((48_000, 1), segment);
+        self.reference(slot, "OMFI:MSLT:TrackDesc", track);
+        let o = self.object(class);
+        self.w.set(o, "OMFI:MOBJ:MobID", "omfi:UID", &id);
+        self.references(o, "OMFI:MOBJ:Slots", &[slot]);
+        o
+    }
+    /// The master mob that the clips name, and its file.
+    fn source(&mut self) -> [u32; 2] {
+        let fill = self.component(b"FILL", self.sound);
+        let file = self.mob(b"SMOB", FILE, fill);
         let descriptor = self.object(b"WAVD");
         self.rational(descriptor, "OMFI:MDFL:SampleRate", (48_000, 1));
         self.number(descriptor, "OMFI:MDFL:Length", LEN);
-        let track = self.object(b"TRKD");
-        self.number(track, "OMFI:TRKD:TrackID", 1);
-        let fill = self.component(b"FILL", self.sound);
-        let slot = self.slot((48_000, 1), fill);
-        self.reference(slot, "OMFI:MSLT:TrackDesc", track);
-        let o = self.object(b"SMOB");
-        self.w.set(o, "OMFI:MOBJ:MobID", "omfi:UID", &[1; 12]);
-        self.reference(o, "OMFI:SMOB:MediaDescription", descriptor);
-        self.references(o, "OMFI:MOBJ:Slots", &[slot]);
-        o
+        self.reference(file, "OMFI:SMOB:MediaDescription", descriptor);
+        let clip = self.clip_of(FILE);
+        [self.mob(b"MMOB", MASTER, clip), file]
     }
 
     /// Reads the file back with `segment` as its sound track and, if any, `timecode` at 24 fps.
@@ -139,9 +151,9 @@ impl File {
         let composition = self.object(b"CMOB");
         self.references(composition, "OMFI:MOBJ:Slots", slots);
         self.number(composition, "OMFI:CMOB:DefFadeLength", default_fade);
-        let source = self.file_source();
+        let [master, file] = self.source();
         let head = self.object(b"HEAD");
-        self.references(head, "OMFI:HEAD:Mobs", &[composition, source]);
+        self.references(head, "OMFI:HEAD:Mobs", &[composition, master, file]);
         let mut report = Report::default();
         let mut doc = read(&self.w.finish(), &mut report).unwrap();
         (doc.compositions.remove(0), report)
@@ -172,7 +184,7 @@ fn nested_gains_are_multiplied() {
         (ramp, half, read_ramp(0.5), true),
         (half, ramp, read_ramp(0.5), true),
         // The product of two ramps isn't a ramp, so the inner one stays.
-        (ramp, ramp, read_ramp(1.0), false),
+        (ramp, |f| f.ramp((1, 2)), read_ramp(1.0), false),
     ] {
         let mut f = File::new();
         let (clip, inner_level, outer_level) = (f.clip(), inner(&mut f), outer(&mut f));
@@ -255,13 +267,17 @@ fn a_timecode_search_has_a_limit_and_keeps_the_sound() {
         let timecode = f.timecode(1);
         f.sequence(f.timecode, &[timecode; 60_000])
     };
-    for (search, slots) in [(deep as fn(&mut File) -> u32, 1), (wide, 60_000)] {
+    let nested = |f: &mut File| {
+        let timecode = f.timecode(1);
+        (0..40).fold(timecode, |segment, _| f.sequence(f.timecode, &[segment]))
+    };
+    for (search, slots) in [(deep as fn(&mut File) -> u32, 1), (wide, 60_000), (nested, 1)] {
         let mut f = File::new();
         let (clip, segment) = (f.clip(), search(&mut f));
         let mut slots = vec![f.slot((24, 1), segment); slots];
         slots.push(f.slot((48_000, 1), clip));
         let (composition, report) = f.read_slots(&slots, 0);
-        assert_eq!(composition.tracks.len(), 1);
+        assert!(matches!(composition.tracks[0].items[..], [CItem::Clip(_)]), "{report}");
         assert!(report.mentions("too large to search") && !report.mentions(NO_TIMECODE), "{report}");
     }
 }
