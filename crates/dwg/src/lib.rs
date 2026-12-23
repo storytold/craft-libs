@@ -350,17 +350,25 @@ mod proc_memory {
 
     /// `MemAvailable`, and no more than this process's cgroup leaves: inside a container
     /// `/proc/meminfo` shows the host's memory, and a process that takes more than its cgroup
-    /// allows is killed, not refused. `None` when the process's cgroup v2 group isn't in a mounted
-    /// hierarchy this can resolve, or a limited group's usage can't be read: the room under either
-    /// can't be established, so the host's memory alone is not used for it.
+    /// allows is killed, not refused. `None` when the process's cgroup membership can't be read,
+    /// its cgroup v2 group isn't in a mounted hierarchy this can resolve, or a group's limit or a
+    /// limited group's usage can't be read: the room under any of them can't be established, so
+    /// the host's memory alone is not used for it.
     pub(super) fn free() -> Option<u64> {
-        let available = kb_field(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable")?;
-        let proc_self_cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        free_in(|p| std::fs::read_to_string(p).ok())
+    }
+
+    /// [`free`] with the `/proc` and cgroup files read by `read`.
+    pub(super) fn free_in(read: impl Fn(&Path) -> Option<String>) -> Option<u64> {
+        let available = kb_field(&read(Path::new("/proc/meminfo"))?, "MemAvailable")?;
+        // A membership that can't be read is not the absence of one.
+        let proc_self_cgroup = read(Path::new("/proc/self/cgroup"))?;
+        // An unreadable mountinfo holds no mount, so a cgroup v2 membership stays unresolved.
+        let mountinfo = read(Path::new("/proc/self/mountinfo")).unwrap_or_default();
         match locate(&proc_self_cgroup, &mountinfo) {
             Location::NoV2 => Some(available),
             Location::Unresolved => None,
-            Location::Mounted { dir, mount } => match cgroup_room(&dir, &mount, |p| std::fs::read_to_string(p).ok()) {
+            Location::Mounted { dir, mount, whole } => match cgroup_room(&dir, &mount, whole, &read) {
                 Room::Unlimited => Some(available),
                 Room::Left(room) => Some(room.min(available)),
                 Room::Unknown => None,
@@ -389,25 +397,31 @@ mod proc_memory {
         /// A cgroup v2 membership that no mounted cgroup2 hierarchy holds: its limits can't be
         /// found, so the free memory is unknown rather than taken from the host alone.
         Unresolved,
-        /// The group's directory, and the mount point the walk up to it stops at.
-        Mounted { dir: PathBuf, mount: PathBuf },
+        /// The group's directory, the mount point the walk up to it stops at, and whether that
+        /// mount shows the whole hierarchy (its mount root is `/`), so its mount point is the root
+        /// group.
+        Mounted { dir: PathBuf, mount: PathBuf, whole: bool },
     }
 
     /// Where the process's cgroup v2 group is, from `/proc/self/cgroup` (`0::/user.slice/…`) and
-    /// the mounts in `/proc/self/mountinfo`: the first cgroup2 mount whose mount root holds the
-    /// group's path (a subtree mount holds only the groups below its root) gives the directory,
-    /// the mount point plus the path below that root. Only the groups from that mount point up are
-    /// visible, so the walk stops there.
+    /// the mounts in `/proc/self/mountinfo`: of the cgroup2 mounts whose mount root holds the
+    /// group's path (a subtree mount holds only the groups below its root), the one with the
+    /// shortest root gives the directory, the mount point plus the path below that root. Every
+    /// cgroup2 mount shows the same hierarchy, so that broadest mount sees each group a narrower
+    /// one does and the groups above them, whose limits bound the process too; the order of the
+    /// mounts doesn't matter. Only the groups from that mount point up are visible, so the walk
+    /// stops there.
     pub(super) fn locate(proc_self_cgroup: &str, mountinfo: &str) -> Location {
         let Some(path) = membership(proc_self_cgroup) else { return Location::NoV2 };
         mounts(mountinfo)
             .into_iter()
-            .find_map(|m| {
+            .filter_map(|m| {
                 let below = Path::new(path).strip_prefix(&m.root).ok()?;
                 let dir = below.iter().fold(m.point.clone(), |d, c| d.join(c));
-                Some(Location::Mounted { dir, mount: m.point })
+                Some((m.root.components().count(), Location::Mounted { dir, mount: m.point, whole: m.root == Path::new("/") }))
             })
-            .unwrap_or(Location::Unresolved)
+            .min_by_key(|(depth, _)| *depth)
+            .map_or(Location::Unresolved, |(_, location)| location)
     }
 
     /// The path of the cgroup v2 membership in `/proc/self/cgroup`, `None` when there is none.
@@ -470,13 +484,14 @@ mod proc_memory {
     /// none does, or that the room can't be established.
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum Room {
-        /// No group above the process has a limit (`memory.max` reads `max`, or the root group,
-        /// which has none).
+        /// No group above the process has a limit: `memory.max` reads `max`, the group has no
+        /// memory controller (its `cgroup.controllers` doesn't list `memory`), or it is the root
+        /// group, which has no `memory.max`.
         Unlimited,
         /// The least room under the limited groups.
         Left(u64),
-        /// A limited group's usage can't be read, so its room is unknown: an unreadable usage is
-        /// not an empty group.
+        /// A group's limit, or a limited group's usage, can't be read, so the room is unknown: a
+        /// missing or unreadable file is not a group without a limit, nor an empty one.
         Unknown,
     }
 
@@ -485,11 +500,25 @@ mod proc_memory {
     /// `memory.max` less its `memory.current`, saturating at zero. `memory.current` includes the
     /// file cache, and none of it is credited back: the kernel may reclaim some, but no separate
     /// sample of that part is taken, so the room is never more than the limit less the usage.
-    /// `read` reads a file.
-    pub(super) fn cgroup_room(dir: &Path, mount: &Path, read: impl Fn(&Path) -> Option<String>) -> Room {
+    /// `whole` says the mount point is the root group (see [`Location::Mounted`]). `read` reads a
+    /// file.
+    pub(super) fn cgroup_room(dir: &Path, mount: &Path, whole: bool, read: impl Fn(&Path) -> Option<String>) -> Room {
         let mut least: Option<u64> = None;
         for d in dir.ancestors().take_while(|d| d.starts_with(mount)) {
-            let Some(max) = read(&d.join("memory.max")).and_then(|m| m.trim().parse::<u64>().ok()) else { continue };
+            let max = match read(&d.join("memory.max")) {
+                Some(text) if text.trim() == "max" => continue,
+                Some(text) => match text.trim().parse::<u64>() {
+                    Ok(max) => max,
+                    Err(_) => return Room::Unknown,
+                },
+                // The root group has no memory.max, and nor has a group without the memory
+                // controller; any other group's limit can't be read.
+                None if whole && d == mount => continue,
+                None => match read(&d.join("cgroup.controllers")) {
+                    Some(controllers) if !controllers.split_whitespace().any(|c| c == "memory") => continue,
+                    _ => return Room::Unknown,
+                },
+            };
             let Some(current) = read(&d.join("memory.current")).and_then(|c| c.trim().parse::<u64>().ok()) else {
                 return Room::Unknown;
             };
@@ -4250,7 +4279,7 @@ mod tests {
             ("/sys/fs/cgroup/app.slice/memory.current", "8589934592\n"),
         ]
         .into();
-        let room = |files: &HashMap<&str, &str>| cgroup_room(dir, mount, |p| files.get(p.to_str()?).map(|s| (*s).to_string()));
+        let room = |files: &HashMap<&str, &str>| cgroup_room(dir, mount, true, |p| files.get(p.to_str()?).map(|s| (*s).to_string()));
         assert_eq!(room(&files), Room::Left(2 << 30));
         // The file cache is not credited back: a large inactive_file in memory.stat adds no room,
         // so the room is the same with and without it.
@@ -4263,10 +4292,61 @@ mod tests {
         unread.insert("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "4294967296\n");
         unread.remove("/sys/fs/cgroup/app.slice/run-1.scope/memory.current");
         assert_eq!(room(&unread), Room::Unknown, "a finite limit with unreadable usage");
+        files.insert("/sys/fs/cgroup/other.slice/memory.max", "max\n");
         let read = |p: &Path| files.get(p.to_str()?).map(|s| (*s).to_string());
-        assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup/other.slice"), mount, read), Room::Unlimited, "no limit anywhere");
+        assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup/other.slice"), mount, true, read), Room::Unlimited, "no limit anywhere");
+        // A root group that does have a memory.max (the root of a cgroup namespace, which is
+        // another group on the host) is counted like any other.
         let over: HashMap<&str, &str> = [("/sys/fs/cgroup/memory.max", "100"), ("/sys/fs/cgroup/memory.current", "200")].into();
-        assert_eq!(cgroup_room(mount, mount, |p| over.get(p.to_str()?).map(|s| (*s).to_string())), Room::Left(0), "over its limit");
+        assert_eq!(cgroup_room(mount, mount, true, |p| over.get(p.to_str()?).map(|s| (*s).to_string())), Room::Left(0), "over its limit");
+    }
+
+    /// A non-root group whose limit can't be read leaves the room unknown rather than unlimited: a
+    /// missing or unreadable `memory.max` counts as no limit only at the root group or where the
+    /// group's `cgroup.controllers` shows it has no memory controller, and a `memory.max` that is
+    /// neither `max` nor a number is unknown too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_group_limit_leaves_the_room_unknown() {
+        use std::collections::HashMap;
+        use std::path::Path;
+
+        use proc_memory::{Room, cgroup_room};
+
+        let mount = Path::new("/sys/fs/cgroup");
+        let dir = Path::new("/sys/fs/cgroup/app.slice/run-1.scope");
+        // The slice leaves 2 GB, the scope has no limit of its own, and the root has no memory.max.
+        let base: HashMap<&str, &str> = [
+            ("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "max\n"),
+            ("/sys/fs/cgroup/app.slice/memory.max", "10737418240\n"),
+            ("/sys/fs/cgroup/app.slice/memory.current", "8589934592\n"),
+        ]
+        .into();
+        let room = |files: &HashMap<&str, &str>, whole: bool| cgroup_room(dir, mount, whole, |p| files.get(p.to_str()?).map(|s| (*s).to_string()));
+        assert_eq!(room(&base, true), Room::Left(2 << 30), "the root group without memory.max");
+
+        // The scope's memory.max is gone: unknown, unless the scope has no memory controller.
+        let mut gone = base.clone();
+        gone.remove("/sys/fs/cgroup/app.slice/run-1.scope/memory.max");
+        assert_eq!(room(&gone, true), Room::Unknown, "no memory.max and no cgroup.controllers");
+        gone.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "cpu memory pids\n");
+        assert_eq!(room(&gone, true), Room::Unknown, "the memory controller is on, but memory.max can't be read");
+        gone.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "cpu pids\n");
+        assert_eq!(room(&gone, true), Room::Left(2 << 30), "no memory controller: no limit of its own");
+        gone.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "");
+        assert_eq!(room(&gone, true), Room::Left(2 << 30), "no controller at all");
+
+        // A memory.max that is neither `max` nor a number is no limit that can be used.
+        let mut garbled = base.clone();
+        garbled.insert("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "lots\n");
+        assert_eq!(room(&garbled, true), Room::Unknown, "an unparsable memory.max");
+
+        // The mount point of a subtree mount is a group like any other, not the root: without a
+        // memory.max it is unknown, while the root of the whole hierarchy has none to read.
+        let unlimited: HashMap<&str, &str> =
+            [("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "max\n"), ("/sys/fs/cgroup/app.slice/memory.max", "max\n")].into();
+        assert_eq!(room(&unlimited, true), Room::Unlimited, "the root group without memory.max");
+        assert_eq!(room(&unlimited, false), Room::Unknown, "a subtree mount point without memory.max");
     }
 
     /// The process's cgroup v2 group is placed under the cgroup2 mount that holds it: the
@@ -4281,21 +4361,35 @@ mod tests {
 
         use proc_memory::{Location, Room, cgroup_room, locate};
 
-        let placed = |dir: &str, mount: &str| Location::Mounted { dir: PathBuf::from(dir), mount: PathBuf::from(mount) };
+        let placed = |dir: &str, mount: &str, whole: bool| Location::Mounted { dir: PathBuf::from(dir), mount: PathBuf::from(mount), whole };
         let conventional = "25 21 0:24 / /sys/fs/cgroup rw,nosuid shared:8 - cgroup2 cgroup2 rw,nsdelegate\n\
                             26 25 0:22 / /sys/fs/cgroup/memory rw shared:9 - cgroup memory rw,memory\n";
-        assert_eq!(locate("0::/app.slice/run-1.scope\n", conventional), placed("/sys/fs/cgroup/app.slice/run-1.scope", "/sys/fs/cgroup"));
+        assert_eq!(locate("0::/app.slice/run-1.scope\n", conventional), placed("/sys/fs/cgroup/app.slice/run-1.scope", "/sys/fs/cgroup", true));
         assert_eq!(locate("12:memory:/old\n", conventional), Location::NoV2, "cgroup v1 only: no membership to place");
         // A subtree mount holds only the groups below its root, and the root itself is its point.
         let subtree = "40 25 0:30 /app.slice /mnt/app rw,relatime - cgroup2 cgroup2 rw\n";
-        assert_eq!(locate("0::/app.slice/run-1.scope\n", subtree), placed("/mnt/app/run-1.scope", "/mnt/app"));
-        assert_eq!(locate("0::/app.slice\n", subtree), placed("/mnt/app", "/mnt/app"));
+        assert_eq!(locate("0::/app.slice/run-1.scope\n", subtree), placed("/mnt/app/run-1.scope", "/mnt/app", false));
+        assert_eq!(locate("0::/app.slice\n", subtree), placed("/mnt/app", "/mnt/app", false));
         // The escaped space in a mount point is read as one, so the directory has the space.
         let escaped = "41 25 0:31 / /mnt/my\\040cgroup rw - cgroup2 cgroup2 rw\n";
-        assert_eq!(locate("0::/app.slice\n", escaped), placed("/mnt/my cgroup/app.slice", "/mnt/my cgroup"));
+        assert_eq!(locate("0::/app.slice\n", escaped), placed("/mnt/my cgroup/app.slice", "/mnt/my cgroup", true));
         // A cgroup2 mount that doesn't hold the group is passed over for the one that does.
         let several = format!("40 25 0:30 /other /mnt/other rw - cgroup2 cgroup2 rw\n{conventional}");
-        assert_eq!(locate("0::/app.slice\n", &several), placed("/sys/fs/cgroup/app.slice", "/sys/fs/cgroup"));
+        assert_eq!(locate("0::/app.slice\n", &several), placed("/sys/fs/cgroup/app.slice", "/sys/fs/cgroup", true));
+        // Where a subtree mount and the whole hierarchy both hold the group, the whole one is used
+        // whichever comes first, so the groups above the subtree's root are walked too.
+        let subtree_first = format!("{subtree}{conventional}");
+        let subtree_last = format!("{conventional}{subtree}");
+        for mountinfo in [&subtree_first, &subtree_last] {
+            assert_eq!(
+                locate("0::/app.slice/run-1.scope\n", mountinfo),
+                placed("/sys/fs/cgroup/app.slice/run-1.scope", "/sys/fs/cgroup", true),
+                "{mountinfo}"
+            );
+        }
+        // Of two subtree mounts, the one with the shorter root.
+        let nested = "40 25 0:30 /a/b /mnt/b rw - cgroup2 cgroup2 rw\n41 25 0:30 /a /mnt/a rw - cgroup2 cgroup2 rw\n";
+        assert_eq!(locate("0::/a/b/c\n", nested), placed("/mnt/a/b/c", "/mnt/a", false));
         // A group the mounts can't hold is unresolved: no mount, a group outside a subtree's root,
         // or only a cgroup v1 mount.
         assert_eq!(locate("0::/app.slice\n", ""), Location::Unresolved, "no cgroup2 mount");
@@ -4306,12 +4400,72 @@ mod tests {
         let above: HashMap<&str, &str> = [
             ("/mnt/app/run-1.scope/memory.max", "max"),
             ("/mnt/app/run-1.scope/memory.current", "1073741824"),
+            ("/mnt/app/memory.max", "max"),
             ("/mnt/memory.max", "1048576"),
             ("/mnt/memory.current", "0"),
         ]
         .into();
-        let room = cgroup_room(Path::new("/mnt/app/run-1.scope"), Path::new("/mnt/app"), |p| above.get(p.to_str()?).map(|s| (*s).to_string()));
+        let room = cgroup_room(Path::new("/mnt/app/run-1.scope"), Path::new("/mnt/app"), false, |p| above.get(p.to_str()?).map(|s| (*s).to_string()));
         assert_eq!(room, Room::Unlimited, "the group above the mount point is not seen");
+    }
+
+    /// The free memory from synthetic `/proc` and cgroup files: a limit above a subtree mount's root
+    /// bounds it whichever order the mounts are listed in, and a membership, mount or group limit
+    /// that can't be read leaves it unknown instead of the host's `MemAvailable`. Only a process
+    /// with no cgroup v2 membership, or with no limit in its readable groups, gets the host's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_free_memory_is_unknown_where_the_cgroup_limits_cant_be_read() {
+        use std::collections::HashMap;
+
+        use proc_memory::free_in;
+
+        let conventional = "25 21 0:24 / /sys/fs/cgroup rw,nosuid shared:8 - cgroup2 cgroup2 rw,nsdelegate\n";
+        let subtree = "40 25 0:30 /user.slice/app.slice /mnt/app rw,relatime - cgroup2 cgroup2 rw\n";
+        let subtree_first = format!("{subtree}{conventional}");
+        let subtree_last = format!("{conventional}{subtree}");
+        // The host has 100 GB available; user.slice, above the subtree mount's root, leaves 1 GB.
+        let files = |mountinfo: &str| -> HashMap<String, String> {
+            [
+                ("/proc/meminfo", "MemAvailable:   104857600 kB\n"),
+                ("/proc/self/cgroup", "0::/user.slice/app.slice/run-1.scope\n"),
+                ("/proc/self/mountinfo", mountinfo),
+                ("/sys/fs/cgroup/user.slice/app.slice/run-1.scope/memory.max", "max\n"),
+                ("/sys/fs/cgroup/user.slice/app.slice/memory.max", "max\n"),
+                ("/sys/fs/cgroup/user.slice/memory.max", "4294967296\n"),
+                ("/sys/fs/cgroup/user.slice/memory.current", "3221225472\n"),
+                ("/mnt/app/run-1.scope/memory.max", "max\n"),
+                ("/mnt/app/memory.max", "max\n"),
+            ]
+            .into_iter()
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .collect()
+        };
+        let free = |files: &HashMap<String, String>| free_in(|p| files.get(p.to_str()?).cloned());
+        for mountinfo in [&subtree_first, &subtree_last] {
+            assert_eq!(free(&files(mountinfo)), Some(1 << 30), "the limit above the subtree's root counts: {mountinfo}");
+        }
+        assert_eq!(free(&files(subtree)), Some(100 << 30), "only the subtree mount: the groups above it aren't seen");
+
+        // An unreadable membership is not the absence of one.
+        let mut unread = files(&subtree_first);
+        unread.remove("/proc/self/cgroup");
+        assert_eq!(free(&unread), None, "unreadable /proc/self/cgroup");
+        // Only cgroup v1: no group bounds the process here.
+        let mut v1 = files(&subtree_first);
+        v1.insert("/proc/self/cgroup".into(), "4:memory:/user.slice\n".into());
+        assert_eq!(free(&v1), Some(100 << 30), "no cgroup v2 membership");
+        // A cgroup v2 membership with no mountinfo to place it in is unresolved.
+        let mut no_mounts = files(&subtree_first);
+        no_mounts.remove("/proc/self/mountinfo");
+        assert_eq!(free(&no_mounts), None, "unreadable /proc/self/mountinfo");
+        // A non-root group's memory.max that can't be read, with its memory controller on.
+        let mut gone = files(&subtree_first);
+        gone.remove("/sys/fs/cgroup/user.slice/app.slice/memory.max");
+        gone.insert("/sys/fs/cgroup/user.slice/app.slice/cgroup.controllers".into(), "cpu memory pids\n".into());
+        assert_eq!(free(&gone), None, "a non-root group's limit can't be read");
+        gone.insert("/sys/fs/cgroup/user.slice/app.slice/cgroup.controllers".into(), "cpu pids\n".into());
+        assert_eq!(free(&gone), Some(1 << 30), "a group without the memory controller has no limit of its own");
     }
 
     /// Both directions take the limit they are given. An exceeded limit that came from the free

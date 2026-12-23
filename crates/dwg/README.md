@@ -11,8 +11,11 @@ those two byte limits and is fixed: the entry points that take a `Limits` treat 
 (saving a drawing the process holds) let the DXF take what the free memory holds at 16 bytes per
 byte, from 1 GiB up to 8 GiB: on Linux `MemAvailable`, bounded by the process's cgroup v2 group. That
 group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its mount root and mount
-point, with the escapes undone), and its limits are read up to that mount point. A process in a
-cgroup v2 group that no mount holds has its free memory unknown, not the host's `MemAvailable` alone.
+point, with the escapes undone; of several mounts that hold it, the one with the shortest root), and
+its limits are read up to that mount point. A process whose cgroup membership can't be read, whose
+cgroup v2 group no mount holds, or one of whose group limits can't be read has its free memory
+unknown, not the host's `MemAvailable` alone. A group below the root without a `memory.max` has no
+limit of its own only where its `cgroup.controllers` doesn't list the memory controller.
 Elsewhere, or to assume another figure (never less than 16 GiB), the `CADCRAFT_MEMORY_GB` variable.
 A group's room is its `memory.max` less its `memory.current`: the file cache is counted as used and
 is not credited back. Where a limit below the cap follows the memory, an exceeded limit says what
