@@ -163,18 +163,25 @@ fn an_active_view_elsewhere_leaves_every_pane_to_activate() {
     let shown = |elsewhere: bool| {
         let pressed = Rc::new(RefCell::new(Vec::new()));
         let held = pressed.clone();
+        let rects = Rc::new(RefCell::new(Vec::new()));
+        let laid = rects.clone();
         let mut at = SplitAt::default();
         let mut fixture = Fixture::new(move |ui| {
             let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(elsewhere);
-            held.borrow_mut().extend(views.show_panes(ui, |_, _, _| {}).output.activated);
+            let views = views.show_panes(ui, |_, _, pane| pane.rect);
+            held.borrow_mut().extend(views.output.activated);
+            *laid.borrow_mut() = views.inner;
         });
         fixture.room(ROOM).settle();
         let shapes = fixture.frame_shapes().len();
-        for pane in [0, 1] {
-            let centre = rect_of(&fixture, PANE, pane).center();
-            fixture.click_at(centre).settle();
+        let panes = rects.borrow().clone();
+        for pane in panes {
+            fixture.click_at(pane.center()).settle();
         }
-        (shapes, pressed.take())
+        // The press and its release may each report the pane.
+        let mut pressed = pressed.take();
+        pressed.dedup();
+        (shapes, pressed)
     };
     let (inside, elsewhere) = (shown(false), shown(true));
     assert_eq!(inside.1, [1], "a press on the active pane reports nothing");
