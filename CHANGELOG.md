@@ -970,6 +970,15 @@ even when the embedding binary disables defaults.
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
 
+### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
+
+- A ring well whose values differ (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`)
+  is drawn as a neutral ring with its mixed mark in the open middle. It used to be drawn as a filled well, so a mixed
+  Stroke looked the same as a mixed Fill.
+- `paint_mixed_ring` paints that ring for a host that paints its own wells.
+- The channel bar and the caption of a `Swatch` with `stroke()` are drawn over its ring, which used to cover the bar. The
+  caption takes the ink that reads on the surface behind the open middle.
+
 ### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
 
 - The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one

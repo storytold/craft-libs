@@ -8,12 +8,12 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_theme::{Contrast, ControlSize, Mode, Srgba};
 use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_ring, paint_ring_edges};
-use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::{MixedMark, StrokeWidth};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Direction;
-use craft_ui::style::{Flags, Ink, State, StateMix, StateSet, UiTokens, Variant};
+use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, UiTokens, Variant};
 use craft_ui::testing::style::{paint_frame, tokens, with_cx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use egui::emath::GuiRounding as _;
@@ -216,6 +216,105 @@ fn a_mixed_swatch_shows_the_mark_it_is_given() {
     assert_eq!(question_marks(&shapes, well("Question")), 1, "the question mark is inside the mixed well that asks for it");
     assert_eq!(question_marks(&shapes, well("Dash")), 0, "a mixed well keeps the dash by default");
     assert_eq!(question_marks(&shapes, well("Solid")), 0, "a well with a colour shows no mark");
+}
+
+/// A mixed swatch with `stroke()` is a ring, as one of a color is: an outline runs round its open middle, which a mixed
+/// swatch without it does not have, and the question mark lies inside that outline. `QuestionOnWhite` paints the band
+/// white.
+#[trial]
+fn a_mixed_stroke_swatch_is_a_ring_with_its_mark_in_the_middle() {
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            Swatch::new("Filled", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::Question).show(ui);
+            Swatch::new("Ring", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::Question).stroke().show(ui);
+            Swatch::new("White ring", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::QuestionOnWhite).stroke().show(ui);
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    let shapes = flat(fixture.frame_shapes());
+    let lines = |label: &str| {
+        let well = fixture.by_label(label).expect(label).rect;
+        let lines: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
+                    Some((rect.rect.shrink(rect.stroke.width), rect.stroke.color))
+                }
+                _ => None,
+            })
+            .collect();
+        (well, lines)
+    };
+    let hole = |label: &str| {
+        let (well, lines) = lines(label);
+        lines
+            .into_iter()
+            .map(|(inside, _)| inside)
+            .filter(|inside| inside.height() < well.height() * 0.7)
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+    };
+    assert_eq!(hole("Filled"), None, "a mixed swatch without `stroke` is filled");
+    for label in ["Ring", "White ring"] {
+        let hole = hole(label).unwrap_or_else(|| panic!("{label}: an outline runs round the open middle"));
+        let inside = |shape: &&Shape| {
+            matches!(shape, Shape::Text(text) if text.galley.text() == "?"
+                && hole.expand(0.01).contains_rect(text.galley.mesh_bounds.translate(text.pos.to_vec2())))
+        };
+        assert_eq!(shapes.iter().filter(inside).count(), 1, "{label}: the question mark is inside the open middle {hole:?}");
+    }
+    let white = |label: &str| lines(label).1.iter().any(|(_, color)| *color == egui::Color32::WHITE);
+    assert!(white("White ring") && !white("Ring"), "only the band of `QuestionOnWhite` is white");
+}
+
+/// The channel bar and the caption of a ring swatch are drawn over its ring, for a color and for a mixed one, and the
+/// caption reads on the panel that shows through the open middle.
+#[trial]
+fn a_ring_swatchs_channel_bar_and_caption_are_drawn_over_its_ring() {
+    for color in [Mixed::Same(Srgba::rgb(0.2, 0.4, 0.8)), Mixed::Mixed] {
+        let mut fixture = Fixture::new(move |ui| {
+            Swatch::new("Red", color).stroke().bar(DataChannel::Red).caption("R").show(ui);
+        });
+        fixture.theme(Mode::Light, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
+        let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+        let shapes = flat(fixture.frame_shapes());
+        let last_line = shapes
+            .iter()
+            .rposition(|shape| {
+                matches!(shape, Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0)
+            })
+            .expect("the swatch is a ring");
+        let bar = shapes
+            .iter()
+            .position(|shape| {
+                matches!(shape, Shape::Rect(rect) if rect.fill.a() > 0 && well.contains_rect(rect.rect) && rect.rect.height() < well.height() / 3.0)
+            })
+            .expect("the channel bar");
+        let captions = shapes.iter().enumerate().filter_map(|(at, shape)| match shape {
+            Shape::Text(text) if text.galley.text().eq_ignore_ascii_case("r") => Some((at, text.galley.job.sections.first()?.format.color)),
+            _ => None,
+        });
+        let (caption, ink) = captions.last().expect("the caption");
+        assert!(bar > last_line && caption > last_line, "{color:?}: the bar ({bar}) and caption ({caption}) follow the ring ({last_line})");
+        let panel = tokens(Mode::Light, Contrast::Standard).color.surface.panel;
+        let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink), panel);
+        assert!(ratio >= 4.5, "{color:?}: the caption reads on the panel in the open middle: {ratio}");
+    }
+}
+
+/// A mixed hexagon swatch with `stroke()` keeps its hexagon: a ring is drawn on a square or round well only, so no
+/// outline of a rect is drawn round the cell's center.
+#[trial]
+fn a_mixed_hexagon_swatch_with_a_stroke_stays_a_hexagon() {
+    let mut fixture = Fixture::new(|ui| {
+        Swatch::new("Cell", Mixed::<Srgba>::Mixed).shape(SwatchShape::Hexagon).stroke().show(ui);
+    });
+    fixture.room(vec2(300.0, 100.0)).settle();
+    let well = fixture.by_label("Cell").expect("the swatch").rect;
+    let square = flat(fixture.frame_shapes()).into_iter().any(|shape| {
+        matches!(shape, Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0)
+    });
+    assert!(!square, "the hexagon well has no square band");
 }
 
 /// The colours of the question marks the frame draws with their centres inside `well`.
