@@ -224,6 +224,25 @@ fn ascii85_round_trips() {
 }
 
 #[test]
+fn ascii85_keeps_the_end_mark_on_one_line() {
+    // Every length up to several lines of text, so the data ends at each place in a line.
+    for len in 0..400usize {
+        let data: Vec<u8> = (0..len).map(|i| (i * 37 + len * 11) as u8).collect();
+        let text = ascii85::encode(&data);
+        assert!(text.ends_with("~>\n"), "{len} bytes: {text}");
+        for line in text.lines() {
+            // Only `%`, which can't start a line, goes past the 72 characters.
+            assert!(line.bytes().skip(72).all(|b| b == b'%'), "{len} bytes: {line}");
+        }
+        assert_eq!(ascii85::decode(text.as_bytes(), len), Some(data), "{len} bytes");
+    }
+    // The end mark fills the last line, or goes on the next one when only its `~` would fit.
+    let zeros = |n: usize| ascii85::encode(&vec![0; n * 4]);
+    assert_eq!(zeros(70), format!("{}~>\n", "z".repeat(70)));
+    assert_eq!(zeros(71), format!("{}\n~>\n", "z".repeat(71)));
+}
+
+#[test]
 fn ascii85_refuses_malformed_and_oversized_text() {
     assert_eq!(ascii85::decode(b"9jqo^", 100), None, "no end");
     assert_eq!(ascii85::decode(b"9jqo^~", 100), None);
