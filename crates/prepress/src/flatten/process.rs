@@ -11,7 +11,7 @@ use craft_pdf::interpret::color::CmykConversion;
 use kurbo::{Affine, Rect, Shape as _};
 
 use super::pdf::plain_group;
-use super::policy::{FlattenSettings, OverLimit, Picture, Piece, SpotConversion, SpotOverlaps};
+use super::policy::{FillTrace, FlattenSettings, OverLimit, Picture, Piece, SpotConversion, SpotOverlaps};
 use super::raster::Rasterizer;
 use super::write::WriteError;
 use super::{ComplexRegion, DisplayList, FillItem, FillRule, GroupItem, ImageItem, ImageSpace, Item, Paint};
@@ -94,10 +94,10 @@ impl<'a> Spots<'a> {
         self.wants(&picture_inks(piece), &piece.leaf.inks, piece.overlap)
     }
 
-    /// Whether [`Self::fills`] converts region fill `fill`, which shows `piece`.
-    pub fn converts_fill(&self, fill: &Item, piece: &Piece) -> bool {
+    /// Whether [`Self::fills`] converts region fill `fill`, which shows an overlap or not.
+    pub fn converts_fill(&self, fill: &Item, overlap: bool) -> bool {
         match fill {
-            Item::Fill(f) => self.converts_paint(&f.paint, piece.overlap),
+            Item::Fill(f) => self.converts_paint(&f.paint, overlap),
             _ => false,
         }
     }
@@ -132,16 +132,16 @@ impl<'a> Spots<'a> {
         converts
     }
 
-    /// Converts a region fill, or a group of them; `pieces` and the result are per fill.
-    pub fn fills(&mut self, item: &mut Item, pieces: &[Piece]) -> Vec<bool> {
-        let mut converted = Vec::with_capacity(pieces.len());
+    /// Converts a region fill, or a group of them; `traces` and the result are per fill.
+    pub fn fills(&mut self, item: &mut Item, traces: &[FillTrace]) -> Vec<bool> {
+        let mut converted = Vec::with_capacity(traces.len());
         let fills = match item {
             Item::Group(g) => &mut g.children[..],
             fill => std::slice::from_mut(fill),
         };
-        for (fill, piece) in fills.iter_mut().zip(pieces) {
+        for (fill, trace) in fills.iter_mut().zip(traces) {
             let done = match fill {
-                Item::Fill(f) => self.paint(&mut f.paint, &mut f.overprint, piece.overlap),
+                Item::Fill(f) => self.paint(&mut f.paint, &mut f.overprint, trace.overlap),
                 _ => false,
             };
             self.report.regions += usize::from(done);

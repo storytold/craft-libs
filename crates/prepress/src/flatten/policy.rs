@@ -489,8 +489,16 @@ pub(super) struct ListTrace {
 #[derive(Clone, Debug)]
 pub(super) enum ItemTrace {
     Kept,
-    /// A region fill, or a group of them, and what shows in each.
-    Fills(Vec<Piece>),
+    /// A region fill, or a group of them.
+    Fills(Vec<FillTrace>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct FillTrace {
+    /// The fill shows an overlap ([`Piece::overlap`]).
+    pub overlap: bool,
+    /// What a picture of its place shows ([`FlattenSettings::clip_regions`]), which can be more.
+    pub piece: Piece,
 }
 
 #[derive(Clone, Debug)]
@@ -569,10 +577,10 @@ fn compared_overprints(list: &DisplayList, spots: &Spots<'_>, flat: &Flattened, 
             }
         }
         let Some((item, from)) = flat.items.get(at).zip(trace.items.get(at)) else { continue };
-        if let ItemTrace::Fills(pieces) = from {
-            for ((fill, piece), path) in region_fills(item).iter().zip(pieces).zip(fill_paths(item)) {
+        if let ItemTrace::Fills(traces) = from {
+            for ((fill, trace), path) in region_fills(item).iter().zip(traces).zip(fill_paths(item)) {
                 art.push(path.bounding_box());
-                if spots.converts_fill(fill, piece) {
+                if spots.converts_fill(fill, trace.overlap) {
                     converted.push(path.bounding_box());
                 }
             }
@@ -670,7 +678,7 @@ pub(super) fn prepare(
     for (item, from) in flat.items.iter_mut().zip(&trace.items) {
         match from {
             ItemTrace::Kept => spots.item(item),
-            ItemTrace::Fills(pieces) => fills.push(spots.fills(item, pieces)),
+            ItemTrace::Fills(traces) => fills.push(spots.fills(item, traces)),
         }
     }
 
@@ -836,8 +844,8 @@ fn parts(list: &DisplayList, notes: &PageNotes, flat: &Flattened, trace: &Trace)
         // An item is under the regions that come after it.
         let above = at + 1;
         match flat.items.get(at).zip(trace.items.get(at)) {
-            Some((item, ItemTrace::Fills(pieces))) => {
-                let fills = fill_paths(item).into_iter().zip(pieces);
+            Some((item, ItemTrace::Fills(traces))) => {
+                let fills = fill_paths(item).into_iter().zip(traces.iter().map(|t| &t.piece));
                 out.extend(fills.map(|(path, piece)| Part { at: above, step: 0, shape: region(path, piece), overlap: piece.overlap }));
             }
             Some((item, ItemTrace::Kept)) => {
