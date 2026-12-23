@@ -1085,15 +1085,15 @@ fn a_spot_named_at_no_tint_is_not_one_that_does_not_show() {
         let id = |i: usize| inks.iter().nth(i).unwrap().0;
         let at = || square(10.0, 10.0, 60.0, 60.0);
         let mut items: Vec<Item> = (4..4 + spots).map(|i| fill(at(), solid(&inks, i, 1.0), false)).collect();
-        // It hides the spots, but they stay among the picture's items, as they don't under a color.
+        // It hides the spots. In a group they stay part of the picture all the same.
         items.push(fill(at(), gradient(&inks, 1), false));
         items.push(if in_image {
             image(ImageSpace::Inks(vec![id(0), id(4)]), &[128, 0], (10.0, 10.0), (50.0, 50.0))
         } else {
             fill(at(), Paint::Solid(InkColor::Tints(vec![(id(0), 0.5), (id(4), 0.0)])), true)
         });
-        items.push(group(0.5, false, vec![fill(square(20.0, 20.0, 40.0, 40.0), gradient(&inks, 3), false)]));
-        let (out, _) = flattened(&drawn(&inks, &[items]), FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() });
+        let source = drawn(&inks, &[vec![group(0.8, false, items)]]);
+        let (out, _) = flattened(&source, FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() });
         let [v] = values(&out, 0, &inks, [(30, 30)]);
         v[1]
     });
