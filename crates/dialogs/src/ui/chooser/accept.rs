@@ -13,7 +13,8 @@ pub(crate) enum Accept {
     Open(Vec<PathBuf>),
     /// Save to this path; none of the shown entries is there. The chooser then looks for a file that is not shown.
     Save(PathBuf),
-    /// Save to this path, a file the shown listing has: ask Replace first.
+    /// Save to this path, a file the shown listing has: ask Replace first. The chooser asks nothing when the service
+    /// settles the answer on another path.
     Replace(PathBuf),
     /// Enter this folder.
     Enter(PathBuf),

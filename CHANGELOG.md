@@ -13,7 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that panel. It started with the request's own before.
 - A Save in the in-app chooser starts on the file type of the suggested name, as in a system panel, instead of the first.
 - The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`.
-- A Save in the in-app chooser asks before it replaces a file that the picked type leaves out of the list.
+- A Save in the in-app chooser asks before it replaces a file that the picked type leaves out of the list. It no longer
+  asks about a listed file when the type's extension goes onto its name and another file is written.
 
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 

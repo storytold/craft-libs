@@ -198,6 +198,28 @@ fn a_listed_file_is_replaced_only_after_the_question() {
     assert_eq!(settled.answer(), Some(DialogResult::Ok(Answer::Saved { path: Path::new("/d").join("report.docx"), filter: Some(1) })));
 }
 
+/// A listed file is asked about only when the service writes to it, not when it puts an extension onto the name.
+#[trial]
+fn a_listed_file_is_not_asked_about_when_the_service_writes_another() {
+    let save = |extensions: &[&str]| {
+        // A refused panel's name, settled against the suggested one.
+        let request = PickRequest::save("export").filter("SVG", &["svg"]).filter("PNG", extensions).directory("/d");
+        let (given, asked) = (request.clone().file_name("report.docx"), request.file_name("art.png"));
+        let mut save = Chooser::open_as(given, None, |chooser| chooser.file_type(Some(1)).settling(ExtensionPolicy::default(), asked));
+        save.click("Save");
+        save
+    };
+    // No type lists `docx`, so the file written is report.docx.png.
+    let other = save(&["*", "png"]);
+    assert_eq!(other.field("replace"), Value::Null, "report.docx is not replaced");
+    assert_eq!(other.answer(), Some(DialogResult::Ok(Answer::Saved { path: Path::new("/d").join("report.docx"), filter: Some(1) })));
+
+    // `*` alone gives the name no extension, so report.docx is the file written.
+    let same = save(&["*"]);
+    assert_eq!(same.answer(), None);
+    assert_eq!(same.field("replace"), Value::from(shown("/d", "report.docx")), "the question names the file");
+}
+
 #[trial]
 fn a_selected_file_keeps_its_exact_name_for_open_and_for_the_save_question() {
     // A selected file keeps its exact name, leading space and all, for Open and for Save's question.

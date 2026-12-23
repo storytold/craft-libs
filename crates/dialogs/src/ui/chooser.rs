@@ -174,8 +174,8 @@ struct Seen {
 /// - Listing: folders always show; files show when they match the type picked (a folder pick shows no files). At
 ///   most 5 000 show, with a note when there were more or the folder was read only in part. The folder is listed
 ///   again when it is entered and when the window regains focus.
-/// - OK, Enter and a double click on a file accept: a folder is entered, a file is opened, a Save to a listed file
-///   asks Replace once, a typed path elsewhere is listed first and accepted there. The result is
+/// - OK, Enter and a double click on a file accept: a folder is entered, a file is opened, a Save that writes to an
+///   existing file asks Replace once, a typed path elsewhere is listed first and accepted there. The result is
 ///   `Ok(Answer::Paths(..))` for Open and Folder, `Ok(Answer::Saved { .. })` with the type picked for Save; Cancel,
 ///   Escape and the close action give `Cancel`.
 /// - Automation fields: `folder`, `name` and `selection` (names in the shown folder); `listed` (read only) says the
@@ -314,15 +314,20 @@ impl FileChooser {
         if shown.is_empty() { self.chosen.iter().filter(|file| file.name == typed).cloned().collect() } else { shown }
     }
 
-    /// Whether saving to `path` replaces a file of `folder` that the picked type, or the number of rows, leaves out of
-    /// the list. False when the service settles the answer on another path: it asks about that one itself.
-    fn replaces_unshown(&self, folder: &Path, path: &Path) -> bool {
+    /// Whether a Save answer of `path` is written to `path` itself. When the service settles it on another path, the
+    /// service asks about that one, and the file at `path` is not replaced.
+    fn writes_to(&self, path: &Path) -> bool {
+        self.settling.as_ref().is_none_or(|(policy, request)| {
+            let filter = (!self.request.filters.is_empty()).then_some(self.filter);
+            FilePanels::settled_save_path(*policy, path, request, filter) == path
+        })
+    }
+
+    /// Whether `folder` has a file at `path`, also one that the picked type, or the number of rows, leaves out of the
+    /// list.
+    fn has_file(&self, folder: &Path, path: &Path) -> bool {
         let Some(Entries::Ready { entries, .. }) = self.folders.held_entries(folder, SCANNED) else { return false };
         entries.iter().any(|entry| !entry.folder && entry.path == path)
-            && self.settling.as_ref().is_none_or(|(policy, request)| {
-                let filter = (!self.request.filters.is_empty()).then_some(self.filter);
-                FilePanels::settled_save_path(*policy, path, request, filter) == path
-            })
     }
 
     /// Accepts `typed`: the answer when the chooser finishes, else `None` (it moved, asks Replace, or says why not).
@@ -339,7 +344,8 @@ impl FileChooser {
         let selected = self.selected(&rows, &typed);
         let picked_folder = matches!(selected.as_slice(), [one] if one.folder);
         let accepted = match accept(&self.request, &typed, &folder, &rows, &selected, home.flatten().as_deref()) {
-            Accept::Save(path) if self.replaces_unshown(&folder, &path) => Accept::Replace(path),
+            Accept::Save(path) if self.has_file(&folder, &path) && self.writes_to(&path) => Accept::Replace(path),
+            Accept::Replace(path) if !self.writes_to(&path) => Accept::Save(path),
             accepted => accepted,
         };
         match accepted {
