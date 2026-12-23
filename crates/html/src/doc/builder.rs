@@ -55,6 +55,10 @@ struct El {
 struct TableB {
     rows: Vec<Vec<Cell>>,
     row: Option<Vec<Cell>>,
+    /// How many merged cells of the rows above reach the row being read.
+    merged: usize,
+    /// How many of them end right above each later row.
+    merged_ends: std::collections::HashMap<usize, usize>,
     group_start: usize,
     /// The table or one of its cells asks for borders.
     bordered: bool,
@@ -65,17 +69,30 @@ struct TableB {
 }
 
 impl TableB {
-    /// Whether a document's table has room for the cell being read, going by the cells read before it
-    /// in its row. Those that merged cells above it cover only come in when the table ends.
+    /// Whether a document's table is sure to have room for the cell being read. Besides the cells read
+    /// before it in its row, one for each merged cell that reaches the row from above may come before
+    /// it: `insert_covered` puts those in when the table ends.
     fn has_room(&self) -> bool {
         use craft_wordmodel::table::{MAX_COLS, MAX_ROWS};
-        self.rows.len() < MAX_ROWS && self.row.as_ref().is_none_or(|cells| cells.len() < MAX_COLS)
+        self.rows.len() < MAX_ROWS && self.row.as_ref().map_or(0, Vec::len) + self.merged < MAX_COLS
+    }
+
+    /// Ends the row being read, if there is one.
+    fn end_row(&mut self) {
+        let Some(row) = self.row.take() else { return };
+        for cell in row.iter().filter(|cell| cell.rowspan != 1) {
+            self.merged += 1;
+            // A span of 0 goes on to the end of its row group: `finish_row_group` ends it.
+            if cell.rowspan > 0 {
+                *self.merged_ends.entry(self.rows.len() + cell.rowspan as usize).or_default() += 1;
+            }
+        }
+        self.rows.push(row);
+        self.merged -= self.merged_ends.remove(&self.rows.len()).unwrap_or_default();
     }
 
     fn finish_row_group(&mut self) {
-        if let Some(row) = self.row.take() {
-            self.rows.push(row);
-        }
+        self.end_row();
         let end = self.rows.len().min(craft_wordmodel::table::MAX_ROWS);
         if let Some(rows) = self.rows.get_mut(self.group_start..end) {
             let mut remaining = 0u32;
@@ -84,6 +101,7 @@ impl TableB {
                 remaining += 1;
                 for cell in row.iter_mut().filter(|cell| cell.rowspan == 0) {
                     cell.rowspan = remaining.clamp(1, 1000);
+                    self.merged -= 1;
                 }
             }
         }
@@ -1012,9 +1030,7 @@ impl<'r> Builder<'r> {
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                 }
             }
             ElKind::Table => {
@@ -1410,6 +1426,8 @@ impl<'r> Builder<'r> {
             ElKind::Table => self.tables.push(TableB {
                 rows: Vec::new(),
                 row: None,
+                merged: 0,
+                merged_ends: std::collections::HashMap::new(),
                 group_start: 0,
                 bordered: declares_border(attrs, &css, true),
                 col_widths: Vec::new(),
@@ -1418,9 +1436,7 @@ impl<'r> Builder<'r> {
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     t.row = Some(Vec::new());
                 }
             }
@@ -1433,9 +1449,7 @@ impl<'r> Builder<'r> {
                 }
                 if tb && let Some(t) = self.tables.last_mut() {
                     // A cell without a row: start one.
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     t.row = Some(Vec::new());
                 }
                 let num = |k: &str| attr(attrs, k).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 63));

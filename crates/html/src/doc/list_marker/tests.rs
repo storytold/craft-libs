@@ -165,16 +165,26 @@ fn a_list_keeps_its_labels_from_one_table_cell_to_the_next() {
 #[test]
 fn an_item_that_the_document_leaves_out_is_not_counted() {
     let item = |level, text| item(&format!("l0 level{level} lfo1"), &marker("Calibri", text), "x");
-    let (cells, rows) = ("<td></td>".repeat(MAX_COLS), "<tr><td></td></tr>".repeat(MAX_ROWS));
-    for table in [
-        format!("<table><tr>{cells}<td>ITEM</td></tr></table>"),
-        format!("<table><tr>{cells}<td><table><tr><td>ITEM</td></tr></table></td></tr></table>"),
-        format!("<table>{rows}<tr><td>ITEM</td></tr></table>"),
+    let row = |cells, last| format!("<tr>{}<td>{last}</td></tr>", "<td></td>".repeat(cells));
+    // A merged cell takes a place in the row below it too, or in every row left in its row group.
+    let (two, group) = ("<tr><td rowspan=2></td></tr>", "<tbody><tr><td rowspan=0></td></tr>");
+    for (kept, rows) in [
+        (false, row(MAX_COLS, "ITEM")),
+        (false, row(MAX_COLS, "<table><tr><td>ITEM</td></tr></table>")),
+        (false, row(0, "").repeat(MAX_ROWS) + &row(0, "ITEM")),
+        (false, two.to_string() + &row(MAX_COLS - 1, "ITEM")),
+        (false, group.to_string() + &row(MAX_COLS - 1, "ITEM")),
+        // Kept: the last place beside a merged cell, and a row below any number that have ended.
+        (true, two.to_string() + &row(MAX_COLS - 2, "ITEM")),
+        (true, format!("{two}<tr></tr>").repeat(MAX_COLS) + &row(0, "ITEM")),
+        (true, format!("{group}<tr></tr></tbody>").repeat(MAX_COLS) + &row(0, "ITEM")),
     ] {
-        // The next item shows the number of the one left out, and the last goes on from it.
-        let doc = import(&[item(1, "1."), table.replace("ITEM", &item(1, "2.")), item(2, "2.1."), item(1, "3.")].concat());
+        // Left out, its number is the next item's to show, and the last goes on from that.
+        let table = format!("<table>{rows}</table>").replace("ITEM", &item(1, "2."));
+        let doc = import(&[item(1, "1."), table, item(2, "2.1."), item(1, "3.")].concat());
         let read: Vec<String> = shown(&doc).into_iter().filter(|p| !p.is_empty()).collect();
-        assert_eq!(read, ["1. | x", "2.1. | x", "3. | x"]);
+        let written = ["1. | x", "2. | x", "2.1. | x", "3. | x"];
+        assert_eq!(read, if kept { written.to_vec() } else { [&written[..1], &written[2..]].concat() });
     }
 }
 
