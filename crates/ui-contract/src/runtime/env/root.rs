@@ -35,7 +35,7 @@ pub struct RootEnv {
     /// The interface scale over the native pixels per point. Under [`ScaleChoice::System`] the runtime sets it each
     /// frame to the scale it follows, so a pass reads the scale it is drawn at.
     pub scale: Scale,
-    /// Whether the interface scale is `scale` or follows the OS's text scale.
+    /// Whether the interface scale is `scale`, over the display's scale or the window's, or follows the OS's text scale.
     pub scale_choice: ScaleChoice,
     /// Whether Tab reaches every control.
     pub tab_all_controls: bool,
@@ -159,14 +159,24 @@ impl RootEnv {
         self
     }
 
+    /// Sets the interface scale over the window's own scale ([`ScaleChoice::OverWindow`]): the zoom is `scale` whatever
+    /// the window's scale carries. In an X11 window under GNOME or Cinnamon the interface then grows with the desktop's
+    /// text size, as it does under a host with no [`SystemReader`](super::SystemReader), where [`RootEnv::scale`] takes
+    /// the text size out. The two agree everywhere else.
+    pub fn scale_over_window(mut self, scale: Scale) -> Self {
+        self.scale = scale;
+        self.scale_choice = ScaleChoice::OverWindow;
+        self
+    }
+
     /// Makes the interface scale follow the OS's text scale ([`ScaleChoice::System`]): the desktop's text size within
     /// 50–250%, 100% where the OS gives none.
     ///
-    /// Either choice counts the text size once where the window's own scale already carries it (an X11 window under
-    /// GNOME or Cinnamon, whose settings daemon turns the text size into the window's DPI): the zoom is what the
-    /// window's scale lacks, so a set 100% stays 100% of the display while the text size is larger. While the window's
-    /// scale and the system's text size disagree, a new display scale is taken only once the disagreement has lasted
-    /// ten seconds; before that it is the text size the reader has not heard of yet.
+    /// This choice and [`RootEnv::scale`] count the text size once where the window's own scale already carries it (an
+    /// X11 window under GNOME or Cinnamon, whose settings daemon turns the text size into the window's DPI): the zoom
+    /// is what the window's scale lacks, so a set 100% stays 100% of the display while the text size is larger. While
+    /// the window's scale and the system's text size disagree, a new display scale is taken only once the disagreement
+    /// has lasted ten seconds; before that it is the text size the reader has not heard of yet.
     pub fn system_scale(mut self) -> Self {
         self.scale_choice = ScaleChoice::System;
         self

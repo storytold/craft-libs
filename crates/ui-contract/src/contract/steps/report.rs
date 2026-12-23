@@ -447,7 +447,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
     // An item row's part reports the share of it the view shows.
     let rect = item_share(core, core.id, result.map_or(core.rect, |result| result.rect));
     let body = declared.is_some_and(|(decl, _)| decl.body);
-    node.ltr_axis |= body && core.body_document;
+    node.ltr_axis |= (body && core.body_document) || face.is_some_and(|face| face.ltr_axis);
     let rect = if body {
         crate::primitives::sensing::body_rect_in_root(&core.ctx, core.id, rect)
     } else {

@@ -144,7 +144,7 @@ fn the_pointer_over_a_check_box_or_its_label_is_a_pointing_hand_unless_it_is_dis
 }
 
 #[trial]
-fn arrows_move_through_a_radio_group_without_picking_and_enter_picks() {
+fn arrows_move_through_a_radio_group_without_picking_and_space_picks() {
     use craft_ui::testing::input::key_press;
     use egui::{Key, Modifiers};
     let mut frames = Frames::new();
@@ -170,7 +170,10 @@ fn arrows_move_through_a_radio_group_without_picking_and_enter_picks() {
     assert_eq!(picked.get(), 1, "the arrow moves focus without picking");
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
     frames.frame(vec![], &mut show);
-    assert_eq!(picked.get(), 2, "Enter picks the focused radio");
+    assert_eq!(picked.get(), 1, "Enter belongs to the dialog default, not the radio");
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE)], &mut show);
+    frames.frame(vec![], &mut show);
+    assert_eq!(picked.get(), 2, "Space picks the focused radio");
 }
 
 /// A quiet check box (a thumbnail tile's) is a smaller box than the standard one.
