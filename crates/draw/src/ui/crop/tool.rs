@@ -376,7 +376,9 @@ impl CropTool {
         let ratio = settings.ratio_value(document, units)?;
         let frame = session.frame()?;
         // An Undo can bring back a default frame that the ratio no longer fits: Enter leaves that one alone.
-        if fitted_ratio(frame.rect, ratio) != Some(frame.rect) {
+        // The aspect is compared with a tolerance: the rounding of an extreme ratio's thin frame exceeds the exact fit.
+        let rect = frame.rect.abs();
+        if rect.height() <= 0.0 || ((rect.width() / rect.height()) / ratio - 1.0).abs() >= 1e-6 {
             return None;
         }
         self.end_nudges();
