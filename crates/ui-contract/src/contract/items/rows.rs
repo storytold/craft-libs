@@ -180,6 +180,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// Whether row `at` is the only selected row. A sub-row stays the only one beside the row it belongs to, which an app
+    /// may keep selected with it.
+    pub(super) fn only_selected(&self, at: usize) -> bool {
+        let rows = self.placed().rows();
+        let owner = self.source.sub_row(at).and_then(|_| reorder::parent_of(&Outline::new(&*self.source), at));
+        rows.contains(&at) && rows.iter().all(|&row| row == at || Some(row) == owner)
+    }
+
     /// The keys of the rows at `places`.
     pub(super) fn keys_at(&self, places: &[usize]) -> Vec<C::Key> {
         places.iter().map(|&at| self.source.key(at)).collect()

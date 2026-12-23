@@ -168,7 +168,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         && props.rename
                         && !self.source.section_stop(at)
                         && comp.can_rename(&key)
-                        && self.selected_keys(&self.selection) == std::slice::from_ref(&key);
+                        && self.only_selected(at);
                     if slow {
                         let point = xf.map_or(start.origin, |map| map.to_layer(start.origin));
                         self.drags.slow = Some(SlowClick { key: key.clone(), at: point, on_label: false, released: None });
@@ -450,7 +450,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// item still the only one selected; until then the pass asks to run again at that time.
     fn slow_click_due(&mut self, comp: &C, cx: &mut Cx<'_, C>) {
         let Some((key, released)) = self.drags.slow.as_ref().and_then(|slow| Some((slow.key.clone(), slow.released?))) else { return };
-        let at = self.index_of(&key).filter(|_| self.selected_keys(&self.selection) == std::slice::from_ref(&key));
+        let at = self.index_of(&key).filter(|&at| self.only_selected(at));
         let Some(at) = at else {
             self.drags.slow = None;
             return;

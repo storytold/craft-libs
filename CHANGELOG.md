@@ -21,6 +21,8 @@ Each is off, or as before, unless the app sets it.
   the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well; a list that
   shows rows without their groups says which rows share one with `List::siblings`.
 - `drag_copies(false)`: Alt copies nothing.
+- `RenameOn::SlowClick`: a slow second click on the selected layer's name, or the free space after it, renames it, and a
+  double click activates it.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
