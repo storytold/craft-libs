@@ -251,7 +251,6 @@ impl FileChooser {
         self.folder = Some(folder);
         self.selection = Selection::default();
         self.chosen = None;
-        self.pending = None;
         self.note = None;
     }
 
@@ -353,6 +352,7 @@ impl FileChooser {
             SelectionChange::Clear => self.selection = Selection::default(),
             _ => return,
         }
+        self.pending = None;
         self.note = None;
         let lead = self.selection.lead.clone().filter(|lead| self.selection.contains(lead));
         if let Some(file) = lead.and_then(|lead| rows.iter().find(|entry| entry.path == lead && !entry.folder))
@@ -391,7 +391,8 @@ impl FileChooser {
             self.navigate(home.unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR)));
         }
         let (mut view, mut rows) = self.list();
-        if matches!(view, View::Ready { .. })
+        if self.replacing.is_none()
+            && matches!(view, View::Ready { .. })
             && let Some(typed) = self.pending.take()
         {
             if let Some(done) = self.accept_typed(typed) {
@@ -518,6 +519,7 @@ impl FileChooser {
             self.select(change, &rows);
         }
         if let Some(crumb) = seen.crumb {
+            self.pending = None;
             self.navigate(PathBuf::from(crumb));
             return None;
         }
@@ -527,6 +529,7 @@ impl FileChooser {
             if let Some(folder) = self.folder.clone().or_else(|| home.clone())
                 && let Some(to) = typed_path(&text, &folder, home.as_deref())
             {
+                self.pending = None;
                 self.navigate(to);
             }
             return None;
@@ -534,6 +537,7 @@ impl FileChooser {
         if let Some(path) = seen.activated {
             let entry = rows.iter().find(|entry| entry.path == path).cloned()?;
             if entry.folder {
+                self.pending = None;
                 self.navigate(entry.path);
                 return None;
             }
@@ -618,12 +622,15 @@ impl StackDialog for FileChooser {
                 let home = self.home().flatten();
                 let base = self.folder.clone().or_else(|| home.clone()).unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR));
                 let to = typed_path(&text, &base, home.as_deref()).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                self.pending = None;
                 self.navigate(to);
             }
             "name" if self.request.kind != PickKind::Folder => {
                 let text = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.name = text.to_owned();
                 self.selection = Selection::default();
+                self.chosen = None;
+                self.pending = None;
                 self.note = None;
             }
             "name" => return Err(FieldRefusal::Inactive.message(field)),

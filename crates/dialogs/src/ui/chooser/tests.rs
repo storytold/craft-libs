@@ -258,7 +258,7 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     };
     fn wait_until(fixture: &mut Fixture, wakes: &std::sync::mpsc::Receiver<()>, mut done: impl FnMut(&Fixture) -> bool) {
         loop {
-            fixture.idle(1);
+            fixture.idle(2);
             if done(fixture) {
                 fixture.settle();
                 return;

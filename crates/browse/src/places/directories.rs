@@ -444,13 +444,15 @@ impl Directories for FakeDirectories {
     }
 
     fn is_file(&self, path: &Path) -> bool {
-        if let Some(target) = self.links.get(path) {
-            let children = self.children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let is_folder = children.contains_key(target)
-                || matches!((target.parent(), target.file_name()), (Some(parent), Some(name)) if children.get(parent).is_some_and(|names| names.contains(&*name.to_string_lossy())));
-            return !is_folder;
+        let mut target = path;
+        let mut seen = BTreeSet::new();
+        while let Some(next) = self.links.get(target) {
+            if !seen.insert(target) {
+                return false;
+            }
+            target = next.as_path();
         }
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
+        let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else { return false };
         let files = self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         files.get(parent).is_some_and(|names| names.contains(&*name.to_string_lossy()))
     }
