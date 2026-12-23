@@ -9,10 +9,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Bar::bar_at_rest` shows the overlay scroll bar of a bar too narrow for its members also while the pointer is away, as
   `ToolRail::bar_at_rest` does for a rail. The default is unchanged.
 
+### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
+
+- `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
+  PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: a right-click opens a component's menu only where the component shows
+
+- Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
+  of the opener its clip shows, at the position of the release. An area taller than its scroll view no longer opens its
+  menu over the panel below, beside that panel's own menu.
+- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
+  from the opener.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
@@ -20,6 +33,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
+### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
+
+- The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
+  that part's tooltip at once. The first tooltip used to fade out with the text of the second and at its place, and the
+  second then waited for the whole delay. A part that a scroll brings under a resting pointer still waits for the delay.
+- A tooltip inside its window is painted at its own size and place in the frame it opens in. Its first frame used to be
+  empty.
+- A tooltip that shows at once after a neighbor's stays while the pointer rests. It used to hide after 0.3 seconds and
+  come back when its own delay ended.
+- On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
+  does not blend with the desktop there, so the fade showed it as a black box.
 
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
@@ -36,6 +61,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
+
+- On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
+  input. A dialog over a palette shows in front of it, in a window that the dialog's own window owns, so a system dialog
+  opened from the dialog comes in front of both.
+- On Windows the system does not move or resize a palette that a dialog in another window blocks, where the window's hit
+  test uses the app's drag areas (`WindowHost::install_hit_sink`).
+- The palette still hides while such a dialog fades in over it or the app is inactive, for a dialog that fills its
+  window, for the app's own egui modal, and while a newer modal shows in another window. It also hides for a floating
+  layer or a toast over the dialog that reaches past the dialog and over the palette. Palettes without an owner and
+  palettes on other platforms hide as before.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
@@ -55,6 +92,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
+
+### craft-tablet: a tablet's own mouse or puck is not read as a pen
+
+- The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
+  `None`, as a pen that left does, or nothing while the pen is pressing the tablet. Before, its packets were reported
+  as a pen's samples.
+- It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
+- A cursor whose type the driver does not report is still read as a pen.
 
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
@@ -209,6 +254,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
   scan.
 
+### craft-font-manager: host sets grouped in a dropdown
+
+- `FamilySet::menu` lists a font picker's host set in a dropdown with the other sets of the same menu name, in both
+  filter layouts, instead of giving it a toggle. One set of a dropdown is on at a time, and Any turns it off. The list
+  has a search field when it is long. `FamilySet::section` groups the entries under headings, and `FamilySet::series`
+  gives an entry a swatch of a theme data color. Sets without a menu keep their toggles.
+- Narrowing the list to a set looks each family up once, so a large set no longer costs a scan of its names per row.
+
 ### craft-ui-canvas, craft-draw: the active artboard's name is semibold
 
 - `Pasteboard` draws the name of the active artboard in the semibold face and the other names in the regular one; the
@@ -236,6 +289,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
+
+### craft-behavior, craft-draw: a distorted transform box reads its longer sides
+
+- `BoxState::parts` reads W and the angle of a box that is no longer a parallelogram from the longer of its top and
+  bottom, and H and H skew from the longer of its left and right. Before, it always read the top and the left, so a
+  bottom-right corner pulled out left the fields at 100 % and 0 degrees (storytold/photocraft#25396). A parallelogram
+  reads as before.
+- `TransformFields::position_decimals` and `TransformBar::position_decimals` set how many decimals X and Y show, apart
+  from W and H (storytold/photocraft#28332).
 
 ### craft-window: macOS displays have a work area
 
@@ -349,6 +411,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   still.
 - Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
   screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
+
+### craft-ui-contract, craft-color-ui: the Color Sampler's pointer points at its target's centre
+
+- The Color Sampler's pointer puts its hotspot on the centre of the sampler icon's target in every icon set, where
+  the colour is read, not at the eyedropper's lower-left corner.
 
 ### craft-ui-contract: a live room in a memoized view
 
@@ -634,6 +701,38 @@ All crates share the workspace version. See [the versioning policy](docs/version
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
+
+- Text composed over a selection is shown in the selection's place from its first character on, in every text and number
+  field and in an open `CellGrid` cell. The selected text used to stay beside it until the commit, and leaving the field
+  while composing kept both: 7 composed over a selected 10 gave 710.
+- A cancelled composition leaves the selected text deleted, as in egui's `TextEdit`. The app's value changes once, when
+  the composition ends, unless the input method deletes text around it before that.
+- The composed text is kept as typed when a composition ends without a commit: by a press in the field or elsewhere, by
+  Select All, Cut, Paste or Delete, and by the window losing the focus. A press on another cell commits the text composed
+  in the open one, which used to be lost, and a commit the input method still sends no longer opens that other cell. A
+  selection an assistive technology set in the shown text meanwhile stays on its characters, unless the app has put
+  another value in since.
+- A caret move or a selection in an open `CellGrid` cell ends the composition, its text kept as typed, as in the text
+  editor of craft-text. So does an arrow or page key that leaves the cell; a commit the input method still sends no
+  longer goes into the next cell. In a formula an arrow while composing counts the composing text as typed: after `=7`
+  it points at no cell, after `=1+` it does.
+- `EditorInput::EndComposition` is new: the window lost the focus, so an editor keeps the marked text it shows as typed
+  text, and does nothing when it shows none. The text editor of craft-text and the open cell do so; Wayland used to
+  delete the composed text there. An editor of your own that draws composing text handles it too, or the text is lost:
+  no commit follows. An editor that has reported none (neither `EditorState::marked` nor `composing`), as `NotesEditor`
+  and a canvas's editor part that shows no composing text, gets the text as a commit and has nothing to change. A
+  platform that clears the composing text before it reports the lost focus still cancels the composition.
+- A number field with a text of its own for rest (`NumberField::format`) puts text composed as the focus leaves into its
+  number. It used to go into the text for rest, which is no number, and was lost.
+- A `MemoView` with the focus in it runs in the pass in which the window loses the focus.
+- Composing text is no undo step; a composition that rested for a second used to leave one. The text typed just before
+  it is a step of its own. Undo while text is composed in a text or number field takes back that composition alone, and
+  Redo does nothing; neither runs the app's own command.
+- A field that turns read-only while text is composed in it shows its value again, without the composing text, also when
+  the focus has just left it.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
@@ -643,6 +742,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+
+### craft-platform: an app that goes back to the system's mode shows the mode the system has now
+
+- On macOS and Windows `Watcher` reads the system's light or dark mode once a second, and `Watcher::current()` and
+  `SystemReader::read()` answer it. The mode used to come from the window alone, which reports no change while the app
+  fixes it to light or dark: an app that went back to System could show the mode from before.
+- A change that `SystemReader::report_theme` tells still counts at once, and stands until the next read.
 
 ### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
 
@@ -1297,6 +1403,12 @@ an app root value (`RootEnv::values`) it sets:
   `StackDialog::look_key`, the key `DialogHost::key_env` reads, which is the dialog's `key` unless it names another;
   `RecoveryDialog` names `recovery` there, so `key_env("recovery")` still reaches it.
 
+### craft-develop: Light controls for rendered pixels
+
+- New module `image_tone`: Exposure, Contrast, Highlights, Shadows, Whites and Blacks on display-referred sRGB pixels,
+  as an adjustment layer needs them. `ImageCopy` measures the whole image once on a small copy, `ImageTone` resolves the
+  controls against it and changes any part of the image, with the same result however it is cut into tiles.
+
 ### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
 
 #5715 changed some public signatures without saying so. Where the old form can stand beside the new one, it is back,
@@ -1358,6 +1470,24 @@ Breaking (migrate as shown):
 ### craft-video
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+- AV1: `Decoder::decode_first` decodes a chunk up to its first picture, for stills. `Decoder::reset` forgets the stream and
+  keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
+  frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
+  what a frame counts for.
+
+### craft-image-codecs, craft-heif: grid tiles are decoded once
+
+- A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
+  thousands of times no longer takes thousands of decodes.
+- AVIF decodes only the first picture of each item, and the AV1 frames of an image, hidden ones included, may hold
+  eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). An alpha plane has a limit
+  of its own. The coded data of an AVIF grid's distinct tiles may add up to four times the file.
+- The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
+  image's already could. So may the `hvcC` parameter sets of the distinct tiles of any HEIF grid, not counting 4096
+  bytes of each tile's, and what is read of the other properties of an image's items: the strings of `auxC`, `hvcC`
+  properties that a later one replaces, and all of them again for each reference from an auxiliary image. Items that
+  aren't read don't count. A file whose references would take over 268 million steps to look up is refused.
+  `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest that are large enough.
 
 ### craft-ui-contract: UTF-16 text insertion budgets
 
