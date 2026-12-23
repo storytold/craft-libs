@@ -1935,7 +1935,7 @@ impl Component for FontPicker<'_> {
             if wheel.phase == WheelPhase::End {
                 None
             } else if let StepResult::Set(along) =
-                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.env.direction().is_rtl())
+                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.flow.is_rtl())
                 && along != 0.0
             {
                 Some((wheel.phase, along))
@@ -2038,7 +2038,7 @@ impl Component for FontPicker<'_> {
         let family = cx.value().cloned().unwrap_or_default();
         let missing = self.missing_face(&family).is_some();
         let trailing = Self::trailing(name.clone(), missing, cx.env.get());
-        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.env.direction().is_rtl());
+        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.flow.is_rtl());
         if let (true, Some(at)) = (missing, placed.trailing.first()) {
             let color = cx.resolve(&cx.style.warning);
             ui.draw().icon(*at, &IconSpec::svg(IconId::new(WARNING_ICON)).color(color));

@@ -614,7 +614,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 cx.wheel_run(wheel.phase, None);
             } else if !wheel_held
                 && let StepResult::Set(along) =
-                    wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.env.direction().is_rtl())
+                    wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.flow.is_rtl())
                 && along != 0.0
             {
                 let notches = (along.abs().round() as usize, along < 0.0);

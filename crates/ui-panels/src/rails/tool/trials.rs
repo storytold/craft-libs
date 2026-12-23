@@ -489,6 +489,24 @@ fn a_rail_with_a_compact_scope_of_its_own_fills_the_rail_grid_of_that_scope() {
     }
 }
 
+/// A rail with a scope of its own in a compact area counts its columns in that area's sizes, as its buttons are drawn, not
+/// in the root's.
+#[trial]
+fn a_rail_with_its_own_scope_counts_its_columns_in_the_area_around_it() {
+    let mut probe = Fixture::new(|_| {});
+    probe.density(Size::Comfortable).settle();
+    let compact = ThemeScope::new().density(Size::Compact);
+    let width = DockGrid::rail(LABELS.len()).resolved(&StyleCx::with_root_scoped(probe.ctx(), &compact, DockSizes::style)).width(2);
+    let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().theme(compact.clone()).fill().show(ui, |ui, _| {
+            ToolRail::new("Tools", &slots, &0, &last).theme(ThemeScope::new()).show_rail(ui, |_, _| {});
+        });
+    });
+    fixture.density(Size::Comfortable).room(Vec2::new(width, 800.0)).settle();
+    assert_eq!(columns_of(&fixture), 2);
+}
+
 /// A searchable drawer over the Drawing (Move, Brush, Pencil) and Retouching (Eraser, Clone Stamp) groups, with the
 /// clone stamp titled "Klonstempel" as a translation would show it, after typing `query` into its search field.
 fn searched(query: &str) -> Fixture {
