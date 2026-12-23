@@ -21,9 +21,14 @@ pub enum WindowLevel {
     /// a document window stays shown, and stands as an ordinary window under the modal like any palette, so the modal
     /// is not covered. On Windows a palette owned by the window it was opened from ([`WindowSpec::owned`]) stands as an
     /// ordinary window in every state, and Windows keeps it above that window: once the app is inactive it stays shown
-    /// above its owner, behind the activated app's windows. It hides while an OS owner reached through owners or popup
-    /// openers shows a modal, unless the palette stands above that modal. An owned tool palette without a modal of its
-    /// own also hides while a window reached through OS owners or popup openers is minimized.
+    /// above its owner, behind the activated app's windows. While an OS owner shows a modal layer inside its window, the
+    /// palette stays shown and takes no input, and the layer shows above it where they overlap. It hides instead while
+    /// the layer covers it and does not show above it: as the layer fades in and while the app is inactive. It also
+    /// hides when the layer fills its window or a region of it, when the layer's place is unknown, when a newer modal
+    /// shows in another window, and when the OS owner is reached through a popup opener, unless the palette stands above
+    /// that modal. An owned tool
+    /// palette without a modal of its own also hides while a window reached through OS owners or popup openers is
+    /// minimized.
     ///
     /// A palette stands above another window's layers, and does not hide for them, if it or one of its popup openers
     /// holds a modal and that window either holds no modal or opened its top modal in the same frame or earlier. Only
@@ -76,8 +81,8 @@ impl WindowLevel {
     ///
     /// A palette that Windows keeps above its OS owner (`has_os_owner`) stands as an ordinary window in every state: it
     /// stays above its owner, and behind the windows of another app the user activates. Raising a modal's window does
-    /// not put that window above a palette it owns, directly or through other owned windows, so such a palette hides
-    /// while the modal shows (`show_viewport`).
+    /// not put that window above a palette it owns, directly or through other owned windows, so a modal layer over such
+    /// a palette shows in a window above it (`lift_layer`), or the palette hides (`show_viewport`).
     pub(super) fn standing(self, modal_lowers: bool, app: AppState, os: Os, has_os_owner: bool) -> Standing {
         let palette = self == WindowLevel::Palette;
         let lowered = palette && modal_lowers;
@@ -166,9 +171,10 @@ impl WindowSpec {
     /// when a modal blocks it in the active app, and once the app loses or gets back the focus it takes its new level
     /// one frame after its opener's window, so it comes in front of that window as the focus returns. It has no OS owner
     /// unless the caller asks for one ([`owned`](Self::owned)). The layer host asks for one for a layer that takes the
-    /// pointer and stays open while the app is inactive, when the opener has an OS owner too. On Windows a popup without
-    /// a modal of its own hides when its opener is minimized or hidden by minimization. A modal in the opener can keep
-    /// the opener visible.
+    /// pointer and stays open while the app is inactive, when the opener has an OS owner too, and for the window that
+    /// shows a dialog above the palettes on Windows, so a system dialog opened from that dialog comes in front of it. On
+    /// Windows a popup without a modal of its own hides when its opener is minimized or hidden by minimization. A modal
+    /// in the opener can keep the opener visible.
     pub fn popup() -> Self {
         WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, transparent: true, owned: false, ..Self::tool() }
     }
