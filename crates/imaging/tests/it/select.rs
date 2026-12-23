@@ -412,6 +412,19 @@ fn a_fixed_ratio_drag_beside_the_document_selects_nothing() {
     assert_eq!(events, [SelectEvent::Deselect]);
 }
 
+/// A 1 : 1 drag along one axis inside the document, which its ratio leaves with no area, selects the pixel under the
+/// press as before, also with Add or Subtract.
+#[trial]
+fn a_fixed_ratio_drag_along_one_axis_inside_the_document_selects_a_pixel() {
+    let selected = Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0));
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), selected);
+    marquee.tool_mut().tool().constraint(Constraint::Ratio(1.0, 1.0));
+    let events = stroke(&mut marquee, (20.5, 40.5), (60.5, 40.5), NONE, NONE);
+    assert_eq!(events, [commit((20.0, 40.0, 21.0, 41.0), SelectionOperation::New)]);
+    let events = stroke(&mut marquee, (20.5, 40.5), (60.5, 40.5), Mods::SHIFT, Mods::SHIFT);
+    assert_eq!(events, [commit((20.0, 40.0, 21.0, 41.0), SelectionOperation::Add)]);
+}
+
 /// With a selection, the same drag with Add or Subtract reports nothing, so the selection stays.
 #[trial]
 fn a_fixed_ratio_drag_beside_the_document_keeps_the_selection_with_add_or_subtract() {

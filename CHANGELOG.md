@@ -80,8 +80,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `MarqueeTool` holds a Fixed Ratio rectangle inside the document at its ratio, also for a press outside it. Its box used
   to run past the edge, where the app's selection cut it to another ratio. The outline of the drag is the committed box.
-  A drag that leaves it no area, as one beside the document, deselects with New or Intersect and reports nothing with
-  Add or Subtract.
+  A drag that the document's edge leaves with no area, as one beside the document, deselects with New or Intersect and
+  reports nothing with Add or Subtract; a drag inside the document that its ratio leaves with no area (along one axis)
+  selects the pixel under the press, as before.
 - `MarqueeGesture::size_to_inside` is `size_to` for a document that covers a given rectangle.
 
 ### craft-font-marks: the user's font library data, read only

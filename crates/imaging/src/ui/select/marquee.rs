@@ -64,6 +64,10 @@ struct MarqueePress {
     last: Point,
     /// The corners the gesture last gave, once it has begun.
     corners: Option<MarqueeRect>,
+    /// Whether the same drag, not held inside the document, has area: a Fixed Ratio box with none by its ratio (a drag
+    /// along one axis) still selects a pixel, as before; one that only the document's edge left with none selects
+    /// nothing.
+    open: bool,
 }
 
 /// The marquee selection tools (the M group). The app owns one value per canvas, sets the options bar's operation and
@@ -79,8 +83,9 @@ struct MarqueePress {
 /// - A Fixed Ratio rectangle stays inside the document at its ratio, also when the press is outside it; an ellipse
 ///   may run past the edge.
 /// - A release without a drag, or with no area, is a click: [`SelectEvent::Deselect`]. With Fixed Size a click
-///   places the box there. A Fixed Ratio rectangle dragged to no area with Add or Subtract reports nothing, so the
-///   selection stays.
+///   places the box there. A Fixed Ratio rectangle that the document's edge leaves with no area (a drag beside the
+///   document) with Add or Subtract reports nothing, so the selection stays; a drag inside the document that its
+///   ratio leaves with no area (along one axis) still selects the pixel under the press.
 /// - [`MarqueeKind::SingleRow`] and [`MarqueeKind::SingleColumn`] select the pixel row (column) under the pointer
 ///   across the whole document, following the pointer until the release; a click selects too.
 /// - A press inside the selection drags it ([`SelectEvent::DragSelection`], module docs), its bounds snapping; a Cmd
@@ -182,8 +187,8 @@ impl MarqueeTool {
         }
         let corners = press.corners.filter(|_| press.gesture.has_begun())?;
         let (a, b) = (corners.a, corners.b);
-        // A drag with no room inside the document has no area, which rounding out would make a pixel.
-        if self.stays_inside() && (a.x == b.x || a.y == b.y) {
+        // A drag the document's edge left with no room has no area, which rounding out would make a pixel.
+        if self.stays_inside() && press.open && (a.x == b.x || a.y == b.y) {
             return None;
         }
         let mut rect = match self.constraint {
@@ -228,12 +233,14 @@ impl MarqueeTool {
                 false => gesture.size_to(at, space, constraint),
             };
             let mut corners = size_to(&mut press.gesture, at);
+            let mut end = at;
             if space {
                 let by = cx.snap_rect(corners.rect());
                 if by != Vec2::ZERO {
                     // A second Space step by the snap offset moves both corners by it.
                     let shown = MarqueeRect::new(corners.a + by, corners.b + by);
-                    corners = size_to(&mut press.gesture, at + by);
+                    end = at + by;
+                    corners = size_to(&mut press.gesture, end);
                     // A box held at the document's edge moves onto the target at its size; fitting it again would
                     // resize it off the target.
                     if stays_inside && canvas.union(shown.rect()) == canvas {
@@ -242,6 +249,11 @@ impl MarqueeTool {
                 }
             }
             press.corners = Some(corners);
+            if stays_inside {
+                // The gesture is at `end` already: following it again without Space only reads the box back.
+                let free = press.gesture.size_to(end, false, constraint).rect();
+                press.open = free.width() > 0.0 && free.height() > 0.0;
+            }
         }
     }
 
@@ -362,6 +374,7 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
             size: [size.width, size.height],
             last: at,
             corners: None,
+            open: false,
         });
         // A Fixed Size box shows at the press, so a click places it.
         if matches!(tool.constraint, Constraint::Size(..)) && !tool.kind.is_line() {
@@ -395,8 +408,9 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
     }
 
     /// Commits: `Commit { shape, operation }` for a rectangle or ellipse with area, `Deselect` for a click or a drag
-    /// with no area (nothing for a Fixed Ratio rectangle's such drag with Add or Subtract), the drag's `Commit` for a
-    /// selection drag (a line marquee's drag that did not move selects its line instead).
+    /// with no area (nothing for a Fixed Ratio rectangle's drag that the document's edge leaves with none, with Add or
+    /// Subtract), the drag's `Commit` for a selection drag (a line marquee's drag that did not move selects its line
+    /// instead).
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let tool = &mut *self.tool;
         let Some(place) = Place::of(cx) else { return };
