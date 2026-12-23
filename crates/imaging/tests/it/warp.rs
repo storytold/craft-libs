@@ -686,10 +686,11 @@ fn the_listed_grids_keep_their_sizes_and_other_meshes_read_custom() {
 }
 
 /// The open style list over `styles`: each row's name, whether a separator stands above it, and whether an icon stands
-/// before its name.
+/// before its name. The select reads a style that no row has: the chosen row's check mark would stand before its name
+/// like an icon and hide a missing one.
 fn style_list(styles: Vec<WarpStyleEntry>, on_type: bool) -> Vec<(String, bool, bool)> {
     let mut fixture = Fixture::new(move |ui| {
-        let fields = WarpFields::new(&styles, WarpFieldValues::new("arc"));
+        let fields = WarpFields::new(&styles, WarpFieldValues::new("unlisted"));
         let _ = if on_type { fields.on_type() } else { fields }.show(ui);
     });
     fixture.settle();
@@ -706,7 +707,7 @@ fn style_list(styles: Vec<WarpStyleEntry>, on_type: bool) -> Vec<(String, bool, 
     rows.into_iter()
         .map(|(name, row)| {
             let label = texts.iter().find(|run| run.text == name && row.contains_rect(run.rect)).expect("the row shows its name").rect;
-            // The chosen row's check mark also stands before the name, in a column of its own at the row's start.
+            // No style is chosen (the fixture's style is in no row), so no check mark stands before a name: a shape there is an icon.
             let icon = shapes
                 .iter()
                 .any(|shape| row.contains_rect(*shape) && shape.right() <= label.left() && label.left() - shape.right() < label.height());

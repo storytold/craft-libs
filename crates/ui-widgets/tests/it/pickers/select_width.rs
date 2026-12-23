@@ -78,7 +78,7 @@ fn a_content_sized_select_fits_its_widest_entry() {
 }
 
 /// A select sized to its content has room for the picked entry's icon beside the widest entry's whole name. A field has
-/// it whichever entry is picked.
+/// it whichever entry is picked, with or without an icon of its own.
 #[trial]
 fn a_content_sized_select_fits_its_widest_entry_with_its_icon() {
     let icon = craft_ui::primitives::IconSpec::disc;
@@ -87,7 +87,9 @@ fn a_content_sized_select_fits_its_widest_entry_with_its_icon() {
         let seen = rects.clone();
         let mut fixture = Fixture::new(move |ui| {
             let plain = [Entry::new(0u8, "One"), Entry::new(1u8, "Twelve and more")];
-            let with_icons = plain.clone().map(|entry| entry.icon(icon()));
+            // Only the widest entry has an icon, so the short pick shows none: a box sized by the picked entry's icon alone
+            // would be narrower there.
+            let with_icons = [Entry::new(0u8, "One"), Entry::new(1u8, "Twelve and more").icon(icon())];
             let show = |ui: &mut egui::Ui, name: &'static str, entries: &[Entry<u8>], held: u8| {
                 Select::new(name, Bind::given(held), entries).look(look).sizing(Sizing::Content).show(ui).response.rect
             };
