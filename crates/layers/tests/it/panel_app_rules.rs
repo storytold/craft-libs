@@ -4,7 +4,7 @@ use craft_behavior::SelectionChange;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::options::{LayersOptions, LayersSettings};
-use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel, RenameOn};
+use craft_layers::ui::panel::{CellMenu, LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel, RenameOn};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo};
 use craft_ui::contract::{Bind, DragScope, Entry, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::list::ThumbSize;
@@ -530,5 +530,42 @@ fn the_keys_stay_on_the_selection_after_a_middle_click_on_a_thumbnail() {
         fixture.key(Key::Delete, Modifiers::NONE).idle(3);
         let deleted = events.borrow().iter().find_map(|event| if let LayersEvent::Delete(rows) = event { Some(rows.clone()) } else { None });
         assert_eq!(deleted, Some(vec![LayerRowKey::Layer(if primary_only { a } else { e })]));
+    }
+}
+
+/// `CellMenu::Row` opens the row's menu from the eye and the lock as from the name, with the same selection rule; without
+/// a row menu nothing opens. By default the eye has the panel's own menu and the lock none.
+#[trial]
+fn a_right_click_on_an_eye_or_lock_opens_the_menu_the_app_picked() {
+    for (menu, column, has_row_menu, opens) in [
+        (CellMenu::Shared, "Visibility", true, Some("Hide this layer")),
+        (CellMenu::Shared, "Lock", true, None),
+        (CellMenu::Row, "Visibility", true, Some("Menu of e")),
+        (CellMenu::Row, "Lock", true, Some("Menu of e")),
+        (CellMenu::Row, "Visibility", false, None),
+        (CellMenu::Row, "Lock", false, None),
+    ] {
+        for primary_only in [true, false] {
+            let (mut tree, [_, a, .., e]) = groups();
+            select(&mut tree, &[a]);
+            let (mut fixture, events) = rig(tree, move |panel| {
+                let panel = panel.lock_column(true).cell_menu(menu).primary_picks(primary_only);
+                if !has_row_menu {
+                    return panel;
+                }
+                panel.row_menu(move |target| {
+                    let on_e = target.row.as_ref().is_some_and(|row| *row.layer() == e);
+                    vec![MenuRow::Entry(Entry::new(String::from("menu"), if on_e { "Menu of e" } else { "Menu of another row" }))]
+                })
+            });
+            let at = fixture.by_label(&format!("{column} e")).expect("the cell has a node").rect.center();
+            fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(3);
+            for label in ["Hide this layer", "Menu of e", "Menu of another row"] {
+                assert_eq!(fixture.by_label(label).is_some(), opens == Some(label), "{menu:?}, {column}, row menu {has_row_menu}: {label}");
+            }
+            let selects = events.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_)));
+            assert_eq!(selects, menu == CellMenu::Row && !primary_only, "{menu:?}, {column}: selects");
+            assert!(!events.borrow().iter().any(|event| matches!(event, LayersEvent::Toggle(_))), "a right-click flips no cell");
+        }
     }
 }

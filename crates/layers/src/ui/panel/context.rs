@@ -8,7 +8,7 @@ use egui::Id;
 use craft_theme::LabelColor;
 
 use super::events::LayerPosition;
-use super::{EyeAlt, LayerRowLook, LayersPanelWords, RenameOn, TrailingFit};
+use super::{CellMenu, EyeAlt, LayerRowLook, LayersPanelWords, RenameOn, TrailingFit};
 use crate::ui::options::LayersOptions;
 use crate::ui::thumbs::LayerThumb;
 use crate::ui::tree::{LayerInfo, LayerRowKey, LayerSelection, LayerTree};
@@ -160,6 +160,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) drag_copies: bool,
     /// Only a primary press selects; a right-click leaves the selection.
     pub(super) primary_picks: bool,
+    /// Which menu a right-click on an eye or a lock opens.
+    pub(super) cell_menu: CellMenu,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.

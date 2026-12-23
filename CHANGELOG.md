@@ -27,6 +27,7 @@ Each is off, or as before, unless the app sets it.
   `LayerInfo::name_optional` lets an emptied field take the name off.
 - `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is, also for the keys
   pressed afterwards. `List::menu_moves_lead(false)` does the latter for any list.
+- `cell_menu(CellMenu::Row)`: a right-click on an eye or a lock opens the row's menu.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
