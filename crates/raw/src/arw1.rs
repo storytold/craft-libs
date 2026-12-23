@@ -33,6 +33,10 @@ fn read_mri(bytes: &[u8]) -> Result<Sensor> {
             b"\0PRD" if block.len() >= 24 => {
                 let word = |i| usize::from(u16::from_le_bytes([block[i], block[i + 1]]));
                 let (sensor_height, sensor_width, image_height, image_width) = (word(8), word(10), word(12), word(14));
+                // The DSLR-A100 records at most 3880 × 2608 samples in PRD, plus one coded column.
+                if sensor_width > 3880 || sensor_height > 2608 {
+                    return Err(RawError::Limit("A100 sensor dimensions"));
+                }
                 if image_width == 0 || image_height == 0 || image_width > sensor_width || image_height > sensor_height || sensor_height % 2 != 0 {
                     return Err(corrupt("invalid sensor dimensions"));
                 }
