@@ -101,9 +101,12 @@ impl Snap {
         self.rounded(snapped)
     }
 
-    /// `point` with each coordinate snapped by [`apply_at`](Self::apply_at), each from where the other one was.
+    /// `point` with each coordinate snapped by [`apply_at`](Self::apply_at): x from where y was, then y from where the
+    /// snapped x is, as [`point`](Self::point) does, so a point near the corner where two limited guides cross lands on
+    /// it.
     pub fn apply_point(&self, point: Point, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> Point {
-        Point::new(self.apply_at(Axis::Y, point.x, (point.y, point.y), mods, kinds), self.apply_at(Axis::X, point.y, (point.x, point.x), mods, kinds))
+        let x = self.apply_at(Axis::Y, point.x, (point.y, point.y), mods, kinds);
+        Point::new(x, self.apply_at(Axis::X, point.y, (x, x), mods, kinds))
     }
 
     /// `point` snapped on both axes to the targets of `gesture.kinds`, with the lines to draw; the input and no lines

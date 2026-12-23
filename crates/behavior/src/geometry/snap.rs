@@ -117,10 +117,10 @@ impl SnapTarget {
     /// This target pulling only what lies at least partly within `extent` along its line, or touches its end: a guide
     /// drawn across one page or board only. Unlike [`span`](Self::span) it also holds with
     /// [`SnapTargets::reach_past_spans`] and shapes no smart guide. A query that gives no extent (a dragged guide) is
-    /// not limited.
+    /// not limited. The ends of `extent` may be given in either order.
     #[must_use]
     pub const fn pulls_within(mut self, extent: (f64, f64)) -> Self {
-        self.pull_extent = Some(extent);
+        self.pull_extent = Some((extent.0.min(extent.1), extent.0.max(extent.1)));
         self
     }
 
@@ -588,7 +588,8 @@ impl SnapTargets {
 
     /// [`nearest_of`](Self::nearest_of) that also takes the query's extent `across` the other axis: a target with a
     /// span catches only a point or box overlapping that span there; without `across`, or for a target without a
-    /// span, it is `nearest_of`.
+    /// span, it is `nearest_of`. A target's [`pull_extent`](SnapTarget::pull_extent) limits the query too, whenever
+    /// `across` is given, with or without a span.
     pub fn nearest_within(&self, along: Axis, value: f64, across: Option<(f64, f64)>, tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
         self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, across, self.past_spans))
     }
