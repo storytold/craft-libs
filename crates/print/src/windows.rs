@@ -121,7 +121,7 @@ fn media_options_named(name: &str) -> Vec<PageMediaSize> {
 }
 
 /// The driver's papers as they are offered ([`ticket::offered_papers`]): its own custom size only
-/// as its default ticket chooses it, at the size that ticket sets. The default ticket is asked for
+/// as the user's default ticket chooses it, at the size that ticket sets. That ticket is asked for
 /// only when the driver has such a paper.
 fn offered_medias(device: &PrinterDevice, medias: impl IntoIterator<Item = PageMediaSize>) -> Vec<PageMediaSize> {
     let medias: Vec<PageMediaSize> = medias.into_iter().collect();
@@ -311,7 +311,7 @@ fn default_media_key(device: &PrinterDevice) -> Option<String> {
     ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?.map(|(_, local)| local)
 }
 
-/// The ticket the driver gives a new job: the printer's defaults, complete.
+/// The ticket the driver gives a new job: the printer's defaults (Printing Defaults), complete.
 fn default_ticket(device: &PrinterDevice) -> Option<PrintTicket> {
     let _provider = print_ticket_provider();
     // The builder closes its provider when it is dropped, before the guard.
@@ -320,10 +320,17 @@ fn default_ticket(device: &PrinterDevice) -> Option<PrintTicket> {
     builder.build().ok()
 }
 
-/// The paper [`default_ticket`] chooses, with the parameters the ticket sets for it, so a custom
-/// size reads at the size it is set to.
+/// The paper the user's own settings choose (Printing Preferences, else the printer's defaults),
+/// with the parameters their ticket sets for it, so a custom size reads at the size it is set to.
+/// [`default_ticket`] has only the printer's defaults, which can hold another paper; it stands in
+/// when the user's settings can't be read.
 fn default_media(device: &PrinterDevice) -> Option<PageMediaSize> {
-    let ticket = default_ticket(device)?;
+    let preferred = {
+        let _provider = print_ticket_provider();
+        PrintTicket::user_default(device).ok()
+    };
+    // Outside the block above: `default_ticket` takes the provider itself.
+    let ticket = preferred.or_else(|| default_ticket(device))?;
     let document = PrintTicketDocument::parse_from_bytes(ticket.get_xml()).ok()?;
     let feature = document.features.into_iter().find(|f| f.name.local_name == "PageMediaSize" && f.name.namespace_ref() == Some(NS_PSK))?;
     let option = feature.options.into_iter().next()?;
