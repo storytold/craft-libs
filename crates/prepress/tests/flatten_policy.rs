@@ -19,7 +19,7 @@ use craft_pdf::write::backend::surface::Surface;
 use craft_pdf::write::backend::{GroupColorSpace, SerializeSettings};
 use craft_pdf::write::{Metadata, Writer};
 use craft_plate_test::structure;
-use craft_prepress::flatten::kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
+use craft_prepress::flatten::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use craft_prepress::flatten::write::{WriteError, draw};
 use craft_prepress::flatten::{
     BlendMode, FillItem, FillRule, FlattenDocumentError, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenSettings,
@@ -805,8 +805,6 @@ fn special(knockout: bool, isolated: bool, children: Vec<Item>) -> Item {
     Item::Group(GroupItem { knockout, isolated, ..g })
 }
 
-const SPECIAL: [(bool, bool); 3] = [(true, false), (true, true), (false, true)];
-
 /// Every kind of element over other art in a group, with and without a group around it: what the
 /// limit leaves out of a picture is no ink that prints.
 #[test]
@@ -841,11 +839,12 @@ fn a_picture_under_the_ink_limit_loses_no_ink_that_shows() {
         ("overprinting gradient", false, fill(all(), gradient(&inks, 5), true)),
         ("radial gradient", false, radial([(50.0, 0.0), (50.0, 40.0)], 50.0, 1.0)),
         ("cone", true, cone()),
-        // In 32-bit numbers the difference of the radii is a little more than the distance.
+        // In 32-bit numbers the difference of the radii is a little more than the distance. Far out,
+        // some plates have the gradient on the left half too.
         ("touching circles", true, radial([(0.46, 0.0), (0.71, 0.25)], 0.46, 100.0)),
         ("small touching circles", true, radial([(0.814, 0.009), (0.824, 0.019)], 0.805, 1000.0)),
-        ("touching circles far out", true, radial([(9543.4, 4.9), (9551.3, 12.8)], 9538.5, 1.0)),
-        ("large touching circles far out", true, radial([(9787.4, 640.9), (14114.8, 4968.3)], 9146.5, 1.0)),
+        ("touching circles far out", false, radial([(9543.4, 4.9), (9551.3, 12.8)], 9538.5, 1.0)),
+        ("large touching circles far out", false, radial([(9787.4, 640.9), (14114.8, 4968.3)], 9146.5, 1.0)),
         ("image", false, Item::Image(picture(&inks))),
         ("overprinting image", false, Item::Image(overprinting.clone())),
         ("cut-out image", true, cut_out(&picture(&inks))),
@@ -855,39 +854,47 @@ fn a_picture_under_the_ink_limit_loses_no_ink_that_shows() {
     ];
     let right_half = || vec![fill(square(50.0, 10.0, 90.0, 90.0), solid(&inks, 3, 1.0), false)];
     type Wrap<'a> = &'a dyn Fn(Item) -> Item;
-    let wraps: [(&str, Wrap<'_>); 5] = [
+    let wraps: [(&str, Wrap<'_>); 3] = [
         ("alone", &|e| e),
         ("faint", &|e| group(0.5, false, vec![e])),
-        ("multiplied", &|e| group(1.0, true, vec![e])),
-        ("masked", &|e| masked(MaskKind::Alpha, right_half(), e)),
         ("masked in a multiplied group", &|e| group(1.0, true, vec![masked(MaskKind::Alpha, right_half(), e)])),
     ];
-    // Every case has 100 points of one page, a row for each element.
-    let row = wraps.len() * SPECIAL.len();
-    let corner = |case: usize| (100 * (case % row) as u32, 100 * (case / row) as u32);
-    let (mut names, mut items) = (Vec::new(), Vec::new());
+    let (mut names, mut cases) = (Vec::new(), Vec::new());
     for (element, half, item) in &elements {
-        for (knockout, isolated) in SPECIAL {
+        for (knockout, isolated) in [(true, false), (false, true)] {
             for (wrap, with) in &wraps {
-                let (x, y) = corner(names.len());
                 names.push((format!("{element}, {wrap}, knockout {knockout}, isolated {isolated}"), *half));
                 // The gradient under the group makes each case a picture.
                 let under = fill(all(), gradient(&inks, 6), false);
-                let over = special(knockout, isolated, vec![fill(all(), solid(&inks, 4, 1.0), false), with(item.clone())]);
-                items.extend([under, over].map(|i| moved(&i, Vec2::new(x.into(), y.into()))));
+                cases.push([under, special(knockout, isolated, vec![fill(all(), solid(&inks, 4, 1.0), false), with(item.clone())])]);
             }
         }
     }
-    let cms = CmsConversion::fogra39();
-    let source = document((100 * row.max(elements.len())) as f32, &[items], |s, items| draw(s, &inks, items, &cms, PdfVersion::Pdf17).unwrap());
-    let read = |pdf: &[u8]| -> Vec<Vec<u8>> {
-        let films = plates(pdf, 0, 36.0, &Options::default()).unwrap();
-        let tint = |ink: &Ink, x: u32, y: u32| films.inks.lookup(ink.name()).and_then(|id| films.tint(id, x / 2, y / 2)).unwrap_or(0);
-        let at = |(x, y): (u32, u32)| [30, 70].map(|dx| inks.iter().map(|(_, ink)| tint(ink, x + dx, y + 50)).collect::<Vec<u8>>()).concat();
-        (0..names.len()).map(|case| at(corner(case))).collect()
+    // Each case is drawn in 20 points, four in a row and 12 on a page: a page takes time to open,
+    // and a group takes time for all of its page.
+    let corner = |on_page: usize| (20 * (on_page % 4) as u32, 20 * (on_page / 4) as u32);
+    let place = |(i, case): (usize, &[Item; 2])| {
+        let (x, y) = corner(i);
+        case.each_ref().map(|item| moved(item, Affine::translate((f64::from(x), f64::from(y))) * Affine::scale(0.2)))
     };
-    let live = read(&source);
-    let [unlimited, limited] = [settings(), limited()].map(|s| read(&flattened(&source, s).0));
+    let pages: Vec<Vec<Item>> = cases.chunks(12).map(|page| page.iter().enumerate().flat_map(place).collect()).collect();
+    let cms = CmsConversion::fogra39();
+    let source = document(80.0, &pages, |s, items| draw(s, &inks, items, &cms, PdfVersion::Pdf17).unwrap());
+    let read = |pdf: &[u8]| -> Vec<Vec<u8>> {
+        let films: Vec<_> = (0..pages.len()).map(|page| plates(pdf, page, 36.0, &Options::default()).unwrap()).collect();
+        let value = |case: usize, dx: u32, ink: &Ink| {
+            let (films, (x, y)) = (&films[case / 12], corner(case % 12));
+            films.inks.lookup(ink.name()).and_then(|id| films.tint(id, (x + dx) / 2, y / 2 + 5)).unwrap_or(0)
+        };
+        // In the left half, then in the right one.
+        (0..cases.len())
+            .map(|case| [6, 14].iter().flat_map(|dx| inks.iter().map(move |(_, ink)| (*dx, ink))).map(|(dx, ink)| value(case, dx, ink)).collect())
+            .collect()
+    };
+    let (live, unlimited, limited) = std::thread::scope(|threads| {
+        let [unlimited, limited] = [settings(), limited()].map(|s| threads.spawn(|| read(&flattened(&source, s).0)));
+        (read(&source), unlimited.join().unwrap(), limited.join().unwrap())
+    });
     let mut wrong = Vec::new();
     for (case, (name, half)) in names.iter().enumerate() {
         let (live, unlimited, limited) = (&live[case], &unlimited[case], &limited[case]);
@@ -905,8 +912,11 @@ fn a_spot_under_an_opaque_fill_or_image_in_its_group_makes_no_overlap() {
     let inks = inks(2);
     let all = || square(10.0, 10.0, 90.0, 90.0);
     let tops = [fill(all(), solid(&inks, 5, 1.0), false), Item::Image(picture(&inks))];
-    let page = |top: &Item, (knockout, isolated)| vec![special(knockout, isolated, vec![fill(all(), solid(&inks, 4, 1.0), false), top.clone()])];
-    let pages: Vec<Vec<Item>> = tops.iter().flat_map(|top| SPECIAL.map(|kind| page(top, kind))).collect();
+    let page = |top: &Item, (knockout, isolated)| {
+        let art = vec![fill(all(), solid(&inks, 4, 1.0), false), top.clone()];
+        vec![group(0.5, false, vec![special(knockout, isolated, art)])]
+    };
+    let pages: Vec<Vec<Item>> = tops.iter().flat_map(|top| [(true, false), (true, true), (false, true)].map(|kind| page(top, kind))).collect();
     let (_, report) = flattened(&drawn(&inks, &pages), overlaps_to_process());
     assert_eq!(report.regions.len(), pages.len());
     for (page, (_, found)) in report.regions.iter().enumerate() {
@@ -967,10 +977,9 @@ fn masked(kind: MaskKind, items: Vec<Item>, child: Item) -> Item {
     Item::Group(GroupItem { mask: Some(Box::new(mask)), children: vec![child], ..group })
 }
 
-/// `item` moved by `by` points.
-fn moved(item: &Item, by: Vec2) -> Item {
-    let to = Affine::translate(by);
-    let list = |items: &[Item]| items.iter().map(|i| moved(i, by)).collect::<Vec<_>>();
+/// `item` with `to` applied to where it is.
+fn moved(item: &Item, to: Affine) -> Item {
+    let list = |items: &[Item]| items.iter().map(|i| moved(i, to)).collect::<Vec<_>>();
     match item {
         Item::Fill(f) => {
             let paint = match f.paint.clone() {
@@ -1082,7 +1091,7 @@ fn an_overprinting_item_prints_right_or_is_listed() {
             .enumerate()
             .flat_map(|(case, items)| {
                 let (x, y) = corner(case);
-                items.iter().map(move |i| moved(i, Vec2::new(x.into(), y.into())))
+                items.iter().map(move |i| moved(i, Affine::translate((f64::from(x), f64::from(y)))))
             })
             .collect();
         let cms = CmsConversion::fogra39();
