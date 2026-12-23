@@ -664,14 +664,19 @@ impl<T> Open<T> {
 
     /// Whether a long hold starts the target's drag: only where a release within slop is no click that the target acts
     /// on, so a slow click stays a click. A primary press on a target that clicks starts one when its press sets the
-    /// value (the release ends that gesture) or the target asks for it (`Sense::HOLD_DRAGS`). A secondary press is
-    /// always a context click, and a middle press is a click where the target senses `Sense::MIDDLE_CLICK`.
+    /// value (the release ends that gesture) or the target asks for it (`Sense::HOLD_DRAGS`), unless it is the second
+    /// press of a double click. A secondary press is always a context click, and a middle press is a click where the
+    /// target senses `Sense::MIDDLE_CLICK`.
     fn drags_on_hold(&self) -> bool {
         self.sense.contains(Sense::DRAG)
             && match self.start.button {
                 PointerButton::Secondary => false,
                 PointerButton::Middle => !self.sense.contains(Sense::MIDDLE_CLICK),
-                _ => !self.sense.contains(Sense::CLICK) || self.sense.intersects(Sense::SETS_ON_PRESS | Sense::HOLD_DRAGS),
+                _ => {
+                    !self.sense.contains(Sense::CLICK)
+                        || self.sense.contains(Sense::SETS_ON_PRESS)
+                        || (self.sense.contains(Sense::HOLD_DRAGS) && self.start.clicks < 2)
+                }
             }
     }
 
@@ -1220,12 +1225,12 @@ mod tests {
     #[test]
     fn a_long_hold_starts_a_drag_only_where_no_click_is_lost() {
         let near = pos2(SLOP / 2.0, 0.0);
-        let run = |sense: Sense, button: PointerButton, wait: f64| {
+        let run = |sense: Sense, button: PointerButton, count: u32, wait: f64| {
             let mut machine = PressMachine::new();
             let mut timed = |events: &[PointerEvent], time: f64| {
                 machine.step(PassInput::new(events, SLOP, near, true).time(time), |_, _| Some(PressPick::new(1u8, sense)))
             };
-            timed(&[PointerEvent::pressed_by(button, pos2(0.0, 0.0), 1.0, 1)], 1.0);
+            timed(&[PointerEvent::pressed_by(button, pos2(0.0, 0.0), 1.0, count)], 1.0);
             let held = timed(&[PointerEvent::moved(near, None)], 1.0 + wait).phase;
             let up = timed(&[PointerEvent::released_by(button, near)], 1.0 + wait);
             let drags = match held {
@@ -1257,8 +1262,13 @@ mod tests {
             (drag, middle, true, false),
         ];
         for (sense, button, drags, clicks) in cases {
-            assert_eq!(run(sense, button, MAX_CLICK_TIME / 2.0), (false, clicks), "a short press: {sense:?} {button:?}");
-            assert_eq!(run(sense, button, MAX_CLICK_TIME * 2.0), (drags, clicks && !drags), "a long press: {sense:?} {button:?}");
+            for count in [1, 2] {
+                // The second press of a double click stays a click on a part that asks for the hold.
+                let drags = drags && !(count == 2 && sense.contains(Sense::HOLD_DRAGS));
+                let case = format!("{sense:?} {button:?}, press {count}");
+                assert_eq!(run(sense, button, count, MAX_CLICK_TIME / 2.0), (false, clicks), "a short press: {case}");
+                assert_eq!(run(sense, button, count, MAX_CLICK_TIME * 2.0), (drags, clicks && !drags), "a long press: {case}");
+            }
         }
     }
 

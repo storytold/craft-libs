@@ -203,8 +203,6 @@ impl Component for RotateView<'_> {
             return;
         }
         match press.phase {
-            // The second press of a double click has reset the view; held long or moved, it turns nothing.
-            phase if phase.start().is_some_and(|start| start.clicks >= 2) => {}
             PressPhase::DragStart { pos, .. } => {
                 cx.begin();
                 cx.propose(angle(pos, snap));

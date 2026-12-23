@@ -76,8 +76,8 @@ bitflags! {
         /// With `CLICK | DRAG`: a primary press held within slop past `press::MAX_CLICK_TIME` starts the drag, so a slow
         /// movement smaller than slop still moves the value, and its release is no click. For a value part whose click
         /// changes nothing (a relative knob). A part that senses no `CLICK`, or senses `SETS_ON_PRESS`, does this without
-        /// the bit; on every other part a press within slop stays a click however long it is held. A part with the bit
-        /// reads a double click from its press (`PressState::double_pressed`) and reads no other click on its release.
+        /// the bit; on every other part a press within slop stays a click however long it is held. The second press of a
+        /// double click stays a click with the bit too, so a held one drags nothing until it leaves slop.
         const HOLD_DRAGS = 8388608;
     }
 }

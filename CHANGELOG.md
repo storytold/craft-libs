@@ -18,10 +18,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   handles, the line of a gradient, blur pin handles, tone zones, equaliser nodes, and in a timeline the gain and fade
   handles, line keys and bends, waveform grips and strokes, the work area bar, a transition in its own lane and the
   Hand tool. The bars of a step lane and a waveform's playhead, which the press sets, follow a slow small drag too; over
-  a waveform with a drag source the playhead stays where the press set it. An app's own part that senses `CLICK | DRAG`, and whose click changes nothing, adds
-  `HOLD_DRAGS` for that.
-- A double click resets a tone zone or a waveform grip on its second press, not on the release. That press drags
-  nothing on a waveform grip, and nothing on `RotateView`, which it resets too.
+  a waveform with a drag source the playhead stays where the press set it. An app's own part that senses
+  `CLICK | DRAG`, and whose click changes nothing, adds `HOLD_DRAGS` for that.
+- The second press of a double click stays a click on a part with `HOLD_DRAGS`, however long it is held.
 - `testing::Fixture::drag_slowly_at` presses, holds past the longest click, moves and releases.
 
 ### craft-audio: a key, pad or clip slot releases what it struck
