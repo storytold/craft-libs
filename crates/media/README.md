@@ -478,9 +478,11 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   without reading anything, and `MkvFile::index_span(src, &span)` reads one span and gives the
   samples the full index has there, for every track, with `Sample::cluster` counted from the span's
   first Cluster. `CueSpan::pts` finds the span of a time; the frame shown then can be stored in the
-  span after it (open GOPs). When the Cues are missing or wrong, or the span is damaged, either call
-  gives an error other than `Error::Io`, and the full index should be used. A long gap in the Cues
-  is a long span: compare `end - start` with what the caller is willing to read.
+  span after it (open GOPs). When the Cues are missing or wrong, the Segment's size is unknown, an
+  Info element among the Clusters was not read, or the span is damaged, one of the calls gives an
+  error other than `Error::Io`, and the full index should be used. Only the span itself is checked:
+  damage before it is found by the spans before it. A long gap in the Cues is a long span: compare
+  `end - start` with what the caller is willing to read.
 - **Timestamps:** Matroska ticks are `TimestampScale` ns (usually 1 ms); `Track::timebase` is that
   as a reduced fraction of a second. `pts` is in ticks, `pts_ns` in exact nanoseconds. `CodecDelay`
   is subtracted (RFC 9559), as FFmpeg does, so Opus and Vorbis priming gives negative pts. Laced
@@ -498,8 +500,9 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   of the element set (a Cluster's `Timestamp` then stays 0, as when it has none).
 - **Limits:** indexing stops with `Error::TooLarge` past 2²⁶ frames in the file, past one frame
   per file byte (each frame counts its stored size, and at least one byte), or past 2¹⁶
-  TrackEntries. Level-1 elements read at most the file's length in all, so SeekHead entries that
-  point into one another are skipped with a warning.
+  TrackEntries. `index_span` applies the frame limits to each call, so a caller that keeps the
+  tables of many spans limits their total itself. Level-1 elements read at most the file's length
+  in all, so SeekHead entries that point into one another are skipped with a warning.
 - **Seeking** (`Demuxer::seek(track, time_ns)`): uses the sample index when present, otherwise Cues
   (refined by scanning the cued cluster for the exact keyframe), otherwise builds the index by
   scanning all clusters. `Demuxer::keyframe_index(track)` returns the keyframe list.
