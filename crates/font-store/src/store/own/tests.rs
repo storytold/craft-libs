@@ -682,8 +682,41 @@ fn copies_for_every_program_follow_the_users_update_and_wait_for_an_agents() {
     assert!(matches!(agent.remove_family(SOURCE, "My Sans"), Err(Error::NotAllowed)));
     f.assert_holds(&third, &[]);
 
+    // The copy also goes with the last style, whichever it is.
+    let bold = agent.install_own_family(APP, &[&font("My Sans", "Bold", 700)]).unwrap();
+    assert!(agent.has_copies_for_removal(SOURCE, "My Sans", Some(&names(&bold))).unwrap());
+    assert!(matches!(agent.remove_files(SOURCE, "My Sans", &names(&bold)), Err(Error::NotAllowed)));
+    f.assert_holds(&bold, &[]);
+
     f.store.remove_family(SOURCE, "My Sans").unwrap();
     assert!(!second[0].exists() && f.store.available_files(SOURCE, "My Sans").is_empty());
+}
+
+#[test]
+fn a_removal_that_cant_go_back_keeps_the_files_and_names_their_folder() {
+    let mut f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    let bytes = std::fs::read(f.folder(&family).join(&family.files[0].name)).unwrap();
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    // A folder where the copy goes while it is deleted.
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::create_dir_all(aside.join("in the way")).unwrap();
+    // The manifest is saved without the family, then can't be saved again.
+    let (manifest, saves) = (f.store.dir.join(super::super::MANIFEST), AtomicUsize::new(0));
+    f.store.before_write = Some(Box::new(move |path| {
+        if path == manifest && saves.fetch_add(1, Ordering::Relaxed) == 1 {
+            std::fs::rename(path, path.with_extension("saved")).unwrap();
+            std::fs::create_dir(path).unwrap();
+        }
+    }));
+    let Err(Error::Io { what, .. }) = f.store.remove_family(SOURCE, "My Sans") else { panic!("not refused") };
+    let removing = f.store.dir.join(super::super::REMOVING);
+    let stages = entries(&removing);
+    assert_eq!(stages.len(), 1);
+    let kept = removing.join(&stages[0]);
+    assert!(what.contains(kept.to_str().unwrap()), "{what}");
+    assert_eq!(std::fs::read(kept.join(&family.files[0].name)).unwrap(), bytes);
+    assert!(copy.is_file());
 }
 
 #[test]

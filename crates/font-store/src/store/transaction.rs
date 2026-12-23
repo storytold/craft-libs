@@ -95,6 +95,10 @@ impl FontStore {
         if !taken.kept {
             return result.map_err(|error| self.put_removal_back(stage, taken, error));
         }
+        if result.is_err() {
+            stage.keep_for_recovery();
+            return result;
+        }
         // Committed removals can be swept like install stages if cleanup is interrupted.
         if let Ok(cleanup) = Stage::new(&self.dir) {
             let removed = cleanup.dir.join("removal");
@@ -110,8 +114,8 @@ impl FontStore {
 
     /// Records the removal of the files in `taken`: an agent's ledger first, then the manifest,
     /// then the user's withdrawal of the copies in the OS user font folder. `taken` is kept once
-    /// the manifest on disk no longer lists the files, and otherwise goes back with
-    /// [`FontStore::put_removal_back`].
+    /// the manifest on disk no longer lists the files, also when the withdrawal failed and the
+    /// earlier manifest can't be saved. Otherwise it goes back with [`FontStore::put_removal_back`].
     pub(super) fn record_removal(&self, stage: &Stage, taken: &mut TakenOut<'_>, removal: &Removal<'_>) -> Result<(), Error> {
         let Removal { manifest, source, name, copies } = *removal;
         let before = self.read_manifest();
@@ -125,10 +129,16 @@ impl FontStore {
             taken.ledger = Some(backup);
         }
         self.write_manifest(manifest)?;
-        let withdrawn = self.withdraw_for_removal(source, name, copies);
-        // A manifest that can't be put back lists the files as removed, so they stay out.
-        taken.kept = withdrawn.is_ok() || self.write_manifest(&before).is_err();
-        withdrawn
+        let Err(error) = self.withdraw_for_removal(source, name, copies) else {
+            taken.kept = true;
+            return Ok(());
+        };
+        if let Err(restore) = self.write_manifest(&before) {
+            // The manifest lists the files as removed, so they stay out, in the stage.
+            taken.kept = true;
+            return Err(kept_in(stage, &error, "restoring manifest.json", std::io::Error::other(restore)));
+        }
+        Err(error)
     }
 
     /// After a removal failed with `error`: puts back what it took out and the ledger it replaced,
@@ -147,9 +157,9 @@ impl FontStore {
             self.clear_ledger_cache();
         }
         let Some((what, restore)) = failed else { return error };
-        let context = format!("Font removal failed ({error}). Backups are kept for recovery in {}. Failed while {what}", stage.dir.display());
+        let error = kept_in(&stage, &error, &what, restore);
         stage.keep_for_recovery();
-        io(context)(restore)
+        error
     }
 
     pub(crate) fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
@@ -350,6 +360,12 @@ impl Drop for Stage {
             }
         }
     }
+}
+
+/// The error of a removal that failed with `error`, and whose files stay in `stage` because
+/// `what` failed with `restore`.
+fn kept_in(stage: &Stage, error: &Error, what: &str, restore: std::io::Error) -> Error {
+    io(format!("Font removal failed ({error}). Backups are kept for recovery in {}. Failed while {what}", stage.dir.display()))(restore)
 }
 
 /// What a removal records once the family's files are out of its folder.

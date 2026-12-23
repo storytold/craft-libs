@@ -709,13 +709,12 @@ impl FontStore {
     /// Whether the ledger records a store-owned OS font copy for this removal, of an earlier build
     /// of an app's own font too. Pass the store file names, or `None` for the whole family.
     pub fn has_copies_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<bool, Error> {
-        let copies = files
-            .map(|files| {
-                let mut staying = self.installed_family(source, name).map(|f| f.files).unwrap_or_default();
-                staying.retain(|f| !files.contains(&f.name));
-                self.copies_to_withdraw(source, name, files, &staying)
-            })
-            .transpose()?;
+        let mut staying = self.installed_family(source, name).map(|f| f.files).unwrap_or_default();
+        let installed = !staying.is_empty();
+        staying.retain(|f| files.is_some_and(|files| !files.contains(&f.name)));
+        // The whole family goes with its last file.
+        let files = files.filter(|_| !(installed && staying.is_empty()));
+        let copies = files.map(|files| self.copies_to_withdraw(source, name, files, &staying)).transpose()?;
         Ok(self.read_ledger()?.family(source, name).is_some_and(|family| family.has_copies_for_removal(copies.as_deref())))
     }
 

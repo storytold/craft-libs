@@ -786,7 +786,7 @@ impl FontStore {
             })
         });
         let result = if taken.kept {
-            if own::is_link(&moved) {
+            if result.is_ok() && own::is_link(&moved) {
                 // On Windows a link to a folder is deleted as a folder is.
                 let _ = std::fs::remove_file(&moved).or_else(|_| std::fs::remove_dir(&moved));
             }
