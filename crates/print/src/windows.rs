@@ -121,14 +121,27 @@ fn media_options_named(name: &str) -> Vec<PageMediaSize> {
 }
 
 /// The driver's papers as they are offered ([`ticket::offered_papers`]): its own custom size only
-/// as the user's default ticket chooses it, at the size that ticket sets. That ticket is asked for
-/// only when the driver has such a paper.
+/// as the user's default ticket chooses it, at the size that ticket sets and under the driver's
+/// name for it. That ticket is asked for only when the driver has such a paper.
 fn offered_medias(device: &PrinterDevice, medias: impl IntoIterator<Item = PageMediaSize>) -> Vec<PageMediaSize> {
     let medias: Vec<PageMediaSize> = medias.into_iter().collect();
     let chosen = if medias.iter().any(sized_by_parameters) { default_media(device) } else { None };
+    let chosen = chosen.map(|paper| named_as_listed(paper, &medias));
     ticket::offered_papers(medias, chosen, sized_by_parameters, |m| {
         paper_identity(m).map(|(namespace, name)| (namespace.to_string(), name.to_string()))
     })
+}
+
+/// `paper`, a ticket's, with the display name the driver's capabilities give the same paper in
+/// `listed`: a ticket need not repeat it. A name of its own stays.
+fn named_as_listed(mut paper: PageMediaSize, listed: &[PageMediaSize]) -> PageMediaSize {
+    if paper.display_name().is_none()
+        && let Some(same) = listed.iter().find(|m| paper_identity(m).is_some() && paper_identity(m) == paper_identity(&paper))
+        && let Some(name) = same.option().properties.iter().find(|p| p.name.local_name == "DisplayName" && p.name.namespace_ref() == Some(NS_PSK))
+    {
+        paper.option_mut().properties.push(name.clone());
+    }
+    paper
 }
 
 /// Whether parameters give `media` its size, as they give the driver's own custom size: its width
