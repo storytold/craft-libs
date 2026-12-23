@@ -23,7 +23,7 @@ use crate::docking::divider::{self, Divider, Drag};
 use crate::docking::{DockSizes, Splitter};
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::{AppValues, EnvValue, Label, in_room};
-use crate::runtime::focus::KeyUse;
+use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, StyleColor, StyleCx};
 use craft_behavior::dock::{DocumentWindows, arrange_rects};
 use craft_behavior::{Axis, CanvasView, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
@@ -660,6 +660,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
                 let part = cx
                     .part(PANE.at(pane as u64), pane_rect)
                     .sense(Sense::CLICK | Sense::TAKE_FOCUS)
+                    .activates(ActivateKeys::Both)
                     .priority(HitPriority::new(if self.pane_press == PanePress::Select { HitLevel::Body } else { HitLevel::Background }, 0));
                 if self.pane_press == PanePress::Select {
                     part.focusable().over();

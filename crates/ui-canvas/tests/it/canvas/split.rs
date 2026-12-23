@@ -182,6 +182,25 @@ fn an_active_view_elsewhere_leaves_every_pane_to_activate() {
     assert!(elsewhere.0 < inside.0, "no pane has the active edge");
 }
 
+/// The Tab stop of a pane that is not active acts from the keyboard as from a press.
+#[trial]
+fn enter_and_space_activate_a_focused_pane() {
+    use egui::{Key, Modifiers};
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let held = activated.clone();
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(true);
+        held.borrow_mut().extend(views.show_panes(ui, |_, _, _| {}).output.activated);
+    });
+    fixture.room(ROOM).settle();
+    for key in [Key::Enter, Key::Space] {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(key, Modifiers::NONE).settle();
+    }
+    assert_eq!(*activated.borrow(), [0, 1], "Enter activates the first pane and Space the second");
+}
+
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= TOLERANCE
 }
