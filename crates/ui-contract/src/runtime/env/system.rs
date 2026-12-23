@@ -2,7 +2,7 @@
 //! resolve from.
 
 use crate::runtime::egui::memory::Service;
-use craft_platform::appearance::{SystemReader, Theme};
+use craft_platform::appearance::{CaretBlink, SystemReader, Theme};
 use craft_theme::SystemAppearance;
 use egui::{Context, Event};
 
@@ -131,8 +131,12 @@ pub fn system_text_scale(ctx: &Context) -> Option<f32> {
     Service::<Source>::run(ctx, |source| source.0.text_scale())
 }
 
-/// Tells the reader whether the app is active, so a desktop source that reports the appearance only for an active app
-/// reads again when the root window gains focus.
+/// How the installed [`SystemReader`] says a text caret blinks; the default blink where the OS gives none.
+pub(crate) fn caret_blink(ctx: &Context) -> CaretBlink {
+    Service::<Source>::run(ctx, |source| source.0.caret_blink()).unwrap_or_default()
+}
+
+/// Tells the reader whether the app is active. A focus gain after all windows were unfocused triggers a fresh read.
 pub(crate) fn set_active(ctx: &Context, active: bool) {
     // PLAN: assumed SystemReader::set_active(&self, bool) (pdf-shell-w3)
     Service::<Source>::run(ctx, |source| source.0.set_active(active));
@@ -167,6 +171,17 @@ pub(crate) fn report_theme(ctx: &Context, dark: bool) {
 #[cfg(feature = "testing")]
 pub(crate) fn report_text_scale(ctx: &Context, scale: Option<f32>) {
     Service::<Source>::run(ctx, |source| source.0.report_text_scale(scale));
+}
+
+/// Reports `blink` as the OS's caret blink (`None`: no setting), as a desktop source would.
+#[cfg(feature = "testing")]
+pub(crate) fn report_caret_blink(ctx: &Context, blink: Option<CaretBlink>) {
+    Service::<Source>::run(ctx, |source| source.0.report_caret_blink(blink));
+}
+
+#[cfg(feature = "testing")]
+pub(crate) fn activation_count(ctx: &Context) -> u64 {
+    Service::<Source>::run(ctx, |source| source.0.activation_count())
 }
 
 /// Reports whether an X11 window's scale carries the text scale, as GNOME's and Cinnamon's settings daemons do.

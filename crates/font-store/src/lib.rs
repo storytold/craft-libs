@@ -19,11 +19,12 @@
 //! # }
 //! ```
 //!
-//! The index and its lookups, [`verify_font`], [`verify_face`], [`IndexPin`] and the signed index
-//! records ([`Trust`], [`SignedIndex`]) build on every target. The store,
+//! The index and its lookups, [`verify_font`], [`verify_face`], [`IndexPin`], the signed index
+//! records ([`Trust`], [`SignedIndex`]) and [`Cancel`] build on every target. The store,
 //! the HTTP client, the preview service's client ([`preview`]) and Language packs (the store's
 //! second item kind, `language-pack`: see [`FontStore::install_language_pack`]) are native only.
 
+mod cancel;
 mod collection;
 mod coverage;
 mod index;
@@ -45,6 +46,7 @@ pub mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
+pub use cancel::Cancel;
 pub use collection::{FontCollectionError, FontCollectionFace, FontCollectionReadError, encode_font_collection, list_collection_faces};
 pub use coverage::{FontCharacterCoverage, FontCoverageError, font_character_coverage};
 pub use index::{
@@ -78,7 +80,7 @@ pub struct UserSource {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use http::{Cancel, Client, FetchError, SERVICE_BACKOFF, Timeouts, USER_AGENT};
+pub use http::{Client, FetchError, SERVICE_BACKOFF, Timeouts, USER_AGENT};
 #[cfg(not(target_arch = "wasm32"))]
 pub use language_packs::{
     InstalledLanguagePack, LANGUAGE_PACK_INDEX_ENV, LANGUAGE_PACKS, MAX_PACK_ARCHIVE_BYTES, MAX_PACK_ENTRIES, MAX_PACK_FILE_BYTES,

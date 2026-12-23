@@ -10,10 +10,10 @@ use crate::contract::{
 };
 use crate::display::TargetMark;
 use crate::layout_components::Row;
-use crate::menu::{self, Menu, MenuItem};
+use crate::menu::{self, Menu, MenuIconScale, MenuItem};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Label, Overrides, with_env};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
@@ -589,41 +589,51 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let name = name.map_or(Label::Empty, Label::Shared);
         let bar_name = cx.words::<RailWords>().tear_off.clone();
         let layer = menu::layer(false).place(Place::anchored(Anchor::Response, self.opens, Align::Start));
+        // The rows show their tools' icons at the size of a scaled rail they open from, else at the scope's own.
+        let percent = cx.env.get::<RailDensity>().percent();
         // PLAN: dp.T2 asks the flyout to bring `reveal_row` into view, but a menu row has no reveal request of its own
         // (`MenuItem` calls no `Focus::reveal`); the rows show from the top, which holds a tool group in every window
         // the rail fits. Owner of the menu rows: ui-widgets.
         let shown_rows = ui.show(popup, layer, |ui, _| {
             let row = Row::new().show(ui, |ui, _| {
-                let rows = Menu::inline(name.clone()).show(ui, |ui, _| {
-                    let mut ran = None;
-                    // Without tools the lead row stands for the button, as the shown tool's row does, and is checked.
-                    if let Some((label, icon)) = &lead {
-                        let item = MenuItem::new(label.clone()).icon(IconSpec::svg(icon.clone()));
-                        let item = if tools.is_empty() { item.check(true) } else { item };
-                        if item.show(ui).ran {
-                            ran = Some(FlyoutRow::Lead);
-                        }
+                let scaled = |overrides: &mut Overrides| {
+                    if percent != 100 {
+                        overrides.values.set(MenuIconScale::new(percent));
                     }
-                    for (at, tool) in tools.iter().enumerate() {
-                        // A check before the shown tool and nothing before the others, as the reference application's
-                        // flyouts do: an unchosen radio row would draw an empty ring before every other tool.
-                        let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
-                        if let Some(icon) = &tool.icon {
-                            item = item.icon(icon.clone());
+                };
+                let menu = Menu::inline(name.clone());
+                let rows = with_env(ui, scaled, |ui| {
+                    menu.show(ui, |ui, _| {
+                        let mut ran = None;
+                        // Without tools the lead row stands for the button, as the shown tool's row does, and is checked.
+                        if let Some((label, icon)) = &lead {
+                            let item = MenuItem::new(label.clone()).icon(IconSpec::svg(icon.clone()));
+                            let item = if tools.is_empty() { item.check(true) } else { item };
+                            if item.show(ui).ran {
+                                ran = Some(FlyoutRow::Lead);
+                            }
                         }
-                        // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
-                        if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
-                            item = item.automation_key(crate::runtime::access::part_key(owner, key));
+                        for (at, tool) in tools.iter().enumerate() {
+                            // A check before the shown tool and nothing before the others, as the reference application's
+                            // flyouts do: an unchosen radio row would draw an empty ring before every other tool.
+                            let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
+                            if let Some(icon) = &tool.icon {
+                                item = item.icon(icon.clone());
+                            }
+                            // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
+                            if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
+                                item = item.automation_key(crate::runtime::access::part_key(owner, key));
+                            }
+                            let row = show_tooltip(item, ui, tips, &tool.id);
+                            if marked == Some(at) {
+                                TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
+                            }
+                            if row.ran {
+                                ran = Some(FlyoutRow::Tool(at));
+                            }
                         }
-                        let row = show_tooltip(item, ui, tips, &tool.id);
-                        if marked == Some(at) {
-                            TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
-                        }
-                        if row.ran {
-                            ran = Some(FlyoutRow::Tool(at));
-                        }
-                    }
-                    ran
+                        ran
+                    })
                 });
                 let bar = tear_off.then(|| TearOffBar::new().label(bar_name.clone()).show(ui));
                 (rows.inner.flatten(), bar)
