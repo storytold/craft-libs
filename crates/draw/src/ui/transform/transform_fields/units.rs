@@ -17,8 +17,8 @@ const ANGLE_LIMIT: f64 = 180.0;
 const ANGLE_DECIMALS: usize = 2;
 /// The decimals W and H show in percent.
 const PERCENT_DECIMALS: usize = 2;
-/// The most decimals of a step: a number field rounds a stepped value to 12 at most.
-const STEP_DECIMALS: usize = 12;
+/// The most decimals of a step: a number field rounds a stepped value to 12 at most, and Alt steps by a tenth.
+const STEP_DECIMALS: usize = 11;
 /// The side of the box, in document units, a typed percentage reads against when the box has none.
 const NO_SIDE: f64 = 1.0;
 

@@ -886,9 +886,12 @@ fn a_length_step_too_small_to_show_or_not_positive_still_moves_the_field() {
     let whole = step_with(Some(|_| 0), UnitKind::step);
     assert!(close(whole, 1.0), "a field of whole centimeters moves by one: {whole}");
     // A number field rounds a stepped value to 12 decimals.
-    let config = Config { length_decimals: Some(|_| 13), ..centimeters_by_millimeters(false, Some(|_| 1e-13)) };
-    let finest = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config).stepped("X position", "0", Key::ArrowUp, Modifiers::NONE);
-    assert!(finest > 0.0, "a step past the decimals of a stepped value still moves: {finest}");
+    for mods in [Modifiers::NONE, Modifiers::ALT] {
+        let config = Config { length_decimals: Some(|_| 13), ..centimeters_by_millimeters(false, Some(|_| 1e-13)) };
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+        let finest = h.stepped("X position", "0", Key::ArrowUp, mods);
+        assert!(finest > 0.0, "{mods:?}: a step past the decimals of a stepped value still moves: {finest}");
+    }
     for rule in [(|_| 0.0) as fn(UnitKind) -> f64, |_| -0.1, |_| f64::NAN] {
         let kept = step_with(None, rule);
         assert!(close(kept, 1.0), "the field keeps its whole unit: {kept}");
@@ -956,6 +959,38 @@ fn up_and_down_in_one_pass_end_where_they_began() {
         .collect();
     assert_eq!(undone, [true, true], "each press is an edit from the value the one before it left");
     assert!(close(h.number("X position"), before), "{} from {before}", h.number("X position"));
+}
+
+/// A wheel run that begins in the pass of a step begins from the step's value, so taking the run back keeps the step.
+#[trial]
+fn a_wheel_run_after_a_step_in_the_same_pass_begins_from_the_step() {
+    let mut h = harness();
+    let field = h.target("X position");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![moved(field.center())]);
+    h.host.borrow_mut().events.clear();
+    h.fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), wheel_lines(1.0)]).idle(3);
+    let host = h.host.borrow();
+    let stepped = host.events.iter().find_map(|event| match event {
+        EditEvent::Set { after, .. } => Some(*after),
+        _ => None,
+    });
+    let began = host.events.iter().find_map(|event| match event {
+        EditEvent::Begin { before: Mixed::Same(before), .. } => Some(*before),
+        _ => None,
+    });
+    assert!(stepped.is_some() && began == stepped, "{:?}", host.events);
+}
+
+/// Two steps in one pass that take a linked side through 0 flip the box and do not leave it collapsed.
+#[trial]
+fn two_steps_through_zero_in_one_pass_flip_the_box() {
+    let mut h = harness();
+    h.type_into("Width", "1");
+    let field = h.target("Width");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)]).idle(3);
+    assert!(close(h.number("Width"), -1.0), "{}", h.number("Width"));
 }
 
 /// A box too thin to show a width takes no step: up, the range of W ends below the field's rounding, and a step cut to

@@ -707,7 +707,8 @@ impl Cells<'_> {
         // and one to the end of the range would scale the linked side to its limit: neither applies.
         let size = matches!(field, TransformField::W | TransformField::H);
         let steps_to = |value: f64| stepped && !(size && (value == 0.0 || value.abs() >= bound));
-        // Each value starts from the one before it: Up and Down in one pass end where they began.
+        // Each value counts as an edit from the one before it, so Up and Down in one pass end where they began, and a
+        // gesture begins from the last one. A step's box is made from the pass's, since one through 0 has no way back.
         let (mut held, mut row) = (current, pass.before);
         for event in events {
             if let EditEvent::Set { after: Some(value), .. } = event {
@@ -717,9 +718,11 @@ impl Cells<'_> {
                 }
                 held = value;
             }
-            let lifted = lift(&mut pass.bases, &row, conversion, field, event);
-            if let Some(lifted) = lifted {
-                if let EditEvent::Set { after, .. } = &lifted {
+            let from = if matches!(event, EditEvent::Set { .. }) { pass.before } else { row };
+            let lifted = lift(&mut pass.bases, &from, conversion, field, event);
+            if let Some(mut lifted) = lifted {
+                if let EditEvent::Set { before, after, .. } = &mut lifted {
+                    *before = Mixed::Same(row);
                     row = *after;
                 }
                 self.report(cx, lifted, TransformSource::Field(field));
