@@ -42,7 +42,7 @@ const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(CAPS_SHARE), ColumnWidth::f
 const KEY: PartKey = PartKey::new("key");
 const MODIFIER: PartKey = PartKey::new("modifier");
 
-/// A modifier the pane toggles.
+/// A modifier the pane and the modifier filter ([`Options::modifier_filter`](super::Options::modifier_filter)) toggle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mod {
     Cmd,
@@ -52,7 +52,7 @@ pub(crate) enum Mod {
 }
 
 impl Mod {
-    fn get(self, m: Mods) -> bool {
+    pub(crate) fn get(self, m: Mods) -> bool {
         match self {
             Mod::Cmd => m.cmd,
             Mod::Ctrl => m.ctrl,
@@ -61,12 +61,22 @@ impl Mod {
         }
     }
 
-    fn flip(self, m: &mut Mods) {
+    pub(crate) fn flip(self, m: &mut Mods) {
         match self {
             Mod::Cmd => m.cmd = !m.cmd,
             Mod::Ctrl => m.ctrl = !m.ctrl,
             Mod::Alt => m.alt = !m.alt,
             Mod::Shift => m.shift = !m.shift,
+        }
+    }
+
+    /// The key part of the modifier's toggle beside Filter, under the dialog's key.
+    pub(crate) const fn part(self) -> &'static str {
+        match self {
+            Mod::Cmd => "modifier.cmd",
+            Mod::Ctrl => "modifier.ctrl",
+            Mod::Alt => "modifier.alt",
+            Mod::Shift => "modifier.shift",
         }
     }
 
@@ -542,7 +552,8 @@ impl Component for KeyCaps {
     }
 }
 
-fn mods_shown(platform: Platform) -> &'static [Mod] {
+/// The modifiers `platform`'s keyboards have: off macOS Ctrl is the command modifier.
+pub(crate) fn mods_shown(platform: Platform) -> &'static [Mod] {
     if platform.is_mac() { &[Mod::Cmd, Mod::Ctrl, Mod::Alt, Mod::Shift] } else { &[Mod::Cmd, Mod::Alt, Mod::Shift] }
 }
 
@@ -561,7 +572,7 @@ fn mod_word(say: &Say, m: Mod, mac: bool) -> String {
 }
 
 /// A modifier's name, with its glyph on macOS.
-fn mod_name(say: &Say, m: Mod, mac: bool) -> String {
+pub(crate) fn mod_name(say: &Say, m: Mod, mac: bool) -> String {
     let word = mod_word(say, m, mac);
     if mac { format!("{} {word}", m.glyph()) } else { word }
 }

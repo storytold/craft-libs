@@ -20,6 +20,9 @@ craft_ui::words! {
         search: "keyboardShortcuts.search" = "Search:";
         search_by_key: "keyboardShortcuts.searchByKey" = "Search by key";
         match_case: "keyboardShortcuts.matchCase" = "Match Case";
+        modifier_keys: "keyboardShortcuts.modifierKeys" = "Modifier keys";
+        /// The hint of each modifier toggle beside Filter.
+        modifier_filter_hint: "keyboardShortcuts.modifierFilterHint" = "Show only commands with a shortcut that uses this key";
         all_commands: "keyboardShortcuts.allCommands" = "All Commands";
         menu_menu: template "keyboardShortcuts.menuMenu" = "{menu} Menu";
         tools: "keyboardShortcuts.tools" = "Tools";

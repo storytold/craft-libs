@@ -74,10 +74,10 @@
 //! [`Options`] sets the conflict mode, double-press recording, area tabs, the on-screen keyboard,
 //! read-only rows for keys outside the catalog, the app's import and export formats, an `accept`
 //! rule for which keys a command may get, a `visible` rule for which catalog entries the table
-//! lists (hidden entries keep their keys and still count in conflicts), and whether the footer
-//! offers Undo and Redo over the dialog's history or one button that steps the last change
-//! ([`UndoButtons`]), and whether a chord pressed into a row's shortcut cell is committed at once
-//! or waits there for Accept ([`CellEdit`]).
+//! lists (hidden entries keep their keys and still count in conflicts), a filter by modifier key
+//! ([`Options::modifier_filter`]), whether the footer offers Undo and Redo over the dialog's
+//! history or one button that steps the last change ([`UndoButtons`]), and whether a chord pressed
+//! into a row's shortcut cell is committed at once or waits there for Accept ([`CellEdit`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -546,6 +546,12 @@ pub struct Options {
     /// its command's name, as written or translated, contains the query with the exact case; ids, aliases,
     /// menu paths and typed shortcuts no longer match; a chord recorded by Search by key still finds its bindings.
     pub match_case: bool,
+    /// false: a toggle for each modifier key beside Filter in [`Layout::Table`] (Command, Control, Option and Shift on a
+    /// macOS keymap; Ctrl, Alt and Shift on the others), all off when the dialog opens. With some on, the table lists
+    /// only the commands with one shortcut that uses all of them, a hold or mouse shortcut too, among those Show, Filter
+    /// and Search leave; in a [tree](Area::tree) the menus over them show open, as over a search's hits. A fixed row
+    /// counts by its [`chord`](FixedRow::chord()), or by its keys where they spell one.
+    pub modifier_filter: bool,
     /// Read-only rows for keys outside the catalog.
     pub fixed: Vec<FixedRow>,
     /// Formats the app can read, besides the built-in ones.
@@ -613,6 +619,7 @@ impl Default for Options {
             cap_names: CapNames::Elided,
             single_undo: false,
             match_case: false,
+            modifier_filter: false,
             fixed: Vec::new(),
             import_formats: Vec::new(),
             export_formats: Vec::new(),

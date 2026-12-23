@@ -1,5 +1,6 @@
-//! The header: Show (a select, or tabs with `Options::area_tabs`), Filter, Search with Search by key, the
-//! keyboard pane's toggle, and Hold Shortcuts when the app gives its hold setting.
+//! The header: Show (a select, or tabs with `Options::area_tabs`), Filter with the modifier toggles
+//! (`Options::modifier_filter`), Search with Search by key, the keyboard pane's toggle, and Hold Shortcuts when the app
+//! gives its hold setting.
 
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Switch};
@@ -13,6 +14,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::text::{NumberField, TextField};
 use egui::Ui;
 
+use crate::shortcuts::keyboard;
 use crate::shortcuts::recorder::ChordRecorder;
 use crate::shortcuts::rows::{self, AreaId, Filter};
 use crate::shortcuts::state::{DialogState, Env, Target};
@@ -31,6 +33,7 @@ pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_
             area_select(ui, env, state);
         }
         filter_select(ui, env, state);
+        modifier_filter(ui, env, state);
     });
     Row::new().show(ui, |ui, _| {
         search(ui, now, env, state);
@@ -117,6 +120,31 @@ fn filter_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     if filter != state.filter {
         state.set_filter(filter);
     }
+}
+
+/// With [`Options::modifier_filter`](crate::shortcuts::Options::modifier_filter): a toggle for each modifier of the
+/// keymap's platform, together a group named "Modifier keys".
+fn modifier_filter(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    if !env.options.modifier_filter {
+        return;
+    }
+    let text = env.text;
+    let words = text.words();
+    let platform = env.keymap.platform();
+    Row::new().id_salt("shortcuts.modifiers").label(words.modifier_keys.clone()).show(ui, |ui, _| {
+        for &modifier in keyboard::mods_shown(platform) {
+            let mut on = modifier.get(state.mods);
+            let name = keyboard::mod_name(text, modifier, platform.is_mac());
+            let toggle = ToggleButton::new(name, Bind::bound(&mut on)).id_salt(modifier.part()).tooltip(words.modifier_filter_hint.clone());
+            match env.part_key(modifier.part()) {
+                Some(key) => toggle.automation_key(key).show(ui),
+                None => toggle.show(ui),
+            };
+            if on != modifier.get(state.mods) {
+                state.toggle_modifier(env, modifier);
+            }
+        }
+    });
 }
 
 /// The search field's placeholder for the shown entry, when it has one.

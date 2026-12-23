@@ -9,6 +9,7 @@ use craft_ui::display::Text;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
+use super::keyboard::Mod;
 use super::state::{DialogState, Env, Target};
 use super::words::Say;
 use super::{ClickCells, DialogTab, HoldSetting, KeyboardPlace, Layout, Options, ShortcutsDialog, ShortcutsPage};
@@ -268,6 +269,14 @@ fn click_recording(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     scene(ui, &click_options(), Setup { gesture: true, ..Setup::default() }, |env, state| {
         state.record(env, Target::ClickCell { command: "file.save".into(), old: None });
     })
+}
+
+/// The modifier toggles beside Filter ([`Options::modifier_filter`]) with Shift on: the table lists the one command
+/// whose shortcut uses it.
+#[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
+fn modifier_filter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let options = Options::default().with(|options| options.modifier_filter = true);
+    scene(ui, &options, Setup { twin_export: true, ..Setup::default() }, |env, state| state.toggle_modifier(env, Mod::Shift))
 }
 
 /// The width the explanation under the switch wraps at.
