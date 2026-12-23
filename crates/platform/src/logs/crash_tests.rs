@@ -61,15 +61,15 @@ fn a_worker_panic_is_kept_and_written_to_the_crash_log() {
 fn a_panic_that_repeats_is_reported_once_a_minute() {
     alone("a_panic_that_repeats_is_reported_once_a_minute", || {
         let noon = 86_400 * 100 + 43_200;
-        assert!(report_now("the frame failed", noon, 0.0));
-        assert!(!report_now("the frame failed", noon, 0.0));
-        assert!(!report_now("the frame failed", noon + 59, 59.0));
-        assert!(report_now("the frame failed", noon + 60, 60.0), "a repeat after a minute is reported");
-        assert!(report_now("the job failed", noon + 60, 60.0), "a different panic is reported");
-        assert!(report_now("the frame failed", noon + 60, 60.0), "and so is the first one after it");
+        assert!(report_now("the frame failed", noon, 0.0).is_some());
+        assert!(report_now("the frame failed", noon, 0.0).is_none());
+        assert!(report_now("the frame failed", noon + 59, 59.0).is_none());
+        assert!(report_now("the frame failed", noon + 60, 60.0).is_some(), "a repeat after a minute is reported");
+        assert!(report_now("the job failed", noon + 60, 60.0).is_some(), "a different panic is reported");
+        assert!(report_now("the frame failed", noon + 60, 60.0).is_some(), "and so is the first one after it");
         let midnight = 86_400 * 101;
-        assert!(report_now("the frame failed", midnight - 1, 200.0));
-        assert!(report_now("the frame failed", midnight, 201.0), "the next day's crash log has the panic too");
+        assert!(report_now("the frame failed", midnight - 1, 200.0).is_some());
+        assert!(report_now("the frame failed", midnight, 201.0).is_some(), "the next day's crash log has the panic too");
     });
 }
 
@@ -79,10 +79,27 @@ fn a_panic_that_repeats_is_reported_once_a_minute() {
 fn a_changed_system_clock_moves_no_report_of_a_repeat() {
     alone("a_changed_system_clock_moves_no_report_of_a_repeat", || {
         let (noon, hour) = (86_400 * 100 + 43_200, 3_600);
-        assert!(report_now("the frame failed", noon, 0.0));
-        assert!(!report_now("the frame failed", noon - hour, 1.0));
-        assert!(report_now("the frame failed", noon - hour + 59, 60.0), "the clock went back an hour");
-        assert!(!report_now("the frame failed", noon + hour, 61.0), "the clock went ahead two hours");
+        assert!(report_now("the frame failed", noon, 0.0).is_some());
+        assert!(report_now("the frame failed", noon - hour, 1.0).is_none());
+        assert!(report_now("the frame failed", noon - hour + 59, 60.0).is_some(), "the clock went back an hour");
+        assert!(report_now("the frame failed", noon + hour, 61.0).is_none(), "the clock went ahead two hours");
+    });
+}
+
+// A write that fails after a later report of the same panic makes no repeat write that report again: a stalled write can
+// end after the minute of its report. The later report's own failed write does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_late_failed_write_leaves_a_later_report_alone() {
+    alone("a_late_failed_write_leaves_a_later_report_alone", || {
+        let noon = 86_400 * 100 + 43_200;
+        let stalled = report_now("the frame failed", noon, 0.0).expect("the first report");
+        let later = report_now("the frame failed", noon + 60, 60.0).expect("a report a minute later");
+        retry_later(stalled, 61.0);
+        assert_eq!(take_retry("the frame failed", 70.0), None, "the later report is not written twice");
+        retry_later(later, 61.0);
+        assert_eq!(take_retry("the frame failed", 61.0), None, "the retry is not due yet");
+        assert_eq!(take_retry("the frame failed", 62.0), Some(later), "the later report's own retry");
     });
 }
 
@@ -102,7 +119,7 @@ fn the_hook_keeps_a_repeat_for_take_last_alone() {
         let log = std::fs::read_to_string(&path).expect("crash log");
         assert!(log.contains(&summary), "{log}");
         // The report is dated now, so the repeat is in its minute however long the report took to write.
-        *lock(&REPORTED) = Some(Report { summary, day: unix_secs() / 86_400, at: monotonic_secs(), retry_at: None });
+        *lock(&REPORTED) = Some(Report { number: 0, summary, day: unix_secs() / 86_400, at: monotonic_secs(), retry_at: None });
         std::fs::remove_file(&path).expect("remove the crash log");
         fail();
         assert!(take_last().is_some_and(|last| last.starts_with("the frame failed")), "the repeat is kept for take_last");
