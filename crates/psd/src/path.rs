@@ -337,7 +337,8 @@ mod tests {
         assert_eq!(clipping, None);
         // A resource that stops after the flatness names the path too.
         let mut short = resources.clone();
-        short[3].data.truncate(short[3].data.len() - 2);
+        let kept = short[3].data.len() - 2;
+        short[3].data.truncate(kept);
         assert_eq!(saved_paths(&short).1, Some(1));
     }
 
