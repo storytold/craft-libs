@@ -215,6 +215,10 @@ pub struct Fired {
     pub cycle: bool,
     /// The chord pressed was a bound chord of the command with Alt added, and the command opted in.
     pub alt_variant: bool,
+    /// A hold binding of the key (`Hold L`) fired it, whatever ended the key's wait: its deadline, its release, another
+    /// key or a modifier change. The release of a momentary or tool command carries what its press did. `false` for the
+    /// key's other bindings, a tap that settles a wait among them, and for the other sources.
+    pub from_hold: bool,
     /// The input time, in seconds of egui's input clock, of the event that fired it: for a key, when its press or
     /// release arrived, also when the runtime held the event back to a later frame; the pass time for the other
     /// sources. A key's hold is the time between its press and its release, however late a frame runs them.
@@ -237,7 +241,7 @@ pub struct Fired {
 
 impl Fired {
     /// `command` fired from `source` in `phase` at the input time `time`, for the app scope (no target), without a group
-    /// cycle, the Alt variant or paste content.
+    /// cycle, the Alt variant, a hold binding or paste content.
     pub fn new(command: CommandRef, source: FireSource, phase: FirePhase, time: f64) -> Fired {
         Fired {
             command,
@@ -246,6 +250,7 @@ impl Fired {
             phase,
             cycle: false,
             alt_variant: false,
+            from_hold: false,
             time,
             mods: craft_keymap::Mods::NONE,
             place: None,

@@ -120,6 +120,8 @@ struct Held {
     down: HeldDown,
     command: CommandRef,
     target: Option<Id>,
+    /// Whether a hold binding of the key fired the press (`Fired::from_hold`).
+    from_hold: bool,
     /// What the key runs since the modifiers changed ([`note_held_runs`]), `None` for `command`.
     runs: HeldRuns,
     /// Whether the hold still follows the modifiers ([`follow_held`]): a later press of another command of its set takes
@@ -1365,6 +1367,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
         phase: FirePhase::Press,
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
+        from_hold: hit.trigger.is_hold(),
         mods: hit.trigger.mods(),
         time,
         place: None,
@@ -2608,6 +2611,7 @@ fn release_fired(held: Held, mods: craft_keymap::Mods, time: f64, place: Option<
         phase: FirePhase::Release,
         cycle: false,
         alt_variant: false,
+        from_hold: held.from_hold,
         mods,
         time,
         place,
@@ -2735,6 +2739,7 @@ pub(crate) fn begin(ctx: &Context) {
         phase: FirePhase::Press,
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
+        from_hold: hit.trigger.is_hold(),
         mods: hit.trigger.mods(),
         time,
         place,
@@ -2793,7 +2798,8 @@ pub(crate) fn begin(ctx: &Context) {
                         held.followed = false;
                     }
                 }
-                board.held.push(Held { down, command: hit.command.clone(), target, runs: None, followed: true });
+                let from_hold = hit.trigger.is_hold();
+                board.held.push(Held { down, command: hit.command.clone(), target, from_hold, runs: None, followed: true });
             }
             board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste)
         });

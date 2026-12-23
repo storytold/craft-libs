@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a fired command says whether a hold binding fired it
+
+- `Fired::from_hold` is `true` when a hold binding of the key (`Hold L`) fired the command, whether the key's wait ended
+  at its deadline, at its release, at another key's press or at a modifier change. The release of a momentary or tool
+  command carries what its press did. `Fired::place` does not tell a hold from a tap: either binding can fire with or
+  without a place.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
