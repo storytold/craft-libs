@@ -818,7 +818,8 @@ impl Composer<'_> {
 
     /// Adds the shapes of `n` that show to `out`. Returns whether nothing under `n`
     /// shows. An opaque element hides the earlier ones of its own group whatever the group
-    /// composites like and is masked by, and in a knockout group so does any element.
+    /// composites like and is masked by, and in a knockout group so does any element that
+    /// [`Self::knocks_out`].
     /// [`Self::draw`] starts an isolated group without ink, so its overprinting paints hide
     /// what is under the group too.
     fn hides(&self, n: &Node, by: MadeBy, leaves: &[Leaf], out: &mut Vec<usize>) -> bool {
@@ -832,10 +833,25 @@ impl Composer<'_> {
             }),
             Node::Group(g) if g.opacity <= 0.0 => false,
             Node::Group(g) => {
-                let mut covering = g.children.iter().rev().filter(|c| self.covers(c)).take(if g.knockout { 1 } else { usize::MAX });
+                let mut hides = false;
+                for c in g.children.iter().rev().filter(|c| self.covers(c)) {
+                    hides |= self.hides(c, by, leaves, out);
+                    if hides || (g.knockout && self.knocks_out(c, leaves)) {
+                        break;
+                    }
+                }
                 let covered = by == MadeBy::Compositing && g.isolated && self.group_alpha(g) >= 1.0 - 1e-6;
-                (covering.any(|c| self.hides(c, by, leaves, out)) || covered) && g.opacity >= 1.0 && g.blend == BlendMode::Normal && !g.masked
+                (hides || covered) && g.opacity >= 1.0 && g.blend == BlendMode::Normal && !g.masked
             }
+        }
+    }
+
+    /// Whether `n`, which covers the region, clears all of it in a knockout group. A group does
+    /// where one of its shapes does ([`Leaf::knocks_out`]).
+    fn knocks_out(&self, n: &Node, leaves: &[Leaf]) -> bool {
+        match n {
+            Node::Leaf(s) => leaves.get(*s).is_some_and(|leaf| leaf.knocks_out),
+            Node::Group(g) => g.children.iter().any(|c| self.covers(c) && self.knocks_out(c, leaves)),
         }
     }
 
