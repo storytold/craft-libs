@@ -145,6 +145,11 @@ impl State {
         self.press_stop(owner, plan.part).map(|rec| rec.stop.key())
     }
 
+    /// Whether this pass's press keeps the focus where it is (`PressFocus::Keep`).
+    pub(super) fn press_keeps(&self) -> bool {
+        self.press.plan.as_ref().is_some_and(|plan| plan.kind == PressFocus::Keep)
+    }
+
     /// The stop a press on `part` of `owner` takes focus for: the part's own stop, else the owner's.
     fn press_stop(&self, owner: Id, part: Option<PartRef>) -> Option<super::StopRec> {
         self.find_stop((owner, part)).or_else(|| self.find_stop((owner, None)))

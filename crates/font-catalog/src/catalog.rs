@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
+use crate::confined::{Confinement, FoundIn, is_refused, open_font};
+use crate::env::is_store_working_folder;
 use crate::scan::{self, Face, FaceInfo, IndexedStamp, Source, norm, style_italic, style_weight, style_width};
 use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
 
@@ -32,18 +34,18 @@ const MAX_STAMPED_FILES: usize = 8192;
 /// other than a regular file (a FIFO) is not a font, and the open does not wait for a writer.
 /// The opened file must match `expected` before and after the read.
 pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<Vec<u8>, FontFileError> {
+    read_opened(&open_font(path, None)?, max, expected)
+}
+
+/// [`read_capped`] of a file opened already ([`open_font`]).
+fn read_opened(file: &std::fs::File, max: u64, expected: FileStamp) -> Result<Vec<u8>, FontFileError> {
     use std::io::Read as _;
-    let file = scan::open_nonblocking(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(FontFileError::NotAFont);
-    }
     let changed = || std::io::Error::other("the font file changed while it was being loaded");
-    if FileStamp::of(&meta) != expected {
+    if FileStamp::of(&file.metadata()?) != expected {
         return Err(changed().into());
     }
     let mut bytes = Vec::new();
-    (&file).take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     let size = bytes.len() as u64;
     if size > max {
         return Err(FontFileError::TooLarge { size, max });
@@ -65,12 +67,13 @@ pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<
 /// When the file can't be opened or read, isn't a plain sfnt font or collection (a WOFF file, a suitcase), has no face
 /// `index`, its face's tables are larger than `max`, or it changes while it is read.
 pub fn read_single_face(path: &Path, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
-    let file = scan::open_nonblocking(path)?;
+    single_face_of(&open_font(path, None)?, index, max)
+}
+
+/// [`read_single_face`] of a file opened already ([`open_font`]).
+fn single_face_of(file: &std::fs::File, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
     let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(FontFileError::NotAFont);
-    }
-    let font = crate::single_face::read(&mut &file, meta.len(), index, max)?;
+    let font = crate::single_face::read(&mut &*file, meta.len(), index, max)?;
     if FileStamp::of(&file.metadata()?) != FileStamp::of(&meta) {
         return Err(std::io::Error::other("the font file changed while it was being loaded").into());
     }
@@ -274,12 +277,16 @@ impl Index {
             .iter()
             .map(|(key, faces)| {
                 let mut h = DefaultHasher::new();
-                for f in faces.iter().filter_map(|i| self.face(*i)) {
+                for (at, f) in faces.iter().filter_map(|i| Some((i, self.face(*i)?))) {
                     let i = &f.info;
                     (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, i.indexed_stamp.observed()).hash(&mut h);
-                    (i.weight.to_bits(), i.width.to_bits()).hash(&mut h);
+                    (i.weight.to_bits(), i.width.to_bits(), i.confinement()).hash(&mut h);
                     for (tag, value) in &i.variations {
                         (tag, value.to_bits()).hash(&mut h);
+                    }
+                    // The confined files among the face's other versions, which are in path order.
+                    for v in self.versions.get(at).into_iter().flatten().filter(|v| v.confinement().is_some()) {
+                        (&v.path, v.index, v.confinement()).hash(&mut h);
                     }
                 }
                 (key.clone(), h.finish())
@@ -467,14 +474,24 @@ fn style_key(style: &str) -> String {
 /// What the catalog reads besides the platform's font folders.
 struct Config {
     app_dirs: Vec<PathBuf>,
-    /// Folders a link inside is followed from only when it leads inside one of them ([`Catalog::set_confined_dirs`]).
-    confined_dirs: Vec<PathBuf>,
+    /// The folders whose fonts are read only from inside them ([`Catalog::set_confined_dirs`]); `None` without any.
+    confinement: Option<Confinement>,
+    /// The app's folders that were in a confined folder when either was set.
+    held_app_dirs: Vec<PathBuf>,
     listers: Vec<Lister>,
     /// Listers that name every font the platform lists as available ([`Catalog::with_complete_lister`]).
     complete_listers: Vec<Lister>,
     font_service: bool,
     /// Scans on Windows read the fonts the registry lists, and change checks compare them ([`Catalog::with_registry`]).
     registry: bool,
+}
+
+impl Config {
+    /// Finds which app folders are in a confined folder.
+    fn hold_app_dirs(&mut self) {
+        let held = |dir: &&PathBuf| self.confinement.as_ref().is_some_and(|confinement| confinement.holds_dir(dir));
+        self.held_app_dirs = self.app_dirs.iter().filter(held).cloned().collect();
+    }
 }
 
 /// A file found by a scan, remembered so a rescan reads only files that changed.
@@ -575,8 +592,9 @@ pub struct Catalog {
     pending: AtomicBool,
     loaded: Mutex<HashMap<String, FamilyLoad>>,
     /// The bytes of each file read, while a face of it is loaded. A file's own lock is held while it is read, so faces of
-    /// one collection loading on several threads read it once and share the bytes.
-    files: Mutex<HashMap<PathBuf, FileSlot>>,
+    /// one collection loading on several threads read it once and share the bytes. Bytes are shared only among faces
+    /// found under the same confined folders, so a confined face never gets bytes read without the check.
+    files: Mutex<HashMap<(PathBuf, Option<Confinement>), FileSlot>>,
     on_ready: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     on_scan_failure: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
@@ -621,7 +639,7 @@ impl FileStamp {
         std::fs::metadata(path).ok().map(|m| Self::of(&m))
     }
 
-    fn hash(&self) -> u64 {
+    pub(crate) fn hash(&self) -> u64 {
         let mut h = DefaultHasher::new();
         Hash::hash(self, &mut h);
         h.finish()
@@ -813,6 +831,23 @@ pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
     faces.into_iter().map(|face| face.info).collect()
 }
 
+/// Opens the font file at `path` for reading only the parts a caller needs. On Unix, opening a named pipe
+/// does not wait for a writer. The opened file must be a regular file.
+/// It isn't checked against confined folders: [`FaceInfo::open_file`] opens a cataloged face's file with that check.
+pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = scan::open_nonblocking(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")) }
+}
+
+/// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
+/// place in the list. [`Catalog::load`] reads the whole fork for each face. Empty when the file isn't a suitcase, and
+/// off macOS. A fork past the 256 MiB read cap gives the fonts of that prefix. An error when the file or its fork can't
+/// be read now, which a later call may be able to.
+pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
+    let meta = std::fs::metadata(path)?;
+    if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path, None) } else { Ok(Vec::new()) }
+}
+
 impl Catalog {
     /// A catalog of the fonts installed on the system `env` describes, the font store, and the
     /// files the platform's font service lists (with the `system` feature).
@@ -823,7 +858,8 @@ impl Catalog {
             env,
             config: RwLock::new(Config {
                 app_dirs: Vec::new(),
-                confined_dirs: Vec::new(),
+                confinement: None,
+                held_app_dirs: Vec::new(),
                 listers: Vec::new(),
                 complete_listers: Vec::new(),
                 font_service: cfg!(feature = "system"),
@@ -906,14 +942,27 @@ impl Catalog {
     /// with their subfolders from the next scan on. A change shows in
     /// [`Catalog::installed_fonts_changed`].
     pub fn set_app_dirs(&self, dirs: Vec<PathBuf>) {
-        self.write_config().app_dirs = dirs;
+        let mut config = self.write_config();
+        config.app_dirs = dirs;
+        config.hold_app_dirs();
     }
 
     /// Folders in which a link is followed only when it stays inside a confined folder, from the next scan on: a link
     /// in one of them (or in a folder below) that leads outside all of them is skipped, so a folder the user picked
     /// reads no fonts from elsewhere.
+    ///
+    /// The folders are the ones the paths lead to during this call. One that is replaced by a link later doesn't take
+    /// the link's target in: call this again to read a folder that moved, or one made after the call under a name of
+    /// other letter case. Each font file found in a confined folder is checked again once it is open, by the scan, by the
+    /// catalog's loads and by [`FaceInfo::open_file`], so a file or folder replaced by a link after the scan listed it
+    /// gives no font from outside: a load gives an error, or the bytes read from inside the folder while a caller still
+    /// holds them. On Windows, a confined folder on a volume without a drive letter or share name, which can't name the
+    /// opened file, gives no fonts.
     pub fn set_confined_dirs(&self, dirs: Vec<PathBuf>) {
-        self.write_config().confined_dirs = dirs;
+        let confinement = (!dirs.is_empty()).then(|| Confinement::new(&dirs));
+        let mut config = self.write_config();
+        config.confinement = confinement;
+        config.hold_app_dirs();
     }
 
     fn write_config(&self) -> std::sync::RwLockWriteGuard<'_, Config> {
@@ -1279,6 +1328,14 @@ impl Catalog {
         Arc::clone(&self.snapshot().infos)
     }
 
+    /// Every cataloged face from one snapshot, including versions omitted from [`Catalog::faces`].
+    /// The listed faces come first in their usual order, followed by their other versions.
+    pub fn faces_with_versions(&self) -> Vec<FaceInfo> {
+        let index = self.snapshot();
+        let others = (0..index.infos.len()).filter_map(|i| index.versions.get(&i)).flatten();
+        index.infos.iter().chain(others).cloned().collect()
+    }
+
     /// The family `name` names: its own name ignoring ASCII case, or any other of its names
     /// (another language, a legacy name) ignoring case and everything but letters and digits.
     pub fn family(&self, name: &str) -> Option<String> {
@@ -1364,9 +1421,13 @@ impl Catalog {
             return Ok(FontData { bytes: within(bytes)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             // Without a limit, a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork.
-            let fonts = if max == u64::MAX { crate::suitcase::read_fonts(path) } else { crate::suitcase::read_fonts_within(path, max)? };
+            let fonts = if max == u64::MAX {
+                crate::suitcase::read_fonts(path, face.confinement())?
+            } else {
+                crate::suitcase::read_fonts_within(path, max, face.confinement())?
+            };
             let font = fonts.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
             return Ok(FontData { bytes: within(font.into())?, index: 0 });
         }
@@ -1380,10 +1441,10 @@ impl Catalog {
     /// changes while it is read is an error. A suitcase font's face and a face added as bytes are [`Catalog::load`]'s.
     pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
         let Some(path) = face.path.as_deref().filter(|_| face.blob.is_none()) else { return self.load(face) };
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             return self.load(face);
         }
-        Ok(FontData { bytes: read_single_face(path, face.index, MAX_LOAD)?.into(), index: 0 })
+        Ok(FontData { bytes: single_face_of(&open_font(path, face.confinement())?, face.index, MAX_LOAD)?.into(), index: 0 })
     }
 
     /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without
@@ -1404,7 +1465,7 @@ impl Catalog {
             files.retain(|_, slot| {
                 Arc::strong_count(slot) > 1 || slot.try_lock().ok().is_none_or(|held| held.as_ref().is_some_and(|(w, _)| w.strong_count() > 0))
             });
-            Arc::clone(files.entry(path.to_path_buf()).or_default())
+            Arc::clone(files.entry((path.to_path_buf(), face.confinement().cloned())).or_default())
         };
         let mut held = lock(&slot);
         // Bytes read before the file was saved again are not shared: the file is read again. When the file can't be
@@ -1415,11 +1476,18 @@ impl Catalog {
             let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
             (index.file_stamp(face) == Some(stamp.hash())).then_some(bytes)
         };
-        let stamp = std::fs::metadata(path)
-            .map_err(FontFileError::Io)
-            .and_then(|meta| meta.is_file().then(|| FileStamp::of(&meta)).ok_or(FontFileError::NotAFont));
-        let stamp = match stamp {
-            Ok(stamp) => stamp,
+        // A face found in a confined folder has its file opened and checked first, also when its bytes are still held.
+        let inspected = match face.confinement() {
+            Some(confinement) => open_font(path, Some(confinement)).and_then(|file| {
+                let stamp = FileStamp::of(&file.metadata()?);
+                Ok((Some(file), stamp))
+            }),
+            None => std::fs::metadata(path)
+                .map_err(FontFileError::Io)
+                .and_then(|meta| meta.is_file().then(|| (None, FileStamp::of(&meta))).ok_or(FontFileError::NotAFont)),
+        };
+        let (opened, stamp) = match inspected {
+            Ok(inspected) => inspected,
             Err(error) => return indexed_bytes().ok_or(error),
         };
         if let Some(bytes) = held.as_ref().filter(|(_, s)| *s == stamp).and_then(|(w, _)| w.upgrade()) {
@@ -1429,7 +1497,11 @@ impl Catalog {
         if size > max {
             return Err(FontFileError::TooLarge { size, max });
         }
-        let bytes: Arc<[u8]> = match read_capped(path, max, stamp) {
+        let read = match opened {
+            Some(file) => read_opened(&file, max, stamp),
+            None => read_capped(path, max, stamp),
+        };
+        let bytes: Arc<[u8]> = match read {
             Ok(bytes) => bytes.into(),
             Err(error @ (FontFileError::Io(_) | FontFileError::NotAFont)) => return indexed_bytes().ok_or(error),
             Err(error) => return Err(error),
@@ -1595,9 +1667,17 @@ impl Catalog {
 
     fn scan_now(&self, refresh: bool) {
         let mut state = lock(&self.scan);
-        let (app_dirs, confined_dirs, listers, complete_listers, service, registry) = {
+        let (app_dirs, held_app_dirs, confinement, listers, complete_listers, service, registry) = {
             let c = self.read_config();
-            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.complete_listers.clone(), c.font_service, c.registry)
+            (
+                c.app_dirs.clone(),
+                c.held_app_dirs.clone(),
+                c.confinement.clone(),
+                c.listers.clone(),
+                c.complete_listers.clone(),
+                c.font_service,
+                c.registry,
+            )
         };
         let ignore_case = self.env.os == Os::Windows;
         let mut roots: Vec<(PathBuf, Source)> = font_dirs(&self.env).into_iter().map(|d| (d, Source::System)).collect();
@@ -1621,38 +1701,22 @@ impl Catalog {
         let hide_unnamed = !complete.is_empty();
         named.extend(complete);
 
-        let mut walk = Walk {
-            ignore_case,
-            confined: Vec::new(),
-            first: Vec::new(),
-            seen_dirs: HashSet::new(),
-            seen_files: HashSet::new(),
-            named_files: HashSet::new(),
-            explicitly_named_files: HashSet::new(),
-            named_dirs: HashSet::new(),
-            named_roots: Vec::new(),
-            entries: 0,
-            dirs: Vec::new(),
-            files: Vec::new(),
-        };
-        walk.confined = confined_dirs.iter().map(|dir| walk.key(dir)).collect();
+        let store = roots.iter().find(|(_, source)| *source == Source::Store).map(|(dir, _)| dir.clone());
+        let mut walk = Walk::new(ignore_case, store);
+        walk.confinement = confinement;
         // By path as well as by source: an app folder inside a system folder walked first has its files found as system
         // files.
         walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
-        let mut store_dirs = Vec::new();
         for (root, source) in &roots {
-            let first = walk.dirs.len();
-            walk.dir(root, *source, 0, false);
-            if *source == Source::Store {
-                store_dirs.extend(walk.dirs.iter().skip(first).cloned());
-            }
+            let held = *source == Source::App && held_app_dirs.contains(root);
+            walk.dir(root, *source, 0, Found { named: false, held, in_store: *source == Source::Store });
         }
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
                 let key = walk.key(&file);
                 walk.named_roots.push(key);
-                walk.dir(&file, Source::System, 0, true);
+                walk.dir(&file, Source::System, 0, Found { named: true, ..Found::default() });
                 continue;
             }
             if let Some(parent) = file.parent()
@@ -1660,7 +1724,7 @@ impl Catalog {
             {
                 walk.dirs.push((parent.to_path_buf(), modified(parent)));
             }
-            walk.file(file, Source::System, true, true);
+            walk.file(file, Source::System, true, Found { named: true, ..Found::default() });
         }
 
         let mut files = HashMap::new();
@@ -1670,7 +1734,10 @@ impl Catalog {
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
-        for (path, key, source, first) in walked {
+        #[cfg(test)]
+        crate::confined::walked();
+        for WalkedFile { path, key, source, first, confined } in walked {
+            let confinement = walk.confinement.as_ref().filter(|_| confined);
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             // Only regular files: opening a FIFO named like a font blocks until something writes to it.
             if !meta.is_file() {
@@ -1680,7 +1747,11 @@ impl Catalog {
             let stamp = FileStamp::of(&meta);
             let (len, mtime) = (stamp.len, stamp.modified);
             let cached = state.files.remove(&path).filter(|c| {
-                c.len == len && c.modified == mtime && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some())
+                c.len == len
+                    && c.modified == mtime
+                    && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement)
+                    // A confined file is opened again too: its path can lead elsewhere since the walk.
+                    && (confinement.is_none() || open_font(&path, confinement).is_ok())
             });
             read |= cached.is_none();
             let mut faces = match cached {
@@ -1689,7 +1760,12 @@ impl Catalog {
                     c.faces
                 }
                 None if walk.explicitly_named_files.contains(&key) || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
-                    let mut faces = scan::file_faces(&path, MAX_SCAN_READ, source);
+                    let mut faces = match scan::confined_faces(&path, MAX_SCAN_READ, source, confinement) {
+                        Ok(faces) => faces,
+                        // Not remembered: the next scan looks at the file that is there then.
+                        Err(error) if is_refused(&error) => continue,
+                        Err(_) => vec![],
+                    };
                     stamp.record_parse(&path, &mut faces);
                     faces
                 }
@@ -1698,6 +1774,7 @@ impl Catalog {
             for f in &mut faces {
                 f.info.source = source;
                 f.info.hidden = hidden;
+                f.info.found_in = FoundIn(confinement.cloned());
             }
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
@@ -1716,7 +1793,7 @@ impl Catalog {
         state.files = files;
         drop(state);
 
-        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
+        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs: walk.store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
         let read = self.read_pending(&mut added);
         let refreshed = refresh_added_files(&mut added);
@@ -1741,14 +1818,48 @@ impl Drop for Watch {
     }
 }
 
+/// The real path of `path`, or `path` as given when it can't be found.
+fn real_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// How the walk came to a folder or file.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Found {
+    /// A lister or the font service named it, or a folder holding it.
+    named: bool,
+    /// Its place is inside a confined folder, so it is skipped when it leads outside them.
+    held: bool,
+    /// The store's own walk reached it: it is the font store, or is reached through it.
+    in_store: bool,
+}
+
+/// A file the walk found.
+pub(crate) struct WalkedFile {
+    pub(crate) path: PathBuf,
+    key: PathBuf,
+    source: Source,
+    /// It is in one of the [`Walk::first`] folders.
+    first: bool,
+    /// It is in a confined folder.
+    confined: bool,
+}
+
 /// The files of one scan: each folder and file once, however links lead back to it.
-struct Walk {
+#[derive(Default)]
+pub(crate) struct Walk {
     ignore_case: bool,
-    /// The keys of the confined folders ([`Catalog::set_confined_dirs`]).
-    confined: Vec<PathBuf>,
+    /// The confined folders ([`Catalog::set_confined_dirs`]).
+    confinement: Option<Confinement>,
     /// The keys of the app's folders and the font store, whose files a change check compares first.
     first: Vec<PathBuf>,
+    /// The font store, which a walk of a system folder around it can reach first.
+    store: Option<PathBuf>,
+    /// The key of the font store, none until the walk finds that the store exists.
+    store_key: Option<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
+    /// The keys of the folders in `store_dirs`.
+    seen_store_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
     /// the folder walk found first.
@@ -1761,41 +1872,86 @@ struct Walk {
     named_roots: Vec<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
-    /// Each file with its key, where it was found and whether it is in one of the `first`
-    /// folders.
-    files: Vec<(PathBuf, PathBuf, Source, bool)>,
+    /// The font store's folders, also those a walk of a system folder listed first.
+    store_dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    pub(crate) files: Vec<WalkedFile>,
 }
 
 impl Walk {
+    pub(crate) fn new(ignore_case: bool, store: Option<PathBuf>) -> Walk {
+        Walk { ignore_case, store, ..Walk::default() }
+    }
+
     fn key(&self, path: &Path) -> PathBuf {
-        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if self.ignore_case { PathBuf::from(real.to_string_lossy().to_lowercase()) } else { real }
+        self.key_of(&real_path(path))
     }
 
-    /// Whether the folder or file with `key` is inside a confined folder.
-    fn confined(&self, key: &Path) -> bool {
-        self.confined.iter().any(|dir| key.starts_with(dir))
+    /// [`Walk::key`] of a real path.
+    fn key_of(&self, real: &Path) -> PathBuf {
+        if self.ignore_case { PathBuf::from(real.to_string_lossy().to_lowercase()) } else { real.to_path_buf() }
     }
 
-    /// Walks `dir` and its subfolders. With `named` (a folder a lister or the font service named) every file found in
-    /// it counts as named, a link's target outside the folder included, and a folder the walk of the font folders
-    /// already listed is listed again to mark its files.
-    fn dir(&mut self, dir: &Path, source: Source, depth: usize, named: bool) {
-        let key = self.key(dir);
-        let confined = self.confined(&key);
+    /// Whether the file with `key` is inside one of the font store's working folders ([`is_store_working_folder`]).
+    fn in_working_folder(&self, key: &Path) -> bool {
+        let inside = self.store_key.as_ref().and_then(|store| key.strip_prefix(store).ok());
+        inside.and_then(|path| path.iter().next()).is_some_and(is_store_working_folder)
+    }
+
+    /// Whether the folder or file with the real path `real` is inside a confined folder.
+    fn confined(&self, real: &Path) -> bool {
+        self.confinement.as_ref().is_some_and(|confinement| confinement.holds(real))
+    }
+
+    /// Whether `path` is in a confined folder as the folders were given, whichever root the walk came from.
+    fn given(&self, path: &Path) -> bool {
+        self.confinement.as_ref().is_some_and(|confinement| confinement.names(path))
+    }
+
+    /// Walks `dir` and its subfolders. With [`Found::named`] (a folder a lister or the font service named) every file
+    /// found in it counts as named, a link's target outside the folder included, and a folder the walk of the font
+    /// folders already listed is listed again to mark its files. With [`Found::in_store`] the folder is recorded as one of
+    /// the store's. A folder inside the store that another walk listed first is listed again to record the folders in it;
+    /// one outside the store is not.
+    pub(crate) fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) {
+        let Found { named, in_store, .. } = found;
+        // Another program can create the store during the walk.
+        if self.store_key.is_none() {
+            self.store_key = self.store.as_ref().and_then(|store| std::fs::canonicalize(store).ok()).map(|real| self.key_of(&real));
+        }
+        let real = real_path(dir);
+        // A link out of the confined folders, or a confined folder that a link has replaced.
+        if !self.confined(&real) && (found.held || self.given(dir)) {
+            // An app folder or the font store is stamped, so a change check sees it come back.
+            if depth == 0 {
+                let stamp = (dir.to_path_buf(), modified(dir));
+                if in_store {
+                    self.store_dirs.push(stamp.clone());
+                }
+                self.dirs.push(stamp);
+            }
+            return;
+        }
+        let key = self.key_of(&real);
+        let is_store = self.store_key.as_ref() == Some(&key);
         let new = self.seen_dirs.insert(key.clone());
+        let inside_store = self.store_key.as_ref().is_some_and(|store| key.starts_with(store));
+        let newly_in_store = in_store && (new || inside_store) && self.seen_store_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
-        if !new && !newly_named {
+        if !new && !newly_named && !newly_in_store {
             return;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
+        let stamp = (dir.to_path_buf(), modified(dir));
+        if newly_in_store {
+            self.store_dirs.push(stamp.clone());
+        }
         if new {
-            self.dirs.push((dir.to_path_buf(), modified(dir)));
+            self.dirs.push(stamp);
         }
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
         for e in entries.flatten() {
-            // Listing a folder again to mark its files counts nothing more toward the limit.
+            // Listing a folder again counts nothing more toward the limit.
             if new {
                 self.entries += 1;
             }
@@ -1803,8 +1959,7 @@ impl Walk {
                 break;
             }
             let path = e.path();
-            let link = e.file_type().is_ok_and(|t| t.is_symlink());
-            if link && confined && !self.confined(&self.key(&path)) {
+            if is_store && is_store_working_folder(&e.file_name()) {
                 continue;
             }
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && path.is_dir()));
@@ -1812,29 +1967,41 @@ impl Walk {
         }
         paths.sort();
         for (path, is_dir) in paths {
+            // By where the entry is, not where it leads: also a confined folder that is itself an entry here.
+            let held = path.file_name().is_some_and(|name| self.confined(&real.join(name)));
+            let found = Found { named, held, in_store };
             if is_dir {
                 if depth < MAX_DEPTH {
-                    self.dir(&path, source, depth + 1, named);
+                    self.dir(&path, source, depth + 1, found);
                 }
             } else {
-                self.file(path, source, false, named);
+                self.file(path, source, false, found);
             }
         }
     }
 
-    /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; `named` is one
-    /// found in a folder a lister named.
-    fn file(&mut self, path: PathBuf, source: Source, by_name: bool, named: bool) {
-        let key = self.key(&path);
+    /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; [`Found::named`] is
+    /// one found in a folder a lister named. A file in one of the font store's working folders is left out, also one the
+    /// font service found through a link.
+    fn file(&mut self, path: PathBuf, source: Source, by_name: bool, found: Found) {
+        let real = real_path(&path);
+        let confined = self.confined(&real);
+        if !confined && (found.held || self.given(&path)) {
+            return;
+        }
+        let key = self.key_of(&real);
+        if self.in_working_folder(&key) {
+            return;
+        }
         let first = self.first.iter().any(|dir| key.starts_with(dir));
-        if by_name || named {
+        if by_name || found.named {
             self.named_files.insert(key.clone());
         }
         if by_name {
             self.explicitly_named_files.insert(key.clone());
         }
         if self.seen_files.insert(key.clone()) {
-            self.files.push((path, key, source, first));
+            self.files.push(WalkedFile { path, key, source, first, confined });
         }
     }
 

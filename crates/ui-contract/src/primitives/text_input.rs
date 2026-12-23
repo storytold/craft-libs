@@ -105,6 +105,9 @@ pub struct TextOptions {
     pub ink: Option<Ink>,
     /// What Tab does in this field.
     pub tab: TabKey,
+    /// A single-line part keeps plain Up and Down and hands each back in `EditResponse::up_down`; the caret does not
+    /// move. Multi-line parts ignore it.
+    pub up_down_reports: bool,
     /// The bound caret as a byte offset, read and written through its binding; the adapter keeps no caret of its own.
     pub caret: Option<usize>,
     /// Candidates for the text before the caret.
@@ -164,6 +167,10 @@ pub struct TextOptions {
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
     /// enclosing dialog's default button does not act on it.
     pub submits: bool,
+    /// The Enter that ends an edit (it commits a typed value) is the field's, so the enclosing dialog's default button
+    /// does not act on it; an Enter with no edit under way goes on to that button. A field the user types a value
+    /// into, then presses Enter again to accept the dialog.
+    pub submits_edit: bool,
     /// An Enter that commits, and Escape, end the edit and give up the focus, as leaving the field does: a field the
     /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
     /// keeps the draft and the focus, and Escape then puts the value back. A dialog's own Escape keeps its rule.
@@ -296,6 +303,7 @@ impl Default for TextOptions {
             top: false,
             ink: None,
             tab: TabKey::default(),
+            up_down_reports: false,
             caret: None,
             complete: None,
             complete_on_enter: false,
@@ -316,6 +324,7 @@ impl Default for TextOptions {
             open_at_start: false,
             select_all: false,
             submits: false,
+            submits_edit: false,
             enter_leaves: false,
             keeps_rejected: false,
             mixed: false,
@@ -359,6 +368,7 @@ impl std::fmt::Debug for TextOptions {
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)
+            .field("up_down_reports", &self.up_down_reports)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
             .field("holds_as_typed", &self.holds_as_typed)

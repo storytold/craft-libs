@@ -313,3 +313,39 @@ impl<E> fmt::Debug for Outbox<'_, E> {
 impl<E> MemoProps for Outbox<'_, E> {
     fn key(&self, _: &mut MemoKey) {}
 }
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use crate::contract::MemoView;
+    use crate::runtime::lock_keys::{caps_lock, queried};
+    use crate::runtime::windows::WindowHost;
+    use crate::testing::{Frames, MemoRun, last_pass_memo_runs, trial};
+
+    #[trial]
+    fn memoized_key_readers_leave_caps_lock_unqueried() {
+        let mut frames = Frames::new();
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                MemoView::new("key reader", (), |_, ui| crate::runtime::keys::keyed(ui.ctx())).show(ui);
+            });
+        }
+        assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+        assert!(!queried(&frames.ctx), "neither recording nor replaying needs the platform lock state");
+    }
+
+    #[trial]
+    fn nested_lock_readers_replay_until_the_lock_changes() {
+        let mut frames = Frames::new();
+        let host = WindowHost::of(&frames.ctx);
+        for on in [false, true, false] {
+            host.set_caps_lock(Some(on));
+            for _ in 0..3 {
+                frames.frame(vec![], |ui| {
+                    let lock = MemoView::new("outer", (), |_, ui| MemoView::new("inner", (), |_, ui| caps_lock(ui.ctx())).show(ui)).show(ui);
+                    assert_eq!(lock.flatten(), Some(on));
+                });
+            }
+            assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+        }
+    }
+}

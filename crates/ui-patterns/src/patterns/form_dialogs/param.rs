@@ -780,6 +780,8 @@ pub(crate) struct RowOptions {
     refuse_letters: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
+    /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
+    alert_without_unit: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -1505,6 +1507,14 @@ impl Param {
     #[must_use]
     pub fn alert_decimals(mut self, places: usize) -> Self {
         self.options.get_or_insert_default().alert_decimals = Some(places.min(12));
+        self
+    }
+
+    /// Writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"), without the row's unit,
+    /// which stays beside the field.
+    #[must_use]
+    pub fn alert_without_unit(mut self) -> Self {
+        self.options.get_or_insert_default().alert_without_unit = true;
         self
     }
 
@@ -2368,6 +2378,10 @@ impl RowOptions {
 
     pub(crate) fn alert_decimals(&self) -> Option<usize> {
         self.alert_decimals
+    }
+
+    pub(crate) fn alert_without_unit(&self) -> bool {
+        self.alert_without_unit
     }
 
     /// Whether an int row has a Random button.

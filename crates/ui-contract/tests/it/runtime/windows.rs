@@ -11,23 +11,26 @@
 //! input.
 
 use craft_behavior::placement::Placement;
-use craft_behavior::{Cursor, CursorIcon, PointerButton, ScrollPos, Sense};
+use craft_behavior::{Cursor, CursorIcon, PartKey, PointerButton, ScrollPos, Sense};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
 use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::Dismiss;
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
+    THUMB,
 };
 use craft_ui::runtime::InstallSpec;
-use craft_ui::runtime::env::{RootEnv, Scale};
+use craft_ui::runtime::env::{Direction, RootEnv, Scale, with_env};
 use craft_ui::runtime::focus::FocusPolicy;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSpec};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::pointer::{moved, press, release, trackpad, wheel};
+use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
+use craft_ui::testing::style::os_activation_count;
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
 use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
 use craft_window::policy::{Decision, Desktop, DesktopKind, Frame, MacInset, Runtime, TitleBarPref};
@@ -1722,6 +1725,76 @@ fn a_window_body_routes_a_fresh_swipe_after_leaving_the_end() {
     assert!(offset.get().y > top.y, "the fresh swipe scrolls down from the new bound offset");
 }
 
+/// Under a right-to-left interface, a horizontal wheel over a window body whose axis keeps its left-to-right order
+/// scrolls it into the content at its right.
+#[trial]
+fn a_window_body_with_a_kept_axis_scrolls_sideways_under_a_right_to_left_interface() {
+    scroll_window_opened_from_a_kept_axis(true, -30.0);
+}
+
+#[trial]
+fn a_window_body_opened_from_a_kept_axis_scrolls_in_the_interface_direction() {
+    scroll_window_opened_from_a_kept_axis(false, 30.0);
+}
+
+fn scroll_window_opened_from_a_kept_axis(kept: bool, forward: f32) {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    let offset = Cell::new(ScrollPos::default());
+    let wide = RefCell::new(Seen::default());
+    let first_thumb = Cell::new(None);
+    let frame = |child: Vec<Event>| {
+        let mut pos = offset.get();
+        windows.frame(vec![], child, |ui| {
+            with_env(
+                ui,
+                |o| o.direction = Some(Direction::Rtl),
+                |ui| {
+                    let opener = Slab::new(ContainerProps::new().sizing(Sizing::Fill)).ltr_axis().id_salt("opener");
+                    opener.show(ui, |ui, _| {
+                        let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::tool());
+                        let props = ContainerProps::new().mount(mount).scroll(Scroll::horizontal());
+                        let palette = ScrollPalette { common: Common::new(), props, scroll: Bind::bound(&mut pos) };
+                        let palette = if kept { palette.ltr_axis() } else { palette };
+                        palette.label("tool").id_salt("tool").show(ui, |ui, body| {
+                            if first_thumb.get().is_none() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                                let bar = PartKey::new("body_scroll_x");
+                                let node = body.resolved.id.accesskit_id();
+                                let track = part_rect_of_node(ui.ctx(), node, bar).expect("the first frame registers the track");
+                                let thumb = part_rect_of_node(ui.ctx(), node, bar.at(THUMB)).expect("the first frame registers the thumb");
+                                first_thumb.set(Some((track, thumb)));
+                            }
+                            Probe::new(&wide).id_salt("wide").size(Vec2::new(2000.0, 100.0)).show(ui);
+                        });
+                    });
+                },
+            );
+        });
+        offset.set(pos);
+    };
+    for _ in 0..PAST_THE_WAIT {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+        if first_thumb.get().is_some() {
+            break;
+        }
+    }
+    let (track, thumb) = first_thumb.get().expect("the window shows");
+    assert!((thumb.center().x - track.center().x) * forward > 0.0, "the first thumb rests at the start of the track: {thumb:?} in {track:?}");
+    let start = wide.borrow().rect;
+    frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(forward, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    }]);
+    frame(vec![]);
+    assert!(offset.get().x > 0.0, "the wheel scrolls into the window body's content");
+    let after = wide.borrow().rect;
+    assert!((after.left() - start.left()) * forward > 0.0, "the wheel moves the content from {start:?} to {after:?}");
+}
+
 /// A swipe that scrolls the main window's body to its end leaves the room of a body with the same explicit id in a tool
 /// window as that body's own offset leaves it: a swipe there still scrolls it.
 #[trial]
@@ -2726,6 +2799,41 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
     assert_eq!(raises(8, true), 0, "nothing is raised while the app is away");
     windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
     assert_eq!(raises(8, true), 1, "raised once above the palettes as the app gets the focus back");
+}
+
+#[trial]
+fn each_root_focus_gain_activates_the_system_reader_once() {
+    let windows = Windows::new();
+    for (focused, activations) in [(false, 0), (true, 1), (true, 1), (false, 1), (true, 2), (true, 2)] {
+        windows.root_info(ViewportInfo { focused: Some(focused), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |_| {});
+        assert_eq!(os_activation_count(&windows.ctx), activations);
+    }
+}
+
+#[trial]
+fn document_focus_activates_the_system_reader_only_when_the_app_gains_focus() {
+    let windows = Windows::with(
+        InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())).windowless_root(),
+    );
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("first", Some(WindowSpec::document())).show(ui, |_, _| {});
+            Palette::new("second", Some(WindowSpec::document())).show(ui, |_, _| {});
+        })
+    };
+    let no_window = ViewportId::from_hash_of("no window");
+    windows.root_info(focus(false));
+    windows.child_info(focus(false));
+    let opened = frame();
+    let first = builder_titled(&opened, "first").0;
+    let second = builder_titled(&opened, "second").0;
+    windows.child_listed(Some(focus(false)));
+    for (focused, activations) in [(no_window, 0), (first, 1), (no_window, 1), (first, 2), (second, 2)] {
+        windows.focus(focused);
+        frame();
+        assert_eq!(os_activation_count(&windows.ctx), activations);
+    }
 }
 
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
@@ -3917,6 +4025,41 @@ fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     assert!(b_pressed.get(), "the key behind the click still ran");
     assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
+}
+
+/// A chord lets go of its modifiers with its key, as a quick real chord does: chords sent one after another take no
+/// more frames than plain keys, so a client pacing a frame pair per key (journeys' repeated Ctrl+Z) sees each one run
+/// before the next and none left queued.
+#[trial]
+fn an_injected_chord_takes_as_many_frames_as_a_plain_key() {
+    let windows = Windows::new();
+    let host = WindowHost::of(&windows.ctx);
+    let (presses, modifier_left) = (Cell::new(0), Cell::new(false));
+    let frames = |count| {
+        for _ in 0..count {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().input(|input| {
+                    presses.set(
+                        presses.get()
+                            + input.events.iter().filter(|event| matches!(event, Event::Key { key: egui::Key::Z, pressed: true, .. })).count(),
+                    );
+                    modifier_left.set(input.modifiers.command);
+                });
+            });
+        }
+    };
+    frames(1);
+    host.inject_key(ViewportId::ROOT, Key::Z, Mods::NONE, false);
+    frames(2);
+    assert_eq!(presses.get(), 1);
+    assert!(host.injected_idle(), "a plain key takes a frame pair");
+    for round in 1..=3 {
+        host.inject_key(ViewportId::ROOT, Key::Z, Mods::CMD, false);
+        frames(2);
+        assert_eq!(presses.get(), 1 + round, "each chord runs in its own frame pair");
+        assert!(host.injected_idle(), "nothing of the chord is left queued");
+    }
+    assert!(!modifier_left.get(), "the chord's modifier is let go");
 }
 
 /// Injected input with a NaN or infinite point queues nothing, as a window never reports one, and a release at such a

@@ -1,10 +1,17 @@
 //! The font store's on-disk transaction: the lock, the manifest, staging and committing files.
 
+use std::fs::TryLockError;
+use std::time::Duration;
+
+use super::os_fonts::{LEDGER, Ledger};
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name,
 };
+use crate::cancel::Cancel;
 use crate::language_packs::PackRemovalRoot;
+
+const LOCK_POLL: Duration = Duration::from_millis(10);
 
 impl FontStore {
     pub(super) fn rescan(&self) {
@@ -14,9 +21,35 @@ impl FontStore {
     }
 
     pub(crate) fn lock(&self) -> Result<File, Error> {
+        self.lock_with_cancel(None)
+    }
+
+    pub(crate) fn lock_with_cancel(&self, cancel: Option<&Cancel>) -> Result<File, Error> {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
         let file = File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK)).map_err(io("locking the font store"))?;
-        file.lock().map_err(io("locking the font store"))?;
+        if let Some(cancel) = cancel {
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                match file.try_lock() {
+                    Ok(()) => break,
+                    Err(TryLockError::WouldBlock) => {
+                        #[cfg(test)]
+                        if let Some(contended) = &self.lock_contended {
+                            let _ = contended.send(());
+                        }
+                        std::thread::sleep(LOCK_POLL);
+                    }
+                    Err(TryLockError::Error(e)) => return Err(io("locking the font store")(e)),
+                }
+            }
+        } else {
+            file.lock().map_err(io("locking the font store"))?;
+        }
         self.sweep_committed_pack_removals();
         Ok(file)
     }
@@ -42,6 +75,62 @@ impl FontStore {
         self.write_file(MANIFEST, &bytes)
     }
 
+    pub(super) fn commit_removal(
+        &self,
+        stage: Stage,
+        moving: &[(PathBuf, PathBuf)],
+        ledger: Option<&Ledger>,
+        manifest: &Manifest,
+    ) -> Result<(), Error> {
+        let ledger_path = self.dir.join(LEDGER);
+        // Managed file names cannot start with a dot.
+        let backup = stage.dir.join(".os-fonts.json");
+        if ledger.is_some() {
+            std::fs::copy(&ledger_path, &backup).map_err(io("backing up the OS font ledger"))?;
+        }
+
+        let mut moved = Vec::new();
+        let mut ledger_written = false;
+        let result = (|| {
+            for (from, to) in moving {
+                if from.exists() {
+                    std::fs::rename(from, to).map_err(io(format!("removing {}", from.display())))?;
+                    moved.push((from, to));
+                }
+            }
+            if let Some(ledger) = ledger {
+                self.write_ledger(ledger)?;
+                ledger_written = true;
+            }
+            self.write_manifest(manifest)
+        })();
+        if let Err(error) = result {
+            let mut rollback = None;
+            for (from, to) in moved.into_iter().rev() {
+                if let Err(restore) = std::fs::rename(to, from) {
+                    rollback.get_or_insert_with(|| (format!("restoring {}", from.display()), restore));
+                }
+            }
+            if ledger_written {
+                if let Err(restore) = std::fs::rename(&backup, &ledger_path) {
+                    rollback.get_or_insert_with(|| ("restoring the OS font ledger".to_owned(), restore));
+                }
+                self.clear_ledger_cache();
+            }
+            if let Some((what, restore)) = rollback {
+                let context = format!("Font removal failed ({error}). Backups are kept for recovery in {}. Failed while {what}", stage.dir.display());
+                stage.keep_for_recovery();
+                return Err(io(context)(restore));
+            }
+            return Err(error);
+        }
+        // Committed removals can be swept like install stages if cleanup is interrupted.
+        if let Ok(cleanup) = Stage::new(&self.dir) {
+            let _ = std::fs::rename(&stage.dir, cleanup.dir.join("removal"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         match self.write_file_flushed(name, bytes) {
             Err(Error::Io { source, .. }) if craft_atomic::written_but_not_flushed(&source) => Ok(()),
@@ -51,7 +140,12 @@ impl FontStore {
 
     pub(crate) fn write_file_flushed(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
-        craft_atomic::atomic_write(&self.dir.join(name), bytes).map_err(io(format!("saving {name}")))
+        let path = self.dir.join(name);
+        #[cfg(test)]
+        if let Some(before_write) = &self.before_write {
+            before_write(&path);
+        }
+        craft_atomic::atomic_write(&path, bytes).map_err(io(format!("saving {name}")))
     }
 
     pub(crate) fn sweep_staging(&self) {
@@ -65,7 +159,13 @@ impl FontStore {
 }
 
 /// The family's manifest entry after installing `files`, merged into `manifest`.
-pub(super) fn merge_entry(manifest: &mut Manifest, index: &Index, family: &Family, files: &[&FontFile]) -> InstalledFamily {
+pub(super) fn merge_entry(
+    manifest: &mut Manifest,
+    index: &Index,
+    family: &Family,
+    files: &[&FontFile],
+    initial_choice: Option<bool>,
+) -> InstalledFamily {
     let pos = match manifest.families.iter().position(|f| f.is(&family.source, &family.family)) {
         Some(p) => p,
         None => {
@@ -76,7 +176,7 @@ pub(super) fn merge_entry(manifest: &mut Manifest, index: &Index, family: &Famil
                 license: family.license.clone(),
                 license_file: None,
                 files: Vec::new(),
-                available_to_all: None,
+                available_to_all: initial_choice,
             });
             manifest.families.len() - 1
         }
