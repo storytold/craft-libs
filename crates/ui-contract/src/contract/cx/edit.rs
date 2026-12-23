@@ -520,7 +520,7 @@ impl<C: Component> Cx<'_, C> {
             self.commit();
         }
         if let Some(next) = next {
-            let pressed = self.core.press_held();
+            let pressed = self.core.press_held() || self.label_scrub_held();
             self.propose(next);
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {

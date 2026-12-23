@@ -244,7 +244,10 @@ fn wheel_notches_add_to_a_label_drag() {
     fixture.frame(vec![release(at)]).settle();
     assert_eq!(value.get(), Some(99.0), "a notch down from the end the drag ran past");
 
+    // The wheel gesture ends by itself while the button is still down; the drag's edit goes on past it.
     let (mut fixture, value, at) = start_drag(20.0, 10.0);
+    fixture.frame(vec![wheel_lines(1.0)]).advance(1.0).idle(2);
+    assert_eq!(value.get(), Some(31.0));
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(20.0), "Escape during the drag puts the start back");
     fixture.frame(vec![moved(at + vec2(5.0, 0.0))]).frame(vec![release(at + vec2(5.0, 0.0))]).settle();

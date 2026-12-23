@@ -65,6 +65,13 @@ impl<C: Component> Cx<'_, C> {
         (self.gesture().is_some() && !scrub_press_blocked(self.core, press)).then_some(press)
     }
 
+    /// Whether a drag on the side label is scrubbing the value: a press that carries the gesture as the component's own
+    /// do (`CxCore::press_held`).
+    pub(crate) fn label_scrub_held(&self) -> bool {
+        matches!(self.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            && self.label_scrub_press().is_some_and(|press| press.phase.is_drag())
+    }
+
     /// Focuses the component with a drag on its side label, as an options bar's field does: the drag's start takes the
     /// focus, so the wheel and the keys reach the field from then on, and its end leaves the whole text selected and
     /// the dragged value the one an Escape keeps. Called from `update` in every pass; a pass without the start or the
@@ -90,9 +97,7 @@ impl<C: Component> Cx<'_, C> {
     /// Goes on with a drag on the side label from `at`, the number a wheel notch gave during it, so the notch adds to
     /// the drag instead of being lost to its next move or its release. Without a running label drag it does nothing.
     pub fn rebase_label_scrub(&mut self, at: f64) {
-        if !matches!(self.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
-            || !self.label_scrub_press().is_some_and(|press| press.phase.is_drag())
-        {
+        if !self.label_scrub_held() {
             return;
         }
         let core = &mut *self.core;
