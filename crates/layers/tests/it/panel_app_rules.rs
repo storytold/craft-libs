@@ -1,0 +1,77 @@
+//! `LayersPanel` over an app with rules of its own: what it is asked, what it keeps of a pick, and what its rows say.
+
+use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection};
+use craft_ui::contract::Tracked;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Key, Modifiers, Pos2, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+type Events = Rc<RefCell<Vec<LayersEvent<u32>>>>;
+
+/// The panel over `tree` with the options `set` gives it. The selection stays the tree's own.
+fn rig(tree: FakeLayers, set: impl for<'a> Fn(LayersPanel<'a, FakeLayers>) -> LayersPanel<'a, FakeLayers> + 'static) -> (Fixture, Events) {
+    let (tree, events) = (Tracked::new(tree), Events::default());
+    let sink = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(set(LayersPanel::new(&tree)).show(ui).events));
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    (fixture, events)
+}
+
+/// Two groups, "One" with a, b and c and "Two" with d and e, all open.
+fn groups() -> (FakeLayers, [u32; 7]) {
+    let mut tree = FakeLayers::default();
+    let one = tree.add(None, LayerInfo::new("One", LayerKind::Group), true);
+    let [a, b, c] = ["a", "b", "c"].map(|name| tree.add(Some(one), LayerInfo::new(name, LayerKind::Pixel), false));
+    let two = tree.add(None, LayerInfo::new("Two", LayerKind::Group), true);
+    let [d, e] = ["d", "e"].map(|name| tree.add(Some(two), LayerInfo::new(name, LayerKind::Pixel), false));
+    (tree, [one, a, b, c, two, d, e])
+}
+
+fn select(tree: &mut FakeLayers, layers: &[u32]) {
+    tree.selection = LayerSelection::new(layers.to_vec(), layers.last().copied(), LayerPart::Pixels);
+}
+
+fn name(fixture: &Fixture, text: &str) -> Pos2 {
+    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.center()).unwrap_or_else(|| panic!("{text:?} is painted"))
+}
+
+/// Presses the row named `from` and holds it over the top edge of the row named `to`.
+fn drag_over(fixture: &mut Fixture, from: &str, to: &str) -> Pos2 {
+    let from = name(fixture, from);
+    let row = fixture.by_label(to).expect("the target row has a node").rect;
+    let to = Pos2::new(from.x, row.top() + 1.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + Vec2::new(0.0, 8.0))]).frame(vec![pointer::moved(to)]).frame(vec![pointer::moved(to)]);
+    to
+}
+
+fn moves(events: &Events) -> Vec<LayerMove<u32>> {
+    let events = std::mem::take(&mut *events.borrow_mut());
+    let drops = events.into_iter().filter_map(|event| match event {
+        LayersEvent::Drop(edit) => edit.value().cloned(),
+        _ => None,
+    });
+    drops.filter_map(|drop| if let LayerDrop::Layers(layers) = drop { Some(layers) } else { None }).collect()
+}
+
+/// A stacking key pressed in the pass that delivers a drop is judged with its own modifiers, and the drop with those of
+/// its release: here only the key holds the Cmd/Ctrl that the group it moves in asks for.
+#[trial]
+fn a_stacking_key_beside_a_delivered_drop_keeps_its_own_modifiers() {
+    let (mut tree, [one, _, b, _, _, _, e]) = groups();
+    select(&mut tree, &[b]);
+    tree.needs_cmd = Some(one);
+    let (mut fixture, events) = rig(tree, |panel| panel);
+    let at = name(&fixture, "b");
+    fixture.click_at(at).idle(40);
+    let to = drag_over(&mut fixture, "b", "e");
+    fixture.frame(vec![pointer::release(to)]);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).idle(2);
+    let moved: Vec<_> = moves(&events).into_iter().map(|mv| (mv.layers, mv.target, mv.position)).collect();
+    let (dropped, raised) = ((vec![b], e, LayerPosition::Before), (vec![b], one, LayerPosition::Into));
+    assert_eq!(moved, [dropped, raised]);
+}

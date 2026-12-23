@@ -1145,12 +1145,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         // The collection's own reorder rules govern a stacking key as they govern a drag.
-        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&drag, over.as_ref(), gap.insert) {
-            return;
-        }
         let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
         let after = ReorderMove::new(key, keys, to, false).in_group(parent);
-        if !comp.accepts_move(&after) {
+        // A drop delivered in the same pass keeps the release's modifiers; the key is judged with its own.
+        let accepted = crate::runtime::drag::with_key_modifiers(&cx.core.ctx, mv.mods, || {
+            after.keys.iter().all(|moved| comp.can_drag(moved)) && comp.accepts(&drag, over.as_ref(), gap.insert) && comp.accepts_move(&after)
+        });
+        if !accepted {
             return;
         }
         self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));
