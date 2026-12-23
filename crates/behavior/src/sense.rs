@@ -41,7 +41,8 @@ bitflags! {
         const PICKS_ITEM = 8192;
         /// The press sets the value under the pointer: it begins a gesture at once, so a press released within slop
         /// is a one-value gesture, not a click. Declared with `DRAG`: a drag moves the value with the pointer.
-        /// `Cx::follow_press` runs such a part's gesture.
+        /// `Cx::follow_press` runs that gesture for a component whose bound value is what lies under the pointer; a
+        /// part with more to do (one that sweeps over several values) handles the press's phases itself.
         const SETS_ON_PRESS = 16384;
         /// A zoom zone: a vertical wheel over the shape zooms the view of the innermost enclosing taker of the zoom
         /// share (a ruler over its time area). The shape takes no wheel share itself.
@@ -73,11 +74,16 @@ bitflags! {
         /// With DRAG, keep the desktop click radius (at least six points) on a fine adjustment
         /// control. A drag that crosses it still measures its full travel from the press.
         const DESKTOP_DRAG = 4194304;
-        /// With `CLICK | DRAG`: a primary press held within slop past `press::MAX_CLICK_TIME` starts the drag, so a slow
-        /// movement smaller than slop still moves the value, and its release is no click. For a value part whose click
-        /// changes nothing (a relative knob). A part that senses no `CLICK`, or senses `SETS_ON_PRESS`, does this without
-        /// the bit; on every other part a press within slop stays a click however long it is held. The second press of a
-        /// double click stays a click with the bit too, so a held one drags nothing until it leaves slop.
+        /// With `CLICK | DRAG`: a primary press held past `press::MAX_CLICK_TIME` starts the drag within slop, as soon as
+        /// the pointer is off the press point, so a slow movement smaller than slop still moves the value. The release
+        /// of that drag is no click; a press that stays still is a click however long it is held. For a part whose click
+        /// changes nothing and whose drag moves the value by the pointer's travel from the press (a relative knob). A
+        /// part whose drag puts the value under the pointer, or begins something new there (a frame, a stroke), leaves
+        /// the bit out: a slow click would make the value jump. The second press of a double click stays a click with
+        /// the bit too, so a held one drags nothing until it leaves slop.
+        ///
+        /// A part that senses no `CLICK`, or senses `SETS_ON_PRESS`, needs no bit: a long hold starts its drag, moved or
+        /// not. On every other part a press within slop stays a click however long it is held.
         const HOLD_DRAGS = 8388608;
     }
 }
