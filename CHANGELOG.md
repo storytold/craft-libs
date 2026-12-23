@@ -29,6 +29,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the next key, after a drift within slop or in the frame of its last move, released that key and left the struck one
   sounding.
 
+### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
+
+- Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
+  minimum at rest (3:1, and 4.5:1 in high contrast) on the bar's own track over a panel. In the built-in themes it shows
+  more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
+  chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
+  `Thin` see no change.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -66,6 +74,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
   as before craft-libs#7965. An app that wants the button turns the setting on.
 
+### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
+
+- `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
+  edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
@@ -80,6 +93,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-ui, craft-platform: a text caret follows the system's blink setting
+
+- Text fields, the notes view and the canvas text editor blink their caret for the times the system gives, and keep it
+  shown where the user turned blinking off. They blinked every 0.53 s whatever the setting; that rate stays where the
+  system gives none.
+- With reduced motion the caret doesn't blink. `MotionMode::Reduced` plays `MotionKind::Blink` as `Playback::Solid`; it
+  was `Playback::Run`.
+- `Watcher::caret_blink()` and `SystemReader::caret_blink()` read the setting on Windows, macOS, GNOME, and other Linux
+  and BSD desktops with GTK settings files, off the UI thread. `CaretBlink` holds the two times;
+  `Animate::blink` applies them.
+- The main window rereads the desktop's title bar button layout each time it gains focus. The system reader is told
+  the app is active each time a window gains focus while no app window had it. Both used to happen only on the main
+  window's first focus gain.
+- For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
+  and `os_activation_count` and `SystemReader::activation_count` count the activations.
 
 ### craft-automation: the agent link reads and writes its files off the UI thread
 
@@ -160,6 +189,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
   `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
 
+### craft-layers: the Name filter keeps the spaces around its text
+
+- `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
+  Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
@@ -183,6 +217,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
 
+### craft-behavior: a corner that shears a box which refuses distorting
+
+- `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole
+  side the drag mostly follows with the corner, so the box stays a parallelogram. Off by default, where that drag
+  scales as before (storytold/photocraft#25351).
+
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
 - On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
@@ -190,6 +230,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   of thousands of fonts.
 - New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
   of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
+
+### craft-menu: a mixed item shows its dash in the macOS menu bar
+
+- An `ItemKind::Mixed` item shows AppKit's mixed mark, the dash, in the native macOS menu bar. It showed a plain check
+  mark. `craft_window::native_menu::Item::mixed` is the new state behind it.
 
 ### craft-ui-canvas: Fit on Screen shows an area outside the document
 
