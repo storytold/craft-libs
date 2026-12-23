@@ -638,11 +638,19 @@ fn edits_of(tool: WaveTool, read_only: bool, act: impl Fn(&mut EditRig, Rect)) -
     rig.edits.take().len()
 }
 
-/// Keys on a read-only strip's grip move nothing: neither the grip nor the column that scrolls the strip.
+/// Keys on a read-only strip's grip move nothing: neither the grip nor the column that scrolls the strip. The grip's
+/// node offers no action that would set its value.
 #[trial]
-fn a_read_only_grips_keys_do_not_scroll_what_holds_the_strip() {
+fn a_read_only_grip_offers_no_step_and_its_keys_scroll_nothing() {
+    use craft_ui::runtime::egui::access::Declared;
     for read_only in [false, true] {
         let mut rig = edit_rig(WaveTool::View, read_only);
+        let grip = rig.fixture.by_label("End").expect("the end grip").node;
+        for action in [Declared::Increment, Declared::Decrement, Declared::SetValue] {
+            let offered = rig.fixture.tree().declares_key(grip, action);
+            assert!(!(read_only && offered), "a read-only grip offers {action:?}");
+            assert!(read_only || offered || !matches!(action, Declared::SetValue), "a grip offers to set its value");
+        }
         rig.focus_grip();
         let before = rig.rect();
         rig.fixture.key(Key::End, Modifiers::NONE).settle();

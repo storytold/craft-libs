@@ -23,7 +23,7 @@ use craft_ui::runtime::drag::DragPreview;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::LineOwner;
@@ -1132,6 +1132,9 @@ impl Component for WaveformStrip<'_> {
             let node = access.node(GRIP.at(n as u64), Role::SLIDER);
             node.name = Name::Text(cx.env.resolve(&grip.label).as_str().to_owned());
             node.numeric = Some(Numeric::new(value.clamp(0.0, 1.0), 0.0..=1.0));
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.full_key(grip.key.clone());
         }
     }
