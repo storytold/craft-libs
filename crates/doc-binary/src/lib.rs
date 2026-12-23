@@ -1052,9 +1052,10 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         }
         cp = cp.saturating_add(units);
     }
-    // A field left open when the walk stops keeps its text (it is only ever
-    // emitted whole, at its end character), but its buffered boundaries and
-    // objects are emitted here, as the walk's other content is.
+    // A field left open when the walk stops loses its cached result text
+    // (that text is only ever emitted whole, at the field's end character,
+    // by `finish_field`), but its buffered boundaries and objects are
+    // emitted here, as the walk's other content is.
     if let Some(f) = field
         && let Some(result) = f.sep
     {
@@ -1120,10 +1121,12 @@ struct FieldResult {
     /// longer appears whole in `marks`, so later classifications consult this
     /// set to keep holding the end.
     held_ends: std::collections::HashSet<String>,
-    /// Bookmark starts already emitted into an earlier paragraph, with their
-    /// byte offsets: `finish_field` uses them to place a later-seen end of
-    /// the same bookmark on the correct side of the field anchor.
-    emitted_starts: Vec<(String, usize)>,
+    /// The latest byte offset of each bookmark start already emitted into
+    /// an earlier paragraph, indexed by name as the starts go out:
+    /// `finish_field` and the paragraph-flush classification use it to place
+    /// a later-seen end of the same bookmark on the correct side of the
+    /// field anchor, without rescanning every start ever emitted.
+    emitted_latest: std::collections::HashMap<String, usize>,
 }
 
 impl FieldResult {
@@ -1256,7 +1259,9 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
         pb.push_object(obj, props);
         take_up_to(off + '\u{FFFC}'.len_utf8(), pb, &mut held, &mut emitted, &mut pending, &mut rest);
     }
-    result.emitted_starts.extend(emitted);
+    for (name, off) in emitted {
+        result.emitted_latest.insert(name, off);
+    }
     result.marks = held;
     result.marks.extend(pending.into_iter().chain(rest).map(|(_, m)| m));
 }
@@ -1277,9 +1282,10 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
     // no longer pair the end with its emitted start, keep holding it.
     let mut split_ends: Vec<String> = Vec::new();
     // The latest start already emitted for each name, for ends whose pair
-    // was split by an earlier flush: building the map once keeps the lookup
-    // below from rescanning `emitted_starts` for every end.
-    let emitted: std::collections::HashMap<&str, usize> = result.emitted_starts.iter().map(|(n, off)| (n.as_str(), *off)).collect();
+    // was split by an earlier flush: `emitted_latest` is maintained as the
+    // starts go out, so the lookup below is a direct index consult, not a
+    // rebuild of the whole emission history on every flush.
+    let emitted = &result.emitted_latest;
     let mut open: std::collections::HashMap<String, Vec<(usize, usize)>> = std::collections::HashMap::new();
     for (i, (off, obj)) in result.marks.iter().enumerate() {
         match obj {
@@ -1489,11 +1495,10 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
             _ => None,
         })
         .collect();
-    // The latest emitted start per name, indexed once: the partition below
-    // consults it for every unpaired end instead of rescanning the vector.
-    let emitted_latest: std::collections::HashMap<&str, usize> = result.emitted_starts.iter().map(|(n, off)| (n.as_str(), *off)).collect();
+    // The latest emitted start per name is already indexed on the result:
+    // the partition below consults that index for every unpaired end.
     let (before_marks, rest_marks): (Vec<(usize, InlineObject)>, Vec<(usize, InlineObject)>) = marks.into_iter().partition(|(off, obj)| match obj {
-        InlineObject::BookmarkEnd { name } if !paired_starts.contains(name) => match emitted_latest.get(name.as_str()) {
+        InlineObject::BookmarkEnd { name } if !paired_starts.contains(name) => match result.emitted_latest.get(name.as_str()) {
             Some(&start_off) => {
                 let first = result.cached.partition_point(|&at| at < start_off);
                 !result.cached.get(first).is_some_and(|&at| at < *off)
