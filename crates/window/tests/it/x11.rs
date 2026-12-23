@@ -2,13 +2,17 @@
 //! `xvfb-run -a cargo test -p craft-window --test it x11 -- --ignored`.
 
 use craft_window::system::{FilledRect, SystemWindows, WindowSystem as _};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
     ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, Rectangle, StackMode, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
+
+/// How often a check looks at the screen before it fails, and how long it waits in between.
+const TRIES: usize = 500;
+const BETWEEN_TRIES: Duration = Duration::from_millis(10);
 
 const HALO: [u8; 4] = [0x20, 0x30, 0x40, 0xff];
 const BAND: [u8; 4] = [0xf0, 0x60, 0x10, 0xff];
@@ -50,15 +54,15 @@ impl Desktop {
 
     /// Waits until the screen shows `colors`, and says what else it shows if it does not.
     fn shows(&self, what: &str, colors: &[([i16; 2], u32)]) {
-        let end = Instant::now() + Duration::from_secs(5);
-        loop {
-            let wrong: Vec<_> = colors.iter().filter(|(at, color)| self.at(*at) != *color).map(|(at, _)| (*at, self.at(*at))).collect();
-            if wrong.is_empty() {
+        let wrong = || -> Vec<_> { colors.iter().filter(|(at, color)| self.at(*at) != *color).map(|(at, _)| (*at, self.at(*at))).collect() };
+        for _ in 0..TRIES {
+            if wrong().is_empty() {
                 return;
             }
-            assert!(Instant::now() < end, "{what}: the screen shows {wrong:x?}");
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(BETWEEN_TRIES);
         }
+        let wrong = wrong();
+        assert!(wrong.is_empty(), "{what}: the screen shows {wrong:x?}");
     }
 
     fn windows(&self) -> Vec<Window> {
@@ -92,15 +96,15 @@ fn a_rects_window_shows_its_rects_alone_and_lets_the_pointer_through() {
     let at = desktop.connection.translate_coordinates(desktop.root, desktop.root, BELOW_AT.x + 100, BELOW_AT.y + 52).unwrap().reply().unwrap();
     assert_eq!(at.child, desktop.below, "the server finds the window below under the line");
     desktop.connection.warp_pointer(x11rb::NONE, desktop.root, 0, 0, 0, 0, BELOW_AT.x + 100, BELOW_AT.y + 52).unwrap().check().unwrap();
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        match desktop.connection.poll_for_event().unwrap() {
-            Some(Event::MotionNotify(event)) if (event.event_x, event.event_y) == (100, 52) => break,
-            Some(_) => {}
-            None => std::thread::sleep(Duration::from_millis(10)),
-        }
-        assert!(Instant::now() < end, "the pointer over the line reaches the window below");
-    }
+    let reached = (0..TRIES).any(|_| {
+        std::iter::from_fn(|| desktop.connection.poll_for_event().unwrap())
+            .any(|event| matches!(event, Event::MotionNotify(event) if (event.event_x, event.event_y) == (100, 52)))
+            || {
+                std::thread::sleep(BETWEEN_TRIES);
+                false
+            }
+    });
+    assert!(reached, "the pointer over the line reaches the window below");
     assert_eq!(focus(), focused, "the window takes no focus");
 
     // The window below comes in front, as a dragged panel the user or the window manager raises.

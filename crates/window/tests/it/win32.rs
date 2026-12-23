@@ -6,7 +6,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use winsafe::{
     self as w, co, gui,
     prelude::{GuiEventsParent, GuiWindow},
@@ -126,6 +126,10 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     assert_eq!((second, registered_during_destroy), (1, false), "both observers ran once and registration stopped during destruction");
 }
 
+/// How often a check looks at the screen before it fails, and how long it waits in between.
+const TRIES: usize = 500;
+const BETWEEN_TRIES: Duration = Duration::from_millis(10);
+
 const HALO: [u8; 4] = [0x20, 0x30, 0x40, 0xff];
 const BAND: [u8; 4] = [0xf0, 0x60, 0x10, 0xff];
 /// The colour of the window below, which stands in for the dragged panel's.
@@ -140,16 +144,16 @@ fn on_screen(at: [i32; 2]) -> w::POINT {
 
 /// Waits until the screen shows `colors` at points of the window below, and says what else it shows if it does not.
 fn shows(what: &str, colors: &[([i32; 2], [u8; 4])]) {
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        let seen = |at: [i32; 2]| craft_win32::screen_color(on_screen(at));
-        let wrong: Vec<_> = colors.iter().filter(|(at, color)| seen(*at).as_ref().map(<[u8; 3]>::as_slice) != Some(&color[..3])).collect();
-        if wrong.is_empty() {
+    let seen = |at: [i32; 2]| craft_win32::screen_color(on_screen(at));
+    let wrong = || -> Vec<_> { colors.iter().filter(|(at, color)| seen(*at).as_ref().map(<[u8; 3]>::as_slice) != Some(&color[..3])).collect() };
+    for _ in 0..TRIES {
+        if wrong().is_empty() {
             return;
         }
-        assert!(Instant::now() < end, "{what}: the screen shows {:x?}, not {wrong:x?}", wrong.iter().map(|(at, _)| seen(*at)).collect::<Vec<_>>());
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(BETWEEN_TRIES);
     }
+    let wrong = wrong();
+    assert!(wrong.is_empty(), "{what}: the screen shows {:x?}, not {wrong:x?}", wrong.iter().map(|(at, _)| seen(*at)).collect::<Vec<_>>());
 }
 
 fn windows_of_this_thread() -> usize {
