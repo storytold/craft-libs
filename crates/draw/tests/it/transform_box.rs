@@ -1832,6 +1832,53 @@ fn a_move_only_reach_keeps_the_move_pointer_with_alt() {
     assert_eq!(overlay_cursor(&mut fixture, &view, at, egui::Modifiers::ALT), Some(Cursor::System(CursorIcon::Move)));
 }
 
+/// The Free Transform overlay with the inside arrow on: at rest the pointer inside is the black arrow. Held Ctrl or
+/// Alt, a drag that moves the box, the handles and the outside keep the pointers they have with it off.
+#[trial]
+fn the_inside_arrow_shows_only_inside_at_rest_without_a_modifier() {
+    let shown = |on: bool| {
+        let (session, settings) = (TransformSession::<()>::new(RECT), TransformSettings::default());
+        let view = Rc::new(RefCell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+        let shown_view = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let at = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            *shown_view.borrow_mut() = at;
+            Canvas::new("Document")
+                .view(at)
+                .show(ui, |ui, body| TransformOverlay::new("Transform", &session, &settings).inside_arrow_pointer(on).show_at(ui, body.rect));
+        });
+        fixture.settle();
+        (fixture, view)
+    };
+    let (mut on, on_view) = shown(true);
+    let (mut off, off_view) = shown(false);
+    let (none, arrow) = (egui::Modifiers::NONE, Some(Cursor::Painted(PaintedCursor::BlackArrow)));
+    assert_eq!(overlay_cursor(&mut on, &on_view, INSIDE, none), arrow, "at rest inside");
+    assert_eq!(overlay_cursor(&mut off, &off_view, INSIDE, none), Some(Cursor::System(CursorIcon::Move)), "off");
+
+    let (corner, edge) = (Point::new(RECT.x1, RECT.y1), Point::new(RECT.x1, 110.0));
+    for (at, held, what) in [
+        (INSIDE, egui::Modifiers::COMMAND, "Ctrl inside"),
+        (INSIDE, egui::Modifiers::ALT, "Alt inside"),
+        (corner, none, "a corner"),
+        (edge, none, "an edge"),
+        (NEAR, none, "outside near a corner"),
+        (corner, egui::Modifiers::COMMAND, "Ctrl over a corner"),
+    ] {
+        let with = overlay_cursor(&mut on, &on_view, at, held);
+        assert_ne!(with, arrow, "{what}");
+        assert_eq!(with, overlay_cursor(&mut off, &off_view, at, held), "{what}");
+    }
+
+    overlay_cursor(&mut on, &on_view, INSIDE, none);
+    let start = on_view.borrow().to_screen(INSIDE);
+    on.frame(vec![pointer::press(start)]);
+    on.frame(vec![pointer::moved(start + by(10.0, 6.0))]);
+    on.frame(vec![pointer::moved(start + by(20.0, 12.0))]);
+    assert_eq!(craft_ui::runtime::cursor::current(on.ctx()), Some(Cursor::System(CursorIcon::Move)), "during a move");
+}
+
 // Without the reference point's pointer (every box but Free Transform's), Alt keeps today's pointers, though an Alt
 // press inside or outside still places the reference point.
 

@@ -730,6 +730,10 @@ pub struct TransformBox<'a> {
     /// `TransformOverlay::reference_point_pointer`.
     #[prop(vis = "pub(crate)")]
     reference_point_pointer: bool,
+    /// Whether the pointer inside the box is the black arrow while no modifier is held and no drag runs; off (the
+    /// default) it is the move pointer. Crate-private: the public entry is `TransformOverlay::inside_arrow_pointer`.
+    #[prop(vis = "pub(crate)")]
+    inside_arrow_pointer: bool,
     /// The frame and handle edges in the host's colour, else `overlay.line`.
     #[prop]
     color: Option<DataColor>,
@@ -784,6 +788,7 @@ impl<'a> TransformBox<'a> {
             line: None,
             reach: TransformReach::Box,
             reference_point_pointer: false,
+            inside_arrow_pointer: false,
             color: None,
             session_commit: true,
             own_context_menu: false,
@@ -1047,7 +1052,9 @@ impl<'a> TransformBox<'a> {
     /// The pointer for `part` at `pointer`, `dragging` during its drag. With the
     /// [reference point's pointer](Self::reference_point_pointer) on, before a drag, where a press would place the
     /// reference point ([`alt_places_pivot`](Self::alt_places_pivot)) and over the shown reference point, it is the
-    /// black arrow with the target mark beside it, the same in every theme.
+    /// black arrow with the target mark beside it, the same in every theme. With the
+    /// [inside arrow](Self::inside_arrow_pointer) on, the inside that moves the box shows that arrow without a mark
+    /// before a drag and with no modifier held.
     fn cursor(&self, look: &CursorLook<'_>, part: BoxPart, pointer: Pos2, mods: Mods, dragging: bool) -> Cursor {
         if self.reference_point_pointer && !dragging && (part == BoxPart::Pivot || self.alt_places_pivot(look.screen, part, mods, pointer)) {
             return PaintedCursor::badged_arrow(CursorBadge::Target).into();
@@ -1086,6 +1093,7 @@ impl<'a> TransformBox<'a> {
                 }
             }
             (BoxDrag::Rotate, _) if dragging || away <= style.rotate_reach => turn(),
+            (BoxDrag::Move, BoxPart::Inside) if self.inside_arrow_pointer && !dragging && mods.is_none() => PaintedCursor::BlackArrow.into(),
             (BoxDrag::Move, _) => CursorIcon::Move.into(),
             (BoxDrag::Pivot, _) => CursorIcon::Crosshair.into(),
             (BoxDrag::Distort | BoxDrag::Perspective, BoxPart::Corner(i)) => PaintedCursor::distort(-quad::bisector(screen, usize::from(i))).into(),
