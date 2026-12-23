@@ -4,13 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-draw, craft-color-ui: what a Perspective Crop drag does, and an angle alone in the Info panel
-
-- `PerspectiveCropOutput::zone` says whether the pointer is inside the quad, on a handle or outside it
-  (`PerspectiveCropZone`), and keeps the running drag's own; `PerspectiveCropOutput::dragging` says that one runs, and
-  `PerspectiveCropTool::drawing` that a box drag is drawing a new quad.
-- `InfoMeasure::angle` shows an angle A with no length beside it.
-
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -1463,6 +1456,13 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-draw, craft-color-ui: what a Perspective Crop drag does, and an angle alone in the Info panel
+
+- `PerspectiveCropOutput::zone` says whether the pointer is inside the quad, on a handle or outside it
+  (`PerspectiveCropZone`), and keeps the running drag's own; `PerspectiveCropOutput::dragging` says that one runs, and
+  `PerspectiveCropTool::drawing` that a box drag is drawing a new quad.
+- `InfoMeasure::angle` shows an angle A with no length beside it.
 
 ## v0.1.0 — 2026-10-12
 
