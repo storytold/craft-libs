@@ -988,6 +988,8 @@ struct Typing {
     /// family row the pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
     /// A host or action row leaves it on the earlier family.
     highlight: Option<String>,
+    /// What moved the highlight in the style search whose rows have this stamp; another query or filter starts over.
+    search_lead: (u64, SearchLead),
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
@@ -1017,6 +1019,18 @@ struct Typing {
     loading: bool,
     /// The face whose unavailable preview the open list's banner announced last, so it is announced once.
     unavailable: Option<String>,
+}
+
+/// What last moved the highlight of a style search off the first result, where every search starts.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SearchLead {
+    /// Nothing yet: the first Down selects the first result, and Enter on a family's whole name commits that name.
+    #[default]
+    First,
+    /// The pointer: the next arrow goes on from the row it reached.
+    Pointer,
+    /// An arrow or Page key: Enter picks exactly the highlighted row. It stays so when the pointer moves on.
+    Keys,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays

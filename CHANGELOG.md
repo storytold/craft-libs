@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: Enter in a style search applies the row the arrow keys reached
+
+- In a picker with `FontPicker::search_styles`, the first Down after typing selects the first result, and the next one
+  the second. The first result is highlighted while typing, so the first Down used to go to the second.
+- After an arrow or Page key, Enter picks exactly the highlighted face, also when the typed text is a family's whole
+  name. It used to pick the family without the style. Enter with no such key still commits the typed name.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

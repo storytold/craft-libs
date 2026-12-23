@@ -9,7 +9,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, NavMove, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::{Catalog, FaceInfo};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
@@ -25,6 +25,7 @@ use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace,
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{FacesCx, IconSpec};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::keys::intents_of;
 use craft_ui::runtime::memory::StageAccess;
 use craft_ui::runtime::pointer;
 
@@ -35,7 +36,7 @@ use super::rank::{
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, ui_language,
+    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -1307,6 +1308,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // The highlight belongs to one opening of the list.
         let typing = cx.memory::<Typing>();
         typing.highlight = None;
+        typing.search_lead = (0, SearchLead::First);
         // Another picker can resize the same SaveKey while this one is closed.
         typing.popup_floor = None;
         popup_floor = None;
@@ -1342,6 +1344,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let narrowed_by =
         (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, narrowing.indic_preset, &narrowing.sets);
     (&query, style_search, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
+    let stamp = stamp.finish();
+    let mut search_lead = match cx.memory::<Typing>().search_lead {
+        (of, lead) if of == stamp => lead,
+        _ => SearchLead::First,
+    };
     // A lead whose family the rows no longer show draws no banner; the preview ends below.
     let banner_family = lead.filter(|lead| slots.iter().any(|slot| slot.family() == Some(lead.as_str()))).unwrap_or_else(|| family.clone());
     // Show Similar Fonts compares with the highlighted row: the one the pointer last hovered or the keys last reached
@@ -1363,6 +1370,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut row_clicked = false;
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
+    // The list's keys are read ahead of it: a lead on the only row stays where it is and reports no move.
+    let step = if style_search && !slots.is_empty() { intents_of(&cx.response.ctx, Some(families), false).take_move() } else { None };
+    // The first result is highlighted before any key, so the first Down selects that row instead of the one after it.
+    let enters_results = search_lead == SearchLead::First && matches!(step, Some((NavMove::Down, _)));
+    if step.is_some() {
+        search_lead = SearchLead::Keys;
+    }
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
     let window = cx.response.ctx.content_rect().size();
     let popup_size = picker.popup_size.clone();
@@ -1476,7 +1490,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let leaves = if plain || similar_view { TreeLeaves::Compact } else { TreeLeaves::Aligned };
                     let selection =
                         current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
-                    let rows = List::<SlotKey>::options(name.clone())
+                    let mut no_lead: Option<SlotKey> = None;
+                    let options = List::<SlotKey>::options(name.clone());
+                    // From no lead, Down goes to the first row that can be picked.
+                    let options = if enters_results { options.keyboard_lead(Bind::bound(&mut no_lead)) } else { options };
+                    let rows = options
                         .id(families)
                         .tree(!style_search)
                         .tree_leaves(leaves)
@@ -1484,7 +1502,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .header(false)
                         .selection(Bind::given(selection))
                         .reset_scroll_on_open(has_recents)
-                        .rows_stamp(stamp.finish())
+                        .rows_stamp(stamp)
                         .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
                             Slot::Gap(_) => ListRow::separator(),
                             Slot::HostHeading { name, .. } => ListRow::new(name.clone()).heading(),
@@ -1567,6 +1585,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     for event in events.into_iter().flatten() {
         match event {
             CollectionEvent::LeadMoved { key, by } => {
+                if by == LeadSource::Pointer && search_lead == SearchLead::First {
+                    search_lead = SearchLead::Pointer;
+                }
                 if let Some(slot) = slot_of(&slots, &key) {
                     match previewed(slot) {
                         Some(shown) => show_preview(picker, cx, shown, by == LeadSource::Pointer),
@@ -1624,6 +1645,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.rows_width = rows_width;
     typing.popup_floor = popup_floor;
     typing.over_rows = over_rows;
+    if open {
+        typing.search_lead = (stamp, search_lead);
+    }
     typing.unavailable = unavailable;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
@@ -1667,8 +1691,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
         // In a style search, Enter on a query that is a family's whole name commits that typed name: the family alone,
-        // as a name typed without the list does, not the lead face's style.
-        let typed_family = style_search && drafting && !row_clicked && {
+        // as a name typed without the list does, not the lead face's style. Once a key moved to a row, Enter picks that row.
+        let typed_family = style_search && drafting && !row_clicked && search_lead != SearchLead::Keys && {
             let typed = folder.key(query.trim());
             let shown = chosen.and_then(|slot| match slot {
                 Slot::Style { shown, .. } => Some(shown.as_str()),
@@ -1758,6 +1782,10 @@ mod resize_tests {
 #[cfg(feature = "suite")]
 #[path = "filtering_label_tests.rs"]
 pub(crate) mod filtering_label_tests;
+
+#[cfg(feature = "suite")]
+#[path = "search_arrow_pick_tests.rs"]
+pub(crate) mod search_arrow_pick_tests;
 
 #[cfg(feature = "suite")]
 #[path = "style_search_tests.rs"]
