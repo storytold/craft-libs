@@ -4,11 +4,11 @@ use std::borrow::Cow;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use craft_behavior::{DisplayOrder, ItemSource, Metrics, PressPhase, PressState, Selection, Sense, SizeHint, TileLayout, TileNav};
+use craft_behavior::{DisplayOrder, ItemSource, Metrics, PressState, Selection, Sense, SizeHint, TileLayout, TileNav};
 use craft_theme::{Flags, Rgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind,
-    LeadSource, MeasureCx, PaintUi, Pointer as _, Props, Role, SelectMode, Sizing, SpaceAction, Styled as _,
+    LeadSource, MeasureCx, PaintUi, Pointer as _, Props, Remember as _, Role, SelectMode, Sizing, SpaceAction, Styled as _,
 };
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
@@ -16,7 +16,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
-use self::momentary::{Momentary, MomentaryEvent};
+use self::momentary::{Momentary, MomentaryEvent, Struck};
 
 pub(crate) mod momentary;
 #[cfg(feature = "suite")]
@@ -336,10 +336,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for PadGrid<'_, K> 
         } else {
             *cx.press()
         };
-        let delta = match press.phase {
-            PressPhase::Drag { delta, .. } => delta,
-            _ => Vec2::ZERO,
-        };
         // The rows of a pad grid are all shown in position order, so a position less the first shown one is its row of
         // this pass.
         let row_at = |at: usize| at.checked_sub(response.visible.start).and_then(|row| response.shown.get(row));
@@ -356,7 +352,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for PadGrid<'_, K> 
         let activated = response.activation_clicks == 0 && response.events.iter().any(|event| matches!(event, CollectionEvent::Activate(_)));
         let shown = &response.shown;
         let key_at = |pos: Pos2| shown.iter().find(|row| row.rect.contains(pos)).map(|row| (row.key.clone(), row.rect));
-        struck.extend(momentary.read(&cx.ctx, &press, delta, key_at, lead, activated));
+        let ctx = cx.ctx.clone();
+        struck.extend(momentary.read(&ctx, &press, cx.keep::<Struck<K>>(), key_at, lead, activated));
         response.events.extend(struck.into_iter().map(|event| match event {
             MomentaryEvent::Strike { key, at } => CollectionEvent::Item(key, PadEvent::Strike { at }),
             MomentaryEvent::Release(key) => CollectionEvent::Item(key, PadEvent::Release),

@@ -3,7 +3,7 @@
 use std::hash::Hash;
 
 use craft_behavior::nav::NavShape;
-use craft_behavior::{Flow, IconId, Metrics, PartKey, PartRef, PressPhase, PressState, Roving, Sense};
+use craft_behavior::{Flow, IconId, Metrics, PartKey, PartRef, PressState, Roving, Sense};
 use craft_theme::{Opacity, Srgba};
 use craft_ui::contract::{
     Access, Animate as _, Common, Component, ContextMenuRequest, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
@@ -17,7 +17,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
-use super::pads::momentary::{Momentary, MomentaryEvent};
+use super::pads::momentary::{Momentary, MomentaryEvent, Struck};
 
 /// A scene key: `SCENE.at(c)`, `c` the scene's column, so its automation key is `<key>.scene<c>`.
 const SCENE: PartKey = PartKey::new("scene");
@@ -376,12 +376,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
             .filter_map(|(laid, _)| cx.part_if_declared(laid.part).map(|result| result.press))
             .find(|press| press.phase.is_press())
             .unwrap_or(PressState::IDLE);
-        // The pass's own movement: a pass that runs again within a frame reads no new Down or Release, so it presses
-        // and releases nothing twice.
-        let delta = match press.phase {
-            PressPhase::Drag { delta, .. } => delta,
-            _ => Vec2::ZERO,
-        };
         let lead = cx
             .active_part()
             .filter(|part| part.key == SLOT)
@@ -395,7 +389,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
             .map(|(laid, slot)| (slot.key.clone(), laid.rect));
         let activated = clicked.is_some() || cx.activation().is_some_and(|activation| activation.by_key);
         let lead = clicked.or(lead);
-        for event in Momentary::new().read(&cx.ctx, &press, delta, |pos| laid.clip_at(pos), lead, activated) {
+        let ctx = cx.ctx.clone();
+        for event in Momentary::new().read(&ctx, &press, cx.keep::<Struck<K>>(), |pos| laid.clip_at(pos), lead, activated) {
             events.push(match event {
                 MomentaryEvent::Strike { key, .. } => LauncherEvent::Press(key),
                 MomentaryEvent::Release(key) => LauncherEvent::Release(key),
