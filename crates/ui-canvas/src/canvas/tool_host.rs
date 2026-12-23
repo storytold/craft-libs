@@ -440,6 +440,9 @@ struct HostState {
     spent: bool,
     /// The keys the tool claimed at the end of the last pass.
     claims: ToolClaims,
+    /// A momentary tool ran in the last pass, so `claims` are its own: in the pass where one starts, the claims of the
+    /// tool it replaces are not its to take.
+    claims_from_momentary: bool,
     /// The keys held at the end of the last pass for the tool a momentary one stood in for. The tool gets them when the
     /// momentary tool ends in the pass that brings them; while a momentary tool runs, or after
     /// [`ToolHost::switch_from`], nobody does.
@@ -1076,6 +1079,7 @@ impl<'m> ToolHost<'m> {
         let cx = context();
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
+        state.claims_from_momentary = runs_momentary;
         if let Some(access) = effective.access(&cx).or(kept_access) {
             report_access(&ctx, pass, (rect, ui.clip_rect()), &access, state.claims.nudges);
         }
@@ -2241,9 +2245,12 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if taken {
             keys::settle(ctx, Some(canvas), &intents);
         }
-        self.claimed_keys(ctx, canvas, self.state.claims);
-        // The keys held for the tool a momentary one stands in for are not the momentary tool's: it gets none, and the
-        // Hand's glide does not stop for them.
+        // The keys held for the tool a momentary one stands in for, and the claims of the pass before it started, are not
+        // the momentary tool's: it gets none, and the Hand's glide does not stop for them.
+        let own = self.momentary.is_none() || self.state.claims_from_momentary;
+        if own {
+            self.claimed_keys(ctx, canvas, self.state.claims);
+        }
         if self.momentary.is_none() {
             self.claimed_keys(ctx, canvas, self.state.kept_claims);
         }
