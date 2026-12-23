@@ -32,12 +32,13 @@ impl Writer {
         if !c.initials.is_empty() {
             head.push_str(&format!("<meta:creator-initials>{}</meta:creator-initials>", x(&c.initials)));
         }
-        let saved = (std::mem::take(&mut self.cur_style), std::mem::take(&mut self.chain), self.part, self.note_parent.take());
+        let saved = (std::mem::take(&mut self.cur_style), std::mem::take(&mut self.chain), self.part, self.note_parent.take(), self.in_note);
+        self.in_note = true;
         let mut body = String::new();
         // An annotation holds paragraphs and lists only: a table's text goes in as paragraphs.
         self.blocks(&model::flatten_tables(&c.blocks), &mut body, 1);
         self.close_ins(&mut body);
-        (self.cur_style, self.chain, self.part, self.note_parent) = saved;
+        (self.cur_style, self.chain, self.part, self.note_parent, self.in_note) = saved;
         out.push_str(&format!("<office:annotation{attrs}>{head}{body}</office:annotation>"));
         if let Some(m) = reopen {
             self.open_ins(&m, out);
@@ -66,11 +67,12 @@ impl Writer {
         self.notes += 1;
         let id = format!("{}ftn{}", self.prefix, self.notes);
         let (class, parent) = if endnote { ("endnote", "Endnote") } else { ("footnote", "Footnote") };
-        let saved = (std::mem::take(&mut self.cur_style), std::mem::take(&mut self.chain), self.part, self.note_parent.replace(parent));
+        let saved = (std::mem::take(&mut self.cur_style), std::mem::take(&mut self.chain), self.part, self.note_parent.replace(parent), self.in_note);
+        self.in_note = true;
         let mut body = String::new();
         self.blocks(blocks, &mut body, 1);
         self.close_ins(&mut body);
-        (self.cur_style, self.chain, self.part, self.note_parent) = saved;
+        (self.cur_style, self.chain, self.part, self.note_parent, self.in_note) = saved;
         if body.is_empty() {
             body.push_str(&format!("<text:p text:style-name=\"{parent}\"/>"));
         }

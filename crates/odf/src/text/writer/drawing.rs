@@ -545,13 +545,13 @@ impl Writer {
     /// type and glued ends (§19.228–19.229), each end's site as the ODF glue point of the shape it
     /// is glued to (an end glued to a shape not written, or to a site ODF has no glue point for,
     /// is left unglued). A shape read from the file keeps the id it has there, as what is written as
-    /// read may name it, unless others share its drawing id.
+    /// read may name it, unless others share its drawing id. In a note or a comment there are no ids.
     fn conn_attrs(&self, kind: craft_wordmodel::para::ShapeKind, look: &model::BoxLook) -> String {
         let mut a = String::new();
         if kind.is_connector() {
             a.push_str(&format!(" draw:type=\"{}\"", crate::text::shapes::connector_type(kind)));
         }
-        let Some(c) = look.conn.as_deref() else { return a };
+        let Some(c) = look.conn.as_deref().filter(|_| !self.in_note) else { return a };
         let name = |id: u32| {
             let own = self.kept_defs.get(&format!("shape:{id}")).and_then(|d| crate::text::kept::raw_attr(d, "xml:id"));
             own.map_or_else(|| format!("{}shape{id}", self.prefix), str::to_string)

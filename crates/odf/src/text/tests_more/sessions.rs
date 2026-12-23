@@ -101,6 +101,12 @@ fn glued(d: &Document) -> Vec<Vec<(usize, usize)>> {
     all.iter().flat_map(|(_, x)| [x.start, x.end]).flatten().map(|end| places(end.id)).filter(|at| !at.is_empty()).collect()
 }
 
+/// Of the elements in `xml`, no two have the same id.
+fn assert_own_ids(xml: &str) {
+    let ids: Vec<&str> = xml.split(" xml:id=\"").skip(1).filter_map(|id| id.split('"').next()).collect();
+    assert!(ids.iter().enumerate().all(|(k, id)| !ids[..k].contains(id)), "{ids:?}");
+}
+
 #[test]
 fn a_paragraph_keeps_its_formatting_when_another_is_formatted_later() {
     let d = open("", "", "<text:p>One.</text:p><text:p>Two.</text:p>");
@@ -341,6 +347,28 @@ fn a_connector_is_on_no_other_shape_when_a_header_has_shapes_too() {
     let InlineObject::Shape { extra, .. } = &header(&d)[0].objects[0] else { panic!("the connector") };
     let named = [extra.start, extra.end].map(|end| end.expect("an end on a shape").id);
     assert!(!named.contains(&d.next_shape_id()));
+}
+
+#[test]
+fn a_connector_stays_on_its_shape_when_that_is_copied_into_a_note() {
+    let notes = r#"<text:p>One<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Note.</text:p></text:note-body></text:note> or two<office:annotation><dc:creator>Ann</dc:creator><text:p>Comment.</text:p></office:annotation>.</text:p>"#;
+    let mut d = open("", "", &(connected("a", "b").concat() + notes));
+    // Into the footnote and into the comment: the first shape, and then the whole paragraph that it is in.
+    let whole = d.body[0].clone();
+    let shape = paras(&d)[0].objects[0].clone();
+    assert_eq!(d.parts.len(), 2);
+    for part in d.parts.values_mut() {
+        let Block::Para(p) = Arc::make_mut(&mut part.blocks[0]) else { panic!("a paragraph") };
+        p.push_object(shape.clone(), &Default::default());
+        part.blocks.push(whole.clone());
+    }
+    // The connector is written anew, and then the shapes in the text too.
+    for i in [1, 0] {
+        typed(&mut d, i);
+        let file = export(&d).unwrap();
+        assert_own_ids(&content_of(&file));
+        assert_eq!(glued(&import(&file).unwrap()), [[(0, 0)], [(0, 1)]]);
+    }
 }
 
 #[test]
