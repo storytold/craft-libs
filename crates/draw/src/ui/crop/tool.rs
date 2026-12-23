@@ -319,8 +319,21 @@ impl CropTool {
     /// second pass of the frame reads its own overlay output and never repeats an edit, a Straighten line or a
     /// scroll request.
     fn take(&mut self, shown: CropOverlayOutput, input: &CropInput<'_>, units: &Units, time: f64) -> CropShown {
-        let CropOverlayOutput { edit, apply, discard, straightened, straighten_ended, view, snapped, dragging, nudged, scrolls_at, context, .. } =
-            shown;
+        let CropOverlayOutput {
+            edit,
+            apply,
+            discard,
+            straightened,
+            straighten_ended,
+            view,
+            snapped,
+            dragging,
+            nudged,
+            scrolls_at,
+            context,
+            reveal,
+            ..
+        } = shown;
         let mut out = CropShown { events: Vec::new(), snapped, scrolls_at, context };
         self.dragging = dragging;
         if let Some(view) = view {
@@ -329,6 +342,12 @@ impl CropTool {
         if !edit.events.is_empty() {
             // The first edit of a hidden default frame draws a new frame.
             self.session.show_frame();
+        }
+        if reveal {
+            // A click on the hidden overlay brings the default frame back as it is: no edit and no box step. This pass
+            // painted nothing, so another one shows it.
+            self.session.show_frame();
+            craft_ui::runtime::frame::request_repaint(input.ctx);
         }
         for event in edit.events {
             match &event {

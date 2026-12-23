@@ -615,6 +615,76 @@ fn the_default_frame_takes_no_box_step_and_hides_after_discard() {
     assert!(!rig.host.borrow().tool.session().dismissed(), "another size shows the frame");
 }
 
+/// Presses and releases the primary button at document point `at` without moving.
+fn click(rig: &mut Rig, at: (f64, f64)) {
+    let at = rig.at(at.0, at.1);
+    rig.fixture.frame(vec![pointer::moved(at)]);
+    rig.fixture.frame(vec![pointer::press(at)]);
+    rig.fixture.frame(vec![pointer::release(at)]);
+    rig.run();
+}
+
+/// photocraft#27080: a crop that was cancelled or applied hides the frame. A click brings the default frame back as it
+/// is, without an edit; a drag still draws a new one.
+#[trial]
+fn a_click_shows_the_frame_a_discard_or_an_applied_crop_hid() {
+    for (applied, classic_mode) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("applied {applied}, classic {classic_mode}");
+        let mut settings = classic();
+        settings.shield.classic_mode = classic_mode;
+        let mut rig = Rig::new(settings);
+        rig.drag((100.0, 80.0), (300.0, 220.0));
+        let size = if applied {
+            let mut host = rig.host.borrow_mut();
+            let Host { tool, settings, document, .. } = &mut *host;
+            let Some(CropEvent::Apply(commit)) = tool.apply(settings, document, &units()) else { panic!("{case}: a drawn frame applies") };
+            tool.applied(true);
+            let size = Size::new(commit.frame.rect.width().round(), commit.frame.rect.height().round());
+            *document = CropDocument::new(CropDocKey::new(1), size, 72.0);
+            size
+        } else {
+            assert!(rig.host.borrow_mut().tool.discard().is_some(), "{case}");
+            SIZE
+        };
+        rig.run();
+        assert!(rig.host.borrow().tool.session().dismissed(), "{case}: hidden at first");
+        rig.host.borrow_mut().events.clear();
+
+        click(&mut rig, (150.0, 100.0));
+        {
+            let host = rig.host.borrow();
+            let session = host.tool.session();
+            assert!(!session.dismissed(), "{case}: the click shows the frame");
+            assert_eq!(session.frame(), Some(upright(0.0, 0.0, size.width, size.height)), "{case}: it is the whole canvas");
+            assert!(session.is_default() && !session.pending() && !session.can_undo(), "{case}: nothing was edited");
+            assert!(host.events.is_empty(), "{case}: {:?}", host.events);
+        }
+
+        // The frame that is back takes a drag as any default frame does.
+        assert!(rig.host.borrow_mut().tool.discard().is_some(), "{case}: it can be dropped again");
+        rig.run();
+        rig.drag((40.0, 40.0), (140.0, 110.0));
+        let host = rig.host.borrow();
+        assert!(host.tool.session().pending(), "{case}: a drag from the hidden state draws a frame");
+        assert!(host.tool.frame().expect("a frame").rect.width() < size.width, "{case}: a new one, not the whole canvas");
+    }
+}
+
+/// A right click on the hidden overlay is the host's context menu alone: the frame stays hidden.
+#[trial]
+fn a_right_click_leaves_the_hidden_frame_hidden() {
+    let mut rig = Rig::new(classic());
+    assert!(rig.host.borrow_mut().tool.discard().is_some());
+    rig.run();
+    let at = rig.at(150.0, 100.0);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    for event in [pointer::moved(at), button(true), button(false)] {
+        rig.fixture.frame(vec![event]);
+    }
+    rig.run();
+    assert!(rig.host.borrow().tool.session().dismissed());
+}
+
 #[trial]
 fn reset_returns_the_fitted_default_frame_as_one_box_step() {
     let mut rig = Rig::new(classic());
