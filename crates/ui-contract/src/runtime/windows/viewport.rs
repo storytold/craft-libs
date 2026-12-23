@@ -4,7 +4,7 @@ use super::host::{monitors, scale_of};
 use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
-use super::spec::{WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
+use super::spec::{AppState, Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
 use super::{Record, in_family, modal_family, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
@@ -103,9 +103,17 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
     let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew));
+    // A modal's window is raised above the popups it lowers in the frame after they are lowered, so they don't wait.
+    let away = if modal_lowers { state.away } else { away_after_opener(ctx, viewport, owner, state.away, frame) };
+    if away != state.away {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
     let (standing, owned, builder_owner) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
-        record.owned = (record.owned && spec.kind != WindowKind::Document) || owned_by_opener(spec, level, opener_has_window);
+        // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open.
+        let popup = record.opener.is_some() && !record.lifted;
+        let stays = record.owned && spec.kind != WindowKind::Document && !popup;
+        record.owned = stays || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
@@ -132,7 +140,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // The builder names the current opener while owned. After conversion it names itself to replace the old owner.
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
-        (level.standing(modal_lowers, state, os, record.has_os_owner), record.owned, builder_owner)
+        let standing = level.standing(modal_lowers, AppState { away, ..state }, os, record.has_os_owner);
+        // A popup that waits for its opener keeps the level it has, which a modal may have lowered.
+        let behind = away != state.away && record.stood_away.is_some_and(|(stood, _)| stood == away);
+        let kept = record.stood_at.filter(|_| behind);
+        // Known before the body runs, so a window that opens from the body in this pass opens at the same level.
+        record.stood_away.get_or_insert((away, None));
+        (Standing { level: kept.unwrap_or(standing.level), ..standing }, record.owned, builder_owner)
     });
     let app = app_id(ctx);
     let mut builder = viewports::builder(&viewports::Spec {
@@ -341,6 +355,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
+        if record.stood_away.is_some_and(|(stood, _)| stood != away) {
+            record.stood_away = Some((away, Some(frame)));
+        }
         let before = record.in_front_since;
         record.in_front_since = match before {
             _ if hidden || waiting_to_reveal => None,
@@ -355,6 +372,37 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if appeared && spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner) {
         act(ctx, viewport, WindowAction::Raise);
     }
+}
+
+/// Whether `viewport`, shown from `owner`'s window, stands in this frame as a window of an app without the focus, where
+/// the app is `away`. A popup window, and any window shown from inside one, stands as `owner` did in the last frame, so
+/// it follows each change one frame after `owner`, also one the app takes back at once. A window that takes a level
+/// comes in front of the windows at it, and what one frame's output tells several windows reaches them in no set order,
+/// so a popup that took its level in its opener's frame could end up behind the opener. Every other window follows the
+/// app at once.
+fn away_after_opener(ctx: &Context, viewport: ViewportId, owner: ViewportId, away: bool, frame: u64) -> bool {
+    if !in_popup(ctx, viewport, owner) {
+        return away;
+    }
+    let stood = PerViewport::<Record>::with_existing(ctx, owner, |record| record.stood_away).flatten();
+    // An owner that changed in an earlier pass of this frame stood the other way in the last one.
+    stood.map_or(away, |(stood, changed)| if changed == Some(frame) { !stood } else { stood })
+}
+
+/// Whether `viewport`, shown from `owner`'s window, is a popup window or was shown from inside one. A lifted layer's
+/// window follows its own rules, and so do the windows shown from it.
+fn in_popup(ctx: &Context, viewport: ViewportId, owner: ViewportId) -> bool {
+    let (mut next, mut seen) = (Some(viewport), egui::ViewportIdSet::default());
+    while let Some(window) = next.filter(|window| seen.insert(*window)) {
+        let facts = |record: &mut Record| (record.opener.is_some(), record.lifted, record.owner);
+        let (opened, lifted, above) = PerViewport::<Record>::with_existing(ctx, window, facts).unwrap_or_default();
+        if opened || lifted {
+            return !lifted;
+        }
+        // The first mount of `viewport` has not recorded its owner yet.
+        next = if window == viewport { Some(owner) } else { above };
+    }
+    false
 }
 
 /// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a
