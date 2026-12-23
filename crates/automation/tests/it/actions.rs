@@ -326,25 +326,31 @@ fn group_rows_have_a_dialog_cell_over_the_steps_that_have_a_dialog() {
     }
 }
 
-/// Escape during a press that the app took before it began to play reports the `Restore`; a press that began while it
-/// plays reports nothing.
+/// Escape during a sweep puts back only the cells the app was told to change before it began to play: the cells crossed
+/// while it plays, and a press that began while it plays, report nothing.
 #[trial]
 fn a_sweep_canceled_after_playback_began_is_restored() {
     use craft_ui::contract::SweepStep;
     let press = |playing_first: bool| {
-        let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a"])]));
+        let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a"]), action("Second", Some("Alpha"), &["b"])]));
         shown.host.playing = playing_first;
         let (mut fixture, shared) = rig_cells(shown, StepCells::IncludeAndGroupDialog);
-        let cell = node(&fixture, "Show dialog during playback: First").center();
-        fixture.drag_hold_at(cell, Vec2::ZERO);
+        let cell = |fixture: &Fixture, row: &str| node(fixture, &format!("Show dialog during playback: {row}")).center();
+        let (first, second) = (cell(&fixture, "First"), cell(&fixture, "Second"));
+        fixture.drag_hold_at(first, Vec2::ZERO);
         let pressed = take(&shared);
         shared.borrow_mut().host.playing = true;
+        fixture.frame(vec![pointer::moved(second)]).idle(2);
+        assert_eq!(take(&shared), [], "a cell crossed while the app plays reports nothing");
         fixture.key(Key::Escape, Modifiers::NONE).idle(2);
         (pressed, take(&shared))
     };
     let (pressed, canceled) = press(false);
     assert!(matches!(&pressed[..], [ActionsEvent::Toggle(SweepStep::Flip(edit))] if edit.on), "{pressed:?}");
-    assert!(matches!(&canceled[..], [ActionsEvent::Toggle(SweepStep::Restore(edit))] if !edit.on), "{canceled:?}");
+    assert!(
+        matches!(&canceled[..], [ActionsEvent::Toggle(SweepStep::Restore(edit))] if !edit.on && edit.key == ActionSelection::Action(0)),
+        "{canceled:?}"
+    );
     assert_eq!(press(true), (Vec::new(), Vec::new()));
 }
 

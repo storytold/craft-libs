@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use craft_behavior::GestureId;
 use craft_keymap::{Chord, Key, Mods, Platform};
 use craft_ui::contract::{NoValue, Outcome, Props as _, ShowContainer as _, SweepApply};
 use craft_ui::layout_components::Stack;
@@ -322,7 +323,7 @@ pub enum ActionsEvent {
     /// A mixed action or set cell counts as off, so its `Restore` carries `false`: the host keeps the flags of the steps
     /// below and puts those back. One sweep can flip a step and then the action or set that holds it, so the host keeps
     /// the flags of an action from before the first `Flip` of the sweep that changes one of them. A sweep that is
-    /// cancelled after the app began to play still reports each `Restore`.
+    /// canceled after the app began to play still reports a `Restore` for each cell it reported a `Flip` for.
     Toggle(craft_ui::contract::SweepStep<ActionSelection>),
     /// The context menu's Color ([`ActionList::set_color`]).
     #[non_exhaustive]
@@ -454,11 +455,13 @@ pub(super) struct Session {
     /// cell (Photoshop); the dialog column ignores Alt.
     pub(super) include: SweepApply,
     pub(super) dialog: SweepApply,
+    /// The gestures of the running sweep's cells that the app was told to change.
+    pub(super) pressed: BTreeSet<GestureId>,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { menu: None, revealed: None, include: SweepApply::show_only(), dialog: SweepApply::new() }
+        Session { menu: None, revealed: None, include: SweepApply::show_only(), dialog: SweepApply::new(), pressed: BTreeSet::new() }
     }
 }
 
