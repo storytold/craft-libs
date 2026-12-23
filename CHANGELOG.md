@@ -4,13 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-draw: a drag with a path tool keeps the cursor of its press
-
-- `BezierOverlay` shows the cursor chosen at the press until the press ends. Pressing or releasing Alt or Ctrl/Cmd during
-  a drag no longer changes it, as the drag itself does not change; after the release it follows the keys again.
-- For the parts where the canvas's tool draws the cursor, name the selected tool with `cursor_tool`. An app whose tool
-  shows another cursor than `AnchorTool` passes it with the new `host_cursor`.
-
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -325,6 +318,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-draw: a drag with a path tool keeps the cursor of its press
+
+- `BezierOverlay` shows the cursor chosen at the press until the press ends. Pressing or releasing Alt or Ctrl/Cmd during
+  a drag no longer changes it, as the drag itself does not change; after the release it follows the keys again.
+- For the parts where the canvas's tool draws the cursor, name the selected tool with `cursor_tool`. An app whose tool
+  shows another cursor than `AnchorTool` passes it with the new `host_cursor`.
 
 ### craft-draw: Pulled String Mode disables the catch-up options
 
