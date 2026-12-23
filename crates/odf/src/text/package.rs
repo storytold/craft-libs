@@ -832,24 +832,92 @@ fn conn_kinds(blocks: &[FBlock]) -> super::HashMap<u32, craft_wordmodel::para::S
     out
 }
 
-/// The drawing ids that several shapes have in `doc`'s text and text boxes: a copy of a shape keeps
-/// the shape's.
-fn shared_ids(doc: &Document) -> std::collections::BTreeSet<u32> {
-    use craft_wordmodel::InlineObject;
-    let (mut seen, mut shared) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-    doc.objects_in_reading_order(&mut |o| {
-        let mut todo = vec![o];
-        while let Some(o) = todo.pop() {
-            match o {
-                InlineObject::Shape { extra, .. } if !seen.insert(extra.id) => {
-                    shared.insert(extra.id);
+/// The paragraphs of `blocks` that are written anew, in tables too, and the markup that is written as read.
+fn anew_and_as_read<'a>(blocks: &'a mut [FBlock], anew: &mut Vec<&'a mut model::Para>, as_read: &mut Vec<std::sync::Arc<str>>) {
+    // Paragraphs left of a list or an index that is written as read as a whole: its first one has the markup.
+    let mut whole = 0;
+    for b in blocks {
+        match b {
+            FBlock::Para(p) => {
+                if let Some((xml, n)) = p.index.as_deref() {
+                    as_read.push(xml.clone());
+                    whole = *n;
                 }
-                InlineObject::Group { children, .. } => todo.extend(children.iter().map(|c| &c.obj)),
-                _ => {}
+                match &p.kept {
+                    Some(xml) => as_read.push(xml.clone()),
+                    None if whole == 0 => anew.push(p),
+                    None => {}
+                }
             }
+            FBlock::Table(t) => match &t.kept {
+                Some(xml) => as_read.push(xml.clone()),
+                None => t.rows.iter_mut().flatten().for_each(|c| anew_and_as_read(&mut c.blocks, anew, as_read)),
+            },
         }
-    });
-    shared
+        whole = whole.saturating_sub(1);
+    }
+}
+
+/// Calls `f` with the drawing id of each shape in `inlines` and in groups there, and what its ends are glued to.
+fn conns(inlines: &mut [super::Inline], f: &mut dyn FnMut(&mut model::Conn)) {
+    for i in inlines {
+        match i {
+            super::Inline::Shape { look, .. } => look.conn.as_deref_mut().into_iter().for_each(&mut *f),
+            super::Inline::Group { members, .. } => members.iter_mut().for_each(|m| conns(std::slice::from_mut(&mut m.inline), f)),
+            _ => {}
+        }
+    }
+}
+
+/// Gives each shape in `blocks`, the text before it is written, a drawing id of its own: a copy of a shape has
+/// the shape's. The one that is written as read, with the id that it has in the file (`kept`), keeps it, or else
+/// the first one. The connectors in a paragraph with only the copy are the copy's.
+fn own_shape_ids(kept: Option<&craft_wordmodel::kept::KeptXml>, blocks: &mut [FBlock]) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let (mut anew, mut as_read) = (Vec::new(), Vec::new());
+    anew_and_as_read(blocks, &mut anew, &mut as_read);
+    // The ids in what is written as read.
+    let mut written = BTreeSet::new();
+    for xml in as_read.iter().filter(|xml| xml.contains("<draw:")) {
+        super::xml::all_attrs(xml, |k, v| {
+            if k == "xml:id" || k == "draw:id" {
+                written.insert(v);
+            }
+        });
+    }
+    // The drawing ids in use, which no copy gets (a shape has it, or had it in the file, or a connector names it),
+    // and those that are given to a shape already.
+    let (mut used, mut given) = (BTreeSet::new(), BTreeSet::new());
+    for (key, def) in kept.into_iter().flat_map(|k| &k.defs) {
+        let Some(id) = key.strip_prefix("shape:").and_then(|id| id.parse::<u32>().ok()) else { continue };
+        used.insert(id);
+        if super::kept::raw_attr(def, "xml:id").is_some_and(|name| written.contains(&*super::kept::attr_text(name))) {
+            given.insert(id);
+        }
+    }
+    for p in &mut anew {
+        conns(&mut p.inlines, &mut |c| {
+            used.insert(c.id);
+            used.extend([c.start, c.end].into_iter().flatten().map(|end| end.id));
+        });
+    }
+    let mut free = (1..).filter(|id| !used.contains(id));
+    for p in anew {
+        // The ids that shapes here had, each with the one that the first of them has now.
+        let mut now = BTreeMap::new();
+        conns(&mut p.inlines, &mut |c| {
+            let had = c.id;
+            if had != 0 && !given.insert(had) {
+                c.id = free.next().unwrap_or(0);
+            }
+            now.entry(had).or_insert(c.id);
+        });
+        conns(&mut p.inlines, &mut |c| {
+            for end in [&mut c.start, &mut c.end].into_iter().flatten() {
+                end.id = now.get(&end.id).copied().unwrap_or(end.id);
+            }
+        });
+    }
 }
 
 /// What WordCraft would write for each child of `office:styles` in `doc`, as hashes by its key.
@@ -1153,7 +1221,7 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 }
 
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
-    let flow = model::from_doc_with(
+    let mut flow = model::from_doc_with(
         doc,
         // ODT numbers its headings through the outline levels they carry, so a heading numbered
         // through its style stays a heading (`numbered_headings` is for formats without their own
@@ -1181,13 +1249,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         let o = doc.note_options(&doc.last_section, endnote);
         (o.num_fmt, o.num_start)
     }));
-    let mut defs = kept.map(|k| k.defs.clone()).unwrap_or_default();
-    // Of shapes that share a drawing id one may be written as read, with the id it has in the file: the
-    // others get a new one.
-    for id in shared_ids(doc) {
-        defs.remove(&format!("shape:{id}"));
-    }
-    w.kept_defs = std::sync::Arc::new(defs);
+    w.kept_defs = std::sync::Arc::new(kept.map(|k| k.defs.clone()).unwrap_or_default());
     w.draw_defs = super::strokes::DrawDefs::next_to(&w.kept_defs);
     w.reserved = std::sync::Arc::new(kept.map(|k| k.files.keys().cloned().collect()).unwrap_or_default());
     let ours = |id: &str| super::writer::odf_name(id);
@@ -1196,6 +1258,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     // The file's master pages are written as read: what was kept may start them.
     w.kept_pages = kept.is_some_and(|k| k.pages_as_read(doc));
     w.accents.clone_from(&accents);
+    own_shape_ids(kept, &mut flow.blocks);
     w.conn_kinds = conn_kinds(&flow.blocks);
     w.sources = doc.sources.iter().map(|s| (s.tag.clone(), s.clone())).collect();
     w.custom_props = doc.custom_props.iter().filter(|p| p.kind != "raw").map(|p| p.name.clone()).collect();

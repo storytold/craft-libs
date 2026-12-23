@@ -350,6 +350,80 @@ fn a_connector_is_on_no_other_shape_when_a_header_has_shapes_too() {
 }
 
 #[test]
+fn a_connector_stays_on_its_shape_when_that_is_copied_in_the_text() {
+    // With the ids that an earlier save gave them.
+    let read = open("", "", &(connected("wcshape1", "wcshape2").concat() + "<text:p>Last.</text:p>"));
+    let shape = paras(&read)[0].objects[0].clone();
+    let copy = |d: &mut Document, i: usize| para(d, i).push_object(shape.clone(), &Default::default());
+    let copy_and_type = |i: usize| {
+        move |d: &mut Document| {
+            copy(d, 2);
+            typed(d, i);
+        }
+    };
+    // The first shape is moved behind the second with changes tracked: the deleted one isn't written.
+    let moved = |d: &mut Document| {
+        d.revisions.push(Revision::new(RevisionKind::Delete, "Ann", "2026-12-01T10:00:00"));
+        para(d, 0).format(0, OBJ.len_utf8(), &|c: &mut CharProps| c.del = Some(0)).unwrap();
+        copy(d, 0);
+    };
+    // The second shape is deleted, and so is one that was drawn since the file was opened, but not their
+    // connectors: those are on no copy.
+    let deleted = |d: &mut Document| {
+        let mut connector = paras(d)[1].objects[0].clone();
+        let InlineObject::Shape { extra, .. } = &mut connector else { panic!("a connector") };
+        extra.start.as_mut().unwrap().id = d.next_shape_id();
+        extra.end = None;
+        para(d, 2).push_object(connector, &Default::default());
+        para(d, 0).delete(OBJ.len_utf8(), 2 * OBJ.len_utf8()).unwrap();
+        copy(d, 0);
+        copy(d, 0);
+    };
+    let both = vec![vec![(0, 0)], vec![(0, 1)]];
+    let edits: [(Edit, _); 5] = [
+        (&|d| copy(d, 0), both.clone()),
+        (&copy_and_type(0), both.clone()),
+        (&copy_and_type(1), both),
+        (&moved, vec![vec![(0, 1)], vec![(0, 0)]]),
+        (&deleted, vec![vec![(0, 0)]]),
+    ];
+    for (n, (edit, on)) in edits.into_iter().enumerate() {
+        let mut d = read.clone();
+        edit(&mut d);
+        let file = export(&d).unwrap();
+        assert_own_ids(&content_of(&file));
+        assert_eq!(glued(&import(&file).unwrap()), on, "edit {}", n + 1);
+    }
+}
+
+#[test]
+fn a_copied_shape_takes_no_id_the_text_has() {
+    // The first shape is copied above what it is in, which is written as read as a whole.
+    let [shapes, connector] = connected("a", "b");
+    for (before, after) in [
+        ("<text:list><text:list-item><text:p>One.</text:p>", "</text:list-item></text:list>"),
+        ("<table:table><table:table-column/><table:table-row><table:table-cell>", "</table:table-cell></table:table-row></table:table>"),
+        (r#"<text:p><draw:frame text:anchor-type="paragraph" svg:width="3in"><draw:text-box>"#, "</draw:text-box></draw:frame></text:p>"),
+    ] {
+        let mut d = open("", "", &format!("<text:p>First.</text:p>{before}{shapes}{after}{connector}"));
+        let mut first = None;
+        d.objects_in_reading_order(&mut |o| {
+            if matches!(o, InlineObject::Shape { extra, .. } if extra.id == 1) {
+                first = Some(o.clone());
+            }
+        });
+        para(&mut d, 0).push_object(first.expect("the first shape"), &Default::default());
+        assert_own_ids(&content_of(&export(&d).unwrap()));
+    }
+    // The shapes are in a group, which is copied beside itself.
+    let grouped = shapes.replacen("<draw:", r#"<draw:g text:anchor-type="paragraph"><draw:"#, 1).replacen("Shapes.", "</draw:g>Shapes.", 1);
+    let mut d = open("", "", &(grouped + &connector));
+    let group = paras(&d)[0].objects[0].clone();
+    para(&mut d, 0).push_object(group, &Default::default());
+    assert_own_ids(&content_of(&export(&d).unwrap()));
+}
+
+#[test]
 fn a_connector_stays_on_its_shape_when_that_is_copied_into_a_note() {
     let notes = r#"<text:p>One<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Note.</text:p></text:note-body></text:note> or two<office:annotation><dc:creator>Ann</dc:creator><text:p>Comment.</text:p></office:annotation>.</text:p>"#;
     let mut d = open("", "", &(connected("a", "b").concat() + notes));
