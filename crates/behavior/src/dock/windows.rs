@@ -98,9 +98,11 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
 
     /// How many panes each column of the document area shows, left to right, once panes of the arrangement closed
     /// ([`close_empty_panes`](Self::close_empty_panes)): the docked groups then stand column by column. Empty while
-    /// the arrangement's own cells show.
+    /// the arrangement's own cells show. A saved list with a 0 entry, or whose total is not the docked count, is
+    /// not a column list: it counts as empty.
     pub fn columns(&self) -> &[usize] {
-        if self.arrangement.is_some() && self.columns.iter().sum::<usize>() == self.docked.len() { &self.columns } else { &[] }
+        let total = self.columns.iter().try_fold(0usize, |total, &panes| if panes == 0 { None } else { total.checked_add(panes) });
+        if self.arrangement.is_some() && total == Some(self.docked.len()) { &self.columns } else { &[] }
     }
 
     /// The docked groups (their places in `docked`) in the columns the arrangement shows them in, left to right and
@@ -568,6 +570,22 @@ mod tests {
         windows.arrangement = Some(Arrangement::FourUp);
         assert!(windows.columns().is_empty(), "a new arrangement shows its own cells");
         assert_eq!(stored(&windows), [1, 3, 4, 6], "the columns stay columns of the grid");
+    }
+
+    #[test]
+    fn saved_columns_with_a_zero_or_an_overflowing_total_are_not_columns() {
+        let docked = (1..=3).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::FourUp), ..DocumentWindows::default() };
+        let read = |columns: serde_json::Value| {
+            let mut saved = serde_json::to_value(&windows).unwrap();
+            saved["columns"] = columns;
+            serde_json::from_value::<DocumentWindows<u32>>(saved).unwrap()
+        };
+        assert_eq!(read(serde_json::json!([1, 2])).columns(), &[1, 2][..], "a list that adds up is kept");
+        assert!(read(serde_json::json!([0, 3])).columns().is_empty(), "a 0 entry is refused");
+        assert!(read(serde_json::json!([0, 1, 2])).columns().is_empty(), "a 0 entry is refused");
+        assert!(read(serde_json::json!([usize::MAX, 4])).columns().is_empty(), "a total that overflows is refused");
+        assert!(read(serde_json::json!([usize::MAX, 4])).pane_columns().is_some_and(|columns| columns.len() > 1));
     }
 
     #[test]
