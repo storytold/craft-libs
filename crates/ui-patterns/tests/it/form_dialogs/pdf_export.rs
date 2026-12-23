@@ -1,14 +1,15 @@
 //! The hosted Save PDF dialog on a `DialogHost`: the fields automation lists and sets, Alt-Reset and the Summary text.
 //! The unhosted one: what an app adds to it with a `PdfExportHost`.
 
+use craft_behavior::Mixed;
 use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, ProfileInclusion, Standard};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogId};
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
-    HostedPdfExport, PdfArtboards, PdfExportDialog, PdfExportHost, PdfExportMode, PdfExportResult, PdfExportWords, PdfHostDifference, PdfHostSetting,
-    PdfSection, summary_text,
+    HostedPdfExport, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportHost, PdfExportMode, PdfExportResult, PdfExportWords,
+    PdfHostDifference, PdfHostSetting, PdfSection, summary_text,
 };
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::{Env, Label};
@@ -402,6 +403,7 @@ struct Shown<H> {
     saved: Vec<PdfPreset>,
     artboards: PdfArtboards,
     mode: PdfExportMode,
+    switches: PasswordSwitches,
     host: H,
     held: Option<PdfExportResult>,
     summary: Option<String>,
@@ -418,6 +420,7 @@ impl<H: PdfExportHost + 'static> Shown<H> {
             saved: vec![mine()],
             artboards: PdfArtboards::All,
             mode: PdfExportMode::Save,
+            switches: PasswordSwitches::default(),
             host,
             held: None,
             summary: None,
@@ -430,13 +433,14 @@ impl<H: PdfExportHost + 'static> Shown<H> {
         let drawn = Rc::clone(&shown);
         let mut fixture = Fixture::new(move |ui| {
             let mut shown = drawn.borrow_mut();
-            let Shown { settings, section, preset, built_in, saved, artboards, mode, host, held, summary } = &mut *shown;
+            let Shown { settings, section, preset, built_in, saved, artboards, mode, switches, host, held, summary } = &mut *shown;
             let mut dialog = PdfExportDialog::new("VectorCraft", Bind::bound(settings))
                 .section(Bind::bound(section))
                 .saved_presets(saved.as_slice())
                 .artboards(artboards.clone())
                 .artboard_count(4)
                 .mode(*mode)
+                .password_switches(Bind::bound(switches))
                 .hold_ok(true)
                 .host(host);
             if let Some(name) = *preset {
@@ -591,7 +595,22 @@ fn an_apps_rows_stand_in_the_sections_and_write() {
 
     let saved = saved_summary(&shown, &mut fixture);
     assert!(painted(&fixture, "1-2") && painted(&fixture, "General › Hyperlinks: Off"), "{:?}", fixture.texts());
-    assert!(saved.contains("Pages: 1-2\n") && saved.contains("General › Hyperlinks: Off\n"), "{saved:?}");
+    assert!(saved.starts_with("Pages: 1-2\n"), "{saved:?}");
+    let own = saved.find("General › Hyperlinks: Off\n").expect("the app's difference");
+    assert!(saved.find("Marks and Bleeds › ").is_some_and(|marks| own < marks), "in the order of the sections: {saved:?}");
+}
+
+/// The app's artboards take the place of a group that is there: not in the preset editor, nor where the artboards are the
+/// art's bounds, which the answer then names.
+#[trial]
+fn an_apps_artboards_need_the_dialogs_group() {
+    let own = || App { draws: &["artboards"], ..app() };
+    let (_shown, fixture) = Shown { mode: PdfExportMode::PresetEditor, ..Shown::new(own()) }.open();
+    assert!(painted(&fixture, "Hyperlinks") && !painted(&fixture, "App pages"), "{:?}", fixture.texts());
+    let (shown, mut fixture) = Shown { artboards: PdfArtboards::ArtBounds, ..Shown::new(own()) }.open();
+    assert!(painted(&fixture, "Hyperlinks") && !painted(&fixture, "App pages"), "{:?}", fixture.texts());
+    press_ok(&mut fixture);
+    assert_eq!(shown.borrow().held.as_ref().map(|held| held.artboards.clone()), Some(PdfArtboards::ArtBounds));
 }
 
 /// The app's check keeps OK off and says why. A bad artboard range does too, but not while the app draws its own range or
@@ -633,7 +652,8 @@ fn an_app_follows_the_preset_and_reset() {
 }
 
 /// The app's own built-in presets stand in place of the shared ones: the first is the one the dialog opens on, and the
-/// one the preset editor compares with. Without any, no preset is chosen and OK still works.
+/// one the preset editor compares with. Reset goes back to the one picked. Without any, no preset is chosen, the Summary
+/// compares with the defaults, Reset changes nothing and OK still works.
 #[trial]
 fn an_apps_built_in_presets_replace_the_shared_ones() {
     let house = PdfPreset { name: "House".to_owned(), ..mine() };
@@ -643,10 +663,21 @@ fn an_apps_built_in_presets_replace_the_shared_ones() {
     assert!(painted(&fixture, "House (built-in)"), "{:?}", fixture.texts());
     pick_preset(&mut fixture, "Web");
     assert_eq!(shown.borrow().settings, web.settings);
+    click(&mut fixture, "Embed page thumbnails");
+    assert_ne!(shown.borrow().settings, web.settings);
+    reset(&mut fixture);
+    assert_eq!(shown.borrow().settings, web.settings, "Reset");
     let (_, fixture) = Shown { mode: PdfExportMode::PresetEditor, section: PdfSection::Summary, ..own() }.open();
     assert!(painted(&fixture, "Every option matches House."), "{:?}", fixture.texts());
 
-    let (shown, mut fixture) = Shown { built_in: Some(Vec::new()), saved: Vec::new(), ..own() }.open();
+    let mut start = Shown { built_in: Some(Vec::new()), saved: Vec::new(), section: PdfSection::Summary, ..own() };
+    start.settings = PdfSettings::default();
+    let (shown, mut fixture) = start.open();
+    assert!(painted(&fixture, "Every option matches Default."), "{:?}", fixture.texts());
+    show_section(&shown, &mut fixture, PdfSection::General);
+    click(&mut fixture, "Embed page thumbnails");
+    reset(&mut fixture);
+    assert!(shown.borrow().settings.thumbnails, "Reset has no preset to go back to");
     press_ok(&mut fixture);
     assert!(shown.borrow().held.is_some());
 }
@@ -657,6 +688,8 @@ struct Own {
     draws: &'static [&'static str],
     leaves_out: &'static [&'static str],
     disables: &'static [&'static str],
+    /// A kind of warning it leaves out besides the subset threshold's.
+    quiet: &'static str,
     /// The setting of its flattener row.
     flattens: bool,
 }
@@ -685,7 +718,7 @@ impl PdfExportHost for Own {
     }
 
     fn shows_warning(&self, id: &str) -> bool {
-        id != "fontSubsetThreshold"
+        id != "fontSubsetThreshold" && id != self.quiet
     }
 
     fn disabled(&self, path: &str, _: &PdfSettings) -> Option<Label> {
@@ -693,13 +726,13 @@ impl PdfExportHost for Own {
     }
 }
 
-/// The app's row stands in the place of the dialog's. With that alone the setting is still the dialog's in the Summary;
-/// left out too, it is not.
+/// The app's row stands in the place of the dialog's, also of one it disables. With that alone the setting is still the
+/// dialog's in the Summary; left out too, it is not.
 #[trial]
 fn a_row_an_app_draws_stands_in_its_place_and_keeps_the_setting_unless_it_is_left_out() {
     let nothing: &[&str] = &[];
     for leaves_out in [nothing, &["flattenerPreset"]] {
-        let mut start = Shown::new(Own { draws: &["flattenerPreset"], leaves_out, ..Own::default() });
+        let mut start = Shown::new(Own { draws: &["flattenerPreset"], leaves_out, disables: &["flattenerPreset"], ..Own::default() });
         start.section = PdfSection::Advanced;
         start.settings.compatibility = Compatibility::Pdf13;
         start.settings.flattener_preset = "Low Resolution".to_owned();
@@ -712,6 +745,7 @@ fn a_row_an_app_draws_stands_in_its_place_and_keeps_the_setting_unless_it_is_lef
         assert!(shown.borrow().host.flattens);
         let summary = saved_summary(&shown, &mut fixture);
         assert_eq!(summary.contains("Flattener preset"), leaves_out.is_empty(), "{summary:?}");
+        assert!(fixture.by_label("Encryption").is_some(), "the passwords are the dialog's");
     }
 }
 
@@ -773,6 +807,67 @@ fn a_password_in_a_disabled_row_stays_in_effect() {
                 assert_eq!(takes_input(&fixture, label), standard == Standard::None, "{label}, {case}");
             }
         }
+    }
+}
+
+/// A password box ticked while no password is typed turns on what needs a password only in a row that takes input. One
+/// the app disables shows unticked, as it counts.
+#[trial]
+fn a_ticked_password_box_counts_only_in_a_row_with_input() {
+    let nothing: &[&str] = &[];
+    let rows: &[&str] = &["security.openPassword", "security.permissionsPassword"];
+    for (disables, leaves_out) in [(nothing, nothing), (rows, nothing), (nothing, rows)] {
+        let mut start = Shown::new(Own { disables, leaves_out, ..Own::default() });
+        start.section = PdfSection::Security;
+        let (shown, mut fixture) = start.open();
+        // The boxes open unticked: the app ticks them once the dialog is there.
+        {
+            let mut shown = shown.borrow_mut();
+            (shown.switches.open, shown.switches.permissions) = (true, true);
+        }
+        fixture.idle(4);
+        let case = format!("disabled {disables:?}, left out {leaves_out:?}");
+        let input = disables.is_empty() && leaves_out.is_empty();
+        for label in ["Enable copying of text, images and other content", "Enable plaintext metadata"] {
+            assert_eq!(takes_input(&fixture, label), input, "{label}, {case}");
+        }
+        for label in ["Require a password to open the document", "Restrict printing, editing and other tasks"] {
+            let ticked = fixture.by_label(label).and_then(|row| fixture.tree().toggled_of(row.node));
+            assert_eq!(ticked, leaves_out.is_empty().then_some(Mixed::Same(input)), "{label}, {case}");
+        }
+    }
+}
+
+/// A kind of warning the app leaves out shows neither beside the passwords nor in the Summary; the others still do.
+#[trial]
+fn a_warning_left_out_is_not_beside_the_passwords_either() {
+    let mut weak = PdfSettings { compatibility: Compatibility::Pdf13, ..PdfSettings::default() };
+    weak.security.open_password = "open".to_owned();
+    let words = PdfExportWords::default();
+    let warning =
+        |id: &str| weak.warnings(&()).iter().find(|warning| warning.id == id).map(|warning| words.warning_text(warning)).expect("a warning");
+    let (key, metadata) = (warning("weakKey"), warning("plaintextMetadataVersion"));
+    for quiet in ["", "weakKey"] {
+        let start = Shown { settings: weak.clone(), section: PdfSection::Security, ..Shown::new(Own { quiet, ..Own::default() }) };
+        let (shown, mut fixture) = start.open();
+        assert_eq!(painted(&fixture, &key), quiet.is_empty(), "without {quiet:?}: {:?}", fixture.texts());
+        let summary = saved_summary(&shown, &mut fixture);
+        assert_eq!(summary.contains(&key), quiet.is_empty(), "without {quiet:?}: {summary:?}");
+        assert!(summary.contains(&metadata), "without {quiet:?}: {summary:?}");
+    }
+}
+
+/// A disabled row that is no check box, a list, a text field and the four bleed sides, gives assistive technology its
+/// reason too.
+#[trial]
+fn a_disabled_row_of_fields_says_why() {
+    let rows: [(&[&str], PdfSection); 3] =
+        [(&["standard"], PdfSection::General), (&["output.registry"], PdfSection::Output), (&["bleed.top"], PdfSection::Marks)];
+    for (disables, section) in rows {
+        let (_shown, fixture) = Shown { section, ..Shown::new(Own { disables, ..Own::default() }) }.open();
+        let tree = fixture.tree();
+        let said = tree.keys().into_iter().any(|key| tree.description_of(key).is_some_and(|text| text.contains(NOT_WRITTEN)));
+        assert!(said, "disabled {disables:?}");
     }
 }
 
@@ -839,27 +934,59 @@ fn a_setting_an_app_leaves_out_keeps_its_value_through_presets_and_reset() {
     assert_eq!(shown.borrow().settings, wanted, "with a standard");
 }
 
-/// A preset whose settings the ones left out agree with applies as it is, also one with a standard and profiles of its
-/// own, which picking the standard in its row puts back to the default.
+/// A setting left out changes no row of a preset, whether or not the two agree, also of one with a standard and profiles
+/// of its own, which picking the standard in its row puts back to the default. Only a standard left out does: the preset
+/// gets the version it allows. Neither marks the preset as modified nor stands in the Summary, and Reset gives the same.
 #[trial]
-fn a_preset_that_agrees_with_the_settings_left_out_applies_unchanged() {
-    let mut start = Shown::new(Own { leaves_out: &["thumbnails"], ..Own::default() });
+fn a_setting_left_out_changes_no_preset_and_marks_none_as_modified() {
     let mut press = PdfPreset { name: "Press".to_owned(), ..mine() };
     (press.settings.standard, press.settings.compatibility) = (Standard::PdfX4, Standard::PdfX4.version());
     press.settings.output.profiles = Some(ProfileInclusion::All);
-    start.saved.push(press.clone());
-    let (shown, mut fixture) = start.open();
-    pick_preset(&mut fixture, "Press");
-    assert_eq!(shown.borrow().settings, press.settings);
-    assert!(painted(&fixture, "Press") && !painted(&fixture, "Press (modified)"), "{:?}", fixture.texts());
+    let x1a = |settings: &PdfSettings| PdfSettings { standard: Standard::PdfX1a, compatibility: Standard::PdfX1a.version(), ..settings.clone() };
+    let (thumbnails, standard): (&[&str], &[&str]) = (&["thumbnails"], &["standard"]);
+    let with_thumbnails = |settings: &PdfSettings| PdfSettings { thumbnails: true, ..settings.clone() };
+    for (leaves_out, held, wanted) in [
+        (thumbnails, mine().settings, press.settings.clone()),
+        (thumbnails, with_thumbnails(&mine().settings), with_thumbnails(&press.settings)),
+        (standard, x1a(&mine().settings), x1a(&press.settings)),
+    ] {
+        let case = format!("without {leaves_out:?}, thumbnails {}", held.thumbnails);
+        let mut start = Shown::new(Own { leaves_out, ..Own::default() });
+        start.settings = held;
+        start.saved.push(press.clone());
+        let (shown, mut fixture) = start.open();
+        let unmodified = |shown: &RefCell<Shown<Own>>, fixture: &mut Fixture| {
+            assert_eq!(shown.borrow().settings, wanted, "{case}");
+            assert!(!painted(fixture, "Press (modified)"), "{case}: {:?}", fixture.texts());
+            show_section(shown, fixture, PdfSection::Summary);
+            assert!(painted(fixture, "Every option matches Press."), "{case}: {:?}", fixture.texts());
+            show_section(shown, fixture, PdfSection::General);
+        };
+        pick_preset(&mut fixture, "Press");
+        unmodified(&shown, &mut fixture);
+        click(&mut fixture, "Optimize for fast web view");
+        assert!(painted(&fixture, "Press (modified)"), "{case}: {:?}", fixture.texts());
+        reset(&mut fixture);
+        unmodified(&shown, &mut fixture);
+    }
 }
 
 /// A setting the app leaves out is nowhere in the dialog: not drawn, nor its group when that has no row left, not in the
-/// Summary, and no reason to call the preset modified. A kind of warning it leaves out is not in the Summary.
+/// Summary, and no reason to call the preset modified. Without the passwords the Summary has no Encryption. A kind of
+/// warning it leaves out is not in the Summary.
 #[trial]
 fn a_setting_an_app_leaves_out_is_named_nowhere() {
-    let leaves_out = &["preserveEditing", "longPagesInPoints", "advanced.overprint", "output.trapped", "marks", "preset.manage"];
-    let mut start = Shown::new(Own { leaves_out, ..Own::default() });
+    let leaves_out = &[
+        "preserveEditing",
+        "longPagesInPoints",
+        "advanced.overprint",
+        "output.trapped",
+        "marks",
+        "security.openPassword",
+        "security.permissionsPassword",
+        "preset.manage",
+    ];
+    let mut start = Shown::new(Own { leaves_out, disables: &["advanced.overprint"], ..Own::default() });
     start.saved[0].settings.advanced.font_subset_percent = 50.0;
     start.settings = start.saved[0].settings.clone();
     start.settings.output.trapped = true;
@@ -881,4 +1008,5 @@ fn a_setting_an_app_leaves_out_is_named_nowhere() {
     shown.borrow_mut().settings.output.registry = "http://www.color.org".to_owned();
     let summary = saved_summary(&shown, &mut fixture);
     assert!(summary.contains("Registry name") && !summary.contains("trapped") && !summary.contains("subset threshold"), "{summary:?}");
+    assert!(fixture.by_label("Encryption").is_none());
 }
