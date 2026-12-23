@@ -41,8 +41,10 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   krilla has no PDF/X validator, so the app keeps its own PDF/X checks. `flatten_page` is its
   one-page case.
   `DisplayList::overprint` says whether a page has overprint (`set`: some paint overprints) and
-  whether it changes anything (`takes_effect`: some overprinting paint leaves a plate to what is
-  under it), for an Output Preview's "page has overprint" without rendering.
+  whether it can affect the separations (`takes_effect`: some overprinting paint omits a plate
+  it would otherwise clear), for an Output Preview's "page has overprint" without rendering. It
+  reads the page's paints, not what lies under them, so it does not say that the output
+  differs: a lone such mark on an empty page is `true`. Word a UI "can affect separations".
 
 ## Plates from an exported PDF
 

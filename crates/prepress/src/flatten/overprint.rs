@@ -9,14 +9,21 @@ use crate::ink::{InkColor, InkId, InkSet, Overprint};
 ///
 /// `takes_effect` implies `set`. DeviceCMYK at overprint mode 0 over process plates alone is
 /// set but has no effect.
+///
+/// Both answers are about the page's paints, not its pixels: neither looks at what is under a
+/// paint, at clipping, or at whether the separations or the output would differ. Word a UI
+/// from `takes_effect` as "overprint can affect the separations", never "the page looks
+/// different".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PageOverprint {
     /// Some fill, stroke, glyph run, gradient or image is painted with overprint on.
     pub set: bool,
-    /// At least one of those leaves a plate to the backdrop that a knockout would clear: a
-    /// paint that doesn't name every plate on the page. A Separation or DeviceN color that
-    /// names only some inks, a DeviceCMYK color under nonzero overprint mode with a zero
-    /// component, or any process color on a page that paints a spot plate.
+    /// Overprint can affect this page's separations: at least one overprinting paint omits a
+    /// plate that a knockout would clear (a paint that doesn't name every plate on the page). A
+    /// Separation or DeviceN color that names only some inks, a DeviceCMYK color under nonzero
+    /// overprint mode with a zero component, or any process color on a page that paints a spot
+    /// plate. It is not a visual-difference check: whether an earlier paint lies under it is
+    /// not read, so a lone such mark on an otherwise empty page is `true`.
     pub takes_effect: bool,
 }
 
