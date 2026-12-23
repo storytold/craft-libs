@@ -965,6 +965,8 @@ impl<'a> TransformBox<'a> {
     /// - A corner or an edge snaps the grabbed handle through the canvas's `snap`, not the pointer: a press a few
     ///   pixels off the handle still lands the handle on the line. A distorting corner reports only the lines it
     ///   reaches once the box's folding rule has placed it: a corner stopped short of a line claims no alignment.
+    /// - A corner that scales with linked proportions snaps where the proportions put it, not where the pointer is: it
+    ///   goes along its diagonal onto the nearer line in reach and reports only the lines it then lies on.
     /// - A drag from inside snaps the bounds of the moved box (its edges and centre).
     /// - The reference point snaps to the nine points of the box at the press (corners, edge midpoints, centre) and
     ///   to nothing else, with or without the canvas's snap, the Control key held or not.
@@ -982,7 +984,13 @@ impl<'a> TransformBox<'a> {
         let gesture = GestureSnap::default().reads_suspend_key(self.reads_suspend_key(grip.part, acting, suspend)).kinds(kinds);
         let grabbed = handle_point(&grip.start, grip.part);
         let drag = |to| quad::drag(&grip.start, &grip.last, grip.part, grip.from, to, acting, &self.rules);
+        // A linked corner can only travel on the line from its fixed point, so the corner itself snaps, not the pointer.
+        let linked = match (snap, grabbed, self.rules.proportional_corner_anchor(&grip.start, grip.part, acting)) {
+            (Some(snap), Some(grabbed), Some(anchor)) => Some((snap, grabbed, anchor)),
+            _ => None,
+        };
         let (to, mut lines) = match (grip.part, snap, grabbed) {
+            _ if linked.is_some() => (pointer, Vec::new()),
             (BoxPart::Pivot, _, Some(grabbed)) if !distort_mode => {
                 let off = grip.from - grabbed;
                 (box_point_pull(&grip.start, pointer - off, space.view.doc_len(SNAP_PX as f32)) + off, Vec::new())
@@ -1002,7 +1010,7 @@ impl<'a> TransformBox<'a> {
             _ => (pointer, Vec::new()),
         };
         let mut dragged = drag(to);
-        // A pointer can be inside a layer edge's span while the constrained corner is outside it.
+        // Whether a corner at `at` lies on `line`, and the line drawn to it: a layer's edge can end before the corner.
         let reached = |at: Point, line: &SnapLine| {
             if !on_snap_line(at, line) {
                 return None;
@@ -1015,22 +1023,22 @@ impl<'a> TransformBox<'a> {
                 .into_iter()
                 .find(|hit| hit.along == line.along && hit.kind == line.kind && hit.position == line.position)
         };
-        let mut linked = false;
-        if !lines.is_empty()
-            && let Some(anchor) = self.rules.proportional_corner_anchor(&grip.start, grip.part, acting)
-            && let Some(grabbed) = grabbed
-            && let Some(corner) = handle_point(&dragged, grip.part)
-            && let Some(reach) = snap.and_then(|snap| snap.reach(mods, gesture.reads_suspend_key))
+        if let Some((snap, grabbed, anchor)) = linked
+            && let Some(free) = handle_point(&dragged, grip.part)
         {
-            linked = true;
-            if !lines.iter().any(|line| reached(corner, line).is_some()) {
-                let offset = grip.from - grabbed;
-                dragged = snap_linked_corner(grip.part, (grabbed, anchor), pointer - offset, reach, &lines, |at| drag(at + offset), reached);
+            let offset = grip.from - grabbed;
+            lines = snap.point(free, mods, gesture).1;
+            if let Some(on_line) =
+                snap_linked_corner(grip.part, (grabbed, anchor), free, &lines, |at| drag(at + offset), |at, line| reached(at, line).is_some())
+            {
+                dragged = on_line;
             }
         }
         // The canvas's pixel grid rounds an upright box and its corners to whole document units; keys are not rounded.
         let dragged = if snap.is_some_and(Snap::rounds_to_pixels) { on_pixel_grid(dragged) } else { dragged };
-        if linked && let Some(at) = handle_point(&dragged, grip.part) {
+        if linked.is_some()
+            && let Some(at) = handle_point(&dragged, grip.part)
+        {
             lines = lines.iter().filter_map(|line| reached(at, line)).collect();
         } else if kind == Some(BoxDrag::Distort)
             && let Some(at) = handle_point(&dragged, grip.part)
@@ -2458,38 +2466,29 @@ fn handle_point(state: &BoxState, part: BoxPart) -> Option<Point> {
     }
 }
 
-/// A proportional corner travels on the line from its fixed point through the grabbed corner.
-/// Intersect that line with each snap target so applying the proportions cannot undo the snap.
-/// If the intersections disagree, take the nearest reachable one to the unsnapped corner.
+/// The box with its proportional corner on one of `lines`, the snap lines in reach of the `free` (unsnapped) corner, or
+/// `None` where the corner can reach none of them. The corner travels on the line from its fixed point `anchor` through
+/// where it was `grabbed`, so it goes to where that line crosses a snap line, which keeps the proportions. Of several,
+/// the crossing nearest to the free corner wins.
 fn snap_linked_corner(
     part: BoxPart,
     (grabbed, anchor): (Point, Point),
-    proposed_corner: Point,
-    reach: f64,
+    free: Point,
     lines: &[SnapLine],
     drag: impl Fn(Point) -> BoxState,
-    reached: impl Fn(Point, &SnapLine) -> Option<SnapLine>,
-) -> BoxState {
-    let free = drag(proposed_corner);
-    let Some(free_corner) = handle_point(&free, part) else { return free };
+    reached: impl Fn(Point, &SnapLine) -> bool,
+) -> Option<BoxState> {
     let direction = grabbed - anchor;
-    let mut best = free;
-    let mut distance = reach;
-    for line in lines {
+    let landings = lines.iter().filter_map(|line| {
         let component = across(direction.to_point(), line.along);
         if component.abs() < 1e-9 {
-            continue;
+            return None;
         }
-        let at = grabbed + direction * ((line.position - across(grabbed, line.along)) / component);
-        let candidate = drag(at);
-        let Some(corner) = handle_point(&candidate, part) else { continue };
-        let gap = corner.distance(free_corner);
-        if gap <= distance && reached(corner, line).is_some() {
-            best = candidate;
-            distance = gap;
-        }
-    }
-    best
+        let landed = drag(grabbed + direction * ((line.position - across(grabbed, line.along)) / component));
+        let corner = handle_point(&landed, part)?;
+        reached(corner, line).then(|| (corner.distance(free), landed))
+    });
+    landings.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, landed)| landed)
 }
 
 fn on_snap_line(point: Point, line: &SnapLine) -> bool {

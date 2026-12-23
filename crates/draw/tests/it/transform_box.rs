@@ -3,7 +3,7 @@
 
 use super::presses::Presses;
 use craft_behavior::geometry::quad::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
-use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, SnapTargets};
+use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapSuspend, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, EditEvent, GesturePhase, PaintedCursor, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
@@ -100,7 +100,8 @@ struct Host {
     guide_events: usize,
     /// The snap lines the last pass reported.
     snapped: usize,
-    snap_span: Option<(f64, f64)>,
+    /// Those lines.
+    snap_lines: Vec<SnapLine>,
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
     turns: Vec<Option<f64>>,
@@ -175,7 +176,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
         view: CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0),
         guide_events: 0,
         snapped: 0,
-        snap_span: None,
+        snap_lines: Vec::new(),
         line_ends: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),
@@ -288,7 +289,7 @@ fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
     }
     host.turns.push(output.turn);
     host.snapped = output.snapped.len();
-    host.snap_span = output.snapped.first().and_then(|line| line.span);
+    host.snap_lines.clone_from(&output.snapped);
     if let Some(drag) = output.line_end {
         host.line_ends.push(drag);
     }
@@ -1431,7 +1432,7 @@ fn a_linked_corner_snaps_back_to_the_canvas_after_scaling_down() {
         SnapTarget::new(craft_behavior::Axis::Y, canvas.x1, SnapKind::Bounds),
         SnapTarget::new(craft_behavior::Axis::X, canvas.y1, SnapKind::Bounds),
     ];
-    for (endpoint, lines) in [(Point::new(221.0, 150.0), 1), (Point::new(214.5, 157.5), 1), (Point::new(216.0, 152.0), 2)] {
+    for (endpoint, lines) in [(Point::new(221.0, 150.0), 2), (Point::new(214.5, 157.5), 2), (Point::new(216.0, 152.0), 2)] {
         let mut h = harness(start, |config| {
             config.snap = true;
             config.targets = targets.to_vec();
@@ -1451,6 +1452,85 @@ fn a_linked_corner_snaps_back_to_the_canvas_after_scaling_down() {
         frame(&mut h, vec![pointer::release(to)]);
         assert!(h.state().quad[2].distance(full_corner) < 1e-6);
     }
+}
+
+/// Drags `corner` of a [`RECT`] box, held down, to `endpoint` with `targets` to snap to.
+fn corner_held_at(corner: usize, endpoint: Point, mods: Mods, targets: Vec<SnapTarget>) -> Harness {
+    let start = BoxState::from_rect(RECT);
+    let mut h = harness(start, |config| {
+        config.snap = true;
+        config.mods = Some(mods);
+        config.targets = targets;
+    });
+    let (from, to) = (h.screen(start.quad[corner]), h.screen(endpoint));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(to)]);
+    h
+}
+
+/// The corner goes onto the line where the proportions put it, with the pointer itself beside the diagonal and out of
+/// the line's reach.
+#[trial]
+fn a_linked_corner_puts_its_edge_on_the_one_line_in_reach() {
+    let start = BoxState::from_rect(RECT);
+    for corner in 0..4 {
+        let (at, centre) = (start.quad[corner], start.pivot);
+        let out = (at - centre) / (at - centre).hypot();
+        let landing = centre + (at - centre) * 1.4;
+        for along in [craft_behavior::Axis::Y, craft_behavior::Axis::X] {
+            let vertical = along == craft_behavior::Axis::Y;
+            let (position, slope) = if vertical { (landing.x, out.x.abs()) } else { (landing.y, out.y.abs()) };
+            // Five units short of the line, and aside from the diagonal towards the side away from the line.
+            let free = landing - out * (5.0 / slope);
+            let mut aside = craft_behavior::kurbo::Vec2::new(-out.y, out.x) * 12.0;
+            if (if vertical { aside.x * out.x } else { aside.y * out.y }) > 0.0 {
+                aside = -aside;
+            }
+            for kind in [SnapKind::Grid, SnapKind::Guide, SnapKind::LayerEdge, SnapKind::Bounds] {
+                for alt in [false, true] {
+                    let mut target = SnapTarget::new(along, position, kind);
+                    if kind == SnapKind::LayerEdge {
+                        target.span = Some((0.0, 400.0));
+                    }
+                    let h = corner_held_at(corner, free + aside, Mods { alt, ..Mods::NONE }, vec![target]);
+                    let case = format!("corner {corner}, {along:?}, {kind:?}, alt {alt}");
+                    let quad = h.state().quad;
+                    assert!(quad[corner].distance(landing) < 1e-6, "{case}: {quad:?}");
+                    let (width, height) = (quad[0].distance(quad[1]), quad[1].distance(quad[2]));
+                    assert!((width / height - RECT.width() / RECT.height()).abs() < 1e-6, "{case}: {quad:?}");
+                    let opposite = (corner + 2) % 4;
+                    let fixed = if alt { centre + (centre - landing) } else { start.quad[opposite] };
+                    assert!(quad[opposite].distance(fixed) < 1e-6, "{case}: {quad:?}");
+                    let host = h.host.borrow();
+                    assert_eq!(host.snap_lines.len(), 1, "{case}");
+                    assert_eq!((host.snap_lines[0].along, host.snap_lines[0].position), (along, position), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// With a line in reach on each axis whose crossing misses the diagonal, a linked corner takes the nearer line and shows
+/// that one alone; an unlinked corner takes both.
+#[trial]
+fn a_linked_corner_takes_the_nearer_of_two_lines_and_an_unlinked_one_both() {
+    let (x, y) = (340.0, 244.0);
+    let targets = || vec![SnapTarget::new(craft_behavior::Axis::Y, x, SnapKind::Grid), SnapTarget::new(craft_behavior::Axis::X, y, SnapKind::Grid)];
+    let on_diagonal = |x: f64| Point::new(x, RECT.y0 + (x - RECT.x0) * RECT.height() / RECT.width());
+    for (endpoint, along) in [(on_diagonal(339.0), craft_behavior::Axis::Y), (on_diagonal(336.0), craft_behavior::Axis::X)] {
+        let h = corner_held_at(2, endpoint, Mods::NONE, targets());
+        let corner = h.state().quad[2];
+        let off = if along == craft_behavior::Axis::Y { corner.x - x } else { corner.y - y };
+        assert!(off.abs() < 1e-6, "{endpoint:?}: {corner:?}");
+        assert!(corner.distance(on_diagonal(corner.x)) < 1e-6, "{endpoint:?}: {corner:?}");
+        let shown: Vec<_> = h.host.borrow().snap_lines.iter().map(|line| line.along).collect();
+        assert_eq!(shown, [along], "{endpoint:?}");
+    }
+    let unlinked = corner_held_at(2, Point::new(337.0, 241.0), Mods { shift: true, ..Mods::NONE }, targets());
+    assert!(unlinked.state().quad[2].distance(Point::new(x, y)) < 1e-6);
+    assert_eq!(unlinked.host.borrow().snap_lines.len(), 2);
 }
 
 fn linked_corner_at_edge(end: f64, past_spans: bool, competing: bool) -> Harness {
@@ -1490,7 +1570,7 @@ fn a_linked_corner_respects_the_edge_span_after_scaling() {
 fn a_linked_corner_keeps_the_edge_when_a_centre_also_reaches_the_landing() {
     let h = linked_corner_at_edge(160.0, false, true);
     assert!(h.state().quad[2].distance(Point::new(222.0, 158.0)) < 1e-6);
-    assert_eq!(h.host.borrow().snap_span, Some((140.0, 160.0)));
+    assert_eq!(h.host.borrow().snap_lines[0].span, Some((140.0, 160.0)));
 }
 
 #[trial]
@@ -1498,7 +1578,7 @@ fn a_linked_corner_extends_the_smart_guide_to_the_snap() {
     let h = linked_corner_at_edge(155.0, true, false);
     let corner = h.state().quad[2];
     assert!(corner.distance(Point::new(222.0, 158.0)) < 1e-6);
-    let (lo, hi) = h.host.borrow().snap_span.unwrap();
+    let (lo, hi) = h.host.borrow().snap_lines[0].span.unwrap();
     assert!(lo <= 140.0 && hi >= corner.y);
 }
 
@@ -2040,7 +2120,7 @@ fn pad() -> (Fixture, Rc<RefCell<Pad>>) {
         view: CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0),
         guide_events: 0,
         snapped: 0,
-        snap_span: None,
+        snap_lines: Vec::new(),
         line_ends: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),
