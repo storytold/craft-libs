@@ -226,7 +226,7 @@ impl Component for PagePictures<'_> {
         for placed in self.pages {
             let band = page_clip_band(placed, self.pages, self.gaps, ppp, inside);
             painter.painter = base.with_clip_rect(band);
-            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp, !self.gaps);
+            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp, true);
             thumbs.paint(&painter, target, &placed.picture, &paint.fit(fit));
             if let Some(detail) = Detail::of(placed.rect, band, side, ppp) {
                 let state = details.state(&ctx, self.source, &placed.page, &detail.request, Priority::VISIBLE);
@@ -341,7 +341,10 @@ fn pixel_bounds(rect: Rect, ppp: f32, grow: [bool; 4]) -> Rect {
 /// did, without the letterbox. A picture of another aspect is fitted into `rect` as before.
 /// With `grow` off (a detail region, whose rect is exactly the requested region) the target
 /// stays on the region's pixel bounds instead of growing a pixel past it, so the detail cannot
-/// shift against the base picture at an interior seam.
+/// shift against the base picture at an interior seam. A picture of another aspect with `grow`
+/// on (a stand-in from a differently-shaped layout) is contained into the grown bounds instead
+/// of the rect, so the paper/picture still covers the whole rect at fractional edges; the
+/// caller's clip is what keeps that overscan inside the page.
 fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, grow: bool) -> (Rect, ThumbFit) {
     let texture = match picture {
         TextureState::Ready(texture) => texture,
@@ -357,7 +360,13 @@ fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, grow: bool) -> (R
         && placed.x > 0.0
         && placed.y > 0.0
         && (texels.x * placed.y - placed.x * texels.y).abs() <= ASPECT_TOLERANCE * (texels.x * placed.y).max(placed.x * texels.y);
-    if matches { (pixel_bounds(rect, ppp, [grow; 4]), ThumbFit::Cover) } else { (rect, ThumbFit::Contain) }
+    if matches {
+        (pixel_bounds(rect, ppp, [grow; 4]), ThumbFit::Cover)
+    } else if grow {
+        (pixel_bounds(rect, ppp, [true; 4]), ThumbFit::Contain)
+    } else {
+        (rect, ThumbFit::Contain)
+    }
 }
 
 /// Whether `page` at `shown` needs a detail texture on a device with `side` max texture side.
@@ -417,8 +426,9 @@ mod tests {
 
     /// An aspect-matching picture (ready, or a stand-in from another zoom) covers the placed
     /// rect's pixel bounds, grown a pixel a side, so no paper shows at its edges; a picture of
-    /// another aspect, or none, keeps the contain fit into the rect itself. Guards the cover
-    /// against regressing to the texel-sized contain that left paper strips at the edges.
+    /// another aspect is contained into those grown bounds (or into the rect itself without
+    /// growth), and none keeps the contain fit into the rect. Guards the cover against
+    /// regressing to the texel-sized contain that left paper strips at the edges.
     #[test]
     fn aspect_matching_picture_covers_the_pixel_bounds() {
         let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
@@ -427,14 +437,17 @@ mod tests {
         let (target, fit) = texel_aligned(rect, &ready, ppp, true);
         assert_eq!(fit, ThumbFit::Cover);
         assert_eq!(target, pixel_bounds(rect, ppp, [true; 4]));
-        assert!((target.min.x * ppp).fract() == 0.0 && (target.max.y * ppp).fract() == 0.0);
+        // Whole device pixels (within f32 round-trip error, not exactly).
+        let whole = |v: f32| (v * ppp - (v * ppp).round()).abs() < 0.01;
+        assert!(whole(target.min.x) && whole(target.max.y));
         assert!(target.min.x < rect.min.x && target.max.y > rect.max.y);
         // Without growth (a detail region) the target is the rect's pixel bounds exactly.
         assert_eq!(texel_aligned(rect, &ready, ppp, false), (pixel_bounds(rect, ppp, [false; 4]), ThumbFit::Cover));
         let stand_in = TextureState::Loading { stand_in: Some(texture(220, 110)), waited: None };
         assert_eq!(texel_aligned(rect, &stand_in, ppp, true), (target, ThumbFit::Cover));
         let other = TextureState::Ready(texture(110, 110));
-        assert_eq!(texel_aligned(rect, &other, ppp, true), (rect, ThumbFit::Contain));
+        assert_eq!(texel_aligned(rect, &other, ppp, true), (pixel_bounds(rect, ppp, [true; 4]), ThumbFit::Contain));
+        assert_eq!(texel_aligned(rect, &other, ppp, false), (rect, ThumbFit::Contain));
         assert_eq!(texel_aligned(rect, &TextureState::Missing, ppp, true), (rect, ThumbFit::Contain));
     }
 }
