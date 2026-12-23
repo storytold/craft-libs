@@ -16,8 +16,8 @@ use super::process::{self, Spots};
 use super::raster::picture_ppi;
 use super::write::max_colorants;
 use super::{
-    BlendMode, ComplexReason, ComplexRegion, DisplayList, FillRule, FlattenError, FlattenOptions, FlattenSweepLimits, Flattened, GroupItem,
-    ImageItem, ImageSpace, Item, Mask, MaskKind, Paint,
+    BlendMode, ComplexReason, ComplexRegion, DisplayList, FillRule, FlattenError, FlattenOptions, FlattenSweepLimits, Flattened, GradientGeometry,
+    GroupItem, ImageItem, ImageSpace, Item, Mask, MaskKind, Paint,
 };
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 use crate::plates::{Blending, MAX_SPOT_INKS};
@@ -279,8 +279,9 @@ pub(super) struct Leaf {
     pub clears: BTreeSet<InkId>,
     /// Nothing under it in its group shows.
     pub hides: bool,
-    /// Plates paint all of its shape, or clear it. In a knockout group, they leave the earlier
-    /// elements under other art: an image with a soft mask, or one that overprints.
+    /// In a knockout group, plates clear what is under all of its shape. They don't under an image
+    /// with a soft mask, an image that overprints, or the parts of its shape a gradient leaves
+    /// empty.
     pub knocks_out: bool,
     /// See [`Around::makes_ink`].
     pub makes_ink: bool,
@@ -341,11 +342,12 @@ impl Leaf {
     /// Of `paint`, inside the groups `around`.
     pub fn paint(paint: &Paint, overprint: Overprint, around: Around, set: &InkSet) -> Self {
         let mut inks = BTreeSet::new();
-        let mut gradient = false;
+        let (mut gradient, mut whole) = (false, true);
         match paint {
             Paint::Solid(color) => color_inks(color, set, &mut inks),
-            Paint::Gradient { stops, .. } => {
+            Paint::Gradient { stops, geometry } => {
                 gradient = true;
+                whole = fills_plane(geometry);
                 stops.iter().for_each(|(_, color)| color_inks(color, set, &mut inks));
             }
         }
@@ -355,7 +357,7 @@ impl Leaf {
             clears.retain(|id| !inks.contains(id));
         }
         let reach = Reach { gradient, image: false, soft_mask: around.mask };
-        Self { reach, fades: around.fades, inks, clears, hides: !overprint.fill, knocks_out: true, makes_ink: around.makes_ink }
+        Self { reach, fades: around.fades, inks, clears, hides: whole && !overprint.fill, knocks_out: whole, makes_ink: around.makes_ink }
     }
 
     pub fn image(im: &ImageItem, around: Around, set: &InkSet, notes: &PageNotes) -> Self {
@@ -412,6 +414,15 @@ impl Leaf {
 
     fn has_spot(&self) -> bool {
         self.inks.iter().any(|id| process::is_spot(*id))
+    }
+}
+
+/// Whether a gradient extended at both ends paints everywhere. A radial one paints only a cone when
+/// neither circle is inside the other.
+fn fills_plane(geometry: &GradientGeometry) -> bool {
+    match geometry {
+        GradientGeometry::Axial { start, end, .. } => start != end,
+        GradientGeometry::Radial { start, start_radius, end, end_radius, .. } => (*end - *start).hypot() < (end_radius - start_radius).abs(),
     }
 }
 

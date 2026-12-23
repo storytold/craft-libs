@@ -819,7 +819,9 @@ impl Composer<'_> {
     /// Adds the shapes of `n` that show to `out`. Returns whether nothing under `n`
     /// shows. An opaque element hides the earlier ones of its own group whatever the group
     /// composites like and is masked by, and in a knockout group so does any element that
-    /// [`Self::knocks_out`].
+    /// [`Self::knocks_out`]. What is under a knockout group shows unless its last element hides
+    /// it: that element composites with it, not with the earlier ones.
+    ///
     /// [`Self::draw`] starts an isolated group without ink, so its overprinting paints hide
     /// what is under the group too.
     fn hides(&self, n: &Node, by: MadeBy, leaves: &[Leaf], out: &mut Vec<usize>) -> bool {
@@ -834,9 +836,12 @@ impl Composer<'_> {
             Node::Group(g) if g.opacity <= 0.0 => false,
             Node::Group(g) => {
                 let mut hides = false;
-                for c in g.children.iter().rev().filter(|c| self.covers(c)) {
-                    hides |= self.hides(c, by, leaves, out);
-                    if hides || (g.knockout && self.knocks_out(c, leaves)) {
+                for (i, c) in g.children.iter().rev().filter(|c| self.covers(c)).enumerate() {
+                    let opaque = self.hides(c, by, leaves, out);
+                    if i == 0 || !g.knockout {
+                        hides = opaque;
+                    }
+                    if opaque || (g.knockout && self.knocks_out(c, leaves)) {
                         break;
                     }
                 }
@@ -846,12 +851,12 @@ impl Composer<'_> {
         }
     }
 
-    /// Whether `n`, which covers the region, clears all of it in a knockout group. A group does
-    /// where one of its shapes does ([`Leaf::knocks_out`]).
+    /// Whether `n`, which covers the region, clears all of it in a knockout group. A group without
+    /// a soft mask does where one of its elements does ([`Leaf::knocks_out`]).
     fn knocks_out(&self, n: &Node, leaves: &[Leaf]) -> bool {
         match n {
             Node::Leaf(s) => leaves.get(*s).is_some_and(|leaf| leaf.knocks_out),
-            Node::Group(g) => g.children.iter().any(|c| self.covers(c) && self.knocks_out(c, leaves)),
+            Node::Group(g) => !g.masked && g.children.iter().any(|c| self.covers(c) && self.knocks_out(c, leaves)),
         }
     }
 
