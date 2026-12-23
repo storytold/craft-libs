@@ -616,13 +616,17 @@ fn a_slow_press_resizes_at_an_edge_and_selects_at_a_heading() {
             )
         })
     };
+    let mut still = Vec::new();
     for (edge, by) in [("column_edge", Vec2::X * 2.0), ("row_edge", Vec2::Y * 2.0)] {
         let at = rig.part_rect(PartKey::new(edge).at(1)).center();
         rig.fixture.drag_at(at, by).settle();
         assert!(rig.take_edits().is_empty(), "{edge}: a click changes nothing");
         rig.fixture.advance(1.0).drag_slowly_at(at, by).settle();
-        assert!(resized(rig.take_edits()), "{edge}: a slow small drag resizes");
+        if !resized(rig.take_edits()) {
+            still.push(edge);
+        }
     }
+    assert!(still.is_empty(), "a slow small drag resizes at each edge, not only at some: {still:?}");
     let heading = rig.part_rect(PartKey::new("column_header").at(2)).center();
     rig.fixture.drag_slowly_at(heading, Vec2::X * 2.0).settle();
     let state = rig.state.borrow();

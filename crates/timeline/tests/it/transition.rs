@@ -296,14 +296,18 @@ fn a_slow_press_edits_in_the_transitions_own_lane_and_picks_in_a_clip_lane() {
     let (mut fixture, events, phases) = lane(SnapTargets::new(), false);
     let rect = fixture.by_label("Dissolve").expect("the transition").rect;
     let by = vec2(2.5, 0.0);
+    let mut still = Vec::new();
     // The span, its start and the cut.
     for at in [pos2(rect.left() + rect.width() * 0.3, rect.center().y), pos2(rect.left() + 1.0, rect.center().y), rect.center()] {
         phases.borrow_mut().clear();
         fixture.advance(1.0).drag_at(at, by).settle();
         assert!(phases.borrow().is_empty(), "a click at {at:?} changes nothing");
         fixture.advance(1.0).drag_slowly_at(at, by).settle();
-        assert!(events.borrow_mut().pop().is_some(), "a slow small drag at {at:?} edits");
+        if events.borrow_mut().pop().is_none() {
+            still.push(at);
+        }
     }
+    assert!(still.is_empty(), "a slow small drag edits at each of them: {still:?}");
 
     let (mut fixture, picks) = lane_with_a_transition();
     let at = fixture.by_label("Dissolve").expect("the transition").center();

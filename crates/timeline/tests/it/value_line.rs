@@ -969,6 +969,7 @@ fn a_slow_press_drags_a_bend_and_a_key_and_clicks_the_line() {
     let place = Place::of(&fixture);
     let bend = fixture.by_label(BEND_NAME).expect("the bend's handle").center();
     let by = vec2(2.0, 2.0);
+    let mut still = Vec::new();
     for (at, what) in [(bend, "bend"), (place.at(3.0), "key")] {
         seen.borrow_mut().edits.clear();
         fixture.advance(1.0).drag_at(at, by).settle();
@@ -979,8 +980,11 @@ fn a_slow_press_drags_a_bend_and_a_key_and_clicks_the_line() {
             Some(ValueLineEdit::MoveKey { position, .. }) => what == "key" && position < LEVEL,
             _ => false,
         };
-        assert!(moved, "{what}: a slow small drag moves it: {:?}", line_events(&seen.borrow()));
+        if !moved {
+            still.push((what, line_events(&seen.borrow())));
+        }
     }
+    assert!(still.is_empty(), "a slow small drag moves both: {still:?}");
     model.borrow_mut().bends.clear();
     fixture.settle();
     seen.borrow_mut().edits.clear();

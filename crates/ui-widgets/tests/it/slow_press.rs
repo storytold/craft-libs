@@ -143,10 +143,9 @@ fn a_long_hold_drags_a_relative_point_picker() {
     a_long_hold_drags(Control::Pad);
 }
 
-/// The grip of a table's column resizes it, and the label inside a number field scrubs the value, by a slow drag smaller
-/// than slop; a click on either changes nothing.
+/// The grip of a table's column resizes it by a slow drag smaller than slop, not by a click.
 #[trial]
-fn a_long_hold_drags_a_column_grip_and_an_inside_label() {
+fn a_long_hold_drags_a_column_grip() {
     let by = Vec2::new(2.5, 0.0);
     let widths = Rc::new(RefCell::new(Vec::new()));
     let seen = widths.clone();
@@ -166,7 +165,12 @@ fn a_long_hold_drags_a_column_grip_and_an_inside_label() {
     assert!(widths.borrow().is_empty(), "a click resizes nothing");
     fixture.advance(1.0).drag_slowly_at(grip, by).settle();
     assert!(widths.borrow().last().is_some_and(|width| *width > column.width()), "{:?}", widths.borrow());
+}
 
+/// The label inside a number field scrubs the value by a slow drag smaller than slop, not by a click.
+#[trial]
+fn a_long_hold_drags_an_inside_label() {
+    let by = Vec2::new(2.5, 0.0);
     let value = Rc::new(RefCell::new(Some(10.0)));
     let shown = value.clone();
     let mut fixture = Fixture::new(move |ui| {

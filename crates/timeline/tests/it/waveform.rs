@@ -587,11 +587,10 @@ fn a_strip_shades_the_span_a_monitor_ruler_marks() {
     );
 }
 
-/// A slow drag smaller than slop moves a grip and the playhead and draws a stroke. A slow click sets the cursor of the
-/// Select tool and begins no drag of the strip's source, and a double click resets a grip however long its second press
-/// is held.
+/// A slow drag smaller than slop moves a grip, which a click leaves where it is, and a double click resets the grip
+/// however long its second press is held.
 #[trial]
-fn a_slow_press_moves_what_a_click_leaves_and_clicks_where_a_click_acts() {
+fn a_slow_small_drag_moves_a_grip_and_a_slow_double_click_resets_it() {
     let by = vec2(2.0, 0.0);
     let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
     let at = grips.at(0.5);
@@ -601,8 +600,18 @@ fn a_slow_press_moves_what_a_click_leaves_and_clicks_where_a_click_acts() {
     assert!(grips.values.borrow()[2] > 0.5, "a slow small drag moves it");
     grips.fixture.advance(1.0).click_at(at).drag_slowly_at(at, egui::Vec2::ZERO).settle();
     assert_eq!(grips.values.borrow()[2], RESET, "a slow double click resets it");
+}
 
-    let middle = |fixture: &Fixture| fixture.by_label("Waveform").expect("waveform").center();
+/// The middle of the strip a fixture shows.
+fn middle(fixture: &Fixture) -> Pos2 {
+    fixture.by_label("Waveform").expect("waveform").center()
+}
+
+/// A slow drag smaller than slop scrubs on from where the press set the playhead; over a drag source it is a click that
+/// sets the playhead and begins no drag of the source.
+#[trial]
+fn a_slow_small_drag_scrubs() {
+    let by = vec2(2.0, 0.0);
     let (mut fixture, _, playhead) = rig(0.0, 1.0, false, false);
     let at = middle(&fixture);
     fixture.click_at(at).settle();
@@ -613,7 +622,13 @@ fn a_slow_press_moves_what_a_click_leaves_and_clicks_where_a_click_acts() {
     let (mut fixture, _, playhead) = rig(0.0, 1.0, true, false);
     fixture.drag_slowly_at(at, vec2(0.0, 2.0)).settle();
     assert_eq!(playhead.get(), clicked, "a slow click sets the playhead over a drag source");
+}
 
+/// A slow drag smaller than slop draws a stroke, where a click draws nothing, and sweeps no range under the Select tool,
+/// where it is a click.
+#[trial]
+fn a_slow_small_drag_draws_and_does_not_select() {
+    let by = vec2(2.0, 0.0);
     let mut draw = lane_rig(WaveTool::Draw);
     let at = middle(&draw.fixture);
     draw.fixture.drag_at(at, by).settle();

@@ -173,6 +173,7 @@ fn a_key_can_slide_onto_a_pad_and_release_it_once() {
 #[trial]
 fn a_release_over_another_key_releases_the_key_that_was_struck() {
     use craft_behavior::press::MAX_CLICK_TIME;
+    let mut wrong = Vec::new();
     for axis in [PianoKeysAxis::Vertical, PianoKeysAxis::Horizontal] {
         for (hold, along) in [(0.0, 0.0), (MAX_CLICK_TIME * 2.0, 0.0), (0.0, 15.0)] {
             let case = format!("{axis:?}, held {hold} s, then dragged {along} pt along the key");
@@ -194,7 +195,11 @@ fn a_release_over_another_key_releases_the_key_that_was_struck() {
             }
             let up = at + along + over;
             keys.fixture.frame(vec![pointer::moved(up), pointer::release(up)]).idle(2);
-            assert_eq!(keys.take(), [(true, C), (false, C)], "{case}");
+            let edges = keys.take();
+            if edges != [(true, C), (false, C)] {
+                wrong.push((case, edges));
+            }
         }
     }
+    assert!(wrong.is_empty(), "the press strikes C and releases it: {wrong:#?}");
 }
