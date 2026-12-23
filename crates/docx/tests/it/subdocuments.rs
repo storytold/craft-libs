@@ -84,6 +84,28 @@ fn a_subdocument_shows_the_name_of_its_file() {
     }
 }
 
+/// The name is the same text in both formats, and never the server's: a link that names no file
+/// shows nothing, and is still kept.
+#[test]
+fn a_subdocument_shows_no_server_and_no_control_characters() {
+    for (target, shown) in [
+        ("https://private.example/", ""),
+        ("https://private.example", ""),
+        (r"\\private.example", ""),
+        ("https://private.example/a/One.docx?key=1", "One.docx"),
+        (r"file:///\\private.example\me\One.docx", "One.docx"),
+        ("file:///tmp/notes%5Cdraft.docx", r"notes\draft.docx"),
+        ("dir/a%09b%0Ac.docx", "a b c.docx"),
+    ] {
+        let d = craft_docx::read(&master(BOOK, &[("rId8", target, true)])).unwrap();
+        let Block::Para(p) = &*d.body[1] else { panic!("a paragraph") };
+        assert_eq!(p.plain_text(), shown, "{target}");
+        let xml = String::from_utf8(craft_docx::write_wordml2003(&d).unwrap()).unwrap();
+        assert!(xml.contains(shown) && !xml.contains("private.example"), "{target}: {xml}");
+        assert_eq!(targets(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap()), [target]);
+    }
+}
+
 /// A target far longer than any path is not a file, and each link would hold a copy of it.
 #[test]
 fn a_subdocument_with_an_endless_target_is_left_out() {

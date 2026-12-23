@@ -437,9 +437,24 @@ pub struct Rel {
 /// The name of the file an external relationship's `target` links to, to show in the text: without
 /// the folders, server or query of the target, which the people it is shown to need not see.
 pub(crate) fn linked_file_name(target: &str) -> String {
-    let path = craft_opc::percent_decode(target.split(['?', '#']).next().unwrap_or(target));
-    let path = path.trim_end_matches(['/', '\\']);
-    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    let path = target.split(['?', '#']).next().unwrap_or(target);
+    let (is_url, path) = match path.split_once("://") {
+        // What stands before the path is the server.
+        Some((_, rest)) => (true, rest.split_once(SEPARATORS).map_or("", |(_, path)| path)),
+        None => (false, path),
+    };
+    let decoded = craft_opc::percent_decode(path);
+    // An escaped separator in a URL is part of a name; a Windows path may be escaped whole.
+    let path = if is_url { path } else { decoded.as_str() };
+    let path = path.trim_end_matches(SEPARATORS);
+    // `\\server` alone names no file.
+    let name = match path.strip_prefix(r"\\").or_else(|| path.strip_prefix("//")) {
+        Some(share) if !share.contains(SEPARATORS) => "",
+        _ => path.rsplit(SEPARATORS).next().unwrap_or(path),
+    };
+    let name = if is_url { craft_opc::percent_decode(name) } else { name.to_string() };
+    name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
 #[derive(Clone, Debug, Default)]
