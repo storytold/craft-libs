@@ -17,18 +17,18 @@ use crate::contract::{
 };
 use crate::menu::Menu;
 use crate::primitives::{PaintShape, RectSide, RulerFace, StrokeWidth, TextLayout, TextRun, Tick, TickEdge, TickRank};
-use crate::runtime::env::{Label, UnitKind};
+use crate::runtime::env::{EnvView, Label, UnitKind};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::Remember as _;
-use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use craft_behavior::geometry::{across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
-    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits, Sense,
-    resize_cursor,
+    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Insets, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits,
+    Sense, resize_cursor,
 };
 use craft_keymap::Mods;
-use craft_theme::Stateful;
+use craft_theme::{Stateful, TypeTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
@@ -135,21 +135,20 @@ pub struct RulersStyle {
     #[style(metrics)]
     #[style(closed = "the strips lie along the edges of the whole canvas")]
     metrics: Metrics,
-    /// The strips' thickness and the corner's side.
+    /// The strips' thickness and the corner's side, which a larger size of the labels deepens (`depth`).
     #[style(closed = "the canvas places its view inside strips as thick as the same tokens make them; a `TokenAdjust` changes both")]
     thickness: f32,
+    /// How wide an upright number is across the left strip; 0 for stacked numbers.
+    #[style(closed = "it is a part of `thickness`, which a larger size of the labels grows with")]
+    across: f32,
     /// Whether the strips are tall or slim: the scope's [`RulerStrip`].
     #[style(closed = "the strips are as thick as the same value makes them; an app sets `RulerStrip` at its root")]
     strip: RulerStrip,
     /// Between a tick and its label.
     pub pad: f32,
-    /// Above a horizontal label of the edge face: `pad` in a tall strip, at most that in a slim one, where it is what
-    /// the label and the short tick under it leave.
+    /// Above a horizontal label of the edge face, in a slim strip at most what the label and the short tick under it
+    /// leave.
     pub above: f32,
-    /// How far a vertical label's next character sits below the one before: the size of the `Caption` role, less
-    /// where the number would not fit before the next tick.
-    #[style(closed = "the strips are as thick as the same role needs")]
-    pitch: f32,
     /// The face: the prop's, else the component set's.
     pub face: RulerFace,
     /// How the left strip writes its numbers: the scope's [`RulerNumbers`].
@@ -162,8 +161,7 @@ pub struct RulersStyle {
     pub well: StyleColor,
     /// The centred face's margin bands, shaded as the desk round the page.
     pub shade: StyleColor,
-    /// The numbers along the strips. The strips are as thick as the `Caption` role needs, and the characters of a vertical
-    /// number stand at most that role's size apart, whatever the role here.
+    /// The numbers along the strips. A larger size of them deepens the strips.
     pub label: TextLook,
     /// The lines on the strips that follow the pointer, and the corner's "+": `text.normal`.
     pub marker: StyleColor,
@@ -176,27 +174,43 @@ pub struct RulersStyle {
 }
 
 impl RulersStyle {
-    /// The room the line `layout` leaves above and below the `Caption` role's size, which a slim strip has no room for: a
+    /// The strips' thickness and the corner's side: `thickness`, deeper by what a larger size of the labels adds to the
+    /// digits' height, or to an upright number across the left strip.
+    pub fn depth(&self, sizes: &TypeTokens) -> f32 {
+        let own = sizes.get(LABEL_ROLE).size;
+        let larger = if own > 0.0 { self.label.size(sizes) / own - 1.0 } else { 0.0 };
+        if larger > 0.0 { (self.thickness + larger * own.max(self.across)).ceil() } else { self.thickness }
+    }
+
+    /// The room above a horizontal label of `size` points of the edge face in a strip `depth` deep.
+    fn above(&self, tokens: &UiTokens, depth: f32, size: f32) -> f32 {
+        match self.strip {
+            RulerStrip::Tall => self.above,
+            RulerStrip::Slim => (depth - divider_past_digits(tokens) - size - TickRank::Minor.length(0.0)).max(0.0).min(self.above),
+        }
+    }
+
+    /// The room the line `layout` leaves above and below the label's `size`, which a slim strip has no room for: a
     /// label there stands with it outside its box. 0 in a tall strip.
-    fn leading(&self, layout: &TextLayout) -> f32 {
+    fn leading(&self, layout: &TextLayout, size: f32) -> f32 {
         match self.strip {
             RulerStrip::Tall => 0.0,
-            RulerStrip::Slim => ((layout.size().y - self.pitch) / 2.0).max(0.0),
+            RulerStrip::Slim => ((layout.size().y - size) / 2.0).max(0.0),
         }
     }
 
     /// Where the characters `layouts` of a stacked number stand in the left strip `strip`, whose marks sit in `bar`, for
-    /// the labelled tick at `at` with `room` to the next one: centered one under the next, closer than the pitch where
-    /// the number would not fit in `room` otherwise.
-    fn stack(&self, layouts: Vec<TextLayout>, strip: Rect, bar: Rect, at: f32, room: f32) -> Vec<(Pos2, TextLayout)> {
+    /// the labelled tick at `at` with `room` to the next one: centered one under the next at the label's `size`, closer
+    /// where the number would not fit in `room` otherwise.
+    fn stack(&self, layouts: Vec<TextLayout>, size: f32, strip: Rect, bar: Rect, at: f32, room: f32) -> Vec<(Pos2, TextLayout)> {
         let below = layouts.len().saturating_sub(1).max(1) as f32;
-        let leading = layouts.last().map_or(0.0, |layout| self.leading(layout));
+        let leading = layouts.last().map_or(0.0, |layout| self.leading(layout, size));
         let last = layouts.last().map_or(0.0, |layout| layout.size().y - 2.0 * leading);
-        let pitch = if self.pad + below * self.pitch + last < room {
-            self.pitch
+        let pitch = if self.pad + below * size + last < room {
+            size
         } else {
             // A number set closer keeps the pad before the next tick too.
-            ((room - 2.0 * self.pad - last) / below).clamp(self.pitch * PITCH_LEAST, self.pitch)
+            ((room - 2.0 * self.pad - last) / below).clamp(size * PITCH_LEAST, size)
         };
         let top = match self.face {
             RulerFace::Edge => at + self.pad - leading,
@@ -272,8 +286,16 @@ const UPRIGHT_SAMPLE: &str = "888";
 
 /// The width of the divider along a strip's inner edge past `DIVIDER_HELD`: the thickness an app's wider divider adds to
 /// a slim strip.
-fn divider_past_digits(cx: &StyleCx<'_>) -> f32 {
-    (cx.tokens.stroke.thin - DIVIDER_HELD).max(0.0)
+fn divider_past_digits(tokens: &UiTokens) -> f32 {
+    (tokens.stroke.thin - DIVIDER_HELD).max(0.0)
+}
+
+/// How wide an upright number is; 0 for stacked numbers. A laid-out label is a whole number of points wide.
+fn across(cx: &StyleCx<'_>) -> f32 {
+    match cx.env::<RulerNumbers>() {
+        RulerNumbers::Stacked => 0.0,
+        RulerNumbers::Upright => cx.text_width(LABEL_ROLE, UPRIGHT_SAMPLE).ceil(),
+    }
 }
 
 /// A tall strip is a body line tall plus the gap above its tick labels, and no thinner than a small icon: taller than the
@@ -284,16 +306,15 @@ fn divider_past_digits(cx: &StyleCx<'_>) -> f32 {
 fn thickness(cx: &StyleCx<'_>) -> f32 {
     let tokens = cx.tokens;
     let gap = tokens.space.gap.tight;
-    let across = match cx.env::<RulerNumbers>() {
-        RulerNumbers::Stacked => 0.0,
-        // A laid-out label is a whole number of points wide.
-        RulerNumbers::Upright => cx.text_width(LABEL_ROLE, UPRIGHT_SAMPLE).ceil() + gap,
+    let across = match across(cx) {
+        across if across > 0.0 => across + gap,
+        none => none,
     };
     let deep = match cx.env::<RulerStrip>() {
         RulerStrip::Tall => tokens.size.icon.sm.max(tokens.typography.get(TypeRole::Body).line_height + gap),
         RulerStrip::Slim => {
             let minor = TickRank::Minor.length(0.0);
-            (tokens.typography.get(LABEL_ROLE).size + minor).ceil().max(tokens.size.hit.target) + divider_past_digits(cx)
+            (tokens.typography.get(LABEL_ROLE).size + minor).ceil().max(tokens.size.hit.target) + divider_past_digits(tokens)
         }
     };
     deep.max(across)
@@ -407,6 +428,9 @@ pub struct Rulers<'a> {
     face: Option<RulerFace>,
     /// The canvas's space and snap in this pass, which the canvas hands to the rulers it shows.
     space: Option<CanvasSpace>,
+    /// The depth of the strips the canvas leaves for the rulers it shows; `None` for rulers shown on their own, which
+    /// take their style's.
+    strips: Option<f32>,
     snap: Option<Snap>,
     guide: Option<GuideDrag>,
     picked: Option<UnitKind>,
@@ -440,6 +464,7 @@ impl<'a> Rulers<'a> {
             arrow_pointer: false,
             face: None,
             space: None,
+            strips: None,
             snap: None,
             guide: None,
             picked: None,
@@ -464,7 +489,7 @@ impl<'a> Rulers<'a> {
 
     /// The part of the canvas's rect `full` inside the strips: where the view lies.
     pub fn content_rect(cx: &StyleCx<'_>, full: Rect) -> Rect {
-        Self::content_rect_of(full, thickness(cx))
+        Self::content_rect_of(full, Self::shown_depth(cx))
     }
 
     /// The top strip, the left strip and the corner where they meet inside the canvas's rect `full`, each as thick as
@@ -472,7 +497,12 @@ impl<'a> Rulers<'a> {
     pub fn strips(ui: &egui::Ui, full: Rect) -> (Rect, Rect, Rect) {
         let env = crate::runtime::env::Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
-        strips(full, thickness(&cx))
+        strips(full, Self::shown_depth(&cx))
+    }
+
+    /// The depth of the rulers' strips in the scope of `cx`, in their style as the app left it.
+    fn shown_depth(cx: &StyleCx<'_>) -> f32 {
+        cx.adjusted_style(Rulers::style(cx, RulersStyleKey { face: None })).depth(&cx.tokens.typography)
     }
 
     /// The ticks of one ruler over `values` (ruler units from the zero point): the one tick rule of every ruler, so a
@@ -511,8 +541,10 @@ impl<'a> Rulers<'a> {
         value.copied().unwrap_or(Point::ZERO)
     }
 
-    /// The canvas's space and snap of this pass: the canvas shows the rulers and hands them over.
-    pub(super) fn on_canvas(mut self, space: Option<CanvasSpace>, snap: Option<Snap>) -> Self {
+    /// The canvas's space and snap of this pass, and the `strips` it leaves: the canvas shows the rulers and hands
+    /// them over.
+    pub(super) fn on_canvas(mut self, space: Option<CanvasSpace>, snap: Option<Snap>, strips: Insets) -> Self {
+        self.strips = Some(strips.start);
         self.space = space;
         self.snap = snap;
         self
@@ -521,6 +553,11 @@ impl<'a> Rulers<'a> {
     /// The units the canvas published, whatever the pass.
     fn published(&self) -> CanvasRulers {
         self.space.map(|space| self.counted(&space)).unwrap_or_default()
+    }
+
+    /// The depth of the strips: what the canvas leaves for them, or the style's.
+    fn depth(&self, style: &RulersStyle, env: &EnvView<'_>) -> f32 {
+        self.strips.unwrap_or_else(|| style.depth(env.type_sizes()))
     }
 
     /// Where the zero point lands for the pointer at `pos`: on the nearest tick of the rulers with Shift, else where
@@ -604,19 +641,13 @@ impl Component for Rulers<'_> {
         let c = &cx.tokens.color;
         let strip = cx.env::<RulerStrip>();
         let pad = cx.tokens.space.gap.tight;
-        let line = cx.tokens.typography.get(LABEL_ROLE);
-        let thickness = thickness(cx);
-        let above = match strip {
-            RulerStrip::Tall => pad,
-            RulerStrip::Slim => (thickness - divider_past_digits(cx) - line.size - TickRank::Minor.length(0.0)).clamp(0.0, pad),
-        };
         RulersStyle {
             metrics: Metrics::new(),
-            thickness,
+            thickness: thickness(cx),
+            across: across(cx),
             strip,
             pad,
-            above,
-            pitch: line.size,
+            above: pad,
             face: key.face.unwrap_or(RulerFace::of(cx.set())),
             numbers: cx.env::<RulerNumbers>(),
             locked_mark: cx.env::<LockedZeroMark>(),
@@ -632,7 +663,7 @@ impl Component for Rulers<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.thickness)
+        Vec2::splat(self.depth(cx.style, &cx.env))
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Point>> {
@@ -642,7 +673,7 @@ impl Component for Rulers<'_> {
     /// The strips and the corner: parts at handle priority. The corner is a Tab stop that the arrow keys move; a
     /// strip's keyboard path is the guide dialog.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let (top, left, corner) = strips(rect, cx.style.thickness);
+        let (top, left, corner) = strips(rect, self.depth(cx.style, &cx.env));
         let space = self.space;
         let handle = HitPriority::new(HitLevel::Handle, 0);
         for (part, strip) in [(RulerPart::Horizontal, top), (RulerPart::Vertical, left)] {
@@ -676,8 +707,8 @@ impl Component for Rulers<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(space) = self.space else { return };
-        let (_, _, corner) = strips(cx.rect, cx.style.thickness);
-        let content = Rulers::content_rect_of(cx.rect, cx.style.thickness);
+        let (_, _, corner) = strips(cx.rect, self.depth(cx.style, &cx.env));
+        let content = Rulers::content_rect_of(cx.rect, self.depth(cx.style, &cx.env));
         let zero = Self::zero_of(cx.value());
         let popup = cx.popup("menu");
 
@@ -770,7 +801,7 @@ impl Component for Rulers<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let (top, left, corner) = strips(cx.rect, style.thickness);
+        let (top, left, corner) = strips(cx.rect, self.depth(cx.style, &cx.env));
         let zero = Self::zero_of(cx.value());
         let space = self.space;
         let rect = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
@@ -858,6 +889,8 @@ impl Component for Rulers<'_> {
         let numbers = cx.env.units();
         let label = &style.label;
         let color = cx.resolve(&label.color);
+        let size = label.size(&ui.env.tokens.typography);
+        let above = style.above(&ui.env.tokens, self.depth(cx.style, &cx.env), size);
         // A label is painted where the strip shows it: it overlaps the strip and stays inside the rulers' rect, so a
         // label that hangs off an end of the strip is left out. The centred face numbers no margin band.
         let shows = |strip: Rect, text: Rect| text.intersects(strip) && cx.rect.contains_rect(text);
@@ -871,7 +904,8 @@ impl Component for Rulers<'_> {
             let marks: Vec<Tick> = ticks.iter().map(|(tick, at)| Tick::new(*at - origin, tick.rank)).collect();
             let fits = |label: Rect| (if vertical { label.height() } else { label.width() }) + style.pad < room;
             // The box a laid-out label takes: its line, without the leading a slim strip leaves out.
-            let boxed_at = |min: Pos2, layout: &TextLayout| Rect::from_min_size(min, layout.size()).shrink2(Vec2::new(0.0, style.leading(layout)));
+            let boxed_at =
+                |min: Pos2, layout: &TextLayout| Rect::from_min_size(min, layout.size()).shrink2(Vec2::new(0.0, style.leading(layout, size)));
             let mut galleys = Vec::new();
             // The top numbers and the whole columns of the stacked numbers: a tick between two characters cuts a
             // number as one through a character does. Upright left numbers keep every tick.
@@ -881,7 +915,7 @@ impl Component for Rulers<'_> {
                 let text = text_of(part).tick_label(&numbers, tick.value, tick.step);
                 if vertical && !stacked {
                     // Upright: the number reads across the strip just below its tick, cut at the strip's edge.
-                    let layout = draw.layout(&TextRun::new(text).role(label.role).color(color), f32::INFINITY);
+                    let layout = draw.layout(&TextRun::new(text).look(label).color(color), f32::INFINITY);
                     let boxed = match face {
                         RulerFace::Edge => Rect::from_min_size(Pos2::new(strip.left() + style.pad, at + style.pad), layout.size()),
                         RulerFace::Centred => Rect::from_center_size(Pos2::new(bar.center().x, *at), layout.size()),
@@ -896,8 +930,8 @@ impl Component for Rulers<'_> {
                 } else if vertical {
                     // One character per line, centred in the strip: a narrow "1" lines up with a "0".
                     let layouts: Vec<_> =
-                        text.chars().map(|ch| draw.layout(&TextRun::new(ch.to_string()).role(label.role).color(color), f32::INFINITY)).collect();
-                    let placed = style.stack(layouts, strip, bar, *at, room);
+                        text.chars().map(|ch| draw.layout(&TextRun::new(ch.to_string()).look(label).color(color), f32::INFINITY)).collect();
+                    let placed = style.stack(layouts, size, strip, bar, *at, room);
                     let column = placed.iter().fold(Rect::NOTHING, |all, (at, layout)| all.union(boxed_at(*at, layout)));
                     if !fits(column) {
                         continue;
@@ -912,9 +946,9 @@ impl Component for Rulers<'_> {
                         }
                     }
                 } else {
-                    let layout = draw.layout(&TextRun::new(text).role(label.role).color(color), f32::INFINITY);
+                    let layout = draw.layout(&TextRun::new(text).look(label).color(color), f32::INFINITY);
                     let min = match face {
-                        RulerFace::Edge => Pos2::new(at + style.pad, strip.top() + style.above - style.leading(&layout)),
+                        RulerFace::Edge => Pos2::new(at + style.pad, strip.top() + above - style.leading(&layout, size)),
                         RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()).min,
                     };
                     let boxed = boxed_at(min, &layout);
@@ -980,7 +1014,7 @@ impl Component for Rulers<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> RulersOutput {
         let zero = cx.edit_response();
-        let content = Rulers::content_rect_of(cx.rect, cx.style.thickness);
+        let content = Rulers::content_rect_of(cx.rect, self.depth(cx.style, &cx.env));
         RulersOutput { zero, guide: self.guide, unit_picked: self.picked, context: self.context, content }
     }
 }

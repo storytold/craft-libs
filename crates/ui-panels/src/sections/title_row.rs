@@ -14,7 +14,7 @@ use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
-use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole, grown, within};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, LetterCase, StyleColor, StyleCx, TextLook, TypeRole, grown, within};
 use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_theme::{Contrast, ControlSize, Rgba, Stateful, States, Variant};
@@ -261,9 +261,9 @@ pub struct TitleRowStyle {
     /// height.
     #[style(metrics)]
     pub metrics: Metrics,
-    /// The title's type role and colour. The colour is for the `Caption`, `Quiet`, `Overline` and `Band` strengths;
+    /// The title. The colour is for the `Caption`, `Quiet`, `Overline` and `Band` strengths;
     /// the other titles take the ink of the surface they are on. A floating window's title row keeps its height under a
-    /// larger role: change `metrics.min_size` with it.
+    /// larger title: change `metrics.min_size` with it.
     #[style(text)]
     pub text: TextLook,
     /// The glyphs of the title band (a disclosure lead's slot, the icon before the title, the drag handle): one side,
@@ -599,7 +599,7 @@ impl<'a> TitleRow<'a> {
         let note = self.note.as_ref().map_or(0.0, |note| width(&note_run(note.as_str())) + cx.gap());
         let mut subtitle = None;
         if let Some(text) = &self.subtitle {
-            let side = width(&subtitle_run(text.as_str(), cx.style.subtitle.role));
+            let side = width(&subtitle_run(text.as_str(), &cx.style.subtitle));
             if title + note + cx.gap() + side <= band.rect().width() {
                 let (slot, rest) = band.take_end(side);
                 subtitle = Some(slot);
@@ -679,7 +679,7 @@ pub(crate) fn bar_height(cx: &StyleCx<'_>, strength: HeaderStrength) -> f32 {
     let (style, own) = (style_of(cx, &row), TitleRow::style(cx, row.style_key()));
     let metrics = &style.metrics;
     // A title in a larger role makes the row as high as its line.
-    let line = |style: &TitleRowStyle| cx.tokens.typography.get(style.text.role).line_height;
+    let line = |style: &TitleRowStyle| style.text.line_height(&cx.tokens.typography);
     metrics.min_size.y.max(style.line).max(grown(line(&style), line(&own))) + metrics.padding.top + metrics.padding.bottom
 }
 
@@ -755,16 +755,18 @@ impl Component for TitleRow<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let role = cx.style.text.role;
-        let title = cx.layout(&TextRun::new(cx.resolved.label).role(role)).galley.size();
+        let look = &cx.style.text;
+        let title = cx.layout(&TextRun::new(cx.resolved.label).look(look)).galley.size();
         let width = |run: &TextRun<'_>| cx.layout(run).galley.size().x + cx.gap();
         let note = self.note.as_ref().map_or(0.0, |note| width(&note_run(note.as_str())));
-        let subtitle = self.subtitle.as_ref().map_or(0.0, |subtitle| width(&subtitle_run(subtitle.as_str(), cx.style.subtitle.role)));
+        let subtitle = self.subtitle.as_ref().map_or(0.0, |subtitle| width(&subtitle_run(subtitle.as_str(), &cx.style.subtitle)));
+        let beside = self.subtitle.as_ref().map_or(0.0, |_| cx.style.subtitle.grown_line(TypeRole::Caption, &cx.tokens.typography));
         let parts = usize::from(self.has_lead()) + self.commands.len() + self.actions.len();
         let glyphs = usize::from(self.icon.is_some()) + usize::from(self.handle);
-        let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
+        let centre = cx.layout(&TextRun::new("H").look(look)).galley.mesh_bounds.center().y;
         let glyph = if glyphs > 0 { grown(cx.style.icon.side, cx.tokens.size.icon.sm) } else { 0.0 };
-        let height = title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(glyph).max(cx.style.line).max(cx.style.metrics.min_size.y);
+        let height = title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(beside).max(glyph);
+        let height = height.max(cx.style.line).max(cx.style.metrics.min_size.y);
         let height = height.max(self.faces_height(cx.style));
         let corner = self.action_look == TitleActionLook::Corner;
         let side = if corner { height } else { cx.style.action.min(height) };
@@ -866,8 +868,8 @@ impl Component for TitleRow<'_> {
         }
         let reach = Rect::from_x_y_ranges(flow.rect().x_range(), whole);
         let mut placed = self.place(rect, flow, cx);
-        placed.drop = capitals_drop(cx, cx.style.text.role);
-        let title = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
+        placed.drop = capitals_drop(cx, &cx.style.text);
+        let title = TextRun::new(cx.resolved.label).look(&cx.style.text).elide();
         let elided = cx.layout_at(&title, placed.title.width()).elided;
         let tooltip = cx.resolved.label.to_owned();
         let part = if self.lead() == Lead::Disclosure {
@@ -970,7 +972,6 @@ impl Component for TitleRow<'_> {
             ui.face(ACTION.at(at as u64), button);
         }
         let Some(placed) = self.placed else { return };
-        let role = cx.style.text.role;
         if let Some(rect) = placed.handle
             && cx.part(TITLE).hovered
         {
@@ -984,9 +985,12 @@ impl Component for TitleRow<'_> {
             }
             ui.draw().icon(rect, icon);
         }
-        let capitals =
-            matches!(self.strength, HeaderStrength::Overline | HeaderStrength::Band).then(|| craft_i18n::to_display_upper(cx.resolved.label));
-        let mut title = TextRun::new(capitals.as_deref().unwrap_or(cx.resolved.label)).role(role).elide();
+        let look = &cx.style.text;
+        // PLAN: an overline and a band read in capitals unless the look names a case of its own, but `measure` and
+        // `parts` take the title as written, so a row sized to its title cuts it.
+        let capitals = (look.case.is_none() && matches!(self.strength, HeaderStrength::Overline | HeaderStrength::Band))
+            .then(|| craft_i18n::to_display_upper(cx.resolved.label));
+        let mut title = TextRun::new(capitals.as_deref().unwrap_or(cx.resolved.label)).look(look).elide();
         if matches!(self.strength, HeaderStrength::Caption | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band) {
             title = title.color(cx.resolve(&cx.style.text.color));
         }
@@ -996,7 +1000,7 @@ impl Component for TitleRow<'_> {
             ui.draw().text_on_centre_line(dropped(rect), &note_run(note.as_str()).elide());
         }
         if let (Some(rect), Some(subtitle)) = (placed.subtitle, &self.subtitle) {
-            let run = subtitle_run(subtitle.as_str(), cx.style.subtitle.role).color(cx.resolve(&cx.style.subtitle.color));
+            let run = subtitle_run(subtitle.as_str(), &cx.style.subtitle).color(cx.resolve(&cx.style.subtitle.color));
             ui.draw().text_on_centre_line(dropped(rect), &run);
         }
     }
@@ -1019,9 +1023,12 @@ impl Component for TitleRow<'_> {
     }
 }
 
-/// How far the middle of `role`'s capitals lies above the middle of its lowercase letters.
-fn capitals_drop(cx: &PartsCx<'_, TitleRow<'_>>, role: TypeRole) -> f32 {
-    let middle = |letter: &str| cx.layout_at(&TextRun::new(letter).role(role), f32::INFINITY).galley.mesh_bounds.center().y;
+/// How far the middle of the capitals of a text in `look` lies above the middle of its lowercase letters, which
+/// `text_on_centre_line` places it by whatever its case.
+fn capitals_drop(cx: &PartsCx<'_, TitleRow<'_>>, look: &TextLook) -> f32 {
+    let mut look = look.clone();
+    look.case = Some(LetterCase::AsWritten);
+    let middle = |letter: &str| cx.layout_at(&TextRun::new(letter).look(&look), f32::INFINITY).galley.mesh_bounds.center().y;
     (middle("x") - middle("H")).max(0.0)
 }
 
@@ -1030,7 +1037,7 @@ fn note_run(note: &str) -> TextRun<'static> {
     TextRun::spans(vec![Span::new(format!("\u{b7} {note}")).muted()]).role(TypeRole::Body)
 }
 
-/// The subtitle at the band's end in `role`; the paint gives it the style's colour.
-fn subtitle_run(subtitle: &str, role: TypeRole) -> TextRun<'_> {
-    TextRun::new(subtitle).role(role)
+/// The subtitle at the band's end in `look`; the paint gives it the look's colour.
+fn subtitle_run<'t>(subtitle: &'t str, look: &TextLook) -> TextRun<'t> {
+    TextRun::new(subtitle).look(look)
 }

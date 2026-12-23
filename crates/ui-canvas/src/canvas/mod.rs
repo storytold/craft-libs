@@ -1579,8 +1579,9 @@ impl Component for Canvas<'_> {
         self.picture = Some(ui.reserve_slot(cx.content_rect));
         self.underlay = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
+            let strips = self.padding(cx.rect, cx.style);
             let pass = self.tool_pass(cx);
-            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap)));
+            self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap, strips)));
         }
     }
 
