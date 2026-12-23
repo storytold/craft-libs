@@ -586,7 +586,7 @@ fn a_slow_small_drag_moves_a_node() {
     let at = rig.node("Peak").center();
     rig.fixture.drag_at(at, by).settle();
     assert_eq!(rig.value(0), (PEAK[0], PEAK[1]), "a click moves nothing");
-    rig.fixture.drag_slowly_at(at, by).settle();
+    rig.fixture.advance(1.0).drag_slowly_at(at, by).settle();
     let (x, y) = rig.value(0);
     assert!(x > PEAK[0] && y > PEAK[1], "right and up raise both: {x}, {y}");
 }

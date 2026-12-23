@@ -2348,7 +2348,7 @@ fn a_slow_small_drag_moves_a_free_line_end() {
     let (at, by) = (h.screen(to), by(2.0, 2.0));
     h.fixture.drag_at(at, by).settle();
     assert!(h.host.borrow().line_ends.is_empty(), "a click moves nothing");
-    h.fixture.drag_slowly_at(at, by).settle();
+    h.fixture.advance(1.0).drag_slowly_at(at, by).settle();
     let host = h.host.borrow();
     let last = host.line_ends.last().expect("the drag is reported");
     assert!(last.phase == GesturePhase::Commit && last.end == LineEnd::To && last.at != to, "{last:?}");

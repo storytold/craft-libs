@@ -3496,7 +3496,7 @@ fn a_slow_press_drags_a_handle_and_picks_an_anchor() {
     let handle = h.screen(p(290.0, 100.0));
     h.fixture.drag_at(handle, by).settle();
     assert_eq!(h.last_change(), None, "a click moves nothing");
-    h.fixture.drag_slowly_at(handle, by).settle();
+    h.fixture.advance(1.0).drag_slowly_at(handle, by).settle();
     assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { side: HandleSide::Out, .. })), "{:?}", h.last_change());
 
     let mut h = harness(vec![path_a()]);

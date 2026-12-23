@@ -214,7 +214,7 @@ fn blur_pins_slow_press_turns_the_ring_and_selects_a_pin() {
     let by = egui::Vec2::new(0.0, 2.5);
     o.fixture.drag_at(at, by).settle();
     assert_eq!(o.pins.borrow().pins[0].amount, 15.0, "a click turns nothing");
-    o.fixture.drag_slowly_at(at, by).settle();
+    o.fixture.advance(1.0).drag_slowly_at(at, by).settle();
     assert!(o.pins.borrow().pins[0].amount > 15.0, "a slow small drag turns it: {}", o.pins.borrow().pins[0].amount);
 
     let before = o.pins.borrow().pins[1];

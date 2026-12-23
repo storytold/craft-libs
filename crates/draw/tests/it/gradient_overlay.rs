@@ -1527,7 +1527,7 @@ fn a_slow_press_drags_the_line_and_picks_a_stop() {
     let at = on_line(&s);
     s.fixture.drag_at(at, by).settle();
     assert_eq!(*s.value.borrow(), before, "a click moves nothing");
-    s.fixture.drag_slowly_at(at, by).settle();
+    s.fixture.advance(1.0).drag_slowly_at(at, by).settle();
     assert_ne!(s.value.borrow().line, before.line, "a slow small drag moves the line");
     assert_eq!(s.value.borrow().stops, before.stops);
 

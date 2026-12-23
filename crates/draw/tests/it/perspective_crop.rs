@@ -540,7 +540,7 @@ fn a_slow_small_drag_moves_the_quad() {
     let (at, by) = (screen(&fixture, 200.0, 130.0), Vec2::new(2.0, 2.0));
     fixture.drag_at(at, by).settle();
     assert_eq!(*quad.borrow(), Some(start), "a click moves nothing");
-    fixture.drag_slowly_at(at, by).settle();
+    fixture.advance(1.0).drag_slowly_at(at, by).settle();
     let moved = quad.borrow().expect("the quad");
     assert!(moved != start && same_shape(&start, &moved), "{moved:?}");
 }
