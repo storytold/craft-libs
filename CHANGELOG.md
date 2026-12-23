@@ -1292,6 +1292,12 @@ an app root value (`RootEnv::values`) it sets:
   `StackDialog::look_key`, the key `DialogHost::key_env` reads, which is the dialog's `key` unless it names another;
   `RecoveryDialog` names `recovery` there, so `key_env("recovery")` still reaches it.
 
+### craft-develop: Light controls for rendered pixels
+
+- New module `image_tone`: Exposure, Contrast, Highlights, Shadows, Whites and Blacks on display-referred sRGB pixels,
+  as an adjustment layer needs them. `ImageCopy` measures the whole image once on a small copy, `ImageTone` resolves the
+  controls against it and changes any part of the image, with the same result however it is cut into tiles.
+
 ### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
 
 #5715 changed some public signatures without saying so. Where the old form can stand beside the new one, it is back,
