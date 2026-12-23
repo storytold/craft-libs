@@ -6,7 +6,7 @@ use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
 };
-use super::options::apply_preset;
+use super::options::{apply_preset, switch_format};
 use super::{
     BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
     WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
@@ -494,6 +494,13 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Selection(colors));
                 Ok(())
             }
+            "format" => {
+                let format: WebFormat = parsed(field, &value)?;
+                switch_format(&mut self.options, &self.presets, format);
+                self.options.clamp_exact_size(self.size);
+                self.restore_if_reduced(before);
+                Ok(())
+            }
             "preset" => {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
@@ -563,6 +570,34 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
         }
+    }
+
+    /// Sets every field or none. The default rolls back by writing the old fields back one by one, and writing the
+    /// old `format` back is a format switch that can land on a preset ([`WebPreset::switched_from`]) and change the
+    /// settings it holds, so the settings are put back as they were after that replay. So are the destination, which
+    /// the replay cannot unset, the inputs queued for the next pass, which hold what the batch asked for, and the
+    /// colour table events, where the switch and its replay each asked to drop the edits of a table that never changed.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let options = self.options.clone();
+        let path = self.path.clone();
+        let queued = self.inputs.len();
+        let table_events = self.table_events.len();
+        let snapshot = self.json_fields();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                if let Some(Value::Object(before)) = &snapshot {
+                    for (name, old) in before {
+                        let _ = self.set_json_field(ctx, name, old.clone());
+                    }
+                }
+                self.options = options;
+                self.path = path;
+                self.inputs.truncate(queued);
+                self.table_events.truncate(table_events);
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     fn id(&self) -> DialogId {

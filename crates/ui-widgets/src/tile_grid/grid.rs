@@ -1167,7 +1167,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                 }
                 Slot::Tail(at) => {
                     let row = &self.tail[at];
-                    access.node(section_part(&row.key), Role::LIST_ITEM).name = Name::Text(cx.env.resolve(&row.label).as_str().to_owned());
+                    let node = access.node(section_part(&row.key), Role::LIST_ITEM);
+                    node.name = Name::Text(cx.env.resolve(&row.label).as_str().to_owned());
+                    // A tail row the host's selection names is the chosen row, as a selected header is.
+                    if cx.collection_selection().is_some_and(|held| held.contains(&row.key)) {
+                        node.flags.set(Flags::SELECTED, true);
+                    }
                 }
                 Slot::Tile(_) => {}
             }
@@ -1215,8 +1220,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                 ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Top);
             }
             let state = RowState { emphasized: lead == Some(Slot::Tail(at)), ..RowState::default() };
+            let selected = cx.collection_selection().is_some_and(|held| held.contains(&row.key));
             ui.clipped(rect, |ui| {
-                ui.face(section_part(&row.key), ListRow::new(row.label.clone()).rows(self.items.row_height).node(false).state(state));
+                ui.face(
+                    section_part(&row.key),
+                    ListRow::new(row.label.clone()).rows(self.items.row_height).node(false).state(state).selected(selected),
+                );
             });
         }
         // The gap under the pointer shows where an insertion lands; the part's state layer shows hover and focus.

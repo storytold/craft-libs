@@ -181,6 +181,17 @@ pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset) 
     };
 }
 
+/// Switches the format of `options` to `format`: to the preset of `presets` that a switch from the current format
+/// lands on ([`WebPreset::switched_from`]), the first of them in `presets` when several name the switch, else to
+/// `format` alone.
+pub(super) fn switch_format(options: &mut SaveForWebOptions, presets: &[WebPreset], format: WebFormat) {
+    let from = options.format;
+    match presets.iter().find(|preset| from != format && preset.options.format == format && preset.switched_from.contains(&from)) {
+        Some(preset) => apply_preset(options, preset),
+        None => options.format = format,
+    }
+}
+
 /// One preset row per name, keyed by the name.
 fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
     names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect()
@@ -195,7 +206,8 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
     let held = presets.iter().find(|preset| preset.is_set_in(options)).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
-        .placeholder(words.unnamed.clone());
+        .placeholder(words.unnamed.clone())
+        .unmatched_row(words.unnamed.clone());
     let named = NamedPresetRow::new(words.preset.clone(), picker)
         .suggest_name(words.new_preset_name.as_str().to_owned())
         .check_name(NameCheck::new(names.as_slice(), |names, typed| {
@@ -289,7 +301,7 @@ fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
     let entries: Vec<Entry<WebFormat>> = kit.formats.iter().map(|format| Entry::new(*format, Label::from(format.name()))).collect();
     row(ui, &words.format, "format", |ui| {
         if let Some(format) = Select::new(words.format.clone(), Bind::given(options.format), &entries).show(ui).value().cloned() {
-            options.format = format;
+            switch_format(options, kit.presets, format);
         }
     });
 }
