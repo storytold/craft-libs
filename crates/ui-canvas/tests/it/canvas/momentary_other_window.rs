@@ -392,6 +392,24 @@ fn the_held_tool_follows_the_modifiers_of_its_window_without_a_canvas_there() {
     }
 }
 
+/// A window that shows no canvas sends its keys to the canvas of the other window. Letting go of Ctrl there, with Space
+/// still down, gives the Hand again on that canvas, as in a single window.
+#[trial]
+fn a_modifier_let_go_in_a_window_without_a_canvas_gives_the_hand_again() {
+    for at in BOTH {
+        let rig = Rig::new();
+        rig.without_canvas.set(Some(at));
+        rig.quiet(2);
+        rig.hold(at, egui_mods(Mods::CMD));
+        rig.step(at.other(), vec![pointer::moved(rig.view(at.other()).rect.center())]);
+        assert_eq!(rig.tool(at.other()), Some(MomentaryTool::ZoomIn), "{at:?}: Ctrl+Space is Zoom In");
+        rig.modifiers(at, Modifiers::NONE);
+        rig.quiet(3);
+        assert_eq!(rig.held(), Some(MomentaryCommands::ZoomIn), "{at:?}: Space is still down");
+        assert_eq!(rig.tool(at.other()), Some(MomentaryTool::Hand), "{at:?}: Ctrl is up and Space still down");
+    }
+}
+
 /// A key pressed over a canvas with the Hand held leaves the glide of a flick in the other window running.
 #[trial]
 fn a_key_leaves_the_glide_in_the_other_window_alone() {

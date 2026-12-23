@@ -718,8 +718,15 @@ fn follow_held_keys(
     }
     release_when_up(ctx, canvas, around, down, momentary);
     commands::follow_held::<MomentaryCommands>(ctx, canvas, around, Some(held_runs));
-    // `mods` are this window's: what the modifiers make of a hold in another window is for the canvases there to say.
-    if momentary.held_elsewhere(viewport).is_none() {
+    // `mods` are this window's: what the modifiers make of a hold in another window is for the canvases there to say,
+    // except for the canvas that took the press, which follows the modifiers of the window the key is down in. That
+    // window may show no canvas to say it, and no other canvas reads them.
+    let mods_of_hold = match momentary.held_elsewhere(viewport) {
+        None => Some(mods),
+        Some(place) if place.canvas == canvas => Some(pointer::mods_in(ctx, place.viewport)),
+        Some(_) => None,
+    };
+    if let Some(mods) = mods_of_hold {
         let rebound = momentary.held_start().and_then(|start| rebound_momentary(ctx, canvas, around, start, momentary.rebound(), mods));
         momentary.set_rebound(rebound);
     }

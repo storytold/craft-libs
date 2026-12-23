@@ -192,6 +192,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   began in, or that window loses the focus or closes. A canvas in another window used to end it in the same frame, as it
   never saw the key, and the drag went to the selected tool. That window's modifiers no longer change the held tool.
 - A drag keeps the momentary tool it began with when another canvas of the set runs after the key goes up.
+- The shared momentary Hand, Zoom and Rotate View move, glide and paint only the canvas they were last pressed on; the
+  other canvases of the set are left alone.
+- Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
+  went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
 
 ### craft-ui-canvas, craft-draw: the active artboard's name is semibold
 
