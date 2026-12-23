@@ -142,14 +142,20 @@ impl Typing {
 
     /// An AccessKit request for a caret at the start of the field.
     fn request_caret_at_start(&self) -> Event {
+        self.request_selection(0, 0)
+    }
+
+    /// An AccessKit request for a selection of the characters from `anchor` to `focus` of the text the field shows.
+    fn request_selection(&self, anchor: usize, focus: usize) -> Event {
         let field = self.fixture.by_label("Field").expect("the field");
         let tree = self.fixture.tree();
         let nodes = &tree.update().nodes;
         let node = |id: NodeId| nodes.iter().find(|(at, _)| *at == id).map(|(_, node)| node);
         let children = node(NodeId(field.node.raw())).expect("the field's node").children();
         let run = children.iter().copied().find(|id| node(*id).is_some_and(|node| node.role() == Role::TextRun)).expect("a text run");
-        let start = TextPosition { node: run, character_index: 0 };
-        self.request(Action::SetTextSelection, ActionData::SetTextSelection(TextSelection { anchor: start, focus: start }))
+        let position = |character_index| TextPosition { node: run, character_index };
+        let selection = TextSelection { anchor: position(anchor), focus: position(focus) };
+        self.request(Action::SetTextSelection, ActionData::SetTextSelection(selection))
     }
 }
 
@@ -293,6 +299,61 @@ fn edit_commands_while_composing_act_on_the_text_as_shown() {
         typing.send(&[&[preedit(""), commit("7")]]);
         typing.fixture.type_text("9").settle();
         assert_eq!(typing.value(), typed(selected), "typing after {case}");
+    }
+}
+
+/// A selection or caret an assistive technology sets in the text shown while composing stays there when the composition
+/// ends with its text kept, whatever ends it, and the next edit acts on it. A masked field gives such a technology no text to
+/// select in.
+#[trial]
+fn a_selection_set_while_composing_stays_when_the_composition_ends() {
+    #[derive(Debug)]
+    enum Edit {
+        Cut,
+        Paste,
+        /// The app replaces the selection.
+        App,
+        /// The window loses the focus and gets it back, and "5" is typed.
+        Window,
+    }
+    // Whether the last character shown is selected, else the caret is put at the start: not in the field whose whole text is
+    // selected, as the composing text begins there and a caret at it goes behind it.
+    let edits = [
+        (Edit::Paste, true),
+        (Edit::Cut, true),
+        (Edit::Window, true),
+        (Edit::Cut, true),
+        (Edit::Window, true),
+        (Edit::App, true),
+        (Edit::Paste, false),
+        (Edit::Window, false),
+    ];
+    let fields = FIELDS.into_iter().filter(|(kind, _)| *kind != Kind::Masked).cycle();
+    for ((edit, last), (kind, selected)) in edits.into_iter().zip(fields) {
+        let case = format!("{edit:?}, the last character selected: {last}, {kind:?}, {selected:?}");
+        let mut typing = Typing::new(kind, selected);
+        typing.send(&[&[preedit("7")]]);
+        let shown = selected.with("7");
+        let range = if last { shown.len() - 1..shown.len() } else { 0..0 };
+        let request = typing.request_selection(range.start, range.end);
+        typing.fixture.frame(vec![request]).settle();
+        match edit {
+            Edit::Cut => typing.fixture.frame(vec![Event::Cut]),
+            Edit::Paste => typing.fixture.frame(vec![Event::Paste("5".into())]),
+            Edit::App => {
+                typing.insert.set(Some("5"));
+                typing.fixture.frame(Vec::new())
+            }
+            Edit::Window => {
+                typing.fixture.frame(vec![Event::WindowFocused(false)]).settle();
+                assert_eq!(typing.value(), shown, "{case}");
+                typing.fixture.frame(vec![Event::WindowFocused(true)]).settle().type_text("5")
+            }
+        };
+        typing.fixture.settle();
+        let mut expected = shown;
+        expected.replace_range(range, if matches!(edit, Edit::Cut) { "" } else { "5" });
+        assert_eq!(typing.value(), expected, "{case}");
     }
 }
 
@@ -541,14 +602,25 @@ fn text_the_app_inserts_while_composing_goes_behind_the_composed_text() {
     }
 }
 
-/// A field that turns read-only while text is composed in it drops the composition and shows its value.
+/// A field that turns read-only while text is composed in it drops the composition and shows its value from that frame on,
+/// also when the focus left it the frame before.
 #[trial]
 fn a_field_made_read_only_while_composing_shows_its_value() {
-    for (kind, selected) in FIELDS {
+    for (row, (kind, selected)) in FIELDS.into_iter().chain(FIELDS).enumerate() {
+        let left = row % 2 == 1;
         let mut typing = Typing::new(kind, selected);
+        let other = typing.fixture.by_label("Other").expect("the other field").rect.center();
+        typing.fixture.frame(vec![pointer::moved(other)]);
         typing.send(&[&[preedit("7")]]);
+        if left {
+            typing.fixture.frame(vec![pointer::press(other)]);
+        }
         typing.read_only.set(true);
-        typing.fixture.settle();
-        assert_eq!((typing.text(), typing.value()), (START.to_owned(), START.to_owned()), "{kind:?}, {selected:?}");
+        for frame in ["the first frame", "settled"] {
+            typing.fixture.frame(Vec::new());
+            let shown = (typing.text(), typing.value());
+            assert_eq!(shown, (START.to_owned(), START.to_owned()), "{kind:?}, {selected:?}, the focus left: {left}, {frame}");
+            typing.fixture.settle();
+        }
     }
 }

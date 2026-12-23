@@ -13,7 +13,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the composition ends, unless the input method deletes text around it before that.
 - The composed text is kept as typed when a composition ends without a commit: by a press in the field or elsewhere, by
   Select All, Cut, Paste or Delete, and by the window losing the focus. A press on another cell commits the text composed
-  in the open one, which used to be lost, and a commit the input method still sends no longer opens that other cell.
+  in the open one, which used to be lost, and a commit the input method still sends no longer opens that other cell. A
+  selection an assistive technology set in the shown text meanwhile stays on its characters.
+- A caret move or a selection in an open `CellGrid` cell ends the composition, its text kept as typed, as in the text
+  editor of craft-text. In a formula an arrow while composing counts the composing text as typed: after `=7` it points at
+  no cell, after `=1+` it does.
 - `EditorInput::EndComposition` is new: the window lost the focus, so an editor keeps the marked text it shows as typed
   text, and does nothing when it shows none. The text editor of craft-text and the open cell do so; Wayland used to delete
   the composed text there. An editor of your own that reads `EditorInput` handles it too, or the composed text is lost: no
@@ -25,7 +29,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Composing text is no undo step; a composition that rested for a second used to leave one. The text typed just before
   it is a step of its own. Undo while text is composed in a text or number field takes back that composition alone, and
   Redo does nothing; neither runs the app's own command.
-- A field that turns read-only while text is composed in it shows its value again, without the composing text.
+- A field that turns read-only while text is composed in it shows its value again, without the composing text, also when
+  the focus has just left it.
 
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 

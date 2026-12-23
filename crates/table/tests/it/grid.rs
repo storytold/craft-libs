@@ -352,6 +352,53 @@ fn text_composed_after_a_press_ended_a_composition_goes_into_the_pressed_cell() 
     assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, "5x"), CellEdit::new(pressed, "n")]);
 }
 
+/// Composing text counts as typed when an arrow asks whether a formula waits for a reference.
+#[trial]
+fn an_arrow_while_composing_in_a_formula_reads_the_text_as_shown() {
+    let cell = CellAt::new(5, 5);
+    // Whether F2 opens the cell and the last typed character is selected, what is typed and composed, the arrow, what is
+    // typed behind it.
+    for (edit, typed, composed, arrow, behind, written) in
+        [(true, "=0", "7", Key::ArrowLeft, "9", "=97"), (false, "=", "7", Key::ArrowUp, "", "=7"), (false, "=1", "+", Key::ArrowUp, "", "=1+$F$5")]
+    {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        if edit {
+            // The cell holds "55".
+            rig.press(Key::F2, Modifiers::NONE);
+            rig.press(Key::Backspace, Modifiers::NONE);
+            rig.press(Key::Backspace, Modifiers::NONE);
+        }
+        rig.fixture.type_text(typed).idle(2);
+        if edit {
+            rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        }
+        rig.fixture.frame(vec![preedit(composed)]);
+        rig.fixture.idle(2);
+        rig.press(arrow, Modifiers::NONE);
+        rig.fixture.type_text(behind).idle(2);
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "{composed:?} composed in {typed:?}");
+    }
+}
+
+/// A caret move or a selection while composing acts on the text as shown: the composition ends, its text kept as typed.
+#[trial]
+fn a_caret_move_while_composing_in_the_open_cell_keeps_all_of_its_text() {
+    let cell = CellAt::new(5, 5);
+    for (modifiers, typed, written) in [(Modifiers::SHIFT, "", "55x"), (Modifiers::SHIFT, "9", "559"), (Modifiers::NONE, "9", "559x")] {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        // The cell holds "55".
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.fixture.frame(vec![preedit("x")]);
+        rig.fixture.idle(2);
+        rig.press(Key::ArrowLeft, modifiers);
+        rig.fixture.type_text(typed).idle(2);
+        let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
+        rig.fixture.click_at(other).idle(2);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "{modifiers:?}, then {typed:?}");
+    }
+}
+
 /// The column resizes among `edits`, as the column and the kind of event, in order.
 fn resize_steps(edits: Vec<GridEdit>) -> Vec<(u32, &'static str)> {
     edits

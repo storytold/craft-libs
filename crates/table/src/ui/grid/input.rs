@@ -301,6 +301,10 @@ impl CellGrid<'_> {
         // Any key other than an arrow or End, and any press, ends the mode.
         let other_key = keys.ends_end_mode(inputs.peek().is_some());
         let ClaimedKeys { escape, advance, f2, arrows, home, end, ready } = keys;
+        // The end of the composition belongs to the open cell, whatever else of the pass closes it or reads its text.
+        if state.mode != Mode::Ready {
+            state.draft.apply_composition(&mut inputs);
+        }
         // End mode (Excel): a bare End toggles it in Ready mode and while pointing at a reference. The key stage hands
         // the bare End to a grid that declares `EndKey::EndMode` as a claimed chord; in an edit it moves the caret.
         let end_mode_allowed = state.mode == Mode::Ready || state.pointing();
@@ -322,10 +326,6 @@ impl CellGrid<'_> {
                 }
                 state.close();
             };
-            // The end of the composition belongs to the open cell, whatever else of the pass closes it.
-            if state.mode != Mode::Ready {
-                state.draft.apply_composition(&mut inputs);
-            }
             if state.mode != Mode::Ready && lead.is_some_and(|lead| Some(lead) != state.cell) {
                 commit(&mut state, &mut committed);
             }

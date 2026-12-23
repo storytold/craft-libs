@@ -618,12 +618,14 @@ pub(crate) fn apply_ime(
         text_edit::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)))
     };
     for edit in edits {
+        let mut kept = None;
         let edit = match edit {
             // The marked text is committed as it stands.
-            EditorInput::EndComposition => match &state.preedit {
-                Some(preedit) => EditorInput::Text(preedit.text.as_str().into()),
-                None => continue,
-            },
+            EditorInput::EndComposition => {
+                let Some(preedit) = &state.preedit else { continue };
+                kept = selection_beside(preedit.span(text), state.composing_selection, selection(text));
+                EditorInput::Text(preedit.text.as_str().into())
+            }
             edit => edit,
         };
         match edit {
@@ -664,6 +666,7 @@ pub(crate) fn apply_ime(
             }
             EditorInput::ImeCommit => {}
             EditorInput::Text(typed) => {
+                let first_change = changes.len();
                 let preedit = state.preedit.take();
                 let end = text.chars().count();
                 let at = preedit.as_ref().map(|p| p.replaced(text)).map_or_else(|| selection(text), |replaced| (replaced.start, replaced.end));
@@ -680,6 +683,10 @@ pub(crate) fn apply_ime(
                     _ => changes.push(Splice::replacement(lo, removed, inserted)),
                 }
                 replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
+                if let Some((caret, anchor)) = kept {
+                    let (anchor, caret) = Splice::selection(&changes[first_change..], anchor, caret);
+                    text_edit::select(ctx, widget, anchor, caret);
+                }
                 changed = true;
             }
             // The input method deletes around the caret, or around the marked text while it composes: the characters the
@@ -786,7 +793,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     let ctx = input.ctx;
     let mut changed = false;
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
-    if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
+    if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty() && !input.read_only) {
         let end = text.chars().count();
         let at = state.preedit.take().map_or(end..end, |p| p.replaced(text));
         replace_selection(ctx, widget, text, (at.start, at.end), &preedit, input.options.max_utf16_units);
@@ -926,10 +933,22 @@ pub(crate) fn select_displayed(ctx: &Context, state: &mut TextState, widget: Id,
 }
 
 fn place_composing_selection(ctx: &Context, widget: Id, display: &str, span: CompositionSpan, kept: Option<ComposingSelection>) {
-    text_edit::place_display_selection(ctx, widget, display, |(caret, anchor)| {
-        let kept = kept.filter(|kept| kept.span == span && kept.matches_draft((caret, anchor)));
-        kept.map_or_else(|| ((span.display_at(caret), span.display_at(anchor)), false), |kept| ((kept.caret, kept.anchor), true))
-    });
+    text_edit::place_display_selection(ctx, widget, display, |selection| selection_shown(span, kept, selection));
+}
+
+/// The draft's `selection`, `(caret, anchor)`, in the text shown with `span` composed in it, and whether it is `kept`, the
+/// one shown before over the same composition.
+fn selection_shown(span: CompositionSpan, kept: Option<ComposingSelection>, selection: (usize, usize)) -> ((usize, usize), bool) {
+    let kept = kept.filter(|kept| kept.span == span && kept.matches_draft(selection));
+    kept.map_or_else(|| ((span.display_at(selection.0), span.display_at(selection.1)), false), |kept| ((kept.caret, kept.anchor), true))
+}
+
+/// What is selected in the text shown while composing, `(caret, anchor)`, when something moved the selection there since
+/// the composition started (an AccessKit request, a key, the app): it stays on its characters as the composition ends with
+/// its text kept. `None` for a caret at the composing text, which goes behind it.
+fn selection_beside(span: CompositionSpan, kept: Option<ComposingSelection>, selection: (usize, usize)) -> Option<(usize, usize)> {
+    let ((caret, anchor), _) = selection_shown(span, kept, selection);
+    (caret != anchor || !(span.start..=span.start + span.len).contains(&caret)).then_some((caret, anchor))
 }
 
 /// Takes the typed characters the codec's `takes_key` refuses out of this pass's input before the widget sees them,

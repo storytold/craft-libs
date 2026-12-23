@@ -165,8 +165,13 @@ impl Draft {
                     self.delete(true, Granularity::Unit);
                 }
             }
-            EditorInput::Move(step, mods) => self.move_by(step, mods),
+            // Both act on the text as shown, so a composition ends first.
+            EditorInput::Move(step, mods) => {
+                self.settle_composition();
+                self.move_by(step, mods);
+            }
             EditorInput::Select { anchor, focus, .. } => {
+                self.settle_composition();
                 self.anchor = Some(anchor.byte.min(self.text.len()));
                 self.caret = focus.byte.min(self.text.len());
             }
@@ -246,10 +251,10 @@ pub(super) struct EditState {
 }
 
 impl EditState {
-    /// Whether the draft is a formula waiting for a reference.
+    /// Whether the draft as shown, composing text included, is a formula waiting for a reference.
     pub(super) fn pointing(&self) -> bool {
-        let text = self.draft.text();
-        self.mode != Mode::Ready && (self.point.is_some() || text.starts_with('=') && text.ends_with(|c: char| OPERATORS.contains(c)))
+        let waits = |text: &str| text.starts_with('=') && text.ends_with(|c: char| OPERATORS.contains(c));
+        self.mode != Mode::Ready && (self.point.is_some() || waits(&self.draft.shown()))
     }
 
     pub(super) fn open(&mut self, cell: CellAt<u32>, mode: Mode, text: &str) {
