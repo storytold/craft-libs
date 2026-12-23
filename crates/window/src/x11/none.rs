@@ -13,7 +13,7 @@ impl X11Window {
     }
 
     /// Never called: there is no such window.
-    pub fn own_titled(self, _title: &str) -> bool {
+    pub fn own_titled(self, _title: &str, _client_origin: [i32; 2]) -> bool {
         match self.0 {}
     }
 }

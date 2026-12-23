@@ -236,6 +236,12 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     applied && effective_opacity == opacity
 }
 
+/// Where the client area of the window with `facts` starts, in physical screen pixels.
+fn client_origin(ctx: &Context, facts: &viewports::Facts) -> Option<[i32; 2]> {
+    let (inner, scale) = (facts.inner?, scale_of(ctx, facts)?);
+    Some([(inner.min.x * scale).round() as i32, (inner.min.y * scale).round() as i32])
+}
+
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
 /// one starts at the reported client origin. A failed search repeats every `SEARCH_EVERY` passes. The root window's is
 /// set by [`route_root`].
@@ -246,9 +252,7 @@ pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWin
     if known.is_some() || searched.is_some_and(|last| pass < last + SEARCH_EVERY) {
         return known;
     }
-    let (title, inner) = (title?, facts?.inner?);
-    let scale = scale_of(ctx, &facts?)?;
-    let origin = [(inner.min.x * scale).round() as i32, (inner.min.y * scale).round() as i32];
+    let (title, origin) = (title?, client_origin(ctx, &facts?)?);
     let found = NativeWindow::titled(&title, Some(origin));
     PerViewport::<Record>::with(ctx, viewport, |record| {
         record.searched = found.is_none().then_some(pass);
@@ -311,7 +315,8 @@ pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window
 
 /// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
 /// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
-/// window manager lists a new window some time after it opened, and it is found by its title, which may just have changed.
+/// window manager lists a new window some time after it opened, and it is found by its title and place, which may just
+/// have changed.
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
     /// The searches before the window counts as one the window manager does not list, and the seconds after the first
     /// of them, which double with each.
@@ -319,14 +324,15 @@ pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
     const X11_SEARCH_SECONDS: f64 = 0.05;
     let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
     let now = pass::now(ctx);
-    let title = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let target = PerViewport::<Record>::with(ctx, viewport, |record| {
         let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
-        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && !record.x11_owned && record.facts.is_some();
+        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && !record.x11_owned;
         let (tries, due) = record.x11_search;
-        record.title.clone().filter(|_| wanted && tries < X11_SEARCHES && now >= due)
+        record.title.clone().zip(record.facts).filter(|_| wanted && tries < X11_SEARCHES && now >= due)
     });
-    let Some(title) = title else { return };
-    let owned = root.own_titled(&title);
+    let Some((title, facts)) = target else { return };
+    let Some(origin) = client_origin(ctx, &facts) else { return };
+    let owned = root.own_titled(&title, origin);
     let wait = PerViewport::<Record>::with(ctx, viewport, |record| {
         record.x11_owned = owned;
         let tries = record.x11_search.0;

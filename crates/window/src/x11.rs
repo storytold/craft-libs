@@ -1,6 +1,7 @@
 //! The owner of a floating window on X11: `WM_TRANSIENT_FOR`, which winit does not set. A window manager keeps such a
 //! window above the window it belongs to, whichever app is active, and minimizes the two together.
 
+use crate::native::{ORIGIN_SLOP, near_origin};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::OnceLock;
 use x11rb::connection::Connection as _;
@@ -46,10 +47,23 @@ impl Server {
         reply.and_then(|reply| Some(reply.value32()?.collect())).unwrap_or_default()
     }
 
+    /// Where the client area of `window` starts on the screen.
+    fn origin(&self, window: Window) -> Option<[i32; 2]> {
+        let at = self.connection.translate_coordinates(window, self.root, 0, 0).ok()?.reply().ok()?;
+        Some([at.dst_x.into(), at.dst_y.into()])
+    }
+
     fn is_titled(&self, window: Window, title: &str) -> bool {
         let reply = self.connection.get_property(false, window, self.name, AtomEnum::ANY, 0, LONGEST);
         reply.ok().and_then(|cookie| cookie.reply().ok()).is_some_and(|reply| reply.value == title.as_bytes())
     }
+}
+
+/// The one of `windows` whose client area starts at `origin`, within a few pixels. `None` when that is not exactly one,
+/// so two windows with one title are never told apart by guessing.
+fn only_at(windows: impl Iterator<Item = (Window, [i32; 2])>, origin: [i32; 2]) -> Option<Window> {
+    let mut near = windows.filter(|(_, at)| near_origin(*at, origin, ORIGIN_SLOP)).map(|(window, _)| window);
+    near.next().filter(|_| near.next().is_none())
 }
 
 impl X11Window {
@@ -62,20 +76,32 @@ impl X11Window {
         }
     }
 
-    /// Marks this process's windows titled `title` as belonging to this one. Returns whether there was one and the
-    /// server took the mark. Without a window manager that lists its windows there is none.
-    pub fn own_titled(self, title: &str) -> bool {
+    /// Marks this process's window titled `title` whose client area starts at `client_origin` (physical screen pixels) as
+    /// belonging to this one. Returns whether there was exactly one and the server took the mark. Without a window manager
+    /// that lists its windows there is none.
+    pub fn own_titled(self, title: &str, client_origin: [i32; 2]) -> bool {
         let Some(server) = Server::get() else { return false };
         let process = std::process::id();
-        let found = server
+        let titled = server
             .numbers(server.root, server.client_list)
             .into_iter()
             .filter(|window| *window != self.0 && server.numbers(*window, server.pid).first() == Some(&process) && server.is_titled(*window, title));
-        let mut owned = false;
-        for window in found {
-            let set = server.connection.change_property32(PropMode::REPLACE, window, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[self.0]);
-            owned |= set.is_ok_and(|cookie| cookie.check().is_ok());
-        }
-        owned
+        let Some(window) = only_at(titled.filter_map(|window| Some((window, server.origin(window)?))), client_origin) else { return false };
+        let set = server.connection.change_property32(PropMode::REPLACE, window, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[self.0]);
+        set.is_ok_and(|cookie| cookie.check().is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_at;
+
+    /// Documents may share a title: only the window at the asked place counts, and none while another one alone is listed.
+    #[test]
+    fn a_window_with_the_same_title_elsewhere_is_not_taken() {
+        let (other, asked) = ((1, [40, 40]), (2, [300, 200]));
+        assert_eq!(only_at([other].into_iter(), asked.1), None);
+        assert_eq!(only_at([other, asked].into_iter(), asked.1), Some(2));
+        assert_eq!(only_at([asked, (3, asked.1)].into_iter(), asked.1), None);
     }
 }
