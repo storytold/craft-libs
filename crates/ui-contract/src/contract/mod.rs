@@ -24,7 +24,7 @@ mod level_table;
 mod live_room;
 mod looks;
 mod memo;
-mod memo_view;
+pub(crate) mod memo_view;
 mod mount;
 pub mod overlay;
 mod pages;
@@ -62,14 +62,14 @@ pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::{reset_scroll, scroll_extent, scroll_position};
+pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
 pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
-    DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename,
+    DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line, ListDrag, OpenChange, PendingDrop, Rename,
     ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
@@ -79,7 +79,8 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
     HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
-    PastEnd, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
+    PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
+    WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -87,7 +88,8 @@ pub use cx::{
     Accessible, Activation, BodyCx, Cx, CxCore, DragEnd, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
 };
 #[doc(hidden)]
-pub use cx::{END_ARROW, START_ARROW, THUMB};
+pub use cx::{END_ARROW, START_ARROW};
+pub use cx::{THUMB, THUMB_END, THUMB_START};
 pub use entry::{Entry, step_stop, step_stops};
 #[doc(hidden)]
 pub use footer_slot::FooterSlot;
@@ -97,6 +99,7 @@ pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
+pub use crate::runtime::tip::{Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
@@ -119,7 +122,7 @@ pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
 pub use paint_ui::{ColumnLead, PaintUi};
-pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+pub use props::{Common, Live, Props, Resolved};
 
 impl Common {
     /// The fill axis requested by the caller's sizing.
@@ -420,6 +423,10 @@ pub trait Component: Meta + Sized {
     /// canvas view), not a value the user edits. The wheel moves a view without focus, as it scrolls a scroll
     /// region; a bound value control takes it only while focused or armed.
     const BINDS_VIEW: bool = false;
+    /// Whether a press on the component takes the keyboard even in a region whose presses leave it where it is
+    /// (`PressKeepsFocus`): a menu bar, whose keys (the arrows between titles, Enter, the menus it opens) work on the
+    /// bar itself, not on what the region's controls act on.
+    const PRESS_TAKES_FOCUS: bool = false;
     /// How a disabled instance looks: token states (the default), or its enabled look faded.
     const DISABLED: DisabledLook = DisabledLook::States;
     /// Whether the component is a rule between groups of members (a divider). In a bar's line the bar draws it, as a
@@ -520,6 +527,14 @@ pub trait Component: Meta + Sized {
     /// device's lines to points with it. A scroll region and a collection state theirs in their props.
     fn wheel_notch(&self) -> craft_behavior::WheelNotch {
         craft_behavior::WheelNotch::DEFAULT
+    }
+
+    /// The modifiers the component's own wheel taker is gated to (`WheelTaker::only_with`): it takes only the wheel
+    /// turned with exactly these held, and every other turn goes on as if it were absent. `None`, the default, takes
+    /// every turn the sense asks for. The `Sense` names the wheel shares the gate applies to (empty: every share the
+    /// taker senses), so a component can scroll plainly and zoom only with a modifier (L-95).
+    fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)> {
+        None
     }
 
     /// Named sub-rects: thumbs, chevrons, handles, segments and the roving groups over them.
@@ -716,6 +731,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         None
     }
 
+    /// Centre an explicit reveal in the collection's own viewport so neighbouring rows are visible too.
+    /// Key movement and other implicit reveals still use the nearer edge.
+    fn center_reveal(&self) -> bool {
+        false
+    }
+
     /// A one-shot request to move the lead to an item, taken before the pass's keys act on the lead. It does not scroll
     /// and reports no lead move. A disabled item or a section header is not taken. The bound keyboard lead, when the
     /// collection has one, takes precedence.
@@ -762,9 +783,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// The width the collection asks for when it takes its width from its content, over its widest row: a grid of
     /// cards asks for its declared number of columns. 0 asks for nothing. `item` is as `item_layout_in_room` gets it;
-    /// `line` is the ideal widths of all the rows added up, for a collection whose rows stand side by side (measured
-    /// with `measures_items`, else 0).
-    fn ideal_width(&self, _item: Option<Vec2>, _line: f32, _cx: &StyleCx<'_>) -> f32 {
+    /// `line` is the rows side by side, their ideal widths added up and their count, for a collection whose rows
+    /// stand in a line (measured with `measures_items`, else empty).
+    fn ideal_width(&self, _item: Option<Vec2>, _line: Line, _cx: &StyleCx<'_>) -> f32 {
         0.0
     }
 
@@ -790,6 +811,11 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// makes, under the row-hook contract on `ItemCx`.
     fn dress<'r>(&self, item: Self::Item<'r>, _row: &RowState) -> Self::Item<'r> {
         item
+    }
+
+    /// An inline rename problem for an item's proposed name.
+    fn rename_problem(&self, _key: &Self::Key, _name: &str) -> Option<crate::runtime::env::Label> {
+        None
     }
 
     /// The rename editor at `label`: the label rect the renaming item reports (`ItemOutput::label_rect`), else its row.
@@ -948,7 +974,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// The empty state at the rect the item step placed. The default shows `CollectionProps::empty`.
     fn empty(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(text) = self.items().empty.clone() {
-            items::empty_text::show(ui, sub(cx.id, "empty_text"), text, cx.rect);
+            let key = cx.resolved.automation_key.map(std::sync::Arc::<str>::from);
+            items::empty_text::show(ui, sub(cx.id, "empty_text"), text, cx.rect, key);
         }
     }
 }

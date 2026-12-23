@@ -3,7 +3,8 @@
 
 use super::fields::{DialogFields, FieldValue};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetKind, PresetPicker, PresetRow, PresetSource,
+    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource,
+    PresetWords,
 };
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, ListingRequest, PathRequest};
 
@@ -15,7 +16,7 @@ use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewStat
 use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
+    Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Politeness, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
     ShowCollection as _, ShowContainer as _,
 };
 
@@ -397,6 +398,12 @@ pub struct ParamDialog<'a> {
     /// The second button's label when it is not Cancel (Close, say).
     #[prop]
     cancel_label: Option<Label>,
+    /// What OK does: its tooltip while it can be pressed ([`FormDialog::ok_hint`]).
+    #[prop(into)]
+    ok_hint: Option<Label>,
+    /// What the second button does: its tooltip while it closes the dialog ([`FormDialog::cancel_hint`]).
+    #[prop(into)]
+    cancel_hint: Option<Label>,
     /// The title of the range alert a hosted dialog words for a clamped value ([`HostedParamDialog::take_range_alert`]);
     /// the dialog's title when not set. An app names itself here.
     #[prop(into)]
@@ -594,6 +601,8 @@ impl<'a> ParamDialog<'a> {
             ok_label: None,
             accent_ok: false,
             cancel_label: None,
+            ok_hint: None,
+            cancel_hint: None,
             alert_title: None,
             alt_resets: true,
             outer_gesture: false,
@@ -750,6 +759,8 @@ impl<'a> ParamDialog<'a> {
             ok_label,
             accent_ok,
             cancel_label,
+            ok_hint,
+            cancel_hint,
             alert_title: _,
             alt_resets,
             outer_gesture,
@@ -799,8 +810,10 @@ impl<'a> ParamDialog<'a> {
         let footer = ResetFooter::new(ui, cancel_label.clone(), alt_resets);
         let tabbed = !tabs.is_empty();
         let every = every_param(Cow::Borrowed(&*params), &tabs);
-        let read_only_ok = read_only
-            .then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept).key(ok_key));
+        let read_only_ok = read_only.then(|| {
+            let label = ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone());
+            hinted(FooterButton::new(label, DialogRole::Accept).key(ok_key), ok_hint.as_ref())
+        });
 
         let mut form = match bound {
             Some(bind) => FormDialog::new(title.clone(), bind),
@@ -846,6 +859,12 @@ impl<'a> ParamDialog<'a> {
         }
         if let Some(label) = cancel_label {
             form = form.cancel_label(label);
+        }
+        if let Some(hint) = ok_hint {
+            form = form.ok_hint(hint);
+        }
+        if let Some(hint) = cancel_hint {
+            form = form.cancel_hint(hint);
         }
         let host_opened = values_opened.is_some();
         if let Some(opening) = values_opened {
@@ -938,7 +957,8 @@ impl<'a> ParamDialog<'a> {
             // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
             FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
             if let Some(presets) = &presets {
-                show_presets(ui, &presets_label, presets, values, &mut preset_events);
+                let rename_clash = &mut cx.memory::<PresetRenameClash>().0;
+                show_presets(ui, &presets_label, presets, values, &mut preset_events, rename_clash);
             }
             if let Some(canvas) = canvas {
                 cx.keep_view_open(canvas);
@@ -1070,18 +1090,47 @@ fn reset_target(opened: &DialogFields, reset_to: Option<&DialogFields>) -> Dialo
     values
 }
 
+#[derive(Clone, Default)]
+struct PresetRenameClash(bool);
+
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
 /// renamed or deleted come back in `events` for the host to store.
-fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: &mut DialogFields, events: &mut Vec<NamedPresetEvent<String>>) {
+fn show_presets(
+    ui: &mut Ui,
+    label: &Label,
+    presets: &ParamPresets<'_>,
+    values: &mut DialogFields,
+    events: &mut Vec<NamedPresetEvent<String>>,
+    rename_clash: &mut bool,
+) {
     let current = presets.values.iter().find(|(_, preset)| preset_applies(preset, values)).map(|(name, _)| name.clone());
-    let source = PresetSource::listed(presets.rows);
+    #[derive(crate::contract::MemoProps)]
+    struct Listed<'a> {
+        rows: &'a [PresetRow<String>],
+        built_in: &'a [String],
+        name_taken: Label,
+    }
+    let editable = |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key);
+    let rename_problem = |listed: &Listed<'_>, key: &String, name: &str| {
+        let name = name.trim().to_lowercase();
+        let used = listed.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+            || listed.rows.iter().any(|row| row.key != *key && row.label.trim().to_lowercase() == name);
+        used.then(|| listed.name_taken.clone())
+    };
+    let source = PresetSource::new(
+        Listed { rows: presets.rows, built_in: presets.built_in, name_taken: Env::of(ui).words::<PresetWords>().name_taken.clone() },
+        PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable).rename_problem(rename_problem),
+    );
     let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
     let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
     let check = NameCheck::new(taken, |taken, name| {
         let name = name.to_lowercase();
-        taken.iter().any(|other| other.to_lowercase() == name).then_some(PresetError::NameTaken)
+        taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
     });
     let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
+    if !shown.events.is_empty() {
+        *rename_clash = false;
+    }
     for event in shown.events {
         match event {
             NamedPresetEvent::Apply(name) => {
@@ -1092,6 +1141,29 @@ fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: 
             event @ (NamedPresetEvent::Create { .. } | NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => events.push(event),
             _ => {}
         }
+    }
+    // Browser actions identify their row by name even when it cannot be applied.
+    for event in shown.picker {
+        match event {
+            PresetEvent::Rename { key, text, .. } if !presets.built_in.contains(&key) => {
+                let name = text.to_lowercase();
+                let used = presets.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+                    || presets.rows.iter().any(|row| row.key != key && row.label.trim().to_lowercase() == name);
+                *rename_clash = used;
+                if !used {
+                    events.push(NamedPresetEvent::Rename { key, text });
+                }
+            }
+            PresetEvent::Delete(key) if !presets.built_in.contains(&key) => {
+                *rename_clash = false;
+                events.push(NamedPresetEvent::Delete(key));
+            }
+            _ => {}
+        }
+    }
+    if *rename_clash {
+        let words = Env::of(ui).words::<PresetWords>();
+        Notice::new(Tone::Info, words.name_taken.clone()).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
     }
 }
 
@@ -1255,6 +1327,14 @@ pub(super) fn extra_button(button: FooterButton) -> FooterButton {
     if button.role() == DialogRole::Alternative { button } else { button.stays_open(true) }
 }
 
+/// `button` with `hint`, when there is one, as its tooltip.
+pub(super) fn hinted(button: FooterButton, hint: Option<&Label>) -> FooterButton {
+    match hint {
+        Some(hint) => button.tooltip(hint.clone()),
+        None => button,
+    }
+}
+
 /// The two footer buttons of a dialog whose Cancel turns into Reset while Alt is held. Reset restores the values from
 /// when the dialog opened and keeps the dialog open (`FooterButton::stays_open`). The dialog takes them through
 /// `Dialog::buttons`, so close reasons, `close_guard`, Enter and `DialogOutput::picked` work as for any other buttons;
@@ -1274,6 +1354,7 @@ pub(super) fn extra_button(button: FooterButton) -> FooterButton {
 pub struct ResetFooter {
     resetting: bool,
     cancel: Label,
+    cancel_hint: Option<Label>,
     reset: Label,
     extra: Vec<FooterButton>,
     holding: bool,
@@ -1289,11 +1370,19 @@ impl ResetFooter {
         ResetFooter {
             resetting: alt_resets && crate::runtime::pointer::mods(ui.ctx()).alt,
             cancel: cancel.unwrap_or_else(|| env.words::<CommonWords>().cancel.clone()),
+            cancel_hint: None,
             reset: env.words::<ParamDialogWords>().reset.clone(),
             extra: Vec::new(),
             holding: false,
             places: None,
         }
+    }
+
+    /// The tooltip of the second button while it is Cancel, not Reset.
+    #[must_use]
+    pub fn cancel_hint(mut self, hint: impl Into<Label>) -> Self {
+        self.cancel_hint = Some(hint.into());
+        self
     }
 
     /// Stands the accepting button at `accept` and the second one (Cancel or Reset) at `second` in a footer row that
@@ -1347,7 +1436,7 @@ impl ResetFooter {
                 .stays_open(true)
                 .enabled(changed)
         } else {
-            FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel")
+            hinted(FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel"), self.cancel_hint.as_ref())
         };
         match self.places {
             Some((at_accept, at_second)) => [accept.start_place(at_accept), second.start_place(at_second)],
