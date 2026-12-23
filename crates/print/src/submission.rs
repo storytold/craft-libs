@@ -99,7 +99,8 @@ pub enum Failure {
         /// The native refusal or failure code, if available.
         status: Option<NativeStatus>,
     },
-    /// The attempt may have reached the queue. Do not retry or fall back automatically.
+    /// The attempt may have reached the queue, or the queue accepted it but not as asked (its
+    /// `receipt` then names the job). Do not retry or fall back automatically.
     OutcomeUnknown {
         /// Backend diagnostic text.
         message: String,

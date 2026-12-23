@@ -788,3 +788,44 @@ fn fleet_discovery_keeps_absolute_resource_limits() {
     body.push(3);
     assert!(parse_reply_with_limit(&body, MAX_DISCOVERY_QUEUES).is_err());
 }
+
+fn stapled_job() -> Job {
+    Job { finishing: crate::finishing::Finishing { staple: Some(crate::finishing::Staple::TopLeft), ..Default::default() }, ..Job::default() }
+}
+
+#[trial]
+fn an_accepted_job_with_substituted_finishing_is_not_success_and_is_not_resent() {
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    for status in [0x0001u16, 0x0002] {
+        let server =
+            FakeCups::on_tcp(vec![http_reply(&ipp_reply(status, &[&group(1), &group(2), &attr(0x21, "job-id", &9u32.to_be_bytes())]))]).unwrap();
+        let result = super::submit_with_receipt_at(server.endpoint(), &destination, b"pdf", &stapled_job(), "artist");
+        assert!(
+            matches!(
+                result,
+                Err(Failure::OutcomeUnknown { status: Some(NativeStatus::Ipp(s)), receipt: Some(Receipt { job_id: Some(JobId::Ipp(9)), .. }), .. }) if s == status
+            ),
+            "accepted-but-changed is not NotSubmitted and carries the job id"
+        );
+        let _ = server.request().unwrap();
+    }
+    // The same status for a job that asked for no finishing stays a success.
+    let server = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0001, &[&group(1), &group(2), &attr(0x21, "job-id", &9u32.to_be_bytes())]))]).unwrap();
+    assert!(super::submit_with_receipt_at(server.endpoint(), &destination, b"pdf", &Job::default(), "artist").is_ok());
+}
+
+#[trial]
+fn a_server_that_refuses_unsupported_finishing_leaves_the_job_not_submitted() {
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    let server = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x040B, &[&group(1)]))]).unwrap();
+    let result = super::submit_with_receipt_at(server.endpoint(), &destination, b"pdf", &stapled_job(), "artist");
+    assert!(matches!(result, Err(Failure::NotSubmitted { status: Some(NativeStatus::Ipp(0x040B)), .. })));
+}
+
+#[trial]
+fn the_simple_print_path_does_not_report_substituted_finishing_as_success() {
+    let server = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0001, &[&group(1), &group(2), &attr(0x21, "job-id", &4u32.to_be_bytes())]))]).unwrap();
+    let job = Job { printer: Some("Office".into()), ..stapled_job() };
+    let message = ipp::print_job_at(server.endpoint(), b"pdf", &job).unwrap_err().to_string();
+    assert!(message.contains("Office-4") && message.contains("not resubmitted"), "{message}");
+}

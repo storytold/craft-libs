@@ -18,6 +18,9 @@
 #[cfg(unix)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+pub(crate) mod fidelity_tests;
+
 pub(crate) mod media;
 #[cfg(any(test, unix))]
 pub(crate) mod options;
@@ -351,6 +354,10 @@ pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Resul
     if !status_ok(parsed.status) {
         return Err(refused(parsed.status));
     }
+    if finishing_not_as_asked(parsed.status, job) {
+        let which = parsed.job_id.map_or_else(String::new, |id| format!(" as {queue}-{id}"));
+        return Err(Error::Spool(format!("{}; the job was accepted{which} and is not resubmitted", substituted_message(parsed.status))));
+    }
     Ok(match parsed.job_id {
         Some(id) => format!("request id is {queue}-{id}"),
         None => format!("the job was accepted by {queue}"),
@@ -507,6 +514,11 @@ pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, p
             job_id: id.map(JobId::Ipp),
             status,
         };
+        if finishing_not_as_asked(parsed.status, job) {
+            // Accepted, so it must not be sent again; but not what was asked for either.
+            let message = format!("{}; the job was accepted and is not resubmitted", substituted_message(parsed.status));
+            return Err(Failure::OutcomeUnknown { message, status, receipt: Some(receipt) });
+        }
         if !status_ok(parsed.status) {
             let message = refused(parsed.status).to_string();
             return Err(if id.is_some() {
@@ -846,6 +858,11 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
     }
     r.attribute(TAG_NAME, "job-name", truncate_utf8(&job.title, MAX_JOB_NAME).as_bytes());
     r.attribute(TAG_MIME, "document-format", b"application/pdf");
+    // RFC 8011 §4.2.1.1: without fidelity a server may drop or swap a value it can't honour and
+    // still accept the job. A staple, punch or bin the user asked for is not best-effort.
+    if !job.finishing.is_empty() {
+        r.attribute(TAG_BOOLEAN, "ipp-attribute-fidelity", &[1]);
+    }
     r.group(GROUP_JOB);
     r.attribute(TAG_INTEGER, "copies", &job.copies.clamp(1, 999).to_be_bytes());
     r.attribute(TAG_BOOLEAN, "collate", &[u8::from(job.collate)]);
@@ -1041,6 +1058,21 @@ fn status_ok(status: u16) -> bool {
     status < 0x0100
 }
 
+/// Whether an accepted job's status says the server ignored, substituted or conflicted a value
+/// (`successful-ok-ignored-or-substituted-attributes` 0x0001, `-conflicting-attributes` 0x0002,
+/// RFC 8011 Appendix B.1.2) while the job asked for finishing explicitly.
+fn finishing_not_as_asked(status: u16, job: &Job) -> bool {
+    matches!(status, 0x0001 | 0x0002) && !job.finishing.is_empty()
+}
+
+fn substituted_message(status: u16) -> &'static str {
+    if status == 0x0002 {
+        "the printer reported conflicting attributes, so the requested finishing may not be applied"
+    } else {
+        "the printer ignored or substituted a requested attribute, so the finishing may not be applied"
+    }
+}
+
 /// The IPP status code's name, for the error the user sees.
 fn status_name(status: u16) -> Option<&'static str> {
     Some(match status {
@@ -1052,6 +1084,8 @@ fn status_name(status: u16) -> Option<&'static str> {
         0x0406 => "printer not found",
         0x0408 => "request too large",
         0x040A => "PDF is not a supported document format for this printer",
+        0x040B => "the printer does not support an option or value in the request",
+        0x040E => "the options asked for conflict",
         0x0412 => "the document could not be accessed",
         0x0500 => "internal error",
         0x0501 => "operation not supported",
