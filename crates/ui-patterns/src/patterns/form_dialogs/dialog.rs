@@ -1111,7 +1111,7 @@ fn show_presets(
     events: &mut Vec<NamedPresetEvent<String>>,
     rename_clash: &mut bool,
 ) {
-    let current = presets.values.iter().find(|(_, preset)| preset_applies(params, preset, values)).map(|(name, _)| name.clone());
+    let current = current_preset(params, presets.values, values).cloned();
     #[derive(crate::contract::MemoProps)]
     struct Listed<'a> {
         rows: &'a [PresetRow<String>],
@@ -1175,10 +1175,18 @@ fn show_presets(
     }
 }
 
-/// Whether `values` hold every value `preset` sets.
-fn preset_applies(params: &[Param], preset: &DialogFields, values: &DialogFields) -> bool {
-    let held = |key: &str| values.get(key).map(|value| stored_value(params, key, value));
-    preset_values(params, preset).all(|(key, value)| held(key) == Some(value))
+/// The preset `values` equal: one whose saved values they hold, else one they hold once its numbers are stored at
+/// their rows' decimals, as applying it stores them.
+fn current_preset<'v>(params: &[Param], presets: &'v [(String, DialogFields)], values: &DialogFields) -> Option<&'v String> {
+    let as_saved = |preset: &DialogFields| holds_every(values, preset.iter().map(|(key, value)| (key, value.clone())));
+    let as_applied = |preset: &DialogFields| holds_every(values, preset_values(params, preset));
+    let found = presets.iter().find(|(_, preset)| as_saved(preset)).or_else(|| presets.iter().find(|(_, preset)| as_applied(preset)));
+    found.map(|(name, _)| name)
+}
+
+/// Whether `values` hold each of `wanted`, a whole number as an int or a number.
+fn holds_every<'k>(values: &DialogFields, mut wanted: impl Iterator<Item = (&'k str, FieldValue)>) -> bool {
+    wanted.all(|(key, value)| values.get(key).is_some_and(|held| held.same_as(&value)))
 }
 
 /// Writes the values of `preset` over `values`.
@@ -2013,7 +2021,7 @@ impl HostedParamDialog {
             held: HeldAnswer::new(),
             centre: None,
             presets: None,
-            preset_rows: Vec::new(),
+            preset_rows: params,
             preset_events: Vec::new(),
         }
     }
@@ -2806,8 +2814,8 @@ impl StackDialog for HostedParamDialog {
                 map.insert("preview".to_owned(), Value::Bool(self.preview_on));
             }
             if let Some(presets) = &self.presets {
-                let current = presets.values.iter().find(|(_, preset)| preset_applies(&self.preset_rows, preset, &self.fields));
-                map.insert("preset".to_owned(), current.map_or(Value::Null, |(name, _)| Value::String(name.clone())));
+                let current = current_preset(&self.preset_rows, &presets.values, &self.fields);
+                map.insert("preset".to_owned(), current.map_or(Value::Null, |name| Value::String(name.clone())));
             }
         }
         Some(fields)

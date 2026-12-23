@@ -1496,6 +1496,11 @@ fn automation_stores_a_number_at_its_rows_decimals() {
     set_param_field(&params, &mut fields, "radius", json!(7.0)).expect("the row takes its own number");
     assert_eq!(fields.get("radius"), Some(&FieldValue::Number(7.0)), "a whole number keeps its stored form");
     assert_eq!(fields.number("amount"), Some(42.0), "an unchanged radius resets nothing");
+
+    // A whole row's edit stores an int; the same number read back and written is no change either.
+    fields.set("radius", FieldValue::Int(7));
+    set_param_field(&params, &mut fields, "radius", json!(7)).expect("the row takes its own number");
+    assert_eq!(fields.number("amount"), Some(42.0), "a radius written back as it reads resets nothing");
 }
 
 // Proposes a name when the destination changes, as a dialog that remembers what it last proposed for does.
@@ -2761,30 +2766,68 @@ fn a_preset_number_applies_at_its_rows_decimals() {
     }
 }
 
-// The preset the values equal is found the same way whatever form its numbers were stored in: a whole number an app
-// bound matches a whole preset, and of two presets that open as the same radius, the one applied is current.
+// The current preset is the one whose saved values the dialog holds, else one it holds once applied at the rows'
+// decimals. A value the app binds is held as bound, so it is no preset's that only rounds to it.
 #[trial]
 fn the_current_preset_follows_the_rows_decimals() {
+    let current = |host: &Rc<RefCell<DialogHost>>, id| {
+        host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).map(|f| f["preset"].clone())
+    };
+    let presets = |radii: &[(&str, f64)]| {
+        let rows = radii.iter().map(|(name, _)| PresetRow::item((*name).to_owned(), *name, 0)).collect::<Vec<_>>();
+        let values = radii.iter().map(|(name, radius)| ((*name).to_owned(), DialogFields::from_pairs([("radius", *radius)]))).collect();
+        (rows, values)
+    };
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
     let mut fixture = host_fixture(&host, &twice);
     let ctx = fixture.ctx().clone();
     let bound = DialogFields::from_pairs([("radius", 7.0)]);
     let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", bound, |fields| radius_dialog(fields, true)));
-    let rows = vec![PresetRow::item("near".to_owned(), "Near", 0), PresetRow::item("seven".to_owned(), "Seven", 0)];
-    let values =
-        vec![("near".to_owned(), DialogFields::from_pairs([("radius", 6.6)])), ("seven".to_owned(), DialogFields::from_pairs([("radius", 7.0)]))];
+    let (rows, values) = presets(&[("near", 6.6), ("seven", 7.0)]);
     on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
     fixture.idle(6);
-    let current = |host: &Rc<RefCell<DialogHost>>| {
-        host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).map(|f| f["preset"].clone())
-    };
-    assert_eq!(current(&host), Some(json!("seven")), "the bound 7 is the whole preset's");
-    for name in ["near", "seven"] {
-        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!(name)), Ok(()));
-        fixture.idle(4);
-        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("radius")).flatten(), Some(7.0), "{name}");
-        assert_eq!(current(&host), Some(json!(name)), "the applied preset is current");
-    }
+    assert_eq!(current(&host, id), Some(json!("seven")), "the bound 7 is the saved values of seven");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("near")), Ok(()));
+    fixture.idle(4);
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("radius")).flatten(), Some(7.0), "near applies as the row shows it");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("seven")), Ok(()));
+    fixture.idle(4);
+    assert_eq!(current(&host, id), Some(json!("seven")));
+
+    host.borrow_mut().close_by_id(id);
+    fixture.idle(2);
+    let bound = DialogFields::from_pairs([("radius", 6.6)]);
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", bound, |fields| radius_dialog(fields, true)));
+    let (rows, values) = presets(&[("near", 6.8)]);
+    on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+    fixture.idle(6);
+    assert_eq!(current(&host, id), Some(json!(null)), "a bound 6.6 is not a 6.8 preset, though both show as 7");
+}
+
+// A remembered number stored at its row's decimals is read as a preset's before the dialog's first pass.
+#[trial]
+fn a_remembered_number_matches_its_preset_before_the_first_pass() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        host.run(ui);
+        if let Some(DialogResult::Ok(result)) = host.take_keyed::<HostedParamDialog>().map(|(result, _)| result) {
+            result.remember(ui.ctx());
+        }
+    });
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", DialogFields::new(), |fields| radius_dialog(fields, false)));
+    fixture.idle(4);
+    host.borrow_mut().set_json_field(&ctx, dialog_id("radius"), "radius", json!(6.687)).expect("the older row takes a fraction");
+    assert!(host.borrow_mut().confirm::<HostedParamDialog>(&ctx), "OK answers");
+    fixture.idle(2);
+
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", DialogFields::new(), |fields| radius_dialog(fields, true)));
+    let rows = vec![PresetRow::item("older".to_owned(), "Older", 0)];
+    on_dialog(&host, |dialog| dialog.set_presets(rows, vec![("older".to_owned(), DialogFields::from_pairs([("radius", 6.687)]))], Vec::new()));
+    let read = host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields);
+    assert_eq!(read.map(|fields| fields["preset"].clone()), Some(json!("older")));
 }
 
 /// A Blur dialog that keeps its values for the run.

@@ -1068,9 +1068,13 @@ impl Param {
         self
     }
 
-    /// Drops reset keys and runs the rule when the row's value changed.
+    /// Drops reset keys and runs the rule when the row's value changed; a whole number held as an int or a number is the same.
     pub(crate) fn changed(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
-        if fields.get(&self.key) == before {
+        let unchanged = match (fields.get(&self.key), before) {
+            (Some(now), Some(before)) => now.same_as(before),
+            (now, before) => now == before,
+        };
+        if unchanged {
             return;
         }
         if let Some(options) = self.options.as_deref() {

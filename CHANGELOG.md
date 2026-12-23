@@ -333,6 +333,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   field with a unit showed "7 px" while OK sent 6.687. Automation that sets 6.687 on such a row now stores 7, as typing
   it does. A whole-only length popup keeps the digits its shown unit needs, and a row with `truncated_range_display`,
   an exact arrow-step endpoint and values an app binds before opening keep their numbers.
+- The current preset is the one whose saved values the dialog holds, else one it holds once applied at the rows'
+  decimals; a hosted dialog reads it this way before its first pass too. Writing back a whole number a row holds, as an
+  int or a number, is no change, so the rows it resets keep their values.
 
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
