@@ -146,7 +146,7 @@ craft-ui-shell's `AppSpec::new` passes it to `ShellInfo::double_click`.
 ## The application menu bar
 
 `native_menu` makes the platform's own menu bar (macOS, feature `appkit`, built on muda) from a plain
-description: `Bar` of `Menu`s of `Node`s (`Item { id, label, enabled, checked, shortcut }`, submenus,
+description: `Bar` of `Menu`s of `Node`s (`Item { id, label, enabled, checked, mixed, shortcut }`, submenus,
 separators, and the platform's own items such as Services and Zoom). `NativeBar::install` makes it the
 application's menu bar, `NativeBar::apply` keeps it in step (a changed `structure` key rebuilds, a changed
 `windows` key rebuilds only the Windows menu, anything else updates in place; `NativeBar::failed` reports a
