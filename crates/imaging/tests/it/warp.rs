@@ -884,7 +884,6 @@ fn guide_shapes(mesh: WarpMesh, guides: Option<WarpGuides>) -> Vec<(f32, egui::C
 fn mesh_lines(fixture: &mut Fixture, mesh: &WarpMesh) -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
     let arms: Vec<Vec2> = mesh
         .anchors()
-        .into_iter()
         .flat_map(|anchor| mesh.handles(anchor).into_iter().map(move |(index, _)| mesh.points[index] - mesh.points[anchor]))
         .map(|arm| shift(arm.x as f32, arm.y as f32))
         .collect();
@@ -1051,7 +1050,7 @@ fn handles_at_rest(mesh: WarpMesh, preset: bool) -> usize {
     let view = view.get().expect("drawn");
     let shapes = fixture.frame_shapes();
     let round_at = |at: Pos2| shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.center.distance(at) < 1.0));
-    let handles = mesh.anchors().into_iter().flat_map(|anchor| mesh.handles(anchor));
+    let handles = mesh.anchors().flat_map(|anchor| mesh.handles(anchor));
     handles.filter(|&(index, _)| round_at(view.to_screen(mesh.points[index]))).count()
 }
 
