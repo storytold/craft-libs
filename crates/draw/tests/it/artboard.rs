@@ -333,6 +333,8 @@ fn shift_pressed_during_a_label_drag_keeps_the_board_on_one_axis() {
     assert!(by.x > 0.0 && by.y == 0.0, "a mostly horizontal drag stays on the horizontal axis: {by:?}");
     let by = drag_with_shift(&mut rig, label, false, &[(tall * 0.5, false), (tall, true)]);
     assert!(by.x == 0.0 && by.y > 0.0, "a mostly vertical drag stays on the vertical axis: {by:?}");
+    let by = drag_with_shift(&mut rig, label, false, &[(wide * 0.5, true), (wide, true)]);
+    assert!(by.x > 0.0 && by.y == 0.0, "a Shift pressed before the first move locks too: {by:?}");
 
     let free = |by: craft_behavior::kurbo::Vec2| by.x > 0.0 && by.y > 0.0;
     let by = drag_with_shift(&mut rig, label, false, &[(wide * 0.5, false), (wide, true), (wide, false)]);

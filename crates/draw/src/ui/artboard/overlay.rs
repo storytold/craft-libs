@@ -87,7 +87,7 @@ impl Outcome for ArtboardOverlayOutput {
 
 /// Shift during a label drag: holds the move to the horizontal or the vertical axis, whichever the pointer went further
 /// along. Only a Shift that goes down after the press counts; one held at the press does nothing until it is released.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct ShiftLock {
     /// A Shift that goes down from now on locks.
     armed: bool,
@@ -283,7 +283,7 @@ impl<'a> ArtboardOverlay<'a> {
                             run,
                             start: at,
                             by: None,
-                            lock: ShiftLock::default(),
+                            lock: ShiftLock { armed: part.key == LABEL && !mods.shift, locked: None },
                         };
                     }
                 }
