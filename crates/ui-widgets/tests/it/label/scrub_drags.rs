@@ -1,9 +1,10 @@
-//! The root's `ScrubDrags` decides which drags scrub a number field: its body, its side label, both or neither.
+//! The root's `ScrubDrags` decides which drags scrub a number field: its body, its side label, both or neither. The way
+//! a drag moves the value follows the order of the field's axis.
 
 use super::START;
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _, SideLabel};
+use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
-use craft_ui::runtime::env::ScrubDrags;
+use craft_ui::runtime::env::{Direction, ScrubDrags};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Pos2, Vec2};
@@ -40,6 +41,32 @@ fn scrubs(drags: Option<ScrubDrags>) -> (bool, bool) {
     let by_label = dragged(&mut fixture, &value, label);
     let by_body = dragged(&mut fixture, &value, body);
     (by_label, by_body)
+}
+
+/// How far a drag to the right on a number field's body moves its value under a right-to-left interface, for a field
+/// that keeps its axis left to right when `kept`.
+fn scrubbed_right(kept: bool) -> f64 {
+    let value = Rc::new(Cell::new(Some(START)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut number = shown.get();
+        let field = NumberField::new("Time", Bind::bound(&mut number));
+        let field = if kept { field.ltr_axis() } else { field };
+        field.show(ui);
+        shown.set(number);
+    });
+    fixture.direction(Direction::Rtl).settle();
+    let body = fixture.by_label("Time").map(|target| target.center()).unwrap_or_else(|| panic!("the number field is shown"));
+    fixture.drag_at(body, Vec2::new(DRAG, 0.0));
+    value.get().unwrap_or(START) - START
+}
+
+/// Under a right-to-left interface a drag to the right lowers a number, and raises it in a field whose axis runs left
+/// to right.
+#[trial]
+fn a_scrub_follows_the_order_of_the_fields_axis() {
+    assert!(scrubbed_right(false) < 0.0, "a field that mirrors falls to the right");
+    assert!(scrubbed_right(true) > 0.0, "a field that keeps its axis rises to the right");
 }
 
 #[trial]
