@@ -5,7 +5,7 @@ use super::native::{WindowAction, act};
 use super::placement::{StandardRestart, placement_of};
 use super::shell::{base_shell, shell_of, window_info};
 use super::spec::frame_of;
-use super::viewport::{os_owners, shown_palette_level};
+use super::viewport::{applied_level, os_owners};
 use super::{Record, keep_root_frame, shared};
 use crate::runtime::egui::access::{AccessTree, Declared, NodeKey};
 use crate::runtime::egui::injected::{self, InjectedPointer, Released};
@@ -559,9 +559,9 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.kind.is_some()).then_some(viewport)
     }
 
-    /// The shown window under the desktop point `at`: where windows overlap, a palette that stays on top, else the
-    /// focused one, else the one focused last, else the smallest. On Windows a palette comes to the front with the
-    /// window that owns it and lies over it.
+    /// The shown window under the desktop point `at`: where windows overlap, the one at the highest level (a palette or
+    /// another window that stays on top), else the focused one, else the one focused last, else the smallest. On Windows
+    /// a palette comes to the front with the window that owns it and lies over it.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
@@ -588,6 +588,17 @@ impl WindowHost {
         self.facts(viewport).is_some() && self.viewports_under(viewport, at).first() != Some(&viewport)
     }
 
+    /// The frontmost shown window under `point`.
+    pub(crate) fn front_at(&self, point: DesktopPoint) -> Option<ViewportId> {
+        self.stacked_at(point).first().copied()
+    }
+
+    /// The pointer of a drag as the windows other than its source's know it, wherever it lies: the system's, else the
+    /// source window's.
+    pub(crate) fn drag_point(&self) -> Option<DesktopPoint> {
+        system_point(&self.ctx).or_else(|| shared(&self.ctx, |shared| shared.source_pointer))
+    }
+
     /// The shown windows under `point`, the topmost first.
     fn stacked_at(&self, point: DesktopPoint) -> Vec<ViewportId> {
         let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
@@ -610,16 +621,19 @@ impl WindowHost {
             let size = facts.outer.unwrap_or(facts.inner).size() * self.place(*viewport).and_then(|place| place.scale).unwrap_or(1.0);
             size.x * size.y
         };
-        // A palette at the topmost level lies over the ordinary windows, whichever has the focus.
-        let topmost = |viewport: &ViewportId| shown_palette_level(&self.ctx, *viewport) == Some(egui::WindowLevel::AlwaysOnTop);
-        // On Windows a window lies over its focused owner.
-        let owner_focused = |viewport: &ViewportId| {
-            super::os_of(&self.ctx) == Os::Windows
-                && os_owners(&self.ctx, *viewport).into_iter().any(|owner| self.facts(owner).is_some_and(|facts| facts.focused))
+        // On Windows a window lies over its owners, at the highest of their levels and with the focus one of them has.
+        let owners = |viewport: &ViewportId| if super::os_of(&self.ctx) == Os::Windows { os_owners(&self.ctx, *viewport) } else { Vec::new() };
+        // A window at a higher level lies over the ones below it, whichever has the focus.
+        let level = |viewport: &ViewportId| match applied_level(&self.ctx, *viewport) {
+            egui::WindowLevel::AlwaysOnBottom => 0,
+            egui::WindowLevel::Normal => 1,
+            egui::WindowLevel::AlwaysOnTop => 2,
         };
+        let focused = |viewport: &ViewportId| self.facts(*viewport).is_some_and(|facts| facts.focused);
         let height = |viewport: &ViewportId| {
             let raised = stacking.iter().position(|stacked| stacked == viewport).map_or(0, |at| at + 1);
-            (topmost(viewport), self.facts(*viewport).is_some_and(|facts| facts.focused) || owner_focused(viewport), raised)
+            let owners = owners(viewport);
+            (owners.iter().map(level).fold(level(viewport), u8::max), focused(viewport) || owners.iter().any(focused), raised)
         };
         under.sort_by(|(a_id, a), (b_id, b)| height(b_id).cmp(&height(a_id)).then(area(a_id, a).total_cmp(&area(b_id, b))));
         under.into_iter().map(|(viewport, _)| viewport).collect()

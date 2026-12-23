@@ -444,6 +444,9 @@ struct Session {
     refused: Option<Arc<dyn Any + Send + Sync>>,
     /// Whether only the frontmost window under the pointer takes the drop ([`front_window_only`]).
     front_window: bool,
+    /// For such a session, the frontmost window under the release (`Some(None)` for none), once the release is
+    /// resolved: a window that comes to the front before the drop is delivered does not refuse it.
+    released_over: Option<Option<ViewportId>>,
 }
 
 /// The mark of the target that would take a drop, with the viewport that registered it and the tokens of the region
@@ -604,6 +607,7 @@ pub fn start(
                 last_origin: None,
                 refused: None,
                 front_window: false,
+                released_over: None,
             });
             // The end of the last drag stays readable until the frame after it, which may be this drag's first.
             board.ended = board.ended.take().filter(|ended| ended.frame + 1 >= began);
@@ -615,8 +619,9 @@ pub fn start(
 
 /// Has the running session drop only in the frontmost window under the pointer: a target whose window is minimized, or
 /// lies behind another window of the app there ([`WindowHost::covered_at`]), takes nothing, and no tab there is
-/// selected by the drag resting on it. A source whose payload has targets in windows that overlap calls it once the
-/// session started.
+/// selected by the drag resting on it. A window-wide target (`Pointer::window_drop_target`) takes a drop anywhere on its
+/// window, its frame included, and the one in the source's window also takes a drop outside every window of the app. A
+/// source whose payload has targets in windows that overlap calls it once the session started.
 pub fn front_window_only(ctx: &Context) {
     board(ctx, |board| {
         if let Some(session) = &mut board.session {
@@ -626,10 +631,69 @@ pub fn front_window_only(ctx: &Context) {
 }
 
 /// Whether the running session reaches the point `at` of the running viewport: always, unless it is for the front
-/// window only ([`front_window_only`]) and the point is covered.
+/// window only ([`front_window_only`]) and the point is covered, or was at the release.
 pub(crate) fn reaches(ctx: &Context, at: Pos2) -> bool {
-    let front_window = board(ctx, |board| board.session.as_ref().is_some_and(|session| session.front_window));
-    !front_window || !WindowHost::of(ctx).covered_at(pass::current_viewport(ctx), at)
+    match front_window_session(ctx) {
+        None => true,
+        Some(None) => !WindowHost::of(ctx).covered_at(pass::current_viewport(ctx), at),
+        Some(Some(front)) => front_takes(ctx, front),
+    }
+}
+
+/// Whether the running session reaches the window-wide targets of the running viewport: always, unless it is for the
+/// front window only ([`front_window_only`]). Then the viewport's window must be the frontmost one under the pointer,
+/// or the source's window with the pointer outside every window of the app.
+pub(crate) fn reaches_window(ctx: &Context) -> bool {
+    let front = match front_window_session(ctx) {
+        None => return true,
+        Some(Some(front)) => front,
+        Some(None) => {
+            let (viewport, host) = (pass::current_viewport(ctx), WindowHost::of(ctx));
+            let point = if runs_elsewhere(ctx, viewport) {
+                host.drag_point()
+            } else {
+                let Some(at) = session_pointer(ctx) else { return false };
+                host.place(viewport).map(|place| place.to_desktop(at))
+            };
+            point.and_then(|point| host.front_at(point))
+        }
+    };
+    front_takes(ctx, front)
+}
+
+/// For a running session for the front window only ([`front_window_only`]), the frontmost window under its release once
+/// that is resolved ([`Session::released_over`]). `None` for any other session and without one.
+fn front_window_session(ctx: &Context) -> Option<Option<Option<ViewportId>>> {
+    board(ctx, |board| board.session.as_ref().filter(|session| session.front_window).map(|session| session.released_over))
+}
+
+/// Whether the running viewport takes a drop over the window `front`, the frontmost under the pointer; the source's
+/// takes one outside every window.
+fn front_takes(ctx: &Context, front: Option<ViewportId>) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    front.map_or_else(|| !runs_elsewhere(ctx, viewport), |front| front == viewport)
+}
+
+/// Keeps the frontmost window under the release that the source's end hook resolved in this pass, for a session for the
+/// front window only. `origin` is where the source's window lies.
+fn note_released_over(ctx: &Context, origin: Option<WindowPlace>) {
+    let frame = pass::root_frame_nr(ctx);
+    let released = board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        (session.front_window && session.released == Some(frame) && session.released_over.is_none())
+            .then_some((session.local_release, session.foreign_release))
+    });
+    let Some((local, foreign)) = released else { return };
+    let point = match foreign {
+        Some((desktop, _)) => desktop,
+        None => local.and_then(|(at, _)| at).zip(origin).map(|(at, origin)| origin.to_desktop(at)),
+    };
+    let front = point.and_then(|point| WindowHost::of(ctx).front_at(point));
+    board(ctx, |board| {
+        if let Some(session) = &mut board.session {
+            session.released_over = Some(front);
+        }
+    });
 }
 
 fn operation(ctx: &Context, mods: Mods, copy: CopyKeys) -> DropOperation {
@@ -685,13 +749,15 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>);
+type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>, bool);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
-/// the payloads of the running one, the state of any deferred delivery, and the frame of the last end while
-/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does.
+/// the payloads of the running one, the state of any deferred delivery, the frame of the last end while
+/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does, and whether the
+/// session reaches the running viewport's window-wide targets.
 pub(crate) fn state(ctx: &Context) -> DragState {
     let frame = pass::root_frame_nr(ctx);
+    let reaches = reaches_window(ctx);
     board(ctx, |board| {
         let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame).map(|ended| ended.frame);
         let payloads = board.session.as_ref().map(|session| {
@@ -702,7 +768,7 @@ pub(crate) fn state(ctx: &Context) -> DragState {
                 session.dropped == Some(frame),
             )
         });
-        (board.started, payloads, ended)
+        (board.started, payloads, ended, reaches)
     })
 }
 
@@ -950,6 +1016,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         last_origin: None,
         refused: None,
         front_window: false,
+        released_over: None,
     }
 }
 
@@ -1620,6 +1687,8 @@ pub(crate) fn end_pass(ctx: &Context) {
     });
     if !running {
         windows::clear_source_pointer(ctx);
+    } else if is_source {
+        note_released_over(ctx, origin);
     }
     if local_delivery {
         // The source reads the completed drop in the frame after delivery, even if the pointer is now idle.

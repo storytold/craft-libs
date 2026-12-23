@@ -6169,6 +6169,66 @@ fn a_window_comes_to_the_front_with_its_owner_on_windows() {
     }
 }
 
+/// Of overlapping windows the one at the highest level the window system has them at lies in front, whatever sets the
+/// level: a focused document window that stays on top lies over an unfocused palette at the same level, and a main window
+/// that stays on top lies over a focused document. On Windows a palette stays over the main window that owns it, and on
+/// Linux the palette of an app without the focus lies behind its other windows. A main window given the palette level
+/// keeps the level it was sent when the app loses the focus.
+#[trial]
+fn a_window_that_stays_on_top_lies_over_the_ordinary_windows() {
+    let (main_window, palette_window, document_window) = ("main", "palette", "document");
+    let cases = [
+        (Os::Linux, WindowLevel::Normal, WindowLevel::AlwaysOnTop, true, [document_window, palette_window, main_window]),
+        (Os::Windows, WindowLevel::AlwaysOnTop, WindowLevel::Normal, true, [palette_window, main_window, document_window]),
+        (Os::Linux, WindowLevel::Normal, WindowLevel::Normal, false, [document_window, main_window, palette_window]),
+        (Os::Linux, WindowLevel::Palette, WindowLevel::Normal, false, [main_window, document_window, palette_window]),
+    ];
+    for (os, main_level, document_level, active, expected) in cases {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let size = Vec2::new(400.0, 300.0);
+        let info = |min: Pos2, size: Vec2| {
+            let rect = Some(Rect::from_min_size(min, size));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+        };
+        windows.root_info(info(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, spec) in [(palette_window, WindowSpec::tool()), (document_window, WindowSpec::document().level(document_level))] {
+                    Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    });
+                }
+            })
+        };
+        let first = frame();
+        let (palette, document) = (builder_titled(&first, palette_window).0, builder_titled(&first, document_window).0);
+        windows.child_info(info(Pos2::new(200.0, 100.0), size));
+        windows.focus(palette);
+        after_frames(3, frame);
+        windows.focus(document);
+        after_frames(3, frame);
+        let host = WindowHost::of(&windows.ctx);
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetLevel(main_level)), "the main window takes its level on {os:?}");
+        after_frames(3, frame);
+        if !active {
+            windows.focus(ViewportId::from_hash_of("another app's window"));
+            after_frames(3, frame);
+        }
+        let shared = windows.facts(palette).outer_rect.expect("the child windows report one place");
+        let name = |viewport: ViewportId| match viewport {
+            ViewportId::ROOT => main_window,
+            viewport if viewport == palette => palette_window,
+            viewport => {
+                assert_eq!(viewport, document, "one of the three windows");
+                document_window
+            }
+        };
+        let under: Vec<_> = host.viewports_at(shared.center()).into_iter().map(name).collect();
+        assert_eq!(under, expected, "{os:?}, the main window {main_level:?}, the document {document_level:?}, the app active: {active}");
+        assert_eq!(host.covered_at(document, Pos2::new(100.0, 100.0)), expected[0] != document_window, "the document's point is covered on {os:?}");
+    }
+}
+
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland
 /// compositors find the app's icon and rules by it.
 #[trial]

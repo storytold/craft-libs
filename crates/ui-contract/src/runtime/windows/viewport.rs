@@ -472,6 +472,12 @@ pub(super) fn shown_palette_level(ctx: &Context, window: ViewportId) -> Option<e
     .flatten()
 }
 
+/// The level the window system has `window` at: the one it was last built at, else the one a command gave a window no
+/// mount opened (the root), else the ordinary one.
+pub(super) fn applied_level(ctx: &Context, window: ViewportId) -> egui::WindowLevel {
+    PerViewport::<Record>::with_existing(ctx, window, |record| record.stood_at.or(record.sent_level)).flatten().unwrap_or_default()
+}
+
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
 /// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown. A third window that reports the focus first
 /// ends the wait.

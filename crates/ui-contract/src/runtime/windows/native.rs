@@ -125,7 +125,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         WindowAction::Close => viewports::close(ctx, viewport),
         WindowAction::Focus => viewports::raise(ctx, viewport),
         WindowAction::Raise => {
-            viewports::raise_above(ctx, viewport, standing(ctx, viewport, level_of(ctx, viewport)).level);
+            let level = standing(ctx, viewport, level_of(ctx, viewport)).level;
+            PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
+            viewports::raise_above(ctx, viewport, level);
             super::note_came_forward(ctx, viewport);
         }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),
@@ -181,7 +183,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             if opened {
                 ctx.request_repaint_of(viewport);
             } else {
-                viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(standing(ctx, viewport, level).level));
+                let level = standing(ctx, viewport, level).level;
+                PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
+                viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(level));
             }
         }
         WindowAction::SetTitle(title) => {

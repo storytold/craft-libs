@@ -1705,6 +1705,194 @@ fn a_drag_for_the_front_window_drops_on_no_target_behind_another_window() {
     }
 }
 
+#[derive(Clone, PartialEq, MemoProps)]
+struct CatchView {}
+
+fn catch_view(_: &mut CatchView, ui: &mut Ui) {
+    IN_VIEW.with(|seen| Catch { common: Common::new(), seen }.id_salt("catch").show(ui));
+}
+
+/// After `drag::front_window_only` a window-wide target takes nothing released over another window in front of its own,
+/// though no target lies there, and takes a drop over its own window or outside every window. Without it the target
+/// takes the drop in all three places. A memoized view that settled around the target, away from the pointer, follows the
+/// pointer from behind the other window and back.
+#[trial]
+fn a_drag_for_the_front_window_drops_on_no_window_wide_target_behind_another_window() {
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let front = Rect::from_min_size(Pos2::new(400.0, 300.0), Vec2::new(200.0, 100.0));
+    let (behind, open, outside) = (front.center(), Pos2::new(700.0, 500.0), Pos2::new(900.0, 700.0));
+    let cases = [(false, open, behind, 1), (true, open, behind, 0), (true, behind, open, 1), (true, behind, outside, 1), (false, behind, outside, 1)];
+    for (front_window, over, to, caught) in cases {
+        let case = format!("for the front window: {front_window}, from {over:?} to {to:?}");
+        IN_VIEW.with(|seen| *seen.borrow_mut() = Seen::default());
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let other = ViewportId::from_hash_of("other");
+        let at = |rect: Rect, focused: bool| ViewportInfo { inner_rect: Some(rect), focused: Some(focused), ..ViewportInfo::default() };
+        windows.root_info(at(main, false));
+        windows.child_info(at(front, true));
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(events, vec![], |ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                in_region(ui, SLOT, |ui| {
+                    let _ = MemoView::new("catch view", CatchView {}, catch_view).show(ui);
+                });
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+            });
+        };
+        let from = CHIP.center();
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(0.0, 30.0))]] {
+            frame(events);
+        }
+        assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the drag runs ({case})");
+        if front_window {
+            drag::front_window_only(&windows.ctx);
+        }
+        for events in [vec![moved(over)], vec![], vec![], vec![], vec![moved(to)], vec![release(to)], vec![], vec![], vec![]] {
+            frame(events);
+        }
+        IN_VIEW.with(|in_view| assert_eq!(in_view.borrow().caught, caught, "the window-wide target's drops ({case})"));
+        assert_eq!(seen.borrow().ended.len(), 1, "the source saw the end once ({case})");
+    }
+}
+
+/// A drop released on a target in the frontmost window is delivered though another window comes to the front there before
+/// the delivery, over a component's target and a window-wide one.
+#[trial]
+fn a_drop_for_the_front_window_keeps_the_window_it_was_released_over() {
+    for (to, dropped, caught) in [(SLOT.center(), 1, 0), (Pos2::new(600.0, 500.0), 0, 1)] {
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let other = ViewportId::from_hash_of("other");
+        let at = |rect: Rect, focused: bool| ViewportInfo { inner_rect: Some(rect), focused: Some(focused), ..ViewportInfo::default() };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), false));
+        windows.child_info(at(Rect::from_min_size(Pos2::new(900.0, 0.0), Vec2::splat(100.0)), true));
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(events, vec![], |ui| {
+                // The other window runs first, so the targets see its new place in the frame it moves.
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+                Catch { common: Common::new(), seen: &seen }.id_salt("catch").show_at(ui, SLOT.translate(Vec2::new(0.0, 100.0)));
+            });
+        };
+        let from = CHIP.center();
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(0.0, 30.0))]] {
+            frame(events);
+        }
+        drag::front_window_only(&windows.ctx);
+        for events in [vec![moved(to)], vec![], vec![release(to)]] {
+            frame(events);
+        }
+        windows.child_info(at(Rect::from_center_size(to, Vec2::splat(100.0)), true));
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let seen = seen.borrow();
+        assert_eq!((seen.dropped.len(), seen.caught), (dropped, caught), "the drops of the slot and the window at {to:?}");
+    }
+}
+
+/// A drag for the front window released on the frame of another window, outside its content, drops on that window's
+/// window-wide target, and not on the one of the source's window behind it.
+#[trial]
+fn a_drag_for_the_front_window_drops_on_a_window_wide_target_by_its_windows_frame() {
+    let (behind, front) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let inner = Rect::from_min_size(Pos2::new(400.0, 300.0), Vec2::new(300.0, 200.0));
+    // A title row of 30 points over the content.
+    let outer = Rect::from_min_max(inner.min - Vec2::new(0.0, 30.0), inner.max);
+    let at = |inner: Rect, outer: Rect, focused: bool| ViewportInfo {
+        inner_rect: Some(inner),
+        outer_rect: Some(outer),
+        focused: Some(focused),
+        ..ViewportInfo::default()
+    };
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(at(main, main, false));
+    windows.child_info(at(inner, outer, true));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &behind, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            Catch { common: Common::new(), seen: &behind }.id_salt("catch").show_at(ui, SLOT);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Catch { common: Common::new(), seen: &front }.id_salt("catch").show_at(other_ui, SLOT);
+            });
+        });
+    };
+    let from = CHIP.center();
+    for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(0.0, 30.0))]] {
+        frame(events);
+    }
+    drag::front_window_only(&windows.ctx);
+    let title = Pos2::new(500.0, 285.0);
+    for events in [vec![moved(title)], vec![], vec![release(title)], vec![], vec![], vec![]] {
+        frame(events);
+    }
+    assert_eq!((behind.borrow().caught, front.borrow().caught), (0, 1), "the drops of the main window and of the one in front");
+}
+
+/// A drag for the front window that rests over a list behind another window selects nothing there. Once that window
+/// goes, the row the pointer rested on all along is selected after the wait; one that scrolled under the still pointer
+/// behind the window is selected only after the pointer moves.
+#[trial]
+fn a_row_that_scrolled_under_a_still_drag_behind_a_window_waits_for_the_pointer_to_move() {
+    use crate::collection::kit::{List, ROW_H, Row, Words};
+    use craft_behavior::{ScrollPos, Selection};
+    use craft_ui::contract::{Bind, SelectMode, ShowCollection as _};
+    /// More frames than the tooltip delay lasts.
+    const PAST_THE_REST: usize = 60;
+    let area = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(150.0, 4.0 * ROW_H));
+    let words = Words::flat(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]);
+    for scrolls in [false, true] {
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let other = ViewportId::from_hash_of("other");
+        let at = |rect: Rect, focused: bool| ViewportInfo { inner_rect: Some(rect), focused: Some(focused), ..ViewportInfo::default() };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), false));
+        windows.child_info(at(area.expand(5.0), true));
+        let (selection, scroll) = (RefCell::new(Selection::default()), Cell::new(ScrollPos::default()));
+        let picked = || selection.borrow().items.clone();
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(events, vec![], |ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                let (mut rows, mut offset) = (selection.borrow_mut(), scroll.get());
+                in_region(ui, area, |ui| {
+                    let list = List::new(SelectMode::Single).select_under_drag();
+                    let list = list.selection(Bind::bound(&mut *rows)).scrolled(Bind::bound(&mut offset));
+                    let _ = list.id_salt("list").show_items(ui, &words, &mut |_, _| Row::new());
+                });
+                scroll.set(offset);
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+            });
+        };
+        let rest = || (0..PAST_THE_REST).for_each(|_| frame(vec![]));
+        let from = CHIP.center();
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(30.0, 0.0))]] {
+            frame(events);
+        }
+        drag::front_window_only(&windows.ctx);
+        // The second row of the list.
+        let over = area.min + Vec2::new(50.0, 1.5 * ROW_H);
+        frame(vec![moved(over)]);
+        rest();
+        assert_eq!(picked(), Vec::<usize>::new(), "nothing is selected behind the window (scrolls: {scrolls})");
+        if scrolls {
+            scroll.set(ScrollPos { x: 0.0, y: f64::from(ROW_H) });
+            frame(vec![]);
+        }
+        windows.child_info(at(Rect::from_min_size(Pos2::new(500.0, 400.0), Vec2::splat(100.0)), true));
+        rest();
+        assert_eq!(picked(), if scrolls { vec![] } else { vec![1] }, "after the window went (scrolls: {scrolls})");
+        if scrolls {
+            frame(vec![moved(over + Vec2::new(2.0, 0.0))]);
+            rest();
+            assert_eq!(picked(), [2], "after the pointer moved");
+        }
+    }
+}
+
 /// A window that closes while a drag that started in it runs has no pass left to see the release: its session ends
 /// without a drop, and a drag in another window starts after it.
 #[trial]
