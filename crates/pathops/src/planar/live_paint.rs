@@ -796,8 +796,8 @@ pub(super) fn contact_work(shapes: &[Shape], p: Point, max_gap: f64) -> Result<(
 /// Checked callers report the normal map limit rather than returning half a search.
 const CLOSED_GAP_WORK: usize = 1 << 20;
 
-/// The narrow-bank checks have their own limit. The remaining pairs use the full search.
-const NARROW_BANK_PROBE_WORK: usize = CLOSED_GAP_WORK / 16;
+/// Bounds additional work on narrow-bank probes that continue to the full search.
+const FAILED_NARROW_BANK_PROBE_WORK: usize = CLOSED_GAP_WORK / 16;
 
 /// The loose-end search's work budget, mostly a unit for each grid listing read near a loose end.
 /// Without it, the ends of thousands of coincident open paths are each compared with every path.
@@ -1000,7 +1000,7 @@ fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64,
     }
     let mut segment_boxes = vec![None; closed.len()];
     let search = ChannelSearch { tracks, grid, limits: (max_gap, eps) };
-    let mut probe_left = NARROW_BANK_PROBE_WORK;
+    let mut failed_probe_left = FAILED_NARROW_BANK_PROBE_WORK;
     let mut gaps = vec![];
     for (i, a) in closed.iter().enumerate() {
         let mut next = i + 1;
@@ -1019,12 +1019,12 @@ fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64,
                 continue;
             }
             let count = a.segs.len();
-            if count == b.segs.len() && count <= probe_left && count <= *left {
-                probe_left -= count;
+            if count == b.segs.len() && count <= failed_probe_left && count <= *left {
                 if touching_banks_stay_narrow(&a.segs, &b.segs, max_gap - eps) {
                     gap_work(left, count)?;
                     continue;
                 }
+                failed_probe_left -= count;
             }
             let (earlier, later) = segment_boxes.split_at_mut(j);
             let a_boxes = earlier[i].get_or_insert_with(|| sorted_boxes(a));

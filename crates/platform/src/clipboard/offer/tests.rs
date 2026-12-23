@@ -20,17 +20,17 @@ fn parts<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str)> {
 }
 
 /// A 2×1 bitmap with one half-transparent pixel.
-fn pixels() -> ClipboardImage {
+pub(super) fn pixels() -> ClipboardImage {
     ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 128] }
 }
 
 /// The PNG of [`pixels`].
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     crate::clipboard::dib::png(&pixels()).expect("PNG")
 }
 
 /// A directory holding an empty file of each of `names`, and the files' paths as a plan holds them.
-fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+pub(super) fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let dir = crate::temp::TempDir::new("craft-clipboard-files").unwrap();
     let paths: Vec<_> = names.iter().map(|name| dir.path().join(name)).collect();
     for path in &paths {
@@ -42,7 +42,7 @@ fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, V
 }
 
 /// The app's decoder for [`png`].
-fn decode(png: &[u8]) -> Option<ClipboardImage> {
+pub(super) fn decode(png: &[u8]) -> Option<ClipboardImage> {
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.into_rgba8();
     Some(ClipboardImage { width: image.width(), height: image.height(), rgba: image.into_raw() })
 }
@@ -128,6 +128,23 @@ fn a_file_list_is_written_as_files() {
     // Text put first stays first, with the files beside it.
     let flavors = [Flavor::text("names"), Flavor::files(&paths)];
     assert_eq!(parts(&Plan::new(&flavors, None)), [(0, TEXT), (1, "files")]);
+}
+
+// Cargo runs the tests in the crate's folder, so both names are files there. An empty path names no file and leaves the
+// others in the list.
+#[test]
+fn a_relative_path_is_the_same_file_as_its_absolute_one() {
+    let relative = ["Cargo.toml", "src/lib.rs"].map(std::path::PathBuf::from);
+    let absolute = relative.clone().map(|path| std::path::absolute(path).unwrap());
+    let mixed = [relative[0].clone(), std::path::PathBuf::new(), absolute[1].clone()];
+    let expected = Flavor::files(&absolute);
+    for paths in [&relative[..], &mixed] {
+        let list = Flavor::files(paths);
+        assert_eq!(list, expected, "{paths:?}");
+        let flavors = [list];
+        let plan = Plan::new(&flavors, None);
+        assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Files(files) if files[..] == absolute)), "{paths:?}");
+    }
 }
 
 // A write keeps every flavour the platforms carry, in the caller's order, whichever comes first: text and a bitmap
@@ -1255,7 +1272,7 @@ fn a_write_reports_its_first_flavour_written() {
 }
 
 /// An app's format with names of its own on macOS and Windows, registered by the tests that use it.
-static TEST_FRAGMENT: crate::clipboard::types::ClipFormat =
+pub(super) static TEST_FRAGMENT: crate::clipboard::types::ClipFormat =
     crate::clipboard::types::ClipFormat { mime: "application/x-test-fragment", macos: "com.example.test-fragment", windows: "Test Fragment" };
 /// An app type nobody registers.
 const PRIVATE: &str = "application/x-test-private";

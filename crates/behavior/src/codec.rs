@@ -690,11 +690,17 @@ impl NumberCodec {
 
     /// The formatted candidates for sizing a range. Callers can measure these in the field's own font.
     pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_ {
+        self.range_numbers(range).map(move |number| self.format(&Some(number)))
+    }
+
+    /// The numbers [`range_samples`](Self::range_samples) writes: both ends of the range and the number one shown
+    /// place just inside each. A caller that writes numbers its own way sizes from these.
+    pub fn range_numbers(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = f64> + use<> {
         let (low, high) = (*range.start(), *range.end());
         let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
         let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
         let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(move |number| self.format(&Some(number)))
+        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten()
     }
 
     /// The codec's normal precision, before any display-only truncation.

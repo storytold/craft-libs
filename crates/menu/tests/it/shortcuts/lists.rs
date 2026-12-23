@@ -1,13 +1,16 @@
 //! The Customize Keyboard layout: each change is applied at once and Escape closes without rolling back.
 
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Scope, Scopes, Trigger};
-use craft_menu::shortcuts::{Area, Layout, Outcome};
-use craft_ui::contract::Role;
-use craft_ui::testing::trial;
+use craft_menu::shortcuts::{Area, DialogState, Layout, Outcome, ShortcutsDialog};
+use craft_theme::Size;
+use craft_ui::contract::{Role, ShowContainer as _};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::env::ThemeScope;
+use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use serde_json::json;
 
-use super::fixture::{Rig, options};
+use super::fixture::{Rig, keymap, options};
 
 /// Records `key` with the command modifier in the New Shortcut field.
 fn record(rig: &mut Rig, key: Key) {
@@ -151,4 +154,32 @@ fn commands_keep_room_beside_a_long_categories_list() {
         shared.state.snapshot(&shared.km).expect("the dialog has shown").area
     };
     assert_eq!(area, "L", "the last Categories entry is reachable");
+}
+
+/// In a compact area of a comfortable window, the Categories list keeps the height it has in a window that is compact
+/// everywhere.
+#[trial]
+fn the_categories_list_counts_its_rows_in_the_area_the_dialog_is_in() {
+    let list_height = |area: Size, window: Size| {
+        let (mut km, mut state, mut options) = (keymap(Platform::Mac), DialogState::new(), options());
+        options.layout = Layout::CommandLists;
+        options.own_areas = true;
+        options.size = Some(egui::vec2(640.0, 660.0));
+        options.areas = [["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"], ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"]]
+            .into_iter()
+            .chain([["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"], ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]])
+            .flatten()
+            .map(|name| Area::new(name, name, |_| true))
+            .collect();
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().theme(ThemeScope::new().density(area)).fill().show(ui, |ui, _| {
+                ShortcutsDialog::new(&mut km).options(&options).show(ui, &mut state);
+            });
+        });
+        fixture.density(window).room(egui::vec2(1000.0, 760.0)).settle();
+        let top = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect.top();
+        top("Bring to Front") - top("A1")
+    };
+    let (shown, wanted) = (list_height(Size::Compact, Size::Comfortable), list_height(Size::Compact, Size::Compact));
+    assert!((shown - wanted).abs() <= 1.5, "a compact area in a comfortable window: {shown}, not {wanted}");
 }

@@ -27,6 +27,7 @@ struct Setup {
     end: Tick,
     points_per_second: f64,
     wheel: WheelScroll,
+    zoom_limit: u32,
     /// A scrolling pane of buttons over the top half of the time area.
     pane: bool,
     room: Vec2,
@@ -34,7 +35,14 @@ struct Setup {
 
 impl Setup {
     fn new(end_seconds: f64, points_per_second: f64) -> Self {
-        Setup { end: Tick::from_seconds_f64(end_seconds), points_per_second, wheel: WheelScroll::Tracks, pane: false, room: vec2(600.0, 200.0) }
+        Setup {
+            end: Tick::from_seconds_f64(end_seconds),
+            points_per_second,
+            wheel: WheelScroll::Tracks,
+            zoom_limit: 0,
+            pane: false,
+            room: vec2(600.0, 200.0),
+        }
     }
 }
 
@@ -60,6 +68,7 @@ fn rig(setup: Setup) -> Rig {
             .automation_key("time")
             .track_key("timeline.tracks")
             .wheel_scroll(setup.wheel)
+            .zoom_limit(setup.zoom_limit)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
                 if setup.pane {
@@ -204,6 +213,40 @@ fn seconds(at: f64) -> Tick {
     Tick::from_seconds_f64(at)
 }
 
+/// A view whose `follow` has no playhead follows none: playing, a view the playhead would page on keeps its start; and
+/// its ruler with `hide_playhead` has no head to grab, where one with a playhead does.
+#[trial]
+fn a_view_with_no_playhead_follows_none_and_its_ruler_shows_no_head() {
+    use craft_timeline::ui::{RulerLook, TimelineRuler};
+    for playhead in [Some(seconds(50.0)), None] {
+        let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+        let shown = view.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut view = shown.borrow_mut();
+            let mut at = playhead.unwrap_or(Tick::ZERO);
+            TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(120.0))
+                .strip()
+                .follow(FollowMode::Page, true, playhead)
+                .show(ui, |ui, _| {
+                    // The monitor look's head is a part of its own, over In and Out marks that span the sequence.
+                    TimelineRuler::new("Ruler", Bind::bound(&mut at))
+                        .look(RulerLook::Monitor)
+                        .in_out((Some(Tick::ZERO), Some(seconds(110.0))))
+                        .playhead_key("ruler.head")
+                        .hide_playhead(playhead.is_none())
+                        .show(ui);
+                });
+        });
+        fixture.room(vec2(600.0, 80.0)).settle();
+        let start = view.borrow().start;
+        let heads = fixture.tree().find_key("ruler.head").len();
+        match playhead {
+            Some(_) => assert!(start > Tick::ZERO && heads == 1, "premise: a playhead past the view pages it ({start:?}) and has a head"),
+            None => assert!(start == Tick::ZERO && heads == 0, "no playhead: the view keeps its start ({start:?}) and the ruler has no head"),
+        }
+    }
+}
+
 /// Two zooms that are the same to rounding.
 fn same_zoom(a: f64, b: f64) -> bool {
     (a - b).abs() <= a.abs().max(b.abs()) * 1e-6
@@ -285,6 +328,24 @@ fn zooming_out_stops_where_the_whole_span_is_in_view() {
             assert!(first > TimeView::MIN_ZOOM, "twelve hours stop above the least zoom of all: {first}");
         }
     }
+}
+
+#[trial]
+fn a_sample_editor_can_wheel_past_the_usual_ceiling_and_back_without_losing_the_anchor() {
+    let rate = 48_000;
+    let mut editor = rig(Setup { zoom_limit: rate * 2, ..Setup::new(1.0, TimeView::MAX_ZOOM) });
+    let area = editor.area();
+    let at = area.center();
+    let anchor = editor.shown().time_at(at.x, area.left());
+    for _ in 0..4 {
+        editor.turn(at, 120.0, Modifiers::ALT);
+    }
+    let fine = editor.shown();
+    assert!(fine.points_per_second > f64::from(rate) && fine.points_per_second <= f64::from(rate * 2));
+    assert!((fine.x_of(anchor, area.left()) - at.x).abs() < 1.0);
+    editor.turn(at, -12.0, Modifiers::ALT);
+    let back = editor.shown();
+    assert!(back.points_per_second < fine.points_per_second && back.points_per_second > TimeView::MAX_ZOOM);
 }
 
 #[trial]
