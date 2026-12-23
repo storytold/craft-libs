@@ -10,7 +10,7 @@ use craft_ui::patterns::preferences::{
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Shape, Ui};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The "grid" settings of the Guides page, more than the suggestion list offers.
@@ -64,13 +64,18 @@ type Rig = (Fixture, Rc<RefCell<PreferencesState>>, Rc<RefCell<Model>>);
 
 /// A classic window on General.
 fn window() -> Rig {
+    window_in(Rc::new(Cell::new(PreferencesLayout::Classic)))
+}
+
+/// A window on General in the layout `layout` holds.
+fn window_in(layout: Rc<Cell<PreferencesLayout>>) -> Rig {
     let model = Rc::new(RefCell::new(Model::default()));
     let state = Rc::new(RefCell::new(PreferencesState::default()));
     state.borrow_mut().selected = "general".to_owned();
     let (shown, bound) = (model.clone(), state.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut state = bound.borrow_mut();
-        let _ = PreferencesWindow::new(Bind::bound(&mut *state)).layout(PreferencesLayout::Classic).embedded().show(ui, &mut *shown.borrow_mut());
+        let _ = PreferencesWindow::new(Bind::bound(&mut *state)).layout(layout.get()).embedded().show(ui, &mut *shown.borrow_mut());
     });
     fixture.settle();
     (fixture, state, model)
@@ -192,4 +197,16 @@ fn another_page_ends_the_highlight() {
     let page = fixture.by_label("Tools").expect("the page-list row");
     fixture.click(&page).idle(3);
     assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"), "coming back to the page highlights nothing");
+}
+
+#[trial]
+fn a_pick_the_cards_show_starts_no_highlight_in_a_later_layout() {
+    let layout = Rc::new(Cell::new(PreferencesLayout::Cards));
+    let (mut fixture, state, _) = window_in(layout.clone());
+    state.borrow_mut().pick_result("tools", "snap");
+    fixture.idle(3);
+    layout.set(PreferencesLayout::Classic);
+    fixture.idle(3);
+    assert_eq!(state.borrow().selected, "tools");
+    assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"));
 }

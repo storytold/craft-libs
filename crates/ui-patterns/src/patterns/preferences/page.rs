@@ -216,6 +216,10 @@ impl<'a> PreferencesPage<'a> {
                 work.results = None;
             }
             let now = results::expire(cx, &mut work);
+            if !matches!(layout, PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter) {
+                // Only a page beside its list draws the highlight. A kept pick would start it once the layout changes.
+                work.located = None;
+            }
             let folder = env.folder();
             let mut out = BodyOut { now, ..BodyOut::default() };
             out.rows.describe = descriptions;
