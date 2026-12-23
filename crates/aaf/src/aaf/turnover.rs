@@ -6,7 +6,7 @@ use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
 use super::read::{DataKind, amplitude, compose_gain, data_kind, follows_gain, is_gain, markers_of, package_umid, stored_effect};
 use super::store::{self, Obj};
-use crate::model::{CMarker, Gain, units_to_ticks};
+use crate::model::{CMarker, Gain, MAX_TIME, units_to_ticks};
 use crate::{Error, Result};
 use craft_cfb::{CompoundFile, Limits};
 use craft_timeline::time::Tick;
@@ -246,10 +246,12 @@ impl Mix {
             }
             if self.keep && is_gain(item) {
                 let line = item.objs(pid::PARAMETERS).iter().any(|p| p.class == cls::VARYING_VALUE);
-                let gain = if self.recorded && line { None } else { amplitude(item, units_to_ticks(length(item)?, rate.0, rate.1)) };
+                let span = units_to_ticks(length(item)?, rate.0, rate.1);
+                let gain = if self.recorded && line { None } else { amplitude(item, span) };
                 match gain.and_then(usable) {
                     Some(gain) => {
-                        self.rough_gain |= !follows_gain(item);
+                        // A line longer than a time can be is squeezed into what can.
+                        self.rough_gain |= !follows_gain(item) || (line && span == MAX_TIME);
                         self.gains.push(gain);
                     }
                     None => self.lost_gain = true,
@@ -550,10 +552,12 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 let Some(next) = iter.peek().filter(|_| data_kind(t) == DataKind::Sound) else {
                     return Err(at(bad("Invalid audio transition placement")));
                 };
+                // What a dissolve before this clip took of it, also when that one became a hard cut.
+                let taken = i64::max(faded, head);
                 let (tail, head, effect) = mix.trims(t).map_err(&at)?;
                 let long = tail + head;
                 let fits = |item: &Obj, taken: i64| item.i64(pid::LENGTH).is_some_and(|n| long <= n.saturating_sub(taken));
-                let fits = options.mix && long > 0 && fits(raw, faded) && fits(next, 0);
+                let fits = options.mix && long > 0 && fits(raw, taken) && fits(next, 0);
                 mix.dissolve |= !options.mix || (long > 0 && !fits);
                 faded = if fits { long } else { 0 };
                 (tail, head, fits.then_some(effect))
@@ -662,6 +666,37 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gain_line_longer_than_a_time_can_be_is_named() {
+        use super::super::{ids::path, store::Value};
+        for (hours, rough) in [(78, false), (96, true)] {
+            let span = hours * 3_600i64;
+            let sized = |class| {
+                Obj::new(class)
+                    .with(pid::DATA_DEFINITION, Value::Weak(path::DATA_DEFS.to_vec(), pid::IDENTIFICATION, super::super::ids::ddef::SOUND.to_vec()))
+                    .data_prop(pid::LENGTH, span.to_le_bytes().to_vec())
+            };
+            let point = |time| {
+                Obj::new(cls::CONTROL_POINT)
+                    .data_prop(pid::CP_TIME, store::rational(time, 1))
+                    .data_prop(pid::CP_VALUE, super::super::write::indirect(def::TYPE_RATIONAL, &store::rational(1, time + 1)))
+            };
+            let line = Obj::new(cls::VARYING_VALUE)
+                .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec())
+                .with(pid::INTERPOLATION, Value::Weak(path::INTERPOLATION_DEFS.to_vec(), pid::IDENTIFICATION, def::INTERP_LINEAR.to_vec()))
+                .with(pid::POINT_LIST, Value::StrongVec(vec![point(0), point(1)]));
+            let group = sized(cls::OPERATION_GROUP)
+                .with(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, def::MONO_AUDIO_GAIN.to_vec()))
+                .with(pid::INPUT_SEGMENTS, Value::StrongVec(vec![sized(cls::SOURCE_CLIP)]))
+                .with(pid::PARAMETERS, Value::StrongVec(vec![line]));
+            let mut mix = Mix { keep: true, ..Mix::default() };
+            mix.dry(&group, Ratio(1, 1)).unwrap();
+            assert!(matches!(mix.gains[..], [Gain::Varying { .. }]));
+            assert_eq!(mix.rough_gain, rough, "{hours} hours");
+        }
+    }
+
     #[test]
     fn auxiliary_clock_order_does_not_select_the_session_clock() {
         use super::super::{ids::ddef, store::Value};

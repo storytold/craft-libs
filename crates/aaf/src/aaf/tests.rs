@@ -2017,6 +2017,7 @@ fn a_turnover_dissolve_too_long_for_its_clips_stays_a_hard_cut() {
     assert_eq!(fades(&[12, 3, 12], &[(6, 0)]), (vec![(false, false); 3], true), "longer than the clip after it");
     assert_eq!(fades(&[4, 12], &[(6, 6)]), (vec![(false, false); 2], true), "longer than the clip before it");
     assert_eq!(fades(&[12, 12, 12], &[(10, 5), (10, 5)]), (vec![(false, true), (true, false), (false, false)], true), "overlapping");
+    assert_eq!(fades(&[4, 10, 12], &[(6, 4), (8, 4)]), (vec![(false, false); 3], true), "running into what a hard cut took off the clip");
 }
 
 #[test]
