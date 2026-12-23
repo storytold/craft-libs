@@ -152,8 +152,10 @@ fn driver_papers(medias: &[PageMediaSize]) -> Vec<Paper<'_>> {
 /// The ways to put the driver's dialog on `paper`, in the order the seed tries them, each as the
 /// tickets it merges: the driver's own option for the paper's size, matched as the job's sheets
 /// are when it is printed, with the paper's orientation, when the driver lists one; then a
-/// custom size with it ([`ticket::dialog_paper_xml`]).
-fn dialog_paper(device: &PrinterDevice, paper: crate::DialogPaper) -> Result<Vec<Vec<PrintTicket>>, Error> {
+/// custom size with it ([`ticket::dialog_paper_xml`]). Each way comes with the namespace and
+/// name of the driver's option it merges, which [`ticket::seed_is_on`] may confirm the paper by;
+/// `None` for the custom size.
+fn dialog_paper(device: &PrinterDevice, paper: crate::DialogPaper) -> Result<Vec<PaperWay>, Error> {
     let invalid = || spool_error(format!("the paper to open the printer driver's settings on is not a size a printer takes: {paper:?}"));
     // Checked before matching: a NaN side would otherwise match on the other side alone.
     let orientation = ticket::dialog_paper_xml(paper, false).ok_or_else(invalid)?;
@@ -168,11 +170,16 @@ fn dialog_paper(device: &PrinterDevice, paper: crate::DialogPaper) -> Result<Vec
         .unwrap_or_default();
     let media = ticket::matching_paper(&driver_papers(&medias), paper.width, paper.height).and_then(|i| medias.get(i));
     let custom = vec![PrintTicket::from_xml(ticket::dialog_paper_xml(paper, true).ok_or_else(invalid)?)];
+    let option = media.and_then(paper_identity).map(|(namespace, name)| (namespace.to_owned(), name.to_owned()));
     Ok(match media {
-        Some(media) => vec![vec![media.clone().into(), PrintTicket::from_xml(orientation)], custom],
-        None => vec![custom],
+        Some(media) => vec![(vec![media.clone().into(), PrintTicket::from_xml(orientation)], option), (custom, None)],
+        None => vec![(custom, None)],
     })
 }
+
+/// A way to put the driver's dialog on a paper ([`dialog_paper`]): the tickets it merges, and the
+/// namespace and name of the driver's option among them.
+type PaperWay = (Vec<PrintTicket>, Option<(String, String)>);
 
 fn resolve_paper_form<'a>(
     medias: &'a [PageMediaSize],
@@ -418,7 +425,7 @@ pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::Dialo
     let options = ticket::dialog_xml(job, grey)?;
     let unreadable = |e: &dyn std::fmt::Display| spool_error(format!("the printer driver's settings could not be read: {e}"));
     // The DEVMODE to open the dialog on, and whether the merged ticket is on `requested`.
-    let seed = |chosen: Option<PrintTicket>, paper: Vec<PrintTicket>| -> Result<(rgb::DevMode, bool), Error> {
+    let seed = |chosen: Option<PrintTicket>, paper: Vec<PrintTicket>, option: Option<(&str, &str)>| -> Result<(rgb::DevMode, bool), Error> {
         let _provider = print_ticket_provider();
         let seed = {
             let mut builder = PrintTicketBuilder::new(&device).map_err(|e| unreadable(&e))?;
@@ -427,7 +434,8 @@ pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::Dialo
             }
             builder.build().map_err(|e| unreadable(&e))?
         };
-        let on_paper = requested.is_some_and(|requested| std::str::from_utf8(seed.get_xml()).is_ok_and(|xml| ticket::seed_is_on(xml, requested)));
+        let on_paper =
+            requested.is_some_and(|requested| std::str::from_utf8(seed.get_xml()).is_ok_and(|xml| ticket::seed_is_on(xml, requested, option)));
         let bytes = seed.to_dev_mode(&device).map_err(|e| unreadable(&e))?;
         let whole = crate::whole_dev_mode(bytes).ok_or_else(|| unreadable(&"the driver's settings are shorter than they say"))?;
         let dev_mode = rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))?;
@@ -449,7 +457,8 @@ pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::Dialo
         .filter(|&(earlier, _)| !earlier || chosen.is_some());
     let mut failed = None;
     for (earlier, on) in attempts {
-        match seed(chosen.clone().filter(|_| earlier), on.cloned().unwrap_or_default()) {
+        let (tickets, option) = on.map_or((Vec::new(), None), |(tickets, option)| (tickets.clone(), option.as_ref()));
+        match seed(chosen.clone().filter(|_| earlier), tickets, option.map(|(namespace, name)| (namespace.as_str(), name.as_str()))) {
             Ok((_, false)) if on.is_some() => {
                 failed = Some(unreadable(&"the driver put another paper in place of the one to open on"));
             }

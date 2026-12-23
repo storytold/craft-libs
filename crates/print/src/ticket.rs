@@ -257,7 +257,7 @@ pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
 /// size no printer takes.
 #[cfg(any(windows, test))]
 pub(crate) fn dialog_paper_xml(paper: crate::DialogPaper, custom_size: bool) -> Option<String> {
-    let (a, b) = (micrometres(paper.width)?, micrometres(paper.height)?);
+    let (a, b) = (dialog_side(paper.width)?, dialog_side(paper.height)?);
     let (width, height) = (a.min(b), a.max(b));
     let orientation = if paper.landscape { "Landscape" } else { "Portrait" };
     let size = if custom_size {
@@ -279,6 +279,13 @@ pub(crate) fn dialog_paper_xml(paper: crate::DialogPaper, custom_size: bool) -> 
  <psf:Feature name="psk:PageOrientation"><psf:Option name="psk:{orientation}"/></psf:Feature>
 </psf:PrintTicket>"#
     ))
+}
+
+/// A side of the paper the dialog opens on in micrometres, as [`micrometres`] gives it; `None`
+/// also for a side so short it rounds to no micrometre at all (0.001 pt), which no paper has.
+#[cfg(any(windows, test))]
+fn dialog_side(points: f64) -> Option<u32> {
+    micrometres(points).filter(|side| *side > 0)
 }
 
 /// The tickets the driver dialog's seed merges over the driver's default, in order, each over
@@ -542,10 +549,23 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
 /// orientation, checked as [`verify_ticket`] checks a job's. Windows may put another paper in
 /// place of the one merged and still report success (`S_PT_CONFLICT_RESOLVED`), so the seed
 /// tries its next way to the paper instead of opening the dialog on that one.
+///
+/// A job's check takes the side a driver left out from the paper asked for (storytold/craft-libs#7230);
+/// a seed doesn't, as an A4 the driver put in place of an A3 shares its 297 mm side with it. The
+/// seed holds both sides, or `option`, the driver's own option for the paper that it merged
+/// (namespace and name), is the one it is still on.
 #[cfg(any(windows, test))]
-pub(crate) fn seed_is_on(xml: &str, paper: crate::DialogPaper) -> bool {
-    let (Some(width), Some(height)) = (micrometres(paper.width), micrometres(paper.height)) else { return false };
-    crate::xml::parse(xml).is_ok_and(|document| verify_paper(&document, Some((width, height)), paper.landscape).is_ok())
+pub(crate) fn seed_is_on(xml: &str, paper: crate::DialogPaper, option: Option<(&str, &str)>) -> bool {
+    let (Some(width), Some(height)) = (dialog_side(paper.width), dialog_side(paper.height)) else { return false };
+    let Ok(document) = crate::xml::parse(xml) else { return false };
+    let confirmed = feature(&document, "PageMediaSize").is_some_and(|media| {
+        let side = |name: &str| integer(&document, media, "ScoredProperty", name).is_some_and(|side| side > 0);
+        (side("MediaSizeWidth") && side("MediaSizeHeight"))
+            || option.is_some_and(|(namespace, name)| {
+                media.children().find(|n| n.has_tag_name((NS_PSF, "Option"))).is_some_and(|n| named_in(n, namespace, name))
+            })
+    });
+    confirmed && verify_paper(&document, Some((width, height)), paper.landscape).is_ok()
 }
 
 /// The top-level Print Schema feature of this keyword name.
