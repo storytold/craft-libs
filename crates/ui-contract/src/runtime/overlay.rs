@@ -203,6 +203,8 @@ pub struct OpenEntry {
     /// A popup that stands among the floating windows (`Overlay::among_windows`, a dock column's flyout): left to
     /// egui's area order with them, so the last of them opened or pressed is on top.
     pub(crate) among_windows: bool,
+    /// The layer can also show in a window above the palettes (`windows::lift_layer`).
+    pub(crate) liftable: bool,
 }
 
 /// A replay moves the entry's screen rects with its record; the rest stays.
@@ -259,6 +261,7 @@ impl OpenEntry {
             place: None,
             dialog: None,
             among_windows: false,
+            liftable: false,
         }
     }
 
@@ -563,14 +566,41 @@ pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
     })
 }
 
-/// The popups and modals the running pass has shown, for the end of the pass: whether a modal is among them, and the id
-/// and screen rect of each popup.
-pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<(Id, Rect)>) {
+/// The modals and popups a pass has shown, each with its id and screen rect.
+pub(crate) struct ModalsAndPopups {
+    /// A modal that can show in no window above the palettes has no rect.
+    pub modals: Vec<(Id, Option<Rect>)>,
+    pub popups: Vec<(Id, Rect)>,
+}
+
+/// The modals and popups the running pass has shown, for the end of the pass.
+pub(crate) fn modals_and_popups(ctx: &Context) -> ModalsAndPopups {
     with_pass(ctx, |pass| {
         let live = || pass.current.iter().filter(|entry| !entry.exiting);
-        let modal = live().any(|entry| entry.rank.is_modal());
-        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect)).collect())
+        let modals = live().filter(|entry| entry.rank.is_modal()).map(|entry| (entry.id, entry.liftable.then_some(entry.rect)));
+        let popups = live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect));
+        ModalsAndPopups { modals: modals.collect(), popups: popups.collect() }
     })
+}
+
+/// The parts of the layers over the running viewport's modals that those modals do not cover, with the layers' ids, for
+/// the end of the pass. Only layers that show in no window above the palettes count: a floating layer or a toast.
+pub(crate) fn beside_modals(ctx: &Context) -> Vec<(Id, Rect)> {
+    let layers: Vec<(Id, Rect)> = with_pass(ctx, |pass| {
+        let inline = pass.current.iter().filter(|entry| !entry.exiting && !entry.window && !entry.liftable && !entry.rank.is_modal());
+        inline.map(|entry| (entry.id, entry.rect)).collect()
+    });
+    let mut parts = Vec::new();
+    for (id, rect) in layers {
+        let below = modals_below(ctx, id);
+        if below.is_empty() {
+            continue;
+        }
+        let covers: Vec<Rect> =
+            with_pass(ctx, |pass| pass.current.iter().filter(|entry| below.contains(&entry.id)).map(|entry| entry.rect).collect());
+        parts.extend(areas::parts_outside(rect, &covers).into_iter().map(|part| (id, part)));
+    }
+    parts
 }
 
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
@@ -1556,6 +1586,20 @@ pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
     let Some(floor) = at(layer) else { return false };
     with_pass(ctx, |pass| {
         pass.last.iter().any(|entry| entry.blocks_window() && !entry.exiting && entry.id != layer && at(entry.id).is_some_and(|shown| shown > floor))
+    })
+}
+
+/// The modal layers over the whole running viewport that stand below the layer `layer` there, as of the last pass. A
+/// layer that first shows in this pass stands above them all.
+pub(crate) fn modals_below(ctx: &Context, layer: Id) -> Vec<Id> {
+    let viewport = pass::current_viewport(ctx);
+    let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
+    let at = |id: Id| stack.iter().position(|shown| *shown == id);
+    let ceiling = at(layer).unwrap_or(stack.len());
+    with_pass(ctx, |pass| {
+        let below =
+            |entry: &&OpenEntry| entry.blocks_window() && !entry.exiting && entry.id != layer && at(entry.id).is_some_and(|shown| shown < ceiling);
+        pass.last.iter().filter(below).map(|entry| entry.id).collect()
     })
 }
 

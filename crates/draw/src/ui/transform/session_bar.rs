@@ -109,6 +109,7 @@ pub struct TransformBar<'a, W> {
     size_units: Option<&'a [Entry<UnitKind>]>,
     unavailable: &'a [Interpolation],
     warp_greyed: bool,
+    position_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl<'a, W: TransformWarp> TransformBar<'a, W> {
@@ -127,6 +128,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             size_units: None,
             unavailable: &[],
             warp_greyed: false,
+            position_decimals: None,
         }
     }
 
@@ -158,6 +160,12 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     /// The units of X and Y, which also give the document's resolution for lengths in W and H.
     pub fn units(mut self, x: RulerText, y: RulerText) -> Self {
         self.units = (x, y);
+        self
+    }
+
+    /// The most decimals X and Y show for their unit ([`TransformFields::position_decimals`]).
+    pub fn position_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.position_decimals = Some(rule);
         self
     }
 
@@ -198,6 +206,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             size_units,
             unavailable,
             warp_greyed,
+            position_decimals,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
@@ -237,6 +246,9 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .reference_toggle(Bind::given(session.reference_point()));
                 if let Some(entries) = &entries {
                     fields = fields.size_units(entries);
+                }
+                if let Some(rule) = position_decimals {
+                    fields = fields.position_decimals(rule);
                 }
                 Self::fields(ui, fields, &mut edits, &mut next, &mut unit_picked);
                 if let Some(slot) = after_fields.as_mut() {

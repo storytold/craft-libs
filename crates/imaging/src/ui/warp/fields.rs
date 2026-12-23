@@ -234,7 +234,7 @@ pub struct WarpFieldsOutput {
 /// - In order: "Split" and three toggle buttons (Crosswise, Vertically, Horizontally; the armed
 ///   one pressed, a press on it disarms), a divider, "Grid" and a select (Custom…, a separator,
 ///   then Default, 3 x 3, 4 x 4, 5 x 5), a divider, "Warp" and the style select, the orientation
-///   toggle (pressed when vertical), and Bend, H, V number fields (−100 to 100 %). Picking
+///   toggle (pressed when vertical), and Bend, H, V number fields (−100 to 100 %, to one decimal). Picking
 ///   Custom… reports [`CustomGrid`](WarpFieldsEdit::CustomGrid) so the app opens its Custom Grid
 ///   Size dialog.
 /// - [`on_type`](Self::on_type): Split is not drawn, Grid draws disabled, the styles with no
@@ -344,7 +344,8 @@ impl<'a> WarpFields<'a> {
                         let field = NumberField::new(name.clone(), Bind::given(Some(value)))
                             .range(DISTORTION_RANGE)
                             .unit_kind(UnitKind::Percent)
-                            .fixed_decimals(0)
+                            .fixed_decimals(1)
+                            .commit_decimals(1)
                             .show(ui);
                         for event in field.edit.events.iter().cloned() {
                             edits.push(edit(event.map(|typed| typed.unwrap_or(value))));
