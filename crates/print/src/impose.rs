@@ -136,7 +136,7 @@ impl Grid {
 }
 
 fn count(avail: f64, cell: f64, gap: f64) -> usize {
-    if avail + TOL < cell {
+    if avail <= 0.0 || avail + TOL < cell {
         return 0;
     }
     let n = ((avail - cell + TOL) / (cell + gap)).floor();
@@ -291,6 +291,14 @@ pub(crate) mod tests {
         // A tie stays upright.
         s.rotation = Rotation::Auto;
         assert!(!grid(&s, mm(100.0, 100.0)).unwrap().rotated);
+    }
+
+    #[trial]
+    fn margins_that_consume_the_sheet_leave_no_room() {
+        let s = spec(Size::new(100.0, 100.0));
+        let tiny = Size::new(0.000_000_5, 10.0);
+        assert_eq!(grid(&Spec { margins: [0.0, 0.0, 50.0, 50.0], ..s }, tiny), Err(ImposeError::NoFit));
+        assert_eq!(grid(&Spec { margins: [50.0, 50.0, 0.0, 0.0], ..s }, tiny), Err(ImposeError::NoFit));
     }
 
     #[trial]
