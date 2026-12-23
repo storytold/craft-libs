@@ -110,8 +110,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     let (standing, owned, builder_owner) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
-        // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open.
-        let popup = record.opener.is_some() && !record.lifted;
+        // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open, and
+        // the window of a lifted modal can take or lose the topmost level.
+        let popup = record.opener.is_some();
         let stays = record.owned && spec.kind != WindowKind::Document && !popup;
         record.owned = stays || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
@@ -357,7 +358,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let before = record.in_front_since;
         record.in_front_since = match before {
             _ if hidden || waiting_to_reveal => None,
-            Some(since) if !reveal && !leveled => Some(since),
+            // A window the backend replaced in this pass opened anew.
+            Some(since) if !reveal && !leveled && !recreated => Some(since),
             _ => Some(frame),
         };
         before.is_none() && record.in_front_since.is_some()
@@ -585,9 +587,10 @@ pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::F
     facts.filter(|_| recreated).map(|facts| (facts.maximized, facts.fullscreen))
 }
 
-/// Whether a palette or an owned Windows tool follows the visibility rules for OS owners.
+/// Whether a palette or an owned Windows tool follows the visibility rules for OS owners. A lifted layer's window
+/// follows its own.
 fn follows_os_owner(record: &Record) -> bool {
-    record.level == Some(WindowLevel::Palette) || (record.kind == Some(WindowKind::Tool) && record.has_os_owner)
+    !record.lifted && (record.level == Some(WindowLevel::Palette) || (record.kind == Some(WindowKind::Tool) && record.has_os_owner))
 }
 
 /// Every window that `viewport` hangs from through OS owners and popup openers, with a flag for windows reached
@@ -650,9 +653,8 @@ fn stays_behind_modals(ctx: &Context, viewport: ViewportId) -> Vec<(ViewportId, 
 /// Whether a Windows palette or owned tool without a modal of its own hides because an opener or OS owner is minimized.
 /// Windows manages minimization for dialogs, and lifted layers follow their own visibility rules.
 fn hides_with_minimized_owner(ctx: &Context, viewport: ViewportId) -> bool {
-    let follows_owner = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
-        follows_os_owner(record) && record.kind != Some(WindowKind::Dialog) && !record.lifted
-    });
+    let follows_owner =
+        PerViewport::<Record>::with_existing(ctx, viewport, |record| follows_os_owner(record) && record.kind != Some(WindowKind::Dialog));
     if follows_owner != Some(true) || crate::runtime::overlay::app_modal_among(ctx, vec![viewport]).is_some() {
         return false;
     }

@@ -30,7 +30,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
 - On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
-  input. A dialog over a palette shows in front of it.
+  input. A dialog over a palette shows in front of it, in a window that the dialog's own window owns, so a system dialog
+  opened from the dialog comes in front of both.
 - On Windows the system does not move or resize a palette that a dialog in another window blocks, where the window's hit
   test uses the app's drag areas (`WindowHost::install_hit_sink`).
 - The palette still hides while such a dialog fades in over it or the app is inactive, for a dialog that fills its

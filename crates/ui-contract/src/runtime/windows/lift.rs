@@ -4,7 +4,7 @@
 //! at the place it has on the desktop. The pointer events that window gets go back to the layer's own window.
 
 use super::host::desktop_scale_of;
-use super::native::{WindowAction, act};
+use super::native::{WindowAction, act, stands_on_top};
 use super::shell::{base_shell, os_of};
 use super::viewport::{ViewportOpen, os_owners, show_viewport, stands_above_layers, take_close_request, yield_to_inline_popup};
 use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
@@ -573,7 +573,12 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // already leaving the focus alone. Where the OS window is not found then, a press can activate it, and the owner
     // takes the focus back below.
     let late = os_of(ctx) != Os::Mac;
-    let spec = WindowSpec::popup().takes_focus(false).passes_pointer(!open.takes_pointer).shown_after_first_paint(late);
+    // A modal's window belongs to the owner as the palettes under it do, and stands among the ordinary windows. A system
+    // dialog that opens from the modal comes in front of it, also one that holds up the app's frames while it is open.
+    // Over a topmost owner the window is topmost without belonging to it: Windows would take the owner's level away
+    // along with the window's when the window comes in front again.
+    let owned = open.modal && !stands_on_top(ctx, owner);
+    let spec = WindowSpec::popup().takes_focus(false).passes_pointer(!open.takes_pointer).shown_after_first_paint(late).owned(owned);
     // The title is never shown; the platform layer finds the OS window by it.
     let title = format!("layer {:x}", id.value());
     let place = on_desktop(open.rect.translate(origin), ratio);
@@ -592,6 +597,8 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         app_modal: false,
     };
     let pointed = cursor::for_lift(ctx);
+    let own_since = || PerViewport::<Record>::with(ctx, window, |record| record.in_front_since);
+    let stood_since = own_since();
     show_viewport(ctx, &mount, |ui| {
         areas::paint_shapes(ui.ctx(), shapes.clone());
         cursor::request(ui.ctx(), Cursor::System(pointed), CursorPriority::Part);
@@ -605,10 +612,20 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let outer: Vec<ViewportId> =
         shared(ctx, |shared| shared.lifts.shown.iter().filter(|lift| beneath(&shared.lifts, lift)).map(|lift| lift.window).collect());
     let shown = below_palettes.filter(|palette| palette.shown).map(|palette| palette.window);
-    let since = |window: ViewportId| PerViewport::<Record>::with(ctx, window, |record| record.in_front_since);
+    let others = if open.modal { others_under_modal(ctx, owner) } else { Vec::new() };
+    // A press or the focus brings an ordinary window in front of the others at that level, a modal's window included.
+    let since = |window: ViewportId| {
+        PerViewport::<Record>::with(ctx, window, |record| {
+            let forward = record.came_forward.filter(|_| open.modal);
+            record.in_front_since.map(|since| forward.map_or(since, |forward| since.max(forward)))
+        })
+    };
     let in_front = |window: &ViewportId| since(*window).is_some_and(|since| since < frame);
-    let (below, coming): (Vec<ViewportId>, Vec<ViewportId>) = shown.chain(outer).partition(in_front);
+    let (below, coming): (Vec<ViewportId>, Vec<ViewportId>) = shown.chain(others).chain(outer).partition(in_front);
     let after = since(window).is_some_and(|own| below.iter().any(|beneath| since(*beneath).is_some_and(|since| since >= own)));
+    // Windows does not always show a new ordinary window in front, so a modal's comes in front of the windows beneath
+    // it once more when it shows and when the backend replaces it.
+    let appears = open.modal && !below.is_empty() && own_since() == Some(frame) && stood_since != Some(frame);
     if !coming.is_empty() {
         raw_input::request_repaint_of(ctx, owner);
     }
@@ -622,7 +639,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         match shared.lifts.shown.iter_mut().find(|lift| lift.window == window) {
             Some(lift) => {
                 // A window beneath that came in front in the frame this one did, or after it, may stand above it.
-                let covered = after || below.iter().any(|window| !lift.below.contains(window));
+                let covered = after || appears || below.iter().any(|window| !lift.below.contains(window));
                 (lift.rect, lift.ratio, lift.frame, lift.below) = (open.rect, ratio, frame, below);
                 Some((false, covered))
             }
@@ -642,7 +659,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
                     hovered_files: Vec::new(),
                     modal: open.modal.then(|| (open.layer, Kept::default())),
                 });
-                Some((true, false))
+                Some((true, appears))
             }
         }
     });
@@ -651,8 +668,11 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         areas::clip_layer_out(ctx, open.layer, open.rect);
     }
     if covered && !PerViewport::<Record>::with(ctx, window, |record| record.lowered) {
-        viewports::restack(ctx, window);
-        PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
+        let level = PerViewport::<Record>::with(ctx, window, |record| {
+            record.in_front_since = Some(frame);
+            record.stood_at.unwrap_or(egui::WindowLevel::AlwaysOnTop)
+        });
+        viewports::restack(ctx, window, level);
         // A lift above this one whose body ran earlier in the pass comes in front of it in the next frame.
         raw_input::request_repaint_of(ctx, owner);
     }
@@ -705,6 +725,22 @@ fn palettes_beside(ctx: &Context, owner: ViewportId) -> Vec<PaletteAt> {
         })
     };
     viewports::reported(ctx).into_iter().filter(|(window, _)| *window != owner).filter_map(covering).collect()
+}
+
+/// The shown windows other than palettes that a modal of `owner` goes above among the ordinary windows: those `owner`
+/// owns on Windows, such as a modeless dialog or a palette's popup, and the windows of its lifted layers under the
+/// modal. One that stands above the owner's layers is left out.
+fn others_under_modal(ctx: &Context, owner: ViewportId) -> Vec<ViewportId> {
+    let beside = |window: ViewportId| {
+        let (shown, palette, lifted, under) = PerViewport::<Record>::with_existing(ctx, window, |record| {
+            let palette = record.level == Some(WindowLevel::Palette) && record.opener.is_none();
+            let under = record.under_modal && record.opener == Some(owner);
+            (!record.is_hidden() && !record.awaiting_first_paint, palette, record.lifted, under)
+        })
+        .unwrap_or_default();
+        shown && !palette && if lifted { under } else { os_owners(ctx, window).contains(&owner) && !stands_above_layers(ctx, window, owner) }
+    };
+    viewports::reported(ctx).into_iter().map(|(window, _)| window).filter(|window| beside(*window)).collect()
 }
 
 /// Whether the layer `id` of the running viewport, whose body ran in this pass, shows above the palettes, or only waits to

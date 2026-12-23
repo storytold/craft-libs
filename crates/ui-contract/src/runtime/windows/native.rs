@@ -124,7 +124,10 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
     match action {
         WindowAction::Close => viewports::close(ctx, viewport),
         WindowAction::Focus => viewports::raise(ctx, viewport),
-        WindowAction::Raise => viewports::raise_above(ctx, viewport, standing(ctx, viewport, level_of(ctx, viewport)).level),
+        WindowAction::Raise => {
+            viewports::raise_above(ctx, viewport, standing(ctx, viewport, level_of(ctx, viewport)).level);
+            super::note_came_forward(ctx, viewport);
+        }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),
         WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(window.state != WindowState::Maximized)),
         WindowAction::ToggleFullscreen => set_fullscreen(ctx, viewport, window.state != WindowState::Fullscreen),
@@ -205,6 +208,11 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
 /// The level `viewport`'s window was opened with or last set to.
 fn level_of(ctx: &Context, viewport: ViewportId) -> WindowLevel {
     PerViewport::<Record>::with(ctx, viewport, |record| record.level.unwrap_or_default())
+}
+
+/// Whether `viewport`'s window stands above every ordinary window in the app's current state.
+pub(super) fn stands_on_top(ctx: &Context, viewport: ViewportId) -> bool {
+    standing(ctx, viewport, level_of(ctx, viewport)).level == egui::WindowLevel::AlwaysOnTop
 }
 
 /// How `viewport`'s window at `level` stands given its OS ownership and the app's current state.

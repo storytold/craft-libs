@@ -248,6 +248,11 @@ pub(crate) struct Record {
     /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
     /// level. `None` while the window is hidden.
     in_front_since: Option<u64>,
+    /// The root frame in which a press, the focus or the app last brought the window in front of the others at its level
+    /// ([`note_came_forward`]).
+    came_forward: Option<u64>,
+    /// Whether the window reported the focus in its last pass.
+    focus_in_pass: Option<bool>,
     /// The root frame in which a palette without an opener became shown by the app's state.
     palette_shown_since: Option<u64>,
     /// The root frame since which only a popup of the root window over the window hides it: it shows again once the
@@ -931,6 +936,13 @@ pub(crate) fn begin(ctx: &Context) {
     }
     let gained_focus = facts.focused && had_focus_before == Some(false);
     let dropped_press = overlay::take_dropped_press(ctx, viewport);
+    // The focus as the window's own passes report it: the root's listing of it, which also goes into its facts, can be a
+    // frame old. A second press can come before the focus that the first one took is seen to go back.
+    let focus = facts.focus_reported;
+    let had_focus = PerViewport::<Record>::with(ctx, viewport, |record| record.focus_in_pass.replace(focus));
+    if dropped_press || (focus && had_focus == Some(false)) {
+        note_came_forward(ctx, viewport);
+    }
     if (dropped_press || gained_focus)
         && let Some(modal) = blocking_modal(ctx)
     {
@@ -939,6 +951,13 @@ pub(crate) fn begin(ctx: &Context) {
         }
         act(ctx, modal, WindowAction::Focus);
     }
+}
+
+/// Records that a press, the focus or the app brought `viewport`'s window in front of the others at its level in this
+/// root frame.
+fn note_came_forward(ctx: &Context, viewport: ViewportId) {
+    let frame = pass::root_frame_nr(ctx);
+    PerViewport::<Record>::with(ctx, viewport, |record| record.came_forward = Some(frame));
 }
 
 /// The window whose app-modal layer blocks the running viewport ([`overlay::modal_viewport`]).
