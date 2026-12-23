@@ -752,7 +752,11 @@ impl Codec for NumberCodec {
         };
         let shown = trimmed.replace('.', &self.reader.decimal_separator().to_string());
         let zero = trimmed.bytes().all(|byte| matches!(byte, b'0' | b'.'));
-        let signed = !trimmed.starts_with('-') && !zero && trimmed.parse::<f64>().is_ok_and(|written| self.signs(written));
+        // Without a threshold every text that is not negative or zero is signed, as before `plus_from` ("+NaN" too).
+        let signed = self.plus
+            && !trimmed.starts_with('-')
+            && !zero
+            && (self.plus_from.is_none() || trimmed.parse::<f64>().is_ok_and(|written| self.signs(written)));
         if signed { format!("+{shown}") } else { shown }
     }
 
@@ -987,6 +991,10 @@ mod tests {
         assert!(angle.parse("+", &Some(1.0)).is_err(), "a lone plus is no number");
         let plain = NumberCodec::new(Reader::new(), 2);
         assert_eq!(plain.parse("+2", &Some(10.0)).ok(), Some(Some(12.0)), "a plain field's leading plus still adds to the start");
+        // Without a threshold the sign rule is the one from before `plus_from`, non-finite values included.
+        let signed = NumberCodec::new(Reader::new(), 2).explicit_plus();
+        assert_eq!((signed.format(&Some(f64::NAN)), signed.format(&Some(f64::INFINITY))), ("+NaN".to_owned(), "+inf".to_owned()));
+        assert_eq!(NumberCodec::new(Reader::new(), 2).plus_from(1.0).format(&Some(f64::NAN)), "NaN", "a NaN is not at least the threshold");
     }
 
     #[test]
