@@ -103,6 +103,10 @@ fn rows(alt_wheel: AltWheel) -> Rig {
 }
 
 fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_action: bool) -> Rig {
+    stack_rows(alt_wheel, name, least, leading_action, None)
+}
+
+fn stack_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_action: bool, preview: Option<Rc<Cell<TrackId>>>) -> Rig {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let rerun = Rc::new(Cell::new(false));
     let view = RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
@@ -110,11 +114,13 @@ fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_acti
     let mut fixture = Fixture::new(move |ui| {
         let sizes = TrackSizes::of(&Env::of(ui).tokens);
         let tall = sizes.least * TALL_LINES;
-        let tracks = [musical(BASS, name, tall, false), musical(DRUMS, "Drums", tall, true), musical(KEYS, "Keys", sizes.least, true)];
+        let tracks = [musical(BASS, name, tall, false), musical(DRUMS, "Drums", tall, preview.is_none()), musical(KEYS, "Keys", sizes.least, true)];
         let header = HeaderColumns::measure(ui, &tracks, None, least).for_tracks(&tracks);
         let header = if leading_action { header.first_action_at_start() } else { header };
         let words = Env::of(ui).words::<TimelineWords>();
         let mut view = view.borrow_mut();
+        let mut grid = craft_timeline::SnapTargets::new();
+        grid.grid(std::sync::Arc::new(super::track_groups::Seconds));
         let held = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(END_SECONDS))
             .header_extent(header.extent())
             .alt_wheel(alt_wheel)
@@ -123,7 +129,7 @@ fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_acti
                 // Bass holds one clip under a value line drawn by hand, whose surface covers the clip.
                 let clips = [ClipInfo {
                     id: CLIP,
-                    track: BASS,
+                    track: preview.as_ref().map_or(BASS, |track| track.get()),
                     range: TimeRange::from_bounds(Tick::from_seconds_f64(1.0), Tick::from_seconds_f64(5.0)),
                     name: CLIP_NAME,
                     enabled: true,
@@ -134,9 +140,12 @@ fn header_rows(alt_wheel: AltWheel, name: &'static str, least: f32, leading_acti
                 TrackStack::new("Tracks", &header, &words).tracks(&tracks).show_items(ui, &source, &mut |key, icx| {
                     let at = tracks.iter().position(|track| track.id == *key).unwrap_or(0);
                     // Keyed as the panel keys its rows, so the row's parts carry `<track key>.<part>` keys.
-                    let clips = if *key == BASS { &clips[..] } else { &[] };
-                    let lane = ClipLane::new(clips).track(*key).tool(TimelineTool::Selection).line_tool(ValueTool::Draw).lines(&line, None);
-                    TrackRow::new(&tracks[at], icx.cells().to_vec(), lane, false, false).automation_key(format!("track.{}", tracks[at].name))
+                    let clips = if *key == clips[0].track { &clips[..] } else { &[] };
+                    let lane = ClipLane::new(clips).track(*key).tool(TimelineTool::Selection);
+                    let lane = if preview.is_some() { lane.snap(Some(&grid)) } else { lane.line_tool(ValueTool::Draw).lines(&line, None) };
+                    TrackRow::new(&tracks[at], icx.cells().to_vec(), lane, false, false)
+                        .live_moves(preview.is_some())
+                        .automation_key(format!("track.{}", tracks[at].name))
                 })
             });
         if let Some(out) = held.inner {
@@ -480,4 +489,81 @@ fn a_leading_track_menu_leaves_the_arm_switch_and_lane_in_place() {
         assert!(split.seen.borrow().events.iter().any(|(id, event)| *id == track && matches!(event.action, Some((MORE, _, false)))));
     }
     assert!(split.in_row(MORE_LABEL, split.row(KEYS)).is_none());
+}
+
+/// Even a purely vertical drag remains one gesture on the source row when the host previews
+/// its clip on another row. Only the destination has an accessible clip during that preview.
+#[trial]
+fn a_live_move_keeps_the_source_press_while_its_clip_is_on_another_row() {
+    let preview = Rc::new(Cell::new(BASS));
+    let mut rig = stack_rows(AltWheel::Zoom, "Bass", HEADER_LEAST, false, Some(preview.clone()));
+    let from = rig.fixture.by_label(CLIP_NAME).expect("the clip").center();
+    let mut to = from;
+    to.y = rig.row(DRUMS).center().y;
+    rig.fixture.drag_hold_at(from, to - from);
+    let gesture = rig
+        .seen
+        .borrow()
+        .events
+        .iter()
+        .filter(|(track, _)| *track == BASS)
+        .flat_map(|(_, row)| row.clip.iter())
+        .find_map(EditEvent::id)
+        .expect("a move began");
+    rig.clear();
+    preview.set(DRUMS);
+    to.y = rig.row(KEYS).center().y;
+    rig.fixture.frame(vec![moved(to)]);
+    assert!(rig.in_row(CLIP_NAME, rig.row(BASS)).is_none());
+    assert!(rig.in_row(CLIP_NAME, rig.row(DRUMS)).is_some());
+    assert!(rig.seen.borrow().events.iter().any(|(track, row)| *track == BASS
+        && row.pointer.is_some_and(|at| (at.y - to.y).abs() < SLACK)
+        && row.clip.iter().any(|step| matches!(step, EditEvent::Update {id, ..} if *id == gesture))));
+    rig.clear();
+    rig.fixture.release_at(to);
+    assert!(
+        rig.seen
+            .borrow()
+            .events
+            .iter()
+            .any(|(track, row)| *track == BASS && row.clip.iter().any(|step| matches!(step, EditEvent::Commit {id, ..} if *id == gesture)))
+    );
+}
+
+/// The first diagonal motion and button-up can each be the only sample at a new time and track.
+#[trial]
+fn a_live_move_uses_the_horizontal_motion_at_drag_start_and_release() {
+    use craft_timeline::ClipEdit;
+    use craft_ui::testing::pointer::press;
+
+    let preview = Rc::new(Cell::new(BASS));
+    let mut rig = stack_rows(AltWheel::Zoom, "Bass", HEADER_LEAST, false, Some(preview.clone()));
+    let from = rig.fixture.by_label(CLIP_NAME).expect("the clip").center();
+    // Just past halfway to the next second, but less than half a frame past it.
+    // Rounding to a frame first would send the pointer back to the previous cell.
+    let to = Pos2::new(from.x + POINTS_PER_SECOND as f32 * 0.51, rig.row(DRUMS).center().y);
+    rig.fixture.frame(vec![moved(from)]).frame(vec![press(from)]).frame(vec![moved(to)]);
+    let first = rig
+        .seen
+        .borrow()
+        .events
+        .iter()
+        .flat_map(|(_, row)| row.clip.iter())
+        .find_map(|step| match step {
+            EditEvent::Update { value: ClipEdit::Move { delta, .. }, .. } => Some(*delta),
+            _ => None,
+        })
+        .expect("the first held position");
+    assert!(first > Tick::ZERO);
+    rig.clear();
+    preview.set(DRUMS);
+    rig.fixture.release_at(to + vec2(POINTS_PER_SECOND as f32, 0.0));
+    assert!(
+        rig.seen
+            .borrow()
+            .events
+            .iter()
+            .flat_map(|(_, row)| row.clip.iter())
+            .any(|step| matches!(step, EditEvent::Commit { after: ClipEdit::Move { delta, .. }, .. } if *delta > first))
+    );
 }

@@ -54,6 +54,21 @@ fn actions_panel_include_cells(ui: &mut Ui, _data: &mut StoryData) -> StoryOutpu
     ActionsPanel::new(&mut state, &list).host(&FakeActionsHost::default()).step_cells(StepCells::Include).show(ui).into()
 }
 
+/// The group dialog variant: action and set rows with a dialog cell, on, mixed and off, and a step without one.
+#[story(ActionsPanel<'static>, covers = [], drive = Drive::Never)]
+fn actions_panel_group_dialog_cells(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let mut blur = action("Blur", Some("Effects"), &["blur", "deselect", "mask"]);
+    blur.dialogs.insert(0);
+    let mut glow = action("Glow", Some("Effects"), &["glow"]);
+    glow.dialogs.insert(0);
+    let list = list_of(vec![blur, glow, action("Levels", Some("Basics"), &["levels", "curves"])]);
+    let mut state = ActionsPanelState::default();
+    state.expanded.insert("Blur".to_owned());
+    let mut host = FakeActionsHost::default();
+    host.without_dialog.insert((0, 1));
+    ActionsPanel::new(&mut state, &list).host(&host).step_cells(StepCells::IncludeAndGroupDialog).show(ui).into()
+}
+
 /// A range of three sets selected, as a Shift-click from the first to the last leaves it.
 #[story(ActionsPanel<'static>, covers = [], drive = Drive::Never)]
 fn actions_panel_set_range(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {

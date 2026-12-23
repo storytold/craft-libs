@@ -579,7 +579,7 @@ font-features = ["dep:craft-font-features"]
 
 font-info = ["dep:craft-font-info"]
 
-font-manager = ["dep:craft-font-manager"]
+font-manager = ["dep:craft-font-manager", "font-cmap"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-marks = ["dep:craft-font-marks"]
@@ -1157,6 +1157,7 @@ webp-vp8 = ["webp", "craft-webp/vp8"]
 
 window = ["dep:craft-window"]
 window-appkit = ["window", "craft-window/appkit"]
+window-wayland = ["window", "craft-window/wayland"]
 
 wordmodel = ["dep:craft-wordmodel"]
 wordmodel-test-support = ["wordmodel", "craft-wordmodel/test-support"]

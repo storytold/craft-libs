@@ -253,7 +253,7 @@ impl Component for ToggleButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side)
+        face::measure_spaced(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side, cx.style.face.gap)
     }
 
     fn sense(&self) -> Sense {

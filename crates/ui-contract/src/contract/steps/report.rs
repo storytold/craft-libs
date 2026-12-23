@@ -262,7 +262,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         focusable,
         // A component kept enabled for another action (a split button's independent menu) offers no Click while its
         // bound command is unavailable: the click would run nothing.
-        clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK),
+        clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK) && !access.no_click,
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
         keeps_name: resolved.keeps_name || access.keeps_name,
         scrolls: input.scrolls,
@@ -447,7 +447,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
     // An item row's part reports the share of it the view shows.
     let rect = item_share(core, core.id, result.map_or(core.rect, |result| result.rect));
     let body = declared.is_some_and(|(decl, _)| decl.body);
-    node.ltr_axis |= body && core.body_document;
+    node.ltr_axis |= (body && core.body_document) || face.is_some_and(|face| face.ltr_axis);
     let rect = if body {
         crate::primitives::sensing::body_rect_in_root(&core.ctx, core.id, rect)
     } else {
@@ -464,7 +464,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
         clickable: core.resolved.enabled
             && node.enabled
-            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
+            && declared.is_some_and(|(decl, extras)| node.click || (decl.sense.contains(Sense::CLICK) && !extras.no_access_click)),
         // A part's node offers the context menu only while one would open (`offer_part_context_menu` below).
         context_menu: false,
         active: core.active == Some(node.part),

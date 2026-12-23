@@ -4,7 +4,7 @@ use super::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, IconButtonShape, Link, LinkLook, PopupMark, PressFocus,
     PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
-use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
+use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
 use crate::display::{Picture, PictureSize, Shade, Text};
 use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
@@ -242,14 +242,17 @@ fn icon_button_choice(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     button.into()
 }
 
-/// A button whose press leaves the editor focused.
+/// A button whose press leaves the editor focused. Its click moves no focus, so the story reports it as its own.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Keep focus")]
 fn icon_button_keep_focus(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Row::new().show(ui, |ui, _| {
         crate::text::TextField::new("Text", Bind::bound(data.value("focus_text", String::new()))).show(ui);
-        IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui);
+        clicked(&IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui))
     });
-    shown.into()
+    let closed = shown.inner == Some(true);
+    let mut output = StoryOutput::from(shown);
+    output.clicked |= closed;
+    output
 }
 
 /// A tool strip: the first tool selected, as the gallery card shows it.

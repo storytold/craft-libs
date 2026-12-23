@@ -77,6 +77,8 @@ pub(super) struct Conversion {
     pub(super) length_decimals: Option<fn(UnitKind) -> usize>,
     /// The document's resolution; `None` takes the one the X ruler's unit implies.
     pub(super) pixels_per_inch: Option<f64>,
+    /// The most decimals X and Y show for their unit; `None` takes [`length_decimals`](Self::length_decimals).
+    pub(super) position_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl Conversion {
@@ -127,9 +129,10 @@ impl Conversion {
     /// the host gave a rule, else its unit's most.
     pub(super) fn format(&self, field: TransformField) -> (UnitKind, usize) {
         let end = |kind: UnitKind| self.length_decimals.map_or_else(|| *kind.decimals().end(), |rule| rule(kind));
+        let position = |kind: UnitKind| self.position_decimals.map_or_else(|| end(kind), |rule| rule(kind));
         match (field, &self.size) {
-            (TransformField::X, _) => (self.rulers.x.kind, end(self.rulers.x.kind)),
-            (TransformField::Y, _) => (self.rulers.y.kind, end(self.rulers.y.kind)),
+            (TransformField::X, _) => (self.rulers.x.kind, position(self.rulers.x.kind)),
+            (TransformField::Y, _) => (self.rulers.y.kind, position(self.rulers.y.kind)),
             (TransformField::W, SizeUnit::Length { x, .. }) => (x.kind, end(x.kind)),
             (TransformField::H, SizeUnit::Length { y, .. }) => (y.kind, end(y.kind)),
             (TransformField::W | TransformField::H, SizeUnit::Percent { decimals }) => (UnitKind::Percent, *decimals),

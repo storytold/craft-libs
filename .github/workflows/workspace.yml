@@ -225,6 +225,25 @@ jobs:
       lint-command: *lint
       command: *command
 
+  # The one test that adds a font to the user's own font folder, font registry key and session, so it
+  # is ignored everywhere but here. Its own job, so a pull request that reaches craft-font-store
+  # runs it without the Windows leg above. It also runs when `platforms` did not succeed.
+  font-install:
+    name: Windows font install
+    needs: platforms
+    if: ${{ !cancelled() && (needs.platforms.result != 'success' || needs.platforms.outputs.tests == 'all' || contains(needs.platforms.outputs.filter, 'package(=craft-font-store)')) }}
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      cache-name: font-install
+      os: '["windows-latest"]'
+      targets: ""
+      tools: *tools
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      timeout-minutes: 30
+      env: CRAFT_FONT_STORE_REAL_INSTALL=1
+      command: cargo nextest run -p craft-font-store --lib --locked --profile ci --run-ignored only -E 'test(/^store::own::tests::windows::/)'
+
   # Each main run's Linux leg saves a rolling cache entry of its own (`cache-workspace-crates`), and
   # every run restores only the newest. This deletes the older ones as soon as the Linux leg is
   # done, instead of leaving them to the 10 GB budget's eviction, which would evict other entries
