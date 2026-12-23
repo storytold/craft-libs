@@ -400,7 +400,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 /// and records it in the popup's stack, with its focus scope and the dismissal its own input decides (Escape, Enter,
 /// activations, focus, timeout). The opener's pass records an entry that stands for the window (`OpenEntry::popup`),
 /// so its family, its anchor and the presses in the opener are judged where they happen; a press in any other window
-/// of the app, and for a popup the app losing focus, close it too ([`popup_dismissal`]).
+/// of the app, and for a menu or a list of choices the app losing focus, close it too ([`popup_dismissal`]). An
+/// owned palette owns the window of a layer that takes the pointer and stays open while the app has no focus, so Windows
+/// keeps the layer above it ([`WindowSpec::owned`]). A palette without an owner changes its own level with the app's
+/// focus, and the layer's window follows it.
 ///
 /// A layer whose size its container measured is placed before the window opens. A layer without one (a tooltip) is
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.
@@ -436,7 +439,10 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
     let takes_pointer = overlay.takes_pointer();
-    let spec = WindowSpec::popup().takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(!takes_pointer);
+    let spec = WindowSpec::popup()
+        .takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys()))
+        .passes_pointer(!takes_pointer)
+        .owned(popup.owned && takes_pointer && !overlay.closes_when_app_away());
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
@@ -583,6 +589,9 @@ fn show_in_popup(
     entry.exiting = layer.exiting;
     entry.cover = cover;
     entry.scoped = scope.is_some();
+    // A command or a modal in the popup's own window asks this entry whether the popup closes.
+    entry.closes_on_commands = overlay.dismiss.commands;
+    entry.closes_under_modal = overlay.dismiss.modal;
     entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(&ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(&ctx, layer, shown.rect, Rect::NOTHING, scope, memory) };

@@ -10,7 +10,7 @@ use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{
     CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, DropperMode, DropperTool,
     EyedropperOptions, EyedropperTool, MAX_SAMPLERS, PickedColor, SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick,
-    ScreenPickerWords, StillCapture,
+    ScreenPickGesture, ScreenPickerWords, StillCapture,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
@@ -579,6 +579,36 @@ fn a_release_outside_the_window_picks_the_colour_under_the_pointer_on_any_monito
     };
     assert_eq!(color, under(&monitors[1]), "the pixel under the pointer on the monitor it is over");
     assert_ne!(color, under(&monitors[0]), "not the same coordinates on the first monitor");
+}
+
+/// A host's own press (a canvas tool's) let go outside the window picks the color there, and one let go inside the
+/// window captures nothing.
+#[trial]
+fn a_host_press_let_go_outside_the_window_picks_the_color_there() {
+    let pick = Rc::new(RefCell::new(ScreenPick::new()));
+    let released = Rc::new(Cell::new(None));
+    let (shared, at) = (pick.clone(), released.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(at) = at.take() {
+            shared.borrow_mut().hold(ui.ctx(), "tool", ScreenPickGesture::released(at));
+        }
+    });
+    fixture.window(vec2(300.0, 200.0));
+    fixture.settle();
+    released.set(Some(Pos2::new(150.0, 100.0)));
+    fixture.frame(vec![]);
+    assert!(!pick.borrow().busy(), "inside the window");
+
+    released.set(Some(Pos2::new(340.0, 50.0)));
+    fixture.frame(vec![]);
+    assert!(pick.borrow().busy());
+    let capture = || -> Box<dyn CaptureSource> {
+        Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(vec![monitor([0, 0], [400, 300], 1)]))))
+    };
+    pick.borrow_mut().tick_with(&Context::default(), 1, &capture);
+    assert!(!pick.borrow().busy());
+    // Pixel (340, 50) of the monitor, whose first byte wraps at 256.
+    assert_eq!(pick.borrow_mut().take("tool"), Some(Srgba::rgb(84.0 / 255.0, 50.0 / 255.0, 1.0 / 255.0)));
 }
 
 /// An armed pick waits while the pointer is over the app's window, on its last pixel too, and the OS reporting the

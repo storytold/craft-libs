@@ -1007,6 +1007,7 @@ impl Header {
                 env.derive_local(|scoped| {
                     scoped.arena = None;
                     if hosted {
+                        scoped.sweep_group = None;
                         scoped.row = Some(group);
                     }
                 }),
