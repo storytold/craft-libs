@@ -394,7 +394,7 @@ enum Wait {
 const ENDED_FRAMES: u64 = 8;
 
 impl Wait {
-    /// Whether a close queued in the root frame `queued` still waits after the frame `now`.
+    /// Whether a close queued in the root frame `queued` still waits in the frame `now`.
     fn lasts(self, queued: u64, now: u64) -> bool {
         match self {
             Wait::Frame => queued + 1 >= now,
@@ -600,9 +600,19 @@ fn push_close(ctx: &Context, id: Id, why: CloseReason, wait: Wait) {
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
 }
 
+/// Runs `f` on the closes that still wait in this root frame. `end_pass` drops a close only after the owners of the
+/// frame past its last one ran, so a close of [`end_popups`] is dropped here before one of them reads it.
+fn with_closes<R>(ctx: &Context, f: impl FnOnce(&mut Closes) -> R) -> R {
+    let now = pass::root_frame_nr(ctx);
+    pass_state::with::<Closes, _>(ctx, |closes| {
+        closes.0.retain(|(.., queued, wait)| *wait != Wait::Ended || wait.lasts(*queued, now));
+        f(closes)
+    })
+}
+
 /// The queued close of `id`, once.
 pub(crate) fn take_close(ctx: &Context, id: Id) -> Option<CloseReason> {
-    pass_state::with::<Closes, _>(ctx, |closes| {
+    with_closes(ctx, |closes| {
         let at = closes.0.iter().position(|(closed, ..)| *closed == id)?;
         let reason = closes.0[at].1;
         closes.0.retain(|(closed, ..)| *closed != id);
@@ -619,12 +629,12 @@ pub(crate) fn forget_closes_before(ctx: &Context, id: Id, frame: u64) {
 
 /// The queued close of `id`, left queued.
 pub(crate) fn peek_close(ctx: &Context, id: Id) -> Option<CloseReason> {
-    pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))
+    with_closes(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))
 }
 
 /// Whether the queued close of `id` keeps its content from running in the pass that takes it (`end_popups`).
 pub(crate) fn close_ends(ctx: &Context, id: Id) -> bool {
-    pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().any(|(closed, .., wait)| *closed == id && *wait == Wait::Ended))
+    with_closes(ctx, |closes| closes.0.iter().any(|(closed, .., wait)| *closed == id && *wait == Wait::Ended))
 }
 
 /// Whether any layer of the running viewport that `filter` counts was shown last frame.
@@ -1208,7 +1218,7 @@ pub(crate) fn absorbs_presses(ctx: &Context) -> bool {
 /// Whether a close is queued for one of the layers `ids`: only a run of the layer's owner takes it, so a memoized view
 /// that showed one of them runs while it waits.
 pub(crate) fn close_queued(ctx: &Context, ids: &[Id]) -> bool {
-    !ids.is_empty() && pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().any(|(closed, ..)| ids.contains(closed)))
+    !ids.is_empty() && with_closes(ctx, |closes| closes.0.iter().any(|(closed, ..)| ids.contains(closed)))
 }
 
 /// Records the toggling parts that sit beside the anchor of the layer `id` shown in this pass. A replay of the run

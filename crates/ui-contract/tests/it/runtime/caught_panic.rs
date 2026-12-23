@@ -30,6 +30,8 @@ struct State {
     fails: Cell<bool>,
     /// The part after the popup panics in the next pass.
     fails_after: Cell<bool>,
+    /// The caller of the bound form does not run the popup in the passes after the panic.
+    skips_after: Cell<bool>,
     /// Whether the popup is open: the value the caller binds in the bound form.
     open: Cell<bool>,
     /// The runs of the popup's content.
@@ -208,6 +210,33 @@ fn a_popup_its_caller_closed_opens_again() {
     bound_popup_closes(false, true);
 }
 
+/// The close waits for a caller that does not run the popup through the eighth frame after the panic. In the ninth the
+/// caller's open value is an opening of its own, and the popup shows.
+#[trial]
+fn a_close_waits_eight_frames_for_its_caller() {
+    for measured in [false, true] {
+        for (skipped, opens) in [(7, false), (8, true)] {
+            let state = Rc::new(State::default());
+            let mut fixture = bound_fixture(&state, Mount::Layer(below_the_corner()), measured, false);
+            state.ask.set(true);
+            fixture.settle();
+            assert!(state.runs.get() > 0 && state.open.get(), "the popup shows");
+            state.fails.set(true);
+            state.skips_after.set(true);
+            fixture.frame(Vec::new());
+            assert_eq!(state.caught.get(), 1, "the content panicked");
+            state.fails.set(false);
+            fixture.idle(skipped);
+            assert!(state.open.get(), "the caller holds the popup open and has not run it");
+            state.skips_after.set(false);
+            let runs = state.runs.get();
+            fixture.settle();
+            assert_eq!(state.open.get(), opens, "measured {measured}, {skipped} frames without a run");
+            assert_eq!(state.runs.get() > runs, opens, "measured {measured}, {skipped} frames without a run");
+        }
+    }
+}
+
 /// The fallback layer of a viewport mount is a popup like any other: it closes though its content panics in the pass that
 /// opens it, before a layer of it was shown.
 #[trial]
@@ -284,6 +313,9 @@ fn bound_fixture(state: &Rc<State>, mount: Mount, measured: bool, caller_closes:
     let mut fixture = Fixture::new(move |ui| {
         if shown.ask.take() {
             shown.open.set(true);
+        }
+        if shown.skips_after.get() && shown.caught.get() > 0 {
+            return;
         }
         let mut open = shown.open.get();
         let caught = shown.caught.get();
