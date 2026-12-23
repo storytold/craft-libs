@@ -63,9 +63,10 @@ pub struct FlattenSettings {
     /// under it that lie wholly inside the rectangle are left out. Art painted later, such as text
     /// above the transparency, stays as it is over the picture.
     ///
-    /// Art doesn't count for the picture's resolution and inks when one opaque shape outside any
-    /// clip covers its whole bounding box in the rectangle. Other hidden art can count, and on a
-    /// page with too much art to compare all of it can.
+    /// Hidden art can count for the picture's resolution and inks. The search for it looks for one
+    /// opaque shape outside any clip that covers all of the art's bounding box in the rectangle. Art
+    /// hidden in another way can count, and so can hidden art of a group that becomes a picture
+    /// whole, and all of it on a page with too much art to compare.
     pub clip_regions: bool,
     /// Text is written as its outlines, keeping its Unicode text as replacement text, on a page
     /// where something was flattened.

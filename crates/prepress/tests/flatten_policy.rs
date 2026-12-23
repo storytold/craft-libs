@@ -1106,7 +1106,8 @@ fn a_spot_named_at_no_tint_is_not_one_that_does_not_show() {
 fn spots_a_picture_does_not_show_are_not_past_its_limit() {
     let inks = inks(36);
     let at = || square(10.0, 10.0, 60.0, 60.0);
-    let mut hidden: Vec<Item> = (4..40).map(|i| fill(at(), solid(&inks, i, 1.0), false)).collect();
+    // They overprint, so the picture's items keep all of them.
+    let mut hidden: Vec<Item> = (4..40).map(|i| fill(at(), solid(&inks, i, 1.0), true)).collect();
     hidden.push(fill(at(), gradient(&inks, 1), false));
     hidden.push(group(0.5, false, vec![fill(square(20.0, 20.0, 40.0, 40.0), gradient(&inks, 0), false)]));
     // The picture's one item is a group that has the other spots beside it.
