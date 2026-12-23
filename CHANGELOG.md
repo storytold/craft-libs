@@ -16,6 +16,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   for an AV1 frame shown again that can't be told from others of another colour, which no conforming stream has. Whether
   the container or the stream wins, and what is assumed when neither says, stays with the caller.
 
+### craft-media, craft-video: an Annex B stream's NAL units one at a time
+
+- `bitstream::annexb_nal_units` walks the NAL units of an Annex B byte stream one at a time, by the rules of
+  `annexb_nals`, without listing them. `annexb_nals` collects the walk and returns what it returned before.
+- The H.264 and HEVC decoders and `stream_color` walk an Annex B sample with it. A hostile one of tiny units no longer
+  makes them list its units, which took several times its size.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are

@@ -142,9 +142,9 @@ Other differences:
 - `unescape_rbsp` / `escape_rbsp`: remove or insert H.264/HEVC emulation-prevention bytes.
 - `annexb_nals` / `length_prefixed_nals`: split Annex-B byte streams and AVCC/HVCC samples into
   NAL units.
-- `length_prefixed_nal_units`: walk an AVCC/HVCC sample's NAL units one at a time, by the rules of
-  `length_prefixed_nals`, without a list of them. A damaged sample of empty units (a run of zeros)
-  makes that list up to 16 times the sample's size.
+- `annexb_nal_units` / `length_prefixed_nal_units`: walk the same NAL units one at a time, without a
+  list of them. A damaged AVCC/HVCC sample of empty units (a run of zeros) makes that list up to 16
+  times the sample's size, and an Annex-B stream of tiny units 4 times the stream's.
 - `crc32`: CRC-32 (IEEE), as used by Matroska and PNG.
 
 ## `isobmff`

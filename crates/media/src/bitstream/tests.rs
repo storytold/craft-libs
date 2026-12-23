@@ -75,6 +75,31 @@ fn listed_nals(data: &[u8], length_size: usize) -> Result<Vec<&[u8]>> {
     Ok(out)
 }
 
+/// `annexb_nals` as it was before it collected [`annexb_nal_units`], the oracle for that walk.
+fn listed_annexb_nals(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(starts.len());
+    for (k, &s) in starts.iter().enumerate() {
+        let mut e = if k + 1 < starts.len() { starts[k + 1] - 3 } else { data.len() };
+        while e > s && data[e - 1] == 0 {
+            e -= 1;
+        }
+        if e > s {
+            out.push(&data[s..e]);
+        }
+    }
+    out
+}
+
 /// `units`, each behind the low `length_size` bytes of its big-endian length.
 fn framed(units: &[Vec<u8>], length_size: usize) -> Vec<u8> {
     let mut out = Vec::new();
@@ -129,6 +154,14 @@ proptest! {
             prop_assert_eq!(length_prefixed_nals(data, length_size), listed_nals(data, length_size));
             check_walk(data, length_size)?;
         }
+    }
+}
+
+proptest! {
+    /// Bytes of 0 to 2 make a start code every few bytes, with units of none, one and more between.
+    #[test]
+    fn annexb_walk_agrees_with_the_listed_units(data in proptest::collection::vec(0u8..3, 0..200)) {
+        prop_assert_eq!(annexb_nals(&data), listed_annexb_nals(&data));
     }
 }
 

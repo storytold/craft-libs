@@ -372,29 +372,53 @@ pub fn escape_rbsp(data: &[u8]) -> Vec<u8> {
 }
 
 /// Split an Annex-B byte stream (start codes `00 00 01` / `00 00 00 01`) into NAL units (escaped payloads).
+///
+/// The list costs 16 bytes a unit (8 on 32-bit targets) where a tiny unit costs the stream only 4;
+/// [`annexb_nal_units`] walks the same units without listing them.
 pub fn annexb_nals(data: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
+    annexb_nal_units(data).collect()
+}
+
+/// Walk the NAL units of an Annex-B byte stream (start codes `00 00 01` / `00 00 00 01`) one at a
+/// time, holding none of them. Zero bytes at the end of a unit are part of the next start code or
+/// padding, and empty units are left out.
+pub fn annexb_nal_units(data: &[u8]) -> AnnexbNalUnits<'_> {
+    AnnexbNalUnits { rest: split_at_start_code(data).1 }
+}
+
+/// The NAL units of an Annex-B byte stream, one at a time (see [`annexb_nal_units`]).
+#[derive(Clone, Debug)]
+pub struct AnnexbNalUnits<'a> {
+    /// The bytes after the last start code reached.
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for AnnexbNalUnits<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.rest.is_empty() {
+            let mut unit;
+            (unit, self.rest) = split_at_start_code(self.rest);
+            while let [head @ .., 0] = unit {
+                unit = head;
+            }
+            if !unit.is_empty() {
+                return Some(unit);
+            }
         }
+        None
     }
-    let mut out = Vec::with_capacity(starts.len());
-    for (k, &s) in starts.iter().enumerate() {
-        let mut e = if k + 1 < starts.len() { starts[k + 1] - 3 } else { data.len() };
-        // trim trailing zero bytes (part of a 4-byte start code or trailing_zero_8bits)
-        while e > s && data[e - 1] == 0 {
-            e -= 1;
-        }
-        if e > s {
-            out.push(&data[s..e]);
-        }
+}
+
+impl std::iter::FusedIterator for AnnexbNalUnits<'_> {}
+
+/// The bytes before the first `00 00 01` in `data` and those after it; without one, all and none.
+fn split_at_start_code(data: &[u8]) -> (&[u8], &[u8]) {
+    match data.windows(3).position(|bytes| bytes == [0, 0, 1]) {
+        Some(at) => (&data[..at], &data[at + 3..]),
+        None => (data, &[]),
     }
-    out
 }
 
 /// Split a length-prefixed sample (AVCC/HVCC, `length_size` 1 to 4 bytes) into NAL units.
