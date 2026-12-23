@@ -125,7 +125,7 @@ fn the_colour_read_is_the_one_the_picture_is_decoded_with() {
                 assert_eq!(from_picture(&params, &run), Some(color), "{name}: the picture");
             }
         }
-        let (av1c, header, unit) = av1(color);
+        let (av1c, header, [unit, _]) = av1(color);
         let headless = without_header(&unit, &header);
         for (place, configuration, sample, configured) in
             [("av1C", &av1c[..], headless, true), ("the sample, below av1C", &av1c[..4], unit.clone(), false), ("a sample alone", &[], unit, false)]
@@ -139,16 +139,17 @@ fn the_colour_read_is_the_one_the_picture_is_decoded_with() {
     }
 }
 
-/// An `av1C` record, its sequence header OBU, and a key frame's temporal unit, which holds that too.
-fn av1(color: ColorTags) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+/// An `av1C` record, its sequence header OBU, and the temporal units of a key frame, which hold that
+/// too, and of a frame predicted from it, which takes the first of the decoder's slots.
+fn av1(color: ColorTags) -> (Vec<u8>, Vec<u8>, [Vec<u8>; 2]) {
     use craft_video::av1::{Encoder, EncoderConfig, Frame};
     let (y, uv) = (vec![500u16; 64 * 48], vec![512u16; 32 * 24]);
     let mut config = EncoderConfig::new(64, 48, 30, 1);
     (config.bit_depth, config.full_range) = (10, color.full_range);
     (config.color_primaries, config.transfer_characteristics, config.matrix_coefficients) = (color.primaries, color.transfer, color.matrix);
     let mut encoder = Encoder::new(config).unwrap();
-    let packet = encoder.encode(&Frame { y: &y, u: &uv, v: &uv, y_stride: 64, uv_stride: 32 }).unwrap();
-    (encoder.av1c(), encoder.sequence_header_obu(), packet.data)
+    let units = [(); 2].map(|()| encoder.encode(&Frame { y: &y, u: &uv, v: &uv, y_stride: 64, uv_stride: 32 }).unwrap().data);
+    (encoder.av1c(), encoder.sequence_header_obu(), units)
 }
 
 /// The temporal unit `unit` without its sequence header OBU.
@@ -206,13 +207,25 @@ fn an_earlier_sample_counts_as_far_as_the_decoder_takes_it() {
             assert_eq!(from_picture(&track, &run), Some(stated), "{codec:?}: {case}");
         }
     }
+    // AV1 takes a sample as far as it goes, framing and all.
+    let [(_, _, [key, predicted]), (_, header, _)] = [HLG, PQ_FULL].map(av1);
+    let track = params(CodecId::Av1, &[]);
+    for (case, sample, stated) in [
+        ("a new sequence header, then an OBU that is cut short", [&header[..], &[(5 << 3) | 2, 9, 0]].concat(), PQ_FULL),
+        ("a new sequence header after a damaged one", [&obu(1, &[0]), &header[..]].concat(), HLG),
+        ("a new sequence header after an invalid OBU header", [&[0x80 | (2 << 3) | 2, 0], &header[..]].concat(), HLG),
+    ] {
+        let run = [key.clone(), sample, predicted.clone()];
+        assert_eq!(decode(&track, &run), (vec![1], vec![HLG, stated]), "AV1: {case}: decoded");
+        assert_eq!(from_picture(&track, &run), Some(stated), "AV1: {case}");
+    }
 }
 
 /// An AV1 decoder keeps one sequence header, the last, so a frame has the last one before it, whichever
 /// sample or configuration that is in.
 #[test]
 fn an_av1_picture_has_the_last_sequence_header_before_its_frame() {
-    let [(_, hlg_header, hlg), (av1c, bt709_header, bt709)] = [HLG, BT709].map(av1);
+    let [(_, hlg_header, [hlg, _]), (av1c, bt709_header, [bt709, _])] = [HLG, BT709].map(av1);
     let headless = without_header(&hlg, &hlg_header);
     let track = params(CodecId::Av1, &av1c);
     for (case, run, stated) in [
@@ -227,6 +240,73 @@ fn an_av1_picture_has_the_last_sequence_header_before_its_frame() {
     let two = params(CodecId::Av1, &[av1c, hlg_header].concat());
     assert_eq!((decoded(&two, &[headless]), from_configuration(&two)), (HLG, Some(HLG)), "two in the configuration");
     assert_eq!(from_picture::<Vec<u8>>(&two, &[]), None, "no picture");
+}
+
+fn obu(obu_type: u8, payload: &[u8]) -> Vec<u8> {
+    [&[(obu_type << 3) | 2, payload.len() as u8], payload].concat()
+}
+
+/// The payload of the first OBU of the type in `unit`, whose OBUs are all short.
+fn payload(unit: &[u8], obu_type: u8) -> &[u8] {
+    let (payload, rest) = unit[2..].split_at(unit[1].into());
+    if unit[0] == (obu_type << 3) | 2 { payload } else { self::payload(rest, obu_type) }
+}
+
+/// A decoder tags a frame it shows again with the colour the frame was decoded with, whatever sequence
+/// header came since. The colour read is that one where every frame that can be meant has it, as in any
+/// conforming stream, and otherwise it can't be told.
+#[test]
+fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
+    let [(av1c, _, [hlg, predicted]), (_, bt709_header, [bt709, _])] = [HLG, BT709].map(av1);
+    // a frame header that is only show_existing_frame and the slot, with its trailing bits
+    let shown = |slot: u8| obu(3, &[0x88 | (slot << 4)]);
+    let retagged = [bt709_header.as_slice(), &predicted].concat();
+    let track = params(CodecId::Av1, &[]);
+    for (case, run, decoded_color, stated) in [
+        ("under its own header", vec![hlg.clone(), shown(0)], HLG, Some(HLG)),
+        ("under another header", vec![hlg.clone(), [bt709_header.as_slice(), &shown(0)].concat()], HLG, Some(HLG)),
+        ("of two colours, the later", vec![hlg.clone(), retagged.clone(), shown(0)], BT709, None),
+        ("of two colours, the earlier", vec![hlg.clone(), retagged.clone(), shown(1)], HLG, None),
+        ("after a key frame, which takes every slot", vec![hlg.clone(), retagged, bt709, shown(1)], BT709, Some(BT709)),
+    ] {
+        let (refused, colors) = decode(&track, &run);
+        assert_eq!((refused, colors.last()), (vec![], Some(&decoded_color)), "{case}: decoded");
+        assert_eq!(from_picture(&track, &run), stated, "{case}");
+    }
+    assert_eq!(from_picture(&params(CodecId::Av1, &av1c), &[shown(0)]), Some(HLG), "without the frame, the configuration is the best guess");
+}
+
+/// The bits of `bytes`, and `bits` as bytes.
+fn unpacked(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().flat_map(|byte| (0..8).rev().map(move |at| (byte >> at) & 1)).collect()
+}
+fn packed(bits: &[&[u8]]) -> Vec<u8> {
+    bits.concat().chunks(8).map(|bits| bits.iter().zip((0..8).rev()).map(|(bit, at)| bit << at).sum()).collect()
+}
+
+/// A sample can hold frames that it doesn't show before the one it does, and a still picture's frame
+/// header doesn't say that it is shown.
+#[test]
+fn an_av1_sample_has_the_colour_of_the_frame_it_shows() {
+    let [(_, _, [hlg, predicted]), (_, bt709_header, [bt709, _])] = [HLG, BT709].map(av1);
+    let track = params(CodecId::Av1, &[]);
+
+    // show_frame, the fourth bit, 0 and then showable_frame, for which the 13 bytes that the header
+    // takes have room
+    let (header, tiles) = payload(&predicted, 6).split_at(13);
+    let bits = unpacked(header);
+    let hidden = [packed(&[&bits[..3], &[0, 1], &bits[4..bits.len() - 1]]).as_slice(), tiles].concat();
+    let run = [hlg.clone(), [obu(6, &hidden).as_slice(), &bt709_header, &predicted].concat()];
+    assert_eq!((decoded(&track, &run), from_picture(&track, &run)), (BT709, Some(BT709)), "a hidden frame first");
+
+    // still_picture and reduced_still_picture_header set, without the fields that leaves out
+    let bits = unpacked(payload(&bt709_header, 1));
+    let still_header = packed(&[&bits[..3], &[1, 1], &bits[24..49], &bits[50..53], &bits[60..]]);
+    // the header's first eight bits give way to disable_cdf_update, set, and two flags that are not
+    let (header, tiles) = payload(&bt709, 6).split_at(7);
+    let still = [packed(&[&[1, 0, 0], &unpacked(header)[8..53]]).as_slice(), tiles].concat();
+    let run = [hlg, [obu(1, &still_header), obu(6, &still)].concat()];
+    assert_eq!((decoded(&track, &run), from_picture(&track, &run)), (BT709, Some(BT709)), "a still picture");
 }
 
 /// The parameter set `nal` with the id 0 that is at its bit `at` made a 1.
@@ -334,7 +414,7 @@ fn hostile_parameter_sets_do_not_panic() {
         hammer(codec, e.record, prefixed(&in_band, 4));
         hammer(codec, annex_b(&e.sets), annex_b(&in_band));
     }
-    let (av1c, _, unit) = av1(HLG);
+    let (av1c, _, [unit, _]) = av1(HLG);
     hammer(CodecId::Av1, av1c, unit);
     for codec in [CodecId::H264, CodecId::Hevc, CodecId::Av1, CodecId::ProRes] {
         assert_eq!(from_configuration(&params(codec, &[])), None, "{codec:?} without a configuration");

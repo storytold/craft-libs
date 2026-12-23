@@ -12,8 +12,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   samples, length-prefixed or Annex B, and follows a slice to its own SPS. A file whose container states no colour can
   then be imported with the colour it is decoded with, without decoding a picture.
 - Both take the `craft_media::CodecParams` every container gives and return `frame::ColorTags`: `None` when there is
-  no parameter set to read, and `ColorTags::UNSPECIFIED` when it states no colour. Whether the container or the stream
-  wins, and what is assumed when neither says, stays with the caller.
+  no parameter set to read, and `ColorTags::UNSPECIFIED` when it states no colour. `from_picture` also returns `None`
+  for an AV1 frame shown again that can't be told from others of another colour, which no conforming stream has. Whether
+  the container or the stream wins, and what is assumed when neither says, stays with the caller.
 
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 

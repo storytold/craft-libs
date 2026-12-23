@@ -100,6 +100,9 @@ pub(crate) fn leb128(data: &[u8]) -> Result<(u64, usize)> {
 /// `obu_has_size_field` it runs to the end.
 pub(crate) fn split_obu(data: &[u8]) -> Result<(u8, &[u8], &[u8])> {
     let header = *data.first().ok_or(Error::Truncated)?;
+    if header & 0x80 != 0 {
+        return Err(Error::Invalid("obu_forbidden_bit"));
+    }
     // obu_extension_flag adds a byte
     let body = data.get(1 + usize::from(header & 4 != 0)..).ok_or(Error::Truncated)?;
     let (payload, rest) = if header & 2 != 0 {

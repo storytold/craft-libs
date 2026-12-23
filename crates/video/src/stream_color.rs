@@ -30,7 +30,7 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
         #[cfg(feature = "hevc-decode")]
         CodecId::Hevc => hevc(params)?.configured(),
         #[cfg(feature = "av1-decode")]
-        CodecId::Av1 => sequence_header_color(crate::track::av1c_config_obus(&params.extradata).ok()?, false),
+        CodecId::Av1 => obu::Track::new(params).stated(),
         _ => None,
     }
 }
@@ -38,19 +38,22 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
 /// The colour of the picture in the last sample of `run`, from the parameter set it decodes with.
 /// That one can be in the sample, in the samples before it or in the configuration of the track
 /// `params` describes: a decoder keeps parameter sets by id, each in place of the one before it, and
-/// a slice names its own. An AV1 frame has the last sequence header before it. So `run` is the
-/// picture's sample alone where decoding can start at it, or else the samples from where decoding
-/// starts.
+/// a slice names its own. An AV1 frame has the last sequence header before it, also where a later sample
+/// shows it again (`show_existing_frame`). So `run` is the picture's sample alone where decoding can
+/// start at it, or else the samples from where decoding starts.
 ///
 /// Samples are as [`TrackDecoder::decode`](crate::TrackDecoder::decode) takes them:
 /// length-prefixed NAL units when the configuration is an `avcC` or `hvcC` record, else Annex B.
 ///
-/// A sample before the picture's counts as far as a decoder takes it: not at all when its framing is
-/// broken, and else up to a unit that the decoder refuses. The picture's own sample counts up to where
-/// it is cut short, and when that is before its first slice, the last SPS is the best guess.
+/// A sample before the picture's counts as far as a decoder takes it: not at all when the framing of
+/// its NAL units is broken, and else up to a parameter set that the decoder refuses. A slice or frame
+/// that it refuses goes unnoticed, as only decoding tells. The picture's own sample counts up to where
+/// it is cut short, and when that is before the picture, the last SPS or sequence header is the best
+/// guess.
 ///
 /// `None` when the picture leads to no parameter set, and for the codecs [`from_configuration`] does
-/// not read.
+/// not read. `None` also when the picture is an AV1 frame shown again and can't be told from others of
+/// another colour, which only a stream that changes its colour without a key frame has.
 pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<ColorTags> {
     match params.codec {
         #[cfg(feature = "h264-decode")]
@@ -58,41 +61,9 @@ pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<C
         #[cfg(feature = "hevc-decode")]
         CodecId::Hevc => hevc(params)?.picture(run),
         #[cfg(feature = "av1-decode")]
-        CodecId::Av1 => {
-            let (picture, before) = run.split_last()?;
-            sequence_header_color(picture.as_ref(), true)
-                .or_else(|| before.iter().rev().find_map(|sample| sequence_header_color(sample.as_ref(), false)))
-                .or_else(|| from_configuration(params))
-        }
+        CodecId::Av1 => obu::Track::new(params).picture(run),
         _ => None,
     }
-}
-
-/// The colour in the last sequence header OBU of `obus`; with `to_frame`, in the last one before the
-/// first frame, as a later one is not that frame's.
-#[cfg(feature = "av1-decode")]
-fn sequence_header_color(obus: &[u8], to_frame: bool) -> Option<ColorTags> {
-    let (mut rest, mut stated) = (obus, None);
-    while let Ok((obu_type, payload, after)) = crate::av1::decode::bits::split_obu(rest) {
-        match obu_type {
-            // OBU_SEQUENCE_HEADER
-            1 => {
-                if let Ok(header) = crate::av1::decode::SequenceHeader::parse(payload) {
-                    stated = Some(ColorTags {
-                        primaries: header.color.color_primaries,
-                        transfer: header.color.transfer_characteristics,
-                        matrix: header.color.matrix_coefficients,
-                        full_range: header.color.color_range,
-                    });
-                }
-            }
-            // OBU_FRAME_HEADER, OBU_FRAME
-            3 | 6 if to_frame => break,
-            _ => {}
-        }
-        rest = after;
-    }
-    stated
 }
 
 #[cfg(feature = "h264-decode")]
@@ -322,5 +293,115 @@ mod nal {
     /// Enough of a slice's payload for the PPS id it starts with, so that a large one isn't copied.
     fn rbsp_start(payload: &[u8]) -> Vec<u8> {
         unescape_rbsp(payload.get(..32).unwrap_or(payload))
+    }
+}
+
+/// AV1, whose frames have the last sequence header before them, and can be shown again under a later
+/// one.
+#[cfg(feature = "av1-decode")]
+mod obu {
+    use craft_media::CodecParams;
+
+    use crate::av1::decode::SequenceHeader;
+    use crate::av1::decode::bits::{BitReader, split_obu};
+    use crate::frame::ColorTags;
+
+    /// What a decoder of a track holds that a picture's colour depends on.
+    pub(super) struct Track {
+        /// The last sequence header.
+        header: Option<SequenceHeader>,
+        slots: Slots,
+    }
+
+    /// The colour of the frames that a decoder can show again, which it keeps in slots.
+    #[derive(PartialEq)]
+    enum Slots {
+        Empty,
+        Alike(ColorTags),
+        /// Of more than one colour. A conforming stream does not get here, as its sequence header changes
+        /// only at a shown key frame. Which slot has which would take parsing the frame headers whole.
+        Unlike,
+    }
+
+    /// A frame header, as far as it matters here.
+    enum Frame {
+        Hidden,
+        /// The colour of the picture it shows, `None` when that can't be told.
+        Shown(Option<ColorTags>),
+    }
+
+    impl Track {
+        /// The decoder of the track `params` describes before its first sample.
+        pub(super) fn new(params: &CodecParams) -> Self {
+            let mut track = Track { header: None, slots: Slots::Empty };
+            track.read(crate::track::av1c_config_obus(&params.extradata).unwrap_or_default());
+            track
+        }
+
+        /// The colour the last sequence header states.
+        pub(super) fn stated(&self) -> Option<ColorTags> {
+            let color = &self.header.as_ref()?.color;
+            Some(ColorTags {
+                primaries: color.color_primaries,
+                transfer: color.transfer_characteristics,
+                matrix: color.matrix_coefficients,
+                full_range: color.color_range,
+            })
+        }
+
+        /// The colour of the first picture that the last sample of `run` shows.
+        pub(super) fn picture<S: AsRef<[u8]>>(mut self, run: &[S]) -> Option<ColorTags> {
+            let (picture, before) = run.split_last()?;
+            before.iter().for_each(|sample| self.read(sample.as_ref()));
+            let mut obus = picture.as_ref();
+            while let Some(frame) = self.next_frame(&mut obus) {
+                if let Frame::Shown(color) = frame {
+                    return color;
+                }
+            }
+            self.stated()
+        }
+
+        fn read(&mut self, mut obus: &[u8]) {
+            while self.next_frame(&mut obus).is_some() {}
+        }
+
+        /// Reads `obus` through the next frame header, or to an OBU that the decoder refuses, as it
+        /// leaves out what follows.
+        fn next_frame(&mut self, obus: &mut &[u8]) -> Option<Frame> {
+            loop {
+                let (obu_type, payload, rest) = split_obu(obus).ok()?;
+                *obus = rest;
+                match obu_type {
+                    // OBU_SEQUENCE_HEADER
+                    1 => self.header = Some(SequenceHeader::parse(payload).ok()?),
+                    // OBU_FRAME_HEADER, OBU_FRAME, OBU_REDUNDANT_FRAME_HEADER
+                    3 | 6 | 7 => return self.frame(payload),
+                    _ => {}
+                }
+            }
+        }
+
+        fn frame(&mut self, header: &[u8]) -> Option<Frame> {
+            let color = self.stated()?;
+            let mut r = BitReader::new(header);
+            // Then the frame is a shown key frame, and its header leaves out the fields that say so.
+            let reduced = self.header.as_ref()?.reduced_still_picture_header;
+            let show_existing_frame = !reduced && r.flag().ok()?;
+            if show_existing_frame {
+                return Some(Frame::Shown(match self.slots {
+                    Slots::Alike(color) => Some(color),
+                    Slots::Unlike => None,
+                    // The frame isn't in the run: the last sequence header is the best guess.
+                    Slots::Empty => Some(color),
+                }));
+            }
+            let key_frame = reduced || r.f(2).ok()? == 0;
+            let show_frame = reduced || r.flag().ok()?;
+            // A shown key frame takes every slot, and another frame can take any.
+            let alike = (key_frame && show_frame) || self.slots == Slots::Empty || self.slots == Slots::Alike(color);
+            self.slots = if alike { Slots::Alike(color) } else { Slots::Unlike };
+            Some(if show_frame { Frame::Shown(Some(color)) } else { Frame::Hidden })
+        }
     }
 }
