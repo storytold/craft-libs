@@ -258,6 +258,8 @@ struct State {
     canvas_tool: Option<PathTool>,
     /// Resolves this selected tool each pass, as an app does, retaining its cursor origin.
     resolved_from: Option<PathTool>,
+    /// The cursor the app's own canvas tool shows, if it differs from `AnchorTool`'s.
+    host_cursor: Option<craft_behavior::Cursor>,
     /// The app-owned momentary navigation set, enabled by tests that exercise Space-to-Hand routing.
     momentary: Option<Momentary>,
     /// Passes in which that tool ran a gesture.
@@ -345,6 +347,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         tool_clicks: 0,
         canvas_tool: None,
         resolved_from: None,
+        host_cursor: None,
         momentary: None,
         tool_gestures: 0,
         contexts: Vec::new(),
@@ -402,6 +405,10 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 st.resolved_from.map_or(st.tool, |source| PathMode::resolve(source, craft_ui::runtime::pointer::mods(ui.ctx()), false, true).bezier);
             let overlay = match st.resolved_from {
                 Some(source) => overlay.cursor_tool(source),
+                None => overlay,
+            };
+            let overlay = match st.host_cursor.clone() {
+                Some(cursor) => overlay.host_cursor(cursor),
                 None => overlay,
             };
             let overlay = overlay
@@ -3315,6 +3322,83 @@ fn resolved_delete_anchor_keeps_its_cursor_without_changing_direct_edits() {
     assert_eq!(st.paths[0].subpaths[0].knots.len(), before[0].subpaths[0].knots.len());
     assert!(near(st.paths[0].subpaths[0].knots[1].anchor, anchor + Vec2::new(20.0, 10.0)), "Command drags the anchor with Direct Selection");
     assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)));
+}
+
+// A drag does what its press began, so the keys pressed or released while it runs leave its cursor alone (PhotoCraft
+// #27047); the release gives the cursor back to the keys held then.
+#[trial]
+fn a_drag_keeps_the_cursor_of_its_press_until_the_release() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    use egui::Modifiers;
+    let now = |h: &Harness| craft_ui::runtime::cursor::current(h.fixture.ctx());
+    let (none, alt, cmd) = (Modifiers::NONE, Modifiers::ALT, Modifiers::COMMAND);
+    let (anchor, handle, segment) = (p(260.0, 60.0), p(290.0, 100.0), p(110.0, 60.0));
+    // The tool, the part pressed, the keys at the press and the keys during the drag.
+    let cases = [
+        (PathTool::AddAnchor, segment, none, alt),
+        (PathTool::AddAnchor, segment, none, cmd),
+        (PathTool::AddAnchor, segment, alt, none),
+        (PathTool::AddAnchor, anchor, none, alt),
+        (PathTool::AddAnchor, handle, none, alt),
+        (PathTool::DeleteAnchor, segment, none, alt),
+        (PathTool::DeleteAnchor, segment, alt, none),
+        (PathTool::ConvertPoint, anchor, none, cmd),
+        (PathTool::ConvertPoint, anchor, cmd, none),
+        (PathTool::ConvertPoint, anchor, cmd | alt, cmd),
+        (PathTool::ConvertPoint, handle, none, cmd),
+        (PathTool::ConvertPoint, segment, none, cmd),
+    ];
+    for (source, part, at_press, during) in cases {
+        let case = format!("{source:?} at {part:?}: {at_press:?}, then {during:?}");
+        let mut h = two_paths();
+        h.update(|st| {
+            (st.resolved_from, st.canvas_tool) = (Some(source), Some(source));
+            // Convert Point drags a segment of a path with nothing selected; the handles show for a selected anchor.
+            st.selection = if part == segment { PathSelection::default() } else { sel(1, &[(0, 2)]) };
+        });
+        let from = h.screen(part);
+        h.fixture.hold(at_press);
+        h.move_to(from);
+        h.fixture.frame(Vec::new());
+        let pressed = now(&h);
+        h.press_at(from);
+        h.move_to(from + vec2(FAR, FAR));
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), pressed, "{case}: the drag starts");
+        h.fixture.hold(during);
+        h.move_to(from + vec2(FAR, FAR) * 2.0);
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), pressed, "{case}: the keys change");
+        assert_eq!(h.state.borrow().seen.first(), Some(&Seen::Begin), "{case}: a drag runs");
+        h.release_at(from + vec2(FAR, FAR) * 2.0);
+        // Over a part of the other path whose cursor the keys change.
+        let beside = h.screen(if source == PathTool::ConvertPoint { p(140.0, 200.0) } else { p(100.0, 200.0) });
+        h.move_to(beside);
+        h.fixture.frame(Vec::new());
+        let released = now(&h);
+        h.fixture.hold(at_press);
+        h.move_to(beside);
+        h.fixture.frame(Vec::new());
+        assert_ne!(now(&h), released, "{case}: the keys choose the cursor again");
+        h.fixture.hold(none);
+    }
+
+    // An app's own Direct Selection cursor is kept too, over a part and for the marquee; precise cursors still win.
+    let arrow = |hollow| Some(Cursor::Painted(PaintedCursor::arrow(hollow)));
+    for part in [anchor, segment, p(320.0, 250.0)] {
+        let mut h = two_paths();
+        h.update(|st| (st.resolved_from, st.host_cursor) = (Some(PathTool::DirectSelection), arrow(true)));
+        let from = h.screen(part);
+        h.press_at(from);
+        h.move_to(from + vec2(FAR, FAR));
+        h.fixture.hold(cmd);
+        h.update(|st| st.host_cursor = arrow(false));
+        assert_eq!(now(&h), arrow(true), "{part:?}");
+        h.update(|st| st.precise = true);
+        assert_eq!(now(&h), Some(Cursor::Painted(PaintedCursor::Crosshair)), "{part:?}");
+        h.release_at(from + vec2(FAR, FAR));
+        h.fixture.hold(none);
+    }
 }
 
 #[trial]
