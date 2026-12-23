@@ -717,7 +717,8 @@ pub struct Slide {
     pub id: SlideId,
     /// The slide's `p:sldId/@id` in the file it was read from. The writer keeps it, so tools that
     /// key slides on it find them again after a save. None for a slide made here: the writer gives
-    /// it an unused id above the highest.
+    /// it an unused id above the highest. A copy of a slide should clear it: of two slides with one
+    /// id the first in slide order keeps it, so a copy placed before its original would take it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_id: Option<u32>,
     pub layout: LayoutId,

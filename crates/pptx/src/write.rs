@@ -1169,8 +1169,10 @@ fn slide_file_ids(p: &Presentation) -> Vec<u32> {
         .map(|id| {
             id.unwrap_or_else(|| {
                 if !VALID.contains(&next) || used.contains(&next) {
-                    // Past the top of the range: the lowest free id instead.
-                    next = VALID.clone().find(|i| !used.contains(i)).unwrap_or(*VALID.start());
+                    // Taken, or past the top of the range: the next free id from here, wrapping round to
+                    // the bottom once, so a run of clashes after a wrap scans each id once.
+                    let from = next.clamp(*VALID.start(), *VALID.end());
+                    next = (from..=*VALID.end()).chain(*VALID.start()..from).find(|i| !used.contains(i)).unwrap_or(*VALID.start());
                 }
                 let id = next;
                 used.insert(id);

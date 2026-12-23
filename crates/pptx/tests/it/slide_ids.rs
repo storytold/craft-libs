@@ -90,3 +90,31 @@ fn a_slide_read_without_a_valid_id_is_written_with_an_unused_valid_one() {
     assert!(ids.iter().all(|id| (256..=0x7FFF_FFFF).contains(id)), "every id is in ST_SlideId's range: {ids:?}");
     assert_ne!(ids[0], ids[1], "{ids:?}");
 }
+
+#[test]
+fn new_slides_after_one_with_the_highest_id_wrap_round_to_free_ones() {
+    let mut p = deck();
+    add_slide(&mut p);
+    let written = export(&p);
+    assert_eq!(ids(&part(&written, "ppt/presentation.xml"), "p:sldId"), [256, 257], "the stand-in ids this fixture rewrites");
+    // The second slide has the top of ST_SlideId's range, so there is no id above the highest.
+    let at_top = common::rewrite(
+        &written,
+        |name, data| {
+            if name != "ppt/presentation.xml" {
+                return Some(data.to_vec());
+            }
+            Some(String::from_utf8(data.to_vec()).unwrap().replace("<p:sldId id=\"257\" ", "<p:sldId id=\"2147483647\" ").into_bytes())
+        },
+        &[],
+    );
+    let mut p = import(&at_top);
+    for _ in 0..3 {
+        add_slide(&mut p);
+    }
+    let ids = ids(&part(&export(&p), "ppt/presentation.xml"), "p:sldId");
+    assert_eq!(&ids[..2], [256, 0x7FFF_FFFF], "the read ids are kept: {ids:?}");
+    assert!(ids.iter().all(|id| (256..=0x7FFF_FFFF).contains(id)), "every id is in ST_SlideId's range: {ids:?}");
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), 5, "the new slides get free ids: {ids:?}");
+}
