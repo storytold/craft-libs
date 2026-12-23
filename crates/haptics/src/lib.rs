@@ -127,9 +127,9 @@ impl Pulse {
     }
 
     /// Scales the user's Windows intensity: 1 plays at it, 0.5 at half, 0 not at all. Clamped to
-    /// 0..=1; a value that isn't a number counts as 1.
+    /// 0..=1, infinities included; a value that isn't a number counts as 1.
     pub fn strength(mut self, strength: f64) -> Self {
-        self.strength = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 1.0 };
+        self.strength = if strength.is_nan() { 1.0 } else { strength.clamp(0.0, 1.0) };
         self
     }
 
@@ -279,6 +279,16 @@ mod tests {
         let capabilities = Capabilities { waveforms: vec![(Waveform::Step, None)], ..Capabilities::default() };
         assert!(capabilities.supports(Waveform::Other(Waveform::Step.usage())));
         assert!(!capabilities.supports(Waveform::Error));
+    }
+
+    #[test]
+    fn strength_clamps_infinities_and_only_nan_counts_as_full() {
+        let strength = |value: f64| Pulse::new(Waveform::Step).strength(value).strength;
+        assert_eq!(strength(f64::NEG_INFINITY), 0.0);
+        assert_eq!(strength(f64::INFINITY), 1.0);
+        assert_eq!(strength(f64::NAN), 1.0);
+        assert_eq!(strength(-0.5), 0.0);
+        assert_eq!(strength(0.25), 0.25);
     }
 
     #[test]

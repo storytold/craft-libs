@@ -18,6 +18,8 @@ const FALLBACK_PERIOD: Duration = Duration::from_millis(100);
 pub(crate) struct Mouse {
     device: Option<Device>,
     last_lookup: Option<Instant>,
+    /// The last trigger written was a pattern the mouse repeats by itself, which may still be playing.
+    device_repeating: bool,
     /// The app's own switch, read again before every write: a pulse sent while it was being turned off stays silent.
     enabled: Arc<AtomicBool>,
     capabilities: Arc<Mutex<Option<Capabilities>>>,
@@ -25,7 +27,7 @@ pub(crate) struct Mouse {
 
 impl Mouse {
     pub(crate) fn new(enabled: Arc<AtomicBool>, capabilities: Arc<Mutex<Option<Capabilities>>>) -> Self {
-        Self { device: None, last_lookup: None, enabled, capabilities }
+        Self { device: None, last_lookup: None, device_repeating: false, enabled, capabilities }
     }
 
     /// Looks for the mouse, so its capabilities are known before the first pulse.
@@ -66,6 +68,24 @@ impl Mouse {
         false
     }
 
+    /// Writes the pulse's trigger; whether it went out.
+    fn send_start(&mut self, pulse: &Pulse) -> bool {
+        if strength(&self.enabled, pulse).is_none() {
+            return false;
+        }
+        let enabled = Arc::clone(&self.enabled);
+        let usage = pulse.waveform.usage();
+        let period_ms = u32::try_from(pulse.period.as_millis()).unwrap_or(u32::MAX);
+        self.with_device(|device| {
+            device.wake_for(usage);
+            // Read last, for each try: looking the mouse up and waking it take a moment, and the settings may
+            // change meanwhile.
+            let Some(strength) = strength(&enabled, pulse) else { return Played::Off };
+            let repeats = if device.repeats_by_itself() { u32::from(pulse.repeats) } else { 0 };
+            device.play(usage, strength, repeats, period_ms)
+        })
+    }
+
     /// The time between repeats triggered one by one: the pulse's own, else the waveform's length.
     fn period_by_hand(&self, pulse: &Pulse) -> Duration {
         if !pulse.period.is_zero() {
@@ -82,21 +102,19 @@ impl Sink for Mouse {
         if self.device.is_some() {
             self.with_device(Device::stop);
         }
+        self.device_repeating = false;
     }
 
     fn start(&mut self, pulse: &Pulse) -> Option<(u8, Duration)> {
-        strength(&self.enabled, pulse)?;
-        let enabled = Arc::clone(&self.enabled);
-        let usage = pulse.waveform.usage();
-        let period_ms = u32::try_from(pulse.period.as_millis()).unwrap_or(u32::MAX);
-        let sent = self.with_device(|device| {
-            device.wake_for(usage);
-            // Read last, for each try: looking the mouse up and waking it take a moment, and the settings may
-            // change meanwhile.
-            let Some(strength) = strength(&enabled, pulse) else { return Played::Off };
-            let repeats = if device.repeats_by_itself() { u32::from(pulse.repeats) } else { 0 };
-            device.play(usage, strength, repeats, period_ms)
-        });
+        let sent = self.send_start(pulse);
+        if sent {
+            // The trigger just written replaced whatever the mouse was repeating.
+            self.device_repeating = pulse.repeats > 0 && self.device.as_ref().is_some_and(Device::repeats_by_itself);
+        } else if self.device_repeating {
+            // Nothing was written (haptics turned off, a waveform the mouse doesn't list, no mouse): a
+            // pattern the mouse repeats by itself would play on, so end it.
+            self.stop();
+        }
         let by_hand = self.device.as_ref().is_some_and(|device| !device.repeats_by_itself());
         (sent && by_hand && pulse.repeats > 0).then(|| (pulse.repeats, self.period_by_hand(pulse)))
     }
