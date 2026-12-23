@@ -2,9 +2,10 @@
 
 use super::*;
 use craft_behavior::geometry::{SnapKind, SnapKinds, SnapTarget, SnapTargets};
+use craft_ui::testing::trial;
 
 /// A side handle's edge meets the guide by the edge's own extent, a corner by the pointer.
-#[test]
+#[trial]
 fn a_side_handle_meets_a_guide_by_its_edge_and_a_corner_by_the_pointer() {
     // A vertical guide at x 200 over y 0 to 100, and the pointer 3 units right of it.
     let mut targets = SnapTargets::new();
