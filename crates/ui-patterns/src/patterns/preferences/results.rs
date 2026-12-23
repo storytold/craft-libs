@@ -159,7 +159,12 @@ pub(super) fn show<H: PreferencesModel + ?Sized>(ui: &mut Ui, field: &Response, 
             Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
         })
         .show(ui, |ui, _| {
-            let list = List::<usize>::new(title.clone()).select(SelectMode::Single).activate(ActivateOn::Click).lead_on_open(LeadOnOpen::First);
+            // No selection: the list would keep it, and the next search would open on the last search's row.
+            let list = List::<usize>::new(title.clone())
+                .select(SelectMode::None)
+                .activate(ActivateOn::Click)
+                .lead_on_open(LeadOnOpen::First)
+                .reset_scroll_on_open(true);
             let shown = list.show_items(ui, &Results(&results), &mut |at, _| {
                 let Some(result) = results.get(*at) else { return ListRow::new(Label::Empty) };
                 let row = ListRow::new(result.label.clone());

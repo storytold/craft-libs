@@ -210,3 +210,18 @@ fn a_pick_the_cards_show_starts_no_highlight_in_a_later_layout() {
     assert_eq!(state.borrow().selected, "tools");
     assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"));
 }
+
+#[trial]
+fn the_panel_opens_on_its_first_result_after_an_earlier_pick() {
+    let (mut fixture, state, _) = results("grid");
+    key(&mut fixture, Key::End);
+    key(&mut fixture, Key::Enter);
+    assert_eq!(state.borrow().selected, "tools", "the last result");
+    search(&mut fixture, "grid");
+    key(&mut fixture, Key::Enter);
+    let row = fixture.by_label("Grid 01").expect("the first result");
+    assert!(fixture.visible(&row).is_some(), "the panel shows its first result");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert_eq!(state.borrow().selected, "guides");
+    assert!(highlighted(&mut fixture, "Grid 01"));
+}
