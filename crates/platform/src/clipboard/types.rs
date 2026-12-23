@@ -407,6 +407,8 @@ pub enum ClipboardError {
     Unavailable,
     /// Another read or write holds the clipboard handle (a re-entrant call).
     Busy,
+    /// The offer captured for this paste was replaced before it could be read.
+    Changed,
     /// The clipboard owner didn't answer in time (an X11 client that never replies), or an earlier read that
     /// timed out is still waiting for it. The read gives up instead of freezing the app.
     TimedOut,
@@ -442,6 +444,7 @@ impl ClipboardError {
         match self {
             Self::Unavailable => Some(CLIPBOARD_UNREACHABLE),
             Self::Busy => Some(CLIPBOARD_BUSY),
+            Self::Changed => Some(CLIPBOARD_CHANGED),
             Self::TimedOut => Some(CLIPBOARD_TIMED_OUT),
             Self::TooLarge { .. } | Self::TooManyFiles { .. } => Some(CLIPBOARD_TOO_LARGE),
             Self::NoFormat => Some(CLIPBOARD_NO_FORMAT),
@@ -475,6 +478,8 @@ pub const CLIPBOARD_TOO_LARGE: PlatformText =
 pub const CLIPBOARD_UNREACHABLE: PlatformText = PlatformText { id: "clipboard.unreachable", english: "the system clipboard can't be reached" };
 /// [`ClipboardError::Busy`] as the `{error}` of [`CLIPBOARD_FAILED`].
 pub const CLIPBOARD_BUSY: PlatformText = PlatformText { id: "clipboard.busy", english: "the clipboard is busy" };
+/// [`ClipboardError::Changed`] as the `{error}` of [`CLIPBOARD_FAILED`].
+pub const CLIPBOARD_CHANGED: PlatformText = PlatformText { id: "clipboard.changed", english: "the clipboard changed before the paste could finish" };
 /// [`ClipboardError::TimedOut`] as the `{error}` of [`CLIPBOARD_FAILED`].
 pub const CLIPBOARD_TIMED_OUT: PlatformText = PlatformText { id: "clipboard.timedOut", english: "the app that copied it didn't answer in time" };
 /// [`ClipboardError::NoFormat`] as the `{error}` of [`CLIPBOARD_FAILED`].
@@ -492,6 +497,7 @@ pub const TEXTS: &[PlatformText] = &[
     CLIPBOARD_TOO_LARGE,
     CLIPBOARD_UNREACHABLE,
     CLIPBOARD_BUSY,
+    CLIPBOARD_CHANGED,
     CLIPBOARD_TIMED_OUT,
     CLIPBOARD_NO_FORMAT,
     CLIPBOARD_BAD_IMAGE,

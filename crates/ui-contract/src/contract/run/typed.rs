@@ -4,7 +4,7 @@
 
 use super::{Erased, ErasedPass, Host, HostCx, LeafHooks, Measuring, ShapeHooks, ShowAt, TypeFacts, blank_core, paint_ui};
 use crate::contract::PaintUi;
-use crate::contract::cx::{CxCore, PartsCx};
+use crate::contract::cx::{CxCore, PartsCx, paint_in_axis_order};
 use crate::contract::steps::{self, MeasureIn, PartsStep, ShapeKind};
 use crate::contract::{
     Access, BodyCx, Collection, Common, Component, Container, Cx, Inner, Internal, ItemFn, Meta, OverlayUi, Resolved, Show, TipFn, Validity, ValueOf,
@@ -436,11 +436,15 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn paint(&mut self, ui: &mut Ui, env: &Env) {
-        self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
+            self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        });
     }
 
     fn paint_over(&mut self, ui: &mut Ui, env: &Env) {
-        self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
+            self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        });
     }
 
     fn settle_values(&mut self) -> steps::ValueEdit {
@@ -770,7 +774,8 @@ pub(crate) fn measure_container<C: Container, R>(
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
-    comp.adapt(&crate::runtime::env::Env::of(ui));
+    let place = Env::of(ui);
+    comp.adapt(&under.map_or_else(|| place.clone(), |under| crate::contract::cx::child_env(&place, under)));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
     let size = measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component);
     if let Some(outer) = popup_run {
@@ -839,7 +844,7 @@ pub(crate) fn paint_face<C: Show>(
     let mut stage = MemoryStage::open_peek(&ctx, id);
     stage.face = true;
     let rect = source.result.rect;
-    let flow = Flow::new(rect, env.direction.is_rtl());
+    let flow = Flow::new(rect, env.direction.is_rtl() && !resolved.ltr_axis);
     let part_state = steps::part_state(source.result, source.faded || (step1.enabled && source.enabled), source.focus);
     // The face reads its bound command (marked, checked, hint) as a shown component does.
     let mut core = blank_core(env.view(), &resolved, &mut stage, ctx.clone(), env.ink, source.response.clone(), step1.command.clone());
@@ -870,10 +875,10 @@ pub(crate) fn paint_face<C: Show>(
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
     steps::paint_surface(ui, env, cx.core, &*style);
-    {
+    paint_in_axis_order(ui, env, resolved.ltr_axis, |ui, env| {
         let results = HashMap::new();
         let mut pui = PaintUi {
-            ui: &mut *ui,
+            ui,
             env,
             ink: cx.core.ink,
             // A face of an inactive part paints its data as `draw_part` does for the host.
@@ -898,7 +903,7 @@ pub(crate) fn paint_face<C: Show>(
             shown: None,
         };
         face.paint(&mut pui, &cx);
-    }
+    });
     let (baseline, elided) = {
         let paint = cx.core.paint.borrow();
         (paint.baseline, paint.elided.clone())
@@ -931,6 +936,7 @@ pub(crate) fn paint_face<C: Show>(
         value: access.value,
         color: access.color,
         orientation: access.orientation,
+        ltr_axis: resolved.ltr_axis,
     };
     (baseline, elided, Some(record))
 }
@@ -966,7 +972,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (
     let mut parts = PartsStep { decls: Default::default(), rovings: Vec::new(), scrolls: Vec::new(), text: Default::default() };
     if C::PARTS {
         let resolved = steps::resolved(id, &step1, &common);
-        let flow = Flow::new(row, env.direction.is_rtl());
+        let flow = Flow::new(row, env.direction.is_rtl() && !resolved.ltr_axis);
         let content_rect = flow.inset(item.padding(row, &style));
         let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
         let mut pcx = PartsCx {
@@ -1028,8 +1034,8 @@ pub(crate) fn member_show<C: Show>(
 ) -> MemberShown<C::Output> {
     let ctx = ui.ctx().clone();
     let MemberPrep { mut item, common, step1, style, shown, mixed, decls, sense, tooltip } = prep;
-    let rtl = env.direction.is_rtl();
     let resolved = steps::resolved(id, &step1, &common);
+    let rtl = env.direction.is_rtl() && !resolved.ltr_axis;
     let enabled = node.enabled && step1.enabled;
     let faded = !enabled && C::DISABLED == crate::contract::DisabledLook::Faded;
     let hovered = sensed.response.hovered() && !faded;
@@ -1087,8 +1093,10 @@ pub(crate) fn member_show<C: Show>(
     let fade = steps::fade(ui, env, cx.core);
     steps::paint_surface(ui, env, cx.core, &*style);
     steps::paint_part_layers(ui, env, cx.core);
-    item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
-    item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+    paint_in_axis_order(ui, env, resolved.ltr_axis, |ui, env| {
+        item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+        item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+    });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
     if node.reported {
@@ -1130,6 +1138,7 @@ fn report_member(
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
     sub.flags = node.flags | (core.state.flags & Flags::READ_ONLY);
+    sub.ltr_axis = core.resolved.ltr_axis;
     // The item's own key names the member node whole: the item has no node of its own to carry it.
     if let Some(key) = &node.automation_key {
         sub.full_key(key.clone());

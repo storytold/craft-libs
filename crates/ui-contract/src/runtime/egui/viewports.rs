@@ -248,11 +248,12 @@ pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLeve
     ctx.request_repaint_of(viewport);
 }
 
-/// Brings `viewport`'s window, one that stands above every ordinary window, in front of the others that do, without
-/// giving it focus: it leaves their level and comes back to it, as a window system ignores a level a window has.
-pub(crate) fn restack(ctx: &Context, viewport: ViewportId) {
-    command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::Normal));
-    command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+/// Brings `viewport`'s window in front of the others at `level`, its own level, without giving it focus: it leaves the
+/// level and comes back to it, as a window system ignores a level a window has.
+pub(crate) fn restack(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
+    let away = if level == WindowLevel::AlwaysOnTop { WindowLevel::Normal } else { WindowLevel::AlwaysOnTop };
+    command(ctx, viewport, ViewportCommand::WindowLevel(away));
+    command(ctx, viewport, ViewportCommand::WindowLevel(level));
 }
 
 /// Cancels an OS close request of the running viewport so the owner can decide.
