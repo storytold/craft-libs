@@ -764,7 +764,18 @@ fn bend_and_the_distortions_keep_and_show_one_decimal() {
         let [bend, horizontal, vertical] = names.as_slice() else { panic!("three number fields, got {names:?}") };
         for (name, start) in [(bend, "50.0"), (horizontal, "0.0"), (vertical, "0.0")] {
             assert_eq!(number_field(&fixture, name).1, start.replace('.', mark), "{region}: {name} at the start");
-            for (typed, kept) in [("12.5", 12.5), ("-20.5", -20.5), ("12.34", 12.3), ("12.36", 12.4), ("30", 30.0)] {
+            let table = [
+                ("12.5", 12.5),
+                ("-20.5", -20.5),
+                ("12.34", 12.3),
+                ("12.36", 12.4),
+                ("100.04", 100.0),
+                ("-100.04", -100.0),
+                ("150", 100.0),
+                ("-150", -100.0),
+                ("30", 30.0),
+            ];
+            for (typed, kept) in table {
                 let (field, _) = number_field(&fixture, name);
                 fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed.replace('.', mark)).key(Key::Enter, Modifiers::NONE).settle();
                 let held = values.borrow();
@@ -778,6 +789,21 @@ fn bend_and_the_distortions_keep_and_show_one_decimal() {
                 assert_eq!(got, kept, "{region}: {typed} typed into {name}");
                 assert_eq!(number_field(&fixture, name).1, format!("{kept:.1}").replace('.', mark), "{region}: {typed} typed into {name}");
             }
+            // A typed number that Escape drops leaves the value kept before it (30 after the table) and what is shown.
+            let (field, _) = number_field(&fixture, name);
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&"77.7".replace('.', mark)).key(Key::Escape, Modifiers::NONE).settle();
+            let got = {
+                let held = values.borrow();
+                if name == bend {
+                    held.bend
+                } else if name == horizontal {
+                    held.horizontal
+                } else {
+                    held.vertical_distortion
+                }
+            };
+            assert_eq!(got, 30.0, "{region}: Escape after typing into {name} keeps the value");
+            assert_eq!(number_field(&fixture, name).1, "30.0".replace('.', mark), "{region}: Escape after typing into {name} shows the value");
         }
     }
 }
