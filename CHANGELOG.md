@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: read Kdenlive projects
+
+- New `mlt` module (feature `xml`): `import` reads a Kdenlive project (`.kdenlive`) or an MLT document (`.mlt`) into the
+  shared `interchange::Project`: the current timeline's tracks, clips, gaps and colour clips, the bin's media, and the
+  profile as sequence settings. What it doesn't read (transitions, effects, titles, speed changes, other sequences,
+  guides, markers, bin folders) is in the report. By guillehr2, from storytold/filmcraft#1964. See the crate README.
+- `Format` has a new variant, `Mlt`, and `Format::ALL` is one longer; `detect_text` recognises a document by its `<mlt>`
+  root element. `Format` can be matched exhaustively, so a `match` on it without a wildcard arm needs one more arm.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are

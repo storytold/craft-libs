@@ -32,6 +32,7 @@ that are documents of their own. Times are the core's `Tick` and `FrameRate`.
 | `edl` | CMX 3600 edit decision lists: `parse` to the list as written (events, their lines and timecode fields, `M2`, `AUD`, clip-name, source-file, effect-name and locator comments), `write` for events the caller built, channel codes, reel names, the frame-rate guess. |
 | `fcp7` (feature `xml`) | Final Cut Pro 7 XML (`xmeml` 4 and 5, the dialect Premiere Pro reads and writes) to and from `interchange`. Read with craft-xml, strictly and bounded. |
 | `fcpxml` (feature `xml`) | FCPXML 1.9–1.11 to and from `interchange`: the primary storyline as V1, connected clips by lane, `ref-clip` compounds as nested sequences, rational times exact, transforms, opacity, volume and their keyframes, retiming through `timeMap`. |
+| `mlt` (feature `xml`) | Kdenlive projects (`.kdenlive`) and plain MLT documents (`.mlt`) into `interchange`, read only: the project's current timeline with its tracks, clips, gaps, colour clips and locks, the bin's media (the original file while Kdenlive plays a proxy), and the profile as sequence settings. A video track that doesn't hide its sound gets an audio track for it. Transitions, effects, titles, speed changes, other sequences, guides, markers and bin folders are named in the report, and a clip that can't be read leaves a gap, so the rest of its track keeps its timing. |
 | `otio` (feature `otio`) | OpenTimelineIO JSON to and from `interchange`: timelines, collections, stacks as nested sequences, gaps, transitions, markers, linear time warps and freeze frames. What OTIO has no schema for goes in `metadata.<namespace>`, and the model's `ext` is merged into it, so an application's own data round-trips. |
 
 No file I/O. EDL and ALE give the document as the format writes it. The formats that describe a
@@ -46,15 +47,24 @@ Feature `xml`: the XML formats, on craft-xml. Feature `otio`: OpenTimelineIO, on
 Written from public descriptions only: SMPTE ST 12-1 (timecode); the CMX 3600 EDL format as
 documented by its users (event lines, `FCM`, `M2`, and the common `* FROM CLIP NAME:`,
 `* SOURCE FILE:`, `* LOC:` comment extensions); Avid's published description of ALE; RFC 8089
-(`file` URIs).
+(`file` URIs); mltframework.org's *MLT XML*, *Framework Design* and *Profiles* (producers, playlists
+with inclusive out points, tractors, the default profile).
+
+What MLT's documentation leaves to the application (how Kdenlive lays out and flags its tracks,
+names clips, keeps guides and bin folders) was read off project files Kdenlive writes, never from MLT
+or Kdenlive source (both copyleft). Kdenlive's clip groups are in a property MLT doesn't document,
+so they are not read: a video and an audio clip that play the same media over the same time are linked.
 
 ## Origin
 
 Moved from FilmCraft's `filmcraft-time` (whole) and `filmcraft-interchange` (`ale`, the parser and
-line layout of `edl`, the path and rate helpers of `common`, `Report`, `Format`).
+line layout of `edl`, the path and rate helpers of `common`, `Report`, `Format`). `mlt` is guillehr2's
+Kdenlive import for FilmCraft (storytold/filmcraft#1964).
 
 ## Hostile input
 
 Parsers are line-oriented over text the caller already holds, so memory is bounded by the input.
 Timecode fields beyond `i64` are refused; audio channels outside 1..=99 are refused and reported;
 an `FPS` heading that is not a positive finite rate up to 100 000 is no rate. Tests cover each.
+An MLT document can play one playlist on many tracks, so `mlt` reads at most 100 000 elements for its
+tracks, and takes no position past 30 days.
