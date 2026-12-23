@@ -243,6 +243,11 @@ impl Lifts {
         lift.frame == frame && !self.refused(lift.owner, lift.layer)
     }
 
+    /// Whether `lift` stands, or stood in the last root frame and its layer's body has not run yet in `frame`.
+    fn may_stand(&self, lift: &Lift, frame: u64) -> bool {
+        lift.live(frame) && !self.refused(lift.owner, lift.layer)
+    }
+
     /// Whether `event`, reported by `window`, stands for `owner`: a leave does only while the pointer is in `window`.
     fn follow_pointer(&mut self, owner: ViewportId, window: ViewportId, event: &Event) -> bool {
         let inside = self.pointer.iter().position(|(of, _)| *of == owner);
@@ -441,10 +446,13 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         shared.lifts.shown.iter().filter(modal).map(|lift| lift.layer).collect()
     });
     let under: Vec<Id> = modals.into_iter().filter(|layer| overlay::stands_beneath(ctx, *layer, open.id)).collect();
-    let beneath = |lift: &Lift| lift.owner == owner && (around.contains(&lift.layer) || under.contains(&lift.layer));
+    // The layers around it were decided first in this pass, while the body of a modal under it may run later.
+    let beneath = |lifts: &Lifts, lift: &Lift| {
+        lift.owner == owner
+            && (around.contains(&lift.layer) && lifts.stands(lift, frame) || under.contains(&lift.layer) && lifts.may_stand(lift, frame))
+    };
     let over_lifted = shared(ctx, |shared| {
-        // The layers around it were decided first in this pass.
-        let lifted = |lift: &&Lift| beneath(lift) && shared.lifts.stands(lift, frame);
+        let lifted = |lift: &&Lift| beneath(&shared.lifts, lift);
         shared.lifts.shown.iter().filter(lifted).map(|lift| lift.rect.intersects(open.rect)).reduce(|any, over| any || over)
     });
     if open.tooltip && over_lifted.is_none() {
@@ -555,7 +563,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // What one frame's output tells several windows reaches them in no set order. This window comes in front of another
     // one in the frame after that one came in front, so it always ends above.
     let outer: Vec<ViewportId> = shared(ctx, |shared| {
-        let outer = |lift: &&Lift| beneath(lift) && shared.lifts.stands(lift, frame);
+        let outer = |lift: &&Lift| beneath(&shared.lifts, lift);
         shared.lifts.shown.iter().filter(outer).map(|lift| lift.window).collect()
     });
     let shown = below_palettes.filter(|palette| palette.shown).map(|palette| palette.window);
