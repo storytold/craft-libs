@@ -111,7 +111,8 @@ pub struct Wheel {
     pub touch_pan: Vec2,
     /// The number of fingers of a touch; 0 without a touch. Summed shares keep the larger count.
     pub touch_fingers: u8,
-    /// The running gesture's scroll gathered so far, this share included, in its owner's points.
+    /// The running gesture's scroll gathered so far, this share included, in its owner's points. The zero-scroll `End`
+    /// share the service hands a value control when its gesture closes carries the closed gesture's total.
     pub gathered: Vec2,
     /// Whether the owner marked the running gesture moved (`Pointer::mark_wheel_moved`).
     pub moved: bool,
@@ -467,6 +468,12 @@ pub struct WheelTaker<O> {
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
+    /// A modifier-gated taker: with `Some`, it takes only the wheel shares whose modifiers are exactly these; every
+    /// other share goes on to the next taker as if this one were absent.
+    pub mods: Option<Mods>,
+    /// The wheel shares `mods` gates (`Sense::WHEEL_Y`, `Sense::WHEEL_ZOOM`, ...); empty gates every share the taker
+    /// senses. A share outside it is taken as if no gate were set.
+    pub gated_shares: Sense,
     /// It takes the wheel only while its press is captured (`WheelFocus::captured`), never by position.
     pub held_only: bool,
 }
@@ -548,6 +555,8 @@ impl<O> WheelTaker<O> {
             field: false,
             field_area: None,
             value: false,
+            mods: None,
+            gated_shares: Sense::empty(),
             held_only: false,
         }
     }
@@ -612,6 +621,52 @@ impl<O> WheelTaker<O> {
     pub const fn field_area(mut self, area: Option<Rect>) -> Self {
         self.field_area = area;
         self
+    }
+
+    /// Gates the taker on modifiers (`WheelTaker::mods`): it takes only the wheel shares whose modifiers are exactly
+    /// `mods` ([`for_mods`](Self::for_mods) says how Shift counts).
+    #[must_use]
+    pub fn only_with(mut self, mods: Mods) -> Self {
+        self.mods = Some(mods);
+        self.gated_shares = Sense::empty();
+        self
+    }
+
+    /// Gates only the `shares` of the taker on modifiers: those shares are taken only with exactly `mods` held, every
+    /// other share it senses as before (L-95; the piano roll's zoom share with Alt beside its plain vertical scroll).
+    /// Empty `shares` gate the whole taker, as [`only_with`](Self::only_with).
+    #[must_use]
+    pub fn only_with_on(mut self, mods: Mods, shares: Sense) -> Self {
+        self.mods = Some(mods);
+        self.gated_shares = shares;
+        self
+    }
+
+    /// The taker as the split sees it for a wheel turned with `held`: unchanged without a gate; `None` when its gate
+    /// covers every share and `held` is not its modifiers, so the wheel goes on as if it were absent; without the gated
+    /// axes when only some shares are gated and `held` is not its modifiers (`None` when no axis is left). A taker
+    /// gated as a whole whose modifiers are held opens without focus or arming: holding them is the user's choice of
+    /// it, as focus is a value control's. The modifiers match exactly, except that Shift, unless the gate names it,
+    /// stays the taker's own modifier (a row's Alt+Shift turn applies to every row), as Shift stays a value control's.
+    pub fn for_mods(self, held: Mods) -> Option<Self> {
+        let Some(gate) = self.mods else { return Some(self) };
+        let held = if gate.shift { held } else { Mods { shift: false, ..held } };
+        let whole = self.gated_shares.is_empty();
+        if held == gate {
+            return Some(if whole { self.gated(false) } else { self });
+        }
+        if whole {
+            return None;
+        }
+        let shares = self.gated_shares;
+        let all = shares.contains(Sense::WHEEL);
+        let horizontal = self.horizontal && !(all || shares.contains(Sense::WHEEL_X));
+        let vertical = self.vertical && !(all || shares.intersects(Sense::WHEEL_Y | Sense::WHEEL_Y_FOCUSED));
+        let zoom = self.zoom && !(all || shares.contains(Sense::WHEEL_ZOOM));
+        let zooms_view = self.zooms_view && !shares.contains(Sense::WHEEL_ZOOMS_VIEW);
+        let sideways = self.sideways.filter(|_| !shares.intersects(Sense::WHEEL_SIDEWAYS | Sense::WHEEL_SIDEWAYS_CMD));
+        let open = horizontal || vertical || zoom || zooms_view || sideways.is_some();
+        open.then(|| self.horizontal(horizontal).vertical(vertical).zoom(zoom).zooms_view(zooms_view).sideways(sideways))
     }
 
     /// Whether it is a value control (`WheelTaker::value`).

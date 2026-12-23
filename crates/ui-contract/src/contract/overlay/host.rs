@@ -264,8 +264,13 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     // held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back.
     let opener = *memory.opener_stop.get_or_insert_with(|| {
         let owned = (overlay.focus.initial == focus::Initial::KeepAnchor).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
-        let pressed = overlay.opener.as_ref().filter(|first| first.fired && first.pressed).and_then(|_| focus::pressed_stop(ctx));
-        let recorded = overlay.opener.as_ref().and_then(|first| {
+        // A pointer press that opened the layer gives the focus back where the press leaves it: on the stop it takes the
+        // focus for, or where the focus is when the press keeps it (`PressKeepsFocus`). Any other opening, by the
+        // keyboard or by a press that leaves the focus to the layer, returns to the opener.
+        let by_press = overlay.opener.as_ref().is_some_and(|first| first.fired && first.pressed);
+        let pressed = by_press.then(|| focus::pressed_stop(ctx)).flatten();
+        let kept = by_press && focus::press_keeps(ctx);
+        let recorded = overlay.opener.as_ref().filter(|_| !kept).and_then(|first| {
             let inside = focus::focused_rec(ctx).filter(|rec| rec.stop.id == first.id || rec.stop.arena == Some(first.id));
             inside.or_else(|| focus::stop_rec(ctx, (first.id, None)))
         });
