@@ -49,6 +49,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
   scan.
 
+### craft-ui-canvas, craft-ui-contract: a held Hand or Zoom lasts while another window shows a canvas
+
+- When canvases in several windows share one `Momentary` set, a key hold ends only when its key goes up in the window it
+  began in, or that window loses the focus or closes. A canvas in another window used to end it in the same frame, as it
+  never saw the key, and the drag went to the selected tool. That window's modifiers no longer change the held tool.
+- A drag keeps the momentary tool it began with when another canvas of the set runs after the key goes up.
+
 ### craft-font-catalog: reading parts of a cataloged font file
 
 - `FaceInfo::is_file_current` says whether a face's file is still the one the catalog read.

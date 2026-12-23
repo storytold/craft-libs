@@ -14,8 +14,9 @@
 use super::CanvasTool;
 use super::navigate::NavigationOptions;
 use super::tools::{HandTool, RotateViewTool, ZoomTool};
-use crate::runtime::commands::{FirePhase, HeldDown};
+use crate::runtime::commands::{CommandChain, FirePhase, HeldDown};
 use craft_keymap::Mods;
+use egui::{Id, ViewportId};
 
 /// The commands that put a tool in effect while their key is held. They are scoped like [`ViewCommands`](super::ViewCommands): a canvas is
 /// an instance of the one `canvasView` scope, and a full-window dialog's canvas leaves it to the dialog. They fire
@@ -108,6 +109,15 @@ impl From<MomentaryCommands> for MomentaryTool {
     }
 }
 
+/// Where a key hold began: the window its key went down in, and the canvas that took the press, with the command chain
+/// around it.
+#[derive(Clone, Debug)]
+pub(crate) struct HoldPlace {
+    pub(crate) viewport: ViewportId,
+    pub(crate) canvas: Id,
+    pub(crate) around: CommandChain,
+}
+
 /// The momentary tools and the one in effect, kept by the app across passes. The app hands it to
 /// [`ToolHost::momentary`](super::ToolHost::momentary), which feeds it the fired [`MomentaryCommands`]s and runs its
 /// Hand or Zoom tool in place of the selected tool while a key is held.
@@ -119,6 +129,9 @@ pub struct Momentary {
     held_from_key: bool,
     /// The press that started the current hold, once the board has named it.
     held_start: Option<HeldDown>,
+    /// Where the current key hold began. A set shared by canvases in several windows follows the keys of that window
+    /// only: the other windows never see them.
+    held_place: Option<HoldPlace>,
     /// The modifiers that last changed what the held key runs, with the momentary command it runs since.
     rebound: Option<(Mods, Option<MomentaryCommands>)>,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
@@ -139,6 +152,7 @@ impl Momentary {
             held: None,
             held_from_key: false,
             held_start: None,
+            held_place: None,
             rebound: None,
             latched: None,
             hand: HandTool::new(options).lent(),
@@ -188,6 +202,7 @@ impl Momentary {
         self.held_from_key = false;
         if phase != FirePhase::Repeat || self.held != Some(command) {
             self.held_start = None;
+            self.held_place = None;
             self.rebound = None;
         }
         match phase {
@@ -221,6 +236,18 @@ impl Momentary {
             self.held_start = Some(start);
             self.rebound = None;
         }
+    }
+
+    /// Notes the canvas that took a key's press or repeat as the `place` of the current key hold, unless one is noted.
+    pub(crate) fn note_place(&mut self, place: impl FnOnce() -> HoldPlace) {
+        if self.key_held().is_some() && self.held_place.is_none() {
+            self.held_place = Some(place());
+        }
+    }
+
+    /// Where the current key hold began, for a canvas in `viewport` when that is another window.
+    pub(crate) fn held_elsewhere(&self, viewport: ViewportId) -> Option<&HoldPlace> {
+        self.held_place.as_ref().filter(|place| self.key_held().is_some() && place.viewport != viewport)
     }
 
     /// The press that started the current key hold, if the board named it.
