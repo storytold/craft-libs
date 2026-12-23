@@ -825,13 +825,15 @@ const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)
 
 /// Shows the rows of group `at`, each through `row`: in one stack, or, when some stand in the second column, in two
 /// columns of equal width side by side, the other rows in order down the first and those down the second. Two columns
-/// wider at their least than the room stand one under the other.
+/// wider at their least than the room stand one under the other. One drag sets every check box of the group it crosses,
+/// in either column and in the rows the host draws.
 fn show_columns(ui: &mut Ui, at: usize, rows: &[ShownRow], mut row: impl FnMut(&mut Ui, &ShownRow)) {
     if !rows.iter().any(|shown| shown.second_column) {
-        Stack::new().id_salt(at).show(ui, |ui, _| rows.iter().for_each(|shown| row(ui, shown)));
+        Stack::new().toggle_sweep().id_salt(at).show(ui, |ui, _| rows.iter().for_each(|shown| row(ui, shown)));
         return;
     }
-    Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Stack).id_salt(at).show(ui, |ui, _| {
+    let columns = Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Stack);
+    columns.toggle_sweep().id_salt(at).show(ui, |ui, _| {
         for second in [false, true] {
             Stack::new()
                 .id_salt((at, second))
