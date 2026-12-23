@@ -18,8 +18,9 @@
 //! Bounded for hostile input: box nesting, item, property and extent counts are capped; item data
 //! can't add up to more than the file; the [`Limits`] are checked against the declared size
 //! before any picture is decoded, against every decoded picture and against each output buffer;
-//! the AV1 decoder's picture store and the pictures one chunk may show are capped by `max_alloc`
-//! too; repeated transforms are refused; and a panic in the decoder is
+//! the grid tiles that reach the canvas can't hold more than four times `max_pixels` together, and
+//! the others aren't decoded; the AV1 decoder's picture store and the pictures one chunk may show
+//! are capped by `max_alloc` too; repeated transforms are refused; and a panic in the decoder is
 //! a malformed-file error. wasm32 builds leave AVIF unreadable: a panic there aborts instead of
 //! unwinding.
 //!
@@ -43,6 +44,10 @@ const MAX_DEPTH: u32 = 8;
 const MAX_ITEMS: usize = 1 << 16;
 /// The AV1 decoder's own picture-store cap (`craft-video`'s default on 64-bit targets).
 const AV1_MEMORY_BUDGET: u64 = 4 << 30;
+/// How many times `max_pixels` the tiles of one grid that reach its canvas may hold together. They
+/// cover the canvas rounded up to whole tiles: near 1 in real files, and under 4 in any grid of at
+/// least two rows and two columns whose canvas is within `max_pixels`.
+const GRID_BUDGET: u64 = 4;
 /// The `auxC` types of an alpha plane (AVIF and the older HEVC-in-HEIF spelling).
 const ALPHA_URNS: [&[u8]; 2] = [b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha", b"urn:mpeg:hevc:2015:auxid:1"];
 
@@ -714,6 +719,19 @@ impl Canvas {
     }
 }
 
+/// Refuses a grid of `cols` × `rows` tiles, each `tw` × `th`, when the tiles that reach the canvas
+/// hold more than [`GRID_BUDGET`] times [`Limits::max_pixels`] together. [`render`] skips the others.
+fn check_grid_pixels(cols: usize, rows: usize, tw: usize, th: usize, canvas: &Canvas, limits: &Limits) -> Result<()> {
+    // A zero size totals 0 here; `decode_av1` refuses it.
+    let across = canvas.w.div_ceil(tw.max(1)).min(cols) as u64;
+    let down = canvas.h.div_ceil(th.max(1)).min(rows) as u64;
+    let total = (tw as u64).saturating_mul(th as u64).saturating_mul(across * down);
+    if total > limits.max_pixels.saturating_mul(GRID_BUDGET) {
+        return Err(CodecError::LimitExceeded(format!("the grid's tiles hold {total} pixels, over {GRID_BUDGET} times max {}", limits.max_pixels)));
+    }
+    Ok(())
+}
+
 /// Decodes the image item `id` (one `av01` or a `grid` of them) into `canvas`, through `put`.
 /// Returns the first picture's bit depth and colour description.
 fn render(
@@ -736,17 +754,31 @@ fn render(
     if tiles.is_empty() || tiles.len() as u64 != u64::from(rows) * u64::from(cols) {
         return Err(bad("grid tile count doesn't match its rows and columns"));
     }
+    let (rows, cols) = (rows as usize, cols as usize);
+    // Every tile of a grid has the same size, so the first tile's stands for all of them.
+    if let Some((tw, th)) = tiles.first().and_then(|&t| c.ispe(t)) {
+        check_grid_pixels(cols, rows, tw as usize, th as usize, canvas, limits)?;
+    }
     let mut first: Option<(usize, usize, u8, Cicp)> = None;
     for (i, &t) in tiles.iter().enumerate() {
+        let (col, row) = (i % cols, i / cols);
+        // A tile wholly outside the canvas shows nothing, so it isn't decoded.
+        if first.is_some_and(|(tw, th, ..)| col.saturating_mul(tw) >= canvas.w || row.saturating_mul(th) >= canvas.h) {
+            continue;
+        }
         let p = decode_av1(c, t, limits)?;
+        if first.is_none() {
+            // The declared size may be missing or differ from the picture's.
+            check_grid_pixels(cols, rows, p.w, p.h, canvas, limits)?;
+        }
         let (tw, th, ..) = *first.get_or_insert((p.w, p.h, p.bits, p.cicp));
         if (p.w, p.h) != (tw, th) {
             return Err(bad("grid tiles differ in size"));
         }
-        if tw.saturating_mul(cols as usize) < canvas.w || th.saturating_mul(rows as usize) < canvas.h {
+        if tw.saturating_mul(cols) < canvas.w || th.saturating_mul(rows) < canvas.h {
             return Err(bad("grid tiles don't cover the grid"));
         }
-        put(canvas, &p, (i % cols as usize) * tw, (i / cols as usize) * th)?;
+        put(canvas, &p, col * tw, row * th)?;
     }
     first.map(|(_, _, bits, cicp)| (bits, cicp)).ok_or_else(|| bad("grid without tiles"))
 }
@@ -1084,6 +1116,64 @@ mod tests {
             &[(b"dimg", 1, &[2, 3])],
         );
         assert!(matches!(crate::decode(&file), Err(CodecError::Malformed { .. })));
+    }
+
+    /// Decodes `file` with `max_pixels` at one 33 × 17 tile, so four of them may reach a grid's
+    /// canvas.
+    fn decode_at_one_tile(file: &[u8]) -> std::result::Result<Image, CodecError> {
+        let limits = Limits { max_pixels: 33 * 17, ..Limits::default() };
+        crate::decode_with(file, &DecodeOptions { limits, ..Default::default() })
+    }
+
+    #[test]
+    fn feature_config_a_grid_over_the_tile_pixel_budget_is_refused_before_decoding() {
+        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        // One row of `tiles` copies of the tile, the last showing only its first column, on a
+        // canvas 4 pixels high.
+        let with = |tiles: u8, data: &[u8]| {
+            let grid = [0u8, 0, 0, tiles - 1, 0, 33 * (tiles - 1) + 1, 0, 4];
+            let refs = vec![2u16; usize::from(tiles)];
+            build(&[(1, b"grid", &grid, &[]), (2, b"av01", data, &[1, 2])], &[ispe(33, 17), av1c.clone()], &[(b"dimg", 1, &refs)])
+        };
+        let img = decode_at_one_tile(&with(4, &av1)).unwrap();
+        assert_eq!((img.width(), img.height()), (100, 4));
+        // The tile's data is not AV1, so decoding it first would give a malformed-file error.
+        assert!(matches!(decode_at_one_tile(&with(4, b"not AV1")), Err(CodecError::Malformed { .. })));
+        assert!(matches!(decode_at_one_tile(&with(5, b"not AV1")), Err(CodecError::LimitExceeded(_))));
+    }
+
+    #[test]
+    fn feature_config_grid_tiles_outside_the_canvas_are_not_decoded() {
+        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        // 3 × 3 tiles on a canvas `w` wide and 17 high. Only the first tile is AV1, so decoding any
+        // other gives a malformed-file error.
+        let with = |w: u8| {
+            let grid = [0u8, 0, 2, 2, 0, w, 0, 17];
+            let items: [TestItem; 3] = [(1, b"grid", &grid, &[]), (2, b"av01", &av1, &[1, 2]), (3, b"av01", b"not AV1", &[1, 2])];
+            build(&items, &[ispe(33, 17), av1c.clone()], &[(b"dimg", 1, &[2, 3, 3, 3, 3, 3, 3, 3, 3])])
+        };
+        assert_eq!(rgb8(&decode_at_one_tile(&with(33)).unwrap()), QUAD_SOURCE);
+        // One pixel wider, the canvas reaches the second tile.
+        assert!(matches!(crate::decode(&with(34)), Err(CodecError::Malformed { .. })));
+    }
+
+    #[test]
+    fn feature_config_the_tile_pixel_budget_holds_when_the_declared_size_is_missing_or_wrong() {
+        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        // Five tiles in a row, all reaching the 133 × 4 canvas.
+        let grid = [0u8, 0, 0, 4, 0, 133, 0, 4];
+        let props = [ispe(33, 17), av1c, ispe(1, 1)];
+        // Properties of the first tile: no `ispe`, then one of 1 × 1.
+        for first in [&[2u8][..], &[2, 3]] {
+            // The other tiles are not AV1: the first picture's own size refuses the grid before
+            // they are decoded.
+            let items: [TestItem; 3] = [(1, b"grid", &grid, &[]), (2, b"av01", &av1, first), (3, b"av01", b"not AV1", &[1, 2])];
+            let file = build(&items, &props, &[(b"dimg", 1, &[2, 3, 3, 3, 3])]);
+            assert!(matches!(decode_at_one_tile(&file), Err(CodecError::LimitExceeded(_))), "{first:?}");
+        }
     }
 
     #[test]

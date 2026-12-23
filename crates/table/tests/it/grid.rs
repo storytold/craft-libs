@@ -601,3 +601,63 @@ fn row_headers_widen_for_the_rows_the_view_shows() {
     let row = rig.cell_under(rig.geometry.borrow().as_ref().expect("the grid showed").cells().center());
     assert!(row.row >= 99, "the view shows row 100, not {row:?}");
 }
+
+const PLAIN: Modifiers = Modifiers::NONE;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+/// The grid moves the caret by word with Cmd (Ctrl off macOS).
+const SHIFT_WORD: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+/// A text delete by word is Option+Backspace on macOS and Ctrl+Backspace elsewhere.
+const WORD: Modifiers = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::COMMAND };
+
+/// A cell's text, the keys pressed with the caret at its end, the letters typed then and the text committed.
+type CellTyping<'a> = (&'a str, &'a [(Key, Modifiers)], &'a str, &'a str);
+
+/// Runs each case in an open cell and checks what Enter commits.
+fn check_cell_typing(cases: &[CellTyping<'_>]) {
+    // A tiny window keeps the frames cheap. Each case opens the cell that the last Enter moved to.
+    let mut rig = rig(None, a1(), 1.0);
+    rig.fixture.room(Vec2::new(150.0, 80.0)).settle();
+    for (row, &(text, keys, typed, expected)) in (0..).zip(cases) {
+        // F2 opens the cell for caret keys; its own text goes first.
+        rig.fixture.key(Key::F2, PLAIN).key(Key::Backspace, WORD).type_text(text);
+        for &(key, modifiers) in keys {
+            rig.fixture.key(key, modifiers);
+        }
+        if !typed.is_empty() {
+            rig.fixture.type_text(typed);
+        }
+        rig.fixture.key(Key::Enter, PLAIN).idle(2);
+        let written = rig.committed.borrow().last().cloned();
+        assert_eq!(written, Some(CellEdit::new(CellAt::new(row, 0), expected)), "{text:?}, {keys:?}, then {typed:?}");
+    }
+}
+
+/// Shift+arrows that end where they began select nothing, also after a delete has shortened the text.
+#[trial]
+fn a_delete_after_shift_arrows_came_back_takes_one_character() {
+    use Key::{ArrowLeft, ArrowRight, Backspace};
+    check_cell_typing(&[
+        ("abcd", &[(ArrowRight, SHIFT), (Backspace, PLAIN)], "x", "abcx"),
+        ("abcd", &[(ArrowLeft, SHIFT), (ArrowRight, SHIFT), (Backspace, PLAIN), (Backspace, PLAIN)], "", "ab"),
+        ("abcd", &[(ArrowLeft, PLAIN), (ArrowRight, SHIFT), (ArrowLeft, SHIFT), (Backspace, PLAIN), (Backspace, PLAIN)], "", "ad"),
+    ]);
+}
+
+#[trial]
+fn word_and_forward_deletes_leave_no_selection_behind() {
+    use Key::{ArrowLeft, ArrowRight, Backspace, Delete};
+    check_cell_typing(&[
+        ("ab cd", &[(ArrowLeft, SHIFT_WORD), (ArrowRight, SHIFT_WORD), (Backspace, PLAIN), (Backspace, PLAIN)], "", "ab "),
+        ("ab cd", &[(ArrowLeft, SHIFT), (ArrowRight, SHIFT), (Backspace, WORD), (Delete, PLAIN)], "", "ab "),
+        ("abcd", &[(ArrowLeft, PLAIN), (ArrowLeft, PLAIN), (ArrowLeft, SHIFT), (ArrowRight, SHIFT), (Delete, PLAIN), (Backspace, PLAIN)], "x", "axd"),
+    ]);
+}
+
+#[trial]
+fn a_selection_in_an_open_cell_is_deleted_whole() {
+    use Key::{ArrowLeft, ArrowRight, Backspace, Delete};
+    check_cell_typing(&[
+        ("abcd", &[(ArrowLeft, SHIFT), (ArrowLeft, SHIFT), (Backspace, PLAIN), (Backspace, PLAIN)], "", "a"),
+        ("abcd", &[(ArrowLeft, PLAIN), (ArrowLeft, PLAIN), (ArrowRight, SHIFT), (Delete, PLAIN)], "x", "abxd"),
+    ]);
+}

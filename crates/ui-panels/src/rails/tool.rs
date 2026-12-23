@@ -333,7 +333,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// The rail, what it shows and the flyouts it opens resolve their tokens through `scope` (a compact rail's
     /// density), and its columns follow the rail grid in that scope ([`DockGrid::rail`]). A host whose dock is not in
     /// `scope` gives the rail's column that grid resolved there:
-    /// `DockGrid::rail(cells).resolved(&StyleCx::with_root_scoped(ctx, &scope, DockSizes::style))`.
+    /// `DockGrid::rail(cells).resolved(&StyleCx::with_scoped(ui, &scope, DockSizes::style))`.
     // PLAN: the sheet has `prepare` read the rail's own `ContainerProps::theme`, which no builder of the rail set: a
     // bare `#[container]` does not forward `theme`.
     #[must_use]
@@ -355,11 +355,11 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         visible_slots(self.slots, hidden_in(self.hidden)).len() + usize::from(self.edit_toolbar.is_some())
     }
 
-    /// The rail grid of `cells` cells in the rail's own scope (`ContainerProps::theme`), else in the scope `ui` is in, as
-    /// the dock column around the rail sizes it.
+    /// The rail grid of `cells` cells in the scope `ui` is in, with the rail's own scope (`ContainerProps::theme`) on top,
+    /// as the dock column around the rail sizes it.
     fn grid(&self, ui: &Ui, cells: usize) -> DockGrid {
         let sizes = match &self.props.theme {
-            Some(scope) => StyleCx::with_root_scoped(ui.ctx(), scope, DockSizes::style),
+            Some(scope) => StyleCx::with_scoped(ui, scope, DockSizes::style),
             None => DockSizes::of_scope(ui),
         };
         DockGrid::rail(cells).density(self.density).resolved(&sizes)

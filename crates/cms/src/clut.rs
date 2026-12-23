@@ -30,7 +30,7 @@ pub struct Clut {
 
 impl Clut {
     /// Builds a table from node data: `grid` holds the points per input dimension (1 to
-    /// [`MAX_CHANNELS`] dimensions, each ≥ 2, or 1 for a degenerate dimension), `data` holds
+    /// [`MAX_CHANNELS`] dimensions, each ≥ 2, as ICC asks), `data` holds
     /// `outputs` values per node. Refuses inconsistent dimensions with
     /// [`CmsError::InvalidArgument`].
     pub fn new(grid: Vec<usize>, outputs: usize, data: Vec<f32>) -> Result<Self, CmsError> {
@@ -46,8 +46,9 @@ impl Clut {
         if !(1..=MAX_CHANNELS).contains(&grid.len()) || !(1..=MAX_CHANNELS).contains(&outputs) {
             return Err(invalid_arg(format!("CLUT with {} inputs and {outputs} outputs (1 to {MAX_CHANNELS} each)", grid.len())));
         }
-        if grid.contains(&0) {
-            return Err(invalid_arg("CLUT grid with zero points in a dimension"));
+        // One point would leave the dimension without effect. Files with one are refused too.
+        if let Some(points) = grid.iter().find(|points| **points < 2) {
+            return Err(invalid_arg(format!("CLUT grid with {points} points in a dimension, where 2 is the least")));
         }
         grid.iter()
             .try_fold(outputs, |n, g| n.checked_mul(*g))
@@ -108,7 +109,7 @@ impl Clut {
                 rem /= grid[d];
             }
             for d in 0..inputs {
-                inp[d] = if grid[d] > 1 { idx[d] as f32 / (grid[d] - 1) as f32 } else { 0.0 };
+                inp[d] = idx[d] as f32 / (grid[d] - 1) as f32;
             }
             f(&inp, out);
         }
@@ -118,9 +119,6 @@ impl Clut {
     #[inline]
     fn locate(&self, d: usize, v: f32) -> (usize, f32, usize) {
         let n = self.grid[d];
-        if n < 2 {
-            return (0, 0.0, 0);
-        }
         let p = v.clamp(0.0, 1.0) * (n - 1) as f32;
         let i = (p as usize).min(n - 2);
         (i * self.strides[d], p - i as f32, self.strides[d])
@@ -159,7 +157,7 @@ impl Clut {
                 let base = b0 + b1 + b2 + b3;
                 let mut lo = [0.0f32; MAX_CHANNELS];
                 self.tetra(base, [s1, s2, s3], [r1, r2, r3], &mut lo[..self.outputs]);
-                if r0 > 0.0 && s0 > 0 {
+                if r0 > 0.0 {
                     let mut hi = [0.0f32; MAX_CHANNELS];
                     self.tetra(base + s0, [s1, s2, s3], [r1, r2, r3], &mut hi[..self.outputs]);
                     for (o, (l, h)) in out.iter_mut().zip(lo.iter().zip(&hi)) {
@@ -177,7 +175,7 @@ impl Clut {
         let (b, r, s) = self.locate(0, v);
         for (k, o) in out.iter_mut().enumerate().take(self.outputs) {
             let a = self.data[b + k];
-            let c = if s > 0 { self.data[b + s + k] } else { a };
+            let c = self.data[b + s + k];
             *o = a + (c - a) * r;
         }
     }
@@ -237,9 +235,9 @@ impl Clut {
     }
 
     fn multilinear(&self, input: &[f32], out: &mut [f32]) {
-        // Only dimensions that sit between two grid points spread over corners. A singleton
-        // dimension, or an input on a node, takes its lower corner with weight 1, so a table of
-        // many such dimensions costs no more than the dimensions that actually interpolate.
+        // Only dimensions that sit above a grid point spread over corners. An input on one takes
+        // it with weight 1, so a table of many such dimensions costs no more than the others. On
+        // the last grid point it is the upper corner, and still costs both.
         let mut base = 0usize;
         let mut r = [0.0f32; MAX_CHANNELS];
         let mut s = [0usize; MAX_CHANNELS];
@@ -248,7 +246,7 @@ impl Clut {
             let (b, rr, ss) = self.locate(d, v);
             base += b;
             // `!= 0.0` keeps a NaN fraction, so a NaN input still gives a NaN result.
-            if ss > 0 && rr != 0.0 {
+            if rr != 0.0 {
                 r[n] = rr;
                 s[n] = ss;
                 n += 1;
@@ -282,16 +280,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn degenerate_dimensions_do_not_change_the_result() {
-        // Axes 1 and 3 have a single grid point (degenerate); axes 0, 2, 4 vary. Interpolating
-        // over the effective dimensions only gives the same answer as the function sampled.
-        let f = |p: &[f32], o: &mut [f32]| o[0] = 0.25 * p[0] + 0.5 * p[2] + 0.125 * p[4];
-        let c = Clut::sample(vec![3, 1, 4, 1, 5], 1, f).unwrap();
+    fn dimensions_on_a_node_do_not_change_the_result() {
+        // Axes 1 and 3 are always on a node, the first, a middle or the last one; axes 0, 2, 4
+        // vary. The answer is the function sampled, which is linear in each.
+        let f = |p: &[f32], o: &mut [f32]| o[0] = 0.25 * p[0] + 0.0625 * p[1] + 0.5 * p[2] + 0.03125 * p[3] + 0.125 * p[4];
+        let c = Clut::sample(vec![3, 3, 4, 2, 5], 1, f).unwrap();
         let mut got = [0.0];
-        for p in [[0.2f32, 0.0, 0.7, 0.0, 0.4], [1.0, 0.0, 0.0, 0.0, 1.0], [0.5, 0.0, 0.5, 0.0, 0.5]] {
+        for p in [[0.2f32, 0.0, 0.7, 1.0, 0.4], [1.0, 0.5, 0.0, 0.0, 1.0], [0.5, 1.0, 0.5, 1.0, 0.5]] {
             c.eval_multilinear(&p, &mut got).unwrap();
-            let want = 0.25 * p[0] + 0.5 * p[2] + 0.125 * p[4];
+            let mut want = [0.0];
+            f(&p, &mut want);
+            let [want] = want;
             assert!((got[0] - want).abs() < 1e-5, "got {} want {want}", got[0]);
+        }
+    }
+
+    /// #10801: files with one are refused, so a profile made with it could not be read back.
+    #[test]
+    fn a_dimension_of_fewer_than_two_points_is_refused() {
+        for (grid, made) in [(vec![2, 2], true), (vec![2, 1], false), (vec![1, 2], false), (vec![0, 2], false)] {
+            let data = vec![0.0; grid.iter().product()];
+            assert_eq!(Clut::new(grid.clone(), 1, data).is_ok(), made, "{grid:?}");
+            assert_eq!(Clut::sample(grid.clone(), 1, |_, _| {}).is_ok(), made, "{grid:?}");
         }
     }
 }
