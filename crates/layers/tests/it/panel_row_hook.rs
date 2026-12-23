@@ -2,11 +2,13 @@
 
 use craft_layers::ui::experimental::LayerRowAt;
 use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey, SubRow, SubRows};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{MemoProps, MemoView, PlainData, Tracked, clicked};
 use craft_ui::display::Text;
+use craft_ui::list::ThumbSize;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -127,4 +129,23 @@ fn a_row_an_app_makes_taller_moves_no_row_above_it() {
         assert!(at(first).height() > held.height() + 4.0, "and is taller");
         assert!(at(first + 1).top() >= at(first).bottom() - 1.0, "the next row makes room");
     }
+}
+
+/// An app that wants no kind icons takes them off the rows, and the names close up.
+#[trial]
+fn the_apps_row_can_drop_the_kind_icon() {
+    let starts = |drop: bool| {
+        let mut tree = FakeLayers::default();
+        let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+        let _ = tree.add(Some(group), LayerInfo::new("Shape", LayerKind::Shape), false);
+        let (tree, mut settings) = (Tracked::new(tree), LayersSettings::default());
+        settings.options.thumbnail_size = ThumbSize::None;
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).settings(&settings).row(|_, row| if drop { row.no_icon() } else { row }).show(ui);
+        });
+        fixture.room(PANEL).settle();
+        ["Group", "Shape"].map(|text| fixture.texts().iter().find(|run| run.text == text).expect("the name is painted").rect.left())
+    };
+    let (with, without) = (starts(false), starts(true));
+    assert!(without[0] < with[0] && without[1] < with[1], "{without:?} {with:?}");
 }

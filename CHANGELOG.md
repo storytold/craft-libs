@@ -11,6 +11,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ListRow::change_toggle` changes the toggle cell a row already has. With `LayerColumn::key` an app gives a hidden
   layer's eye another look in its `row`: `ToggleCell::empty_off` for an empty cell, the new `ToggleCell::off_icon` for
   the crossed-out eye. Without it the cell keeps its outlined box.
+- `ListRow::no_icon` takes the icon off a row, such as the glyph of the layer's kind.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
