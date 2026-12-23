@@ -4,25 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-suite-account: each service keeps its own account in use
+### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
-- `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
-  one service. Signing in to a service, switching accounts there or signing out leaves every other service on its
-  account.
-- `shared_for_service` returns an error when the account list is there and cannot be read. `shared` still answers
-  `Shared::None`.
-- `sign_in`, `set_active` and `shared` keep their one current account. `sign_in` and `set_active` also record it as the
-  one its service uses.
-- `Store::discard` of the current account now moves to another account at the same service, or leaves nobody signed in
-  until the same account signs in again. It used to move to the first account on the list, whichever service that was
-  for.
-- A sign-in refused because the account list cannot be read no longer replaces the token in the keychain.
-- `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
-  `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
-  current account when that is at the service, and its most recently used account otherwise.
-- The account a service uses comes before the service's other accounts on the list, and its `last_used` is never earlier
-  than theirs. `touch` or `update_token` on another account there can raise it to the same time.
-- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
+- The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
+  press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
+  panel's own hover fill, which showed as a gray box on a colored selection. The row's disclosures, a group
+  row's own and a trailing one, take the ink too, and so do the parts of the highlighted row of a command list. A
+  toggle there that is on, and that would show it in the accent, shows a plate in the ink with a black or white glyph,
+  because the accent can be the selection's own color.
+- `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
+  component is such a face.
 
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
@@ -33,6 +24,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-suite-account: each service keeps its own account in use
+
+- `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
+  one service. Signing in to a service, switching accounts there or signing out leaves every other service on its
+  account.
+- `shared_for_service` returns an error when the account list is there and cannot be read. `shared` still answers
+  `Shared::None`.
+- `sign_in`, `set_active` and `shared` keep their one current account. `sign_in` and `set_active` also record it as the
+  one its service uses.
+- `Store::discard` of the current account now moves to another account at the same service. When there is none, nobody is
+  signed in for `shared` until the same account signs in again or an application calls `sign_in` or `set_active`. It
+  used to move to the first account on the list, whichever service that was for.
+- A sign-in refused because the account list cannot be read no longer replaces the token in the keychain.
+- `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
+  `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
+  current account when that is at the service, and its most recently used account otherwise.
+- The account a service uses comes before the service's other accounts on the list, and its `last_used` is never earlier
+  than theirs. `touch` or `update_token` on another account there can raise it to the same time.
+- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
 
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
