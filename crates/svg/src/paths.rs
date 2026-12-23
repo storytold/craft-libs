@@ -504,7 +504,7 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
     }
     let xml = roxmltree::Document::parse(svg).map_err(|e| svg_error(path_name, &format!("invalid XML: {e}")))?;
     let root = xml.root_element();
-    let (width_mm, height_mm, viewport) = viewport_transform(root, path_name)?;
+    let (width_mm, height_mm, viewport, user_units_mm) = viewport_transform(root, path_name)?;
 
     let mut id_index = std::collections::HashMap::new();
     let mut xml_node_count = 0usize;
@@ -524,6 +524,7 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
     let mut context = ImportContext {
         visited: 0,
         path_name,
+        user_units_mm,
         id_index,
         selectors: css_rules.iter().map(|rule| rule.selectors.len()).sum(),
         css_rules,
@@ -589,6 +590,7 @@ fn retain_drawable_groups<K>(groups: Vec<Group<K>>, shapes: &mut [Shape<K>]) -> 
 struct ImportContext<'a, 'input, K> {
     visited: usize,
     path_name: &'a str,
+    user_units_mm: bool,
     id_index: std::collections::HashMap<String, roxmltree::Node<'a, 'input>>,
     css_rules: Vec<CssRule>,
     reference_stack: Vec<String>,
@@ -820,8 +822,8 @@ fn import_element<'a, 'input, K: Kind>(
             if !matches!(target.tag_name().name(), "g" | "symbol" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") {
                 return Err(svg_error(context.path_name, &format!("<use> reference #{id} targets unsupported <{}>", target.tag_name().name())));
             }
-            let x = use_viewport_length(node, "x", 0.0, context.path_name)?;
-            let y = use_viewport_length(node, "y", 0.0, context.path_name)?;
+            let x = use_viewport_length(node, "x", 0.0, context.user_units_mm, context.path_name)?;
+            let y = use_viewport_length(node, "y", 0.0, context.user_units_mm, context.path_name)?;
             if x > 1.0e9 || y > 1.0e9 {
                 return Err(svg_error(context.path_name, "<use> coordinates exceed ±1e9"));
             }
@@ -844,7 +846,7 @@ fn import_element<'a, 'input, K: Kind>(
     }
     if !state.display_none
         && !state.visibility_hidden
-        && let Some((path, drawable)) = geometry_for(node, context.path_name)?
+        && let Some((path, drawable)) = geometry_for(node, context.user_units_mm, context.path_name)?
     {
         context.charge_segments(&path)?;
         let transformed = transform_path(&path, state.transform);
@@ -916,8 +918,8 @@ fn import_symbol<'a, 'input, K: Kind>(
         if vb_w <= 0.0 || vb_h <= 0.0 {
             return Err(svg_error(context.path_name, "<symbol> viewBox dimensions must be positive"));
         }
-        let width = use_viewport_length(use_node, "width", vb_w, context.path_name)?;
-        let height = use_viewport_length(use_node, "height", vb_h, context.path_name)?;
+        let width = use_viewport_length(use_node, "width", vb_w, context.user_units_mm, context.path_name)?;
+        let height = use_viewport_length(use_node, "height", vb_h, context.user_units_mm, context.path_name)?;
         if width == 0.0 || height == 0.0 {
             return Ok(());
         }
@@ -939,11 +941,18 @@ fn import_symbol<'a, 'input, K: Kind>(
     result
 }
 
-fn use_viewport_length(use_node: roxmltree::Node<'_, '_>, attribute: &str, fallback: f64, path_name: &str) -> Result<f64, Error> {
+fn use_viewport_length(
+    use_node: roxmltree::Node<'_, '_>,
+    attribute: &str,
+    fallback: f64,
+    user_units_mm: bool,
+    path_name: &str,
+) -> Result<f64, Error> {
     let Some(raw) = use_node.attribute(attribute) else {
         return Ok(fallback);
     };
-    let value = parse_number(raw).ok_or_else(|| svg_error(path_name, &format!("<use> {attribute} must be a unitless finite SVG length")))?;
+    let value =
+        parse_length_user_units(raw, user_units_mm).ok_or_else(|| svg_error(path_name, &format!("<use> {attribute} must be a finite SVG length")))?;
     if value.abs() > 1.0e9 || (attribute != "x" && attribute != "y" && value < 0.0) {
         return Err(svg_error(path_name, &format!("<use> {attribute} is outside its supported range")));
     }
@@ -1055,7 +1064,7 @@ fn clip_region<K>(
             }
             continue;
         }
-        let Some((path, drawable)) = geometry_for(child, context.path_name)? else {
+        let Some((path, drawable)) = geometry_for(child, context.user_units_mm, context.path_name)? else {
             continue;
         };
         let mut child_space = space;
@@ -1078,11 +1087,13 @@ fn clip_region<K>(
     Ok(Some(context.clips.len() - 1))
 }
 
-fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option<(BezPath, bool)>, Error> {
+fn geometry_for(node: roxmltree::Node<'_, '_>, user_units_mm: bool, path_name: &str) -> Result<Option<(BezPath, bool)>, Error> {
     let tag = node.tag_name().name();
     let number = |name: &str, default: f64| -> Result<f64, Error> {
         match node.attribute(name) {
-            Some(value) => parse_number(value).ok_or_else(|| svg_error(path_name, &format!("<{tag}> has invalid {name}={value:?}"))),
+            Some(value) => {
+                parse_length_user_units(value, user_units_mm).ok_or_else(|| svg_error(path_name, &format!("<{tag}> has invalid {name}={value:?}")))
+            }
             None => Ok(default),
         }
     };
@@ -1839,7 +1850,7 @@ fn style_properties(node: roxmltree::Node<'_, '_>, extra: &[&str]) -> StyleMap {
     properties
 }
 
-fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<(f64, f64, kurbo::Affine), Error> {
+fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<(f64, f64, kurbo::Affine, bool), Error> {
     if root.tag_name().name() == "symbol" {
         return Err(svg_error(path_name, "a standalone <symbol> cannot be an SVG root"));
     }
@@ -1871,7 +1882,7 @@ fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<
         // bare SVG fragment there is no viewport and paths remain mm-based.
         let sx = if explicit_viewport { 25.4 / 96.0 } else { 1.0 };
         let sy = sx;
-        return Ok((width, height, kurbo::Affine::scale_non_uniform(sx, sy)));
+        return Ok((width, height, kurbo::Affine::scale_non_uniform(sx, sy), !explicit_viewport));
     };
     let preserve = root.attribute("preserveAspectRatio").unwrap_or("xMidYMid meet");
     let transform =
@@ -1879,7 +1890,7 @@ fn viewport_transform(root: roxmltree::Node<'_, '_>, path_name: &str) -> Result<
     if !transform.as_coeffs().iter().all(|value| value.is_finite()) {
         return Err(svg_error(path_name, "viewBox transform is not finite"));
     }
-    Ok((width, height, transform))
+    Ok((width, height, transform, false))
 }
 
 fn preserve_viewbox_transform(
@@ -1948,6 +1959,39 @@ fn svg_length_mm(raw: &str) -> Result<f64, String> {
         _ => return Err(format!("unsupported length unit {unit:?}")),
     };
     Ok(value * scale)
+}
+
+fn parse_length_user_units(raw: &str, user_units_mm: bool) -> Option<f64> {
+    let raw = raw.trim();
+    let split = raw.find(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))).unwrap_or(raw.len());
+    let value = raw.get(..split)?.parse::<f64>().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    let unit = raw.get(split..)?.trim();
+    let scale = if user_units_mm {
+        match unit {
+            "" | "mm" => 1.0,
+            "cm" => 10.0,
+            "in" => 25.4,
+            "pt" => 25.4 / 72.0,
+            "pc" => 25.4 / 6.0,
+            "px" => 25.4 / 96.0,
+            _ => return None,
+        }
+    } else {
+        match unit {
+            "" | "px" => 1.0,
+            "mm" => 96.0 / 25.4,
+            "cm" => 960.0 / 25.4,
+            "in" => 96.0,
+            "pt" => 96.0 / 72.0,
+            "pc" => 16.0,
+            _ => return None,
+        }
+    };
+    let result = value * scale;
+    result.is_finite().then_some(result)
 }
 
 fn parse_number(raw: &str) -> Option<f64> {
@@ -2810,5 +2854,57 @@ mod tests {
             "é".repeat(MAX_LAYER_NAME + 50)
         );
         assert_eq!(import::<Tag>(&long, "test.svg").unwrap().shapes[0].layer.as_ref().map(|n| n.chars().count()), Some(MAX_LAYER_NAME));
+    }
+
+    #[test]
+    fn shape_coordinates_accept_physical_length_units() {
+        let with_mm = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm">
+                 <rect x="7mm" y="5mm" width="30mm" height="22mm"/>
+               </svg>"#,
+        );
+        let control = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40">
+                 <rect x="7" y="5" width="30" height="22"/>
+               </svg>"#,
+        );
+        assert_eq!(with_mm.width_mm, 60.0);
+        assert_eq!(with_mm.height_mm, 40.0);
+        assert_eq!(with_mm.shapes.len(), 1);
+        let actual = with_mm.shapes[0].path.bounding_box();
+        let expected = control.shapes[0].path.bounding_box();
+        for (a, b) in [(actual.x0, expected.x0), (actual.y0, expected.y0), (actual.x1, expected.x1), (actual.y1, expected.y1)] {
+            assert!((a - b).abs() < 1e-9, "actual={actual:?}, expected={expected:?}");
+        }
+
+        // Physical units also work on circle, ellipse, line, use, and bare fragments.
+        let others = read(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm">
+                  <circle cx="2cm" cy="1in" r="5mm"/>
+                  <ellipse cx="50mm" cy="50mm" rx="10mm" ry="5mm"/>
+                  <line x1="0mm" y1="0mm" x2="25.4mm" y2="72pt"/>
+                  <defs><rect id="box" width="10mm" height="10mm"/></defs>
+                  <use href="#box" x="15mm" y="20mm"/>
+                </svg>"##,
+        );
+        assert_eq!(others.shapes.len(), 4);
+        let circle_bb = others.shapes[0].path.bounding_box();
+        assert!((circle_bb.x0 - 15.0).abs() < 1e-9 && (circle_bb.x1 - 25.0).abs() < 1e-9);
+        assert!((circle_bb.y0 - 20.4).abs() < 1e-9 && (circle_bb.y1 - 30.4).abs() < 1e-9);
+        let line_bb = others.shapes[2].path.bounding_box();
+        assert!((line_bb.x1 - 25.4).abs() < 1e-9 && (line_bb.y1 - 25.4).abs() < 1e-9);
+        let use_bb = others.shapes[3].path.bounding_box();
+        assert!((use_bb.x0 - 15.0).abs() < 1e-9 && (use_bb.y0 - 20.0).abs() < 1e-9);
+        assert!((use_bb.width() - 10.0).abs() < 1e-9 && (use_bb.height() - 10.0).abs() < 1e-9);
+
+        // Bare fragment without root width/height or viewBox treats mm as 1:1 mm.
+        let bare = read(r#"<svg><rect x="7mm" y="5mm" width="30mm" height="22mm"/></svg>"#);
+        let bare_bb = bare.shapes[0].path.bounding_box();
+        assert!((bare_bb.x0 - 7.0).abs() < 1e-9 && (bare_bb.y0 - 5.0).abs() < 1e-9);
+        assert!((bare_bb.width() - 30.0).abs() < 1e-9 && (bare_bb.height() - 22.0).abs() < 1e-9);
+
+        // Relative and unknown units remain rejected.
+        fails(r#"<svg width="60mm" height="40mm"><rect x="10%" y="0" width="10mm" height="10mm"/></svg>"#, "has invalid x=");
+        fails(r#"<svg width="60mm" height="40mm"><rect x="7km" y="0" width="10mm" height="10mm"/></svg>"#, "has invalid x=");
     }
 }

@@ -112,8 +112,9 @@ impl ToastHost {
     }
 }
 
-/// The body's end-bottom corner: right in left-to-right, left in right-to-left.
-fn corner(env: &Env) -> Align2 {
+/// The body's end-bottom corner a toast stands at: right in left-to-right, left in right-to-left. Other corner
+/// layers (a background-job strip) read it so every corner card keeps one side.
+pub fn corner(env: &Env) -> Align2 {
     if env.direction.is_rtl() { Align2::LEFT_BOTTOM } else { Align2::RIGHT_BOTTOM }
 }
 

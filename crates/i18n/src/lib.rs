@@ -87,7 +87,7 @@ pub use collate::Collator;
 pub use date::{
     CalendarDate, CalendarKind, DateFormat, DateLength, DateStyle, DateTime, LocalDate, NameLength, TimePrecision, TimeZone, Weekday, utc_stamp,
 };
-pub use fold::{Folded, Folder};
+pub use fold::{Folded, Folder, to_display_upper};
 pub use format::{Digits, Format};
 pub use number::{DecimalDigit, NumberError, ascii_digits, decimal_digit, parse_number};
 pub use region::{HourCycle, Measurement, Paper, Region};
@@ -190,7 +190,7 @@ impl Locale {
                     // A payload whose destructor panics would panic here, so it is dropped under a
                     // second guard, and only a payload from that destructor is kept.
                     if let Err(again) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload))) {
-                        std::mem::forget(again);
+                        let _ = std::mem::ManuallyDrop::new(again);
                     }
                     Err("its source panicked".to_string())
                 })

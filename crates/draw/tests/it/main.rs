@@ -11,6 +11,7 @@ pub(crate) mod star_gear;
 pub(crate) mod gradient_fill;
 pub(crate) mod gradient_map;
 pub(crate) mod gradient_overlay;
+pub(crate) mod gradient_swatch;
 
 // draw-connector
 pub(crate) mod connector;
@@ -28,16 +29,19 @@ pub(crate) mod offset;
 pub(crate) mod pen;
 
 // draw-crop-b
+pub(crate) mod crop_bar;
 pub(crate) mod crop_orientation_shared;
 pub(crate) mod crop_size;
 pub(crate) mod crop_tool;
 pub(crate) mod perspective_crop;
+pub(crate) mod perspective_crop_edges;
 
 // draw-artboard
 pub(crate) mod artboard;
 
 // draw-bars
 pub(crate) mod measure;
+pub(crate) mod ruler_look;
 pub(crate) mod slice;
 
 // draw-stroke
@@ -45,14 +49,21 @@ pub(crate) mod stroke_button;
 pub(crate) mod stroke_editor;
 
 // draw-brush-presets
+pub(crate) mod brush_picker_tooltips;
 pub(crate) mod brush_presets;
+pub(crate) mod brush_sections;
 pub(crate) mod brush_size;
+pub(crate) mod brushes_size;
+pub(crate) mod brushes_size_entry;
 pub(crate) mod paint_bar;
 pub(crate) mod tip_ellipse;
 
 // draw-transform-a
 pub(crate) mod transform_box;
 pub(crate) mod transform_context_distance;
+pub(crate) mod transform_mode_menu;
+pub(crate) mod transform_placement_menu;
+pub(crate) mod transform_quarter_turn_readout;
 pub(crate) mod transform_session;
 
 // draw-transform-b
