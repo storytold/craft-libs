@@ -4,7 +4,7 @@
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CanvasView, PixelSize};
 use craft_theme::{Mode, ThemeId};
-use craft_ui::canvas::{AppPaint, Canvas, CanvasSpace, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
+use craft_ui::canvas::{AppPaint, ArtboardEdge, Canvas, CanvasSpace, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{DataColor, StyleCx, SurroundLook};
@@ -29,10 +29,22 @@ struct Setup {
     rotation: f64,
     outlined: bool,
     artboards: bool,
+    /// The surround lies under the pictures, artboards or not.
+    outside: bool,
+    /// The page has a fill of its own.
+    filled: bool,
 }
 
-const PLAIN: Setup =
-    Setup { dots: false, border: PageBorder::None, color: PasteboardColor::Default, rotation: 0.0, outlined: false, artboards: false };
+const PLAIN: Setup = Setup {
+    dots: false,
+    border: PageBorder::None,
+    color: PasteboardColor::Default,
+    rotation: 0.0,
+    outlined: false,
+    artboards: false,
+    outside: false,
+    filled: false,
+};
 
 fn show(setup: Setup) -> Shown {
     let space = Rc::new(Cell::new(None));
@@ -40,12 +52,14 @@ fn show(setup: Setup) -> Shown {
     let pages = if setup.artboards {
         vec![PageFrame::new(Rect::new(0.0, 0.0, 50.0, 90.0)).active(true), PageFrame::new(Rect::new(70.0, 0.0, 120.0, 90.0)).active(false)]
     } else {
-        vec![PageFrame::new(PAGE)]
+        let page = PageFrame::new(PAGE);
+        vec![if setup.filled { page.fill(DataColor::new(Color32::WHITE)) } else { page }]
     };
     let mut fixture = Fixture::new(move |ui| {
         let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0).rotation(setup.rotation);
         let shown = Canvas::new("Document").view(view).pasteboard(setup.color).show(ui, |ui, body| {
-            Pasteboard::new("Pasteboard", &pages).border(setup.border).show_at(ui, body.rect);
+            let pasteboard = Pasteboard::new("Pasteboard", &pages).border(setup.border).artboard_edge(ArtboardEdge::Plain);
+            if setup.outside { pasteboard.shows_outside() } else { pasteboard }.show_at(ui, body.rect);
             if setup.outlined {
                 let nothing = AppPaint::new(|_, _| {});
                 RasterDisplay::painted("Picture", PixelSize::new(120, 90), nothing).outlined().picture().show_at(ui, body.rect);
@@ -137,7 +151,18 @@ fn the_outline_of_the_picture_shows_on_the_pixel_beside_the_page() {
 fn a_page_has_no_surround_colour_and_the_gap_between_artboards_does() {
     let page = show(Setup { border: PageBorder::DropShadow, ..PLAIN });
     assert_eq!(page.at(60.0, 45.0), None, "the picture shows on the page");
+    assert_eq!(show(Setup { filled: true, ..PLAIN }).at(60.0, 45.0), None, "also on a page with a fill of its own");
     let boards = show(Setup { artboards: true, ..PLAIN });
     assert_eq!(boards.at(60.0, 45.0), Some(boards.look().fill), "the surround shows between the boards");
     assert_eq!(boards.at(25.0, 45.0), None, "and not on a board");
+}
+
+#[trial]
+fn between_artboards_the_surround_hides_a_picture_outline_and_the_board_edges_show() {
+    // The picture reaches from the first board to the second: its top edge crosses the gap between them.
+    let boards = show(Setup { artboards: true, outlined: true, ..PLAIN });
+    assert_eq!(boards.at(60.0, -0.5), Some(boards.look().fill), "the surround lies over the picture's outline");
+    let beside = |outside| show(Setup { artboards: true, outside, ..PLAIN }).at(50.5, 45.0);
+    assert_eq!(beside(false), Some(Color32::BLACK), "the active board's edge lies over the surround");
+    assert_eq!(beside(true), beside(false), "also where the surround lies under the pictures");
 }

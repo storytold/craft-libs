@@ -6,48 +6,75 @@
 use crate::primitives::{PaintSlot, SurroundTile};
 use crate::runtime::memory::{sub, with_session};
 use crate::style::SurroundLook;
-use egui::epaint::{Tessellator, Vertex};
+use egui::epaint::{ClippedShape, Tessellator, Vertex};
 use egui::{Color32, Context, Id, Mesh, Pos2, Shape, TextureId};
+
+/// What the pasteboard painted in a pass.
+#[derive(Clone, Default)]
+pub(super) struct Ground {
+    /// The pieces of the pasteboard on screen: the canvas without the pages and the uncovered rects.
+    pub quads: Vec<[Pos2; 4]>,
+    /// The shapes that lie under the pictures, in paint order. The canvas's picture slot clips them to the canvas.
+    pub below: Vec<Shape>,
+    /// The shapes painted in place over the pictures, in paint order.
+    pub over: Vec<ClippedShape>,
+}
+
+/// The outlines pictures painted in a pass.
+#[derive(Clone, Default)]
+struct Outlines {
+    /// Those in the canvas's picture slot, under what the pasteboard paints in place.
+    in_slot: Vec<Shape>,
+    /// Those painted in place, over the pasteboard.
+    in_place: Vec<ClippedShape>,
+}
 
 /// The shapes painted around the pages of one canvas.
 #[derive(Clone, Default)]
 struct DrawnSurround {
-    /// The pasteboard's shapes of its last paint, in paint order.
-    ground: Vec<Shape>,
+    ground: Ground,
+    ground_pass: u64,
     /// The tile of the surround's pattern, the one texture the shapes can use.
     tile: Option<SurroundTile>,
-    /// The outlines pictures painted over the pasteboard, all in the pass `outline_pass`.
-    outline: Vec<Shape>,
-    outline_pass: u64,
-    /// The outline of the paint before, which is still on screen while a tool runs between the pasteboard and the
+    /// The outlines painted over the pasteboard, all in the pass `outlines_pass`.
+    outlines: Option<Outlines>,
+    outlines_pass: u64,
+    /// The outlines of the paint before, which are still on screen while a tool runs between the pasteboard and the
     /// picture of a pass.
-    last_outline: Vec<Shape>,
+    last_outlines: Option<Outlines>,
 }
 
 fn with_drawn<R>(ctx: &Context, canvas: Id, f: impl FnOnce(&mut DrawnSurround) -> R) -> R {
     with_session(ctx, sub(canvas, "drawn-surround"), f)
 }
 
-/// Keeps `ground`, the shapes the pasteboard of `canvas` painted in this pass with the surround `look`.
-pub(super) fn keep_ground(ctx: &Context, canvas: Id, ground: Vec<Shape>, look: &SurroundLook) {
+/// Keeps `ground`, what the pasteboard of `canvas` painted in this pass with the surround `look`.
+pub(super) fn keep_ground(ctx: &Context, canvas: Id, ground: Ground, look: &SurroundLook) {
     let tile = SurroundTile::of(ctx, look);
+    let pass = ctx.cumulative_pass_nr();
     with_drawn(ctx, canvas, |drawn| {
         drawn.ground = ground;
+        drawn.ground_pass = pass;
         drawn.tile = tile;
-        drawn.last_outline = std::mem::take(&mut drawn.outline);
+        drawn.last_outlines = drawn.outlines.take();
     });
 }
 
-/// Keeps the outline a picture on `canvas` painted after `mark`.
-pub(super) fn keep_outline(ctx: &Context, canvas: Id, mark: PaintSlot) {
+/// Keeps the outline a picture on `canvas` painted after `mark`; `in_slot` when it moves into the picture slot.
+pub(super) fn keep_outline(ctx: &Context, canvas: Id, mark: PaintSlot, in_slot: bool) {
     let shapes = mark.shapes_after(ctx);
     let pass = ctx.cumulative_pass_nr();
     with_drawn(ctx, canvas, |drawn| {
         // A canvas without a pasteboard never hands its outlines on, so they are dropped here.
-        if std::mem::replace(&mut drawn.outline_pass, pass) != pass {
-            drawn.outline.clear();
+        if std::mem::replace(&mut drawn.outlines_pass, pass) != pass {
+            drawn.outlines = None;
         }
-        drawn.outline.extend(shapes);
+        let outlines = drawn.outlines.get_or_insert_default();
+        if in_slot {
+            outlines.in_slot.extend(shapes.into_iter().map(|clipped| clipped.shape));
+        } else {
+            outlines.in_place.extend(shapes);
+        }
     });
 }
 
@@ -60,15 +87,24 @@ pub(super) fn color_at(ctx: &Context, canvas: Id, pos: Pos2, pixels_per_point: f
     let centre = |v: f32| ((v * pixels_per_point).floor() + 0.5) / pixels_per_point;
     let at = Pos2::new(centre(pos.x), centre(pos.y));
     let options = ctx.options(|options| options.tessellation_options);
+    let pass = ctx.cumulative_pass_nr();
     // The atlas size and discs only matter to text and small circles, and the surround has neither.
     let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
     with_drawn(ctx, canvas, |drawn| {
-        let outline = if drawn.outline.is_empty() { &drawn.last_outline } else { &drawn.outline };
+        let holds = |&[a, b, c, d]: &[Pos2; 4]| weights([a, b, c], at).or_else(|| weights([a, c, d], at)).is_some();
+        if !drawn.ground.quads.iter().any(holds) {
+            return None;
+        }
+        // In the pasteboard's own pass the picture may still be to come: what it showed last is on screen.
+        let last = drawn.last_outlines.as_ref().filter(|_| drawn.ground_pass == pass);
+        let outlines = drawn.outlines.as_ref().or(last);
+        let in_place = drawn.ground.over.iter().chain(outlines.into_iter().flat_map(|outlines| &outlines.in_place));
+        let under = drawn.ground.below.iter().chain(outlines.into_iter().flat_map(|outlines| &outlines.in_slot));
+        let shapes = under.chain(in_place.filter(|clipped| clipped.clip_rect.contains(at)).map(|clipped| &clipped.shape));
         let mut color = Color32::TRANSPARENT;
-        for shape in drawn.ground.iter().chain(outline) {
+        for shape in shapes {
             blend(shape, &mut tessellator, drawn.tile.as_ref(), at, &mut color)?;
         }
-        // Without an opaque ground the point lies on a page or an uncovered layer, whose picture shows there.
         color.is_opaque().then_some(color)
     })
 }
@@ -91,7 +127,7 @@ fn blend(shape: &Shape, tessellator: &mut Tessellator, tile: Option<&SurroundTil
 fn blend_mesh(mesh: &Mesh, tile: Option<&SurroundTile>, at: Pos2, color: &mut Color32) -> Option<()> {
     for triangle in mesh.indices.as_chunks::<3>().0 {
         let [Some(a), Some(b), Some(c)] = triangle.map(|index| mesh.vertices.get(index as usize)) else { continue };
-        let Some(weights) = weights([a, b, c], at) else { continue };
+        let Some(weights) = weights([a.pos, b.pos, c.pos], at) else { continue };
         let mix = |channel: fn(&Vertex) -> f32| [a, b, c].into_iter().zip(weights).map(|(vertex, weight)| channel(vertex) * weight).sum::<f32>();
         let mut source =
             [mix(|v| f32::from(v.color.r())), mix(|v| f32::from(v.color.g())), mix(|v| f32::from(v.color.b())), mix(|v| f32::from(v.color.a()))];
@@ -117,8 +153,8 @@ fn blend_mesh(mesh: &Mesh, tile: Option<&SurroundTile>, at: Pos2, color: &mut Co
 
 /// The barycentric weights of `at` in the triangle `corners`, or `None` outside it. A point on an edge two triangles
 /// share lies in exactly one of them, so a translucent mesh is blended once there.
-fn weights(corners: [&Vertex; 3], at: Pos2) -> Option<[f32; 3]> {
-    let [a, b, c] = corners.map(|vertex| [f64::from(vertex.pos.x), f64::from(vertex.pos.y)]);
+fn weights(corners: [Pos2; 3], at: Pos2) -> Option<[f32; 3]> {
+    let [a, b, c] = corners.map(|corner| [f64::from(corner.x), f64::from(corner.y)]);
     let p = [f64::from(at.x), f64::from(at.y)];
     let cross = |from: [f64; 2], to: [f64; 2], p: [f64; 2]| (to[0] - from[0]) * (p[1] - from[1]) - (to[1] - from[1]) * (p[0] - from[0]);
     let area = cross(a, b, c);

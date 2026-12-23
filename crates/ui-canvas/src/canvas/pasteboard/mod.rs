@@ -8,7 +8,7 @@ pub(crate) mod stories;
 
 use std::collections::BTreeSet;
 
-use super::drawn_surround;
+use super::drawn_surround::{self, Ground};
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
@@ -622,16 +622,17 @@ impl Component for Pasteboard<'_> {
                 edge(&view.quad(page.rect), style.outline.egui(), style.outline.into(), false);
             }
         }
+        let mut below = Vec::new();
         if let Some(under) = under {
             let ctx = edges.painter.ctx().clone();
             let shapes = under.take_after(&ctx);
-            // Around plain pages this is all the surround there is.
-            if let Some(canvas) = space.canvas().filter(|_| !artboards) {
-                drawn_surround::keep_ground(&ctx, canvas, shapes.clone(), &painted);
+            // Between artboards the surround hides what lies under it.
+            if !artboards {
+                below.clone_from(&shapes);
             }
             space.paint_picture(&ctx, shapes);
         }
-        let over = (artboards && under.is_some()).then(|| PaintSlot::reserve(&edges.painter));
+        let over = under.map(|_| PaintSlot::reserve(&edges.painter));
         if artboards {
             surround();
         }
@@ -657,10 +658,9 @@ impl Component for Pasteboard<'_> {
                 }
             }
         }
-        // Between artboards the surround hides what lies under it.
         if let (Some(over), Some(canvas)) = (over, space.canvas()) {
             let ctx = edges.painter.ctx();
-            drawn_surround::keep_ground(ctx, canvas, over.shapes_after(ctx), &painted);
+            drawn_surround::keep_ground(ctx, canvas, Ground { quads: self.visible_quads.clone(), below, over: over.shapes_after(ctx) }, &painted);
         }
     }
 

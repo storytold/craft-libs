@@ -880,7 +880,7 @@ impl Component for RasterDisplay<'_> {
             painter.with_draw(|draw| edge(draw, corners));
         }
         if let (Some(mark), Some(canvas)) = (mark, space.and_then(|space| space.canvas())) {
-            super::drawn_surround::keep_outline(painter.painter.ctx(), canvas, mark);
+            super::drawn_surround::keep_outline(painter.painter.ctx(), canvas, mark, first.is_some());
         }
         if let (Some(first), Some(space)) = (first, space) {
             let ctx = painter.painter.ctx().clone();

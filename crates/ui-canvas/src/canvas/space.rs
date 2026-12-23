@@ -247,8 +247,12 @@ impl CanvasSpace {
     /// The colour the canvas's [`Pasteboard`](super::Pasteboard) shows at the screen point `pos`, as drawn: its fill or
     /// the pattern over it, a page's shadow or border line, and the outline of the picture on it. What lies over the
     /// canvas (a cursor, a control, a panel) is never in it. The pasteboard has to have been shown; a tool that runs
-    /// after the canvas's body reads this pass's. `None` on a page and where the pasteboard is left uncovered.
+    /// after the canvas's body reads this pass's. `None` on a page, where the pasteboard is left uncovered and outside
+    /// the canvas.
     pub fn surround_color_at(&self, ctx: &egui::Context, pos: Pos2) -> Option<egui::Color32> {
+        if !self.view.rect.contains(pos) {
+            return None;
+        }
         super::drawn_surround::color_at(ctx, self.canvas?, pos, self.pixels_per_point)
     }
 
