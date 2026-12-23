@@ -135,6 +135,8 @@ mod session_io_tests {
             version(&text)
         };
         assert_eq!(written(&session), Some(1), "a plain managed WAV stays v1");
+        session.format_version = 10;
+        assert_eq!(written(&session), Some(1), "a stored version with another digit count changes nothing");
         session.sources[0].reference.external = true;
         assert_eq!(written(&session), Some(3), "a linked source is v3 through the bounded writer");
         session.sources[0].reference.external = false;

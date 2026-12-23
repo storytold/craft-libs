@@ -36,7 +36,7 @@ fn file(format: u16, division: u16, bodies: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn note(pitch: u8, start: i64, length: i64) -> Note {
-    Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length }
+    Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length, muted: false }
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn round_trip() {
     let mut seq = Sequence {
         notes: vec![
             note(60, 0, 480),
-            Note { pitch: 64, velocity: 90, release_velocity: 30, channel: 3, start: 480, length: 960 },
+            Note { pitch: 64, velocity: 90, release_velocity: 30, channel: 3, start: 480, length: 960, muted: false },
             note(67, 960, 1),
             note(60, 1920, 240),
         ],
@@ -131,7 +131,10 @@ fn division_conversion_480_to_960() {
     let body = [vlq(480), vec![0x90, 60, 100], vlq(240), vec![0x80, 60, 0], vec![0, 0xFF, 0x2F, 0]].concat();
     let smf = read_smf(&file(0, 480, &[body])).unwrap();
     assert_eq!(smf.tracks.len(), 1);
-    assert_eq!(smf.tracks[0].sequence.notes, vec![Note { pitch: 60, velocity: 100, release_velocity: 0, channel: 0, start: 960, length: 480 }]);
+    assert_eq!(
+        smf.tracks[0].sequence.notes,
+        vec![Note { pitch: 60, velocity: 100, release_velocity: 0, channel: 0, start: 960, length: 480, muted: false }]
+    );
 }
 
 #[test]
@@ -190,8 +193,8 @@ fn running_status_and_velocity_zero_note_off() {
     assert_eq!(
         seq.notes,
         vec![
-            Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 1, start: 0, length: 960 },
-            Note { pitch: 64, velocity: 90, release_velocity: 64, channel: 1, start: 0, length: 960 },
+            Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 1, start: 0, length: 960, muted: false },
+            Note { pitch: 64, velocity: 90, release_velocity: 64, channel: 1, start: 0, length: 960, muted: false },
         ]
     );
     assert_eq!(
@@ -225,8 +228,8 @@ fn unmatched_note_off_ignored_and_hanging_notes_closed() {
     let smf = read_smf(&file(0, 960, &[body])).unwrap();
     let notes = &smf.tracks[0].sequence.notes;
     assert_eq!(notes.len(), 2);
-    assert_eq!(notes[0], Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 1000 });
-    assert_eq!(notes[1], Note { pitch: 62, velocity: 100, release_velocity: 10, channel: 0, start: 100, length: 100 });
+    assert_eq!(notes[0], Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 1000, muted: false });
+    assert_eq!(notes[1], Note { pitch: 62, velocity: 100, release_velocity: 10, channel: 0, start: 100, length: 100, muted: false });
 }
 
 #[test]
@@ -340,7 +343,7 @@ proptest! {
     #[test]
     fn written_files_read_back(notes in proptest::collection::vec((0u8..128, 1u8..128, 0u8..16, 0i64..100_000, 1i64..10_000), 0..64)) {
         let mut seq = Sequence {
-            notes: notes.iter().map(|&(pitch, velocity, channel, start, length)| Note { pitch, velocity, release_velocity: 64, channel, start, length }).collect(),
+            notes: notes.iter().map(|&(pitch, velocity, channel, start, length)| Note { pitch, velocity, release_velocity: 64, channel, start, length, muted: false }).collect(),
             ctrls: vec![],
             ..Default::default()
         };
@@ -364,7 +367,7 @@ proptest! {
 fn writer_clamps_out_of_range_data_bytes() {
     for raw in [127u8, 128, 255] {
         let mut seq = Sequence::default();
-        seq.notes.push(Note { pitch: raw, velocity: 100, release_velocity: raw, channel: 0, start: 0, length: 960 });
+        seq.notes.push(Note { pitch: raw, velocity: 100, release_velocity: raw, channel: 0, start: 0, length: 960, muted: false });
         seq.ctrls.push(CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(raw), value: 64 });
         seq.ctrls.push(CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::PolyPressure(raw), value: 64 });
         let smf = Smf { tracks: vec![SmfTrack { name: String::new(), sequence: seq }], ..Smf::default() };
@@ -383,4 +386,15 @@ fn track_cap_reached_is_error() {
     let mut over = at_limit;
     over.extend(track(&[]));
     assert_eq!(read_smf(&over), Err(MidiError::TooManyTracks(MAX_TRACKS)));
+}
+
+#[test]
+fn muted_notes_are_left_out_and_do_not_shorten_the_others() {
+    // The muted note starts inside the first one, on the same pitch.
+    let sequence = Sequence { notes: vec![note(60, 0, 960), Note { muted: true, ..note(60, 480, 960) }], ..Sequence::default() };
+    let tracks = vec![SmfTrack { name: String::new(), sequence }];
+    let smf = Smf { format: 1, tracks, tempos: vec![], meters: vec![], markers: vec![], key_sigs: vec![] };
+    let back = read_smf(&write_smf(&smf).unwrap()).unwrap();
+    let notes: Vec<Note> = back.tracks.iter().flat_map(|t| t.sequence.notes.clone()).collect();
+    assert_eq!(notes, [note(60, 0, 960)]);
 }

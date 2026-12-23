@@ -429,7 +429,7 @@ fn close_note(open: &mut OpenNotes, notes: &mut Vec<Note>, channel: u8, pitch: u
     }
     let Some((start, velocity)) = stack.pop_front() else { return };
     let length = tick.saturating_sub(start).max(1);
-    notes.push(Note { pitch, velocity, release_velocity: release, channel, start, length });
+    notes.push(Note { pitch, velocity, release_velocity: release, channel, start, length, muted: false });
 }
 
 /// What [`read_track`] made of a track chunk: the track (its notes closed), and how its events ended.
@@ -467,7 +467,7 @@ fn read_track(body: &[u8], base: usize, conv: TickConv, g: &mut Globals, budget:
         let pitch = u8::try_from(key % 128).unwrap_or(0);
         for (start, velocity) in stack.drain(..) {
             let length = tick.saturating_sub(start).max(1);
-            seq.notes.push(Note { pitch, velocity, release_velocity: DEFAULT_RELEASE, channel, start, length });
+            seq.notes.push(Note { pitch, velocity, release_velocity: DEFAULT_RELEASE, channel, start, length, muted: false });
         }
     }
     seq.sort();
@@ -907,7 +907,9 @@ pub fn write_smf(smf: &Smf) -> Result<Vec<u8>, MidiError> {
         if !track.name.is_empty() {
             ev.push(WEvent::new(0, 0, meta(0x03, track.name.as_bytes())?));
         }
-        let notes = &track.sequence.notes;
+        // A muted note must neither sound nor shorten the notes around it.
+        let notes: Vec<Note> = track.sequence.notes.iter().filter(|n| !n.muted).copied().collect();
+        let notes = &notes;
         let mut ends: Vec<u64> = notes.iter().map(|n| clamp_tick(n.end()).max(clamp_tick(n.start).saturating_add(1))).collect();
         let mut dropped = vec![false; notes.len()];
         trim_overlaps(notes, &mut ends, &mut dropped);
@@ -1088,7 +1090,7 @@ mod tests {
 
     #[test]
     fn same_pitch_overlaps_do_not_swap_ends() {
-        let mk = |start, length| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start, length };
+        let mk = |start, length| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start, length, muted: false };
         let smf = Smf {
             format: 1,
             tracks: vec![SmfTrack {

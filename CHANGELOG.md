@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-midi, craft-scraft-format: a note can be muted (breaking)
+
+- `craft_midi::Note::muted` keeps a note in the sequence without playing it. A Standard MIDI File export leaves muted
+  notes out. Code that builds a `Note` with a struct literal has to set the field: SoundCraft does.
+- A session with a muted note, in a clip or in a kept original performance, declares `format_version` 6
+  (`Session::FORMAT_VERSION`), so a reader that does not know the flag refuses it. Other sessions keep their version.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,

@@ -176,7 +176,7 @@ fn damaged_files_never_panic() {
 
 #[test]
 fn format_0_is_written_as_one_track_and_reads_back() {
-    let note = |pitch, channel, start| Note { pitch, velocity: 100, release_velocity: 64, channel, start, length: 480 };
+    let note = |pitch, channel, start| Note { pitch, velocity: 100, release_velocity: 64, channel, start, length: 480, muted: false };
     let track = |name: &str, n: Note| SmfTrack { name: name.into(), sequence: Sequence { notes: vec![n], ..Default::default() } };
     let smf = Smf {
         format: 0,

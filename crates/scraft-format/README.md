@@ -21,7 +21,8 @@ tracks with no audio path) declares 4, so readers up to v3 refuse it by version 
 an unknown-kind parse error. A document with session default group attributes
 (`Session::group_attribute_defaults`) or a group that follows them (`Group::use_defaults`) declares
 5: a reader through v3 would skip those fields and drop them on its next save, and v4 is taken by
-the basic folder track kind. A reader refuses anything above `Session::FORMAT_VERSION` with
+the basic folder track kind. A document with a muted MIDI note (`craft_midi::Note::muted`) declares
+6: an older reader would play the note and drop the mute on its next save. A reader refuses anything above `Session::FORMAT_VERSION` with
 `SessionError::Version`, so an older build fails such files with the newer-version message rather
 than a generic parse error. A source whose `format` is `Mxf` (audio read from an MXF file) is
 likewise unknown to v1 and v2 readers, so those files declare at least 3. A source linked in place

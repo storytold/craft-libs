@@ -302,7 +302,7 @@ fn smf_to_craft(craft_smf: &CraftSmf, ppq: u16) -> Smf {
     for ct in &craft_smf.tracks {
         let mut track = Track { name: trim_text(&ct.name), ..Default::default() };
 
-        for n in &ct.sequence.notes {
+        for n in ct.sequence.notes.iter().filter(|n| !n.muted) {
             // Scale from 960 PPQ back to source ppq.
             let start = ((i128::from(n.start) * to + from / 2) / from).try_into().unwrap_or(u32::MAX);
             let end = ((i128::from(n.end()) * to + from / 2) / from).try_into().unwrap_or(u32::MAX);
@@ -375,7 +375,15 @@ fn smf_from_craft(smf: &Smf) -> CraftSmf {
             let start = ((i128::from(n.start) * to + from / 2) / from).try_into().unwrap_or(i64::MAX);
             let end = ((i128::from(n.start.saturating_add(n.len)) * to + from / 2) / from).try_into().unwrap_or(i64::MAX);
             let length = end.saturating_sub(start).max(1);
-            ct.sequence.notes.push(CraftNote { pitch: n.key, velocity: n.vel, release_velocity: 64, channel: n.channel, start, length });
+            ct.sequence.notes.push(CraftNote {
+                pitch: n.key,
+                velocity: n.vel,
+                release_velocity: 64,
+                channel: n.channel,
+                start,
+                length,
+                muted: false,
+            });
         }
 
         for c in &track.changes {
