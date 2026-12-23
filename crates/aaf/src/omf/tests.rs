@@ -146,6 +146,12 @@ fn replaced(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `bytes` without the WAVE format chunks that state `rate`.
+fn headless(bytes: &[u8], rate: u32) -> Vec<u8> {
+    let header = [&b"fmt "[..], &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &rate.to_le_bytes()].concat();
+    replaced(bytes, &header, &[0; 16])
+}
+
 /// The sample rate read for "S", and whether the report calls it assumed.
 fn sample_rate_read(bytes: &[u8]) -> (u32, bool) {
     let mut report = Report::default();
@@ -169,12 +175,25 @@ fn a_wave_header_without_sound_data_gives_its_sample_rate() {
 #[test]
 fn media_that_states_only_a_picture_rate_is_left_out_of_the_sample_rate() {
     let bytes = picture_clocked_sound([44_100, 96_000]);
-    let header = |rate: u32| [&b"fmt "[..], &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &rate.to_le_bytes()].concat();
-    let headless = replaced(&bytes, &header(96_000), &[0; 16]);
+    let headless = headless(&bytes, 96_000);
     for picture_rate in [rational(25, 1), rational(30_000, 1001)] {
         let bytes = replaced(&headless, &rational(96_000, 1), &picture_rate);
         assert_eq!(sample_rate_read(&bytes), (44_100, false));
     }
+}
+
+#[test]
+fn a_rate_with_a_denominator_counts_like_the_same_whole_rate() {
+    let bytes = picture_clocked_sound([44_100, 96_000]);
+    let halved = replaced(&headless(&headless(&bytes, 44_100), 96_000), &rational(44_100, 1), &rational(88_200, 2));
+    assert_eq!(sample_rate_read(&halved), (48_000, true));
+}
+
+#[test]
+fn media_that_states_no_rate_is_left_out_of_the_sample_rate() {
+    let bytes = picture_clocked_sound([44_100, 96_000]);
+    let unrated = replaced(&headless(&bytes, 96_000), &rational(96_000, 1), &rational(0, 1));
+    assert_eq!(sample_rate_read(&unrated), (44_100, false));
 }
 
 #[test]

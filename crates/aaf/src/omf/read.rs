@@ -27,7 +27,7 @@ struct R<'a, 'b> {
     doc: Document,
     sources: HashMap<(Uid, u32, String), usize>,
     /// Sources whose media states no sample rate: theirs is a picture rate's numerator.
-    picture_rated: HashSet<usize>,
+    unknown_rated: HashSet<usize>,
     /// Component visits left for [`R::segment`] over the whole document.
     budget: usize,
     /// Outcome of the source-clip search under each segment: deterministic, so it is made once.
@@ -67,7 +67,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         media: HashMap::new(),
         doc: Document::default(),
         sources: HashMap::new(),
-        picture_rated: HashSet::new(),
+        unknown_rated: HashSet::new(),
         budget,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
@@ -245,9 +245,7 @@ impl R<'_, '_> {
                 self.report.info("OMF picture slots are not imported (audio only)");
                 continue;
             }
-            if is_audio_rate(rate) {
-                slot_rate = Some(rate.0 as u32);
-            }
+            slot_rate = audio_rate(rate).or(slot_rate);
             let items = self.segment(seg, rate, 0);
             na += 1;
             let td = self.r#ref(s, "OMFI:MSLT:TrackDesc");
@@ -264,7 +262,7 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
-        if let Some(rate) = slot_rate.or_else(|| common_media_rate(&comp, &self.doc.sources, &self.picture_rated)) {
+        if let Some(rate) = slot_rate.or_else(|| common_media_rate(&comp, &self.doc.sources, &self.unknown_rated)) {
             comp.sample_rate = rate;
         } else if !comp.tracks.is_empty() {
             self.report.info("an OMF composition has no single audio sample rate; 48 kHz assumed");
@@ -457,7 +455,8 @@ impl R<'_, '_> {
             return None;
         };
         let slot = self.slot_of(mob, track)?;
-        let rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((48_000, 1));
+        let stated_rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0);
+        let rate = stated_rate.unwrap_or((48_000, 1));
         let seg = self.r#ref(slot, "OMFI:MSLT:Segment")?;
         match &self.class(mob) {
             b"MMOB" => {
@@ -490,7 +489,8 @@ impl R<'_, '_> {
                 if let Some(&i) = self.sources.get(&skey) {
                     return Some((i, start));
                 }
-                let file_rate = sr.filter(|r| r.0 > 0 && r.1 > 0).unwrap_or(rate);
+                let stated_rate = sr.filter(|r| r.0 > 0 && r.1 > 0).or(stated_rate);
+                let file_rate = stated_rate.unwrap_or(rate);
                 let length = units_to_ticks(self.i32(desc, "OMFI:MDFL:Length").unwrap_or(0), file_rate.0, file_rate.1);
                 let summary = self.c.get(desc, "OMFI:WAVD:Summary").or_else(|| self.c.get(desc, "OMFI:AIFD:Summary")).unwrap_or_default();
                 let fmt = craft_audio::essence_pcm::parse_wav(&summary)
@@ -512,8 +512,8 @@ impl R<'_, '_> {
                     }
                 }
                 let sound_slots = self.refs(mob, "OMFI:MOBJ:Slots").len();
-                let header_rate = wave_rate(&summary).or_else(|| aiff_rate(&summary));
-                let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, header_rate.unwrap_or(file_rate.0 as u32), 16));
+                let known_rate = wave_rate(&summary).or_else(|| aiff_rate(&summary)).or_else(|| stated_rate.and_then(audio_rate));
+                let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, known_rate.unwrap_or(file_rate.0 as u32), 16));
                 let channel = (file_channels > 1 && sound_slots > 1).then(|| track.saturating_sub(1).min(file_channels - 1));
                 // timecode of the physical source
                 let first = self.first_clip(seg).ok().flatten();
@@ -570,8 +570,8 @@ impl R<'_, '_> {
                     }
                 }
                 let i = self.doc.sources.len();
-                if fmt.is_none() && header_rate.is_none() && s.embedded.is_none() && !is_audio_rate(file_rate) {
-                    self.picture_rated.insert(i);
+                if fmt.is_none() && known_rate.is_none() && s.embedded.is_none() {
+                    self.unknown_rated.insert(i);
                 }
                 self.doc.sources.push(s);
                 self.sources.insert(skey, i);
@@ -585,15 +585,18 @@ impl R<'_, '_> {
     }
 }
 
-fn is_audio_rate((numerator, denominator): (i64, i64)) -> bool {
-    denominator == 1 && numerator >= i64::from(MIN_AUDIO_RATE)
+/// A rational rate as a whole number of samples per second, when it is high enough to be audio.
+fn audio_rate((numerator, denominator): (i64, i64)) -> Option<u32> {
+    let is_whole = denominator > 0 && numerator % denominator == 0;
+    let rate = u32::try_from(is_whole.then(|| numerator / denominator)?).ok()?;
+    (rate >= MIN_AUDIO_RATE).then_some(rate)
 }
 
 /// The sample rate of the media a composition's clips play, when it is the same for all of them.
-/// Sources in `picture_rated` have no known rate and don't count.
-fn common_media_rate(comp: &Composition, sources: &[Source], picture_rated: &HashSet<usize>) -> Option<u32> {
+/// Sources in `unknown_rated` don't count.
+fn common_media_rate(comp: &Composition, sources: &[Source], unknown_rated: &HashSet<usize>) -> Option<u32> {
     let mut rates = comp.tracks.iter().flat_map(|t| &t.items).filter_map(|item| match item {
-        CItem::Clip(c) if !picture_rated.contains(&c.source) => sources.get(c.source).map(|s| s.sample_rate),
+        CItem::Clip(c) if !unknown_rated.contains(&c.source) => sources.get(c.source).map(|s| s.sample_rate),
         _ => None,
     });
     let first = rates.next().filter(|&rate| rate >= MIN_AUDIO_RATE)?;
@@ -632,7 +635,7 @@ mod tests {
             media: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
-            picture_rated: HashSet::new(),
+            unknown_rated: HashSet::new(),
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
@@ -709,7 +712,7 @@ mod tests {
             media: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
-            picture_rated: HashSet::new(),
+            unknown_rated: HashSet::new(),
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
@@ -755,7 +758,7 @@ mod tests {
             media: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
-            picture_rated: HashSet::new(),
+            unknown_rated: HashSet::new(),
             budget,
             clip_search: HashMap::new(),
             search_budget,
