@@ -6,6 +6,7 @@ use quote::{ToTokens as _, format_ident, quote};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
+use syn::visit_mut::VisitMut;
 use syn::{Attribute, DeriveInput, Field, GenericParam, Generics, Ident, Lifetime, LitStr, Meta, Token, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -638,6 +639,8 @@ fn changeable(k: &TokenStream, ident: &Ident, generics: &Generics) -> TokenStrea
     // The constructor is on the type itself: its parameter names the function type, so a closure needs no types.
     let mut owned = generics.clone();
     owned.params = owned.params.into_iter().filter(|param| !matches!(param, GenericParam::Lifetime(_))).collect();
+    // A bound may name a lifetime of the type (`T: 'a`), which is `'static` here.
+    Owned(generics.lifetimes().map(|param| param.lifetime.ident.clone()).collect()).visit_generics_mut(&mut owned);
     let (owned_generics, _, owned_where) = owned.split_for_impl();
     let own: Vec<TokenStream> = generics
         .params
@@ -661,6 +664,17 @@ fn changeable(k: &TokenStream, ident: &Ident, generics: &Generics) -> TokenStrea
 
         impl #impl_generics #k::contract::Changeable for #ident #type_generics #where_clause {
             type Change = #function;
+        }
+    }
+}
+
+/// Turns the lifetimes of these names into `'static`.
+struct Owned(Vec<Ident>);
+
+impl VisitMut for Owned {
+    fn visit_lifetime_mut(&mut self, lifetime: &mut Lifetime) {
+        if self.0.contains(&lifetime.ident) {
+            *lifetime = Lifetime::new("'static", lifetime.span());
         }
     }
 }

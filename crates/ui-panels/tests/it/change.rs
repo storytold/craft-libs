@@ -456,6 +456,57 @@ fn a_component_shown_in_another_scope_than_it_took_changes_of_is_caught() {
     assert!(text.contains("Button") && text.contains("took the changes of a scope it is not shown in"), "{text}");
 }
 
+/// A component with the lifetime of what it borrows in the bounds of its type parameter.
+#[derive(Component)]
+#[component(unregistered)]
+struct Borrows<'a, T: AsRef<str> + 'a + 'static>
+where
+    T: 'a,
+{
+    #[common]
+    common: Common,
+    value: &'a T,
+}
+
+impl<T: AsRef<str>> Component for Borrows<'_, T> {
+    const ROLE: Role = Role::GROUP;
+    const STOPS: bool = false;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: BorrowsStyleKey<T>) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        cx.built_child("text", Text::new(self.value.as_ref().to_owned()), Proposal::Ideal)
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.child("text", cx.rect, Text::new(self.value.as_ref().to_owned()));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+static BORROWED: Change<Borrows<'static, String>> = Borrows::change("test.borrowed", |shown, _| shown.tooltip("Borrowed"));
+
+#[trial]
+fn a_component_that_bounds_its_type_by_its_lifetime_takes_a_change() {
+    let mut fixture = Fixture::new(|ui| {
+        let value = String::from("Note");
+        with_env(ui, |scope| _ = scope.change(&BORROWED), |ui| drop(Borrows { common: Common::new(), value: &value }.show(ui)));
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "Note"));
+}
+
 /// `Row` with a body measured by hand, as an app sizes a box around one: its body shows with the changes.
 #[trial]
 fn a_measured_body_shows_its_controls_with_their_changes() {
