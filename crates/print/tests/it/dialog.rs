@@ -6,15 +6,17 @@ use std::sync::mpsc::channel;
 
 use craft_behavior::EditEvent;
 use craft_print::ui::{
-    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintSection, PrintSheet, Printer, Settings, SheetPage, State,
+    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintMode, PrintPreview, PrintPreviewView, PrintSection,
+    PrintSheet, Printer, Settings, SheetPage, State,
 };
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
-use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
-use craft_ui::patterns::presets::{NamedPresetEvent, PresetRow};
+use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, PanePager, Param, ParamKind};
+use craft_ui::patterns::presets::{NamedPresetEvent, PresetError, PresetRow};
 use craft_ui::primitives::TextureCache;
-use craft_ui::runtime::env::{Label, Scale};
+use craft_ui::runtime::env::{Direction, Label, Scale, UnitKind};
 use craft_ui::runtime::overlay::{self, CloseReason};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
@@ -708,6 +710,846 @@ fn a_message_in_place_of_the_sheet_is_in_the_access_tree() {
     let room = fixture.by_label("Print preview image").expect("the preview is in the access tree").rect;
     let message = fixture.by_label(WHY).expect("the message is in the access tree");
     assert!(room.expand(0.5).contains_rect(message.rect), "the message {:?} is read where the preview {room:?} paints it", message.rect);
+}
+
+/// The slanted lines `fixture` paints: the lines of a hatch.
+fn hatch(fixture: &mut Fixture) -> Vec<[Pos2; 2]> {
+    let slanted = |[a, b]: &[Pos2; 2]| (a.x - b.x).abs() > 0.5 && (a.y - b.y).abs() > 0.5;
+    let shapes = fixture.frame_shapes();
+    let lines = shapes.iter().filter_map(|shape| match shape {
+        Shape::Path(path) => <[Pos2; 2]>::try_from(path.points.as_slice()).ok(),
+        Shape::LineSegment { points, .. } => Some(*points),
+        _ => None,
+    });
+    lines.filter(slanted).collect()
+}
+
+/// What does not fit is hatched on the paper only, and is said in text under the preview and to assistive technology. A
+/// sheet that fits has none of it.
+#[trial]
+fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
+    const WHY: &str = "Does not fit the paper";
+    const UNPRINTABLE: &str = "Outside the printable area";
+    let show = |overflow: Vec<Rect>| {
+        let mut settings = Settings::default();
+        let mut fields = DialogFields::default();
+        let printers = vec![Printer::new("Office")];
+        let mut fixture = Fixture::new(move |ui| {
+            let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).overflow(overflow.clone());
+            let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        fixture
+    };
+    let said = |fixture: &Fixture| {
+        let preview = fixture.by_label("Print preview image").expect("the preview is in the access tree");
+        fixture.tree().description_of(preview.node).map(str::to_owned)
+    };
+
+    let mut fits = show(Vec::new());
+    assert!(hatch(&mut fits).is_empty(), "nothing is hatched on a sheet that fits");
+    assert!(fits.by_label(WHY).is_none() && said(&fits).is_none(), "and nothing is said");
+
+    // Past the right edge, so the paper cuts the area.
+    let mut cut = show(vec![Rect::from_min_max(pos2(500.0, 100.0), pos2(900.0, 300.0))]);
+    let room = cut.by_label("Print preview image").expect("the preview").rect;
+    let lines = hatch(&mut cut);
+    assert!(!lines.is_empty(), "the area is hatched");
+    // The paper stands inset in the preview, so a line at the preview's edge has left it.
+    assert!(lines.iter().flatten().all(|point| point.x < room.right() - 1.0), "the paper cuts the hatch: {lines:?} in {room:?}");
+    assert!(cut.by_label(WHY).is_some(), "the text stands under the preview");
+    assert_eq!(said(&cut).as_deref(), Some(WHY));
+
+    // On the paper, up to its very edge, only the printer's reach is missed.
+    let mut on_paper = show(vec![Rect::from_min_max(pos2(0.0, 774.0), pos2(612.0, 792.0))]);
+    assert!(!hatch(&mut on_paper).is_empty(), "the area is hatched");
+    assert!(on_paper.by_label(WHY).is_none(), "the content fits the paper");
+    assert!(on_paper.by_label(UNPRINTABLE).is_some());
+    assert_eq!(said(&on_paper).as_deref(), Some(UNPRINTABLE));
+    // One area off the paper decides, whatever the others do.
+    let both = show(vec![Rect::from_min_max(pos2(0.0, 774.0), pos2(612.0, 792.0)), Rect::from_min_max(pos2(600.0, 0.0), pos2(620.0, 9.0))]);
+    assert!(both.by_label(WHY).is_some() && both.by_label(UNPRINTABLE).is_none());
+
+    // Wholly beyond the paper there is nothing to hatch, and the text still says it.
+    let mut beyond = show(vec![Rect::from_min_max(pos2(700.0, 100.0), pos2(900.0, 300.0))]);
+    assert!(hatch(&mut beyond).is_empty(), "nothing is hatched beyond the paper");
+    assert!(beyond.by_label(WHY).is_some());
+}
+
+/// A sheet's name is the drawing's accessible name in every view, by itself; the description still says what does not fit.
+/// Without one the drawing keeps the dialog's name for it.
+#[trial]
+fn a_sheet_names_its_drawing_in_every_view() {
+    const PLAIN: &str = "Print preview image";
+    const NAMED: &str = "Preview: sheet 2 of 5";
+    for view in [PrintPreviewView::Standard, PrintPreviewView::Text, PrintPreviewView::Paper] {
+        for (name, shown, absent) in [(None, PLAIN, NAMED), (Some(NAMED), NAMED, PLAIN)] {
+            let mut settings = Settings::default();
+            let mut fields = DialogFields::default();
+            let mut fixture = Fixture::new(move |ui| {
+                let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into());
+                let sheet = sheet.overflow(vec![Rect::from_min_max(pos2(500.0, 100.0), pos2(900.0, 300.0))]);
+                let sheet = if let Some(name) = name { sheet.name(name) } else { sheet };
+                let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+                let _ = dialog.sheet(&sheet).preview_view(Bind::given(view)).show(ui);
+            });
+            fixture.room(Vec2::new(1400.0, 1000.0));
+            fixture.settle();
+            let drawing = fixture.by_label(shown).unwrap_or_else(|| panic!("{view:?}: the drawing is named {shown}"));
+            assert!(fixture.by_label(absent).is_none(), "{view:?}: and not {absent}");
+            assert_eq!(fixture.tree().description_of(drawing.node), Some("Does not fit the paper"), "{view:?}, {shown}");
+        }
+    }
+}
+
+/// The lists of the Text and Paper views read from the right in a right-to-left interface; the drawing of the paper does
+/// not turn: its height stands at the left either way.
+#[trial]
+fn the_views_lists_follow_the_reading_direction_and_the_paper_does_not() {
+    let painted = |fixture: &Fixture, text: &str| {
+        let run = fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect);
+        run.unwrap_or_else(|| panic!("{text} is painted: {:?}", fixture.texts()))
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (view, label, value) in [(PrintPreviewView::Text, "Stock", "Cream"), (PrintPreviewView::Paper, "Largest size", "Tabloid")] {
+            let (mut fixture, _host) = viewed(Some(view));
+            fixture.direction(direction).settle();
+            let (label, value) = (painted(&fixture, label), painted(&fixture, value));
+            let (first, second) = if direction == Direction::Ltr { (label, value) } else { (value, label) };
+            assert!(first.right() <= second.left(), "{view:?} {direction:?}: label {label:?}, value {value:?}");
+            let preview = fixture.by_label("Print preview image").expect("the preview").rect.expand(0.5);
+            assert!(preview.contains_rect(label) && preview.contains_rect(value), "{view:?} {direction:?}: inside {preview:?}");
+            if view == PrintPreviewView::Paper {
+                let (height, width) = (painted(&fixture, "792 pt"), painted(&fixture, "612 pt"));
+                assert!(height.center().x < width.center().x, "{direction:?}: height {height:?}, width {width:?}");
+            }
+        }
+    }
+}
+
+/// An area with a coordinate that is no number is no area, wherever the sheet has it: nothing of it is painted or said. An
+/// infinite one reaches past every edge.
+#[trial]
+fn an_area_without_a_place_is_skipped_and_an_infinite_one_is_cut() {
+    const NAN: f32 = f32::NAN;
+    const FAR: f32 = f32::INFINITY;
+    let area = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+    let sheet = |paper: Vec2| PrintSheet::pages(paper, Vec::new(), "Letter".into());
+    let mut cases = Vec::new();
+    // One coordinate at a time, on every input that takes an area.
+    for broken in [area(NAN, 0.0, 90.0, 90.0), area(0.0, NAN, 90.0, 90.0), area(0.0, 0.0, NAN, 90.0), area(0.0, 0.0, 90.0, NAN)] {
+        cases.push((format!("overflow {broken:?}"), sheet(LETTER).overflow(vec![broken]), false, false));
+        cases.push((format!("slug {broken:?}"), sheet(LETTER).slugs(vec![broken]), false, false));
+        cases.push((format!("border {broken:?}"), sheet(LETTER).borders(vec![broken]), false, false));
+        cases.push((format!("outline {broken:?}"), sheet(LETTER).outlines(vec![broken]), false, false));
+        cases.push((format!("printable {broken:?}"), sheet(LETTER).printable(broken).hatch_unprintable(true), false, false));
+        let known = area(0.0, 0.0, 90.0, 90.0);
+        cases.push((format!("overflow {broken:?} beside a known one"), sheet(LETTER).overflow(vec![broken, known]), true, false));
+    }
+    cases.push(("paper".to_owned(), sheet(vec2(NAN, 792.0)).printable(area(9.0, 9.0, 90.0, 90.0)).hatch_unprintable(true), false, false));
+    let whole = area(-FAR, -FAR, FAR, FAR);
+    cases.push(("infinite overflow".to_owned(), sheet(LETTER).overflow(vec![whole]), true, true));
+    cases.push(("half infinite overflow".to_owned(), sheet(LETTER).overflow(vec![area(300.0, 300.0, FAR, FAR)]), true, true));
+    for (kind, area) in [("infinite", whole), ("half infinite", area(300.0, 300.0, FAR, FAR)), ("no", Rect::NOTHING)] {
+        cases.push((format!("{kind} border"), sheet(LETTER).borders(vec![area]), false, false));
+        cases.push((format!("{kind} outline"), sheet(LETTER).outlines(vec![area]), false, false));
+        cases.push((format!("{kind} slug"), sheet(LETTER).slugs(vec![area]), false, false));
+        cases.push((format!("{kind} printable area"), sheet(LETTER).printable(area), false, false));
+    }
+    cases.push(("no overflow".to_owned(), sheet(LETTER).overflow(vec![Rect::NOTHING]), false, false));
+    cases.push(("infinite printable area, hatched outside".to_owned(), sheet(LETTER).printable(whole).hatch_unprintable(true), false, false));
+
+    let case = Rc::new(RefCell::new((sheet(LETTER), PrintPreviewView::Standard)));
+    let shown = Rc::clone(&case);
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let (sheet, view) = &*shown.borrow();
+        let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+        let _ = dialog.sheet(sheet).preview_view(Bind::given(*view)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    for view in [PrintPreviewView::Standard, PrintPreviewView::Paper] {
+        for (name, sheet, hatched, off_paper) in cases.clone() {
+            *case.borrow_mut() = (sheet, view);
+            fixture.settle();
+            let lines = hatch(&mut fixture);
+            // The Paper view marks no overflow.
+            assert_eq!(!lines.is_empty(), hatched && view == PrintPreviewView::Standard, "{name} in {view:?}: {lines:?}");
+            assert_eq!(fixture.by_label("Does not fit the paper").is_some(), off_paper, "{name} in {view:?}");
+            let finite = |points: &[Pos2]| points.iter().all(|point| point.is_finite());
+            for shape in fixture.frame_shapes() {
+                let painted = match &shape {
+                    Shape::Path(path) => finite(&path.points),
+                    Shape::LineSegment { points, .. } => finite(points),
+                    Shape::Rect(rect) => !rect.rect.any_nan(),
+                    Shape::Mesh(mesh) => mesh.vertices.iter().all(|vertex| vertex.pos.is_finite()),
+                    _ => true,
+                };
+                assert!(painted, "{name} in {view:?} paints {shape:?}");
+            }
+        }
+    }
+}
+
+/// The hosted dialog on a sheet with an image box, a printable area and one detail, with the control over the views when
+/// `view` names the first.
+fn viewed(view: Option<PrintPreviewView>) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    let dialog = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
+    let dialog = match view {
+        Some(view) => dialog.preview_view(view),
+        None => dialog,
+    };
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into())
+            .printable(Rect::from_min_max(pos2(18.0, 27.0), pos2(576.0, 747.0)))
+            .rows(vec![("Stock".into(), "Cream".into())])
+            .paper_rows(vec![("Largest size".into(), "Tabloid".into())]);
+        on_print(&shown, |print| print.set_sheet(sheet));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.settle();
+    (fixture, host)
+}
+
+/// The view the hosted dialog shows.
+fn shown_view(host: &Rc<RefCell<DialogHost>>) -> Option<PrintPreviewView> {
+    on_print(host, |print| print.shown_preview_view()).flatten()
+}
+
+/// The control over the preview's views is there only when the host asks for it. A click on the drawing shows the next
+/// view and the first after the last, wherever it lands, the image box included, and the control picks one with the
+/// keyboard.
+#[trial]
+fn the_preview_view_steps_by_a_click_and_by_the_keyboard() {
+    let (mut fixture, host) = viewed(None);
+    assert!(fixture.by_role(Role::RADIO_GROUP).is_empty(), "no control without a view");
+    let image = fixture.by_label("Image box").expect("the image box");
+    fixture.click(&image).settle();
+    assert!(fixture.by_label("Image box").is_some(), "a click steps nothing");
+    assert_eq!(shown_view(&host), None);
+
+    let (mut fixture, host) = viewed(Some(PrintPreviewView::Standard));
+    assert_eq!(fixture.by_role(Role::RADIO_BUTTON).len(), 3, "a button for each view");
+    let image = fixture.by_label("Image box").expect("the image box");
+    fixture.click(&image).settle();
+    assert_eq!(shown_view(&host), Some(PrintPreviewView::Text), "a click on the image box steps the view");
+    assert!(fixture.by_label("Image box").is_none(), "the Text view has nothing to drag");
+    assert!(fixture.by_label("Stock: Cream").is_some(), "it lists the sheet's details");
+    assert!(fixture.by_label("Largest size: Tabloid").is_none(), "and not the Paper view's rows");
+    for next in [PrintPreviewView::Paper, PrintPreviewView::Standard] {
+        let preview = fixture.by_label("Print preview image").expect("the preview");
+        fixture.click(&preview).settle();
+        assert_eq!(shown_view(&host), Some(next));
+    }
+
+    // A click on a segment leaves the keyboard focus where it was.
+    let standard = fixture.by_label("Standard").expect("the view's button");
+    fixture.access(AccessActionKind::Focus, &standard).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown_view(&host), Some(PrintPreviewView::Text), "the arrow keys and Space pick a view");
+}
+
+/// The Paper view reads out the paper's sides and each margin, in points until the host names a unit. The four margins
+/// of the sheet differ, so a swapped pair shows.
+#[trial]
+fn the_paper_view_reads_out_the_paper_and_its_margins() {
+    let (fixture, _host) = viewed(Some(PrintPreviewView::Paper));
+    for text in ["Paper width: 612 pt", "Paper height: 792 pt", "Left margin: 18 pt", "Top margin: 27 pt", "Right margin: 36 pt"] {
+        assert!(fixture.by_label(text).is_some(), "{text} is read out");
+    }
+    let bottom = fixture.by_label("Bottom margin: 45 pt").expect("the bottom margin").rect;
+    let top = fixture.by_label("Top margin: 27 pt").expect("the top margin").rect;
+    assert!(top.bottom() < bottom.top(), "each number stands at its own edge");
+    let more = fixture.by_label("Largest size: Tabloid").expect("the paper's own rows are listed").rect;
+    let preview = fixture.by_label("Print preview image").expect("the preview").rect;
+    assert!(
+        more.top() >= bottom.bottom() && preview.expand(0.5).contains_rect(more),
+        "under the drawing, in the preview: {more:?} {bottom:?} {preview:?}"
+    );
+    assert!(fixture.texts().iter().any(|run| run.text == "Tabloid"), "and painted");
+    assert!(fixture.by_label("Stock: Cream").is_none(), "the Text view's rows stay there");
+}
+
+/// The views that draw the image box put it where the value says, also where that is not the sheet's own corner.
+#[trial]
+fn the_image_box_stands_at_the_value_in_every_view_that_draws_it() {
+    const PAPER: Color32 = Color32::from_rgb(0x21, 0x43, 0x65);
+    for view in [PrintPreviewView::Standard, PrintPreviewView::Paper] {
+        for at in [IMAGE_AT, pos2(250.0, 400.0)] {
+            let mut fixture = Fixture::new(move |ui| {
+                let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into()).paper_color(PAPER);
+                let _ = PrintPreview::new("Preview", &sheet, Bind::given(at)).view(view).show(ui);
+            });
+            fixture.settle();
+            let shapes = fixture.frame_shapes();
+            let paper = shapes.iter().find_map(|shape| match shape {
+                Shape::Rect(rect) if rect.fill == PAPER => Some(rect.rect),
+                _ => None,
+            });
+            let image = shapes.iter().find_map(|shape| match shape {
+                Shape::Mesh(mesh) if view == PrintPreviewView::Standard && mesh.texture_id != TextureId::default() => Some(mesh.calc_bounds()),
+                // The outline: the four corners, and the first again.
+                Shape::Path(path) if view == PrintPreviewView::Paper && path.points.len() == 5 => Some(Rect::from_points(&path.points)),
+                _ => None,
+            });
+            let (paper, image) = (paper.expect("the paper"), image.expect("the image box"));
+            let shown = Pos2::ZERO + (image.min - paper.min) * LETTER.x / paper.width();
+            assert!((shown - at).length() < 2.0, "{view:?}: the box stands at {shown:?}, the value is {at:?}");
+        }
+    }
+}
+
+/// Automation lists and sets the view while the dialog has the control over it, and refuses the key otherwise.
+#[trial]
+fn automation_sets_the_preview_view() {
+    let ctx = egui::Context::default();
+    let print = || HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
+    let mut dialog = print().preview_view(PrintPreviewView::Standard);
+    dialog.set_json_field(&ctx, "previewView", serde_json::json!("paper")).expect("a view is named");
+    assert_eq!(dialog.json_fields().expect("a listing")["previewView"], "paper");
+    assert!(dialog.set_json_field(&ctx, "previewView", serde_json::json!("sideways")).is_err());
+    assert_eq!(dialog.shown_preview_view(), Some(PrintPreviewView::Paper), "a refused name changes nothing");
+    let mut plain = print();
+    assert!(plain.set_json_field(&ctx, "previewView", serde_json::json!("paper")).is_err());
+    assert!(plain.json_fields().expect("a listing").get("previewView").is_none());
+}
+
+/// The settings alone take no key of what they don't show, and list none, whatever the app gave the dialog; a row of the
+/// app's own with such a key is a row. The preset editor has no view either.
+#[trial]
+fn automation_leaves_out_what_a_mode_does_not_show() {
+    let ctx = egui::Context::default();
+    let dialog = |mode: PrintMode, sections: Vec<PrintSection>| {
+        let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).mode(mode);
+        dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], Some("proof".to_owned()), Vec::new());
+        dialog.set_sheet(PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).count(3));
+        dialog.preview_view(PrintPreviewView::Standard)
+    };
+    let values = [
+        ("printer", serde_json::Value::Null),
+        ("copies", 2.into()),
+        ("duplex", "off".into()),
+        ("grayscale", true.into()),
+        ("collate", true.into()),
+        ("sheet", 1.into()),
+        ("preset", "proof".into()),
+        ("previewView", "paper".into()),
+    ];
+    let mut settings = dialog(PrintMode::Settings, Vec::new());
+    for (key, value) in values {
+        let refused = settings.set_json_field(&ctx, key, value).expect_err(key);
+        assert!(refused.contains("takes no input now"), "{key}: {refused}");
+        assert!(settings.json_fields().expect("a listing").get(key).is_none(), "{key} is not listed");
+    }
+    assert!(settings.take_preset_events().is_empty(), "no preset is applied");
+    assert_eq!(settings.shown_preview_view(), Some(PrintPreviewView::Standard));
+
+    let row = |key: &str| vec![Param::new(key, "Number", ParamKind::int(Some(1), Some(9), 1))];
+    for key in ["sheet", "copies", "preset", "name", "quality"] {
+        let in_section = dialog(PrintMode::Settings, vec![PrintSection::new("General", row(key))]);
+        let in_header = dialog(PrintMode::Settings, Vec::new()).header(row(key));
+        for mut settings in [in_section, in_header] {
+            settings.set_json_field(&ctx, key, serde_json::json!(4)).expect("the app's row takes the key");
+            assert_eq!(settings.json_fields().expect("a listing")[key].as_f64(), Some(4.0), "{key}");
+        }
+        // Another layout shows no header.
+        let mut hidden = dialog(PrintMode::Settings, Vec::new()).header(row(key)).layout(PrintLayout::Document);
+        assert!(hidden.set_json_field(&ctx, key, serde_json::json!(4)).is_err(), "{key} has no row");
+    }
+
+    let mut editor = dialog(PrintMode::PresetEditor, Vec::new());
+    assert!(editor.set_json_field(&ctx, "previewView", serde_json::json!("paper")).is_err());
+    let listed = editor.json_fields().expect("a listing");
+    assert!(listed.get("previewView").is_none() && listed.get("copies").is_some(), "the editor's other keys stay: {listed}");
+}
+
+/// The row with the key takes the value before a row of another section that has that key as a companion, and read-only
+/// text lists none.
+#[trial]
+fn the_settings_mode_prefers_a_rows_own_key_and_lists_no_value_of_a_text_row() {
+    let ctx = egui::Context::default();
+    let look = Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]);
+    let sections = |file: Param| vec![PrintSection::new("Look", vec![look.clone()]), PrintSection::new("File", vec![file])];
+    let copies = Param::new("file", "Files", ParamKind::int(Some(1), Some(9), 1));
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections(copies)).mode(PrintMode::Settings);
+    assert!(dialog.set_json_field(&ctx, "file", serde_json::json!("warm.cube")).is_err(), "the row with the key checks the value");
+    dialog.set_json_field(&ctx, "file", serde_json::json!(3)).expect("a number the row takes");
+
+    dialog.set_sections(vec![PrintSection::new("File", vec![Param::read_only_text("file", "Files", "Three")])]);
+    let listed = dialog.json_fields().expect("a listing");
+    assert!(listed.get("file").is_none(), "read-only text has no value: {listed}");
+}
+
+/// The row with the key takes the value also when a row before it in the same list has that key as a companion, and what
+/// the set changed in the rows beside it is reported. A row its conditions hide is refused and stays listed.
+#[trial]
+fn the_settings_mode_sets_the_row_with_the_key_within_one_list() {
+    let ctx = egui::Context::default();
+    let int = |key: &str| Param::new(key, "Count", ParamKind::int(Some(1), Some(9), 1));
+    let rows = vec![
+        Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]),
+        int("file").on_change(|fields| fields.set("copies", FieldValue::Int(7))),
+        int("copies").visible_when("file", FieldValue::Int(1)),
+    ];
+    let sections = vec![PrintSection::new("Look", rows)];
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).mode(PrintMode::Settings);
+    assert!(dialog.set_json_field(&ctx, "file", serde_json::json!("warm.cube")).is_err(), "the row with the key checks the value");
+    dialog.set_json_field(&ctx, "file", serde_json::json!(3)).expect("a number the row takes");
+    assert_eq!(dialog.requests_mut().take_named(), ["file"]);
+    assert!(dialog.requests_mut().take_edited().contains(&"copies".to_owned()), "the rule changed the row beside it");
+
+    assert!(dialog.set_json_field(&ctx, "copies", serde_json::json!(2)).is_err(), "the row is hidden");
+    let listed = dialog.json_fields().expect("a listing");
+    assert_eq!(listed.get("copies"), Some(&serde_json::json!(7)), "its value stays listed");
+}
+
+/// The settings alone take every field a row shown there owns, not its key only, and report each to the app as named by
+/// automation, rows with a printer setting's key included. They list what those rows keep, and a row that is gone takes
+/// its values out of the listing.
+#[trial]
+fn the_settings_mode_sets_and_lists_what_its_rows_keep() {
+    let ctx = egui::Context::default();
+    let rows = || {
+        let tones = ParamKind::choice(vec![("plain".into(), "Plain".into()), ("other".into(), "Other…".into())], None);
+        vec![
+            Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]),
+            Param::new("tone", "Tone", tones).option_picks_color("other", "toneColor", "Tone"),
+            Param::number_with_units("width", "Width", 1.0, 1.0, 0, vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)]),
+            Param::files("pictures", "Pictures"),
+            Param::new("copies", "Copies", ParamKind::int(Some(1), Some(9), 1)),
+            Param::new("duplex", "Duplex", ParamKind::text("")),
+            Param::new("grayscale", "Grayscale", ParamKind::bool(false)),
+        ]
+    };
+    let sets = [
+        ("lut", serde_json::json!("warm")),
+        ("file", serde_json::json!("warm.cube")),
+        ("tone", serde_json::json!("other")),
+        ("toneColor", serde_json::json!([1.0, 0.0, 0.0])),
+        ("width", serde_json::json!(4.0)),
+        ("width.unit", serde_json::json!("in")),
+        ("pictures", serde_json::json!({ "files": [], "folder": "/pictures", "useFolder": true })),
+        ("copies", serde_json::json!(2)),
+        ("duplex", serde_json::json!("booklet")),
+        ("grayscale", serde_json::json!(true)),
+    ];
+    for in_header in [false, true] {
+        let mut dialog =
+            HostedPrint::new(State::default(), DialogFields::default(), Vec::new()).layout(PrintLayout::Sections).mode(PrintMode::Settings);
+        let show = |dialog: &mut HostedPrint, rows: Vec<Param>| {
+            if in_header { dialog.set_header(rows) } else { dialog.set_sections(vec![PrintSection::new("General", rows)]) }
+        };
+        show(&mut dialog, rows());
+        for (field, value) in sets.clone() {
+            dialog.set_json_field(&ctx, field, value).unwrap_or_else(|refused| panic!("{field}, header {in_header}: {refused}"));
+        }
+        assert_eq!(dialog.requests_mut().take_named(), sets.clone().map(|(field, _)| field), "header {in_header}");
+        let kept = sets.iter().map(|(field, _)| *field).chain(["pictures.folder", "pictures.useFolder"]);
+        let listed = dialog.json_fields().expect("a listing");
+        for key in kept.clone() {
+            assert!(listed.get(key).is_some(), "{key} is listed, header {in_header}: {listed}");
+        }
+
+        show(&mut dialog, Vec::new());
+        let listed = dialog.json_fields().expect("a listing");
+        for key in kept {
+            assert!(listed.get(key).is_none(), "{key} has no row, header {in_header}: {listed}");
+        }
+        assert_eq!(dialog.fields().text("tone"), Some("other"), "the app's answer keeps the value");
+        assert!(dialog.set_json_field(&ctx, "file", serde_json::json!("cool.cube")).is_err());
+    }
+}
+
+/// Of several rows that own a field, the one the user could set it in takes the value, whatever their order and whether
+/// they stand in one list or two.
+#[trial]
+fn the_settings_mode_sets_the_row_that_takes_input() {
+    let ctx = egui::Context::default();
+    let count = || Param::new("file", "Count", ParamKind::int(Some(1), Some(9), 1));
+    let look = || Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]);
+    let never = || FieldValue::Bool(true);
+    // The rows, a value that only the expected row takes and one that it refuses.
+    let (number, name) = (serde_json::json!(3), serde_json::json!("warm.cube"));
+    let cases = [
+        ("read-only text", Param::read_only_text("file", "File", "Three"), look(), &name, None),
+        ("a hidden row with the key", count().visible_when("off", never()), look(), &name, None),
+        ("a disabled row with the key", count().enabled_when("off", never()), look(), &name, None),
+        ("a hidden row before a shown one", count().visible_when("off", never()), count(), &number, Some(&name)),
+        ("a hidden companion", look().visible_when("off", never()), count(), &number, Some(&name)),
+        ("a companion", look(), count(), &number, Some(&name)),
+    ];
+    for (case, one, other, taken, refused) in cases {
+        for swapped in [false, true] {
+            for two_lists in [false, true] {
+                let (first, second) = if swapped { (other.clone(), one.clone()) } else { (one.clone(), other.clone()) };
+                let sections = if two_lists {
+                    vec![PrintSection::new("A", vec![first]), PrintSection::new("B", vec![second])]
+                } else {
+                    vec![PrintSection::new("A", vec![first, second])]
+                };
+                let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).mode(PrintMode::Settings);
+                let place = format!("{case}, swapped {swapped}, two lists {two_lists}");
+                if let Some(refused) = refused {
+                    assert!(dialog.set_json_field(&ctx, "file", refused.clone()).is_err(), "{place}: the other row's value");
+                }
+                dialog.set_json_field(&ctx, "file", taken.clone()).unwrap_or_else(|error| panic!("{place}: {error}"));
+                assert_eq!(dialog.json_fields().expect("a listing").get("file"), Some(taken), "{place}");
+            }
+        }
+    }
+    let rows = vec![Param::read_only_text("file", "File", "Three"), count().visible_when("off", never())];
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), vec![PrintSection::new("A", rows)]).mode(PrintMode::Settings);
+    let refused = dialog.set_json_field(&ctx, "file", number).expect_err("no row takes input");
+    assert!(refused.contains("hidden or disabled"), "the refusal names the hidden row's state: {refused}");
+}
+
+/// What a sheet asks to read out is said once while the sheet keeps it, and again only after a different text.
+#[trial]
+fn a_sheet_announces_a_change_once() {
+    let text = Rc::new(Cell::new("The page does not fit the paper"));
+    let said = Rc::clone(&text);
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).announce(said.get());
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields)).sheet(&sheet).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let heard = |fixture: &Fixture, text: &str| {
+        let output = craft_ui::runtime::frame::take_output(fixture.ctx());
+        output.announcements.iter().filter(|said| said.trim_end_matches('\u{200b}') == text).count()
+    };
+    fixture.idle(6);
+    assert_eq!(heard(&fixture, "The page does not fit the paper"), 1);
+    fixture.idle(6);
+    assert_eq!(heard(&fixture, "The page does not fit the paper"), 0, "the same text is not repeated");
+    text.set("The page fits");
+    fixture.idle(6);
+    assert_eq!(heard(&fixture, "The page fits"), 1);
+}
+
+/// The preset row has a Define… button only when the host asks for one, and its press is an action of the dialog's, taken
+/// once.
+#[trial]
+fn the_define_button_files_its_action() {
+    let open = |define: bool| {
+        let sections = vec![PrintSection::new("Marks", vec![Param::number("w", "W", 0.25, 0.25, 2)])];
+        let dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).define_presets(define);
+        let (fixture, host) = hosted_dialog(dialog);
+        on_print(&host, |print| print.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new()));
+        (fixture, host)
+    };
+    let (mut fixture, _host) = open(false);
+    fixture.settle();
+    assert!(fixture.by_label("New…").is_some() && fixture.by_label("Define…").is_none(), "the row alone by default");
+
+    let (mut fixture, host) = open(true);
+    fixture.settle();
+    let define = fixture.by_label("Define…").expect("the Define… button");
+    fixture.click(&define).settle();
+    assert_eq!(on_print(&host, HostedPrint::take_action).flatten().as_deref(), Some("presetsDefine"));
+    assert_eq!(on_print(&host, HostedPrint::take_action), Some(None), "the press is taken once");
+}
+
+/// A name the host's check calls taken makes a preset only when the host lists it as one a preset of the user's may take.
+#[trial]
+fn a_typed_name_may_take_an_overridable_built_in_name_only() {
+    let built_in = || vec!["[Default]".to_owned(), "[Proof]".to_owned()];
+    for (typed, made) in [("[proof]", false), ("[default]", true)] {
+        let sections = vec![PrintSection::new("Marks", vec![Param::number("w", "W", 0.25, 0.25, 2)])];
+        let dialog = HostedPrint::new(State::default(), DialogFields::default(), sections)
+            .layout(PrintLayout::Sections)
+            .check_name(move |name| built_in().iter().any(|taken| taken.eq_ignore_ascii_case(name)).then_some(PresetError::NameTaken))
+            .overridable_presets(vec!["[Default]".to_owned()]);
+        let (mut fixture, host) = hosted_dialog(dialog);
+        on_print(&host, |print| print.set_presets(vec![PresetRow::item("[Default]".to_owned(), "[Default]", 0)], None, built_in()));
+        fixture.settle();
+        let new = fixture.by_label("New…").expect("the New… button");
+        fixture.click(&new).settle();
+        fixture.type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        let events = on_print(&host, HostedPrint::take_preset_events).unwrap_or_default();
+        let created = events.iter().any(|event| matches!(event, NamedPresetEvent::Create { name, .. } if name == typed));
+        assert_eq!(created, made, "{typed}: {events:?}");
+    }
+}
+
+/// The settings alone: the sections with OK and Cancel, and no printer, presets, name or preview. OK is enabled without a
+/// printer and answers the values as the user left them, as kept and not as a print; Cancel answers nothing.
+#[trial]
+fn the_settings_mode_answers_ok_with_the_values() {
+    let open = || {
+        let sections = vec![PrintSection::new("Marks", vec![Param::new("crop", "Crop marks", ParamKind::bool(false))])];
+        let mut dialog =
+            HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).mode(PrintMode::Settings);
+        // What the mode leaves out stays out when the app gave it all the same, the sheet of `hosted_dialog` included.
+        dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new());
+        hosted_dialog(dialog)
+    };
+    let (mut fixture, host) = open();
+    for absent in ["Printer", "Print Preset", "Preset name", "Print preview image", "Print", "Done"] {
+        assert!(fixture.by_label(absent).is_none(), "{absent} is not shown");
+    }
+    let crop = fixture.by_label("Crop marks").expect("the section's row");
+    fixture.click(&crop).settle();
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).settle();
+    let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("OK answers");
+    assert_eq!(answer.finish, PrintFinish::Done, "nothing prints");
+    assert_eq!(answer.fields.bool("crop"), Some(true), "the answer has the values");
+
+    let (mut fixture, host) = open();
+    let cancel = fixture.by_label("Cancel").expect("the Cancel button");
+    fixture.click(&cancel).settle();
+    assert!(matches!(host.borrow_mut().take::<HostedPrint>(), Some(DialogResult::Cancel)), "Cancel answers nothing");
+}
+
+/// The host points at a refused row: its control takes the focus once, reads invalid and shows the reason until the host
+/// withdraws it. A key no shown row has moves nothing.
+#[trial]
+fn the_host_focuses_and_marks_a_refused_row() {
+    const WHY: &str = "The scale is out of range.";
+    let rows = vec![Param::number("copies", "Copies", 1.0, 1.0, 0), Param::number("scale", "Scale", 100.0, 1.0, 0)];
+    let other = PrintSection::new("Marks", vec![Param::number("weight", "Mark weight", 0.25, 0.25, 2)]);
+    let sections = vec![PrintSection::new("General", rows), other];
+    let (mut fixture, host) = hosted_dialog(HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections));
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+
+    on_print(&host, |print| {
+        print.refuse_field("scale", Some(WHY.into()));
+        print.focus_field("scale");
+    });
+    fixture.settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Scale"), "the refused row has the focus");
+    assert!(fixture.by_label(WHY).is_some(), "its reason shows");
+
+    let copies = fixture.by_label("Copies").expect("the other row");
+    fixture.click(&copies).settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Copies"), "the focus is asked for once");
+    for key in ["weight", "missing"] {
+        on_print(&host, |print| print.focus_field(key));
+        fixture.settle();
+        assert_eq!(focused(&fixture).as_deref(), Some("Copies"), "{key} has no row here");
+    }
+    on_print(&host, |print| print.refuse_field("scale", None));
+    fixture.settle();
+    assert!(fixture.by_label(WHY).is_none(), "the refusal ends with the host's word");
+}
+
+/// A row asked for before the dialog opens is where it opens, in place of its first field; a key no shown row has leaves
+/// the first field. A row asked for later than the opening still takes the focus.
+#[trial]
+fn a_row_asked_for_before_the_dialog_opens_wins_over_the_initial_focus() {
+    let rows = || vec![Param::number("copies", "Copies", 1.0, 1.0, 0), Param::number("scale", "Scale", 100.0, 1.0, 0)];
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+    for (key, opens_on) in [("scale", "Scale"), ("copies", "Copies"), ("missing", "Copies")] {
+        let sections = vec![PrintSection::new("General", rows())];
+        let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections);
+        dialog.focus_field(key);
+        let (mut fixture, host) = hosted_dialog(dialog);
+        assert_eq!(focused(&fixture).as_deref(), Some(opens_on), "asked for {key}");
+        // The request is spent, whether or not a row took it.
+        let other = if opens_on == "Scale" { "Copies" } else { "Scale" };
+        let row = fixture.by_label(other).expect("the other row");
+        fixture.click(&row).settle();
+        assert_eq!(focused(&fixture).as_deref(), Some(other), "after {key}");
+        on_print(&host, |print| print.focus_field("copies"));
+        fixture.settle();
+        assert_eq!(focused(&fixture).as_deref(), Some("Copies"), "asked again after {key}");
+    }
+}
+
+/// The row asked for before the dialog opens has the focus when every frame, the opening one included, runs two passes,
+/// and a later frame does not take the focus back from the user.
+#[trial]
+fn a_row_asked_for_keeps_the_focus_when_the_opening_frame_runs_twice() {
+    let sections =
+        vec![PrintSection::new("General", vec![Param::number("copies", "Copies", 1.0, 1.0, 0), Param::number("scale", "Scale", 100.0, 1.0, 0)])];
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections);
+    dialog.focus_field("scale");
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        host.borrow_mut().run(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the frame runs twice");
+        }
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(6);
+    assert_eq!(fixture.passes(), 2, "premise: the frames run twice");
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+    assert_eq!(focused(&fixture).as_deref(), Some("Scale"));
+    let copies = fixture.by_label("Copies").expect("the first row");
+    fixture.click(&copies).idle(4);
+    assert_eq!(focused(&fixture).as_deref(), Some("Copies"));
+}
+
+/// The dialog opens on its first field, or on the printer list when the host asks for it.
+#[trial]
+fn the_dialog_opens_on_the_printer_list_when_asked() {
+    let opened_on = |printer: bool| {
+        let sections = vec![PrintSection::new("General", vec![Param::number("copies", "Copies", 1.0, 1.0, 0)])];
+        let mut state = State::default();
+        state.settings.destination = Destination::Printer("Office".into());
+        state.printers = vec![Printer::new("Office")];
+        let dialog = HostedPrint::new(state, DialogFields::default(), sections).layout(PrintLayout::Sections).opens_on_printer(printer);
+        let (fixture, _host) = hosted_dialog(dialog);
+        fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned)
+    };
+    assert_eq!(opened_on(false).as_deref(), Some("Copies"));
+    assert_eq!(opened_on(true).as_deref(), Some("Printer"));
+}
+
+/// A settings-only dialog with one text row, run through a `DialogHost`; `held` holds its OK.
+fn settings_only(held: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    let sections = vec![PrintSection::new("General", vec![Param::new("note", "Note", ParamKind::text(""))])];
+    let dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).mode(PrintMode::Settings);
+    hosted_dialog(if held { dialog.held_ok() } else { dialog })
+}
+
+/// Whether the OK button is disabled.
+fn ok_disabled(fixture: &Fixture) -> bool {
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.tree().is_disabled_key(ok.node)
+}
+
+/// Enter in a row is OK and answers the typed value as kept; while the app calls the settings invalid neither it, the
+/// button nor automation answers; Escape cancels.
+#[trial]
+fn the_settings_mode_answers_enter_and_escape_and_refuses_invalid_settings() {
+    let ctx = egui::Context::default();
+    let note = |fixture: &mut Fixture| {
+        let row = fixture.by_label("Note").expect("the row");
+        fixture.click(&row).settle();
+        fixture.type_text("draft").key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let (mut fixture, host) = settings_only(false);
+    on_print(&host, |print| print.set_settings_valid(false));
+    fixture.settle();
+    assert!(ok_disabled(&fixture), "OK is off on invalid settings");
+    note(&mut fixture);
+    assert!(host.borrow().is_open::<HostedPrint>(), "Enter answers nothing then");
+    assert!(on_print(&host, |print| print.confirm(&ctx)).flatten().is_none(), "nor does automation");
+    on_print(&host, |print| print.set_settings_valid(true));
+    fixture.settle();
+    assert!(!ok_disabled(&fixture), "valid again, OK is on");
+
+    let (mut fixture, host) = settings_only(false);
+    note(&mut fixture);
+    let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("Enter answers");
+    assert_eq!((answer.finish, answer.fields.text("note")), (PrintFinish::Done, Some("draft")));
+
+    let (mut fixture, host) = settings_only(false);
+    // The focused row may take the first Escape for its typing.
+    for _ in 0..2 {
+        if host.borrow().is_open::<HostedPrint>() {
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        }
+    }
+    assert!(matches!(host.borrow_mut().take::<HostedPrint>(), Some(DialogResult::Cancel)), "Escape cancels");
+}
+
+/// A held OK of the settings-only dialog files the answer as kept, waits, shows a refusal, and closes with the answer the
+/// app accepts.
+#[trial]
+fn the_settings_mode_holds_its_ok_for_the_app() {
+    let (mut fixture, host) = settings_only(true);
+    let press = |fixture: &mut Fixture| {
+        let ok = fixture.by_label("OK").expect("the OK button");
+        fixture.click(&ok).settle();
+    };
+    press(&mut fixture);
+    let filed = on_print(&host, HostedPrint::take_ok).flatten().expect("OK files the held answer");
+    assert_eq!(filed.finish, PrintFinish::Done, "nothing prints");
+    assert!(ok_disabled(&fixture), "OK waits for the app");
+    on_print(&host, |print| print.answer_ok(Err(REFUSED.into())));
+    fixture.settle();
+    assert!(fixture.by_label(REFUSED).is_some(), "the refusal shows under the rows");
+    press(&mut fixture);
+    assert!(on_print(&host, HostedPrint::take_ok).flatten().is_some(), "OK files again");
+    on_print(&host, |print| print.answer_ok(Ok(())));
+    fixture.settle();
+    let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted OK closes the dialog");
+    assert_eq!(answer.finish, PrintFinish::Done);
+}
+
+/// A printable area that misses the paper leaves all of it unprintable: the whole paper is hatched, and the Paper view has
+/// no margin to measure and outlines no area on the paper.
+#[trial]
+fn a_printable_area_off_the_paper_leaves_none_on_it() {
+    let beside = Rect::from_min_max(pos2(700.0, 100.0), pos2(900.0, 300.0));
+    let show = |printable: Option<Rect>| {
+        let mut settings = Settings::default();
+        let mut fields = DialogFields::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let sheet = PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).hatch_unprintable(true);
+            let sheet = if let Some(area) = printable { sheet.printable(area) } else { sheet };
+            let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+            let _ = dialog.sheet(&sheet).preview_view(Bind::given(PrintPreviewView::Paper)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        fixture
+    };
+    // The hatch aside, the view paints what it paints with no printable area at all.
+    let unhatched = |fixture: &mut Fixture| {
+        let (all, hatch) = (fixture.frame_shapes().len(), hatch(fixture).len());
+        (all - hatch, hatch)
+    };
+    let (plain, none) = unhatched(&mut show(None));
+    assert_eq!(none, 0, "nothing is hatched without a printable area");
+    for area in [Rect::NOTHING, beside] {
+        let mut fixture = show(Some(area));
+        let (rest, hatched) = unhatched(&mut fixture);
+        assert!(hatched > 0, "{area:?}: the paper is hatched");
+        assert_eq!(rest, plain, "{area:?}: and no area is outlined on it");
+        for margin in ["Left", "Right", "Top", "Bottom"] {
+            let named = fixture.tree().keys().into_iter().any(|key| fixture.tree().name_of(key).is_some_and(|name| name.starts_with(margin)));
+            assert!(!named, "{area:?}: no {margin} margin is read out");
+        }
+    }
+}
+
+/// A paper with a side that is zero, below zero, infinite or no number has no known size: the Paper view says so, and
+/// nothing is said to miss it, whatever the areas are.
+#[trial]
+fn a_paper_of_unknown_size_is_said_to_be_unknown_and_judges_nothing() {
+    const UNKNOWN: &str = "The paper size is not known";
+    let shown = Rc::new(Cell::new((LETTER, PrintPreviewView::Standard)));
+    let rig = Rc::clone(&shown);
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let (paper, view) = rig.get();
+        let sheet = PrintSheet::pages(paper, Vec::new(), "Custom".into());
+        let sheet = sheet.overflow(vec![Rect::from_min_max(pos2(-9.0, -9.0), pos2(9.0, 9.0)), Rect::EVERYTHING]);
+        let dialog = PrintDialog::new(Bind::bound(&mut settings), &[], Bind::bound(&mut fields));
+        let _ = dialog.sheet(&sheet).preview_view(Bind::given(view)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let mut papers = vec![(LETTER, true)];
+    for side in [0.0, -612.0, f32::INFINITY, f32::NAN] {
+        papers.extend([(vec2(side, 792.0), false), (vec2(612.0, side), false), (vec2(side, side), false)]);
+    }
+    for (paper, known) in papers {
+        for view in [PrintPreviewView::Standard, PrintPreviewView::Text, PrintPreviewView::Paper] {
+            shown.set((paper, view));
+            fixture.settle();
+            let drawing = fixture.by_label("Print preview image").expect("the preview");
+            assert!(drawing.rect.is_finite() && drawing.rect.is_positive(), "{paper:?} in {view:?}: {:?}", drawing.rect);
+            assert_eq!(fixture.by_label("Does not fit the paper").is_some(), known, "{paper:?} in {view:?}");
+            assert_eq!(fixture.tree().description_of(drawing.node).is_some(), known, "{paper:?} in {view:?}");
+            let said = fixture.by_label(UNKNOWN).is_some();
+            assert_eq!(said, !known && view == PrintPreviewView::Paper, "{paper:?} in {view:?}");
+        }
+    }
 }
 
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that

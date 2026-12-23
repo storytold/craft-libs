@@ -41,6 +41,11 @@ captured output.
   roll widths, each retains its own allowed lengths. A fixed key or `MediaCatalog::custom_media`
   can be sent as `Job::options`'s `media` value through `lp`. Submitting a media choice
   from this catalog requires the `lp` transport.
+- **Driver options:** `printer_options` lists them, and `read_printer_options` also says when they could not be read.
+- **PDF on a CUPS queue:** `printer_accepts_pdf` says whether the queue lists `application/pdf` among the formats it
+  takes, asked of the scheduler `lpstat -H` names. It is `None` when the queue gives no list, and on other systems.
+- **The driver of a CUPS queue:** `printer_driver` says whether the queue prints through a PPD or is driverless, and the
+  model name. It reads the PPD the media lookup reads, and the queue's IPP attributes when the scheduler has no PPD for it.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
   the system Print dialog's Paper Feed: Auto Select. Without it CUPS uses the PPD's default
   tray, and a printer whose default tray is empty holds the job while CUPS reports it completed
@@ -346,14 +351,45 @@ under the list. The shown section is the dialog's memory unless the host binds i
 `PrintMode::PresetEditor` replaces the preset, printer and header rows with a Preset name field whose refusal
 (`check_name`) shows under it; OK reads "Save Preset" and there is no Done.
 
+`PrintMode::Settings` shows the sections, and the `header` rows with `PrintLayout::Sections`, with OK and Cancel and no
+printer, preset row, name field or preview. Automation lists the values those rows keep, `section` and `notes` there, and
+sets every field the rows own (a unit, a picked colour and a custom row's companion keys too) through a row that takes
+input; a field whose rows are all hidden or disabled is refused, and its value stays listed. `section` can be set with
+`PrintLayout::Sections` only. `section` and `notes` are the dialog's own keys: give no row either.
+OK answers `PrintFinish::Done` with the settings and the rows' values.
+
+`PrintPreview` is the drawing of a `PrintSheet` by itself, for a dialog of the app's own. `PrintPreviewOutput` reports the
+drag of the image box, the page box in pixels and the view a click asked for.
+
+`opens_on_printer` opens the dialog with the focus on the printer list instead of its first field. `own_window` shows it
+in an OS window of its own where the platform has such windows, and `resizable` lets the user resize it.
+
+`focus_field` moves the focus once to the row with a key; asked for before the dialog opens, it is where the dialog opens.
+`field_refusals` (`HostedPrint::refuse_field`) shows why the host refuses a row's value under its control, which then reads
+invalid. It does not move the focus.
+
 `PrintPresets` fills the preset row: the presets, the held one (`[Custom]` shows while none is) and the built-in
 names. The dialog keeps no store: the row's Apply, Create, Rename and Delete go to `PrintDialogOutput::presets`
-(`HostedPrint::take_preset_events`) and the host answers with `HostedPrint::set_presets`.
+(`HostedPrint::take_preset_events`) and the host answers with `HostedPrint::set_presets`. `overridable`
+(`HostedPrint::overridable_presets`) lists built-in names a typed name may take although the name check calls them taken,
+and `define` (`HostedPrint::define_presets`) adds a Define… button whose press is the action `presetsDefine`.
 
 A `PrintSheet` with `count(n)` more than one shows Previous, "{n} of {count}" and Next under the preview; a step is
 `PrintDialogOutput::sheet` and `HostedPrint::sheet_index`. `outlines` draws each sheet's rectangle on the paper.
+`overflow` marks what does not fit, in red with a cross hatch cut at the paper's edges, and the dialog says under the
+readout "Does not fit the paper", or "Outside the printable area" when every marked area lies on the paper. `slugs`
+outlines the slug areas in dots, and `hatch_unprintable` hatches the band outside `printable`. `announce` reads a text
+out politely, once, for a change made away from the preview, and `name` is the drawing's accessible name for the sheet,
+in place of "Print preview image".
 
-Automation lists `section`, `sheet`, `preset` and, in the editor, `name` beside the settings keys. `choice: "done"`
+`preview_view` (on `PrintDialog` a binding, on `HostedPrint` the first view) shows a control over three views of the
+preview above it: Standard, Text (the sheet's `rows`, a label and a value each) and Paper (the paper's sides and the four
+margins outside `printable` as dimensions, in the sheet's `dimension_unit`, with the sheet's `paper_rows` under them). A click on the drawing shows the next view;
+the pick is `PrintDialogOutput::preview_view`. A dialog that binds the view also shows the sheet's `notes` and reports
+`paper_px` in every layout. Without it the preview is the Standard view and has no control.
+
+Automation lists `section`, `sheet`, `preset`, `previewView` (`standard`, `text` or `paper`, while the dialog shows the
+control over the views) and, in the editor, `name` beside the settings keys. `choice: "done"`
 makes the next `confirm` answer Done; any other value is refused. `held_ok` keeps the dialog open until the app
 answers its Print or Done with `answer_ok`, and the Done button files its answer for `take_ok` as `choice: "done"`
 does; an `Err` shows its reason under the sections.

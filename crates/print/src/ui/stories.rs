@@ -1,15 +1,14 @@
 //! Stories of `PrintPanel` and `PrintDialog`.
 
-use super::dialog::PrintPreview;
 use super::{
-    Destination, DriverControls, Duplex, PrintDialog, PrintLayout, PrintMarks, PrintMode, PrintPanel, PrintPanelLayout, PrintPresets, PrintSection,
-    PrintSheet, Printer, Settings, SheetPage,
+    Destination, DriverControls, Duplex, PrintDialog, PrintLayout, PrintMarks, PrintMode, PrintPanel, PrintPanelLayout, PrintPresets, PrintPreview,
+    PrintPreviewView, PrintSection, PrintSheet, Printer, Settings, SheetPage,
 };
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::patterns::form_dialogs::{DialogFields, PagerUnit, PanePager, Param, ParamKind};
 use craft_ui::patterns::presets::{PresetError, PresetRow};
 use craft_ui::primitives::TextureCache;
-use craft_ui::runtime::env::Message;
+use craft_ui::runtime::env::{Label, Message};
 use craft_ui::testing::pictures::sample_picture;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::load::SizedTexture;
@@ -106,6 +105,40 @@ fn print_preview_message(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PrintPreview::new("Print preview", &sheet, position_at.bind(position)).show(ui).into()
 }
 
+/// A page too tall for the paper: what does not fit is hatched, the band the printer cannot reach is hatched too and the
+/// slug area stands in dots.
+#[story(PrintPreview<'static>, covers = [])]
+fn print_preview_overflow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let sheet = overflowing_sheet(ui);
+    let (position, position_at) = data.value_at("position", image_box(&sheet).min);
+    PrintPreview::new("Print preview", &sheet, position_at.bind(position)).show(ui).into()
+}
+
+/// The details of [`overflowing_sheet`] as a host lists them, one too long for its column.
+fn details() -> Vec<(Label, Label)> {
+    vec![
+        ("Paper".into(), "Letter".into()),
+        ("Scale".into(), "100%".into()),
+        ("Warning".into(), "The page is taller than the paper and prints without its bottom edge.".into()),
+    ]
+}
+
+/// The Text view: the sheet's details as a list.
+#[story(PrintPreview<'static>, covers = [])]
+fn print_preview_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let sheet = overflowing_sheet(ui).rows(details());
+    let (position, position_at) = data.value_at("position", image_box(&sheet).min);
+    PrintPreview::new("Print preview", &sheet, position_at.bind(position)).view(PrintPreviewView::Text).show(ui).into()
+}
+
+/// The Paper view: the paper and its margins as dimensions, with more about the paper under them.
+#[story(PrintPreview<'static>, covers = [])]
+fn print_preview_paper(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let sheet = overflowing_sheet(ui).paper_rows(vec![("Largest size".into(), "Tabloid".into()), ("Feed".into(), "Long edge first".into())]);
+    let (position, position_at) = data.value_at("position", image_box(&sheet).min);
+    PrintPreview::new("Print preview", &sheet, position_at.bind(position)).view(PrintPreviewView::Paper).show(ui).into()
+}
+
 /// The image box hangs over the paper's right edge, a position the host refuses.
 #[story(PrintPreview<'static>, covers = [Invalid], drive = Drive::Never)]
 fn print_preview_refused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -178,6 +211,23 @@ fn print_dialog_sections(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// The sections layout with the control over the preview's views above the preview.
+#[story(PrintDialog<'static>, covers = [], drive = Drive::Never)]
+fn print_dialog_views(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let printers = printers();
+    let sheet = overflowing_sheet(ui).rows(details()).count(3);
+    let sections = [PrintSection::new("Position and Size", vec![Param::number("scale", "Scale", 100.0, 1.0, 0)])];
+    let ((settings, settings_at), (view, view_at)) = data.pair_at(("settings", office()), ("view", PrintPreviewView::Standard));
+    PrintDialog::new(settings_at.bind(settings), &printers, Bind::given(DialogFields::default()))
+        .layout(PrintLayout::Sections)
+        .sheet(&sheet)
+        .preview_view(view_at.bind(view))
+        .sections(&sections)
+        .ready(true)
+        .show(ui)
+        .into()
+}
+
 /// The sections layout while the host has no sheet to show: its message stands where the preview would.
 #[story(PrintDialog<'static>, covers = [], drive = Drive::Never)]
 fn print_dialog_sections_no_sheet(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -202,6 +252,22 @@ fn print_dialog_preset_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         .preset_name(name_at.bind(name))
         .check_name(|name| name.eq_ignore_ascii_case("Default").then_some(PresetError::NameTaken))
         .sections(&sections)
+        .show(ui)
+        .into()
+}
+
+/// The settings of the app's sections alone, with OK and Cancel.
+#[story(PrintDialog<'static>, covers = [], drive = Drive::Never)]
+fn print_dialog_settings(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let sections = [
+        PrintSection::new("Position and Size", vec![Param::number("scale", "Scale", 100.0, 1.0, 0)]),
+        PrintSection::new("Printing Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]),
+    ];
+    PrintDialog::new(data.bind("settings", Settings::default()), &[], Bind::given(DialogFields::default()))
+        .layout(PrintLayout::Sections)
+        .mode(PrintMode::Settings)
+        .sections(&sections)
+        .ready(true)
         .show(ui)
         .into()
 }
@@ -274,6 +340,39 @@ fn four_up_sheet(ui: &Ui) -> PrintSheet {
         .collect();
     let cuts = vec![[pos2(306.0, 0.0), pos2(306.0, 792.0)], [pos2(0.0, 396.0), pos2(612.0, 396.0)]];
     PrintSheet::pages(LETTER, pages, "Letter, 4 pages per sheet".into()).borders(boxes).cuts(cuts)
+}
+
+/// A page as large as the paper: only the band the printer cannot reach misses, which lies on the paper.
+#[story(PrintDialog<'static>, covers = [], drive = Drive::Never)]
+fn print_dialog_outside_printable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let printers = printers();
+    let page = SheetPage::new(upright(Rect::from_min_size(Pos2::ZERO, LETTER)), "1").picture(page_picture(ui), whole());
+    let sheet = PrintSheet::pages(LETTER, vec![page], "Letter, 1 page".into())
+        .printable(Rect::from_min_size(pos2(18.0, 18.0), LETTER_PRINTABLE))
+        .overflow(vec![Rect::from_min_max(pos2(0.0, 774.0), pos2(612.0, 792.0))]);
+    PrintDialog::new(data.bind("settings", office()), &printers, Bind::given(DialogFields::default()))
+        .sheet(&sheet)
+        .layout(PrintLayout::Document)
+        .ready(true)
+        .show(ui)
+        .into()
+}
+
+/// The page of [`overflowing_sheet`], which ends below a Letter sheet, in paper points.
+const TALL_PAGE: Rect = Rect::from_min_max(pos2(60.0, 72.0), pos2(552.0, 860.0));
+/// The part of [`TALL_PAGE`] past the printable area, in paper points.
+const TALL_PAGE_OVERFLOW: Rect = Rect::from_min_max(pos2(60.0, 774.0), pos2(552.0, 860.0));
+/// The slug area above [`TALL_PAGE`], in paper points.
+const TALL_PAGE_SLUG: Rect = Rect::from_min_max(pos2(60.0, 30.0), pos2(552.0, 60.0));
+
+/// A page that ends below a Letter sheet, with its slug area and the hatched band the printer cannot reach.
+fn overflowing_sheet(ui: &Ui) -> PrintSheet {
+    let page = SheetPage::new(upright(TALL_PAGE), "1").picture(page_picture(ui), whole());
+    PrintSheet::pages(LETTER, vec![page], "Letter, 1 page".into())
+        .printable(Rect::from_min_size(pos2(18.0, 18.0), LETTER_PRINTABLE))
+        .hatch_unprintable(true)
+        .slugs(vec![TALL_PAGE_SLUG])
+        .overflow(vec![TALL_PAGE_OVERFLOW])
 }
 
 /// A booklet sheet: two pages side by side on landscape Letter, the last page beside the first.

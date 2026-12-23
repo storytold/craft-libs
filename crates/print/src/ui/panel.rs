@@ -166,6 +166,10 @@ pub struct PrintPanel<'a> {
     /// The captions share the label column of the field group around the panel ([`FieldGroup::joined`]).
     #[prop]
     joined: bool,
+    /// The printer list is the default stop of the focus scope around the panel (`Props::default_stop`): a layer that opens
+    /// with `Initial::Default` focuses it.
+    #[prop]
+    printer_default_stop: bool,
     /// With `PrintPanelLayout::Columns`, the host's own rows (a paper choice) under the Printer row.
     #[prop]
     host_rows: Option<&'a mut dyn FnMut(&mut Ui)>,
@@ -226,6 +230,7 @@ impl<'a> PrintPanel<'a> {
             layout: PrintPanelLayout::default(),
             printer_search: false,
             joined: false,
+            printer_default_stop: false,
             host_rows: None,
         }
     }
@@ -246,6 +251,7 @@ impl<'a> PrintPanel<'a> {
             layout,
             printer_search,
             joined,
+            printer_default_stop,
             mut host_rows,
         } = self;
         let env = Env::of(ui);
@@ -280,6 +286,7 @@ impl<'a> PrintPanel<'a> {
         let pick_printer = |ui: &mut Ui, now: &mut Settings, chosen: &mut Option<Destination>| {
             let select =
                 Select::new(words.printer.clone(), Bind::given(now.destination.clone()), &queues).placeholder(placeholder.clone()).id_salt("queue");
+            let select = if printer_default_stop { select.default_stop() } else { select };
             let select = if printer_search {
                 select
                     .searchable()

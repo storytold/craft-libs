@@ -198,6 +198,73 @@ fn printer_media_comes_from_one_driverless_queue() {
     assert!(catalog.custom_media(card.width, card.height).is_some());
 }
 
+/// A queue says whether it takes a PDF only when it lists the formats it takes: a refusal, a reply without the list and a
+/// reply cut short leave it unknown, never "no".
+#[trial]
+fn a_queue_accepts_pdf_only_when_it_lists_the_format() {
+    let ask = |status: u16, formats: &[&str], cut: usize| {
+        let mut printer = group(GROUP_PRINTER);
+        printer.extend(printer_name("Office"));
+        for (at, format) in formats.iter().enumerate() {
+            printer.extend(attr(0x49, if at == 0 { "document-format-supported" } else { "" }, format.as_bytes()));
+        }
+        printer.extend(attr(0x41, "printer-make-and-model", b"application/pdf"));
+        let reply = ipp_reply(status, &[&printer]);
+        let fake = FakeCups::on_tcp(vec![http_reply(&reply[..reply.len() - cut])]).unwrap();
+        let answer = ipp::queue::accepts_pdf_at(&fake.server, &Destination { name: "Office".into(), is_class: false });
+        let request = fake.request().unwrap();
+        fake.stop();
+        assert!(has(ipp_body(&request).unwrap(), &attr(TAG_KEYWORD, "requested-attributes", b"document-format-supported")));
+        answer
+    };
+    assert_eq!(ask(0, &["application/octet-stream", "Application/PDF;version=1.7"], 0), Some(true));
+    assert_eq!(ask(0, &["application/octet-stream", "image/pwg-raster"], 0), Some(false));
+    assert_eq!(ask(0, &[], 0), None, "another attribute's text is not a format");
+    assert_eq!(ask(0x0406, &["application/pdf"], 0), None, "no queue has the name");
+    assert_eq!(ask(0, &["image/pwg-raster"], 4), None, "a reply cut short says nothing");
+}
+
+/// A PPD names the driver and its model, one CUPS wrote from the printer's own description is driverless, and a queue
+/// without a PPD is driverless only when it names a driverless standard. A file that is no PPD, a raw queue and a reply cut
+/// short say nothing.
+#[trial]
+fn the_driver_kind_follows_the_ppd_and_the_queues_own_description() {
+    use crate::DriverKind;
+    use crate::cups::queue::{attributes, described_driver, ppd_driver};
+
+    let vendor = ppd_driver("*PPD-Adobe: \"4.3\"\r\n*ModelName: \"\"\r\n*NickName: \"Stub Laser 100 PS\"\r\n*ModelName: \"Stub Laser 100\"\r\n");
+    assert_eq!((vendor.kind, vendor.model.as_deref()), (DriverKind::Ppd, Some("Stub Laser 100")));
+    let nickname = ppd_driver("*PPD-Adobe: \"4.3\"\n*NickName: \"Stub Laser 100 PS\"\n");
+    assert_eq!(nickname.model.as_deref(), Some("Stub Laser 100 PS"), "the nickname stands in for a missing model name");
+    let written = ppd_driver("*PPD-Adobe: \"4.3\"\n*PCFileName: \"ippeve.ppd\"\n*ModelName: \"Stub Jet\"\n");
+    assert_eq!((written.kind, written.model.as_deref()), (DriverKind::Driverless, Some("Stub Jet")));
+    for (nickname, kind) in [
+        ("Stub Jet - IPP Everywhere", DriverKind::Driverless),
+        ("Stub Jet-AirPrint", DriverKind::Driverless),
+        ("STUB JET-AIRPRINT", DriverKind::Driverless),
+        ("Stub Jet, driverless, filters 1.0", DriverKind::Driverless),
+        ("Stub AirPrint Bridge PS", DriverKind::Ppd),
+    ] {
+        assert_eq!(ppd_driver(&format!("*PPD-Adobe: \"4.3\"\n*NickName: \"{nickname}\"\n")).kind, kind, "{nickname}");
+    }
+    let not_a_ppd = ppd_driver("<html>*ModelName: \"Stub\"");
+    assert_eq!((not_a_ppd.kind, not_a_ppd.model), (DriverKind::Unknown, None));
+
+    let reply = |model: &str, feature: &str| {
+        let mut printer = group(GROUP_PRINTER);
+        printer.extend(attr(0x41, "printer-make-and-model", model.as_bytes()));
+        printer.extend(attr(TAG_KEYWORD, "ipp-features-supported", b"subscription-object"));
+        printer.extend(attr(TAG_KEYWORD, "", feature.as_bytes()));
+        ipp_reply(0, &[&printer])
+    };
+    let kind = |reply: &[u8]| attributes(reply).map(|found| described_driver(&found).kind);
+    assert_eq!(kind(&reply("Stub Jet", "ipp-everywhere")), Some(DriverKind::Driverless));
+    assert_eq!(kind(&reply("Stub Jet", "page-overrides")), Some(DriverKind::Unknown), "no standard is named");
+    assert_eq!(kind(&reply("Local Raw Printer", "ipp-everywhere")), Some(DriverKind::Unknown), "a raw queue describes no printer");
+    let whole = reply("Stub Jet", "ipp-everywhere");
+    assert_eq!(kind(&whole[..whole.len() - 6]), None, "a reply cut short is no answer");
+}
+
 #[trial]
 fn driverless_rolls_keep_the_width_and_length_limits_for_each_roll() {
     let mut printer = group(GROUP_PRINTER);

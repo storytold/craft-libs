@@ -640,26 +640,35 @@ fn local_ppd(printer: &str) -> Option<String> {
 /// The driver's job options for a CUPS queue or saved instance, without the ones Craft sets itself
 /// ([`HANDLED_OPTIONS`]). They come from the queue's local PPD or, when that gives none
 /// of them (a remote server's queue, a sandbox that hides `/etc`), from `lpoptions -p NAME -l`, which
-/// lists the choices too. Empty when neither gives any or on other platforms. Reads files and runs
-/// `lpoptions`, so call it when the user asks, not every frame.
+/// lists the choices too. Empty when neither gives any or on other platforms; [`read_printer_options`] tells a queue
+/// without options from one that could not be read. Reads files and runs `lpoptions`, so call it when the user asks, not
+/// every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
+    read_printer_options(printer).unwrap_or_default()
+}
+
+/// [`printer_options`], with an error when the options could not be read: `printer` can't be a queue's name, or the queue
+/// has no readable PPD and `lpoptions` is missing, fails or does not answer in time. An empty list is a queue whose driver
+/// offers no options besides [`HANDLED_OPTIONS`]; `lpoptions` also lists nothing, without failing, for a queue whose driver
+/// it can't read. Other platforms give an empty list.
+pub fn read_printer_options(printer: &str) -> Result<Vec<PrinterOption>, Error> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
-        let Some(queue) = cups::media::catalog_queue(printer) else { return Vec::new() };
+        let Some(queue) = cups::media::catalog_queue(printer) else { return Err(Error::Spool("invalid CUPS destination name".into())) };
         let ppd = cups::media::selected_scheduler().filter(cups::media::system_ppd_directory).and_then(|_| local_ppd(queue));
         let mut command = std::process::Command::new("lpoptions");
         command.args(["-p", printer, "-l"]);
-        let listing = output_within_status(&mut command, QUEUES_LIMIT, &Clock::REAL)
-            .ok()
-            .filter(|(_, status)| status.success())
-            .map(|(bytes, _)| bytes)
-            .unwrap_or_default();
-        cups::options::driver_options(ppd.as_deref(), &String::from_utf8_lossy(&listing))
+        let listing = match output_within_status(&mut command, QUEUES_LIMIT, &Clock::REAL) {
+            Ok((bytes, status)) if status.success() => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Ok((_, status)) => Err(Error::Spool(format!("lpoptions could not read the printer's options ({status})"))),
+            Err(error) => Err(Error::Spool(format!("lpoptions could not read the printer's options: {error}"))),
+        };
+        cups::options::read_options(ppd.as_deref(), listing)
     }
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
     {
         let _ = printer;
-        Vec::new()
+        Ok(Vec::new())
     }
 }
 
@@ -995,6 +1004,63 @@ pub fn two_sided(printer: &str) -> Option<bool> {
     {
         let _ = printer;
         None
+    }
+}
+
+/// Whether `printer` takes a PDF as it is: on CUPS, whether the queue lists `application/pdf` among the document formats
+/// it supports, which it also does when the scheduler converts the PDF for the device. `None` when that can't be known:
+/// the scheduler or the queue does not answer, refuses, or lists no formats, no queue has that name, and on other
+/// systems, which do not say. It asks the scheduler, so call it off the UI thread.
+pub fn printer_accepts_pdf(printer: &str) -> Option<bool> {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        cups::queue::accepts_pdf(printer)
+    }
+    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
+/// How a CUPS queue drives its printer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DriverKind {
+    /// Through a PPD the printer's maker or a driver package supplies.
+    Ppd,
+    /// The printer describes itself over IPP, and CUPS needs no driver for it.
+    Driverless,
+    /// Neither is known.
+    #[default]
+    Unknown,
+}
+
+/// What a CUPS queue's driver is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PrinterDriver {
+    /// How the queue drives its printer.
+    pub kind: DriverKind,
+    /// The printer's model: the PPD's `ModelName`, or its `NickName` when it has no model name, and for a driverless queue
+    /// without a PPD the make and model the queue reports. At most 256 characters.
+    pub model: Option<String>,
+}
+
+/// The driver of a CUPS queue or saved instance, from its PPD and, when the scheduler has none for it, from what the queue
+/// reports about itself. A PPD that CUPS or macOS wrote from a printer's own description counts as driverless. The kind is unknown
+/// for a queue whose PPD the scheduler refuses to show or keeps on another computer, for a raw queue, for a printer found
+/// on the network that has no queue, and on other systems; [`xps_driver`] tells Windows drivers apart. It reads files and
+/// asks the scheduler, so call it off the UI thread.
+pub fn printer_driver(printer: &str) -> PrinterDriver {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        cups::queue::driver(printer)
+    }
+    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    {
+        let _ = printer;
+        PrinterDriver::default()
     }
 }
 

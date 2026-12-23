@@ -307,6 +307,51 @@ fn rows(params: Vec<Param>, values: &Rc<RefCell<DialogFields>>) -> Fixture {
     fixture
 }
 
+/// A row asked for takes the focus only while it takes input: a disabled one, itself or with everything around it, leaves
+/// the focus where it is, although the reason of its dimmed option can be reached with the keyboard. With an access key
+/// among the rows the form shows them another way.
+#[trial]
+fn a_request_for_a_disabled_row_leaves_the_focus_where_it_is() {
+    use craft_ui::runtime::env::with_env;
+    use std::cell::Cell;
+
+    for (letter, row_on, scope_on) in [(false, true, true), (true, true, true), (false, false, true), (true, false, true), (false, true, false)] {
+        let options = vec![("locked".into(), "Locked".into()), ("plain".into(), "Plain".into())];
+        let tone = Param::new("tone", "Tone", ParamKind::radio(options, Some("plain".into())))
+            .disabled_option("locked", "This tone is unavailable")
+            .enabled_when("on", true);
+        let params = vec![Param::new("name", "Name", ParamKind::text("")), if letter { tone.access_key('T') } else { tone }];
+        let mut values = DialogFields::from_pairs([("on", row_on)]);
+        let asked = Rc::new(Cell::new(None::<&'static str>));
+        let ask = Rc::clone(&asked);
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |scope| scope.enabled = Some(scope_on),
+                |ui| {
+                    let rows = ParamRows::new("Form", &params, Bind::bound(&mut values));
+                    let _ = match ask.get() {
+                        Some(key) => rows.focus_row(key),
+                        None => rows,
+                    }
+                    .show(ui);
+                },
+            );
+        });
+        fixture.settle();
+        let mut focus = |key: &'static str| {
+            asked.set(Some(key));
+            fixture.frame(Vec::new());
+            asked.set(None);
+            fixture.settle();
+            fixture.tree().focused_key()
+        };
+        let before = focus("name");
+        let moved = focus("tone") != before;
+        assert_eq!(moved, row_on && scope_on, "access key {letter}, row enabled {row_on}, scope enabled {scope_on}");
+    }
+}
+
 #[trial]
 fn a_hidden_caption_keeps_the_controls_name() {
     let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);

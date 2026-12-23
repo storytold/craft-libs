@@ -376,7 +376,7 @@ pub fn media_catalog_at(endpoints: &[Server], destination: &Destination) -> Resu
     Err(error)
 }
 
-fn printer_attributes(endpoint: &Server, path: &str, attributes: &[&str]) -> Result<Vec<u8>, Error> {
+pub(super) fn printer_attributes(endpoint: &Server, path: &str, attributes: &[&str]) -> Result<Vec<u8>, Error> {
     let mut request = Request::new(0x000B);
     request.group(GROUP_OPERATION);
     request.attribute(TAG_CHARSET, "attributes-charset", b"utf-8");

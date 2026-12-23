@@ -10,6 +10,7 @@ use craft_plist::Value;
 #[cfg(unix)]
 pub fn paper_margins(printer: &str, media_key: &str, width_pt: f64, height_pt: f64) -> Option<[f64; 4]> {
     use super::{Destination, catalog_queue, destination_path, media_keyword, selected_scheduler, system_ppd_directory};
+    use crate::cups::queue::{QueuePpd, scheduler_ppd};
     if !media_keyword(media_key) || !valid_size(width_pt, height_pt) {
         return None;
     }
@@ -31,27 +32,8 @@ pub fn paper_margins(printer: &str, media_key: &str, width_pt: f64, height_pt: f
     // Some schedulers omit the keys for every media-col entry, including borderless stock.
     // Ask the selected local scheduler for that queue’s own driver under the caller’s access.
     // A redirect, denied read, missing driver or unknown form leaves its margins unmeasured.
-    let ppd = scheduler_ppd(&server, &path)?;
+    let QueuePpd::Text(ppd) = scheduler_ppd(&server, &path) else { return None };
     ppd_margins(&ppd, media_key, size)
-}
-
-#[cfg(unix)]
-fn scheduler_ppd(server: &super::Server, path: &str) -> Option<String> {
-    use super::{DISCOVERY_TIMEOUT, Server};
-    use crate::cups::{DeadlineReader, connect, read_reply};
-    use std::{io::Write, time::Instant};
-
-    match server {
-        Server::Unix(_) => {}
-        Server::Tcp(addr) if addr.ip().is_loopback() => {}
-        _ => return None,
-    }
-    let mut socket = connect(server).ok()?;
-    let mut stream = DeadlineReader { stream: &mut socket, end: Instant::now() + DISCOVERY_TIMEOUT, now: &Instant::now };
-    write!(stream, "GET {path}.ppd HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.authority()).ok()?;
-    stream.flush().ok()?;
-    let bytes = read_reply(&mut stream).ok()?;
-    bytes.starts_with(b"*PPD-Adobe:").then(|| crate::ppd_text(&bytes))
 }
 
 #[cfg(unix)]

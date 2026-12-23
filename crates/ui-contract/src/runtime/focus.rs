@@ -20,7 +20,7 @@ use crate::runtime::frame::PerViewport;
 use crate::runtime::inspect;
 use crate::style::log_once;
 use craft_behavior::{DocKey, OwnerClass, PartRef};
-use egui::{Context, Id, IdSet, ViewportId};
+use egui::{Context, Id, IdMap, IdSet, ViewportId};
 use smallvec::SmallVec;
 use std::fmt;
 use std::sync::Arc;
@@ -338,6 +338,9 @@ pub(crate) struct State {
     pub(super) entered: bool,
     /// A component asked for the focus in the running pass (`request`), as an editor that appears under a press does.
     pub(super) asked: bool,
+    /// The stop asked for last in the running pass from the body of a scope, by scope (`request_on_open`): the scope's
+    /// initial focus gives way once that stop is one of its own.
+    pub(super) settled: IdMap<StopKey>,
     /// The last key or pointer press was a key, an app command's included.
     pub(super) keyed: bool,
     /// The focused stop shows its ring.
@@ -1345,6 +1348,25 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
     with(ctx, |state| state.pending = Some(target));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     true
+}
+
+/// [`request`] from the body of a scope that may open in this pass (a dialog that opens on the row a refusal is about):
+/// a scope open around the call that opens in this pass leaves the focus there instead of moving it to its initial stop.
+/// It does so only when `target` is a stop registered in the scope by its end and the focus is on one of the scope's
+/// stops, `target` or one a scope inside opened on since. After a request for a target that registers none or one outside
+/// the scope, the initial focus applies. A document key no component has asks for nothing: an earlier request in the pass
+/// stands, else the initial focus applies. In a scope that opened before, and outside a pass, it is `request`.
+pub fn request_on_open(ctx: &Context, target: FocusTarget) -> bool {
+    let requested = request(ctx, target);
+    if requested && crate::runtime::frame::in_pass(ctx) {
+        with(ctx, |state| {
+            // A document key no component has moved nothing.
+            let Some((asked, _)) = state.landing(target) else { return };
+            let open: Vec<(Id, StopKey)> = state.open.iter().map(|(scope, _)| (*scope, asked)).collect();
+            state.settled.extend(open);
+        });
+    }
+    requested
 }
 
 /// Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running

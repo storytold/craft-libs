@@ -287,6 +287,7 @@ impl State {
         self.brought = None;
         self.entered = false;
         self.asked = false;
+        self.settled.clear();
         self.candidates_seen = 0;
         self.host_canvases.clear();
     }
@@ -313,6 +314,15 @@ impl State {
 
     pub(super) fn find_stop(&self, key: StopKey) -> Option<StopRec> {
         self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.key() == key).cloned()
+    }
+
+    /// Whether the body of `scope`, whose stops are the running pass's from the `first` on, asked for one of them
+    /// (`request_on_open`) and focus is on one of them.
+    fn settled_in(&self, scope: Id, first: usize) -> bool {
+        let (Some(asked), Some(root)) = (self.settled.get(&scope), self.focus_now) else { return false };
+        let focused = self.focused.get(&root).copied().unwrap_or((root, None));
+        let registered = |key: StopKey| self.stops.iter().skip(first).any(|rec| rec.stop.key() == key);
+        registered(*asked) && registered(focused)
     }
 
     /// The stop focus is on: the recorded member or part of the focused root, else the root's own stop.
@@ -711,14 +721,13 @@ impl State {
         None
     }
 
-    pub(super) fn apply_target(&mut self, target: FocusTarget) -> Vec<Act> {
+    /// The key a request for `target` moves focus to, with its stop when one is registered; `None` for a document key no
+    /// component has.
+    pub(super) fn landing(&self, target: FocusTarget) -> Option<(StopKey, Option<StopRec>)> {
         let key = match target {
             FocusTarget::Id(id) => (id, None),
             FocusTarget::Part(id, part) => (id, Some(part)),
-            FocusTarget::Doc(doc) => match self.docs.get(&doc).or_else(|| self.last_docs.get(&doc)) {
-                Some(id) => (*id, None),
-                None => return Vec::new(),
-            },
+            FocusTarget::Doc(doc) => (*self.docs.get(&doc).or_else(|| self.last_docs.get(&doc))?, None),
         };
         // A request for a part lands on that part, never on another stop of its component: a part first declared in
         // this pass registers its stop after `update` asks for it, and then takes the focus (the awaited stop below).
@@ -726,6 +735,11 @@ impl State {
             Some(_) => None,
             None => self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.id == key.0).cloned(),
         });
+        Some((found.as_ref().map_or(key, |rec| rec.stop.key()), found))
+    }
+
+    pub(super) fn apply_target(&mut self, target: FocusTarget) -> Vec<Act> {
+        let Some((key, found)) = self.landing(target) else { return Vec::new() };
         match found {
             Some(rec) => self.focus_stop(rec),
             // An app's own widget, or a stop that registers later in this pass, which then takes the focus.
@@ -1236,7 +1250,8 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
             !previous.is_some_and(|last| last + 1 >= frame)
         }
     };
-    if !new {
+    // The body asked for one of the scope's stops itself (`request_on_open`): the scope opens where the focus is.
+    if !new || state.settled_in(scope, first) {
         return Vec::new();
     }
     let stops = &state.stops[first.min(state.stops.len())..];

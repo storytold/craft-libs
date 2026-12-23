@@ -5,12 +5,14 @@ pub(crate) mod dialog;
 pub(crate) mod panel;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod views;
 
 pub use dialog::{
     HostedPrint, PrintAnswer, PrintDialog, PrintDialogOutput, PrintDialogWords, PrintFinish, PrintLayout, PrintMarks, PrintMode, PrintPresets,
-    PrintSection, PrintSheet, SheetContent, SheetPage,
+    PrintPreview, PrintPreviewOutput, PrintPreviewStyle, PrintSection, PrintSheet, SheetContent, SheetPage,
 };
 pub use panel::{Destinations, DriverControls, PrintPanel, PrintPanelLayout, PrintPanelOutput, PrintWords};
+pub use views::PrintPreviewView;
 
 use craft_ui::contract::Bind;
 use craft_ui::runtime::frame::request_repaint_after;
