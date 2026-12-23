@@ -3,7 +3,7 @@
 use crate::matroska::error::{Error, Result};
 use crate::matroska::meta::{Attachment, ClusterInfo, CuePoint, Edition, SeekEntry, SegmentInfo, Tag};
 use crate::matroska::track::Track;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const WIN: usize = 64 * 1024;
 /// Source bytes damage recovery may read per file (the same bound as the Ogg demuxer's).
@@ -153,6 +153,11 @@ pub struct MkvFile {
     pub index_end: Option<u64>,
     /// Walker state to continue the scan from [`MkvFile::index_end`].
     resume: Option<Resume>,
+    /// Absolute offsets of the Info elements read.
+    infos_read: HashSet<u64>,
+    /// An Info read after a Cluster was indexed changed the timestamp scale, so that `info` is not what
+    /// the samples before it were made with.
+    scale_changed: bool,
     /// Number of CRC-32 elements verified (with `verify_crc`).
     pub crc_checked: u32,
     /// Absolute offsets of elements whose CRC-32 did not match.
