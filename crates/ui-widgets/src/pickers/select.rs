@@ -203,6 +203,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// opens the list. Space and Alt+Down still open it, and Enter in the open list still picks.
     #[prop]
     enter_submits: bool,
+    /// Tab moves the focus on from the closed field also after a press focused it, in an app whose Tab otherwise hides
+    /// the panels then (`RootEnv::tab_toggles_chrome`). Off by default.
+    #[prop(flag)]
+    tab_moves_on: bool,
     /// The search field's name; "{label} Search" without it.
     #[prop(into)]
     search_label: Option<Label>,
@@ -323,6 +327,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             entries,
             searchable: false,
             enter_submits: false,
+            tab_moves_on: false,
             search_label: None,
             no_matches: None,
             search_kept: None,
@@ -496,7 +501,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_type_ahead();
 
     fn keys(&self) -> crate::runtime::focus::KeyUse {
-        if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS }
+        let keys = if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS };
+        if self.tab_moves_on { keys.with_tab_moves_on() } else { keys }
     }
     type Style = SelectStyle;
     type Output = EditResponse<T>;
