@@ -105,6 +105,9 @@ impl Faces {
 
 /// Fonts whose data is kept.
 const MAX_FACES: usize = 256;
+/// Bytes of font data joined or compared per step of work. Both are plain copies of memory, and a CIDFont of many
+/// megabytes takes them for each character.
+const DATA_BYTES_PER_STEP: usize = 4096;
 
 /// The program points of a font's own two programs, which can reach 256 points and count as 16 more each.
 const START_POINTS: usize = 2 * (256 + 16);
@@ -139,6 +142,8 @@ pub fn face_by_fid(ip: &mut Interp, font: &PDict, fid: usize) -> Option<Rc<Face>
 /// copy of a font has an FID of its own.
 pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
     let data = sfnts(font)?;
+    let same_length = ip.faces.read.iter().filter(|face| face.data.len() == data.len()).count();
+    ip.charge((data.len() / DATA_BYTES_PER_STEP * (1 + same_length)) as u64).ok()?;
     if let Some(face) = ip.faces.read.iter().rev().find(|face| face.data == data) {
         return Some(face.clone());
     }
@@ -177,7 +182,9 @@ pub fn glyph(ip: &mut Interp, face: &Face, gid: u32) -> Option<Glyph> {
     }
     let mut pen = Pen { path: Vec::new(), scale: 1.0 / upem, cur: (0.0, 0.0) };
     let _ = outlines.draw(gid, &mut pen);
-    if placed && ip.alloc(pen.path.len().saturating_mul(SEG_BYTES)).is_ok() {
+    let bytes = pen.path.len().saturating_mul(SEG_BYTES);
+    // Without room for the copy, the memory that is left stays for the glyph itself.
+    if placed && ip.memory.saturating_add(bytes) <= ip.limits.memory && ip.alloc(bytes).is_ok() {
         face.placed.borrow_mut().insert(gid, pen.path.clone());
     }
     glyph(pen.path)
@@ -189,6 +196,7 @@ mod tests {
 
     use super::*;
     use crate::read::font::add_fid;
+    use crate::read::interp::PsErr;
     use crate::read::obj::{PArr, PStr};
 
     fn interp() -> Interp {
@@ -270,10 +278,44 @@ mod tests {
     }
 
     #[test]
-    fn font_data_over_the_memory_limit_is_not_kept() {
+    fn font_data_over_the_memory_limit_ends_the_text() {
         let mut ip = interp();
         let font = font(&mut ip, "Ordinary");
-        ip.limits.memory = ip.memory + 10;
+        font.put_name(b"FontType", Obj::Int(42));
+        ip.gs.font = Some(font);
+        let width = |ip: &mut Interp| {
+            ip.push(Obj::Str(PStr::new(b"A".to_vec()), false))?;
+            crate::read::font::stringwidth(ip)
+        };
+        let limit = ip.limits.memory;
+        // Room for the list of glyphs, not for the font.
+        ip.limits.memory = ip.memory + 200;
+        assert!(matches!(width(&mut ip), Err(PsErr::Fatal(why)) if why == "out of memory"));
+        ip.limits.memory = limit;
+        assert!(width(&mut ip).is_ok());
+    }
+
+    #[test]
+    fn an_outline_without_room_to_be_kept_uses_no_memory() {
+        let mut ip = interp();
+        let font = font(&mut ip, INSTRUCTED_FAMILY);
+        face(&mut ip, &font);
+        let memory = ip.memory;
+        ip.limits.memory = memory + 1;
+        assert_ne!(starts(&moved_glyph(&mut ip, &font)), STORED);
+        assert_eq!(ip.memory, memory);
+    }
+
+    #[test]
+    fn reading_font_data_again_counts_as_work() {
+        let mut ip = interp();
+        let font = PDict::new(1);
+        font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(PStr::new(vec![0; 10 * DATA_BYTES_PER_STEP]), false)]), false));
+        for (steps, why) in [(10, "one copy"), (30, "a copy and a comparison more")] {
+            assert!(face(&mut ip, &font).is_some());
+            assert_eq!(ip.steps, steps, "{why}");
+        }
+        ip.limits.steps = ip.steps;
         assert!(face(&mut ip, &font).is_none());
     }
 }

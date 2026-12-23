@@ -39,6 +39,10 @@ fn left_edges(bytes: &[u8], glyph: u32) -> Result<Vec<f32>, ReadError> {
     Ok(pen.0)
 }
 
+fn program_points(bytes: &[u8], glyph: u32) -> Result<Option<usize>, ReadError> {
+    Ok(FaceOutlines::new(FontRef::new(bytes)?, Location::default()).program_points(GlyphId::new(glyph)))
+}
+
 /// A font for the interpreter whose glyph 2 is drawn by `program`, after the control value program `prep`.
 fn instructed(prep: &[u8], program: &[u8]) -> Vec<u8> {
     font(INSTRUCTED_FAMILY, prep, &[Vec::new(), square(), composite(&[1, 1], program)])
@@ -69,7 +73,9 @@ fn a_glyph_the_font_lacks_has_no_outline() -> Result<(), ReadError> {
 fn stored_points_are_drawn_when_the_font_programs_fail_or_turn_instructions_off() -> Result<(), ReadError> {
     assert_eq!(left_edges(&instructed(&endless(), &move_second_square()), MOVED_GLYPH)?, STORED);
     // PUSHB[1] 1 1, INSTCTRL.
-    assert_eq!(left_edges(&instructed(&[0xB1, 1, 1, 0x8E], &move_second_square()), MOVED_GLYPH)?, STORED);
+    let turned_off = instructed(&[0xB1, 1, 1, 0x8E], &move_second_square());
+    assert_eq!(left_edges(&turned_off, MOVED_GLYPH)?, STORED);
+    assert_eq!(program_points(&turned_off, MOVED_GLYPH)?, None, "nothing to pay for");
     Ok(())
 }
 
@@ -92,7 +98,9 @@ fn with_value(tag: &[u8; 4], at: usize, value: u16) -> Result<Vec<u8>, ReadError
 
 #[test]
 fn a_font_without_an_em_size_draws_its_stored_points() -> Result<(), ReadError> {
-    assert_eq!(left_edges(&with_value(b"head", 18, 0)?, MOVED_GLYPH)?, STORED);
+    let bytes = with_value(b"head", 18, 0)?;
+    assert_eq!(left_edges(&bytes, MOVED_GLYPH)?, STORED);
+    assert_eq!(program_points(&bytes, MOVED_GLYPH)?, None);
     Ok(())
 }
 
@@ -123,14 +131,11 @@ fn programs_that_reach_too_many_points_are_not_run() -> Result<(), ReadError> {
 
 #[test]
 fn program_points_count_what_each_program_can_reach() -> Result<(), ReadError> {
-    let points = |bytes: &[u8], glyph: u32| -> Result<_, ReadError> {
-        Ok(FaceOutlines::new(FontRef::new(bytes)?, Location::default()).program_points(GlyphId::new(glyph)))
-    };
     let instructed = stroke_font(INSTRUCTED_FAMILY);
-    assert_eq!(points(&instructed, MOVED_GLYPH)?, Some(PROGRAM_POINTS + 8));
-    assert_eq!(points(&with_value(b"maxp", 16, 5)?, MOVED_GLYPH)?, Some(PROGRAM_POINTS + 8 + 5), "the font's own points");
-    assert_eq!(points(&instructed, 1)?, Some(0), "the square alone has no program");
-    assert_eq!(points(&stroke_font("Ordinary"), MOVED_GLYPH)?, None);
+    assert_eq!(program_points(&instructed, MOVED_GLYPH)?, Some(PROGRAM_POINTS + 8));
+    assert_eq!(program_points(&with_value(b"maxp", 16, 5)?, MOVED_GLYPH)?, Some(PROGRAM_POINTS + 8 + 5), "the font's own points");
+    assert_eq!(program_points(&instructed, 1)?, Some(0), "the square alone has no program");
+    assert_eq!(program_points(&stroke_font("Ordinary"), MOVED_GLYPH)?, None);
     Ok(())
 }
 
