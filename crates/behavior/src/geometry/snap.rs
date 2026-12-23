@@ -476,40 +476,53 @@ impl SnapTargets {
     /// are equal to the pixel, `moved` first, last or in between. Object sizes do not matter. Every gap of each such run,
     /// which ends at the first gap that differs; none when the gaps beside `moved` differ or touch.
     pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
+        let mut out = self.equal_gaps_along(moved, Axis::X, usize::MAX);
+        out.extend(self.equal_gaps_along(moved, Axis::Y, usize::MAX));
+        out
+    }
+
+    /// Whether [`equal_gaps`](Self::equal_gaps) marks a run along `along`: two gaps on each side tell, so a long run is
+    /// not walked to its end.
+    fn makes_equal_gaps(&self, moved: Rect, along: Axis) -> bool {
+        !self.equal_gaps_along(moved, along, 2).is_empty()
+    }
+
+    /// [`equal_gaps`](Self::equal_gaps) along one axis, at most `most` gaps on each side of `moved`.
+    fn equal_gaps_along(&self, moved: Rect, along: Axis, most: usize) -> Vec<EqualGap> {
         let moved = moved.abs();
-        let mut out = Vec::new();
-        for along in [Axis::X, Axis::Y] {
-            let gap = |a: &Rect, b: &Rect| {
-                let ((_, a_end), a_across) = extents(a, along);
-                let ((b_start, _), b_across) = extents(b, along);
-                let centre = |(lo, hi): (f64, f64)| (lo + hi) / 2.0;
-                EqualGap { along, span: (a_end, b_start), position: (centre(a_across) + centre(b_across)) / 2.0 }
-            };
-            let equal = |a: &EqualGap, b: &EqualGap| (a.len() - b.len()).abs() < EQUAL_GAP;
-            // The gaps outwards from `moved` on one side, nearest first, while they equal the nearest one.
-            let run = |after: bool| {
-                let mut gaps: Vec<EqualGap> = Vec::new();
-                let mut from = moved;
-                while let Some(next) = self.neighbour(&from, along, after) {
-                    let g = if after { gap(&from, &next) } else { gap(&next, &from) };
-                    // A gap longer than nothing also moves the walk on, so it ends.
-                    if g.len() <= 0.0 || gaps.first().is_some_and(|nearest| !equal(nearest, &g)) {
-                        break;
-                    }
-                    gaps.push(g);
-                    from = next;
+        let gap = |a: &Rect, b: &Rect| {
+            let ((_, a_end), a_across) = extents(a, along);
+            let ((b_start, _), b_across) = extents(b, along);
+            let centre = |(lo, hi): (f64, f64)| (lo + hi) / 2.0;
+            EqualGap { along, span: (a_end, b_start), position: (centre(a_across) + centre(b_across)) / 2.0 }
+        };
+        let equal = |a: &EqualGap, b: &EqualGap| (a.len() - b.len()).abs() < EQUAL_GAP;
+        // The gaps outwards from `moved` on one side, nearest first, while they equal the nearest one.
+        let run = |after: bool| {
+            let mut gaps: Vec<EqualGap> = Vec::new();
+            let mut from = moved;
+            while gaps.len() < most
+                && let Some(next) = self.neighbour(&from, along, after)
+            {
+                let g = if after { gap(&from, &next) } else { gap(&next, &from) };
+                // A gap longer than nothing also moves the walk on, so it ends.
+                if g.len() <= 0.0 || gaps.first().is_some_and(|nearest| !equal(nearest, &g)) {
+                    break;
                 }
-                gaps
-            };
-            let (before, after) = (run(false), run(true));
-            // One gap alone on a side counts only where it equals the gap on the other side of `moved`.
-            let between = before.first().zip(after.first()).is_some_and(|(b, a)| equal(b, a));
-            if between || before.len() > 1 {
-                out.extend(before.into_iter().rev());
+                gaps.push(g);
+                from = next;
             }
-            if between || after.len() > 1 {
-                out.extend(after);
-            }
+            gaps
+        };
+        let (before, after) = (run(false), run(true));
+        // One gap alone on a side counts only where it equals the gap on the other side of `moved`.
+        let between = before.first().zip(after.first()).is_some_and(|(b, a)| equal(b, a));
+        let mut out = Vec::new();
+        if between || before.len() > 1 {
+            out.extend(before.into_iter().rev());
+        }
+        if between || after.len() > 1 {
+            out.extend(after);
         }
         out
     }
@@ -543,7 +556,7 @@ impl SnapTargets {
                 Axis::X => Vec2::new(d, 0.0),
                 Axis::Y => Vec2::new(0.0, d),
             };
-            self.equal_gaps(*rect + offset).iter().any(|g| g.along == along)
+            self.makes_equal_gaps(*rect + offset, along)
         });
         out
     }
@@ -736,10 +749,9 @@ impl SnapTargets {
                 break;
             }
             let landed = rect + delta_of(&picks);
-            let gaps = self.equal_gaps(landed);
             let mut changed = false;
             for pick in &mut picks {
-                if pick.2.is_some() && !gaps.iter().any(|g| g.along == across_axis(pick.0)) {
+                if pick.2.is_some() && !self.makes_equal_gaps(landed, across_axis(pick.0)) {
                     pick.2 = None;
                     changed = true;
                 }
