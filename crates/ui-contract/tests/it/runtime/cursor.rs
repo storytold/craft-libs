@@ -194,6 +194,31 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     assert!(hidden.image.is_none() && hidden.shapes == 0 && hidden.icon == egui::CursorIcon::None);
 }
 
+/// The crosshair leaves room between its arms, so its badge sits closer to the hotspot than the arrow's, clear of both
+/// arms, and every selection badge takes the same place.
+#[trial]
+fn a_badge_sits_closer_to_the_crosshair_than_to_the_arrow_and_clear_of_its_arms() {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let mut bounds = |base, badge| {
+            frames.frame(vec![moved(AT)], |ui| {
+                cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::badged(base, badge)), CursorPriority::Tool);
+            });
+            let mut paint = frames.take_paint().expect("the frames record their paint");
+            paint.textures_delta.clear();
+            let marks = paint.shapes.iter().map(|s| s.shape.visual_bounding_rect()).filter(|r| r.is_positive());
+            marks.reduce(Rect::union).expect("the badge is painted").translate(-AT.to_vec2())
+        };
+        let plus = bounds(CursorIcon::Crosshair, CursorBadge::Add);
+        for badge in [CursorBadge::Add, CursorBadge::Subtract, CursorBadge::Intersect] {
+            let (cross, arrow) = (bounds(CursorIcon::Crosshair, badge), bounds(CursorIcon::Default, badge));
+            assert!(cross.center().x < arrow.center().x && cross.center().y < arrow.center().y, "{scale} {badge:?}: {cross:?} {arrow:?}");
+            assert!(cross.min.x > 1.0 && cross.min.y > 1.0, "{scale} {badge:?}: {cross:?} is clear of the arms through the hotspot");
+            assert!(cross.center().distance(plus.center()) < 0.1, "{scale} {badge:?}: {cross:?} sits where the plus does");
+        }
+    }
+}
+
 /// Selecting an anchor fills its square without filling the Direct Selection arrow.
 #[trial]
 fn anchor_selection_fills_only_the_selected_square() {
