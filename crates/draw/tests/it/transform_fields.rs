@@ -839,6 +839,8 @@ fn a_hosts_length_steps_move_each_length_field_by_its_own_units_step() {
     for bar in [false, true] {
         let start = || TransformRow::new(BoxState::from_rect(START), 0.0);
         let mut h = harness_of(start(), centimeters_by_millimeters(bar, Some(UnitKind::step)));
+        // Wide enough that the whole bar is in view.
+        h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
         for (label, kind) in [
             ("X position", UnitKind::Centimetres),
             ("Y position", UnitKind::Millimetres),
@@ -857,6 +859,7 @@ fn a_hosts_length_steps_move_each_length_field_by_its_own_units_step() {
         assert!(close(angle, 1.0), "the angle keeps whole degrees: {angle}");
 
         let mut h = harness_of(start(), centimeters_by_millimeters(bar, None));
+        h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
         let whole = h.stepped("X position", "20", Key::ArrowUp, Modifiers::NONE);
         assert!(close(whole, 1.0), "without the rule X moves by a whole unit: {whole}");
     }
