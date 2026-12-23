@@ -132,7 +132,7 @@ impl FloatAlign {
 
 /// Floating placement (ignored when `wrap` is `Inline`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", from = "FloatDe")]
+#[serde(rename_all = "camelCase", from = "FloatDe", into = "FloatSer")]
 pub struct Float {
     pub wrap: Wrap,
     /// The sides text wraps on (Square, Tight and Through).
@@ -268,6 +268,89 @@ impl From<FloatDe> for Float {
     }
 }
 
+/// Serialization shadow for [`Float`] that also emits the legacy single `"dist"` key,
+/// holding the larger of the two horizontal distances, so a reader that predates the
+/// `dist_left`/`dist_right` split still reopens the wrap gap instead of dropping it to zero.
+///
+/// New readers ignore `"dist"` whenever a per-side key is present (see [`FloatDe`]), so the
+/// extra key only ever serves the legacy fallback.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FloatSer {
+    wrap: Wrap,
+    #[serde(skip_serializing_if = "WrapText::is_both")]
+    wrap_text: WrapText,
+    h_rel: Anchor,
+    v_rel: Anchor,
+    x: f32,
+    y: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    h_align: Option<FloatAlign>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    v_align: Option<FloatAlign>,
+    /// The legacy single horizontal distance: the pre-split readers collapsed `distL` and
+    /// `distR` into it with `max`, so the larger side is the conservative value to keep.
+    dist: f32,
+    dist_left: f32,
+    dist_right: f32,
+    dist_top: f32,
+    dist_bottom: f32,
+    effect: [f32; 4],
+    #[serde(skip_serializing_if = "is_zero")]
+    rot: f32,
+    #[serde(skip_serializing_if = "is_false")]
+    flip_h: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    flip_v: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrap_polygon: Option<std::sync::Arc<crate::wrap::WrapPolygon>>,
+    #[serde(skip_serializing_if = "AltText::is_empty")]
+    alt: AltText,
+    #[serde(skip_serializing_if = "is_false")]
+    hidden: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    outside_cell: bool,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    z: u32,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    page: u32,
+    #[serde(skip_serializing_if = "is_false")]
+    bare_turn: bool,
+}
+
+impl From<Float> for FloatSer {
+    /// Converts a [`Float`] into its serialization shadow, deriving the legacy `"dist"` from
+    /// the two horizontal sides.
+    fn from(f: Float) -> Self {
+        FloatSer {
+            wrap: f.wrap,
+            wrap_text: f.wrap_text,
+            h_rel: f.h_rel,
+            v_rel: f.v_rel,
+            x: f.x,
+            y: f.y,
+            h_align: f.h_align,
+            v_align: f.v_align,
+            dist: f.dist_left.max(f.dist_right),
+            dist_left: f.dist_left,
+            dist_right: f.dist_right,
+            dist_top: f.dist_top,
+            dist_bottom: f.dist_bottom,
+            effect: f.effect,
+            rot: f.rot,
+            flip_h: f.flip_h,
+            flip_v: f.flip_v,
+            wrap_polygon: f.wrap_polygon,
+            alt: f.alt,
+            hidden: f.hidden,
+            outside_cell: f.outside_cell,
+            z: f.z,
+            page: f.page,
+            bare_turn: f.bare_turn,
+        }
+    }
+}
+
 /// Longest alternative text kept (characters): hostile files and commands are capped.
 pub const MAX_ALT_TEXT: usize = 10_000;
 
@@ -376,7 +459,7 @@ impl Float {
 
 #[cfg(test)]
 mod tests {
-    use super::{Float, Wrap};
+    use super::{Deserialize, Float, Wrap};
 
     /// Verifies legacy `"dist"`, mixed legacy/new, and empty JSON payloads deserialize into
     /// separate `dist_left` and `dist_right` fields.
@@ -399,11 +482,11 @@ mod tests {
         assert_eq!((empty.dist_left, empty.dist_right, empty.dist_top, empty.dist_bottom), (0.0, 0.0, 0.0, 0.0));
     }
 
-    /// Verifies asymmetric and one-side-zero `Float` distances round-trip through JSON using only
+    /// Verifies asymmetric and one-side-zero `Float` distances round-trip through JSON using
     /// `"distLeft"` and `"distRight"`.
     ///
-    /// Serialization must emit both new keys even when one side is `0.0` and must never emit the
-    /// retired `"dist"` key.
+    /// Serialization must emit both new keys even when one side is `0.0`, alongside the legacy
+    /// `"dist"` key holding the larger side for pre-split readers.
     #[test]
     fn separate_horizontal_distances_round_trip_json() {
         for (dl, dr, dt, db) in [(12.0, 7.0, 8.0, 5.0), (12.0, 0.0, 8.0, 5.0)] {
@@ -411,9 +494,35 @@ mod tests {
             let json = serde_json::to_string(&orig).expect("serialize float");
             assert!(json.contains("\"distLeft\":"), "{json}");
             assert!(json.contains("\"distRight\":"), "{json}");
-            assert!(!json.contains("\"dist\":"), "{json}");
+            assert!(json.contains("\"dist\":12.0"), "{json}");
             let back: Float = serde_json::from_str(&json).expect("deserialize float");
             assert_eq!(back, orig, "{json}");
+        }
+    }
+
+    /// Verifies a `Float` written by the new serializer still opens under the pre-split
+    /// reader, which knows only the single `"dist"` key and ignores the per-side keys.
+    ///
+    /// The legacy value must be the larger horizontal side — the value the old readers
+    /// collapsed `distL`/`distR` into — so a symmetric gap reopens unchanged and an
+    /// asymmetric or one-side-zero gap reopens with that clearance on both sides.
+    #[test]
+    fn new_json_reopens_under_the_legacy_reader() {
+        /// The pre-split `Float` shape: one horizontal distance; the per-side keys are
+        /// unknown to it and ignored.
+        #[derive(Default, Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct LegacyFloat {
+            dist: f32,
+            dist_top: f32,
+            dist_bottom: f32,
+        }
+
+        for (dl, dr, dt, db, want) in [(9.0, 9.0, 2.5, 4.0, 9.0), (12.0, 7.0, 8.0, 5.0, 12.0), (12.0, 0.0, 8.0, 5.0, 12.0)] {
+            let orig = Float { wrap: Wrap::Square, dist_left: dl, dist_right: dr, dist_top: dt, dist_bottom: db, ..Float::default() };
+            let json = serde_json::to_string(&orig).expect("serialize float");
+            let legacy: LegacyFloat = serde_json::from_str(&json).expect("legacy float");
+            assert_eq!((legacy.dist, legacy.dist_top, legacy.dist_bottom), (want, dt, db), "{json}");
         }
     }
 }
