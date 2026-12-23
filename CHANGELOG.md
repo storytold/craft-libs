@@ -11,7 +11,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   millimeters by 1 mm. Without it the fields move by one whole unit, as before.
 - An arrow key moves a field whose value lies just below or above the next step. X at 100.7 pixels, shown as 101, used
   to stay there however often Up was pressed. A side too thin to show still takes no such step.
-- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass.
+- Up and Down that arrive in one frame both apply, so the field ends where it began.
+- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
+  set whole after it.
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
