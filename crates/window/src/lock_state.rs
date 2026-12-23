@@ -48,8 +48,8 @@ mod watch {
         }
     }
 
-    /// Keeps [`caps_lock`](super::caps_lock) reading the window given to [`watch_caps_lock`], and keeps that window
-    /// alive, until it is dropped.
+    /// Keeps [`caps_lock`](super::caps_lock) reading the window given to [`watch_caps_lock`] until it is dropped. It
+    /// keeps a Wayland window alive, whose connection it reads; it doesn't hold an X11 window.
     #[must_use = "the watch ends when it is dropped"]
     pub struct CapsLockWatch(Arc<Source>);
 
