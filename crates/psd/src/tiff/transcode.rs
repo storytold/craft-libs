@@ -546,6 +546,9 @@ impl<'a> Tx<'a> {
             }
             // Text-engine global data: a textual structure, no byte order.
             b"Txt2" => self.rest()?,
+            // PhotoCraft's generative layer data (prompt and variations): a private layout that is
+            // big-endian in either file byte order, so it is copied as stored.
+            b"pcGn" => self.rest()?,
             b"lnsr" => {
                 self.key()?;
             }
