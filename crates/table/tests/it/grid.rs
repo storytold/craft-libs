@@ -15,6 +15,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
+use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId};
 use egui::{Event, ImeEvent, Key, Modifiers, Rect, Vec2};
 
 /// The default line sizes of the test sheet, points at 100 %.
@@ -123,6 +124,20 @@ impl Rig {
     fn click_part(&mut self, part: impl Into<PartRef>, modifiers: Modifiers) {
         let at = self.part_rect(part).center();
         self.fixture.hold(modifiers).click_at(at).hold(Modifiers::NONE).idle(2);
+    }
+
+    /// An AccessKit request for a selection of the characters from `anchor` to `focus` of the text the open cell shows.
+    fn request_selection(&self, anchor: usize, focus: usize) -> Event {
+        let grid = self.fixture.node_of(self.grid.get().expect("the grid showed")).expect("the grid has a node");
+        let nodes = &self.fixture.tree().update().nodes;
+        let run = nodes.iter().find(|(_, node)| node.role() == Role::TextRun).map(|(id, _)| *id).expect("a text run");
+        let position = |character_index| TextPosition { node: run, character_index };
+        Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(grid.node.raw()),
+            data: Some(ActionData::SetTextSelection(TextSelection { anchor: position(anchor), focus: position(focus) })),
+        })
     }
 
     /// The cell under the screen point `at` in the last pass's geometry.
@@ -381,21 +396,68 @@ fn an_arrow_while_composing_in_a_formula_reads_the_text_as_shown() {
     }
 }
 
-/// A caret move or a selection while composing acts on the text as shown: the composition ends, its text kept as typed.
+/// A caret move or a selection while composing acts on the text as shown: the composition ends, its text in the cell once,
+/// also when the input method ends it or goes on with it in the same frame.
 #[trial]
-fn a_caret_move_while_composing_in_the_open_cell_keeps_all_of_its_text() {
+fn a_caret_move_or_a_selection_while_composing_in_the_open_cell_keeps_its_text_once() {
     let cell = CellAt::new(5, 5);
-    for (modifiers, typed, written) in [(Modifiers::SHIFT, "", "55x"), (Modifiers::SHIFT, "9", "559"), (Modifiers::NONE, "9", "559x")] {
+    let key = |key, modifiers| move |_: &Rig| vec![key_press(key, modifiers)];
+    let select = |anchor, focus| move |rig: &Rig| vec![rig.request_selection(anchor, focus)];
+    let copy_and_left = |_: &Rig| vec![Event::Copy, key_press(Key::ArrowLeft, Modifiers::NONE)];
+    let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    // What is composed behind the "55" of the cell, the move or selection, what the input method sends behind it in the same
+    // frame, and in the next, and what the cell holds once "9" is typed.
+    type Row<'a> = (&'a str, &'a dyn Fn(&Rig) -> Vec<Event>, Vec<Event>, Vec<Event>, &'a str);
+    let rows: [Row; 12] = [
+        ("x", &key(Key::ArrowLeft, shift), vec![], vec![], "559"),
+        ("x", &key(Key::ArrowLeft, none), vec![], vec![], "559x"),
+        ("x", &key(Key::ArrowLeft, none), vec![preedit(""), commit("x")], vec![], "559x"),
+        ("x", &key(Key::ArrowLeft, none), vec![], vec![preedit(""), commit("x")], "559x"),
+        ("x", &copy_and_left, vec![preedit(""), commit("x")], vec![], "559x"),
+        ("x", &select(0, 0), vec![], vec![preedit(""), commit("x")], "955x"),
+        ("x", &select(0, 0), vec![commit("x")], vec![], "955x"),
+        ("x", &select(1, 0), vec![preedit(""), commit("x")], vec![], "95x"),
+        ("x", &select(0, 0), vec![preedit("xy")], vec![preedit(""), commit("xy")], "955xy"),
+        ("ka", &select(4, 4), vec![preedit(""), commit("か")], vec![], "55か9"),
+        ("ka", &select(3, 3), vec![preedit(""), commit("か")], vec![], "55か9"),
+        ("ka", &select(3, 1), vec![], vec![], "59a"),
+    ];
+    for (row, (composed, acts, beside, behind, written)) in rows.into_iter().enumerate() {
         let mut rig = rig(None, CellSelection::cell(cell), 1.0);
-        // The cell holds "55".
         rig.press(Key::F2, Modifiers::NONE);
-        rig.fixture.frame(vec![preedit("x")]);
+        rig.fixture.frame(vec![preedit(composed)]);
         rig.fixture.idle(2);
-        rig.press(Key::ArrowLeft, modifiers);
-        rig.fixture.type_text(typed).idle(2);
+        let mut events = acts(&rig);
+        events.extend(beside);
+        rig.fixture.frame(events);
+        rig.fixture.frame(behind);
+        rig.fixture.idle(2);
+        rig.fixture.type_text("9").idle(2);
         let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
         rig.fixture.click_at(other).idle(2);
-        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "{modifiers:?}, then {typed:?}");
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "row {row}");
+    }
+}
+
+/// An arrow that leaves the cell ends the composition in its own frame: its text stays in that cell, and nothing the input
+/// method sends later goes into the next one.
+#[trial]
+fn an_arrow_that_leaves_the_cell_keeps_the_composed_text_in_it() {
+    let cell = CellAt::new(5, 5);
+    for typed in ["=", "=1", "7"] {
+        for key in [Key::ArrowRight, Key::ArrowUp, Key::PageDown] {
+            let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+            rig.fixture.type_text(typed).idle(2);
+            rig.fixture.frame(vec![preedit("x")]);
+            rig.take_edits();
+            // Each in the very next frame.
+            for event in [key_press(key, Modifiers::NONE), preedit(""), commit("x")] {
+                rig.fixture.frame(vec![event]);
+            }
+            rig.fixture.idle(2);
+            assert!(rig.take_edits().is_empty(), "no other cell opens: {typed:?}, {key:?}");
+            assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, format!("{typed}x"))], "{typed:?}, {key:?}");
+        }
     }
 }
 

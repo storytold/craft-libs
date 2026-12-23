@@ -302,9 +302,9 @@ fn edit_commands_while_composing_act_on_the_text_as_shown() {
     }
 }
 
-/// A selection or caret an assistive technology sets in the text shown while composing stays there when the composition
-/// ends with its text kept, whatever ends it, and the next edit acts on it. A masked field gives such a technology no text to
-/// select in.
+/// A selection or caret an assistive technology sets in the text shown while composing stays there when a command, the app
+/// or the window being left ends the composition with its text kept, and the next edit acts on it. A masked field gives such
+/// a technology no text to select in.
 #[trial]
 fn a_selection_set_while_composing_stays_when_the_composition_ends() {
     #[derive(Debug)]
@@ -384,6 +384,25 @@ fn a_new_value_while_composing_loses_none_of_its_text_to_a_part_selected_before(
         typing.send(&[&[preedit(""), commit("7")]]);
         let expected = if matches!(selected, Selected::All) { "7" } else { "57678" };
         assert_eq!(typing.value(), expected, "{kind:?}, {selected:?}");
+    }
+}
+
+/// Composing text that stood in place of a part of the old value stands in place of nothing in a new one the app puts in. A
+/// range selected behind it does not grow over that text: the next edit goes behind the composing text.
+#[trial]
+fn a_new_value_while_composing_loses_none_of_its_text_to_a_selection_set_before() {
+    for (kind, selected) in [(Kind::Line, Selected::Forward), (Kind::Lines, Selected::Backward), (Kind::NumericOnly, Selected::Backward)] {
+        for (new, expected) in [("56789", "5756789"), ("5", "575")] {
+            let mut typing = Typing::new(kind, selected);
+            typing.send(&[&[preedit("7")]]);
+            let shown = selected.with("7").len();
+            let request = typing.request_selection(shown - 1, shown);
+            typing.fixture.frame(vec![request]).settle();
+            *typing.value.borrow_mut() = new.to_owned();
+            typing.fixture.settle();
+            typing.fixture.frame(vec![Event::Paste("5".into())]).settle();
+            assert_eq!(typing.value(), expected, "{kind:?}, {selected:?}, {new}");
+        }
     }
 }
 

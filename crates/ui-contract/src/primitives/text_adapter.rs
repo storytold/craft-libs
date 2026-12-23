@@ -937,15 +937,17 @@ fn place_composing_selection(ctx: &Context, widget: Id, display: &str, span: Com
 }
 
 /// The draft's `selection`, `(caret, anchor)`, in the text shown with `span` composed in it, and whether it is `kept`, the
-/// one shown before over the same composition.
+/// one shown before over the same composition. A range that is not was of other text, which the app has replaced: what
+/// stands there now was never selected, so the caret goes to the composing text.
 fn selection_shown(span: CompositionSpan, kept: Option<ComposingSelection>, selection: (usize, usize)) -> ((usize, usize), bool) {
     let kept = kept.filter(|kept| kept.span == span && kept.matches_draft(selection));
-    kept.map_or_else(|| ((span.display_at(selection.0), span.display_at(selection.1)), false), |kept| ((kept.caret, kept.anchor), true))
+    let at = |end: usize| span.display_at(if selection.0 == selection.1 { end } else { span.start });
+    kept.map_or_else(|| ((at(selection.0), at(selection.1)), false), |kept| ((kept.caret, kept.anchor), true))
 }
 
-/// What is selected in the text shown while composing, `(caret, anchor)`, when something moved the selection there since
-/// the composition started (an AccessKit request, a key, the app): it stays on its characters as the composition ends with
-/// its text kept. `None` for a caret at the composing text, which goes behind it.
+/// What is selected in the text shown while composing, `(caret, anchor)`, when an AccessKit request or a key moved the
+/// selection there since the composition started: it stays on its characters as the composition ends with its text kept.
+/// `None` for a caret at the composing text, which goes behind it.
 fn selection_beside(span: CompositionSpan, kept: Option<ComposingSelection>, selection: (usize, usize)) -> Option<(usize, usize)> {
     let ((caret, anchor), _) = selection_shown(span, kept, selection);
     (caret != anchor || !(span.start..=span.start + span.len).contains(&caret)).then_some((caret, anchor))

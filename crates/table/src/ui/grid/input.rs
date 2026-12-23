@@ -1,16 +1,19 @@
 //! The grid's keys and pointer gestures: the in-cell editor modes, cell navigation the collection does not do,
 //! header selection, edge resizing, the fill handle and the range border.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditorInput, GestureId, ItemLayout as _, Mixed, PointerButton, PressCancel, PressPhase, PressState};
+use craft_behavior::{
+    EditEvent, EditorInput, GestureId, Intent, ItemLayout as _, Mixed, MoveMods, NavMove, PointerButton, PressCancel, PressPhase, PressState,
+};
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::contract::{Cx, Focus as _, Pointer as _, Remember as _};
 use craft_ui::runtime::commands::{ClipContent, Commands as _};
 use craft_ui::runtime::pending::Pending;
 use egui::{Pos2, Rect};
 
-use super::editor::{EditState, Mode};
+use super::editor::{EditState, Mode, of_input_method};
 use super::paint::{BORDER, COLUMN, COLUMN_EDGE, CORNER, FILL, ROW, ROW_EDGE};
 use super::{
     CellAdvance, CellAt, CellDirection, CellEdit, CellGrid, CellGridWords, CellRange, CellSelection, CellSpace, GridEdit, GridMenuTarget, Positions,
@@ -297,9 +300,9 @@ impl CellGrid<'_> {
         let mut preview = Preview::default();
 
         let keys = ClaimedKeys::take(cx);
-        let mut inputs = cx.editor_input().collect::<Vec<_>>().into_iter().peekable();
+        let mut inputs: VecDeque<EditorInput> = cx.editor_input().collect();
         // Any key other than an arrow or End, and any press, ends the mode.
-        let other_key = keys.ends_end_mode(inputs.peek().is_some());
+        let other_key = keys.ends_end_mode(!inputs.is_empty());
         let ClaimedKeys { escape, advance, f2, arrows, home, end, ready } = keys;
         // The end of the composition belongs to the open cell, whatever else of the pass closes it or reads its text.
         if state.mode != Mode::Ready {
@@ -370,7 +373,11 @@ impl CellGrid<'_> {
                 }
                 self.ready_keys(&mut selection, &space, &mut edits, ready, frozen.1);
             }
-            for input in inputs {
+            while let Some(next) = inputs.front() {
+                if state.mode != Mode::Ready && !of_input_method(next) {
+                    state.draft.apply_composition(&mut inputs);
+                }
+                let Some(input) = inputs.pop_front() else { break };
                 match (state.mode, input) {
                     (Mode::Ready, EditorInput::Delete { forward: true, .. }) => edits.push(GridEdit::Clear),
                     (Mode::Ready, EditorInput::Delete { forward: false, .. }) => {
@@ -424,10 +431,12 @@ impl CellGrid<'_> {
         let (pointer_edits, swapped) = self.run_pointer(cx, &mut selection, &mut grab, &mut preview, &order, &hidden_rows, &hidden_columns, escape);
         self.pass.edits.extend(pointer_edits);
         self.pass.fill_swapped |= swapped;
-        // A press on the grid, or a claimed key that moves to another cell, ends the composition in its own pass, as a press
-        // ends one in a text field: the editor's report has the input method drop it, so nothing it still sends goes into
-        // any cell. After a plain arrow or a move by the app, the next pass ends it as it commits the cell.
-        if matches!(cx.press().phase, PressPhase::Down { .. }) || selection.active() != before.active() {
+        // A press on the grid, or a key that moves to another cell, ends the composition in its own pass, as a press ends
+        // one in a text field: the editor's report has the input method drop it, so nothing it still sends goes into any
+        // cell. The moves not claimed are the collection's, which takes them after this. After a move by the app, the next
+        // pass ends the composition as it commits the cell.
+        let moves = cx.intents.untaken(&Intent::Move(NavMove::Up, MoveMods::PLAIN));
+        if moves || matches!(cx.press().phase, PressPhase::Down { .. }) || selection.active() != before.active() {
             state.draft.settle_composition();
         }
         self.claim_keys(cx, &state, grab.is_some());

@@ -1,7 +1,7 @@
 //! The in-cell editor of the grid: the draft, its modes and formula point mode.
 
 use craft_behavior::{EditorInput, Granularity, MoveMods, NavMove, TextPos};
-use std::iter::Peekable;
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use super::{CellAt, CellRange, absolute_range_reference};
@@ -19,6 +19,11 @@ pub(super) enum Mode {
     Enter,
     /// F2 or a double click: the arrows move the caret.
     Edit,
+}
+
+/// Whether `input` belongs to a composition; the text of a commit follows its `ImeCommit`.
+pub(super) fn of_input_method(input: &EditorInput) -> bool {
+    matches!(input, EditorInput::Preedit { .. } | EditorInput::DeleteSurrounding { .. } | EditorInput::EndComposition | EditorInput::ImeCommit)
 }
 
 /// A single-line draft with a caret, a selection anchor and the composition in progress.
@@ -172,8 +177,8 @@ impl Draft {
             }
             EditorInput::Select { anchor, focus, .. } => {
                 self.settle_composition();
-                self.anchor = Some(anchor.byte.min(self.text.len()));
-                self.caret = focus.byte.min(self.text.len());
+                self.anchor = Some(self.text.floor_char_boundary(anchor.byte));
+                self.caret = self.text.floor_char_boundary(focus.byte);
             }
             EditorInput::Preedit { text, .. } => {
                 // Marked text takes the selection's place; cancelling the composition does not bring the text back.
@@ -189,23 +194,42 @@ impl Draft {
         }
     }
 
-    /// Takes from the front of `inputs` what the input method sent for the composition in progress, up to its end, and
-    /// applies it. Nothing is taken when none is in progress.
-    pub(super) fn apply_composition(&mut self, inputs: &mut Peekable<impl Iterator<Item = EditorInput>>) {
+    /// Takes what the input method sent for the composition in progress out of `inputs`, up to its end and wherever it
+    /// stands among them, and applies it: anything else would end the composition and leave its commit to be inserted a
+    /// second time. The selections still in `inputs` are of the text as shown before, and stay on their characters.
+    /// Nothing is taken when no composition is in progress.
+    pub(super) fn apply_composition(&mut self, inputs: &mut VecDeque<EditorInput>) {
         if !self.composing() {
             return;
         }
-        while self.composing()
-            && let Some(input) = inputs
-                .next_if(|input| matches!(input, EditorInput::Preedit { .. } | EditorInput::DeleteSurrounding { .. } | EditorInput::EndComposition))
-        {
-            self.apply(input);
+        let (from, to, before) = (self.caret, self.caret_shown(), self.shown());
+        while let Some(at) = inputs.iter().position(of_input_method) {
+            // Behind an empty preedit most platforms send the commit.
+            let commits = matches!(inputs[at], EditorInput::ImeCommit);
+            if !commits && !self.composing() {
+                break;
+            }
+            let text = usize::from(commits && matches!(inputs.get(at + 1), Some(EditorInput::Text(_))));
+            for input in inputs.drain(at..=at + text) {
+                self.apply(input);
+            }
+            if commits {
+                break;
+            }
         }
-        // The commit, which most platforms send behind an empty preedit.
-        if let Some(end) = inputs.next_if(|input| matches!(input, EditorInput::ImeCommit)) {
-            self.apply(end);
-            if let Some(text) = inputs.next_if(|input| matches!(input, EditorInput::Text(_))) {
-                self.apply(text);
+        let (now, after) = (self.caret_shown(), self.shown());
+        if after == before {
+            return;
+        }
+        for input in inputs {
+            if let EditorInput::Select { anchor, focus, .. } = input {
+                for end in [anchor, focus] {
+                    if end.byte >= to {
+                        end.byte = (after.len() + end.byte).saturating_sub(before.len());
+                    } else if end.byte > from {
+                        end.byte = now;
+                    }
+                }
             }
         }
     }
