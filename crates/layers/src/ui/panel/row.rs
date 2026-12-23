@@ -554,6 +554,10 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         });
         let first_name = if frame { &words.frame_thumb } else { &words.content_thumb };
         row = row.thumb_name(ThumbTarget::First, first_name.clone(), None).thumb_button(ThumbTarget::First, stack);
+        // Only a type layer's T thumbnail shows a tooltip; with the missing-font badge it keeps none (photocraft#27148).
+        if info.kind == LayerKind::Text && info.thumb_badge != Some(ThumbBadge::MissingFont) {
+            row = row.thumb_tip(ThumbTarget::First, words.type_thumb_tip.clone());
+        }
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let (layer, stack) = (id.clone(), stack_badge(LayerPart::FrameContent));

@@ -649,7 +649,7 @@ impl Component for ListRow<'_> {
             let node = access.node(target.part(), if button.is_some() { Role::BUTTON } else { Role::IMAGE });
             node.bounds(rect);
             node.name = Name::Text(named(name, label));
-            node.description = description.as_ref().map(|text| text.as_str().to_owned());
+            node.description = description.as_ref().or_else(|| self.thumb_tip_of(*target)).map(|text| text.as_str().to_owned());
             if let Some(Some(open)) = button {
                 node.expanded(open);
             }
@@ -817,6 +817,11 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// The tooltip over the thumbnail `target` (`thumb_tip`).
+    fn thumb_tip_of(&self, target: ThumbTarget) -> Option<&Label> {
+        self.thumb_tips.iter().find(|(held, _)| *held == target).map(|(_, tip)| tip)
+    }
+
     /// Declares a part per thumbnail, in the row's order; whether one of them is a focus stop.
     fn thumb_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
         let mut focusable = false;
@@ -832,6 +837,10 @@ impl ListRow<'_> {
                 part.sense(pick | Sense::DRAG)
             } else {
                 part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
+            let part = match self.thumb_tip_of(target) {
+                Some(tip) => part.tooltip(tip.clone()),
+                None => part,
             };
             if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
                 part.cursor(cursor.clone());
