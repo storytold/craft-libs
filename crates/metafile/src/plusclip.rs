@@ -12,11 +12,11 @@ use crate::geom::{Op, P};
 /// Steps of work charged for each point of an area that is copied, mapped or tested for convexity.
 pub(crate) const STEPS_PER_POINT: usize = 16;
 
-/// What a clip or region covers: the polygon and all of the paths together.
+/// What a clip or region covers: the polygon and all of the paths together. A clone shares them.
 #[derive(Clone, Default)]
 pub(crate) struct Area {
     /// A convex polygon; fewer than three points cover nothing. None is unlimited.
-    pub poly: Option<Vec<P>>,
+    pub poly: Option<Arc<[P]>>,
     /// At most [`MAX_CLIP_PATHS`].
     pub paths: Vec<Arc<RawClipPath>>,
 }
@@ -51,7 +51,7 @@ impl Area {
 
     /// A convex polygon.
     pub fn polygon(pts: Vec<P>) -> Self {
-        Area { poly: Some(pts), paths: Vec::new() }
+        Area { poly: Some(pts.into()), paths: Vec::new() }
     }
 
     /// What a filled path covers.
@@ -105,7 +105,7 @@ impl Area {
 
     /// Corners of the polygon.
     pub fn corners(&self) -> usize {
-        self.poly.as_ref().map_or(0, Vec::len)
+        self.poly.as_ref().map_or(0, |p| p.len())
     }
 
     /// The area through an affine map. None when the file's work budget is used up.
@@ -115,7 +115,7 @@ impl Area {
         }
         let to = |p: P| (p.0 * m[0] + p.1 * m[2] + m[4], p.0 * m[1] + p.1 * m[3] + m[5]);
         // The map keeps a polygon convex; its orientation is put right again.
-        let poly = self.poly.as_ref().map(|pts| convex(&pts.iter().map(|p| to(*p)).collect::<Vec<_>>()).unwrap_or_default());
+        let poly = self.poly.as_ref().map(|pts| convex(&pts.iter().map(|p| to(*p)).collect::<Vec<_>>()).unwrap_or_default().into());
         let mut paths = Vec::with_capacity(self.paths.len());
         for path in &self.paths {
             let ops: Vec<Op> = path
@@ -184,7 +184,7 @@ fn intersect(a: &Area, b: &Area) -> Option<Area> {
     let poly = match (&a.poly, &b.poly) {
         (None, p) | (p, None) => p.clone(),
         (Some(p), Some(q)) => match budget::within(MAX_AREA_CLIP_WORK, |left| clip_polygon_within(p, q, left)) {
-            Some(cut) => Some(convex(&cut).unwrap_or_default()),
+            Some(cut) => Some(convex(&cut).unwrap_or_default().into()),
             // Polygons with too many corners to cut: the second one is a clip path beside the first.
             None => {
                 paths.push(Arc::new(polygon_path(q)));

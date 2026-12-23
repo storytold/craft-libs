@@ -226,11 +226,11 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Points in one record | 2,000,000 | An oversized record is left out. |
 | Object table slots | 4,096 | The object is not stored. |
 | `SAVEDC` depth | 1,024 | The parse stops. |
-| Clip paths nested on one device context | 32 | They are merged into one. When they cannot be, the clip stays as it was and the change is counted in `ignored_clips`. |
+| Clip paths nested in one clip (the device context's clip, its metaregion and the EMF+ clip each have their own) | 32 | They are merged into one. When they cannot be, the clip stays as it was and the change is counted in `ignored_clips`. |
 | Rectangles in one region record | 4,096 | The region is not read, and counted in `ignored_clips`. |
 | Rectangles in the clip region an item carries (PICT: rectangles in any region) | 64 | The region is a clip path instead (PICT: further rectangles are dropped, which can only hide drawing). |
 | Path operations merged in one clip combination | 4,096 | The clip change is counted in `ignored_clips`. |
-| Work in one file: pixels of brush tiles, masks and raster operations, points and path segments read for clips, what each draw of a stored EMF+ path or image copies (a nested picture's points and pixels included), and cutting items to an EMF+ clip polygon | 2^28 steps | The parse stops; a clip change is counted in `ignored_clips`. |
+| Work in one file: pixels of brush tiles, gradients, masks and raster operations, points and path segments read for clips, what each draw of a stored EMF+ path or image copies (a nested picture's points and pixels included), and cutting items to an EMF+ clip polygon | 2^28 steps | The parse stops; a clip change is counted in `ignored_clips`. |
 | Pen style entries | 16 | Further entries are dropped. |
 | Pixels in one bitmap | 40,000,000 | The bitmap is left out. |
 | Pixels of a `MASKBLT` that only fills with the brush | 4,000,000 | The mask is drawn coarser. |

@@ -166,6 +166,11 @@ fn disjoint(b: [f64; 4], c: [f64; 4]) -> bool {
     b[2] < c[0] || b[0] > c[2] || b[3] < c[1] || b[1] > c[3] || c[2] <= c[0] || c[3] <= c[1]
 }
 
+/// Whether a clip polygon leaves nothing of an item with the box `b`.
+pub(crate) fn misses(b: [f64; 4], clip: &[P]) -> bool {
+    clip.len() < 3 || pts_bbox(clip).is_none_or(|c| disjoint(b, c))
+}
+
 fn bbox_inside(b: [f64; 4], clip: &[P]) -> bool {
     rect_poly(b).into_iter().all(|p| inside_poly(clip, p))
 }

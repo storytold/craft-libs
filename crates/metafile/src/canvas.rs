@@ -462,7 +462,7 @@ pub(crate) struct Canvas {
     /// Device bounds of the picture, so excluding from the default clip has a surface to cut.
     surface: Option<[f64; 4]>,
     /// EMF+ convex device clip polygon: drawing is cut to it geometrically.
-    plus_clip: Option<Vec<P>>,
+    plus_clip: Option<Arc<[P]>>,
     /// EMF+ clip paths beside that polygon, which items are clipped to like `clip_paths`.
     plus_paths: Vec<Arc<RawClipPath>>,
     /// Clip paths beside `clip`: drawing shows inside all of them. Innermost last.
@@ -751,7 +751,7 @@ impl Canvas {
     }
 
     /// Sets the EMF+ convex device clip polygon (None: unclipped).
-    pub fn set_clip(&mut self, clip: Option<Vec<P>>) {
+    pub fn set_clip(&mut self, clip: Option<Arc<[P]>>) {
         self.plus_clip = clip;
     }
 
@@ -825,6 +825,12 @@ impl Canvas {
         let Some([l, t, r, b]) = crate::cliprect::ops_bbox(&dev) else { return };
         let side = (r - l).max(b - t);
         if dev.len() < 2 || !(side.is_finite() && side > 0.0) {
+            return;
+        }
+        // Nothing is sampled for a shape beside the clip polygon.
+        if let Some(clip) = self.plus_clip.clone()
+            && (!self.work(clip.len()) || crate::cliprect::misses([l, t, r, b], &clip))
+        {
             return;
         }
         // A thin shape has few cells across, so it can have more along.

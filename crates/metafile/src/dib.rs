@@ -232,6 +232,12 @@ pub(crate) fn src_misses(w: usize, h: usize, src: [i64; 4]) -> bool {
     w == 0 || h == 0 || clip_rect(w, h, false, src, [0.0, 0.0, 1.0, 1.0]).is_none()
 }
 
+/// How many pixels of a `w` x `h` top-down image the source rectangle `src` (as [`clip_blit`] takes
+/// it) covers.
+pub(crate) fn src_pixels(w: usize, h: usize, src: [i64; 4]) -> usize {
+    clip_rect(w, h, false, src, [0.0, 0.0, 1.0, 1.0]).map_or(0, |(c, _)| (c.x1 - c.x0).saturating_mul(c.r1 - c.r0))
+}
+
 /// Decodes a one-bit mask DIB: white where it is set. The colors of its palette do not matter. None
 /// for other depths, and once the file has used up its work budget.
 pub(crate) fn decode_mask(info: Bytes, bits: Bytes) -> Option<Rgba> {
