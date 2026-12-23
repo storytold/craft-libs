@@ -54,24 +54,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
-### craft-ui-panels, craft-ui-patterns, craft-ui-contract: a double click on a panel tab minimizes its group
+### craft-ui: five layouts that kept another size than they drew
 
-- `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
-  tab row and a second one restores it, in dock columns, their flyouts and floating windows, as a double click on the
-  strip's empty room does. With many tabs the strip has no empty room left, so the tab is the only place to
-  double-click. A double click on a tab behind the front one in a minimized group restores the group and shows that tab.
-  Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
-  a click on a tab that slid under the pointer after a close only shows it. A double click with Shift, Cmd/Ctrl or Alt
-  does not minimize. A double press that turns into a drag also drags the tab, as on the empty room.
-- `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs, the titles in a
-  titled header (`DockConfig::titled_headers`) and Enter on a tab never minimize, so keys keep the paths they had, such
-  as the group menu's Minimize row (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
-  `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
-- craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
-  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and the press,
-  `CollectionResponse::picked_by` the plain press whose release as a click picked its row, and
-  `runtime::pointer::taken_press` the press's modifiers and its number among the presses of any button the app's windows
-  took, so a component can tell whether two presses came one right after the other.
+- An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
+  was measured without the gap, and the icons reached past its edges.
+- The number field of a stacked `SliderField` is as high as the other fields of a ribbon whose rows (`RibbonLook::row`) are
+  higher than a control. It was squeezed to a control's height, and the room kept for it stayed empty.
+- A `ToolRail` with a `ThemeScope` of its own, a dock's columns collapsed to icons and the shortcut dialog's category list
+  take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
+  counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
+  context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
 
 ### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
 
@@ -258,6 +250,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ViewTarget::fit_area(rect)` names an area Fit on Screen shows along with the document, such as a transform box whose
   handles lie outside it. The document stays centred. The scroll limits and the other view commands ignore it.
 - `ViewTarget::fitted_bounds()` gives the bounds Fit on Screen shows, for a window that sizes itself to the result.
+
+### craft-ui-panels, craft-ui-patterns, craft-ui-contract: a double click on a panel tab minimizes its group
+
+- `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
+  tab row and a second one restores it, in dock columns, their flyouts and floating windows, as a double click on the
+  strip's empty room does. With many tabs the strip has no empty room left, so the tab is the only place to
+  double-click. A double click on a tab behind the front one in a minimized group restores the group and shows that tab.
+  Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
+  a click on a tab that slid under the pointer after a close only shows it. A double click with Shift, Cmd/Ctrl or Alt
+  does not minimize. A double press that turns into a drag also drags the tab, as on the empty room.
+- `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs, the titles in a
+  titled header (`DockConfig::titled_headers`) and Enter on a tab never minimize, so keys keep the paths they had, such
+  as the group menu's Minimize row (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
+  `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
+- craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
+  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and the press,
+  `CollectionResponse::picked_by` the plain press whose release as a click picked its row, and
+  `runtime::pointer::taken_press` the press's modifiers and its number among the presses of any button the app's windows
+  took, so a component can tell whether two presses came one right after the other.
 
 ### craft-layers: a panel without the effects badge and disclosure
 
