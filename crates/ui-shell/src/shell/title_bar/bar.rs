@@ -65,7 +65,7 @@ impl Outcome for TitleBarOutput {
 ///   A double click follows the desktop's setting (GNOME's `action-double-click-titlebar`), and elsewhere
 ///   maximizes or restores.
 ///
-/// An end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge. The leading
+/// By default, an end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge. The leading
 /// controls, and the trailing controls of a fitted bar, stand `space.gap.item` apart.
 ///
 /// In full screen the bar shows no captions and reserves no room. The free area is the container's move band:
@@ -91,6 +91,10 @@ pub struct TitleBar<'a> {
     /// Whether the window shows as maximized, in place of the running window's state.
     #[prop]
     maximized: Option<bool>,
+    /// Space at either end without caption buttons or traffic lights. A toolbar with its own inset can set
+    /// [`Pad::None`] to avoid a second inset. The default is [`Pad::Regular`].
+    #[prop]
+    edge_pad: Pad,
     /// Whether a bar in a native frame shows the title.
     #[prop(flag)]
     title_when_native: bool,
@@ -167,10 +171,10 @@ pub(super) fn act_on_double_click(cx: &BodyCx<'_>, window: &Window) {
 
 /// Shows one end's room and buttons, and acts on a click: Minimize and Maximize go to the window the bar acts on.
 /// Returns the caption clicked in this pass; the caller decides what Close means.
-pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window) -> Option<Caption> {
+pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window, edge_pad: Pad) -> Option<Caption> {
     let tokens = Env::of(ui).tokens.clone();
     let height = SlotSize::TitleBar.resolve(&tokens);
-    let pad = tokens.tokens().space.pad.regular;
+    let pad = crate::contract::pad_of(&tokens, edge_pad);
     // The running window's captions take the glyphs of the desktop's icon theme; a frame given in place of the
     // window's (a story, a preview) draws the family's own.
     let ctx = cx.memory.ctx().clone();
@@ -228,6 +232,7 @@ impl<'a> TitleBar<'a> {
             props,
             frame: None,
             maximized: None,
+            edge_pad: Pad::Regular,
             title_when_native: false,
             trailing: None,
             title: None,
@@ -290,7 +295,7 @@ impl<'a> TitleBar<'a> {
 
     /// Shows one end of the bar and records its clicked caption: Close is reported, never acted on.
     fn end_of(&mut self, ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window) {
-        if let Some(caption) = show_end(ui, cx, end, window) {
+        if let Some(caption) = show_end(ui, cx, end, window, self.edge_pad) {
             self.clicked = Some(caption);
             self.close |= caption == Caption::Close;
         }

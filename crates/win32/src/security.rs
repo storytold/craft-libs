@@ -1,6 +1,7 @@
 //! Files and folders created with a security descriptor of their own, and the owner and access list of an open one,
 //! read and replaced in this process. `craft_platform::owner_only` decides what a descriptor must say; this module
-//! only passes it to Windows and gives back what Windows holds, as the bytes of a self-relative descriptor.
+//! only passes it to Windows and gives back what Windows holds, as the bytes of a self-relative descriptor. The user
+//! and integrity level this process runs as are read from its access token.
 
 use std::fs::File;
 use std::io;
@@ -16,8 +17,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorLength, GetSecurityDescriptorOwner, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, MoveFileExW, READ_CONTROL};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -153,6 +154,25 @@ impl SecurityDescriptor {
 
 /// The SID of the user this process runs as, in the form `S-1-5-21-…`.
 pub fn current_user_sid() -> io::Result<String> {
+    let user = process_token(TokenUser, size_of::<TOKEN_USER>())?;
+    // SAFETY: Windows wrote a `TOKEN_USER` at the start of `user`, which is large enough and aligned for it. The SID it
+    // points to is valid and in the same buffer, which outlives the call.
+    unsafe { sid_text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+}
+
+/// The SID of the mandatory label this process runs at, in the form `S-1-16-…`, whose last number is its integrity
+/// level.
+pub fn current_integrity_sid() -> io::Result<String> {
+    let label = process_token(TokenIntegrityLevel, size_of::<TOKEN_MANDATORY_LABEL>())?;
+    // SAFETY: Windows wrote a `TOKEN_MANDATORY_LABEL` at the start of `label`, which is large enough and aligned for it.
+    // The SID it points to is valid and in the same buffer, which outlives the call.
+    unsafe { sid_text((*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid) }
+}
+
+/// What this process's access token says about `class`, whose structure takes at least `least` bytes. The structure is
+/// at the start of the buffer, and what it points to follows it there. The buffer is of `u64`s, so it is aligned for a
+/// structure that holds a pointer.
+fn process_token(class: TOKEN_INFORMATION_CLASS, least: usize) -> io::Result<Vec<u64>> {
     let mut token = null_mut();
     // SAFETY: `GetCurrentProcess` returns a pseudo handle that needs no closing, and `token` is a valid place for one
     // handle.
@@ -163,21 +183,26 @@ pub fn current_user_sid() -> io::Result<String> {
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut size = 0;
     // SAFETY: a null buffer of length 0 is how the size is asked for: nothing is written but `size`.
-    unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut size) };
-    if (size as usize) < size_of::<TOKEN_USER>() {
+    unsafe { GetTokenInformation(token.as_raw_handle(), class, null_mut(), 0, &mut size) };
+    if (size as usize) < least {
         return Err(io::Error::last_os_error());
     }
-    // `u64`s, so the buffer is aligned for `TOKEN_USER`, which holds a pointer.
     let mut buffer = vec![0u64; (size as usize).div_ceil(size_of::<u64>())];
     // SAFETY: `buffer` holds at least `size` writable bytes, and `token` is open for the call.
-    if unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, buffer.as_mut_ptr().cast(), size, &mut size) } == 0 {
+    if unsafe { GetTokenInformation(token.as_raw_handle(), class, buffer.as_mut_ptr().cast(), size, &mut size) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the call wrote a `TOKEN_USER` at the start of `buffer`, which is large enough and aligned for it.
-    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    Ok(buffer)
+}
+
+/// `sid` as text, `S-1-…`.
+///
+/// # Safety
+///
+/// `sid` points to a valid SID that lives through the call.
+unsafe fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text = null_mut();
-    // SAFETY: `sid` points to the valid SID the call wrote after the `TOKEN_USER` in `buffer`, which is still alive,
-    // and `text` is a valid place for one pointer.
+    // SAFETY: the caller gives a valid SID that is still alive, and `text` is a valid place for one pointer.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }
