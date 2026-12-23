@@ -1247,7 +1247,8 @@ fn set_menu_rig(layout: FilterLayout, filters: &Rc<RefCell<FontFilters>>, more: 
             FamilySet::new("document", "Document", &hack),
             FamilySet::new("starred", "Starred", &ubuntu).menu("Library"),
             FamilySet::new("display", "Display", &hack).menu("Library").section("Collections").series(1),
-            FamilySet::new("body", "Body", &inter).menu("Library").section("Collections").series(200),
+            // A name made at run time is the same menu and section.
+            FamilySet::new("body", "Body", &inter).menu("Library".to_owned()).section("Collections".to_owned()).series(200),
             FamilySet::new("gone", "Gone", &[]).menu("Library").section("Tags").enabled(false).hint("Nothing in it is installed"),
             FamilySet::new("empty", "Empty", &[]).menu("Library").section("Tags").enabled(false),
         ];
@@ -1299,6 +1300,25 @@ fn sets_with_a_menu_are_picked_one_at_a_time_from_its_dropdown() {
         pick_from_menu(&mut fx, "Any");
         assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Hack"], vec!["document".to_owned()]));
     }
+}
+
+/// Of a menu's sets that are on, the first enabled one filters, as the dropdown shows. A pick of the entry it shows
+/// turns the others off, and Any does so for a disabled one.
+#[trial]
+fn a_menu_with_several_sets_on_filters_by_the_one_it_shows_until_a_pick() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    filters.borrow_mut().sets = keys(&["gone", "body", "display", "document"]);
+    fx.settle();
+    assert_eq!(rows_shown(&fx), ["Hack"], "Display, the first in the host's order, filters");
+    pick_from_menu(&mut fx, "Display");
+    assert_eq!(filters.borrow().sets, keys(&["document", "display"]));
+
+    filters.borrow_mut().sets = keys(&["gone", "document"]);
+    fx.settle();
+    pick_from_menu(&mut fx, "Any");
+    assert_eq!(filters.borrow().sets, keys(&["document"]), "Any also turns a disabled set off");
 }
 
 /// The menu groups its sets under their section headings, and a disabled set stays listed but cannot be picked.

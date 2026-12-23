@@ -31,7 +31,7 @@ use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
 use super::rank::{
-    FamilyInfos, Language, Listing, RankedRows, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
+    FamilyInfos, Language, Listing, RankedRows, active, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
 };
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
@@ -445,8 +445,7 @@ fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_
 /// or filter text does not widen the menu; with no width it is cut at the menu's.
 fn summary_line(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>], (words, line, width): (&FontPickerWords, f32, Option<f32>)) {
     let env = Env::of(ui);
-    let sets: Vec<Label> =
-        sets.iter().filter(|set| set.enabled && filters.sets.iter().any(|key| key == set.key)).map(|set| env.view().resolve(&set.label)).collect();
+    let sets: Vec<Label> = active(sets, &filters.sets).into_iter().map(|set| env.view().resolve(&set.label)).collect();
     let others = filters.similar.is_some().then(|| FontFilters { similar: None, ..filters.clone() });
     let filtering = filtering_label(others.as_ref().unwrap_or(filters), &sets, words);
     let label = match (filters.similar.as_deref(), filtering) {
@@ -609,7 +608,7 @@ const SEARCHED_SETS: usize = 12;
 fn set_menus<'s>(sets: &'s [FamilySet<'_>]) -> Vec<&'s Label> {
     let mut menus: Vec<&Label> = Vec::new();
     for menu in sets.iter().filter_map(|set| set.menu.as_ref()) {
-        if !menus.contains(&menu) {
+        if menus.iter().all(|other| other.as_str() != menu.as_str()) {
             menus.push(menu);
         }
     }
@@ -637,14 +636,14 @@ fn set_menu_row(ui: &mut egui::Ui, host: HostSets<'_>, keys: &mut Vec<String>, w
 }
 
 /// The dropdown named `menu`: Any, then its sets under their section headings, each with the swatch of its color. A
-/// pick turns the menu's other sets off.
+/// pick, also one of the entry it shows, turns the menu's other sets off, those it does not show as on included.
 fn set_menu(ui: &mut egui::Ui, menu: &Label, host: HostSets<'_>, keys: &mut Vec<String>, words: &FontPickerWords) {
-    let listed: Vec<&FamilySet<'_>> = host.sets.iter().filter(|set| set.menu.as_ref() == Some(menu)).collect();
+    let listed: Vec<&FamilySet<'_>> = host.sets.iter().filter(|set| set.menu_name() == Some(menu.as_str())).collect();
     let mut entries: Vec<Entry<Option<String>>> = Vec::with_capacity(listed.len() + 1);
     entries.push(Entry::new(None, words.any_property.clone()));
     let mut section: Option<&Label> = None;
     for set in &listed {
-        if set.section.as_ref() != section {
+        if set.section.as_ref().map(Label::as_str) != section.map(Label::as_str) {
             section = set.section.as_ref();
             entries.push(section.map_or_else(Entry::separator, |section| Entry::heading(section.clone())));
         }
@@ -657,15 +656,16 @@ fn set_menu(ui: &mut egui::Ui, menu: &Label, host: HostSets<'_>, keys: &mut Vec<
         }
         entries.push(entry);
     }
-    let before = listed.iter().find(|set| set.enabled && keys.iter().any(|key| key == set.key)).map(|set| set.key.to_owned());
-    let mut chosen = before.clone();
+    let mut chosen = active(host.sets, keys).into_iter().find(|set| set.menu_name() == Some(menu.as_str())).map(|set| set.key.to_owned());
+    let mut picked = false;
     Row::new().show(ui, |ui, _| {
         Text::new(menu.clone()).show(ui);
         // The quiet box fits the pick up to a field's length, so a long name does not widen the menu.
         let select = Select::new(menu.clone(), Bind::bound(&mut chosen), &entries).look(SelectLook::Quiet);
-        if listed.len() > SEARCHED_SETS { select.searchable() } else { select }.show(ui);
+        let edit = if listed.len() > SEARCHED_SETS { select.searchable() } else { select }.show(ui);
+        picked = edit.events.iter().next().is_some();
     });
-    if chosen != before {
+    if picked {
         keys.retain(|key| !listed.iter().any(|set| key == set.key));
         keys.extend(chosen);
     }

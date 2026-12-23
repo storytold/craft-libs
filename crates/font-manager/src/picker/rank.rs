@@ -1039,10 +1039,17 @@ pub(super) fn emoji_family(family: &str) -> bool {
     family.as_bytes().windows(5).any(|word| word.eq_ignore_ascii_case(b"emoji"))
 }
 
-/// The sets that filter: their key is in `filters.sets` and they are enabled. A key naming a disabled set or no set
-/// filters nothing, so a toggle the user cannot turn off never hides families.
-fn active<'s, 'a>(sets: &'s [FamilySet<'a>], filters: &FontFilters) -> Vec<&'s FamilySet<'a>> {
-    sets.iter().filter(|set| set.enabled && filters.sets.iter().any(|key| key == set.key)).collect()
+/// The sets that filter: their key is in `keys` ([`FontFilters::sets`]) and they are enabled, and of a menu's sets the
+/// first such one, the one its dropdown shows. A key naming a disabled set or no set filters nothing, so a toggle the
+/// user cannot turn off never hides families.
+pub(super) fn active<'s, 'a>(sets: &'s [FamilySet<'a>], keys: &[String]) -> Vec<&'s FamilySet<'a>> {
+    let mut on: Vec<&FamilySet<'a>> = Vec::new();
+    for set in sets.iter().filter(|set| set.enabled && keys.iter().any(|key| key == set.key)) {
+        if set.menu_name().is_none_or(|menu| on.iter().all(|other| other.menu_name() != Some(menu))) {
+            on.push(set);
+        }
+    }
+    on
 }
 
 /// How the interface language folds and orders text.
@@ -1172,7 +1179,7 @@ fn list_with_read(
     }
     // The sets narrow the rows before the script and property filters, so families outside them queue no reads.
     // Each set is read once, so a library of thousands of families costs one lookup a row.
-    let on: Vec<_> = active(listing.sets, filters).into_iter().map(|set| (set.ordered, set.places())).collect();
+    let on: Vec<_> = active(listing.sets, &filters.sets).into_iter().map(|set| (set.ordered, set.places())).collect();
     for (_, places) in &on {
         rows.retain(|r| places.contains_key(&r.family.to_ascii_lowercase()));
     }

@@ -530,7 +530,8 @@ impl<'a> FamilySet<'a> {
     }
 
     /// Lists the set in the dropdown named `menu`, with the other sets given the same name, instead of as a toggle of
-    /// its own. At most one set of a dropdown is on; its first entry, Any, turns them off. Both filter layouts show it.
+    /// its own. One set of a dropdown filters at a time, the first one on in the host's order; its first entry, Any, turns them
+    /// all off. Both filter layouts show it.
     pub fn menu(mut self, menu: impl Into<Label>) -> Self {
         self.menu = Some(menu.into());
         self
@@ -565,6 +566,11 @@ impl<'a> FamilySet<'a> {
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
         self
+    }
+
+    /// The name of its menu. Menus are the same when their names read the same, however each label holds its text.
+    fn menu_name(&self) -> Option<&str> {
+        self.menu.as_ref().map(Label::as_str)
     }
 
     /// The set's families in ASCII lowercase, each with its first place in the set. A host may give canonical lowercase
