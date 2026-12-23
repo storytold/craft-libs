@@ -239,6 +239,34 @@ fn a_skew_set_on_a_distorted_box_reads_back() {
     }
 }
 
+/// A skew typed on a distorted box keeps W, H and the angle and reads back as typed, also where leaning the box would
+/// make another of its sides the longer one.
+#[test]
+fn a_skew_typed_on_a_distorted_box_keeps_its_other_readings() {
+    let rect = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let boxes = [
+        [p(0.0, 0.0), p(10.0, 0.0), p(8.0, 8.0), p(0.0, 10.0)],
+        [p(0.0, 0.0), p(10.0, 0.0), p(12.0, 10.0), p(-2.0, 10.0)],
+        [p(0.0, 0.0), p(10.0, 2.0), p(12.0, 12.0), p(1.0, 9.0)],
+    ];
+    for quad in boxes {
+        for far in [0.0, 1e5] {
+            let start = BoxState::new(quad, p(5.0, 5.0)).moved(Vec2::new(far, far));
+            let now = start.parts(rect, 0.0);
+            for degrees in [-85.0, -63.43, -45.0, -30.0, 0.0, 30.0, 45.0, 60.0, 63.43, 85.0] {
+                let mut to = now;
+                to.skew_h = degrees;
+                let got = start.with_parts(rect, 0.0, to).parts(rect, 0.0);
+                assert!((got.skew_h - degrees).abs() < 1e-6, "{quad:?}: {degrees} reads back as {got:?}");
+                assert!(
+                    (got.w - now.w).abs() < 1e-6 && (got.h - now.h).abs() < 1e-6 && (got.angle - now.angle).abs() < 1e-6,
+                    "{quad:?}: {degrees} changes {now:?} to {got:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_scale_about_the_reference_point_keeps_it_still() {
     let mut start = session();

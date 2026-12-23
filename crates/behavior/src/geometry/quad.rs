@@ -1050,33 +1050,53 @@ impl BoxState {
     /// With H and V skews set (degrees), keeping the scale, angle and reference point. `skew_v`
     /// is the V skew the box reads with now.
     ///
-    /// Leaning a distorted box can make another of its sides the longer one, which is then the side it is read from. So
-    /// the side that gets the skew is the one whose result reads the skew asked for: the side read now when that does,
-    /// else the one that comes nearest. Where the longer side changes, a few skews are read by no such box. The box is
-    /// only leaned, never scaled, so W or H read differently when another side of another length is read.
+    /// Leaning a distorted box leans the sides it is read from, so W, H and the angle stay and the skews read as typed.
+    /// The lean also moves the corner on neither of those sides, and where that makes another side the longer one, the
+    /// box would be read from that side instead. Then the corner is eased back towards where it makes the box a
+    /// parallelogram, as far as it takes for the box to be read from the same sides again: part of the distortion goes
+    /// where the typed skew cannot be read otherwise.
     fn skewed_about_pivot(&self, rect: Rect, skew_v: f64, to_h: f64, to_v: f64) -> Self {
         let (to_h, to_v) = (to_h.clamp(-SKEW_LIMIT, SKEW_LIMIT), to_v.clamp(-SKEW_LIMIT, SKEW_LIMIT));
-        let (bottom, right) = self.sides_read();
-        let skewed = |(bottom, right)| self.columns_of(rect, bottom, right).map_or(*self, |m| self.skewed_from(m, skew_v, to_h, to_v));
-        let first = skewed((bottom, right));
+        let sides = self.sides_read();
+        let Some(m) = self.columns_of(rect, sides.0, sides.1) else { return *self };
+        let leaned = self.skewed_from(m, skew_v, to_h, to_v);
         if self.is_parallelogram() {
-            return first;
+            return leaned;
         }
-        let angle = self.parts(rect, skew_v).angle;
-        let off = |s: &Self| {
-            let got = s.parts(rect, to_v);
-            let turned = (got.angle - angle + 180.0).rem_euclid(360.0) - 180.0;
-            (got.skew_h - to_h).abs().max(turned.abs())
-        };
-        let mut best = (first, off(&first));
-        for sides in [(bottom, !right), (!bottom, right), (!bottom, !right)] {
-            let other = skewed(sides);
-            let other_off = off(&other);
-            if other_off + 1e-6 < best.1 {
-                best = (other, other_off);
+        let read_as_before = |s: &Self| s.is_parallelogram() || s.sides_read() == sides;
+        if read_as_before(&leaned) {
+            return leaned;
+        }
+        // Eased all the way it is a parallelogram, which reads as before; leaned all the way it does not.
+        let (mut eased, mut beyond) = (0.0, 1.0);
+        for _ in 0..48 {
+            let mid = (eased + beyond) / 2.0;
+            if read_as_before(&leaned.eased(sides, mid)) {
+                eased = mid;
+            } else {
+                beyond = mid;
             }
         }
-        best.0
+        // Where only a box within rounding of a parallelogram is read as before, it is made one, so that its sides read
+        // exactly.
+        let eased = leaned.eased(sides, eased);
+        if eased.is_parallelogram() { leaned.eased(sides, 0.0) } else { eased }
+    }
+
+    /// The box with the corner on neither of the read `sides` (bottom, right) moved to `at` of the way from where it
+    /// makes a parallelogram (0) to where it is (1).
+    fn eased(&self, (bottom, right): (bool, bool), at: f64) -> Self {
+        let free = match (bottom, right) {
+            (false, false) => 2,
+            (true, false) => 1,
+            (false, true) => 3,
+            (true, true) => 0,
+        };
+        let q = &self.quad;
+        let flat = q[(free + 1) % 4] + (q[(free + 3) % 4] - q[(free + 2) % 4]);
+        let mut quad = self.quad;
+        quad[free] = flat + (q[free] - flat) * at;
+        BoxState { quad, pivot: self.pivot }
     }
 
     /// The box mapped so that the side pair with the columns `m` gets the H and V skews (degrees).
