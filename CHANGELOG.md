@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
+
+- A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
+  by `load`, `load_within`, `load_single`, `load_family` and `face_data`. A file or folder that was replaced by a link
+  after the scan listed it used to give the font the link led to, from any folder the app can read. Loads now give an
+  error, or the bytes read from inside the folder while a caller still holds them, and the scan leaves the file out.
+- `FaceInfo::open_file` opens a face's file through the same check, without waiting on a named pipe. An app that reads
+  font files itself calls it in place of opening `FaceInfo::path`.
+- A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
+  later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
@@ -24,6 +35,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
+
+- `DockConfig::flyout_float_button` (builder `flyout_float_button(on)`) shows the Float button in the header of an iconic
+  column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
+  as before craft-libs#7965. An app that wants the button turns the setting on.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
@@ -38,6 +55,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-automation: the agent link reads and writes its files off the UI thread
+
+- `AgentLink::sync` no longer reads or writes the token and connection files on the calling thread. A slow settings
+  folder used to stop the window for as long as each start, stop and check of the connection file took. The work runs
+  in order on one thread. The link asks the root window for a frame when a result changes something, and that frame's
+  sync returns `LinkUpdate::requests` or shows the problem. A stop still frees the port before `sync` returns.
+- Dropping the link finishes the file work that waits, so the connection file is gone when the app has closed. It waits
+  5 seconds at most for a folder that doesn't answer.
+- `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
+  A status line that changes while the page is open is announced to screen readers.
+- `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
+### craft-ui-contract: measuring keeps the focus of an app's own widget
+
+- An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
+  `measure_slot`, `LiveRoom` and `Pages` measure hidden content. A text field keeps its selection too. Before, the
+  hidden run drew the widget disabled and egui dropped its focus, for example in a resizable dialog whose least size
+  changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
+  the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
 
 ### craft-font-marks: the user's font library data, read only
 
@@ -431,6 +468,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+
+### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
+
+- On Windows it reads the integrity level from the process's access token. Before, it started `whoami` and waited for
+  it for up to 10 seconds, and answered `false` when that did not finish. An app can now call it on its UI thread.
+- `owner_only::TOOL_LIMIT`, the time limit of the tools the module ran, is removed: it runs none.
 
 ### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
 

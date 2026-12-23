@@ -49,6 +49,8 @@ struct Reported {
     contrast: AtomicU8,
     motion: AtomicU8,
     text_scale: AtomicU32,
+    /// The host reported that an X11 window's scale carries the text scale (testing only).
+    text_in_window: std::sync::atomic::AtomicBool,
     /// Raised on each change of a reported value.
     generation: AtomicU64,
 }
@@ -121,6 +123,30 @@ impl SystemReader {
     #[cfg(feature = "testing")]
     pub fn report_text_scale(&self, scale: Option<f32>) {
         self.reported.set_text_scale(scale.filter(|scale| scale.is_finite() && *scale > 0.0).map_or(0, f32::to_bits));
+    }
+
+    /// Takes whether an X11 window's scale carries the text scale, in place of the desktop's daemon; see
+    /// [`SystemReader::text_in_window`].
+    #[cfg(feature = "testing")]
+    pub fn report_text_in_window(&self, carried: bool) {
+        if self.reported.text_in_window.swap(carried, Ordering::AcqRel) != carried {
+            self.reported.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// On X11, whether the window's own scale already carries [`SystemReader::text_scale`], as the desktop's settings
+    /// daemon puts it there; see [`Watcher::text_in_window`]. The host applies it only to a window on X11.
+    pub fn text_in_window(&self) -> bool {
+        self.watcher.as_ref().is_some_and(Watcher::text_in_window) || self.reported.text_in_window.load(Ordering::Acquire)
+    }
+
+    /// Blocks until the desktop watcher's first answer is known, at most `timeout`; at once where no watcher runs.
+    /// A host calls it once before its first frame, so the first frame is drawn with the system's contrast, motion
+    /// and text scale rather than changing under the user a moment later. See [`Watcher::wait_first`].
+    pub fn wait_first(&self, timeout: std::time::Duration) {
+        if let Some(watcher) = &self.watcher {
+            watcher.wait_first(timeout);
+        }
     }
 
     /// Rises each time a preference [`SystemReader::read`] or [`SystemReader::text_scale`] answers
