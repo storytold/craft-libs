@@ -274,13 +274,9 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
 
     /// Keep whole panes where possible when regrouping for an n-up layout. The host supplies
     /// floating windows in back-to-front order and sets the arrangement after this succeeds.
-    /// Returns false without editing when the layout or current panes need the legacy path:
-    /// 3-up Horizontal and 3-up Stacked (not measured from split panes), custom splits, repeated
+    /// Returns false without editing when the current panes need the legacy path: custom splits, repeated
     /// documents, floating windows with tabs, several floating windows with several docked panes.
     pub fn split_into_in_pane_order(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool {
-        if matches!(arrangement, Arrangement::ThreeUpHorizontal | Arrangement::ThreeUpStacked) {
-            return false;
-        }
         let (Some(count), Some(active)) = (arrangement.group_count(0).filter(|count| *count > 1), active) else {
             return false;
         };

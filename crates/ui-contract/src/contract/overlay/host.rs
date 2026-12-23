@@ -8,14 +8,15 @@ use super::popups;
 use super::props::{Outside, Overlay, UnfocusedEscape};
 use crate::runtime::access::{self};
 use crate::runtime::egui::areas::{self, LayerSpec};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, MotionPolicy};
 use crate::runtime::focus::{self, FocusPolicy};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{self, Driver};
 use crate::runtime::overlay::{self, Backdrop, CloseReason, OpenEntry, Rank};
 use crate::runtime::windows::{self, LiftOpen, PopupOpen, PopupRoom, WindowSpec};
-use craft_behavior::{MotionKind, Playback};
+use craft_behavior::{MotionKind, MotionMode, Playback};
+use craft_host::target::Os;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 /// What the host reads for one layer.
@@ -179,9 +180,19 @@ fn area_id(id: Id) -> Id {
     sub(id, "area")
 }
 
+/// The motion policy a layer of `overlay` opens and closes by in the running viewport: `policy`, or no motion where the
+/// layer shows in a popup window of its own ([`host_in_popup`]) on Windows. A partly transparent window does not blend
+/// with the desktop there, so a fade would show the layer as a black box.
+pub(crate) fn layer_motion(ctx: &Context, overlay: &Overlay, policy: MotionPolicy) -> MotionPolicy {
+    let own_window = windows::os_of(ctx) == Os::Windows && !overlay.is_full_window() && windows::popup_room(ctx).is_some();
+    let mode = if own_window { MotionMode::Off } else { policy.mode };
+    MotionPolicy { mode, ..policy }
+}
+
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
 /// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
-/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]).
+/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal on Windows,
+/// above the palettes its window owns.
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
@@ -203,12 +214,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let min_width = overlay.least_width(anchor.width());
     // A container's layer is placed by the size its container measured for this pass, at least its least width, so
     // its shown size is already the one it is placed by. A toast or a tooltip is placed by the size it took last pass:
-    // for such a layer that owns its memory, the layout memory entry under `size_id` marks that read, so a change of
-    // the shown size asks for the discard pass that places the layer by it, under the rule every measured size
-    // follows: no ask when the size also changed in the previous frame. A popup's layer, whose memory its opener owns,
-    // asks none: it opens from its opener's queued request, which a discard pass would replay.
+    // for a tooltip, or another such layer that owns its memory, the layout memory entry under `size_id` marks that
+    // read, so a change of the shown size asks for the discard pass that places the layer by it, under the rule every
+    // measured size follows: no ask when the size also changed in the previous frame. A popup's layer, whose memory its
+    // opener owns, asks none: it opens from its opener's queued request, which a discard pass would replay.
     let size_id = sub(layer.id, "layer_size");
-    let sized = layer.owner == layer.id && layer.size.is_none();
+    let sized = layer.size.is_none() && (layer.owner == layer.id || overlay.rank == Rank::Tooltip);
     if sized {
         let _ = layout_memory::read(ctx, size_id);
     }
@@ -282,7 +293,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if overlay.rank.is_modal() && appears {
         overlay::close_popups_under_modal(ctx, layer.id);
     }
-    let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip);
+    // A modal that fills its window or stays inside a region of it is shown only there.
+    let lifts_modal = overlay.rank.is_modal() && !overlay.is_full_window() && layer.region.is_none() && windows::lifts_modals(ctx);
+    let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip) || lifts_modal;
     if liftable {
         windows::begin_liftable(ctx, layer.id);
     }
@@ -344,6 +357,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if sized {
         layout_memory::record(ctx, size_id, shown.rect.size());
     }
+    if let Some(nudge) = &nudge {
+        // Before the lift copies the layer's paint, so the window above the palettes flashes too.
+        nudge.flash(ctx, &shown, layer.env);
+    }
     if liftable {
         windows::lift_layer(
             ctx,
@@ -354,6 +371,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 opacity: layer.fade * overlay.opacity,
                 fading: layer.fade < 1.0,
                 tooltip: overlay.rank == Rank::Tooltip,
+                modal: lifts_modal,
                 takes_pointer: spec.interactable,
             },
         );
@@ -370,6 +388,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.cover = cover;
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
+    entry.liftable = liftable;
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.asks = overlay.dismiss.outside == Outside::Ask;
@@ -386,7 +405,6 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // `dismissal` above records the press beside the layer (`dismissal.rs`, `note_pressed_outside`), so the nudge
         // starts after it and moves the layer from the next pass on.
         nudge.start_on_press(ctx, layer);
-        nudge.flash(ctx, &shown, layer.env);
     }
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);
