@@ -350,6 +350,27 @@ fn each_hosted_form_opens_on_the_host_and_escape_reaches_the_app() {
     opens_and_cancels(|_| about(), "About PhotoCraft", DialogResult::Ok(()));
 }
 
+/// A modeless About (L-194, as production's plain window) leaves the app behind it in the access view, where an agent
+/// still finds its controls; the default About is modal and hides them.
+#[trial]
+fn a_modeless_about_leaves_the_app_behind_it_in_the_access_view() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    for modeless in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            Button::new("Behind").show(ui);
+            shown.borrow_mut().run(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        host.borrow_mut().open(if modeless { about().modeless() } else { about() });
+        fixture.idle(10);
+        assert!(fixture.by_label("About PhotoCraft").is_some(), "the About shows (modeless {modeless})");
+        assert_eq!(fixture.by_label("Behind").is_some(), modeless, "the app behind is in the access view only under a modeless About");
+    }
+}
+
 #[trial]
 fn hosted_forms_answer_ok_with_their_values() {
     let host = Rc::new(RefCell::new(DialogHost::new()));

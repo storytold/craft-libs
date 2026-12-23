@@ -71,6 +71,25 @@ fn a_number_field_with_no_number_has_no_numeric_value() {
     }
 }
 
+/// An idle readout paints its own text, including any units supplied through the formatter.
+#[trial]
+fn a_readout_reports_its_formatted_value_alongside_the_number() {
+    use craft_ui::text::{NumberFace, NumberField};
+
+    let field = Rc::new(Cell::new(egui::Id::NULL));
+    let seen = field.clone();
+    let offset = 15.8;
+    let reading = |value: f64| format!("{value:+.1} ms");
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Offset", Bind::given(Some(offset))).face(NumberFace::Readout).format(reading).show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let numeric = fixture.tree().numeric(field.get()).expect("the offset is adjustable");
+    assert_eq!(numeric.value, Some(offset));
+    assert_eq!(numeric.text, Some(reading(offset)));
+}
+
 /// Display clamping bounds finite values without turning a blank non-finite value into a range endpoint.
 #[trial]
 fn display_clamping_keeps_nonfinite_values_blank_and_bounds_finite_values() {

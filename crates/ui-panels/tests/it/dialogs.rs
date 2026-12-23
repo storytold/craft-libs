@@ -2,6 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
+use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
@@ -12,7 +13,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
 use craft_ui::runtime::env::{Direction, Label};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
@@ -1253,6 +1254,31 @@ fn undo_with_nothing_to_undo(modal: bool) -> Vec<String> {
 fn an_undo_a_dialogs_field_leaves_runs_no_command_under_the_dialog() {
     assert_eq!(undo_with_nothing_to_undo(false), [EditCommands::Undo.id()], "in the window, the field's leftover Undo is the app's");
     assert!(undo_with_nothing_to_undo(true).is_empty(), "under the dialog it reaches no command");
+}
+
+/// A Select All with the focus in a modeless tool window reaches the instance inside the window that declares it (an
+/// editor window's own Select All), not the document behind the window.
+#[trial]
+fn a_modeless_windows_own_instance_takes_select_all_from_its_focus() {
+    let taken = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&taken);
+    let mut fixture = Fixture::new(move |ui| {
+        Dialog::new("Editor").modeless().show(ui, |ui, body| {
+            body.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, _)) = body.take_command::<EditCommands>() {
+                if matches!(command, EditCommands::SelectAll) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+            Button::new("Play").show(ui);
+        });
+    });
+    fixture.settle();
+    let play = fixture.by_label("Play").expect("the button shows");
+    fixture.click(&play).settle();
+    take_output(fixture.ctx());
+    fixture.key(egui::Key::A, Modifiers::COMMAND).settle();
+    assert_eq!(taken.get(), 1, "the window's own instance takes the Select All");
 }
 
 /// A prompt can carry an icon beside its message and a muted note under it: the message starts after the icon, the
@@ -2710,6 +2736,46 @@ fn a_held_save_keeps_the_question_open_with_its_answers_off_until_the_app_answer
     let dont_save = reply(&fixture, |words| &words.unsaved_dont_save);
     fixture.click(&dont_save).idle(4);
     assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Don't Save answers at once on a held question");
+}
+
+/// An app's own egui text field in a modeless resizable dialog keeps the focus and takes the typing in a frame that
+/// measures the body again, here because the least size the dialog may be resized to changes for that frame.
+#[trial]
+fn an_app_field_keeps_its_focus_while_the_dialog_measures_its_body() {
+    const LEAST: f32 = 384.0;
+    let least = Rc::new(Cell::new(LEAST));
+    let text = Rc::new(RefCell::new(String::new()));
+    let field = Rc::new(Cell::new(None));
+    let measures = Rc::new(Cell::new(0_usize));
+    let (width, typed, shown, runs) = (Rc::clone(&least), Rc::clone(&text), Rc::clone(&field), Rc::clone(&measures));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let min = vec2(width.get(), 0.0);
+        Dialog::new("Tool options").opened(Bind::bound(&mut open)).modeless().resizable(true).overlay(|overlay| overlay.min_size(min)).show(
+            ui,
+            |ui, _| {
+                let response = ui.add(egui::TextEdit::singleline(&mut *typed.borrow_mut()));
+                if ui.is_sizing_pass() {
+                    runs.set(runs.get() + 1);
+                } else {
+                    shown.set(Some((response.id, response.rect)));
+                }
+            },
+        );
+    });
+    fixture.settle();
+    let Some((id, rect)) = field.get() else { panic!("the body shows the app's field") };
+    fixture.click_at(rect.center()).settle();
+    assert_eq!(fixture.focused(), Some(id), "the click focuses the field");
+    for (now, key) in [(LEAST + 1.0, "a"), (LEAST, "b")] {
+        measures.set(0);
+        least.set(now);
+        fixture.frame(vec![egui::Event::Text(key.into())]);
+        assert!(measures.get() > 0, "the frame measures the body again");
+        assert_eq!(fixture.focused(), Some(id), "the measuring run leaves the field its focus");
+    }
+    fixture.settle();
+    assert_eq!(*text.borrow(), "ab", "the field takes each key once, in the run that shows it");
 }
 
 /// Escape closes a modeless dialog with a footer while the focus is in it; with the focus on a control outside, the

@@ -56,6 +56,11 @@ pub struct ListRowStyle {
     pub(super) toggle_box: StyleColor,
     /// The inside of that box: `surface.sunken`, a little darker than the row.
     pub(super) toggle_box_fill: StyleColor,
+    /// The dash inside an enabled lamp toggle when off.
+    pub(super) lamp_mark: StyleColor,
+    /// The ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)): `accent.text`, as every
+    /// time value reads.
+    pub(super) time: StyleColor,
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
     /// The rule of a separator row and its room, as a menu's separator has.
@@ -155,14 +160,17 @@ pub enum ChosenOption {
     /// `accent.fill` with `text.on_accent_fill`, apart from a list's selected rows, and no mark column: the fill alone
     /// marks the chosen row. FilmCraft's.
     Accent,
+    /// No fill: every option shows a radio mark, the chosen one's filled (●) and the others' empty (○), so the list
+    /// reads as the one choice it is. LoopCraft's.
+    Radio,
 }
 
 impl ChosenOption {
     /// The fill and the ink of a chosen option: a list's chosen row, a filled tab, the current row of a filled value
-    /// menu.
+    /// menu. Under [`ChosenOption::Radio`] a list's option shows its mark instead, and the rest take the selection's.
     pub fn fill_and_ink(self, colors: &craft_theme::ColorTokens) -> (Rgba, Rgba) {
         match self {
-            ChosenOption::Selected => (colors.state.selected, colors.text.on_selected),
+            ChosenOption::Selected | ChosenOption::Radio => (colors.state.selected, colors.text.on_selected),
             ChosenOption::Accent => (colors.accent.fill, colors.text.on_accent_fill),
         }
     }
@@ -214,6 +222,7 @@ impl std::hash::Hash for TreeIndent {
 #[derive(Clone, Copy)]
 pub(super) struct FillKey {
     pub(super) striped: bool,
+    pub(super) surface: Option<crate::style::SurfaceKind>,
     pub(super) layer: bool,
     pub(super) form: RowForm,
 }
@@ -224,7 +233,11 @@ pub(super) struct FillKey {
 pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     let state = &cx.tokens.color.state;
     let clear = Rgba::TRANSPARENT;
-    let rest = if key.striped { state.stripe } else { clear };
+    let rest = match key.surface {
+        Some(kind) if cx.contrast() == Contrast::Standard => Rgba::from(cx.surface(kind).fill),
+        _ if key.striped => state.stripe,
+        _ => clear,
+    };
     // A host's tint (`HoverTint`) stands in for the theme's hover token on the scope it set it on; `None` keeps the token.
     let hover = match cx.env::<HoverTint>().0 {
         Some(tint) => Rgba(tint.0.to_array()),
@@ -254,7 +267,8 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     }
     let chosen = cx.env::<ChosenOption>();
     if key.form == RowForm::Option {
-        let (on, _) = chosen.fill_and_ink(&cx.tokens.color);
+        // A radio list's chosen row shows its mark alone, on the rest fill.
+        let on = if chosen == ChosenOption::Radio { rest } else { chosen.fill_and_ink(&cx.tokens.color).0 };
         fill = fill.on(States::new(c(on), c(on), c(on), c(on)));
     }
     for rule in flag_rules(key.form, cx.env::<CommandHighlight>(), chosen) {
@@ -328,11 +342,14 @@ fn flag_rules(form: RowForm, highlight: CommandHighlight, chosen: ChosenOption) 
             return vec![emphasized, lead];
         }
         RowForm::Option => {
+            let lead = FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: RuleInk::Base };
             let chosen = match chosen {
                 ChosenOption::Selected => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Selected, ink: RuleInk::OnSelected },
                 ChosenOption::Accent => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Accent, ink: RuleInk::OnAccentFill },
+                // The mark shows the choice: the chosen row is a row like the others, lit as they are when it leads.
+                ChosenOption::Radio => return vec![lead],
             };
-            return vec![chosen, FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: RuleInk::Base }];
+            return vec![chosen, lead];
         }
         RowForm::List => {}
     }
@@ -365,7 +382,7 @@ pub trait RowStyleCx {
 
 impl RowStyleCx for StyleCx<'_> {
     fn command_row_surface(&self) -> Stateful<StyleColor> {
-        fill_of(self, FillKey { striped: false, layer: false, form: RowForm::Command })
+        fill_of(self, FillKey { striped: false, surface: None, layer: false, form: RowForm::Command })
     }
 
     fn command_row_look(&self) -> SurfaceLook {
@@ -403,8 +420,11 @@ pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> S
     let on_selected = cx.color(cx.tokens.color.text.on_selected);
     let on_fill = cx.color(cx.tokens.color.text.on_accent_fill);
     let disabled = cx.color(cx.tokens.color.text.disabled);
-    let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled)).on(States::new(on_selected, on_selected, on_selected, disabled));
-    for rule in flag_rules(form, cx.env::<CommandHighlight>(), cx.env::<ChosenOption>()) {
+    let chosen = cx.env::<ChosenOption>();
+    // A radio list's chosen option sits on the rest fill, so it keeps the base ink.
+    let on = if form == RowForm::Option && chosen == ChosenOption::Radio { base } else { on_selected };
+    let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled)).on(States::new(on, on, on, disabled));
+    for rule in flag_rules(form, cx.env::<CommandHighlight>(), chosen) {
         ink = ink.when(
             rule.flags,
             match rule.ink {

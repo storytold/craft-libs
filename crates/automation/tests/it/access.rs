@@ -436,6 +436,53 @@ fn a_click_by_key_reaches_a_disabled_widget_which_refuses_it() {
     click(&json!({"label": "Archive"})).expect_err("a click by label is refused");
 }
 
+/// A click by key on a button a scrolling stack's view clips asks the stack to scroll it into view first and then
+/// presses it, as a user scrolls to a control before clicking it: the button ends inside the view and is pressed once.
+/// A key the tree does not have stays an error and queues nothing.
+#[trial]
+fn a_click_by_key_on_a_clipped_node_scrolls_it_into_view_first() {
+    use craft_ui::contract::Scroll;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::testing::layout::Block;
+
+    let (presses, view) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(egui::Rect::NOTHING)));
+    let (counted, seen) = (presses.clone(), view.clone());
+    let mut fx = Fixture::new(move |ui| {
+        Stack::new().fill_width().room_height(100.0).show(ui, |ui, _| {
+            Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                if !ui.is_sizing_pass() {
+                    seen.set(cx.rect);
+                }
+                Block::new(egui::Vec2::new(100.0, 300.0)).show(ui);
+                if Button::new("Far").automation_key("far").show(ui).clicked() {
+                    counted.set(counted.get() + 1);
+                }
+            });
+        });
+    });
+    fx.room(egui::Vec2::new(300.0, 200.0));
+    let (host, ctx) = (WindowHost::of(fx.ctx()), fx.ctx().clone());
+    host.keep_access_tree();
+    fx.settle();
+    let none = |_: usize, _: Pos2| None;
+    let far = |host: &WindowHost| {
+        let tree = host.access_tree_view(ViewportId::ROOT).expect("the kept tree");
+        let key = resolve(&tree, &NodeTarget::Key("far".into()), Declared::Click).expect("the button is in the tree");
+        tree.bounds_of(key).expect("the button's bounds")
+    };
+    let shows = |view: egui::Rect, rect: egui::Rect| rect.height() > 1.0 && view.expand(0.5).contains_rect(rect);
+    assert!(!shows(view.get(), far(&host)), "the button starts clipped: {:?} in {:?}", far(&host), view.get());
+
+    input_method("ui.click", &json!({"id": "far"}), &host, ViewportId::ROOT, &none).expect("an input method").expect("the key names the button");
+    fx.run_injected().settle();
+    assert!(shows(view.get(), far(&host)), "the click scrolled the button into view: {:?} in {:?}", far(&host), view.get());
+    assert_eq!(presses.get(), 1, "and then pressed it once");
+
+    let missing = input_method("ui.click", &json!({"id": "nowhere"}), &host, ViewportId::ROOT, &none).expect("an input method");
+    assert!(missing.is_err(), "a key not in the tree is refused: {missing:?}");
+    assert!(host.injected_idle() && hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the refusal queued nothing");
+}
+
 /// A part declared with `SubNode::automation_key` is keyed `<owner key>.<part>` once the owner has a key (a segment
 /// of a keyed `Segmented`, its entry keyed `ok`), and a click by that key resolves to the part; the same part under an
 /// owner with no key reports no key at all.

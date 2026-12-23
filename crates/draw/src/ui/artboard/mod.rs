@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 mod background;
 pub(crate) mod bar;
+#[cfg(test)]
+pub(crate) mod label_hit_area_tests;
 pub(crate) mod overlay;
 pub(crate) mod properties;
 #[cfg(test)]
