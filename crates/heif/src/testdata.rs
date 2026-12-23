@@ -59,6 +59,9 @@ pub struct Spec<'a> {
     pub thumbnail_tile_repeats: u8,
     /// When nonzero, a VPS of this many bytes in every `hvcC`, before the real one that replaces it.
     pub hvcc_padding: u16,
+    /// Items (by ID) that list the file's last property of this type so many times more, before
+    /// their own properties.
+    pub relisted: Vec<(u16, &'static [u8; 4], usize)>,
 }
 
 impl<'a> Spec<'a> {
@@ -77,6 +80,7 @@ impl<'a> Spec<'a> {
             alpha_tile_repeats: 0,
             thumbnail_tile_repeats: 0,
             hvcc_padding: 0,
+            relisted: Vec::new(),
         }
     }
 }
@@ -616,6 +620,13 @@ pub fn build(spec: &Spec<'_>) -> Vec<u8> {
         let id = f.add(b"grid", g, Vec::new());
         f.refs.push((b"dimg", id, vec![tile; usize::from(n) * usize::from(n)]));
         f.refs.push((b"thmb", id, vec![primary]));
+    }
+    for &(id, kind, times) in &spec.relisted {
+        // A box's type follows its size.
+        let last = f.props.iter().rposition(|b| b.get(4..8) == Some(kind.as_slice()));
+        if let (Some(at), Some(it)) = (last, f.items.iter_mut().find(|i| i.id == id)) {
+            it.props.splice(0..0, std::iter::repeat_n((at as u8 + 1, false), times));
+        }
     }
     f.write(primary)
 }

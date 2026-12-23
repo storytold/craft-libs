@@ -251,13 +251,14 @@ fn a_configuration_counts_for_what_is_read_of_it() {
     let blob = vec![0; 60_000];
     let counted = |nal_type, nals: Vec<&[u8]>| {
         let mut p = ctx.props(ctx.meta.primary).unwrap();
-        let mut configs = crate::Configurations { limit: usize::MAX, ..Default::default() };
+        let budget = crate::ReadBudget { limit: usize::MAX, ..Default::default() };
+        let mut configs = crate::Configurations { budget, ..Default::default() };
         configs.of_item(&p).unwrap();
-        assert_eq!(configs.bytes, 0, "a real configuration is within the allowance");
+        assert_eq!(configs.budget.bytes, 0, "a real configuration is within the allowance");
         p.hvcc.as_mut().unwrap().arrays.insert(0, NalArray { completeness: false, nal_type, nals });
         // A refused configuration has been counted too.
         let _ = configs.of_item(&p);
-        configs.bytes
+        configs.budget.bytes
     };
     const PREFIX_SEI: u8 = 39;
     assert_eq!(counted(PREFIX_SEI, vec![&blob]), 0);
@@ -267,62 +268,153 @@ fn a_configuration_counts_for_what_is_read_of_it() {
 
 /// Each image has the whole limit, and all of them together have a multiple of it.
 #[test]
-fn images_have_a_configuration_limit_of_their_own_and_one_together() {
-    let mut configs = crate::Configurations { limit: 100, ..Default::default() };
+fn images_have_a_read_limit_of_their_own_and_one_together() {
+    let mut budget = crate::ReadBudget { limit: 100, ..Default::default() };
     for _ in 0..crate::MAX_THUMBNAIL_READS {
-        assert!(configs.next_image());
-        assert_eq!(configs.bytes, 0);
-        configs.bytes = 100;
+        assert!(budget.next_image());
+        assert_eq!(budget.bytes, 0);
+        assert!(budget.count(crate::ITEM_ALLOWANCE + 100));
     }
-    assert!(configs.next_image(), "exactly the limit of them all");
-    configs.bytes = 1;
-    assert!(!configs.next_image());
+    assert!(budget.next_image(), "exactly the limit of them all");
+    assert!(budget.count(crate::ITEM_ALLOWANCE), "what an item may hold without counting");
+    assert!(budget.count(crate::ITEM_ALLOWANCE + 1));
+    assert!(!budget.count(crate::ITEM_ALLOWANCE + 100), "one over the image's own limit");
+    assert!(!budget.next_image());
 }
 
-/// heic-rs parses every `hvcC` an item lists and keeps the last one: the others may only be small.
+fn is_property_limit<T: std::fmt::Debug>(r: &Result<T, Error>) -> bool {
+    matches!(r, Err(Error::Limit(m)) if m.contains("properties that the image's items list"))
+}
+
+/// heic-rs parses every `hvcC` an item lists and keeps the last one: the others may hold no more than
+/// the file. Those of an item that isn't read don't count.
 #[test]
-fn configurations_that_another_replaces_have_an_allowance() {
-    let props = || vec![FULL_601, Prop::Irot(0), Prop::Imir(0)];
-    // The primary picture lists `hvcC`, `ispe` and those three; `more` of the four become its `hvcC`.
-    let with = |hvcc_padding, more: usize| {
-        let mut bytes = build(&Spec { props: props(), hvcc_padding, ..Spec::new(32, 32, &grey) });
-        let entry = bytes.windows(4).position(|w| w == b"ipma").unwrap() + 4 + 4 + 4;
-        assert_eq!(bytes[entry..entry + 3], [0, 1, 5], "item 1 and its five properties");
-        let hvcc = bytes[entry + 3];
-        bytes[entry + 8 - more..entry + 8].fill(hvcc);
-        bytes
-    };
-    assert!(decode(&with(60_000, 0), &Options::default()).is_ok(), "the only one may be large");
-    assert!(decode(&with(0, 3), &Options::default()).is_ok(), "a few of the size real ones have");
-    let bytes = with(60_000, 1);
-    for r in
-        [probe(&bytes).map(|_| ()), decode(&bytes, &Options::default()).map(|_| ()), decode_thumbnail(&bytes, 1, &Options::default()).map(|_| ())]
-    {
-        assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("hvcC properties")), "{r:?}");
+fn configurations_that_another_replaces_are_held_to_the_files_size() {
+    // Two pictures, each with a configuration of its own. Item 1 is the primary one.
+    let with = |item, times| build(&Spec { stereo: true, hvcc_padding: 60_000, relisted: vec![(item, b"hvcC", times)], ..Spec::new(32, 32, &grey) });
+    for (item, times) in [(1, 0), (1, 1), (2, 3)] {
+        let bytes = with(item, times);
+        assert!(probe(&bytes).is_ok(), "item {item} lists {times} more");
+        assert!(decode(&bytes, &Options::default()).is_ok(), "item {item} lists {times} more");
     }
+    let bytes = with(1, 3);
+    let (probed, decoded) = (probe(&bytes), decode(&bytes, &Options::default()));
+    assert!(is_property_limit(&probed), "{probed:?}");
+    assert!(is_property_limit(&decoded), "{:?}", decoded.err());
+    assert_eq!(decode_thumbnail(&bytes, 1, &Options::default()), Ok(None), "the primary picture isn't read");
 }
 
-/// heic-rs reads an auxiliary image's properties for every `auxl` reference to the primary image.
+/// heic-rs reads an auxiliary image's properties for every `auxl` reference to the primary image, up
+/// to the first alpha image.
 #[test]
 fn repeated_references_from_an_auxiliary_image_are_held_to_the_files_size() {
     use heic_rs::meta::iref::RefKind;
-    let alpha = |x: u32, _: u32| (x * 4) as u16;
-    let with = |hvcc_padding, listed: usize, more: usize| {
-        let bytes = build(&Spec { alpha: Some(&alpha), hvcc_padding, ..Spec::new(32, 32, &grey) });
+    const ALPHA: &str = "urn:mpeg:hevc:2015:auxid:1";
+    const DEPTH: &str = "urn:mpeg:hevc:2015:auxid:2";
+    let with = |urn, hvcc_padding, listed: usize, more: usize| {
+        let bytes = build(&Spec { ignored_aux: vec![urn], hvcc_padding, ..Spec::new(32, 32, &grey) });
         let mut ctx = heic_rs::context::Context::open(&bytes).unwrap();
         let auxl = ctx.meta.refs.iter().find(|r| r.kind == RefKind::Auxl).unwrap().clone();
-        // The `auxC` is the alpha's last property; `listed` more of it.
+        // The `auxC` is the image's last property; `listed` more of it.
         let list = &mut ctx.meta.props.assoc.iter_mut().find(|(id, _)| *id == auxl.from).unwrap().1;
         let auxc = *list.last().unwrap();
         list.extend(vec![auxc; listed]);
         ctx.meta.refs.extend(vec![auxl; more]);
-        crate::check_repeated_properties(&ctx)
+        crate::PropertyReads::within(&ctx).alpha_search(ctx.meta.primary)
     };
-    assert_eq!(with(60_000, 0, 0), Ok(()));
-    assert_eq!(with(0, 0, 1000), Ok(()), "properties within the allowance");
-    for r in [with(60_000, 0, 3), with(0, 300, 3)] {
-        assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("auxiliary images list")), "{r:?}");
+    assert_eq!(with(DEPTH, 60_000, 0, 0), Ok(()));
+    assert_eq!(with(DEPTH, 0, 0, 1000), Ok(()), "properties within the allowance");
+    for r in [with(DEPTH, 60_000, 0, 3), with(DEPTH, 0, 300, 3)] {
+        assert!(is_property_limit(&r), "{r:?}");
     }
+    assert_eq!(with(ALPHA, 60_000, 0, 3), Ok(()), "the first reference ends the search");
+}
+
+/// A URN that is most of the file it is in.
+fn long_urn() -> &'static str {
+    "x".repeat(20_000).leak()
+}
+
+/// heic-rs goes over the string of an `auxC` for every item that lists it: an image's items together
+/// may go over no more than the file. Those of an item that isn't read don't count.
+#[test]
+fn strings_that_items_share_are_held_to_the_files_size() {
+    let alpha = |x: u32, _: u32| (x * 4) as u16;
+    // Items 1 to 4 are the picture's tiles and 5 its grid, 6 to 10 the same of the alpha and 11 to 15
+    // of an image that is ignored, whose `auxC` is the long one. 16 is the thumbnail.
+    let with = |items: &[u16], times| {
+        let relisted = items.iter().map(|&id| (id, b"auxC", times)).collect();
+        build(&Spec { alpha: Some(&alpha), ignored_aux: vec![long_urn()], thumbnail: Some(&grey), relisted, ..Spec::new(64, 64, &grey) })
+    };
+    let thumbnail = |bytes: &[u8]| decode_thumbnail(bytes, 1, &Options::default()).map(|t| t.map(|t| t.width));
+    for (items, times) in [(&[1][..], 1), (&[6], 1), (&[11, 12, 13, 14, 15], 5), (&[16], 5)] {
+        let bytes = with(items, times);
+        assert!(probe(&bytes).is_ok_and(|i| i.has_alpha), "items {items:?}");
+        assert!(decode(&bytes, &Options::default()).is_ok_and(|d| d.has_alpha), "items {items:?}");
+    }
+    for (items, times) in [(&[1, 2, 3, 4][..], 1), (&[5], 5), (&[6, 7, 8, 9], 1), (&[10], 5)] {
+        let bytes = with(items, times);
+        let (probed, decoded) = (probe(&bytes), decode(&bytes, &Options::default()));
+        assert!(is_property_limit(&probed), "items {items:?}: {probed:?}");
+        assert!(is_property_limit(&decoded), "items {items:?}: {:?}", decoded.err());
+        assert_eq!(thumbnail(&bytes), Ok(Some(32)), "items {items:?}");
+    }
+    assert_eq!(thumbnail(&with(&[16], 1)), Ok(Some(32)));
+    assert_eq!(thumbnail(&with(&[16], 5)), Ok(None));
+}
+
+/// A thumbnail whose own properties or whose tiles' are over the limit gives way to the one after it,
+/// and the primary image's profile is left out when reading it takes too much.
+#[test]
+fn a_thumbnail_over_the_property_limit_is_not_a_candidate() {
+    // Items 1 to 8 are the picture's tiles and 9 its grid, 10 to 18 the same of the ignored image, 19
+    // and 20 the first thumbnail's tiles and 21 its grid, 22 and 23 the second one's tile and grid.
+    let with = |relisted| {
+        build(&Spec {
+            props: vec![Prop::Icc(vec![7; 100])],
+            ignored_aux: vec![long_urn()],
+            thumbnail: Some(&grey),
+            thumbnail_tile_repeats: 3,
+            relisted,
+            ..Spec::new(128, 64, &grey)
+        })
+    };
+    let thumbnail = |relisted| decode_thumbnail(&with(relisted), 1, &Options::default()).map(|t| t.map(|t| (t.width, t.icc.is_some())));
+    assert_eq!(thumbnail(vec![]), Ok(Some((64, true))));
+    // However far it is over the limit: it isn't read, so it takes nothing from the next one.
+    for times in [5, 250] {
+        assert_eq!(thumbnail(vec![(21, b"auxC", times)]), Ok(Some((96, true))), "{times} more");
+    }
+    assert_eq!(thumbnail(vec![(19, b"auxC", 2), (20, b"auxC", 2)]), Ok(Some((96, true))));
+    assert_eq!(thumbnail(vec![(21, b"auxC", 5), (22, b"auxC", 5)]), Ok(None));
+    // The second thumbnail has no profile of its own.
+    assert_eq!(thumbnail(vec![(21, b"auxC", 5), (9, b"auxC", 5)]), Ok(Some((96, false))));
+}
+
+/// Of the properties an item lists, only what heic-rs goes over counts, and the header of each.
+#[test]
+fn a_property_counts_for_what_is_read_of_it() {
+    let bytes = build(&Spec::new(32, 32, &grey));
+    let counted = |boxtype: &[u8; 4], payload: &[u8]| {
+        let mut ctx = heic_rs::context::Context::open(&bytes).unwrap();
+        let primary = ctx.meta.primary;
+        ctx.meta.props.boxes.push(heic_rs::boxes::BoxHeader { boxtype: *boxtype, payload, uuid: None, offset: 0 });
+        let listed = heic_rs::meta::iprp::Association { index: ctx.meta.props.boxes.len() as u16, essential: false };
+        ctx.meta.props.assoc.iter_mut().find(|(id, _)| *id == primary).unwrap().1.extend([listed; 1000]);
+        let mut reads = crate::PropertyReads::within(&ctx);
+        reads.budget.limit = usize::MAX;
+        reads.item(primary).unwrap();
+        reads.budget.bytes
+    };
+    let blob = [b'x'; 5000];
+    let headers = counted(b"free", &blob);
+    assert!(headers > 0, "a thousand of them are over the allowance");
+    assert_eq!(counted(b"colr", &blob), headers);
+    assert_eq!(counted(b"auxC", &[&[0, 0, 0, 0, 0][..], &blob].concat()), headers, "nothing after the string is read");
+    assert_eq!(counted(b"auxC", &[0; 3]), headers, "cut short");
+    assert_eq!(counted(b"auxC", &[&[0; 4][..], &blob].concat()), headers + 1000 * blob.len(), "a string without its end");
+    let pixi = counted(b"pixi", &blob);
+    assert!(pixi > headers + 1000 * 255 && pixi < headers + 1000 * 300, "{pixi}: a byte tells how many depths follow");
 }
 
 /// Every tile that a grid names is looked up in the whole list of references.
@@ -342,6 +434,17 @@ fn references_that_take_too_long_to_look_up_are_refused() {
     assert_eq!(with(4, 10_000), Ok(()), "many references");
     let r = with(60_000, 10_000);
     assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("to look them up")), "{r:?}");
+    // As many items with properties or with a location take as long.
+    let mut ctx = heic_rs::context::Context::open(&bytes).unwrap();
+    ctx.meta.refs.iter_mut().find(|r| r.kind == RefKind::Dimg).unwrap().to = vec![1; 60_000];
+    let mut located = ctx.clone();
+    let location = located.meta.locations[0].clone();
+    located.meta.locations.extend(vec![location; 10_000]);
+    ctx.meta.props.assoc.extend((100..10_100).map(|id| (id, Vec::new())));
+    for ctx in [&located, &ctx] {
+        let r = crate::check_lookups(ctx);
+        assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("to look them up")), "{r:?}");
+    }
     // The same in a file: the box of references gets more of its own.
     let mut bytes = build(&Spec::new(64, 64, &grey));
     let at = bytes.windows(4).position(|w| w == b"iref").unwrap() - 4;

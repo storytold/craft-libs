@@ -1334,9 +1334,9 @@ Breaking (migrate as shown):
   of its own. The coded data of an AVIF grid's distinct tiles may add up to four times the file.
 - The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
   image's already could. So may the `hvcC` parameter sets of the distinct tiles of any HEIF grid, not counting 4096
-  bytes of each tile's, and the properties that are read for each reference from an auxiliary image to the main one. An
-  item that lists several `hvcC` properties is refused when those before the last hold over 4096 bytes, and a file whose
-  references would take over 268 million steps to look up is refused too.
+  bytes of each tile's, and what is read of the other properties of an image's items: the strings of `auxC`, `hvcC`
+  properties that a later one replaces, and all of them again for each reference from an auxiliary image. Items that
+  aren't read don't count. A file whose references would take over 268 million steps to look up is refused.
   `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest that are large enough.
 
 ### craft-ui-contract: UTF-16 text insertion budgets
