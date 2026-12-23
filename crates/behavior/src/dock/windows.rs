@@ -98,7 +98,8 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
 
     /// How many panes each column of the document area shows, left to right, once panes of the arrangement closed
     /// ([`close_empty_panes`](Self::close_empty_panes)): the docked groups then stand column by column. Empty while
-    /// the arrangement's own cells show. A saved list with a 0 entry, or whose total is not the docked count, is
+    /// the arrangement's own cells show, and once a close leaves fewer than two docked groups, where one pane fills
+    /// the area. A saved list with a 0 entry, or whose total is not the docked count, is
     /// not a column list: it counts as empty.
     pub fn columns(&self) -> &[usize] {
         let total = self.columns.iter().try_fold(0usize, |total, &panes| if panes == 0 { None } else { total.checked_add(panes) });
@@ -122,7 +123,8 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
     }
 
     /// Closes the docked groups that hold no document. The panes left keep their column and their order in it, a
-    /// column with no pane left goes, and the arrangement stays ([`columns`](Self::columns) tells the new cells).
+    /// column with no pane left goes, and the arrangement stays ([`columns`](Self::columns) tells the new cells; it
+    /// is empty when fewer than two panes are left).
     pub fn close_empty_panes(&mut self) {
         if self.docked.iter().all(|group| !group.documents.is_empty()) {
             return;

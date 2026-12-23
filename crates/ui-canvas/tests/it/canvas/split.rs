@@ -3,7 +3,7 @@
 
 use craft_behavior::dock::{DocumentGroup, DocumentWindows};
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CancelReason, CanvasView, PartKey, PointerButton};
+use craft_behavior::{CancelReason, CanvasView, EditEvent, GesturePhase, PartKey, PointerButton};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
     Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
@@ -586,6 +586,38 @@ fn each_column_has_row_dividers_of_its_own() {
     drag_divider(&mut fixture, 3, Vec2::new(0.0, 40.0));
     assert!(near(rect_of(&fixture, PANE, 0).height(), left.height()), "the first column keeps its rows");
     assert!(rect_of(&fixture, PANE, 3).height() > right.height() + 1.0, "the last column's row line moved");
+}
+
+/// A close that takes away the divider under a drag ends the drag's gesture, though the bound lines did not change.
+#[trial]
+fn a_drag_whose_divider_closes_away_is_cancelled() {
+    let columns = Rc::new(Cell::new(3));
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let body = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, seen, laid) = (columns.clone(), phases.clone(), body.clone());
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::ThreeUpVertical, Bind::bound(&mut at))
+            .count(shown.get())
+            .columns(vec![1; shown.get()])
+            .show(ui, |_, _| ());
+        seen.borrow_mut().extend(views.output.edit.events.iter().filter_map(EditEvent::phase));
+        laid.set(views.output.edit.response.rect);
+    });
+    fixture.room(ROOM).settle();
+    // The second of the two column lines of three even columns.
+    let body = body.get();
+    let from = Pos2::new(body.left() + body.width() * 2.0 / 3.0, body.center().y);
+    let to = from + Vec2::new(40.0, 0.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]).frame(vec![pointer::moved(to)]).idle(2);
+    let ends = |phases: &[GesturePhase]| -> Vec<GesturePhase> {
+        phases.iter().copied().filter(|phase| matches!(phase, GesturePhase::Commit | GesturePhase::Cancel)).collect()
+    };
+    assert!(phases.borrow().contains(&GesturePhase::Begin), "the drag runs: {:?}", phases.borrow());
+    assert_eq!(ends(&phases.borrow()), [], "a held drag stays open");
+    columns.set(2);
+    fixture.idle(2).frame(vec![pointer::release(to)]).settle();
+    assert_eq!(ends(&phases.borrow()), [GesturePhase::Cancel]);
 }
 
 fn overflowing_columns(ui: &mut egui::Ui, data: &mut StoryData) -> StoryOutput {
