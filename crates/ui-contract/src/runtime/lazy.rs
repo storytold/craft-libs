@@ -1273,6 +1273,7 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, h
     sensed != settled.sensed
         || (!sensed.is_empty() && changed(Input::Modifiers))
         || follows
+        || crate::runtime::toggle_sweep::reaches(ctx, &facts.sweep_groups)
         || crate::runtime::wheel::reaches(ctx, &facts.takers)
         || dragged
         || tapped

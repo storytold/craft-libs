@@ -3160,6 +3160,38 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     assert_eq!(cancelled[0], cancelled[1]);
 }
 
+/// A blend row takes the same opt-in: Enter on the closed list answers the form, Enter in the open list picks.
+#[trial]
+fn choice_enter_policy_covers_the_blend_row() {
+    for submit in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blend-enter-policy", DialogFields::new(), move |fields| {
+            let modes = vec![
+                (BlendKeyEntry::new("normal".to_owned(), BlendShortcut::Normal), "Normal".into()),
+                (BlendKeyEntry::new("multiply".to_owned(), BlendShortcut::Multiply), "Multiply".into()),
+            ];
+            let rows = vec![Param::new("mode", "Mode", ParamKind::blend(modes, Some("normal".into()))).choice_submits_on_enter(submit)];
+            ParamDialog::new("blend-enter-policy", "Blend", rows)
+                .values(Bind::bound(fields))
+                .shaped(|dialog| dialog.initial_focus(craft_ui::runtime::focus::Initial::First))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().expect("the Mode field").node;
+        assert_eq!(fixture.tree().focused_key(), field, "the blend row has the focus");
+        fixture.key(Key::Space, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Enter in the open list picks and closes it");
+        assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("the pick does not submit").fields().text("mode"), Some("multiply"));
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let accepted = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(craft_ui::dialog::DialogResult::ok);
+        assert_eq!(accepted.as_ref().and_then(|result| result.fields.text("mode")), submit.then_some("multiply"));
+        assert_eq!(fixture.by_role(Role::LIST_BOX).is_empty(), submit, "without the opt-in Enter opens the list");
+    }
+}
+
 /// The actual hosted range row forwards the dialog-only keyboard choice without changing sibling rows.
 #[trial]
 fn a_hosted_popup_range_forwards_dialog_step_keys() {
