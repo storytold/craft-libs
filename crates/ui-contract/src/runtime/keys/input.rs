@@ -797,16 +797,16 @@ fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
 /// nothing is focused, the canvas is, or a press focused a component other than a text field, as clicking a panel's row
 /// and pressing Tab hides the panels in Photoshop; read-only text a press focused to select from (a stop only a press
 /// reaches, a label's selection part) is no text field. Tab moves focus from a text field however it got the focus (Tab
-/// commits a typed value and goes to the next field) and from a component the keyboard or a request focused. Elsewhere
-/// it is on only when the canvas is focused. A component that keeps Tab never reaches this function: the press is its
-/// own.
+/// commits a typed value and goes to the next field), from a component that declares it (`KeyUse::tab_moves_on`) and from
+/// one the keyboard or a request focused. Elsewhere it is on only when the canvas is focused. A component that keeps Tab
+/// never reaches this function: the press is its own.
 fn tab_toggles_chrome(enabled: bool, canvas: bool, layer: overlay::LayerKeys, focused: Option<&focus::Stop>, pressed: bool) -> bool {
     let closed = matches!(layer, overlay::LayerKeys::Blocked | overlay::LayerKeys::Class(OwnerClass::Dialog));
     if !enabled || closed {
         return false;
     }
     let on_canvas = focused.is_some_and(|stop| stop.keys.chrome_key);
-    let pressed_control = pressed && focused.is_some_and(|stop| stop.keys.owner != OwnerClass::Text || stop.press_only);
+    let pressed_control = pressed && focused.is_some_and(|stop| !stop.keys.tab_moves_on && (stop.keys.owner != OwnerClass::Text || stop.press_only));
     if canvas { focused.is_none() || on_canvas || pressed_control } else { on_canvas }
 }
 
@@ -1420,7 +1420,8 @@ pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool) {
 }
 
 /// Counts an input of `viewport` whose `events` hold one sent to the focus: a key, text, IME, clipboard or AccessKit
-/// action event (`Input::Sent`). Read before any stage takes events, so the IME's and the ones a shortcut takes count.
+/// action event, or the window losing the focus, which ends a composition (`Input::Sent`). Read before any stage takes
+/// events, so the IME's and the ones a shortcut takes count.
 pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]) {
     let sent = events.iter().any(|arrived| {
         matches!(
@@ -1434,6 +1435,7 @@ pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]
                 | egui::Event::PasteImage(_)
                 | egui::Event::MiddleClickPaste { .. }
                 | egui::Event::AccessKitActionRequest(_)
+                | egui::Event::WindowFocused(false)
         )
     });
     if sent {

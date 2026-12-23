@@ -291,7 +291,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     }
     let core = v.core();
     let start_id = sub(core.id, "scrub_start");
-    let rtl = core.env.direction().is_rtl();
+    let rtl = core.env.direction().is_rtl() && !core.resolved.ltr_axis;
     match press.phase {
         // A new press starts with no segments.
         PressPhase::Down { .. } => *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default(),

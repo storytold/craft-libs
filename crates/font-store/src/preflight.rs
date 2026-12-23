@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use skrifa::charmap::Charmap;
+use craft_font_cmap::CharacterMap;
 use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::tables::cmap::{Cmap, CmapSubtable, DefaultUvs, NonDefaultUvs, PlatformId, SequentialMapGroup, SubHeader};
 use skrifa::raw::tables::glyf::{CompositeGlyphFlags, Glyph};
@@ -11,7 +11,7 @@ use skrifa::raw::tables::name::{Encoding, Name, NameRecord};
 use skrifa::raw::types::{BigEndian, Version16Dot16};
 use skrifa::raw::{FontData, FontRead, TableProvider, tables::compute_checksum};
 use skrifa::string::{LocalizedString, StringId};
-use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
+use skrifa::{FontRef, GlyphId, Tag};
 
 use crate::{MAX_FILE_BYTES, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
 
@@ -96,9 +96,10 @@ pub struct FontInspection {
     pub names_partial: bool,
     pub units_per_em: u16,
     /// The text reader's nominal Unicode mappings, at most 131,072. Unmapped glyphs and variation
-    /// sequences are outside this list. Symbol-only fonts have no Unicode mappings here.
+    /// sequences are outside this list. A font with only a Mac Roman map lists the characters of its
+    /// codes. Symbol-only fonts have no Unicode mappings here.
     pub mappings: Vec<FontMapping>,
-    /// The font has no supported Unicode map, has a further Unicode map in an unsupported format, or maps
+    /// The font has no supported character map, has a further Unicode map in an unsupported format, or maps
     /// an invalid scalar, or the mapping limit was reached. Absence from a partial mapping list is inconclusive.
     pub coverage_partial: bool,
     /// Feature tags reported by the shared OpenType feature reader, sorted and deduplicated.
@@ -194,7 +195,7 @@ pub(super) fn nominal_mappings(font: &FontRef<'_>, glyphs: u16) -> Result<(Vec<F
 
     let hmtx = font.hmtx().map_err(|_| TableData(HMTX))?;
     let metrics = hmtx.h_metrics();
-    let charmap = font.charmap();
+    let charmap = CharacterMap::new(font);
     let cmap = font.cmap().map_err(|_| TableData(CMAP))?;
     let mut coverage_partial = !charmap.has_map() || charmap.is_symbol() || has_unlisted_mappings(&cmap, &charmap);
     let mut mappings = Vec::new();
@@ -222,9 +223,9 @@ pub(super) fn nominal_mappings(font: &FontRef<'_>, glyphs: u16) -> Result<(Vec<F
     Ok((mappings, coverage_partial))
 }
 
-/// Whether a Unicode subtable holds mappings that [`skrifa::charmap::Charmap::mappings`] leaves out: the subtable has
+/// Whether a Unicode subtable holds mappings that [`CharacterMap::mappings`] leaves out: the subtable has
 /// a format the text reader does not support, or the reader's own map goes past the last Unicode scalar.
-fn has_unlisted_mappings(cmap: &Cmap<'_>, charmap: &Charmap<'_>) -> bool {
+fn has_unlisted_mappings(cmap: &Cmap<'_>, charmap: &CharacterMap<'_>) -> bool {
     // Encodings can share a subtable. Distinct ones have disjoint payloads, so each group is visited once.
     let mut seen = BTreeSet::new();
     cmap.encoding_records().iter().any(|record| {
@@ -1011,6 +1012,27 @@ mod tests {
         let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
         assert!(report.mappings.is_empty());
         assert!(report.coverage_partial, "the text reader only supplies nominal format 4 and 12 maps");
+        Ok(())
+    }
+
+    /// Mac code 0x8E is `é`. Code 0xE7 is `Á`, which comes before `é` in code point order.
+    #[test]
+    fn inspection_lists_the_characters_of_a_mac_roman_only_font() -> Result<(), String> {
+        let font = standalone(Some(LOCATIONS))?;
+        let mut roman = vec![0; 262];
+        roman[2..4].copy_from_slice(&262_u16.to_be_bytes());
+        for (code, glyph) in [(b'A', 1), (0x8E, 1), (0xE7, 2)] {
+            roman[6 + usize::from(code)] = glyph;
+        }
+        let bytes = with_table(&font, CMAP, &cmap_with_encodings(&[([1, 0], &roman)]))?;
+        let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(report.mappings.iter().map(|m| (m.character, m.glyph)).collect::<Vec<_>>(), [('A', 1), ('Á', 2), ('é', 1)]);
+        assert!(!report.coverage_partial);
+        let coverage = crate::font_character_coverage(&bytes, 0, bytes.len()).map_err(|error| error.to_string())?;
+        assert_eq!((coverage.mappings, coverage.coverage_partial), (report.mappings, false));
+        let japanese = with_table(&font, CMAP, &cmap_with_encodings(&[([1, 1], &roman)]))?;
+        let report = inspect_font(&japanese).map_err(|error| error.to_string())?;
+        assert!(report.mappings.is_empty() && report.coverage_partial, "Mac Japanese codes are not read");
         Ok(())
     }
 

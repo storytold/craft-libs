@@ -1224,6 +1224,8 @@ impl CanvasTool for Probe {
 struct Setup {
     momentary: Option<Momentary>,
     smart_color: Option<DataColor>,
+    /// `Canvas::whole_pixel_smart_lines`.
+    whole_pixel_lines: bool,
     /// Set by a trial: the next pass is discarded after the host ran, so egui runs it again in the same frame.
     rerun: Rc<Cell<bool>>,
     /// Requests explicit cancellation through the host on the next canvas body pass.
@@ -1260,7 +1262,10 @@ impl Rig {
         let (shown_command, shown_alt) = (Rc::clone(&command), Rc::clone(&alt));
         let mut fixture = Fixture::new(move |ui| {
             let room = ui.available_rect_before_wrap();
-            let mut shown = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0));
+            let mut shown = Canvas::new("Document")
+                .document(DOCUMENT)
+                .view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0))
+                .whole_pixel_smart_lines(setup.whole_pixel_lines);
             if let Some(snap) = &snap {
                 shown = shown.snap(snap.clone());
             }
@@ -3509,7 +3514,7 @@ fn a_keyless_momentary_hand_lasts_until_its_release() {
 
 #[trial]
 fn matched_smart_lines_are_drawn_and_reported() {
-    let shapes = |smart: bool, color: Option<DataColor>| {
+    let shapes = |smart: bool, color: Option<DataColor>, whole: bool| {
         let log = Log::default();
         let mut targets = SnapTargets::new();
         targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::LayerEdge));
@@ -3517,24 +3522,30 @@ fn matched_smart_lines_are_drawn_and_reported() {
         options.smart_guides = smart;
         let mut main = Probe::new("main", &log);
         main.snaps = true;
-        let mut rig = Rig::with(main, &log, Some(Snap::new(Arc::new(targets), options)), Setup { smart_color: color, ..Setup::default() });
+        let setup = Setup { smart_color: color, whole_pixel_lines: whole, ..Setup::default() };
+        let mut rig = Rig::with(main, &log, Some(Snap::new(Arc::new(targets), options)), setup);
         rig.fixture.idle(2);
         let reported = rig.snapped.borrow().len();
         (rig.fixture.frame_shapes(), reported)
     };
-    let (on, reported_on) = shapes(true, None);
-    let (off, reported_off) = shapes(false, None);
+    let (on, reported_on) = shapes(true, None, false);
+    let (off, reported_off) = shapes(false, None, false);
     let (on, off) = (on.len(), off.len());
     assert!(reported_on > 0 && reported_off > 0, "the lines reach the response whatever the option: {reported_on}, {reported_off}");
     assert!(on > off, "smart kinds are painted only with Smart Guides on: {on} shapes vs {off}");
 
     let color = Color32::from_rgb(12, 200, 34);
-    let (coloured, _) = shapes(true, Some(DataColor(color)));
+    let (coloured, _) = shapes(true, Some(DataColor(color)), false);
     // A line on a pixel boundary is drawn at half strength on the pixel on each side of it.
     let drawn = color.gamma_multiply(0.5);
     assert!(coloured.iter().any(|shape| strokes_in(shape, drawn)), "a smart line is drawn in `smart_guide_color` when it is set");
-    let (plain, _) = shapes(true, None);
+    let (plain, _) = shapes(true, None, false);
     assert!(!plain.iter().any(|shape| strokes_in(shape, drawn)), "and not otherwise");
+
+    let (whole, _) = shapes(true, Some(DataColor(color)), true);
+    assert!(whole.iter().any(|shape| strokes_in(shape, color)), "a canvas of whole pixel lines draws it opaque");
+    assert!(!whole.iter().any(|shape| strokes_in(shape, drawn)), "with no half of it beside the edge");
+    assert!(!coloured.iter().any(|shape| strokes_in(shape, color)), "and only such a canvas");
 }
 
 /// The shapes a frame paints with the probe's equal gaps in a row or a `column`, Smart Guides on or off, in `color`.
