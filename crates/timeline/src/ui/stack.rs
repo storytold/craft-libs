@@ -1802,7 +1802,7 @@ impl Component for TrackRow<'_> {
             // The row's value is the clip gesture, so the lane's step runs as the row's own gesture.
             match events.step.take() {
                 Some(LaneStep::Set(edit)) => cx.set(edit),
-                Some(LaneStep::Propose(edit)) => cx.propose(edit),
+                Some(LaneStep::Propose(edit) | LaneStep::Start { edit, .. }) => cx.propose(edit),
                 Some(LaneStep::Commit(last)) => {
                     if let Some(edit) = last {
                         cx.propose(edit);

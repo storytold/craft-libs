@@ -703,6 +703,9 @@ pub(super) enum LaneStep {
     Set(ClipEdit),
     /// The drag's edit now, beginning the gesture if none runs.
     Propose(ClipEdit),
+    /// The drag's first live edit, with the resting edit the gesture began from: a lane on its own begins (and cancels
+    /// or undoes) from `rest`, not from the pointer-derived `edit`; a track row proposes `edit`.
+    Start { rest: ClipEdit, edit: ClipEdit },
     /// The drag was released, optionally with a final edit from the release position.
     Commit(Option<ClipEdit>),
     /// The press ended without a release.
@@ -2110,7 +2113,7 @@ impl<'a> ClipLane<'a> {
                     && events.pointer_y.is_some()
                     && let Some((edit, snapped)) = geometry.edit(&pressed, x, mods)
                 {
-                    events.step = Some(LaneStep::Propose(edit));
+                    events.step = Some(LaneStep::Start { rest, edit });
                     events.snapped_at = snapped;
                 } else {
                     events.step = Some(LaneStep::Propose(rest));
@@ -2590,7 +2593,8 @@ impl<'a> ClipLane<'a> {
     }
 
     /// The lane on its own turns the step of its clip gesture into an edit event under its own gesture id: the drag
-    /// begins from the edit its start proposes, each changed proposal updates it, the release commits the last one and
+    /// begins from the edit its start proposes (a live move: the resting edit, its pointer-derived edit following in
+    /// the next pass), each changed proposal updates it, the release commits the last one and
     /// a cancelled press cancels it. A read-only or disabled lane edits nothing.
     fn own_edit(step: LaneStep, cx: &mut Cx<'_, Self>) -> Option<EditEvent<ClipEdit>> {
         if cx.resolved.read_only || !cx.resolved.enabled {
@@ -2610,8 +2614,16 @@ impl<'a> ClipLane<'a> {
                 *cx.press_slot::<OwnGesture>() = Some(OwnGesture { id: Some(id), before: Some(edit.clone()), now: Some(edit) });
                 Some(event)
             }
-            (LaneStep::Propose(edit), Some((_, _, now))) if now == edit => None,
-            (LaneStep::Propose(edit), Some((id, _, _))) => {
+            // A live move begins from the resting edit, so a cancel or an undo restores it; the pointer-derived edit
+            // is proposed by the next pass of the drag, which differs from the held one.
+            (LaneStep::Start { rest, .. }, None) => {
+                let id = next_gesture_id(&cx.response.ctx);
+                let event = EditEvent::begin(id, Mixed::Same(rest.clone()), label, None);
+                *cx.press_slot::<OwnGesture>() = Some(OwnGesture { id: Some(id), before: Some(rest.clone()), now: Some(rest) });
+                Some(event)
+            }
+            (LaneStep::Propose(edit) | LaneStep::Start { edit, .. }, Some((_, _, now))) if now == edit => None,
+            (LaneStep::Propose(edit) | LaneStep::Start { edit, .. }, Some((id, _, _))) => {
                 if let Some(gesture) = cx.press_slot::<OwnGesture>().as_mut() {
                     gesture.now = Some(edit.clone());
                 }
