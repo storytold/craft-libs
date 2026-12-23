@@ -62,6 +62,8 @@ struct Lift {
     /// points: a window that closes under a press gets no release.
     down: Vec<HeldButton>,
     at: Pos2,
+    /// Where that move was in the lifted window. A button event repeats it although the window may have moved since.
+    moved_at: Option<Pos2>,
     /// The files hovering over this window, repeated in every input of the owner until they leave.
     hovered_files: Vec<egui::HoveredFile>,
 }
@@ -580,6 +582,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
                     below: if open.modal { Vec::new() } else { below },
                     down: Vec::new(),
                     at,
+                    moved_at: None,
                     hovered_files: Vec::new(),
                 });
                 Some((true, false))
@@ -702,12 +705,12 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
         let dropped = std::mem::take(&mut input.dropped_files);
         // The OS can drag files without pointer events, so its desktop pointer supplies their place when available.
         let position = WindowHost::of(ctx).system_pointer_in(owner);
-        let place = lifted_place(ctx, viewport, owner);
+        let place = lifted_place(ctx, input, owner);
         let windows = os_of(ctx) == Os::Windows;
         let (sent, drop_at) = shared(ctx, |shared| {
             let queued = shared.lifts.events.len();
             // A dialog moves under the pointer that drags it, and its OS window follows a frame later: the events are
-            // placed by where that window is.
+            // placed by where that window was as they came.
             let moving = shared.lifts.shown.iter().any(|lift| lift.window == viewport && lift.moved.is_some_and(|moved| moved + 2 >= frame));
             let place = place.filter(|_| moving);
             for event in events {
@@ -836,13 +839,13 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
     buttons
 }
 
-/// Where the OS window of the lifted `window` starts, in `owner`'s points, as both windows last reported their places.
-fn lifted_place(ctx: &Context, window: ViewportId, owner: ViewportId) -> Option<Pos2> {
-    let at = |viewport: ViewportId| {
-        let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts)??;
-        Some((facts.inner?.min, desktop_scale_of(ctx, &facts)))
-    };
-    let ((lifted, lifted_scale), (origin, scale)) = (at(window)?, at(owner)?);
+/// Where the OS window of the lifted window that `input` is for starts, in `owner`'s points. Its place comes from `input`,
+/// which was read along with the events. The place its last pass saw is a move behind: a drag that followed it would
+/// overshoot by that move, and further with each one.
+fn lifted_place(ctx: &Context, input: &raw_input::RawInput, owner: ViewportId) -> Option<Pos2> {
+    let at = |facts: viewports::Facts| Some((facts.inner?.min, desktop_scale_of(ctx, &facts)));
+    let (lifted, lifted_scale) = at(viewports::facts_of(input.viewports.get(&input.viewport_id)?))?;
+    let (origin, scale) = at(PerViewport::<Record>::with_existing(ctx, owner, |record| record.facts)??)?;
     Some((lifted.to_vec2() * lifted_scale / scale - origin.to_vec2()).to_pos2())
 }
 
@@ -903,9 +906,19 @@ impl Lifts {
         }
         let Some(index) = self.shown.iter().position(|lift| lift.window == window) else { return };
         let lift = &self.shown[index];
-        let Some(event) = raw_input::for_owner(event, place.unwrap_or(lift.rect.min).to_vec2(), lift.ratio, keys) else { return };
-        if let Event::PointerMoved(pos) | Event::PointerButton { pos, .. } = &event {
-            self.shown[index].at = *pos;
+        let moved_at = match &event {
+            Event::PointerMoved(pos) => Some(*pos),
+            _ => lift.moved_at,
+        };
+        let still = matches!(&event, Event::PointerButton { pos, .. } if Some(*pos) == lift.moved_at);
+        let Some(mut event) = raw_input::for_owner(event, place.unwrap_or(lift.rect.min).to_vec2(), lift.ratio, keys) else { return };
+        let lift = &mut self.shown[index];
+        lift.moved_at = moved_at;
+        if let Event::PointerMoved(pos) | Event::PointerButton { pos, .. } = &mut event {
+            if still {
+                *pos = lift.at;
+            }
+            lift.at = *pos;
         }
         self.events.push(LiftInput { owner, window, event });
     }
@@ -932,6 +945,7 @@ pub(crate) mod trials {
             below: Vec::new(),
             down: Vec::new(),
             at: Pos2::ZERO,
+            moved_at: None,
             hovered_files: Vec::new(),
         }
     }

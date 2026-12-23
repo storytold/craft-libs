@@ -68,7 +68,11 @@ impl Component for Modal {
     }
 }
 
-impl Container for Modal {}
+impl Container for Modal {
+    fn header(&mut self, ui: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        ui.label("Title");
+    }
+}
 
 /// H4: where the OS resizes undecorated windows, such a window never gets the button release, so the input hook
 /// releases the press when the window's size changes under it. A decorated window keeps its press through the same
@@ -3577,7 +3581,8 @@ impl DialogUnderDocument {
         self.windows.frame(vec![], vec![], |ui| {
             Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette).owned(true))).show(ui, |_, _| {});
             for title in &Self::TITLES[..self.dialogs.get()] {
-                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                let overlay = Overlay::modal().movable(true);
+                let props = ContainerProps::new().mount(Mount::Layer(overlay)).header(craft_ui::contract::HeaderRegion::new());
                 Modal { common: Common::new(), props }.id_salt(title).show(ui, |ui, _| {
                     ui.label(*title);
                 });
@@ -3650,6 +3655,42 @@ fn a_dialog_and_its_document_keep_their_places_while_the_app_is_inactive() {
                 "{title} is not moved"
             );
         }
+    }
+}
+
+/// A dialog dragged over a floating document follows the pointer: its window lags the pointer by at most the steps of the
+/// last frames and never swings past it, and it ends with the pressed point under the pointer (photocraft#27049).
+#[trial]
+fn a_dialog_dragged_over_a_floating_document_follows_the_pointer() {
+    for os in [Os::Windows, Os::Linux] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let dialog = DialogUnderDocument::lifted(&opened, "Levels").expect("the dialog shows above the document");
+        let place = || bed.windows.facts(dialog).inner_rect.expect("the dialog's window has a place").min;
+        let (start, grab) = (place(), Vec2::new(40.0, 10.0));
+        let step = Vec2::new(-6.0, 4.0);
+        // The window system reports the pointer in the window it is over, wherever that window is by then.
+        let send = |event: fn(Pos2) -> Event, pointer: Pos2| bed.windows.send(dialog, vec![event((pointer - place()).to_pos2())]);
+        send(moved, start + grab);
+        bed.frame();
+        send(press, start + grab);
+        bed.frame();
+        for at in 1..=24 {
+            let pointer = start + grab + step * at as f32;
+            send(moved, pointer);
+            bed.frame();
+            let lag = (pointer - grab - place()).dot(step.normalized()) / step.length();
+            assert!((-0.5..=4.5).contains(&lag), "{os:?}: {lag} steps behind the pointer after {at} steps");
+        }
+        let end = start + grab + step * 24.0;
+        // The window catches up under a pointer that stands still, and the release repeats the pointer's last move in it.
+        let last = (end - place()).to_pos2();
+        bed.windows.send(dialog, vec![moved(last)]);
+        after_frames(4, || bed.frame());
+        bed.windows.send(dialog, vec![release(last)]);
+        after_frames(3, || bed.frame());
+        assert!((place() + grab - end).length() < 1.0, "{os:?}: the pressed point ends under the pointer");
     }
 }
 
