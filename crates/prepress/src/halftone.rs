@@ -28,7 +28,7 @@
 //! - 45° with cells of 12/√2 pixels, over 480 × 480 pixels: round and square dots are within 0.2,
 //!   against 15.1 and 14.9. Lines are within 1.8, and within 2.0 over 2400 × 2400 pixels.
 //! - Cells that line up at an angle other than multiples of 45° keep some error, over 480 × 480 and
-//!   2400 × 2400 pixels alike: dots are up to 2.3 off at 2 to 3 pixels a cell (round, 26.57°, √5
+//!   2400 × 2400 pixels alike: dots are up to 2.4 off at 2 to 3 pixels a cell (round, 26.57°, √5
 //!   pixels) and up to 1.5 at 3 to 4 (square, 18.43°, √10 pixels).
 //! - Upright lines at 8 pixels a cell: strips 8 lines wide differ by up to 9.4 from each other, as
 //!   each line is a whole number of pixels thick.
@@ -100,8 +100,9 @@ impl DotShape {
         // Dots move over a pixel's width along the axes, because that is a whole number of the
         // steps pixels make there at 0°, 45° and 90°, where cells can line up with them. The side
         // of a pixel is 1.41 steps at 45°, and moving over that favours some tints for good.
-        // Neither is a whole number of steps at the other angles where cells can line up, so a small
-        // error stays there.
+        // At the other angles where cells can line up, the width is a whole number of steps too, but
+        // pixels reach only some of the places a step apart (one in five at 26.57°), and a square
+        // that wide doesn't cover them evenly, so a small error stays there.
         let (along, across, range) = if self == Self::Line { (0.0, 0.0, pixel) } else { (j * ALONG_STEP, i * ACROSS_STEP, width) };
         // Squared, because multiples of the cell's own number fall into step with some cell sizes.
         let by = |spread: f64| (spread - spread.floor() - 0.5) * range;

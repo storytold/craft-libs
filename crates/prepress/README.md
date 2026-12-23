@@ -20,8 +20,8 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   `Screen::new(dpi, frequency, angle)` makes round dots, `with_shape` picks another `DotShape`,
   and `band` screens one ink's plate of a `Band`. Bands of a page join without a seam. A tint
   inks its own share of the pixels: from 10 to 90%, measured over 480 × 480 pixels at 3 to 20
-  pixels a cell and 0, 45, 75, 90 and 105°, within 1 point for dots. Lines are within 3 from 6
-  pixels a cell, and up to 5.1 off below that.
+  pixels a cell and 0, 45, 75, 90 and 105°, within 1 point for dots. Lines are within 3.5 from
+  6 pixels a cell, and up to 6 off below that.
 - `cms`: process color conversion into a CMYK printing condition through craft-cms.
 - `marks`: printer's marks for a page with a slug. `Marks::new(trim, bleed, &MarkOptions)` lays
   out crop marks, bleed marks (when the bleed passes the trim), a registration target on each
