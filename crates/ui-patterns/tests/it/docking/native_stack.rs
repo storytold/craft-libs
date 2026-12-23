@@ -12,7 +12,7 @@ use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
-use egui::{Event, Pos2, Rect, Ui, Vec2, ViewportId, ViewportInfo};
+use egui::{Event, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, ViewportInfo};
 use std::sync::Arc;
 
 /// The systems with palettes in OS windows. Windows keeps a palette above the main window by owning it, the others by
@@ -172,5 +172,49 @@ fn a_tab_let_go_over_a_palettes_title_bar_does_not_reach_the_main_window_under_i
         let layout = desk.workspace.layout();
         let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).map(|window| window.id).collect();
         assert_eq!(holding, [100], "{os:?}: the tab floats from its own palette and is not docked: {layout:?}");
+    }
+}
+
+/// A tab let go over another palette's own title row, which takes no panel, floats its panel where it was let go: the
+/// OS window of a palette it was alone in moves under the pointer. The same holds for a palette that lies off the main
+/// window and one on a monitor of another scale.
+#[trial]
+fn a_lone_tab_let_go_over_a_palettes_title_row_moves_its_window_there() {
+    let off_main = Rect::from_min_size(Pos2::new(1300.0, 900.0), RIGHT_AT.size());
+    for os in SYSTEMS {
+        for (right_px, scale) in [(RIGHT_AT, 1.0), (off_main, 1.0), (RIGHT_AT, 2.0)] {
+            // A window reports its place in points of its own scale, except on macOS.
+            let points = if os == Os::Mac { 1.0 } else { scale };
+            let rect = Rect::from_min_max(right_px.min / points, right_px.max / points);
+            let mut desk = Desk::on(os, ViewportInfo { native_pixels_per_point: Some(scale), ..info(rect) });
+            let from = desk.tab_of(desk.left).center();
+            let at = Pos2::new(right_px.center().x, right_px.min.y + 6.0);
+            let over = at - LEFT_AT.min.to_vec2();
+            desk.frame(vec![moved(from)]);
+            desk.frame(vec![press(from)]);
+            for step in 1..=4 {
+                desk.frame(vec![moved(from + (over - from) * (step as f32 / 4.0))]);
+            }
+            desk.frame(vec![]);
+            let left = desk.left;
+            let mut to = None;
+            for events in [vec![release(over)], vec![], vec![], vec![]] {
+                for (viewport, command) in desk.frame(events).commands {
+                    if let (true, ViewportCommand::OuterPosition(position)) = (viewport == left, command) {
+                        to = Some(position);
+                    }
+                }
+            }
+            let case = format!("{os:?}, palette at {right_px:?}, scale {scale}");
+            let window = Rect::from_min_size(to.unwrap_or_else(|| panic!("the window moves: {case}")), LEFT_AT.size());
+            assert!(window.contains(at) && at.y < window.min.y + 30.0, "the title row is under the pointer at {at:?}: {window:?}, {case}");
+            let layout = desk.workspace.layout();
+            let kept = layout.floating.iter().find(|window| window.contains(&LEFT)).expect("the panel floats");
+            let place = Rect::from_min_size(kept.rect.min + MAIN_AT.min.to_vec2(), kept.rect.size());
+            assert!(
+                (place.min - window.min).length() < 2.0 && place.size() == window.size(),
+                "the layout keeps that place: {place:?}, {window:?}, {case}"
+            );
+        }
     }
 }

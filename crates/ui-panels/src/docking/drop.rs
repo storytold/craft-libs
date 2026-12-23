@@ -386,6 +386,9 @@ pub struct DockDropTarget<'a, P> {
     pub rtl: bool,
     /// Where a floating drop lands. Without it the target only docks.
     pub space: Option<&'a FloatSpace<P>>,
+    /// Maps a point of the target's own window into the points of `space`, for a target in a floating panel's OS window
+    /// (`native::to_main`): a floating drop lands at the place the pointer has there. Without it the points are the same.
+    pub in_space: Option<&'a dyn Fn(Pos2) -> Pos2>,
     /// A release that no spot takes floats the unit, except over the unit's own group (`DockConfig::float_on_empty_drop`).
     pub float_on_empty: bool,
     /// A floating window dragged by its title bar docks on a spot (`DockConfig::title_bar_docks`). Off: it only moves.
@@ -397,7 +400,18 @@ pub struct DockDropTarget<'a, P> {
 impl<'a, P> DockDropTarget<'a, P> {
     /// The target of `dock` over `layout`: it docks on spots and floats nothing until `space` is set.
     pub fn new(ctx: &'a Context, dock: Id, layout: &'a Layout<P>, permissions: &'a dyn Fn(&P) -> Permissions) -> Self {
-        DockDropTarget { ctx, dock, layout, permissions, rtl: false, space: None, float_on_empty: false, title_bar_docks: true, placing: None }
+        DockDropTarget {
+            ctx,
+            dock,
+            layout,
+            permissions,
+            rtl: false,
+            space: None,
+            in_space: None,
+            float_on_empty: false,
+            title_bar_docks: true,
+            placing: None,
+        }
     }
 }
 
@@ -427,7 +441,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         let unit = drag.unit(self.layout)?;
         let window = matches!(unit, DragUnit::Window(_));
         if drag::drop_modifiers(self.ctx).cmd {
-            return if window { None } else { self.float(&unit, at, drag) };
+            return if window { None } else { self.float_under(&unit, at, drag) };
         }
         if window && drag.title_row() && !self.title_bar_docks {
             return None;
@@ -459,7 +473,31 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         if window || !self.float_on_empty {
             return None;
         }
-        self.float(&unit, at, drag)
+        self.float_under(&unit, at, drag)
+    }
+
+    /// [`Self::float`] for the pointer at `at` in the target's own window: the action's rect is in the points of
+    /// `space`, and the marks are where the target's window shows that place. An OS window can lie outside the float
+    /// area, on the desktop, where the float lands under the pointer too.
+    fn float_under(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
+        let space = self.space?;
+        let Some(in_space) = self.in_space else { return self.float(space, unit, at, drag) };
+        let to = in_space(at);
+        let mut dropped = if space.area.contains(to) {
+            self.float(space, unit, to, drag)?
+        } else {
+            let mut around = space.clone();
+            around.area = space.area.union(Rect::from_center_size(to, space.area.size() * 2.0));
+            self.float(&around, unit, to, drag)?
+        };
+        let back = at - to;
+        if let DropMark::Region { area, .. } = dropped.mark {
+            dropped.mark = DropMark::region(area.translate(back));
+        }
+        if let Some(beside) = dropped.beside.as_mut() {
+            beside.clear = beside.clear.translate(back);
+        }
+        Some(dropped)
     }
 
     /// The region a drop of `unit` on `spot` marks: for a tab join, the group it joins as shown now (production's
@@ -481,15 +519,14 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         placed_rect(after, &moving_panels(self.layout, unit), room, placing, self.rtl)
     }
 
-    /// The unit floated under `at`, when it may float and the model takes it; `drag` holds its size where the drag
-    /// started and the size of the icons it started on ([`float_drop`]).
+    /// The unit floated in `space` under `at`, when it may float and the model takes it; `drag` holds its size where the
+    /// drag started and the size of the icons it started on ([`float_drop`]).
     ///
     /// A unit that is the whole of a floating window already (a floating tool rail dragged by its grip,
     /// photocraft#16426) moves that window under `at`: it is floating, so floating it again would be refused. A collapsed
     /// window dragged by its icons keeps its size, and its strip lands under the pointer. A unit dragged out of a
     /// collapsed column's open flyout keeps its shown panel open with the actions in [`DockDropped::then`].
-    fn float(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
-        let space = self.space?;
+    fn float(&self, space: &FloatSpace<P>, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
         let (source, strip, press) = (drag.source(), drag.strip(), drag.press());
         let follow = |after: &Layout<P>| {
             if strip.is_some() {

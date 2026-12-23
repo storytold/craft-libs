@@ -77,6 +77,21 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
     Some(desktop.translate(-main.inner.min.to_vec2()))
 }
 
+/// The point `at` of the running OS window in the main window's points, which the floating layout is in: the same place
+/// on the desktop, whatever the scales of the two windows' monitors. `None` while one of them has not reported its
+/// place.
+#[doc(hidden)]
+pub fn to_main(ctx: &Context, at: Pos2) -> Option<Pos2> {
+    let host = WindowHost::of(ctx);
+    let (own, main) = (host.facts(ctx.viewport_id())?, host.facts(ViewportId::ROOT)?);
+    // On macOS every window's points are the desktop's; elsewhere each window's are at its own monitor's scale.
+    let ratio = match (own.scale, main.scale) {
+        (Some(own), Some(main)) if host.shell().os != Os::Mac && own > 0.0 && main > 0.0 => own / main,
+        _ => 1.0,
+    };
+    Some((own.inner.min + at.to_vec2()) * ratio - main.inner.min.to_vec2())
+}
+
 /// Where `window` opens on the desktop, in desktop points: its saved placement [`place`]d against the connected
 /// monitors, with the main window's monitor as the home of a window whose position is unknown. A window with no
 /// position, and one never shown in an OS window, opens where its group sits in the main window.
@@ -669,9 +684,8 @@ fn last_draw(ctx: &Context, viewport: ViewportId) -> Option<Drawn> {
     PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| kept.0.clone()).flatten()
 }
 
-/// The action that records the place a drop in the main window moves the native window `window` to: `rect`, the
-/// window's rect in the main window's points the drop marked, at its place on the desktop, the window keeping its own
-/// size. An open window stays at its recorded placement ([`opening`]), so a move of its rect alone would leave it where
+/// The action that records the place a drop moves the native window `window` to: `rect`, the window's rect in the main
+/// window's points the drop marked, at its place on the desktop, the window keeping its own size. An open window stays at its recorded placement ([`opening`]), so a move of its rect alone would leave it where
 /// it was. `None` for a window with no recorded placement, which opens at its rect ([`restore`]), and while the main
 /// window has not reported its place.
 #[doc(hidden)]

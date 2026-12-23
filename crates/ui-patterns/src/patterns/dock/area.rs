@@ -460,20 +460,20 @@ struct Fit<P> {
 struct Proposed<P> {
     action: Action<P>,
     then: Vec<Action<P>>,
-    /// Whether the root took this drop, so its rect is in the main window's points: a move of a floating window also
-    /// records its native placement.
-    on_root: bool,
+    /// Whether a target of the dock took this drop, so its rect is the place let go, in the main window's points: a move
+    /// of a floating window also records its native placement.
+    dropped: bool,
 }
 
 impl<P> From<Action<P>> for Proposed<P> {
     fn from(action: Action<P>) -> Self {
-        Self { action, then: Vec::new(), on_root: false }
+        Self { action, then: Vec::new(), dropped: false }
     }
 }
 
 impl<P> From<DockDropped<P>> for Proposed<P> {
     fn from(drop: DockDropped<P>) -> Self {
-        Self { action: drop.action, then: drop.then, on_root: false }
+        Self { action: drop.action, then: drop.then, dropped: true }
     }
 }
 
@@ -1242,7 +1242,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         let dropped = RefCell::new(None);
         let root = DockRoot::new(|cx| {
             let taken = drops.take(cx);
-            *dropped.borrow_mut() = taken.clone().map(|drop| Proposed { on_root: true, ..drop.into() });
+            *dropped.borrow_mut() = taken.clone().map(Proposed::from);
             taken
         })
         .id(id)
@@ -1393,13 +1393,13 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let mut next = Workspace::clone(&before);
     next.raise_window_floor(body.memory::<AreaMemory<P>>().window_floor);
     let mut actions = Vec::new();
-    for Proposed { action, then, on_root } in proposed {
+    for Proposed { action, then, dropped } in proposed {
         if next.apply(action.clone(), locked, permissions).is_err() {
             continue;
         }
         // A drop that moves a native window records the marked position and keeps the window's reported size.
         let placed = match &action {
-            Action::MoveFloating { panel, rect, .. } if on_root => {
+            Action::MoveFloating { panel, rect, .. } if dropped => {
                 next.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| native::dropped(ctx, window, *rect))
             }
             _ => None,
@@ -1804,7 +1804,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             .chain(report.actions.into_iter().map(|proposed| Proposed {
                 action: origin.stored(proposed.action),
                 then: proposed.then.into_iter().map(|action| origin.stored(action)).collect(),
-                on_root: proposed.on_root,
+                dropped: proposed.dropped,
             }))
             .collect(),
         fitted,
@@ -2179,7 +2179,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         // The unpruned layout is the one the action applies to: its group's active tab may be one the host hides.
         let then = float_follow_ups(scene.unpruned, &action, panel, &|panel| scene.permissions(panel));
-        self.report.actions.push(Proposed { action, then, on_root: false });
+        self.report.actions.push(Proposed { action, then, dropped: false });
     }
 
     /// Moves `panel` into the group of the move target at `at`, as Move Panel To.
@@ -3769,6 +3769,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let mut target = DockDropTarget::new(&ctx, dock, scene.layout, &policy);
             target.rtl = scene.rtl;
             target.space = Some(scene.space);
+            // An OS window's points are its own, while the floating layout is in the main window's.
+            let in_main = |at: Pos2| native::to_main(&ctx, at).unwrap_or(at);
+            target.in_space = opening.spec.is_some().then_some(&in_main as &dyn Fn(Pos2) -> Pos2);
             target.float_on_empty = scene.config.float_on_empty_drop;
             target.title_bar_docks = scene.config.title_bar_docks;
             // The scene's layout is the pruned view the windows show, so the placing hides nothing more.
