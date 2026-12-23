@@ -3,11 +3,16 @@
 
 use super::{control, focused, id, tap};
 use craft_behavior::{Input, NavShape, Roving};
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::dialog::Dialog;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{DialogFocus, FocusPolicy, Initial, KeyUse};
-use craft_ui::testing::focus::{Group, Stop, begin_body, end_body, pop_scope, push_scope, register_group, register_stop, widget};
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::focus::{Group, Stop, begin_body, egui_focused, end_body, pop_scope, push_scope, register_group, register_stop, widget};
+use craft_ui::testing::{Fixture, Frames, trial};
+use craft_ui::text::TextField;
 use egui::{Key, Modifiers, Ui};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The stop a dialog with no field and no default stop focuses when it opens: `body` names its body's stops, `end`
 /// the stops after its body (an end region's and a footer's buttons). A name starting with "text" is read-only text
@@ -88,4 +93,48 @@ fn an_unfocused_root_opens_dialogs_on_nothing_and_tab_enters_them() {
     assert_eq!(opened, Some(id("name")), "a dialog that asks for its field takes it under the unfocused root");
     let (_, _, opened) = field_dialog(DialogFocus::FirstField, Initial::FirstField);
     assert_eq!(opened, Some(id("name")), "the default root opens a dialog on its first field");
+}
+
+/// The focus before, during and after a dialog that `Escape` closes, opened while the app's own egui widget has the
+/// keyboard. `text` makes the widget a text field, else it is a button.
+fn focus_over_a_dialog(text: bool) -> [Option<egui::Id>; 3] {
+    let open = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&open);
+    let mut typed = String::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        if text {
+            ui.text_edit_singleline(&mut typed)
+        } else {
+            ui.button("Open")
+        };
+        if now {
+            Dialog::new("Options").opened(Bind::bound(&mut now)).show(ui, |ui, _| {
+                TextField::new("Name", Bind::bound(&mut String::new())).show(ui);
+            });
+        }
+        shown.set(now);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let before = egui_focused(fixture.ctx());
+    open.set(true);
+    fixture.idle(2).settle();
+    let during = egui_focused(fixture.ctx());
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert!(!open.get(), "Escape closes the dialog");
+    fixture.settle();
+    [before, during, egui_focused(fixture.ctx())]
+}
+
+/// A dialog opened from the app's own egui button or text field gives it the keyboard back when it closes, as it does
+/// for a component.
+#[trial]
+fn a_closed_dialog_gives_the_focus_back_to_the_apps_own_widget() {
+    for text in [false, true] {
+        let [before, during, after] = focus_over_a_dialog(text);
+        assert!(before.is_some(), "Tab focuses the app's widget (text: {text})");
+        assert!(during.is_some() && during != before, "the dialog's field takes the focus (text: {text})");
+        assert_eq!(after, before, "the closed dialog gives the focus back (text: {text})");
+    }
 }

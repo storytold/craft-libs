@@ -1912,6 +1912,22 @@ fn settle_given(ctx: &Context, app_widget: impl Fn(Id) -> bool) {
     with(ctx, |state| state.given = None);
 }
 
+/// The app's own widget that opened a scope going away with `focused` inside it, as the stop it has when nothing covers
+/// it. egui lists no widget behind a modal layer as a focus candidate, so in the pass that closes a dialog the widget
+/// is drawn and has no stop yet (`take_app_widgets`). `None` when it is not drawn, is disabled or takes no focus.
+fn app_opener(ctx: &Context, focused: Option<Id>) -> Option<StopRec> {
+    let (id, part) = with(ctx, |state| {
+        let opener = state.closed_opener(focused)?;
+        (!state.stops.iter().any(|rec| rec.stop.key() == opener)).then_some(opener)
+    })?;
+    let takes_focus = egui_focus::drawn_widget(ctx, id).is_some_and(|widget| widget.enabled && widget.sense.is_focusable());
+    if part.is_some() || !takes_focus || crate::runtime::pointer::made_by_component(ctx, viewport(ctx), id) {
+        return None;
+    }
+    let stop = Stop::new(id, KeyUse::of(craft_behavior::Input::Pointer)).host();
+    Some(StopRec { stop, scope: None, group_position: false })
+}
+
 /// The end hook: applies the press's focus move, returns focus to the opener of a scope that went away,
 /// moves it off a stop that was not registered, and records what the next input hook reads.
 pub(crate) fn end(ctx: &Context) {
@@ -1929,6 +1945,7 @@ pub(crate) fn end(ctx: &Context) {
     // nav::end below then gives the focus back to the scope's opener from where the field holds it.
     if let Some(widget) = with(ctx, |state| state.surrender_deferred.take())
         && !with(ctx, |state| state.restored_focus(Some(widget)).is_some())
+        && app_opener(ctx, Some(widget)).is_none()
     {
         egui_focus::surrender(ctx, widget);
     }
@@ -1963,7 +1980,8 @@ pub(crate) fn end(ctx: &Context) {
     let focused = egui_focus::focused(ctx);
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
-    let acts = with(ctx, |state| nav::end(state, focused, on_app_widget, frame));
+    let app_opener = app_opener(ctx, focused);
+    let acts = with(ctx, |state| nav::end(state, focused, on_app_widget, app_opener, frame));
     apply(ctx, acts);
     settle_given(ctx, app_widget);
     // Escape over a captured framework press or drag cancels it (`frame::begin_pass`), whatever egui has focused.
