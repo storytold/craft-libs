@@ -1217,19 +1217,23 @@ pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
     request(ctx, target);
 }
 
-/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none: the registered bar then
-/// gives up the focus it has, for none, as before it took it.
+/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none.
 #[doc(hidden)]
 pub fn give_back_bar(ctx: &Context) -> bool {
-    let (held, bar) = with(ctx, |state| (state.bar_return.take(), state.menu_bar));
-    let Some((_, (id, part))) = held else {
-        if let Some(key) = focused_stop(ctx).filter(|(id, _)| Some(*id) == bar) {
-            surrender_stop(ctx, key);
-        }
-        return false;
-    };
+    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else { return false };
     request(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)));
     true
+}
+
+/// Escape or F10 on the focused menu bar `bar`: focus returns to the stop the bar took it from, in this pass, or goes to
+/// none when it took it from none.
+#[doc(hidden)]
+pub fn leave_bar(ctx: &Context, bar: Id) {
+    if !give_back_bar(ctx)
+        && let Some(key) = focused_stop(ctx).filter(|(id, _)| *id == bar)
+    {
+        surrender_stop(ctx, key);
+    }
 }
 
 /// The stop a menu bar took the focus from, while the bar's stop `focused` holds it: where a shortcut pressed on the

@@ -1490,6 +1490,23 @@ fn a_bar_focused_from_nothing_gives_the_keyboard_up() {
     }
 }
 
+/// Escape also leaves a bar that takes no F10 or Alt of its own (a second bar inside a view) and that Tab reached.
+#[trial]
+fn escape_leaves_a_bar_without_menu_keys() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("View menu", titles).in_view(true).keyboard(false).show(ui);
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some(), "Tab reaches the bar");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused_stop(), None, "Escape leaves it");
+}
+
 /// With `alt_keys` off an Alt+letter the keymap binds to an enabled command still runs that command, once, and opens
 /// no menu.
 #[trial]
