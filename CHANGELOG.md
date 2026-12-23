@@ -46,11 +46,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
 
-### craft-develop: Shadows and Highlights take about half the time
+### craft-table: a delete in an open cell no longer leaves a selection behind
 
-- `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
-  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run.
-- `TonePass::remap` is no longer public.
+- In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
+  marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
+  character.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
@@ -69,6 +69,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-develop: Shadows and Highlights take about half the time
+
+- `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
+  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run.
+- `TonePass::remap` is no longer public.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
