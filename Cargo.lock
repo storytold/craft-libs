@@ -1909,6 +1909,7 @@ dependencies = [
  "craft-gpu-yuv",
  "craft-gridcraft-format",
  "craft-gzip",
+ "craft-haptics",
  "craft-har",
  "craft-hdr",
  "craft-heif",
