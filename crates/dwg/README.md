@@ -20,9 +20,11 @@ was known of the free memory (read, set, or not read on this system) rather than
 damaged. That note is left out at the 8 GiB cap and in every 32-bit build (which keeps the 1 GiB
 default): opening a DWG then reports that the file is probably damaged, and saving reports only the
 size of the DXF. The options also give a DXF group-code budget, `LimitOptions::max_tags`, for
-`craft_dxf::parse_with_limit`: never less than the reader's default, and never less than the tags a
-DXF within the byte limit can hold (at least 3 bytes a tag). `craft_dxf::parse` keeps its default
-budget. The bridge
+`craft_dxf::parse_with_limit`. A valid `CADCRAFT_MAX_DXF_TAGS` sets it, higher or lower than the
+default, and then it is a real cap. Without one, the budget is the reader's default
+(`craft_dxf::MAX_TAGS`) up to the default 1 GiB of DXF, and above that it grows in proportion to the
+byte limit (about 240 million tags at 2.4 GiB, about 800 million at the 8 GiB cap). The byte limit and
+the budget are independent ceilings. `craft_dxf::parse` keeps its default budget. The bridge
 also catches panics from the dependency and validates its conversion diagnostics. Because a small
 hostile file can declare very large internal sections, size checks alone cannot prevent an
 allocation failure inside the decoder. On native applications, call `use_own_worker()` during
