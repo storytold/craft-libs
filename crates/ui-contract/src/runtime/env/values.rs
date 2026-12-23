@@ -29,9 +29,12 @@ impl Default for Scale {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ScaleChoice {
-    /// The root's `scale`, as the user set it.
+    /// The root's `scale` over the display's own scale: a text size the window's scale carries is taken out of it.
     #[default]
     Set,
+    /// The root's `scale` over the window's own scale as it is, with any text size it carries: a scale of 1 draws at
+    /// the window's native pixels per point.
+    OverWindow,
     /// The OS's text scale ([`system_text_scale`](super::system_text_scale)) within 50–250%, else 100%: the interface
     /// follows the desktop's text size, as contrast and motion follow the OS under their `System` choices.
     System,

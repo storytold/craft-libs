@@ -229,6 +229,42 @@ fn a_press_state_reader_runs_on_a_press_or_release_and_replays_on_a_move() {
     assert!(held_ran(&frames), "a release runs the reader");
 }
 
+/// Asking about context releases should let an unrelated drag pass without redrawing the opener.
+/// A secondary release over it still reaches it once, even if another button comes up elsewhere.
+#[trial]
+fn a_context_release_reader_replays_during_a_distant_drag_and_reports_the_release_once() {
+    fn read(_: &mut (), ui: &mut Ui) -> (Pos2, Option<Pos2>) {
+        let anchor = ui.label("Context target");
+        (anchor.rect.center(), craft_ui::contract::overlay::Opener::context_release_at(&anchor))
+    }
+
+    let mut frames = Frames::new();
+    let show = |frames: &mut Frames, events| {
+        let mut at = Pos2::ZERO;
+        let mut hits = Vec::new();
+        frames.frame(events, |ui| {
+            let (center, hit) = MemoView::new("context reader", (), read).show(ui).expect("the target is visible");
+            at = center;
+            hits.extend(hit);
+        });
+        (at, hits)
+    };
+    let away = Pos2::new(300.0, 300.0);
+    let moved = away + Vec2::new(20.0, 0.0);
+    for events in [vec![pointer::moved(away)], vec![pointer::press(away)], vec![]] {
+        assert!(show(&mut frames, events).1.is_empty());
+    }
+    let (target, hits) = show(&mut frames, vec![pointer::moved(moved)]);
+    assert!(hits.is_empty());
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(!runs.is_empty() && runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the distant drag replays the reader: {runs:?}");
+
+    assert!(show(&mut frames, vec![pointer::secondary(moved, true)]).1.is_empty());
+    let releases = vec![pointer::secondary(target, false), pointer::release(moved)];
+    assert_eq!(show(&mut frames, releases).1, [target]);
+    assert!(show(&mut frames, vec![]).1.is_empty(), "a release cannot replay on an idle pass");
+}
+
 /// A hover-revealed part must remain identifiable when a drag leaves its shape.
 #[trial]
 fn active_part_survives_a_drag_outside_its_shape() {
