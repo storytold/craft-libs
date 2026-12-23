@@ -76,7 +76,7 @@ pub(crate) fn initial(name: &str, filters: &[Filter], entries: &[usize]) -> usiz
 /// `filters` lists becomes `chosen`'s first; any other is part of the name (`art.v2`), and `chosen`'s first extension
 /// is added after it. An empty name stays empty.
 pub(crate) fn renamed(name: &str, chosen: &Filter, filters: &[Filter]) -> String {
-    let Some(first) = chosen.extensions.iter().map(|e| normal(e)).find(|e| !e.is_empty()) else { return name.to_owned() };
+    let Some(first) = first_extension(chosen) else { return name.to_owned() };
     if name.is_empty() {
         return String::new();
     }
@@ -92,25 +92,55 @@ const PASSING: &str = "craft-format";
 
 /// The names a choice gave the panel.
 pub(crate) struct Given {
-    /// The one [`renamed`] makes, given last.
+    /// The one the file is to have, given last.
     pub(crate) name: String,
     /// The one given before it, with [`PASSING`] as its extension.
     pub(crate) passing: Option<String>,
 }
 
-impl Given {
-    /// Whether the panel took the passing name and not the one after it: `returned`, the name it returned, is the
-    /// passing one, as it is or with an extension the panel added. No file may be written under it. `field` is the text
-    /// the panel's name field reads: it reads the last name given, taken or not, until the user edits it, and a name the
-    /// user typed is one to write.
+/// The passing names ([`Given::passing`]) the choices on one panel gave it, for as long as it is open.
+pub(crate) struct Passed {
+    names: Vec<String>,
+    /// The extensions the panel allows ([`allowed`]), one of which it may add to a name.
+    extensions: Vec<String>,
+    /// One spelling for all the ways the panel may spell a name (a composed or a decomposed `é`).
+    spelled: fn(&str) -> String,
+}
+
+impl Passed {
+    pub(crate) fn new(extensions: Vec<String>, spelled: fn(&str) -> String) -> Self {
+        Self { names: Vec::new(), extensions, spelled }
+    }
+
+    /// Keeps the passing name of a choice, if it gave one.
+    pub(crate) fn add(&mut self, given: &Given) {
+        self.names.extend(given.passing.as_deref().map(self.spelled));
+    }
+
+    /// `name` without [`PASSING`], if it is one of the passing names, as it is or with an extension the panel added.
+    fn taken_back(&self, name: &str) -> Option<String> {
+        let bare = |name: &str| Path::new(name).with_extension("").to_string_lossy().into_owned();
+        let without_added = extension(name).filter(|ext| self.extensions.contains(ext)).map(|_| bare(name));
+        let passing = [Some(name.to_owned()), without_added].into_iter().flatten().find(|name| self.names.contains(&(self.spelled)(name)));
+        passing.map(|name| bare(&name))
+    }
+
+    /// Whether the panel took a passing name and not the one after it, so no file may be written under `returned`, the
+    /// name it returned: that has [`PASSING`] among its extensions once more than the user typed it. `field` is the text
+    /// of the panel's name field. The user typed what it reads, unless it is a passing name ([`Self::taken_back`]): one
+    /// the user typed letter for letter is refused too, because nothing tells it from one the menu left there. Only the
+    /// extensions are compared, because the panel may spell the rest differently in the two (`/` in the field is `:` on
+    /// disk) and may add an extension to either name.
     pub(crate) fn stopped_half_way(&self, returned: &str, field: &str) -> bool {
-        let rest = self.passing.as_deref().and_then(|passing| returned.strip_prefix(passing));
-        field == self.name && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        let times = |name: &str| name.split('.').skip(1).filter(|ext| ext.eq_ignore_ascii_case(PASSING)).count();
+        let typed = times(self.taken_back(field).as_deref().unwrap_or(field));
+        !self.names.is_empty() && times(returned) > typed
     }
 }
 
 /// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the names
-/// given, or `None` for a position the menu doesn't have.
+/// given, or `None` for a position the menu doesn't have. `name` is the text of the panel's name field; one of the
+/// `passed` names, which an earlier choice left there, gets the chosen type's extension in place of [`PASSING`].
 ///
 /// A sheet on screen takes a new name only when the name's system type changes. `share_a_type` says whether two
 /// extensions have one system type: `svg` and `svgz` are both `public.svg-image`, so `art.svg` stayed `art.svg` with
@@ -121,11 +151,15 @@ pub(crate) fn choose(
     filters: &[Filter],
     entries: &[usize],
     selected: usize,
+    passed: &Passed,
     share_a_type: impl Fn(&str, &str) -> bool,
     mut set: impl FnMut(&[String], &str),
 ) -> Option<Given> {
     let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
-    let new_name = renamed(name, chosen, filters);
+    let new_name = match (passed.taken_back(name), first_extension(chosen)) {
+        (Some(stem), Some(first)) => format!("{stem}.{first}"),
+        _ => renamed(name, chosen, filters),
+    };
     let listed = extension(name).filter(|ext| filters.iter().any(|f| lists(f, ext)));
     let another_type = listed.zip(extension(&new_name)).is_some_and(|(old, new)| !share_a_type(&old, &new));
     let passing = (new_name != name && !another_type).then(|| Path::new(&new_name).with_extension(PASSING).to_string_lossy().into_owned());
@@ -165,6 +199,11 @@ pub(crate) fn plain_allowed(filters: &[Filter]) -> Option<Vec<String>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The extension a file of the type `filter` gets.
+fn first_extension(filter: &Filter) -> Option<String> {
+    filter.extensions.iter().map(|e| normal(e)).find(|e| !e.is_empty())
 }
 
 /// `name`'s extension as compared, if it has one.

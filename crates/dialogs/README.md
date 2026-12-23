@@ -114,7 +114,8 @@ self.dialogs.show_pending(Some(frame));
   into winit's handler. Under `panic = "abort"` a panic while showing aborts the app; the crate
   checks what rfd would otherwise panic on (on macOS, a parent view that isn't in a window) before
   it calls rfd.
-- `Unavailable` means no dialog could be shown; report it as an error, not as Cancel.
+- `Unavailable` means no dialog could be shown, it stopped without an answer, or a macOS Save sheet did
+  not take the name of the format chosen in its Format menu; report it as an error, not as Cancel.
 - `set_override` answers every request without a native dialog, for tests and automation. The
   answers still arrive through `take_answers` after `show_pending`.
 - Filter extensions match in any letter case on every platform. On Linux and the BSDs, where rfd

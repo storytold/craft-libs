@@ -263,8 +263,9 @@ pub enum Answer {
     },
     /// The button a message box was closed with.
     Message(MessageResult),
-    /// No dialog could be shown, or it stopped without an answer; the text says why. Report it as
-    /// an error rather than taking it for Cancel.
+    /// No dialog could be shown, it stopped without an answer, or a macOS Save sheet did not take the
+    /// name of the format chosen in its Format menu; the text says why. Report it as an error rather
+    /// than taking it for Cancel.
     Unavailable(String),
 }
 

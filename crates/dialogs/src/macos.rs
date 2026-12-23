@@ -147,10 +147,10 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
 
     // The name the field kept when the last choice could not rename it.
     let kept: Rc<RefCell<Option<String>>> = Rc::default();
-    // The names the last choice gave the panel.
-    let given: Rc<RefCell<Option<format_menu::Given>>> = Rc::default();
+    // The passing names every choice so far gave the panel.
+    let passed = Rc::new(RefCell::new(format_menu::Passed::new(format_menu::allowed(&d.filters, &entries, selected), composed)));
     let (filters, listed, weak) = (d.filters.clone(), entries.clone(), Weak::new(&*panel));
-    let (kept_by_choice, given_by_choice) = (kept.clone(), given.clone());
+    let (kept_by_choice, passed_by_choice) = (kept.clone(), passed.clone());
     let choice = craft_appkit::save_panel::on_choose(mtm, &popup, move |at| {
         let Some(panel) = weak.load() else { return };
         let name = panel.nameFieldStringValue().to_string();
@@ -159,10 +159,11 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
             panel.setNameFieldStringValue(&NSString::from_str(name));
         };
         let share = craft_appkit::save_panel::share_a_file_type;
-        let Some(given) = format_menu::choose(&name, &filters, &listed, at, share, set) else { return };
+        let given = format_menu::choose(&name, &filters, &listed, at, &passed_by_choice.borrow(), share, set);
+        let Some(given) = given else { return };
+        passed_by_choice.borrow_mut().add(&given);
         let shown = panel.nameFieldStringValue().to_string();
         *kept_by_choice.borrow_mut() = (shown != given.name).then_some(shown);
-        *given_by_choice.borrow_mut() = Some(given);
     });
     let reply = Cell::new(Some(reply));
     let answered = panel.clone();
@@ -177,7 +178,7 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         let Some(path) = answered.URL().and_then(|url| url.to_file_path()) else { return reply.send(Answer::Cancelled) };
         let returned = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let field = answered.nameFieldStringValue().to_string();
-        if given.borrow().as_ref().is_some_and(|given| given.stopped_half_way(&returned, &field)) {
+        if passed.borrow().stopped_half_way(&returned, &field) {
             return reply.send(Answer::Unavailable("the Save panel did not take the name of the chosen format".into()));
         }
         let filter = usize::try_from(popup.indexOfSelectedItem())
@@ -205,6 +206,11 @@ fn show_plain_save_sheet(panel: &Retained<NSSavePanel>, window: &NSWindow, reply
         }
     });
     panel.beginSheetModalForWindow_completionHandler(window, &handler);
+}
+
+/// `name` with each accented letter as one character, however the panel spelled it, and `/` for the `:` it is on disk.
+fn composed(name: &str) -> String {
+    NSString::from_str(name).precomposedStringWithCanonicalMapping().to_string().replace(':', "/")
 }
 
 /// Sets `panel`'s allowed file types to `extensions`.
@@ -291,4 +297,17 @@ pub(crate) fn show_panel(d: &FileDialog, reply: Reply) -> Option<Panel> {
     });
     panel.beginWithCompletionHandler(&handler);
     Some(panel)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    use super::composed;
+
+    #[trial]
+    fn the_spellings_of_one_name_are_equal() {
+        assert_eq!(composed("cafe\u{301} 1:2.svg"), composed("café 1/2.svg"));
+        assert_ne!(composed("cafe.svg"), composed("café.svg"));
+    }
 }
