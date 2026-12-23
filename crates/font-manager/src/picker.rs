@@ -13,7 +13,7 @@ pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, wheel_step};
@@ -21,6 +21,7 @@ use craft_behavior::{CancelReason, Codec, EditEvent, IconId, Mixed, NotAValue, P
 use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
 use craft_font_catalog::Catalog;
 use craft_host::Section;
+use craft_theme::Srgba;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
@@ -507,7 +508,9 @@ impl FontProperties {
 }
 
 /// A family set the host gives (VectorCraft: Document, Recently Added), one filter toggle each. An `ordered` set that
-/// is on lists in its own order. A disabled set's toggle is off and dimmed, with its hint as the reason.
+/// is on lists in its own order. A disabled set's toggle is off and dimmed, with its hint as the reason. The sets of a
+/// [`menu`](FamilySet::menu) share one dropdown in place of toggles, for hosts with many of them (the collections and
+/// tags of a font library).
 pub struct FamilySet<'a> {
     key: &'a str,
     label: Label,
@@ -515,12 +518,36 @@ pub struct FamilySet<'a> {
     families: &'a [String],
     ordered: bool,
     enabled: bool,
+    menu: Option<Label>,
+    section: Option<Label>,
+    series: Option<u8>,
 }
 
 impl<'a> FamilySet<'a> {
     /// The set `key` named `label` over `families`.
     pub fn new(key: &'a str, label: impl Into<Label>, families: &'a [String]) -> Self {
-        FamilySet { key, label: label.into(), hint: None, families, ordered: false, enabled: true }
+        FamilySet { key, label: label.into(), hint: None, families, ordered: false, enabled: true, menu: None, section: None, series: None }
+    }
+
+    /// Lists the set in the dropdown named `menu`, with the other sets given the same name, instead of as a toggle of
+    /// its own. One set of a dropdown filters at a time, the first one on in the host's order; its first entry, Any, turns them
+    /// all off. Both filter layouts show it.
+    pub fn menu(mut self, menu: impl Into<Label>) -> Self {
+        self.menu = Some(menu.into());
+        self
+    }
+
+    /// The heading the set is listed under in its [`menu`](FamilySet::menu). Consecutive sets of one section share it.
+    pub fn section(mut self, section: impl Into<Label>) -> Self {
+        self.section = Some(section.into());
+        self
+    }
+
+    /// Marks the set in its [`menu`](FamilySet::menu) with a swatch of the theme's categorical color `index`. An index
+    /// past the last color starts over at the first.
+    pub fn series(mut self, index: u8) -> Self {
+        self.series = Some(index);
+        self
     }
 
     /// The reason shown while the set is disabled.
@@ -541,9 +568,19 @@ impl<'a> FamilySet<'a> {
         self
     }
 
-    /// The family's place in the set. A host may give canonical lowercase names, so case does not matter.
-    fn position(&self, family: &str) -> Option<usize> {
-        self.families.iter().position(|f| f.eq_ignore_ascii_case(family))
+    /// The name of its menu. Menus are the same when their names read the same, however each label holds its text.
+    fn menu_name(&self) -> Option<&str> {
+        self.menu.as_ref().map(Label::as_str)
+    }
+
+    /// The set's families in ASCII lowercase, each with its first place in the set. A host may give canonical lowercase
+    /// names, so case does not matter: look a family up by its lowercase name.
+    fn places(&self) -> HashMap<String, usize> {
+        let mut places = HashMap::with_capacity(self.families.len());
+        for (at, family) in self.families.iter().enumerate() {
+            places.entry(family.to_ascii_lowercase()).or_insert(at);
+        }
+        places
     }
 }
 
@@ -1178,7 +1215,8 @@ pub struct FontPicker<'a> {
     /// Families the host can fetch but that are not installed, listed with the served mark.
     #[prop]
     served: &'a [String],
-    /// The host's family sets; their toggles follow Favorites.
+    /// The host's family sets. In the `Chips` layout their toggles follow Favorites; the `Toolbar` layout has none for
+    /// them. The dropdowns of the sets with a [`FamilySet::menu`] show in both layouts.
     #[prop]
     sets: &'a [FamilySet<'a>],
     /// The scripts the script row offers (with All Scripts first); empty: no script row.
@@ -1627,6 +1665,8 @@ pub struct FontPickerStyle {
     pub(crate) row_gap: f32,
     /// Padding surrounding a remembered dropdown's content.
     pub(crate) popup_pad: f32,
+    /// The categorical colors (`data.series.*`) a [`FamilySet::series`] swatch shows.
+    pub(crate) series: [Srgba; 8],
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1716,6 +1756,7 @@ impl Component for FontPicker<'_> {
             kept_line: control.height,
             row_gap: cx.tokens.space.gap.row,
             popup_pad: cx.tokens.space.pad.control,
+            series: cx.tokens.color.data.series.map(Srgba::from),
         }
     }
 
