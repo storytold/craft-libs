@@ -1079,7 +1079,7 @@ impl<'m> ToolHost<'m> {
         let cx = context();
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
-        state.claims_from_momentary = runs_momentary;
+        state.claims_from_momentary = momentary_tool.is_some();
         if let Some(access) = effective.access(&cx).or(kept_access) {
             report_access(&ctx, pass, (rect, ui.clip_rect()), &access, state.claims.nudges);
         }
@@ -2254,7 +2254,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if self.momentary.is_none() {
             self.claimed_keys(ctx, canvas, self.state.kept_claims);
         }
-        if self.state.claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
+        if own && self.state.claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
             let tap = ToolKey::AltTap;
             if self.call(None, |tool, cx| tool.key(&tap, cx)) {
                 self.response.took_key = Some(tap);
