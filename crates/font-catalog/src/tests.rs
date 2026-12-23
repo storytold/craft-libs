@@ -2524,3 +2524,21 @@ fn a_damaged_collection_gives_a_whole_face_or_an_error() {
     let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
     assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
 }
+
+/// A collection that lists one font's offset again and again gives that font once, from a file and
+/// from bytes: a small file cannot multiply one font's names into thousands of entries.
+#[test]
+fn a_collection_repeating_one_offset_gives_its_font_once() {
+    let one = font(&spec("Echo Sans", "Regular", 400));
+    let mut ttc = collection(&vec![one; 50]);
+    let first = ttc[12..16].to_vec();
+    for i in 1..50 {
+        ttc[12 + 4 * i..16 + 4 * i].copy_from_slice(&first);
+    }
+    assert_eq!(scan::data_faces(&ttc, scan::MAX_FACES, None, Source::Document).len(), 1);
+    let root = temp("repeated-offsets");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Echo.ttc");
+    write(&file, ttc);
+    assert_eq!(read_faces(&file, Source::Document).len(), 1);
+}
