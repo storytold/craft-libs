@@ -1979,6 +1979,31 @@ fn a_turnover_combines_nested_gains_and_says_what_it_leaves_out() {
     assert_eq!(t.tracks[0].cuts[0].mix.gain, Some(Gain::Constant(0.25)));
 }
 
+/// A slot of markers is only markers when everything in it is one: sound in it isn't passed over.
+#[test]
+fn a_turnover_checks_what_else_a_marker_slot_holds() {
+    let read = |items: Vec<Obj>, mix: bool| {
+        let mut root = turnover_root();
+        let mobs = turnover_mobs(&mut root);
+        let comp = mobs.iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = Obj::new(cls::EVENT_MOB_SLOT)
+            .data_prop(pid::SLOT_ID, 90u32.to_le_bytes().to_vec())
+            .data_prop(pid::EVENT_EDIT_RATE, store::rational(24, 1))
+            .with(pid::SEGMENT, Value::Strong(Box::new(sound_component(cls::SEQUENCE, 24).with(pid::COMPONENTS, Value::StrongVec(items)))));
+        let mut slots = comp.objs(pid::SLOTS).to_vec();
+        slots.push(slot);
+        comp.set(pid::SLOTS, Value::StrongVec(slots));
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let options = if mix { turnover::Options::with_mix() } else { turnover::Options::default() };
+        turnover::read_with(&bytes, None, options).map(|t| t.markers.len())
+    };
+    let marker = || Obj::new(cls::COMMENT_MARKER).data_prop(pid::POSITION, 5i64.to_le_bytes().to_vec());
+    assert_eq!(read(vec![marker(), marker()], true).unwrap(), 2);
+    let sound = || sound_component(cls::FILLER, 24);
+    assert!(read(vec![marker(), sound()], false).is_err(), "the dry read refuses it");
+    assert!(read(vec![marker(), sound()], true).is_err(), "so asking for markers does too");
+}
+
 /// A dissolve longer than a clip beside it, or that runs into the clip's other dissolve, can't be
 /// played, so it stays a hard cut and is said to.
 #[test]
@@ -2016,7 +2041,9 @@ fn a_turnover_dissolve_too_long_for_its_clips_stays_a_hard_cut() {
     assert_eq!(fades(&[12, 6, 12], &[(3, 1), (3, 1)]), (vec![(false, true), (true, true), (true, false)], false), "meeting ones are kept");
     assert_eq!(fades(&[12, 3, 12], &[(6, 0)]), (vec![(false, false); 3], true), "longer than the clip after it");
     assert_eq!(fades(&[4, 12], &[(6, 6)]), (vec![(false, false); 2], true), "longer than the clip before it");
-    assert_eq!(fades(&[12, 12, 12], &[(10, 5), (10, 5)]), (vec![(false, true), (true, false), (false, false)], true), "overlapping");
+    assert_eq!(fades(&[12, 12, 12], &[(10, 5), (10, 5)]), (vec![(false, false); 3], true), "overlapping");
+    assert_eq!(fades(&[12, 10, 4], &[(8, 4), (6, 2)]), (vec![(false, false); 3], true), "running past the hard cut after the clip");
+    assert_eq!(fades(&[12, 12, 4], &[(8, 4), (6, 2)]), (vec![(false, true), (true, false), (false, false)], true), "ending at that hard cut");
     assert_eq!(fades(&[4, 10, 12], &[(6, 4), (8, 4)]), (vec![(false, false); 3], true), "running into what a hard cut took off the clip");
 }
 

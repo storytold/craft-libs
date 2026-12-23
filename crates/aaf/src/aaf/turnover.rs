@@ -497,8 +497,10 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             && let Some((n, d)) = slot.rational(pid::EVENT_EDIT_RATE).filter(|(n, d)| *n > 0 && *d > 0)
         {
             let markers = markers_of(seg, (n, d));
-            if !markers.is_empty() {
-                out.markers.extend(markers);
+            // A slot that also holds something else is still checked like any other.
+            let only = !markers.is_empty() && markers.len() == components(seg).len();
+            out.markers.extend(markers);
+            if only {
                 continue;
             }
         }
@@ -549,15 +551,20 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 return Err(at(bad("Invalid audio sequence component")));
             }
             let (tail, next_head, effect) = if let Some(t) = iter.next_if(|t| t.class == cls::TRANSITION) {
-                let Some(next) = iter.peek().filter(|_| data_kind(t) == DataKind::Sound) else {
+                let Some(next) = iter.peek().copied().filter(|_| data_kind(t) == DataKind::Sound) else {
                     return Err(at(bad("Invalid audio transition placement")));
                 };
                 // What a dissolve before this clip took of it, also when that one became a hard cut.
                 let taken = i64::max(faded, head);
                 let (tail, head, effect) = mix.trims(t).map_err(&at)?;
                 let long = tail + head;
+                // What the transition after the next clip takes of that clip, as a dissolve or as a hard cut.
+                let left = iter.clone().nth(1).filter(|t| t.class == cls::TRANSITION).map_or(0, |t| {
+                    let n = t.i64(pid::LENGTH).unwrap_or(0).max(0);
+                    n.saturating_sub(t.i64(pid::CUT_POINT).unwrap_or(0).max(0)).max(0)
+                });
                 let fits = |item: &Obj, taken: i64| item.i64(pid::LENGTH).is_some_and(|n| long <= n.saturating_sub(taken));
-                let fits = options.mix && long > 0 && fits(raw, taken) && fits(next, 0);
+                let fits = options.mix && long > 0 && fits(raw, taken) && fits(next, left);
                 mix.dissolve |= !options.mix || (long > 0 && !fits);
                 faded = if fits { long } else { 0 };
                 (tail, head, fits.then_some(effect))
