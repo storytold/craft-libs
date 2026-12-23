@@ -170,7 +170,7 @@ fn an_active_view_elsewhere_leaves_every_pane_to_activate() {
             let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(elsewhere);
             let views = views.show_panes(ui, |_, _, pane| pane.rect);
             held.borrow_mut().extend(views.output.activated);
-            *laid.borrow_mut() = views.inner;
+            *laid.borrow_mut() = views.inner.unwrap_or_default();
         });
         fixture.room(ROOM).settle();
         let shapes = fixture.frame_shapes().len();
