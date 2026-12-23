@@ -3726,6 +3726,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn reserve(painter: &Painter) -> Self`. Reserves an empty shape at the end of `painter`'s layer, clipped like the painter.
   - `pub fn extend(self, ctx: &Context, shapes: Vec<Shape>)`. Adds `shapes` to the slot, after the shapes it holds, keeping the slot's clip.
   - `pub fn take_after(self, ctx: &Context) -> Vec<Shape>`. Takes the shapes painted on the slot's layer after it, in paint order, leaving empty shapes in their places.
+  - `pub fn shapes_after(self, ctx: &Context) -> Vec<Shape>`. The shapes painted on the slot's layer after it, in paint order, left in place.
 - `craft_ui::primitives::PartResult`: `pub struct PartResult { pub rect: Rect, pub press: PressState, pub hovered: bool, pub flags: Flags, pub sense: Sense, pub inactive: bool, pub held: bool }`. A part's results this pass.
   - `pub const IDLE: PartResult`. What a read returns for a part with no press history: face mode, or a part first registered this pass.
   - `pub fn pressed(&self) -> bool`. The part paints pressed: its own press, or one its component holds on it.
@@ -3786,6 +3787,10 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::SubmitKey`: `pub enum SubmitKey { CommandEnter, Enter }`. Which Enter chord submits a multi-line text.
 - `craft_ui::primitives::Surface`: `pub struct Surface`. The surface painter: shadow, fill, then edge.
   - `pub fn shapes(style: &SurfaceStyle, fill: Option<Color32>, rect: Rect, corners: Corners, direction: Direction, pixels_per_point: f32,) -> Vec<Shape>`. The shapes of `style` over `rect`, snapped to the pixel grid: shadow, fill, edge. `fill` replaces the kind's fill (the state fill), so washes never stack.
+- `craft_ui::primitives::SurroundTile`: `pub struct SurroundTile`. The repeating tile a surround's pattern is painted with: its texture and what the texture shows, for code that has to know the colour painted at a point.
+  - `pub fn of(ctx: &egui::Context, look: &SurroundLook) -> Option<Self>`. The tile `paint_surround` paints `look`'s pattern with; `None` for a look without one.
+  - `pub fn texture(&self) -> egui::TextureId`. The tile's texture.
+  - `pub fn texel(&self, uv: Pos2) -> [f32; 4]`. The tile's colour at the texture coordinates `uv`, premultiplied, from 0 to 1 each: filtered and repeated as the renderer samples it.
 - `craft_ui::primitives::TabKey`: `pub enum TabKey { Moves, Inserts, Rewrites, Reports }`. What Tab does in a text field.
 - `craft_ui::primitives::TextKey`: `pub struct TextKey<V>`. A text part's key, typed by the value its codec gives.
   - `pub const fn new(key: PartKey) -> Self`. The key of the text part `key`.

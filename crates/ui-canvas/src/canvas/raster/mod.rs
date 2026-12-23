@@ -873,10 +873,14 @@ impl Component for RasterDisplay<'_> {
                 }
             }
         }
+        let mark = self.outlined.then(|| PaintSlot::reserve(&painter.painter));
         if self.outlined
             && let Some(corners) = corners
         {
             painter.with_draw(|draw| edge(draw, corners));
+        }
+        if let (Some(mark), Some(canvas)) = (mark, space.and_then(|space| space.canvas())) {
+            super::drawn_surround::keep_outline(painter.painter.ctx(), canvas, mark);
         }
         if let (Some(first), Some(space)) = (first, space) {
             let ctx = painter.painter.ctx().clone();

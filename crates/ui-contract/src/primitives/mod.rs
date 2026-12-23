@@ -70,7 +70,7 @@ pub use state_layer::{StateLayer, StateLayerKind};
 pub(crate) use surface::surface_limit;
 pub(crate) use surface::{Frames as SurfaceFrames, Limits as SurfaceLimits, SurfaceSlot, fit_to_frame, limit_surfaces};
 pub use surface::{Surface, frame_surfaces};
-pub use surround::paint_surround;
+pub use surround::{SurroundTile, paint_surround};
 #[cfg(feature = "suite")]
 pub(crate) use svg_set::Class;
 #[cfg(feature = "suite")]

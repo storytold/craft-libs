@@ -11,6 +11,7 @@
 pub(crate) mod crop;
 // The full-window dialog family; `dialog` re-exports it.
 mod display_part;
+mod drawn_surround;
 pub(crate) mod full_window;
 pub(crate) mod full_window_parts;
 mod march;

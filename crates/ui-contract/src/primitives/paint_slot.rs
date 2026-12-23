@@ -55,4 +55,12 @@ impl PaintSlot {
                 .collect()
         })
     }
+
+    /// The shapes painted on the slot's layer after it, in paint order, left in place.
+    pub fn shapes_after(self, ctx: &Context) -> Vec<Shape> {
+        ctx.graphics(|graphics| {
+            let entries = graphics.get(self.layer).map(|list| list.all_entries().skip(self.idx.0 + 1));
+            entries.into_iter().flatten().map(|clipped| clipped.shape.clone()).collect()
+        })
+    }
 }

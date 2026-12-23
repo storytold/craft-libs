@@ -1,0 +1,136 @@
+//! What a canvas shows around its page at a screen point: the pasteboard and the picture's outline keep the shapes they
+//! painted, and a sample tessellates and blends them at one pixel as the renderer does. So a sample follows whatever
+//! was painted (the surround's pattern, a page's shadow, its border line) with no second description of it, and never
+//! sees what lies over the canvas: a tool's cursor, its sampling ring or a panel.
+
+use crate::primitives::{PaintSlot, SurroundTile};
+use crate::runtime::memory::{sub, with_session};
+use crate::style::SurroundLook;
+use egui::epaint::{Tessellator, Vertex};
+use egui::{Color32, Context, Id, Mesh, Pos2, Shape, TextureId};
+
+/// The shapes painted around the pages of one canvas.
+#[derive(Clone, Default)]
+struct DrawnSurround {
+    /// The pasteboard's shapes of its last paint, in paint order.
+    ground: Vec<Shape>,
+    /// The tile of the surround's pattern, the one texture the shapes can use.
+    tile: Option<SurroundTile>,
+    /// The outlines pictures painted over the pasteboard, all in the pass `outline_pass`.
+    outline: Vec<Shape>,
+    outline_pass: u64,
+    /// The outline of the paint before, which is still on screen while a tool runs between the pasteboard and the
+    /// picture of a pass.
+    last_outline: Vec<Shape>,
+}
+
+fn with_drawn<R>(ctx: &Context, canvas: Id, f: impl FnOnce(&mut DrawnSurround) -> R) -> R {
+    with_session(ctx, sub(canvas, "drawn-surround"), f)
+}
+
+/// Keeps `ground`, the shapes the pasteboard of `canvas` painted in this pass with the surround `look`.
+pub(super) fn keep_ground(ctx: &Context, canvas: Id, ground: Vec<Shape>, look: &SurroundLook) {
+    let tile = SurroundTile::of(ctx, look);
+    with_drawn(ctx, canvas, |drawn| {
+        drawn.ground = ground;
+        drawn.tile = tile;
+        drawn.last_outline = std::mem::take(&mut drawn.outline);
+    });
+}
+
+/// Keeps the outline a picture on `canvas` painted after `mark`.
+pub(super) fn keep_outline(ctx: &Context, canvas: Id, mark: PaintSlot) {
+    let shapes = mark.shapes_after(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    with_drawn(ctx, canvas, |drawn| {
+        // A canvas without a pasteboard never hands its outlines on, so they are dropped here.
+        if std::mem::replace(&mut drawn.outline_pass, pass) != pass {
+            drawn.outline.clear();
+        }
+        drawn.outline.extend(shapes);
+    });
+}
+
+/// The colour drawn around the pages of `canvas` at `pos`; see [`CanvasSpace::surround_color_at`](super::CanvasSpace::surround_color_at).
+pub(super) fn color_at(ctx: &Context, canvas: Id, pos: Pos2, pixels_per_point: f32) -> Option<Color32> {
+    if !(pos.is_finite() && pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+        return None;
+    }
+    // The renderer shades a pixel at its centre.
+    let centre = |v: f32| ((v * pixels_per_point).floor() + 0.5) / pixels_per_point;
+    let at = Pos2::new(centre(pos.x), centre(pos.y));
+    let options = ctx.options(|options| options.tessellation_options);
+    // The atlas size and discs only matter to text and small circles, and the surround has neither.
+    let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+    with_drawn(ctx, canvas, |drawn| {
+        let outline = if drawn.outline.is_empty() { &drawn.last_outline } else { &drawn.outline };
+        let mut color = Color32::TRANSPARENT;
+        for shape in drawn.ground.iter().chain(outline) {
+            blend(shape, &mut tessellator, drawn.tile.as_ref(), at, &mut color)?;
+        }
+        // Without an opaque ground the point lies on a page or an uncovered layer, whose picture shows there.
+        color.is_opaque().then_some(color)
+    })
+}
+
+/// Blends `shape` over `color` at `at`. `None` when it paints a texture other than the surround's there.
+fn blend(shape: &Shape, tessellator: &mut Tessellator, tile: Option<&SurroundTile>, at: Pos2, color: &mut Color32) -> Option<()> {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().try_for_each(|shape| blend(shape, tessellator, tile, at, color)),
+        Shape::Mesh(mesh) => blend_mesh(mesh, tile, at, color),
+        // A page's name is not part of the surround, and the tessellator takes no callback or replayed chunk.
+        Shape::Noop | Shape::Text(_) | Shape::Callback(_) | Shape::PaintChunk(_) => Some(()),
+        shape => {
+            let mut mesh = Mesh::default();
+            tessellator.tessellate_shape(shape.clone(), &mut mesh);
+            blend_mesh(&mesh, tile, at, color)
+        }
+    }
+}
+
+fn blend_mesh(mesh: &Mesh, tile: Option<&SurroundTile>, at: Pos2, color: &mut Color32) -> Option<()> {
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let [Some(a), Some(b), Some(c)] = triangle.map(|index| mesh.vertices.get(index as usize)) else { continue };
+        let Some(weights) = weights([a, b, c], at) else { continue };
+        let mix = |channel: fn(&Vertex) -> f32| [a, b, c].into_iter().zip(weights).map(|(vertex, weight)| channel(vertex) * weight).sum::<f32>();
+        let mut source =
+            [mix(|v| f32::from(v.color.r())), mix(|v| f32::from(v.color.g())), mix(|v| f32::from(v.color.b())), mix(|v| f32::from(v.color.a()))];
+        // egui's own texture holds the white texel plain shapes are filled with.
+        if mesh.texture_id != TextureId::default() {
+            let texel = tile.filter(|tile| tile.texture() == mesh.texture_id)?.texel(Pos2::new(mix(|v| v.uv.x), mix(|v| v.uv.y)));
+            for (value, texel) in source.iter_mut().zip(texel) {
+                *value *= texel;
+            }
+        }
+        // Premultiplied source over, in the frame buffer's eight bits.
+        let under = 1.0 - source[3] / 255.0;
+        let over = |source: f32, below: u8| (source + f32::from(below) * under).round().clamp(0.0, 255.0) as u8;
+        *color = Color32::from_rgba_premultiplied(
+            over(source[0], color.r()),
+            over(source[1], color.g()),
+            over(source[2], color.b()),
+            over(source[3], color.a()),
+        );
+    }
+    Some(())
+}
+
+/// The barycentric weights of `at` in the triangle `corners`, or `None` outside it. A point on an edge two triangles
+/// share lies in exactly one of them, so a translucent mesh is blended once there.
+fn weights(corners: [&Vertex; 3], at: Pos2) -> Option<[f32; 3]> {
+    let [a, b, c] = corners.map(|vertex| [f64::from(vertex.pos.x), f64::from(vertex.pos.y)]);
+    let p = [f64::from(at.x), f64::from(at.y)];
+    let cross = |from: [f64; 2], to: [f64; 2], p: [f64; 2]| (to[0] - from[0]) * (p[1] - from[1]) - (to[1] - from[1]) * (p[0] - from[0]);
+    let area = cross(a, b, c);
+    if !area.is_normal() {
+        return None;
+    }
+    let side = area.signum();
+    let weigh = |from: [f64; 2], to: [f64; 2]| {
+        let value = cross(from, to, p) * side;
+        let (dx, dy) = ((to[0] - from[0]) * side, (to[1] - from[1]) * side);
+        let inside = value > 0.0 || (value == 0.0 && (dy > 0.0 || (dy == 0.0 && dx < 0.0)));
+        inside.then_some((value / area.abs()) as f32)
+    };
+    Some([weigh(b, c)?, weigh(c, a)?, weigh(a, b)?])
+}

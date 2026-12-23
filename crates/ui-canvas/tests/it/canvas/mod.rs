@@ -68,6 +68,8 @@ pub(crate) mod rotate_options_dial;
 
 pub(crate) mod scrollbars;
 
+pub(crate) mod surround_color;
+
 pub(crate) mod scroll_limit_keys_wheel;
 
 pub(crate) mod shift_page_step;
