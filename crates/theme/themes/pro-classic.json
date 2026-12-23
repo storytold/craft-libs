@@ -1,0 +1,71 @@
+{
+  "schema": "craft-design-theme",
+  "schema_version": 1,
+  "id": "craft.pro-classic",
+  "name": "Pro Classic",
+  "version": 1,
+  "description": "Light grey panels, thin bevels and steel-blue selection, after the creative apps of the mid-2000s.",
+  "variants": "light",
+  "contrast_intent": "standard",
+  "seeds": {
+    "accent": "#2f5c9e",
+    "neutral": "#dad8d3",
+    "status": {
+      "bad": "#a00000",
+      "good": "#4e712e",
+      "info": "#2f5c9e",
+      "warn": "#806000"
+    }
+  },
+  "shape": {
+    "edge": {
+      "bevel": {
+        "width": 1.0
+      }
+    },
+    "radius": {
+      "button": 2.0,
+      "control": 1.0,
+      "panel": 0.0,
+      "pill": 0.0,
+      "surface": 0.0,
+      "window": 0.0
+    },
+    "knob": "tab"
+  },
+  "light": {
+    "accent.indicator": "#2f5c9e",
+    "accent.soft": "#b9cce6",
+    "bevel.dark": "#8b8984",
+    "bevel.light": "#ffffff",
+    "bevel.shadow": "#b2b0ab",
+    "caption.close_hover": "#c42b1c",
+    "caption.close_text": "#ffffff",
+    "line.border": "#9c9a95",
+    "line.control_edge": "#7a7873",
+    "line.divider": "{line.border}",
+    "state.hover": "#e6e4df",
+    "state.pressed": "#c6c4bf",
+    "state.selected": "{accent.indicator}",
+    "state.selected_hover": "{accent.indicator}",
+    "surface.background": "{surface.panel}",
+    "surface.canvas": "#8c8b88",
+    "surface.knob": "{surface.panel}",
+    "surface.panel": "#dad8d3",
+    "surface.raised": "{surface.panel}",
+    "surface.shadow": "#00000000",
+    "surface.sunken": "#ffffff",
+    "text.disabled": "#84827e",
+    "text.faint": "#4b4b4b",
+    "text.muted": "#3c3c3c",
+    "text.normal": "#101010",
+    "text.on_selected": "{text.on_accent_indicator}"
+  },
+  "apps": {
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      }
+    }
+  }
+}

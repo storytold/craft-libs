@@ -732,14 +732,14 @@ fn outlines(shapes: &[egui::Shape], rect: Rect) -> Vec<(egui::Color32, egui::Cor
 #[trial]
 fn an_accent_edged_task_bar_is_outlined_in_the_accent_on_its_rounded_corners() {
     use craft_theme::{Contrast, Mode};
-    use craft_ui::testing::style::tokens;
+    use craft_ui::testing::style::tokens_named;
 
-    let [r, g, b, a] = tokens(Mode::Dark, Contrast::Standard).color.accent.border.0;
+    let [r, g, b, a] = tokens_named("pro", Mode::Dark, Contrast::Standard).color.accent.border.0;
     let accent = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
     let outlined = |configure: fn(TaskBar<'_>) -> TaskBar<'_>| {
         let scene = scene();
         let mut fixture = fixture_with(&scene, configure);
-        fixture.theme(Mode::Dark, Contrast::Standard).settle();
+        fixture.rounded_theme().theme(Mode::Dark, Contrast::Standard).settle();
         let shapes = fixture.frame_shapes();
         outlines(&shapes, seen(&scene).rect)
     };

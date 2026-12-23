@@ -56,6 +56,19 @@ impl Rig {
         self.fixture.click(&target).settle();
     }
 
+    /// Turns the wheel over the theme list until it shows the whole row `name`: the list is shorter than the built-ins.
+    fn scroll_to(&mut self, name: &str) {
+        let list = self.fixture.by_label("Theme").expect("the theme list").rect;
+        self.fixture.frame(vec![pointer::moved(list.center())]);
+        for _ in builtins() {
+            if self.fixture.by_label(name).is_some_and(|row| list.contains_rect(row.rect)) {
+                return;
+            }
+            self.fixture.frame(vec![pointer::wheel(-30.0)]).settle();
+        }
+        panic!("the list scrolls to {name}");
+    }
+
     /// Writes the draft to the suite as OK does, and returns the suite's state.
     fn commit(&mut self) -> craft_theme_store::Accepted {
         let draft = self.draft.borrow().clone();
@@ -118,6 +131,7 @@ fn remove_is_disabled_and_names_the_users() {
 fn a_dark_only_pick_in_light_mode_switches_the_mode() {
     let dark = builtins().iter().find(|theme| theme.variants == Variants::DarkOnly).expect("a dark-only built-in");
     let mut rig = Rig::new(own(SelectionChange::mode(ModeChoice::Light)));
+    rig.scroll_to(&dark.name);
     rig.click(&dark.name);
     let change = rig.draft.borrow().change.clone();
     assert_eq!((change.theme_dark, change.mode), (Some(dark.id.clone()), Some(ModeChoice::Dark)));

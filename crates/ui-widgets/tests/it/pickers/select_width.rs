@@ -193,7 +193,7 @@ fn a_filled_select_lies_on_the_control_surface_at_a_fields_width() {
             let entries = [Entry::new(0u8, "Essentials"), Entry::new(1u8, "Print production and prepress")];
             seen.set(Select::new("Workspace", Bind::given(held), &entries).look(look).show(ui).response.rect);
         });
-        fixture.settle();
+        fixture.rounded_theme().settle();
         let control = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.color.surface.control).0;
         let control = egui::Color32::from_rgba_unmultiplied(control[0], control[1], control[2], control[3]);
         let box_rect = rect.get();

@@ -1031,7 +1031,7 @@ fn side_row_at(width: f32, labels: [&'static str; 4]) -> (bool, Vec<f32>) {
             Text::new("Body").show(ui);
         },
     );
-    fixture.window(Vec2::new(width, SHORT_HEIGHT)).settle();
+    fixture.rounded_theme().window(Vec2::new(width, SHORT_HEIGHT)).settle();
     let rects: Vec<Rect> = labels.iter().map(|label| fixture.by_label(label).expect("the button is shown").rect).collect();
     (!same_column(rects[0], rects[1]), rects.iter().map(Rect::width).collect())
 }
@@ -1067,7 +1067,7 @@ fn side_buttons_retry_a_rejected_row_when_the_column_hides_shorter_labels() {
             Text::new("Body").show(ui);
         },
     );
-    fixture.window(Vec2::new(width, SHORT_HEIGHT)).settle();
+    fixture.rounded_theme().window(Vec2::new(width, SHORT_HEIGHT)).settle();
     let first = fixture.by_label(LONG[0]).expect("the first button is shown").rect;
     let second = fixture.by_label(LONG[1]).expect("the second button is shown").rect;
     assert!(same_column(first, second), "the long labels keep their column");
@@ -1118,7 +1118,7 @@ fn side_buttons_retry_a_rejected_row_when_settled_labels_shorten() {
             Text::new("Body").show(ui);
         },
     );
-    fixture.window(Vec2::new(row - 4.0, SHORT_HEIGHT)).settle();
+    fixture.rounded_theme().window(Vec2::new(row - 4.0, SHORT_HEIGHT)).settle();
     let first = fixture.by_label(LONG[0]).expect("the first button is shown").rect;
     let second = fixture.by_label(LONG[1]).expect("the second button is shown").rect;
     assert!(same_column(first, second), "the long labels keep their column");

@@ -1318,7 +1318,7 @@ fn wide_area<S: PanelSpecs<u32> + PlainData + 'static>(layout: Layout<u32>, spec
         DockArea::new("Wide dock", Bind::bound(&mut workspace), &specs, &mut body, DockConfig::default()).show(ui);
         *held.borrow_mut() = workspace;
     });
-    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    fixture.rounded_theme().room(Vec2::new(900.0, 500.0)).settle();
     fixture
 }
 

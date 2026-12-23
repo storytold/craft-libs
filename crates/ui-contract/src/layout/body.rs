@@ -1025,6 +1025,8 @@ struct Reported {
     /// Whether this unit can narrow or drop via `shrink_cap` (`false` for fill bodies that only report a floor for others).
     shrinks: bool,
     levels: Vec<f32>,
+    /// How far past the end of the row's view the unit starts, when it was skipped there (`report_past_view`).
+    past_view: Option<f32>,
     /// The units of the shrinking rows directly inside this unit (a ranked group's row), when one of them, at any
     /// depth, carries a rank: the row around this unit orders them by rank with its own (`rank_drops`).
     nested: Vec<NestedUnit>,
@@ -1142,7 +1144,8 @@ fn push_shrink(
     let (whole, least) = whole_least.map_or((ideal, ideal), |(whole, least)| (whole.min(ideal), least.min(ideal)));
     let widths = ShrinkUnit { ideal, least: least.min(whole) };
     let nested = with_nested(ctx, |nested| nested.0.remove(&row)).unwrap_or_default();
-    let leaf = Reported { leaf, took, widths, whole, body: whole_least.is_none(), cut_first, rank, shrinks, levels: Vec::new(), nested };
+    let leaf =
+        Reported { leaf, took, widths, whole, body: whole_least.is_none(), cut_first, rank, shrinks, levels: Vec::new(), past_view: None, nested };
     pass_state::with::<ShrinkReports, _>(ctx, |reports| reports.0.entry(row).or_default().push(leaf));
 }
 
@@ -1161,6 +1164,31 @@ pub(crate) fn report_shrink(
     (cut_first, rank): (bool, Option<u8>),
 ) {
     push_shrink(ctx, row, leaf, took, ideal, whole_least, (cut_first, rank, true));
+}
+
+/// Reports that the unit `row` counted last was skipped out of view, `past` beyond the view's end: it took the extent
+/// it is remembered by, and is not known to narrow. A unit before the view is none: narrowing only moves units back.
+pub(crate) fn report_past_view(ctx: &egui::Context, row: Id, past: f32) {
+    pass_state::with::<ShrinkReports, _>(ctx, |reports| {
+        if let Some(leaf) = reports.0.get_mut(&row).and_then(|leaves| leaves.last_mut()) {
+            leaf.past_view = Some(past).filter(|past| *past >= 0.0);
+        }
+    });
+}
+
+/// How far past its view the row `row` has to count for its shrink step to hold every unit in view: what the units
+/// before the last skipped unit it brings into view gave up, at the widths the step gave `leaves`; 0 when it brings
+/// none into view.
+fn reach_of(ctx: &egui::Context, row: Id, leaves: &[Reported]) -> f32 {
+    let (mut given, mut reach) = (0.0_f32, 0.0_f32);
+    for leaf in leaves {
+        if leaf.past_view.is_some_and(|past| past < given) {
+            reach = given;
+        }
+        let width = layout_memory::shrink(ctx, shrink_key(row, leaf.leaf)).map_or(leaf.took, |(found, _)| found.took.x);
+        given += leaf.took - width;
+    }
+    reach
 }
 
 /// Reports the floor width a fill body or fill view needs in `row` so other shrinkable units leave room for it; the
@@ -1187,6 +1215,7 @@ fn report_levels(ctx: &egui::Context, row: Id, unit: Id, levels: Vec<f32>) {
         rank: None,
         shrinks: true,
         levels,
+        past_view: None,
         nested: Vec::new(),
     };
     pass_state::with::<ShrinkReports, _>(ctx, |reports| reports.0.entry(row).or_default().push(leaf));
@@ -1703,20 +1732,26 @@ fn shrink_widths_in_turn(units: &[ShrinkUnit], first: &[bool], fixed: f32, room:
 /// units ask for more than the room and a body is among them, it sweeps them again as a probe (`Shrink::Least`) for
 /// the bodies' leasts. It records the width `shrink_in_turns` gives each unit for the rest of the pass, and when a unit
 /// took another width there, or the row probed, it sweeps them again at those widths. The real run shows each unit at
-/// most at its width. Every sweep runs in a child of `ui` with its layout, so the children get the same ids in each,
-/// and the records a measuring run leaves are the ones the real run's children read and check. `place` is the env
-/// installed for `ui`.
+/// most at its width. In a row that scrolls, the units past the view at their first widths are skipped (`Lazy`) and
+/// counted at a fixed extent; where narrowing the others brings one into view, the row counts again that much further
+/// (`reach_of`), so no unit shows at its ideal among narrowed ones. Every sweep runs in a child of `ui` with its
+/// layout, so the children get the same ids in each, and the records a measuring run leaves are the ones the real
+/// run's children read and check. `place` is the env installed for `ui`.
 fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let layout = *ui.layout();
     let mut env = place.clone();
     let inherited = (env.unbounded.0, env.least);
+    let view = env.lazy;
+    let reach = std::cell::Cell::new(0.0_f32);
     let mut sweep = |ui: &mut Ui, shrink: Shrink, body: &mut dyn FnMut(&mut Ui) -> R| {
         let scoped = env.local_mut();
         scoped.rank_short = None;
         scoped.shrink_unit_of = None;
         scoped.shrink = Some(shrink);
         let least = matches!(shrink, Shrink::Least(_));
+        let counts = least || matches!(shrink, Shrink::Count(_));
+        scoped.lazy = view.map(|view| crate::runtime::lazy::View { reach: if counts { view.reach.max(reach.get()) } else { view.reach }, ..view });
         scoped.unbounded.0 = inherited.0 || least;
         scoped.least = inherited.1 || least;
         let installed = Env::install_for(ui, env.clone());
@@ -1727,16 +1762,26 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     if !measure::active(&ctx) {
         return child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0;
     }
-    measure_shrinking(ui, place, id, &mut sweep, &mut body)
+    measure_shrinking(ui, place, id, &reach, &mut sweep, &mut body)
 }
 
 /// `run_shrinking`'s measuring run: its counting sweep, the probe for the bodies' leasts and the sweep at the widths
-/// given, each run through `sweep` with the shrink step it takes.
+/// given, each run through `sweep` with the shrink step it takes. `reach` is how far past the view its counting sweeps
+/// run the units, which it widens where narrowing brings one in.
 // The measuring run's locals, which opt-level 2 would merge into `run_shrinking`, on the stack of the real run's children.
 #[inline(never)]
-fn measure_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, sweep: &mut ShrinkSweep<'_, R>, body: &mut dyn FnMut(&mut Ui) -> R) -> R {
+fn measure_shrinking<R>(
+    ui: &mut Ui,
+    place: &Env,
+    id: Id,
+    reach: &std::cell::Cell<f32>,
+    sweep: &mut ShrinkSweep<'_, R>,
+    body: &mut dyn FnMut(&mut Ui) -> R,
+) -> R {
     let ctx = ui.ctx().clone();
     let layout = *ui.layout();
+    // Only in a row that scrolls does narrowing bring skipped units into view.
+    let scrolls = place.lazy.is_some();
     let rank_short = place.rank_short;
     // The outer row this row is a unit of, while that row counts its units: directly, or as the body of a container
     // that row counts (`Scoped::shrink_unit_of`).
@@ -1750,49 +1795,73 @@ fn measure_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, sweep: &mut ShrinkSwee
     let settle = |leaves: &[Reported], fixed: f32| settle_shrink(&ctx, id, (leaves, fixed), (room, gap), (rank_short, order, drops));
     // A row that is the first control under a label holds every control the label's placement must leave room for.
     let labelled = scope::label_awaiting_min(&ctx);
-    let (inner, rect, mut leaves, fixed, fills, probe, again, no_room) = crate::contract::keeping_ids(&ctx, || {
-        let mut first = laid_out_child(ui, layout);
-        pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.insert(id, Vec::new()));
-        if labelled.is_some() {
-            pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.insert(id, 0.0));
-        }
-        let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut *body));
-        let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
-        let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
-        let rect = first.min_rect();
-        let fixed = rect.width() - leaves.iter().map(|leaf| leaf.took).sum::<f32>();
-        let shortfall = fixed + leaves.iter().map(|leaf| leaf.widths.ideal).sum::<f32>() - room;
-        let short = shortfall >= 0.5;
-        if short {
-            pass_state::with::<RowShortfalls, _>(&ctx, |asked| asked.0.get_mut(&id).map(|slot| *slot = Some(shortfall)));
-        }
-        // A row under a label asks its bodies for their least whatever its room: the label's placement needs it.
-        let probe = (labelled.is_some() || (room.is_finite() && short)) && leaves.iter().any(|leaf| leaf.body);
-        let again = !probe && settle(&leaves, fixed);
-        ((inner, rect, leaves, fixed, fills, probe, again, no_room), probe || again || no_room)
-    });
-    // An enclosing row's counting sweep also receives the report and will sweep its units at their assigned widths.
-    // The outermost counting row repeats the sweep even at the ideal width so its columns can measure held children.
-    let again = again || probe || no_room;
-    if probe {
-        #[cfg(feature = "testing")]
-        measure::count_least(&ctx, id);
-        pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.insert(id, IdMap::default()));
-        crate::contract::keeping_ids(&ctx, || {
-            layout_memory::probing(&ctx, || {
-                let mut least = laid_out_child(ui, layout);
-                sweep(&mut least, Shrink::Least(id), &mut *body);
-            });
-            ((), true)
-        });
-        let leasts = pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
-        for leaf in leaves.iter_mut().filter(|leaf| leaf.body) {
-            if let Some(least) = leasts.get(&leaf.leaf) {
-                leaf.widths.least = least.min(leaf.widths.ideal);
+    let mut rounds = 0_usize;
+    // The units of the first count, skipped ones included, and so the most rounds: each one counts at least one more
+    // unit that count skipped. Taken once, for a body that adds units as it is counted would raise it every round, and
+    // each round can also run the leasts' probe.
+    let mut most_rounds = None;
+    let (inner, rect, leaves, fixed, fills, again, no_room) = loop {
+        let (inner, rect, mut leaves, fixed, fills, probe, again, no_room, counted) = crate::contract::keeping_ids(&ctx, || {
+            let mut first = laid_out_child(ui, layout);
+            pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.insert(id, Vec::new()));
+            if labelled.is_some() {
+                pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.insert(id, 0.0));
             }
+            let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut *body));
+            let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+            let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+            let rect = first.min_rect();
+            let fixed = rect.width() - leaves.iter().map(|leaf| leaf.took).sum::<f32>();
+            let shortfall = fixed + leaves.iter().map(|leaf| leaf.widths.ideal).sum::<f32>() - room;
+            let short = shortfall >= 0.5;
+            if short {
+                pass_state::with::<RowShortfalls, _>(&ctx, |asked| asked.0.get_mut(&id).map(|slot| *slot = Some(shortfall)));
+            }
+            // A row under a label asks its bodies for their least whatever its room: the label's placement needs it.
+            let probe = (labelled.is_some() || (room.is_finite() && short)) && leaves.iter().any(|leaf| leaf.body);
+            let again = !probe && settle(&leaves, fixed);
+            // Without a probe the step is settled here, so whether the row counts again further is known: a sweep it
+            // counts again only for that gives its ids back for the next round's. One the round cap stops at is kept.
+            let counted = (!probe).then(|| if scrolls { reach_of(&ctx, id, &leaves) } else { 0.0 });
+            let recounts = counted.is_some_and(|further| further > reach.get() && rounds < *most_rounds.get_or_insert(leaves.len()));
+            ((inner, rect, leaves, fixed, fills, probe, again, no_room, counted), probe || again || no_room || recounts)
+        });
+        // An enclosing row's counting sweep also receives the report and will sweep its units at their assigned widths.
+        // The outermost counting row repeats the sweep even at the ideal width so its columns can measure held children.
+        let again = again || probe || no_room;
+        if probe {
+            #[cfg(feature = "testing")]
+            measure::count_least(&ctx, id);
+            pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.insert(id, IdMap::default()));
+            crate::contract::keeping_ids(&ctx, || {
+                layout_memory::probing(&ctx, || {
+                    let mut least = laid_out_child(ui, layout);
+                    sweep(&mut least, Shrink::Least(id), &mut *body);
+                });
+                ((), true)
+            });
+            let leasts = pass_state::with::<LeastReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+            for leaf in leaves.iter_mut().filter(|leaf| leaf.body) {
+                if let Some(least) = leasts.get(&leaf.leaf) {
+                    leaf.widths.least = least.min(leaf.widths.ideal);
+                }
+            }
+            settle(&leaves, fixed);
         }
-        settle(&leaves, fixed);
-    }
+        let further = counted.unwrap_or_else(|| if scrolls { reach_of(&ctx, id, &leaves) } else { 0.0 });
+        if further <= reach.get() {
+            break (inner, rect, leaves, fixed, fills, again, no_room);
+        }
+        // The cap is for a row whose units report other widths, or whose body adds units, each round: it shows the last
+        // round's widths, where an unbounded loop would hang the app.
+        rounds += 1;
+        let most = *most_rounds.get_or_insert(leaves.len());
+        if rounds > most {
+            debug_assert!(false, "the row {id:?} still counts further ({further} past its view) after {rounds} rounds of {most} units");
+            break (inner, rect, leaves, fixed, fills, again, no_room);
+        }
+        reach.set(further);
+    };
     // A row that is a direct unit of an outer shrinking row (the outer row's counting sweep runs it) hands its units on
     // to the outer row's rank step, with their leasts as its probe found them, when one of them carries a rank: the
     // outer row then drops them by rank among its own. A row with no ranked unit inside hands nothing, so the outer row

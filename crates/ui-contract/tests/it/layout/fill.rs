@@ -163,20 +163,20 @@ fn a_container_that_fills_a_scrolled_stack_keeps_its_footer_inside_it_and_in_the
 }
 
 /// A `Stretch`'s ideal width, least width and height.
-const IDEAL: f32 = 300.0;
+pub(super) const IDEAL: f32 = 300.0;
 const LEAST: f32 = 40.0;
-const LINE: f32 = 20.0;
+pub(super) const LINE: f32 = 20.0;
 
 /// How many measures of each proposal a `Stretch` answered in measuring runs.
 #[derive(Default)]
-struct Asked {
+pub(super) struct Asked {
     ideal: Cell<usize>,
     min: Cell<usize>,
 }
 
 /// A leaf `IDEAL` wide that narrows to `LEAST`, whatever its room; it counts the measures it answers in measuring runs.
 #[derive(Component)]
-struct Stretch<'a> {
+pub(super) struct Stretch<'a> {
     #[common]
     common: Common,
     seen: &'a RefCell<Seen>,
@@ -185,7 +185,7 @@ struct Stretch<'a> {
 }
 
 impl<'a> Stretch<'a> {
-    fn new(seen: &'a RefCell<Seen>, asked: &'a Asked) -> Self {
+    pub(super) fn new(seen: &'a RefCell<Seen>, asked: &'a Asked) -> Self {
         Stretch { common: Common::new(), seen, asked, track_input: false }
     }
 }
@@ -1184,4 +1184,60 @@ fn an_offscreen_lazy_extent_is_a_fixed_unit_in_the_rows_shrink() {
     assert!(skipped.get(), "the kept child is now off screen");
     assert!(first.borrow().rect.width() < IDEAL, "the visible child narrows around the fixed extent");
     assert!(craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "an offscreen fixed extent needs no body least probe");
+}
+
+/// The automatic ids of the probes between the lazy units of a scrolling row in a room `width` wide, in the real run
+/// of its settled frame, and the units it showed there. Narrowing the units in view brings later ones in, so the row
+/// counts again further a number of times that depends on the width; each sweep it counts again for that gives the
+/// probes' ids back.
+fn reached_row(width: f32) -> (Vec<egui::Id>, Vec<bool>) {
+    const UNITS: usize = 8;
+    let ids = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::new(RefCell::new(vec![false; UNITS]));
+    let (seen_ids, seen_shown) = (Rc::clone(&ids), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        let real = !is_measuring(ui.ctx());
+        Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::horizontal())).id_salt("reach view").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("reach row").show(ui, |ui, _| {
+                let asked = Asked::default();
+                for unit in 0..UNITS {
+                    let probe = RefCell::new(Seen::default());
+                    Probe::new(&probe).size(Vec2::new(10.0, LINE)).show(ui);
+                    let stretch = RefCell::new(Seen::default());
+                    let ran = Lazy::new(("reach unit", unit), IDEAL).show(ui, |ui| {
+                        Stretch::new(&stretch, &asked).id_salt(("reach stretch", unit)).show(ui);
+                    });
+                    if real {
+                        seen_ids.borrow_mut().extend(probe.into_inner().id);
+                        seen_shown.borrow_mut()[unit] = ran.is_some();
+                    }
+                }
+            });
+        });
+    });
+    fixture.room(Vec2::new(width, 100.0)).settle();
+    ids.borrow_mut().clear();
+    fixture.frame(vec![]);
+    let ids = ids.borrow().clone();
+    let shown = shown.borrow().clone();
+    (ids, shown)
+}
+
+/// The probes of a scrolling row keep the ids they are derived from whether the row counts again further for the
+/// units its narrowing brings into view, and how many times: at every width they are those of a room the row fits.
+#[trial]
+fn automatic_ids_in_a_row_that_counts_again_further_do_not_depend_on_its_width() {
+    let (fits, all) = reached_row(4000.0);
+    assert_eq!(fits.len(), 8, "every probe ran: {fits:?}");
+    assert!(all.iter().all(|shown| *shown), "a room the row fits shows every unit: {all:?}");
+    let distinct: std::collections::HashSet<_> = fits.iter().collect();
+    assert_eq!(distinct.len(), fits.len(), "each probe has an id of its own: {fits:?}");
+    for width in [500.0, 700.0, 900.0, 1300.0] {
+        let (ids, shown) = reached_row(width);
+        // At their ideal no more units than this start in the view; more show only when the row counted further.
+        let at_ideal = (width / IDEAL).ceil() as usize;
+        let count = shown.iter().filter(|shown| **shown).count();
+        assert!(count > at_ideal, "at {width} narrowing brings more than {at_ideal} units into view: {shown:?}");
+        assert_eq!(ids, fits, "at {width} the probes keep their automatic ids");
+    }
 }

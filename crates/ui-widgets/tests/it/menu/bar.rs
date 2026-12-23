@@ -958,7 +958,7 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
             })];
             MenuBar::new("Main menu", titles).show(ui);
         });
-        fixture.os(Os::Windows).room(egui::vec2(480.0, 320.0)).scale(Scale::new(1.25)).motion(motion).settle();
+        fixture.rounded_theme().os(Os::Windows).room(egui::vec2(480.0, 320.0)).scale(Scale::new(1.25)).motion(motion).settle();
         let filter = fixture.by_label("Filter").expect("the Filter title");
         fixture.click(&filter).settle();
         let blur = fixture.by_label("Blur").expect("the Blur row");
@@ -1034,7 +1034,7 @@ fn leaving_a_submenu_fades_its_text_with_its_surface() {
             })];
             MenuBar::new("Main menu", titles).show(ui);
         });
-        fixture.os(Os::Windows).room(egui::vec2(480.0, 320.0)).scale(Scale::new(1.25)).motion(motion).settle();
+        fixture.rounded_theme().os(Os::Windows).room(egui::vec2(480.0, 320.0)).scale(Scale::new(1.25)).motion(motion).settle();
         let file = fixture.by_label("File").expect("the File title");
         fixture.click(&file).settle();
         let recent = fixture.by_label("Open Recent").expect("the submenu row");

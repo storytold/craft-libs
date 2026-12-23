@@ -79,7 +79,8 @@ fn only_the_row_whose_control_cannot_sit_beside_the_column_stacks() {
             });
         });
     });
-    for (room, stacked) in [(200.0, true), (600.0, false)] {
+    // At 170 the buttons are too wide beside the column in a square theme too, where they have less padding than capsules.
+    for (room, stacked) in [(170.0, true), (600.0, false)] {
         fixture.room(Vec2::new(room, 400.0));
         fixture.settle();
         let (label, field) = (caption(&fixture, "Width"), wide.get());

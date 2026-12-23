@@ -23,7 +23,7 @@ const FEW_LEVELS: u8 = 3;
 /// PhotoCraft's grey themes: the built-in, its mode, and the focus blue measured in the reference application.
 const THEMES: [(&str, &str, Mode, &str); 4] = [
     ("Dark", "craft.pro", Mode::Dark, "#0f64d2"),
-    ("Medium Dark", "craft.artcraft", Mode::Dark, "#0f64d2"),
+    ("Medium Dark", "craft.pro-medium-gray", Mode::Dark, "#0f64d2"),
     ("Medium Light", "craft.pro-light-gray", Mode::Light, "#1473e6"),
     ("Light", "craft.pro", Mode::Light, "#1e76e3"),
 ];

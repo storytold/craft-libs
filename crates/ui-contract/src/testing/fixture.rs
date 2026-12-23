@@ -360,6 +360,16 @@ impl Fixture {
         self.set_root(|root| root.set_theme(theme))
     }
 
+    /// A built-in theme with rounded surfaces and capsule buttons (`craft.pro`), for a test of those shapes. The
+    /// default theme, ArtCraft, is square: a test of a rounded corner must ask for a theme that has one.
+    pub fn rounded_theme(&mut self) -> &mut Self {
+        let pro = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.pro");
+        match pro {
+            Some(pro) => self.theme_id(pro.id.clone()),
+            None => self,
+        }
+    }
+
     /// The motion mode.
     pub fn motion(&mut self, motion: MotionMode) -> &mut Self {
         self.set_root(|root| *root = std::mem::take(root).motion(motion))

@@ -10,7 +10,7 @@ use craft_ui::contract::{
     Pattern, Pointer as _, Props, Role, Scroll, Show as _, ShowContainer as _, Sizing, scroll_position, scroll_revealing,
 };
 use craft_ui::display::{Divider, Elide, Shade, Text};
-use craft_ui::layout::{RowAlign, SectionGroup};
+use craft_ui::layout::{RowAlign, RowUnitCount, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
@@ -806,7 +806,22 @@ impl StripRow {
 
     /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`. The fixed
     /// strips are `ids[..fixed]`.
-    pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) -> StripRowOutput {
+    pub fn show(self, ui: &mut Ui, ids: &[u64], strips: impl FnMut(&mut Ui, usize)) -> StripRowOutput {
+        if !self.share {
+            return self.lay_out(ui, ids, strips);
+        }
+        // Strips that share the row count at the width they ask for. Counted in what is left of the line, the strip at
+        // the view's end would count at its least and keep it while the others shared out the room it gave up.
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(RowUnitCount::Asked);
+            },
+            |ui| self.lay_out(ui, ids, strips),
+        )
+    }
+
+    fn lay_out(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) -> StripRowOutput {
         let StripRow { label, share, fixed, strip_width, key, reveal, routes } = self;
         let fixed = fixed.min(ids.len());
         let env = Env::of(ui);

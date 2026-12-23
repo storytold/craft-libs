@@ -383,7 +383,8 @@ fn a_mixed_filter_still_draws_the_switch_and_leaves_the_filter_alone() {
     fixture.settle();
     let ((track, _), (knob, idle)) = pill(&mut fixture);
     assert!(knob_up(track, knob), "on: up");
-    assert!(idle.r() == idle.g() && idle.g() == idle.b(), "a filter with no single value: the neutral knob");
+    let neutral = Env::of_root(fixture.ctx()).tokens.color.text.normal;
+    assert_eq!(Rgba::from(idle), neutral, "a filter with no single value: the neutral knob");
     click(&mut fixture, SWITCH);
     assert!(!*state.borrow(), "the switch still turns filtering off");
 }

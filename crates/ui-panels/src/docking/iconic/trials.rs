@@ -1144,7 +1144,7 @@ fn flyout_surfaces(framed: bool) -> Vec<egui::epaint::RectShape> {
             },
         );
     });
-    fixture.room(Vec2::new(RAIL, 300.0)).settle();
+    fixture.rounded_theme().room(Vec2::new(RAIL, 300.0)).settle();
     let body = shown.get().expect("the flyout shows");
     fixture
         .frame_shapes()

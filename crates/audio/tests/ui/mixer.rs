@@ -20,17 +20,24 @@ use egui::{Pos2, Rect, Shape, Vec2, pos2};
 /// The strips' rects in the last pass, shared with the fixture.
 type StripRects = Rc<RefCell<Vec<Rect>>>;
 
-fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Cell<usize>>) {
+/// How often strips ran: in real runs, and in the measuring runs that lay the row out.
+#[derive(Default)]
+struct Runs {
+    real: Cell<usize>,
+    measuring: Cell<usize>,
+}
+
+/// A shared row of `count` strips in a room `width` wide, before its first frame.
+fn cold_row(count: usize, width: f32) -> (Fixture, StripRects, Rc<Runs>) {
     let rects = Rc::new(RefCell::new(vec![Rect::NOTHING; count]));
-    let runs = Rc::new(Cell::new(0));
+    let runs = Rc::new(Runs::default());
     let (shown, called) = (Rc::clone(&rects), Rc::clone(&runs));
     let ids: Vec<u64> = (0..count as u64).collect();
     let mut fixture = Fixture::new(move |ui| {
         Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, _| {
             StripRow::new("Mixer").share(true).show(ui, &ids, |ui, index| {
-                if !is_measuring(ui.ctx()) {
-                    called.set(called.get() + 1);
-                }
+                let counter = if is_measuring(ui.ctx()) { &called.measuring } else { &called.real };
+                counter.set(counter.get() + 1);
                 let response = ChannelStrip::new("A", "Audio channel for dialogue and narration")
                     .kind(StripKind::Clip)
                     .switches(|ui, _| {
@@ -47,7 +54,14 @@ fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Cell<usize>
             });
         });
     });
-    fixture.room(Vec2::new(width, 240.0)).settle();
+    fixture.room(Vec2::new(width, 240.0));
+    (fixture, rects, runs)
+}
+
+/// The row of `cold_row`, settled.
+fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Runs>) {
+    let (mut fixture, rects, runs) = cold_row(count, width);
+    fixture.settle();
     (fixture, rects, runs)
 }
 
@@ -108,16 +122,56 @@ fn a_shared_strip_row_narrows_strips_to_their_least_width_then_scrolls() {
     assert_ne!(rects.borrow()[29], Rect::NOTHING, "scrolling reaches the last strip");
 }
 
+/// Strips that start past the view at their full width come into it as the row narrows: they narrow with the others,
+/// so a fresh row lays its strips side by side at every width, and whole in any that holds them at their least.
+#[trial]
+fn strips_that_narrowing_brings_into_view_narrow_too() {
+    let (_wide, wide, _) = row_fixture(8, 5000.0);
+    let (_least, least, _) = row_fixture(1, 1.0);
+    let gap = wide.borrow()[1].left() - wide.borrow()[0].right();
+    let holds = 8.0 * least.borrow()[0].width() + 7.0 * gap;
+    for width in (300..=840).step_by(30) {
+        let width = width as f32;
+        let (_row, rects, _) = row_fixture(8, width);
+        let rects = rects.borrow();
+        let shown: Vec<Rect> = rects.iter().copied().filter(|rect| *rect != Rect::NOTHING).collect();
+        assert!(shown.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "strips do not overlap in {width}: {shown:?}");
+        if width > holds + 1.0 {
+            assert!(shown.len() == 8 && shown[7].right() <= width, "eight strips fit in {width}: {shown:?}");
+        }
+    }
+}
+
 #[trial]
 fn a_strip_row_runs_only_the_strips_in_view() {
     let (mut sixty, _, runs60) = row_fixture(60, 400.0);
     let (mut many, _, runs120) = row_fixture(120, 400.0);
-    runs60.set(0);
-    runs120.set(0);
+    runs60.real.set(0);
+    runs120.real.set(0);
     sixty.frame(vec![]);
     many.frame(vec![]);
-    assert!(runs60.get() < 60 && runs120.get() < 120, "out-of-view strips do not run");
-    assert!(runs120.get() <= runs60.get() + 1, "doubling the offscreen strips does not double work");
+    assert!(runs60.real.get() < 60 && runs120.real.get() < 120, "out-of-view strips do not run");
+    assert!(runs120.real.get() <= runs60.real.get() + 1, "doubling the offscreen strips does not double work");
+}
+
+/// Laying the row out sweeps its strips again for each group that narrowing brings into view. Those sweeps measure the
+/// strips the view can show and no others, on a row's first frame and when its width changes.
+#[trial]
+fn measuring_a_strip_row_does_not_grow_with_the_strips_out_of_view() {
+    const WIDTH: f32 = 1600.0;
+    let measured = |count: usize| {
+        let (mut row, rects, runs) = cold_row(count, WIDTH);
+        row.frame(vec![]);
+        let cold = runs.measuring.take();
+        row.settle();
+        assert_eq!(rects.borrow()[count - 1], Rect::NOTHING, "the last of {count} strips is out of view");
+        runs.measuring.set(0);
+        row.room(Vec2::new(WIDTH * 0.8, 240.0)).frame(vec![]);
+        (cold, runs.measuring.take())
+    };
+    let (sixty, many) = (measured(60), measured(120));
+    assert!(sixty.0 > 0 && sixty.1 > 0, "a cold row and a resized one measure their strips: {sixty:?}");
+    assert!(many.0 <= sixty.0 && many.1 <= sixty.1, "doubling the offscreen strips measures more: {many:?} against {sixty:?}");
 }
 
 /// The strip's rect and the rects of the surround panner's keyed nodes, with the strips at their least width.
