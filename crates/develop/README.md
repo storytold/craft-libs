@@ -32,9 +32,10 @@ craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "<commi
 
 ## Parity with LightCraft
 
-Each module comes with a test that its output is LightCraft's at the base commit, compared with
+Each module except `image_tone` comes with a test that its output is LightCraft's at the base commit, compared with
 [`craft-render-parity`](../render-parity/README.md) at `Tolerance::BASELINE`. The expected pictures in
-`tests/fixtures/` were written by LightCraft's own crate at that commit, on the scene the test builds.
+`tests/fixtures/` were written by LightCraft's own crate at that commit, on the scene the test builds. `image_tone` is
+new here: its tests compare against measured levels, not LightCraft's output.
 
 Differences from LightCraft (ordinary-range output is covered by the baseline fixtures):
 

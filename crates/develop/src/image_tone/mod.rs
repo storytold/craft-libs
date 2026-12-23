@@ -118,7 +118,7 @@ impl ImageCopy {
                     for q in &px[y * w + cx * f..y * w + ((cx + 1) * f).min(w)] {
                         if q[3] > 0.0 && q.iter().all(|v| v.is_finite()) {
                             for k in 0..3 {
-                                sum[k] += f64::from(linear(q[k].max(0.0)) * q[3]);
+                                sum[k] += f64::from(linear(q[k].max(0.0))) * f64::from(q[3]);
                             }
                             sum[3] += f64::from(q[3]);
                         }
@@ -244,6 +244,9 @@ impl ImageTone {
             out.contrast = Some(row);
         }
         let mut local = |slider, amount: f32, colour: (f32, f32)| {
+            if amount == 0.0 {
+                return None;
+            }
             let m = ToneMove::new(slider, amount, &image.plane(), image.exact)?;
             let colour = if amount > 0.0 { colour.0 } else { colour.1 };
             image.move_cells(&m, colour);
