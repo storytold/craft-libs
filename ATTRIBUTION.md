@@ -1,5 +1,10 @@
 # Attribution
 
+## Scanner acquisition
+
+The scanner originates in [PdfCraft's network-scan crate](https://github.com/storytold/pdfcraft/tree/f5dd690224a26786bbde196d8f03739c4460efca/crates/network-scan)
+under MIT OR Apache-2.0.
+
 ## In-app agent window
 
 `crates/agent` (`craft-agent`) is copied from FigCraft's in-app agent, storytold/figcraft

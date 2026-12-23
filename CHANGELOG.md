@@ -1615,6 +1615,189 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-scanner: document acquisition
+
+- Move the reusable part of PdfCraft's scanner work (storytold/pdfcraft#9274) into a shared crate.
+  Query capabilities before submitting a job. Acquire from a local eSCL address, an installed Windows
+  scanner or a Linux SANE driver. Apps choose the scanner, confirm the scan and build the document.
+- Linux, Android and macOS discovery checks the OS route and binds each TCP socket to the receiving
+  interface. Elsewhere use a known local address or an installed scanner where supported.
+- Classic TWAIN drivers on Windows (`twain`), written from the TWAIN 2.4 Specification: `installed`,
+  `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
+  installed (`TWAINDSM.dll`) is loaded from the app's own folder or the Windows system folder at run time, never
+  `PATH` or the working folder; the crate ships none of it. A manager the app's process has already loaded is the
+  one Windows gives back. Each session enters a single-threaded COM apartment, so
+  listing and opening are called from a thread outside the multithreaded one: on a thread inside it they return
+  `Unsupported` and load nothing. `TwainScan::page_dpi` gives each
+  page's horizontal and vertical resolution, which its BMP header carries too, and `TwainScan::own_window` whether
+  the driver showed its own window, where the person may have changed the settings.
+  Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
+  `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows; a stop asked while a page
+  is transferred, which the driver answers by cancelling the transfer, is one that took effect. A glass scan is refused
+  (`ErrorKind::Unsupported`) while a feeder that can sense paper holds some, as such a driver may scan the feeder.
+- TWAIN loads nothing until the app asks. `installed` and `TwainScanner::open` take a `DriverMarker`, and a
+  scanner's jobs keep the one it was opened with. If the app stopped with a driver loaded, `installed`,
+  `TwainScanner::open` and `TwainJob::acquire` return `ErrorKind::ConfirmReload` until the person agrees to load it
+  again; `DriverMarker::confirm_reload` takes the `LeftOver` they were shown and clears only that occurrence of the
+  load, not a later load of the same driver. A TWAIN stop the driver did not confirm, or a driver that did not
+  close, keeps the device from other jobs until the app checks it (`TwainScan::check_before_retry`,
+  `ScanError::check_before_retry`): every scanner of that driver, and, within this process only, other routes given
+  the same `with_device_id`. A manager that did not close stays loaded, and `installed`, `TwainScanner::open` and
+  `TwainJob::acquire` then return `Busy` until the app is restarted, whether or not the person agreed to reload, a
+  call made while that session was still ending included. Until then the marker stays locked, so another instance
+  of the app that shares it gets `Busy` and cannot load TWAIN beside the driver still open. A manager that
+  refuses to close after a listing or an
+  open and then closes when asked once more has closed: it keeps no marker and is no error. A
+  driver that did not close when a scan ended by a panic, or after `TwainScanner::open` read what it offers, is
+  treated the same: the marker stays for the next load to ask about, and the device waits for its check, which the
+  open's error and the refusal of its next job name. A stop asked for after the last page reports `Completed` only
+  when the scan succeeded with a page; one before the first page names the source the driver's own window chose; and
+  `TwainScan::dpi` stays the first page's when the driver gave that page no resolution.
+- A TWAIN driver's name and maker are read in the system's code page.
+- A TWAIN scan is refused (`ErrorKind::Unsupported`) when the driver reads its source, sides, automatic feeding,
+  page count or colour mode back changed once the other settings are written. A stop that finds a scan whose
+  straightening could not be read still names the source the driver's own window chose, and a manager that fails
+  its first checks and closes when asked once more leaves no marker.
+- A TWAIN driver is opened only when one installed driver has its product name, and a scan opens it only while it
+  still names the maker it named when it was opened: two drivers sharing a name are refused
+  (`ErrorKind::Unsupported`), not guessed between, and a manager that lists more than 256 drivers is an error, as
+  its list was not read to the end. `TwainScanner::open` reads what the driver offers, which sends
+  it settings, so it is refused while a job of that driver runs or waits for its check in this process;
+  `TwainScanner::open_with_device_id` names the physical device first, so the read is refused beside another
+  route's job on it too. An automatic scan whose feeder proves empty as a stop is asked, in the driver's settings,
+  as it is enabled or in its first transfer, keeps that attempt's stop outcome, and no glass scan is configured
+  after the stop. A scan asks the driver to keep its progress window off,
+  as its settings window; a driver without that setting still scans.
+- Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
+  share a lease and cooldown within one process. A separate app can still submit a job.
+- Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition
+  and cleanup. Both documents and errors expose `check_before_retry()` when the job is unconfirmed.
+  The device stays reserved after cooldown until the caller independently checks and confirms it is idle.
+  Report the source after an uncertain feeder check and preserve transfer counts and feeder faults.
+- Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
+  and tell the caller which temporary folder to check if cleanup is pending or fails.
+- Pass every discovered route intact to the scanner client, numeric addresses and their `mdns-link`
+  fragments included, so it can check the link and the destination.
+  Check the OS route before each discovered connection, including IPv6. Keep automatic source selection
+  and retries on one peer. Withhold the HTTPS hostname when the host also advertises loopback.
+  Windows retains the device and scan folder until the watcher confirms that the job ended. An unfinished
+  feeder job blocks glass fallback.
+- Report whether Windows confirmed cancellation, completed the scan, returned an error or
+  left the stop unconfirmed. Preserve that outcome with recovered pages and on failure.
+- Separate restricted scanner routes, retain shared manual reservations and check PDF framing at cancellation.
+  Publish expired discovery routes promptly, use child-only Linux interrupt masks and keep NetBSD browsing unsupported.
+- Keep eSCL endpoint reservations and complete framed PDFs during cancellation. Track both
+  address families and listen on both discovery sockets. Use Linux acquisition evidence for
+  hardware settings. Check Windows cropping support and recover the final list after status loss.
+- Keep numeric routes for UTF-8 scanner names, exclude departed links from follow-up queries
+  and report route verification timeouts. Preserve Windows stop outcomes after a status read fails.
+- Check Windows scan limits during transfer and at completion, including pending files.
+  Apps can select a spool directory with `WindowsJob::acquire_in`. Windows can continue
+  writing after cancellation, so the scan limits cannot enforce a disk quota. The scanning process
+  holds its scan folder open against deletion until the job has ended, and Windows closes that handle
+  when the process ends; add `windows_scan::scan_folder_in_use`, so an app, also after a restart,
+  deletes a left folder only once no running scan holds it. A scan whose folder cannot be held does
+  not start.
+- Keep IPv4 discovery active alongside IPv6, validate service hosts and retry missed questions on
+  the correct links. Bound route checks by the transfer deadline and retain independent diagnostics.
+  A missing completed Linux feeder page blocks automatic glass fallback.
+- Make the Windows Runtime ready through `windows-core`'s safe factory call, so the crate builds for 32-bit
+  Windows again. A thread outside any apartment joins the process's multithreaded apartment; a caller's own
+  apartment is kept.
+- Report WIA's reason when Windows refuses to open a scanner. A device still finishing a cancelled job
+  now fails as `Busy`, which a caller can retry, instead of `Other`.
+- Report Windows' own error code beside the kind: `ScanError::windows_code` and `WindowsScan::windows_code`.
+  Windows can report a failure as an unspecified error with nothing scanned.
+- Add `SaneJob::acquire_in`, so an app chooses where `scanimage` writes its pages, as `WindowsJob::acquire_in`
+  does on Windows.
+- On Linux, name a scan folder the crate could not remove in the scan's warning or error, also when an automatic
+  scan goes on to the glass. A driver still stopping, or a group member that outlives a kill, keeps the folder and the
+  lease until no process of the group is left, and the warning says so; the folder stays until the scan has collected
+  its pages. A clean scan or query stops any group member that outlives its driver. The folder is marked with its
+  driver's group and the scanning process before the driver starts, and a scan whose folder cannot be marked does not
+  start. Add
+  `linux_scan::scan_folder_in_use`, so an app, also after a restart, deletes a left folder only once neither the
+  instance that ran the scan nor any process of its driver group runs. Whether they run is asked with an empty signal,
+  which reaches another user's processes even where `/proc` hides them: only "no such process" counts as ended. A folder
+  written from another process namespace, such as another container, from another system sharing the directory, or before
+  this system last started, is always in use. Add `linux_scan::scan_folder_from_another_boot`, which says whether a
+  folder's marker names another boot ID than the current one. That alone does not free the folder: another system, or
+  a container with its own boot ID such as systemd-nspawn gives each one, may still be scanning into it; only an app
+  that knows neither uses the directory may delete such a folder after a restart. Add `linux_scan::take_unremoved_scan_folders`, which names each folder whose removal,
+  left until its driver stopped, then failed, with the reason. It does not count the calling
+  process, so an app also leaves alone the folders its own scans are still using.
+- On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
+  driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
+  resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, as does
+  a configuration in the app's working directory, which SANE searches by default, and a relative one that cannot be
+  resolved there is refused before the scan starts; a size
+  the driver does not read back no longer counts as covering the paper; a size, source or colour the device sets
+  itself is read back too, and a change since it was listed that would crop the paper or scan another source or colour
+  is refused when the job is prepared, as is a source, colour or sides the job sets that the driver does not keep;
+  the scan then reports them as unconfirmed, with its source as the device's
+  default, since they may still change before the scan; a note that a setting was not confirmed starts no rest of the
+  device on its own; a driver that fails after saying the feeder is out of documents still reports that failure with
+  the pages it kept, and with no page that failure is the scan's error, not an empty feeder an automatic scan would
+  answer with the glass; a driver that had to be killed while it still ran, a scan ended by a panic included, leaves a
+  check that the scanner is idle with the scan or its error (`SaneScan::check_before_retry`) and with the refusal of
+  the device's next job, as its job on the scanner may still be open; a job holds its driver's own device name as
+  well as a device ID given with `with_device_id`, so jobs prepared before and after that call exclude one another;
+  a completed page that cannot be read no longer costs the pages completed after it; a feeder's own duplex switch
+  is checked when the job is prepared, and leaves the scan's source unconfirmed; a PNG chunk length that would
+  overflow a 32-bit address gives an unknown resolution, not a panic; and a scan folder path past the system limit
+  is refused before the driver starts, counting the `.part` suffix a page's file has while it is written.
+  `SaneScanner::open` and `SaneScanner::prepare` start a driver that opens the scanner, so they take the device's
+  slot first: they return `Busy` while a job of the device runs in this process, and `CheckRequired` while one that
+  may still be running waits for its check, as a settings change does on Windows. A rest alone does not refuse them.
+  `SaneScanner::open_with_device_id` opens under a physical device ID, so opening is also refused beside another
+  route's job on that device.
+  A scan folder's marker is removed last, so a folder whose removal stops part-way still says whose it was.
+  A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions, and the pages' own
+  density then says what the scan's resolution was. A source, colour or sides setting the driver reads back as
+  inactive is reported as unconfirmed. A page is returned
+  only when its chunks make a whole PNG file, checksums included; the image itself is not decoded.
+- On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
+  scanner's settings or probing its resolutions or its cropping, such as the device being busy, is reported instead of
+  "unsupported" when no setting survives; a page size and orientation
+  are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
+  error's reason and code; the folder of pages a stop keeps lies inside the scan folder and is removed, or named,
+  with it; a file the final list cannot name is read from the scan folder, when the job completed, and the list's
+  failure keeps Windows'
+  code; a page saved before a stop stays in the scan, in its place and with a warning, when the final list leaves it
+  out; the file limit, when it falls among complete files created at one moment, keeps those up to it; a final list
+  that names no file no longer costs the completed files still in the scan folder; a file known to be completed
+  before a stop is read again after it also when later files were created at its moment; a kept file the driver still
+  had open as the stop was asked for is read again once the job has stopped; a final list that names fewer files
+  than Windows counted no longer costs the completed files still in the scan folder, which are kept in their places
+  with a warning; a link put in a scan file's place is refused, not followed; a page saved before a stop keeps its
+  place when the final list can be read only in part; a final list that fails with no page read gives its own
+  kind of error; a scan whose kept pages rest on Windows' count of completed files alone, with no list naming them,
+  says so in its warning; a page saved before a stop that the final list names is read again from its file, so
+  bytes saved while the driver was still writing it are not returned, also when a later entry of the list cannot
+  be read; such a page whose file is still there and cannot be read again is tried once more, then keeps its saved
+  bytes and fails the list; a file the final list names that cannot be read no longer costs the other completed
+  files still in the scan folder, and one that is gone leaves its place to no file the driver had not finished; a
+  completed page that still cannot be read when a stopped scan returns is said in the warning; and a settings
+  change is refused
+  with `CheckRequired` while a job that may still be running waits for its check.
+- Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
+- eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
+  the route check, and checking an alternative, also one that passes, leaves a verified address at least half of
+  it; a job the scanner reports cancelled keeps a feeder fault reported with it in its reason; a cancel the scanner
+  reported keeps the reason of a document rejected with it; discovery keeps its HTTPS hostname routes when a host also
+  has a link-local address, publishes route changes that arrive without a reply, also before an exchange that sent
+  nothing is retried, gives a target whose name a URL host cannot hold, such as one with an underscore, its numeric
+  routes, and reports `Unsupported` where the system cannot bind a socket to an interface; a timed read from a
+  discovered scanner that a signal interrupts is tried again within the time left, not reported as unreachable; and
+  a hostname route for one advertised address connects to that address, also when a lookup of the name would return
+  only another of the host's addresses; the document size limit holds for the PDF an inspector returns as well; and
+  discovery counts the services and hosts it remembers for each link, so one network's records cannot keep another
+  network's scanners out; a scanner whose host name has a backslash in it, or is as long as DNS allows, is
+  listed; and an eSCL scanner known to count pages whose count is larger than the documents received, with no PDF
+  inspector to count their pages, returns its PDFs with a `warning` that the scan could not be confirmed complete.
+- A Linux scanner driver that a signal ends while it scans, with no stop asked for or by another signal than the
+  interrupt a stop sent, leaves the device waiting for its check (`check_before_retry`), as a driver killed here does.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
