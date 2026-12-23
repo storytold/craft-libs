@@ -954,9 +954,10 @@ fn the_bend_handle_follows_the_pointer_along_its_axis() {
 // -- the thin guide lines inside the cells (photocraft #12501) --
 
 /// One pass of a grid over `mesh` with the host's `guides`, as the open paths it stroked: the line
-/// width, its colour and the points of the run. The anchor squares are rects, so an open path is a
-/// patch boundary or a thin guide curve.
+/// width, its colour and the points of the run. The anchor squares are rects and the arms are left out
+/// ([`mesh_lines`]), so an open path is a patch boundary or a thin guide curve.
 fn guide_shapes(mesh: WarpMesh, guides: Option<WarpGuides>) -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
+    let shown = mesh.clone();
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let centre = Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0);
@@ -969,11 +970,23 @@ fn guide_shapes(mesh: WarpMesh, guides: Option<WarpGuides>) -> Vec<(f32, egui::C
         });
     });
     fixture.settle();
+    mesh_lines(&mut fixture, &shown)
+}
+
+/// The open paths of the last pass without the arms: the straight runs from an anchor of `mesh` to one
+/// of its handles, in a view at scale 1.
+fn mesh_lines(fixture: &mut Fixture, mesh: &WarpMesh) -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
+    let arms: Vec<Vec2> = mesh
+        .anchors()
+        .flat_map(|anchor| mesh.handles(anchor).into_iter().map(move |(index, _)| mesh.points[index] - mesh.points[anchor]))
+        .map(|arm| shift(arm.x as f32, arm.y as f32))
+        .collect();
+    let is_arm = |points: &[Pos2]| matches!(points, [from, to] if arms.iter().any(|arm| (*to - *from - *arm).length() < 0.01));
     fixture
         .frame_shapes()
         .iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Path(path) if !path.closed => match path.stroke.color {
+            egui::Shape::Path(path) if !path.closed && !is_arm(&path.points) => match path.stroke.color {
                 egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color, path.points.clone())),
                 _ => None,
             },
@@ -1047,18 +1060,9 @@ fn the_while_dragging_show_mode_draws_the_lines_only_while_a_press_drags() {
     // One curve each way, so the pass counts stay plain.
     let guides = WarpGuides { show: WarpGuidesShow::WhileDragging, density: Some(1), ..WarpGuides::default() };
     let mut h = harness_in(WarpMesh::identity(RECT, 1, 1), 0.0, false, Some(guides));
-    let open = |h: &mut Harness| -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
-        h.fixture
-            .frame_shapes()
-            .iter()
-            .filter_map(|shape| match shape {
-                egui::Shape::Path(path) if !path.closed => match path.stroke.color {
-                    egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color, path.points.clone())),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect()
+    let open = |h: &mut Harness| {
+        let mesh = h.mesh();
+        mesh_lines(&mut h.fixture, &mesh)
     };
     let at = h.screen(RECT.center());
     h.fixture.frame(vec![pointer::moved(at)]);
@@ -1121,6 +1125,37 @@ fn a_grid_the_host_says_nothing_about_keeps_its_own_guides() {
     // `WarpGuides` with nothing in it changes nothing.
     assert_eq!(guide_shapes(one.clone(), None), guide_shapes(one.clone(), Some(WarpGuides::default())), "an empty request paints as before");
     assert_eq!(guide_shapes(cut.clone(), None), guide_shapes(cut, Some(WarpGuides::default())), "on a cut mesh too");
+}
+
+/// How many of the handles of `mesh` have a round point drawn on them with no pointer over the canvas.
+fn handles_at_rest(mesh: WarpMesh, near_pointer: bool) -> usize {
+    let view = Rc::new(Cell::new(None));
+    let (shown_mesh, shown_view) = (mesh.clone(), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let canvas_view = CanvasView::new(room, RECT.center(), 1.0);
+        shown_view.set(Some(canvas_view));
+        let _ = Canvas::new("Document").view(canvas_view).show(ui, |ui, body| {
+            // `preset` says how a split cuts the mesh, not which handles show.
+            let grid = WarpGrid::new("Warp", Bind::given(shown_mesh.clone()), RECT).preset();
+            if near_pointer { grid.handles_near_pointer() } else { grid }.show_at(ui, body.rect)
+        });
+    });
+    fixture.settle();
+    let view = view.get().expect("drawn");
+    let shapes = fixture.frame_shapes();
+    let round_at = |at: Pos2| shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.center.distance(at) < 1.0));
+    let handles = mesh.anchors().flat_map(|anchor| mesh.handles(anchor));
+    handles.filter(|&(index, _)| round_at(view.to_screen(mesh.points[index]))).count()
+}
+
+/// The uncut mesh of a free warp showed only its corners until the pointer came near (storytold/photocraft#28591).
+#[trial]
+fn an_uncut_mesh_shows_its_edge_handles_without_a_pointer() {
+    let one = WarpMesh::identity(RECT, 1, 1);
+    assert_eq!(handles_at_rest(one.clone(), false), 8, "both handles of all four corners");
+    assert_eq!(handles_at_rest(one, true), 0, "the host can keep them for a near pointer");
+    assert_eq!(handles_at_rest(WarpMesh::identity(RECT, 3, 3), false), 0, "and so does a cut mesh");
 }
 
 /// A canvas tool that takes every key it is offered, so a test sees which ones reach it.
