@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use craft_browse::places::{FakeDirectories, FolderCache, StandardFolder};
+use craft_host::target::Os;
 use craft_host::{Files as _, ManualJobs, PickRequest, Picked, Wake};
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::{Fixture, trial};
@@ -17,7 +18,7 @@ use serde_json::Value;
 
 use super::{ChooserWords, FileChooser};
 use crate::Answer;
-use crate::service::FileService;
+use crate::service::{ExtensionPolicy, FileService};
 use crate::ui::UnavailableWords;
 
 /// The chooser's fields, as automation lists them; `Null` once it closed.
@@ -155,7 +156,7 @@ fn a_save_starts_on_the_type_of_its_name_or_the_one_given() {
 fn the_packages_to_install_are_named_only_where_they_help() {
     let words = UnavailableWords::default();
     let names_packages = |sentence: &str| ["xdg-desktop-portal", "libdbus", "zenity"].iter().any(|package| sentence.contains(package));
-    assert_eq!(names_packages(&words.sentence("no window")), cfg!(all(unix, not(target_vendor = "apple"))), "this system's sentence");
+    assert_eq!(names_packages(&words.sentence("no window")), Os::current() == Os::Linux, "this system's sentence");
     let opened = words.sentence_for("no window", false);
     assert!(opened.contains("no window") && !names_packages(&opened), "{opened}");
 
@@ -176,10 +177,25 @@ fn a_listed_file_is_replaced_only_after_the_question() {
     assert_eq!(replace.answer(), saved("/d/drafts/old.docx"));
 
     // An extension with a dot in it is matched whole, so the file is listed under its type.
-    let request = PickRequest::save("backup").filter("Zip", &["zip"]).filter("Tarball", &["tar.gz"]).file_name("backup.tar.gz").directory("/d");
-    let mut compound = Chooser::open(request);
+    let request = |name: &str| PickRequest::save("backup").filter("Word", &["docx"]).filter("Tarball", &["tar.gz"]).file_name(name).directory("/d");
+    let mut compound = Chooser::open(request("backup.tar.gz"));
+    assert!(compound.fixture.by_label("backup.tar.gz").is_some(), "the archive is listed");
     compound.click("Save");
-    assert_eq!(compound.answer(), None, "the chooser asks before replacing the archive");
+    assert_eq!(compound.answer(), None);
+    assert_eq!(compound.field("replace"), Value::from(shown("/d", "backup.tar.gz")), "the question names the archive");
+
+    // The picked type leaves this file out of the list; saving over it asks all the same.
+    let mut unlisted = Chooser::open_as(request("report.docx"), None, |chooser| chooser.file_type(Some(1)));
+    assert!(unlisted.fixture.by_label("report.docx").is_none(), "only archives are listed");
+    unlisted.click("Save");
+    assert_eq!(unlisted.answer(), None);
+    assert_eq!(unlisted.field("replace"), Value::from(shown("/d", "report.docx")), "the question names the file");
+
+    // The service takes the type's extension onto a suggested name left alone, so report.docx is not the file written.
+    let report = request("report.docx");
+    let mut settled = Chooser::open_as(report.clone(), None, |chooser| chooser.file_type(Some(1)).settling(ExtensionPolicy::default(), report));
+    settled.click("Save");
+    assert_eq!(settled.answer(), Some(DialogResult::Ok(Answer::Saved { path: Path::new("/d").join("report.docx"), filter: Some(1) })));
 }
 
 #[trial]
@@ -320,6 +336,15 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     assert_eq!(service.take_answer(id), None, "the Replace question waits");
     click(&mut fixture, "Replace");
     assert_eq!(service.take_answer(id), Some(Picked::Saved { path: dir.join("report.docx"), file_type: None }));
+
+    // The policy the chooser opened with holds: the chooser asks nothing about report.docx, which it does not write.
+    let types = PickRequest::save("document").filter("Text", &["txt"]).filter("Word", &["docx"]).file_name("report.docx");
+    let id = service.pick(types.directory(&dir).fallback(true));
+    listed(&mut fixture);
+    host.borrow_mut().get_mut::<FileChooser>().expect("the chooser is open").filter = 0;
+    panels.borrow_mut().set_extension_policy(ExtensionPolicy::AS_TYPED);
+    click(&mut fixture, "Save");
+    assert_eq!(service.take_answer(id), Some(Picked::Saved { path: dir.join("report.txt"), file_type: Some(0) }));
 
     // Cancel settles as Cancelled.
     let id = service.pick(PickRequest::open("document").directory(&dir).fallback(true));

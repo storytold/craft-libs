@@ -5,6 +5,8 @@ pub(crate) mod path_field;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use craft_host::target::{Os, Runtime};
+
 pub use chooser::{ChooserWords, FileChooser};
 pub use path_field::{PathField, PathFieldOutput, PathFieldWords};
 
@@ -30,15 +32,12 @@ craft_ui::words! {
     }
 }
 
-/// Whether the system's file dialogs come from packages the user can install: on Linux and the BSDs.
-const DIALOGS_FROM_PACKAGES: bool =
-    cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"));
-
 impl UnavailableWords {
     /// The sentence for `cause`, the text of a `Picked::Unavailable`. It says which packages to install only on Linux
     /// and the BSDs.
     pub fn sentence(&self, cause: &str) -> String {
-        self.sentence_for(cause, DIALOGS_FROM_PACKAGES)
+        // `Os::Linux` is the BSDs too, and a web build, which has no packages to install.
+        self.sentence_for(cause, Os::current() == Os::Linux && Runtime::current() == Runtime::Native)
     }
 
     /// The sentence for `cause`, with the packages to install when `install` is true.

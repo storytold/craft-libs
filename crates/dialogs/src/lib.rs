@@ -274,7 +274,8 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DialogAnswer {
     pub(crate) answer: Answer,
-    /// The name an unchanged portal stem takes under the picked-type policy.
+    /// The name an unchanged portal stem takes under the picked-type policy, or the one an in-app chooser's answer takes
+    /// under the policy it opened with.
     pub(crate) settled_portal_path: Option<PathBuf>,
     /// The path and the file type (an index into the filters) the user gave a Save panel that opened and then answered
     /// [`Answer::Unavailable`], for the in-app chooser to start from. The type is the one the panel started on when it

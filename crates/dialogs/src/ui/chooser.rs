@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use self::accept::{Accept, accept, needs_home, typed_path};
 use super::UnavailableWords;
 use crate::Answer;
-use crate::service::{ends_with_extension, suggested_type};
+use crate::service::{ExtensionPolicy, FilePanels, ends_with_extension, suggested_type};
 
 /// At most this many entries of a folder are read, so a huge folder cannot stall the listing job.
 // ui-egui: crates/ui-egui/src/file_browser.rs:22 (`MAX_SCANNED`).
@@ -190,6 +190,8 @@ pub struct FileChooser {
     cause: Option<String>,
     /// Whether the native dialog opened before it gave `cause`: installing one would not help then.
     dialog_opened: bool,
+    /// How the service settles a Save answer, when it opened the chooser; `None` when the answer is used as it is.
+    settling: Option<(ExtensionPolicy, PickRequest)>,
     folders: FolderCache,
     /// The shown folder; `None` until the home folder is known.
     folder: Option<PathBuf>,
@@ -230,6 +232,7 @@ impl FileChooser {
             request,
             cause,
             dialog_opened: false,
+            settling: None,
             folders,
             folder,
             location,
@@ -257,6 +260,12 @@ impl FileChooser {
     /// install.
     pub(crate) fn dialog_opened(mut self, opened: bool) -> Self {
         self.dialog_opened = opened;
+        self
+    }
+
+    /// How the service settles this chooser's Save answer: the policy, and the request it is settled against.
+    pub(crate) fn settling(mut self, policy: ExtensionPolicy, request: PickRequest) -> Self {
+        self.settling = Some((policy, request));
         self
     }
 
@@ -305,6 +314,17 @@ impl FileChooser {
         if shown.is_empty() { self.chosen.iter().filter(|file| file.name == typed).cloned().collect() } else { shown }
     }
 
+    /// Whether saving to `path` replaces a file of `folder` that the picked type, or the number of rows, leaves out of
+    /// the list. False when the service settles the answer on another path: it asks about that one itself.
+    fn replaces_unshown(&self, folder: &Path, path: &Path) -> bool {
+        let Some(Entries::Ready { entries, .. }) = self.folders.held_entries(folder, SCANNED) else { return false };
+        entries.iter().any(|entry| !entry.folder && entry.path == path)
+            && self.settling.as_ref().is_none_or(|(policy, request)| {
+                let filter = (!self.request.filters.is_empty()).then_some(self.filter);
+                FilePanels::settled_save_path(*policy, path, request, filter) == path
+            })
+    }
+
     /// Accepts `typed`: the answer when the chooser finishes, else `None` (it moved, asks Replace, or says why not).
     /// Waits for the listing, and for the home folder when the text starts from it.
     fn accept_typed(&mut self, typed: String) -> Option<DialogResult<Answer>> {
@@ -318,7 +338,11 @@ impl FileChooser {
         };
         let selected = self.selected(&rows, &typed);
         let picked_folder = matches!(selected.as_slice(), [one] if one.folder);
-        match accept(&self.request, &typed, &folder, &rows, &selected, home.flatten().as_deref()) {
+        let accepted = match accept(&self.request, &typed, &folder, &rows, &selected, home.flatten().as_deref()) {
+            Accept::Save(path) if self.replaces_unshown(&folder, &path) => Accept::Replace(path),
+            accepted => accepted,
+        };
+        match accepted {
             Accept::Open(paths) => return Some(DialogResult::Ok(Answer::Paths(paths))),
             Accept::Save(path) => return Some(DialogResult::Ok(self.saved(path))),
             Accept::Replace(path) => {
@@ -576,7 +600,7 @@ fn shows(kind: PickKind, filter: Option<&FileFilter>, entry: &Entry) -> bool {
         return false;
     }
     let Some(filter) = filter else { return true };
-    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`, so saving over it asks.
+    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`.
     filter.extensions.iter().any(|wanted| wanted == "*" || ends_with_extension(&entry.name, wanted))
 }
 

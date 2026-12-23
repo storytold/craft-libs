@@ -11,10 +11,9 @@ use craft_host::{PickKind, PickRequest};
 pub(crate) enum Accept {
     /// Open these files (or, for a folder pick, answer this folder).
     Open(Vec<PathBuf>),
-    /// Save to this path; nothing is listed there, so no question is asked.
+    /// Save to this path; none of the shown entries is there. The chooser then looks for a file that is not shown.
     Save(PathBuf),
-    /// Save to this path, a file the shown listing has: ask Replace first. The rule that tells a listed file from a
-    /// new name lives here, so the chooser does not look again.
+    /// Save to this path, a file the shown listing has: ask Replace first.
     Replace(PathBuf),
     /// Enter this folder.
     Enter(PathBuf),

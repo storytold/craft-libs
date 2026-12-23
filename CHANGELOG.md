@@ -12,7 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The in-app chooser that replaces a refused Save panel starts with the name, the folder and the file type the user gave
   that panel. It started with the request's own before.
 - A Save in the in-app chooser starts on the file type of the suggested name, as in a system panel, instead of the first.
-- The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`, so saving over it asks to replace it.
+- The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`.
+- A Save in the in-app chooser asks before it replaces a file that the picked type leaves out of the list.
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 

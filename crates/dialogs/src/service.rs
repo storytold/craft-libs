@@ -433,6 +433,9 @@ struct AskedChooser {
     file_type: Option<usize>,
     /// Whether the native dialog opened before it answered that it can't be used.
     opened: bool,
+    /// How a Save answer is settled once the chooser is open: the policy at that moment, which holds even if it changed
+    /// since, and the request it is settled against. The chooser asks before replacing a file by the same rule.
+    settling: Option<(ExtensionPolicy, PickRequest)>,
     dialog: Option<craft_ui::dialog::DialogId>,
 }
 
@@ -675,7 +678,7 @@ impl FilePanels {
                     self.prompts.push(AskedPrompt { id, question, dialog: None });
                 }
             } else if request.fallback {
-                self.choosers.push(AskedChooser { id, request, cause: None, file_type: None, opened: false, dialog: None });
+                self.choosers.push(AskedChooser { id, request, cause: None, file_type: None, opened: false, settling: None, dialog: None });
             } else {
                 self.ask_panel(id, &request);
             }
@@ -711,10 +714,12 @@ impl FilePanels {
 
     /// The chooser that answers pick `id` in place of its native dialog, which answered `Unavailable(why)`. It starts
     /// from what the user `given` the dialog (the path and the file type), else from what a second panel was opened
-    /// with (`ask_again`), else from the request. The pending request takes that name when a type lists its extension,
-    /// since the chooser's answer is settled against the name it showed. An ending no type lists (`logo.v2`) is part of
-    /// the name and must not be replaced, so the request keeps its own name then. A folder in the document portal holds only the name the panel answered, so
-    /// the chooser does not start there. `Err(why)` when the pick was forgotten or is settling a replace question.
+    /// with (`ask_again`), else from the request. The pending request takes that name when the dialog was opened with it
+    /// or a type lists its extension, since the chooser's answer is settled against the name it showed. An ending no
+    /// type lists is part of any other name (`logo.v2`) and must not be replaced, so the pending request has no name
+    /// when its own has the same ending (`art.v2`). A folder in the document portal holds only the name the panel
+    /// answered, so the chooser does not start there. `Err(why)` when the pick was forgotten or is settling a replace
+    /// question.
     #[cfg(feature = "ui")]
     fn stand_in(&self, id: PickId, why: String, given: Option<(PathBuf, Option<usize>)>) -> Result<AskedChooser, String> {
         let mut inner = lock(&self.inner);
@@ -731,12 +736,17 @@ impl FilePanels {
         };
         let mut request = pending.request.clone();
         if let Some(name) = name {
-            if suggested_type(request.filters.iter().map(|filter| filter.extensions.as_slice()), &name).is_some() {
+            let left_alone = pending.asked_name.as_ref().or(request.file_name.as_ref()) == Some(&name);
+            let listed = || suggested_type(request.filters.iter().map(|filter| filter.extensions.as_slice()), &name).is_some();
+            let ending = |name: &str| Path::new(name).extension().map(std::ffi::OsStr::to_ascii_lowercase);
+            if left_alone || listed() {
                 pending.request.file_name = Some(name.clone());
+            } else if ending(&name).is_some() && ending(&name) == request.file_name.as_deref().and_then(ending) {
+                pending.request.file_name = None;
             }
             request.file_name = Some(name);
         }
-        Ok(AskedChooser { id, request, cause: Some(why), file_type, opened, dialog: None })
+        Ok(AskedChooser { id, request, cause: Some(why), file_type, opened, settling: None, dialog: None })
     }
 
     /// Opens the next waiting chooser when none is open. Its folder source lists the file system
@@ -746,12 +756,22 @@ impl FilePanels {
         if dialogs.get::<FileChooser>().is_some() {
             return;
         }
-        let Some(asked) = self.choosers.iter_mut().find(|a| a.dialog.is_none()) else { return };
-        let last = lock(&self.inner).last_folder.get(&asked.request.purpose).cloned();
+        let Some(at) = self.choosers.iter().position(|a| a.dialog.is_none()) else { return };
+        let asked = &self.choosers[at];
+        let (last, settled_against) = {
+            let inner = lock(&self.inner);
+            (inner.last_folder.get(&asked.request.purpose).cloned(), inner.pending.get(&asked.id).map(|pending| pending.request.clone()))
+        };
         let mut request = asked.request.clone();
         request.directory = start_folder(&request, last.as_deref());
         let folders = FolderCache::new(Arc::new(SystemDirectories), Arc::new(ThreadJobs), self.wake.clone());
-        let chooser = FileChooser::new(request, asked.cause.clone(), folders).file_type(asked.file_type).dialog_opened(asked.opened);
+        let mut chooser = FileChooser::new(request, asked.cause.clone(), folders).file_type(asked.file_type).dialog_opened(asked.opened);
+        let settling = settled_against.map(|request| (self.request_extension_policy(&request), request));
+        if let Some((policy, request)) = settling.clone() {
+            chooser = chooser.settling(policy, request);
+        }
+        let asked = &mut self.choosers[at];
+        asked.settling = settling;
         asked.dialog = Some(dialogs.open(chooser));
     }
 
@@ -788,7 +808,11 @@ impl FilePanels {
                     None => Answer::Cancelled,
                 },
             };
-            if let Some(question) = self.finish(asked.id, answer, false) {
+            let settled_portal_path = match (&answer, &asked.settling) {
+                (Answer::Saved { path, filter }, Some((policy, request))) => Some(Self::settled_save_path(*policy, path, request, *filter)),
+                _ => None,
+            };
+            if let Some(question) = self.finish(asked.id, DialogAnswer { answer, settled_portal_path, given: None }, false) {
                 self.prompts.push(AskedPrompt { id: asked.id, question, dialog: None });
             }
         }
@@ -1030,7 +1054,8 @@ impl FilePanels {
                 let unchanged = asked_name.as_deref().is_some_and(|name| path.file_name().and_then(|name| name.to_str()) == Some(name));
                 let filter = filter.or(asked_filter.filter(|_| from_panel && unchanged));
                 // The name a second panel was opened with is the one its answer left alone or changed.
-                // The fallback chooser shows the request's name (`stand_in`), so its answer is settled against that.
+                // The fallback chooser shows the request's name (`stand_in`), so its answer is settled against that, by
+                // the policy it opened with (`collect_chooser_answers`).
                 // A portal panel reports a settled path only when it was opened under the picked-type
                 // policy, so that path holds even if the policy changed while the panel was open. The
                 // portal has already given that path its suffix, so the suggested extension does not apply.
@@ -1784,11 +1809,24 @@ pub(crate) mod service_tests {
         assert_eq!(panels.finish(id, Answer::Saved { path: "/chosen/logo.svgz".into(), filter: Some(0) }, false), None);
         assert_eq!(answered(&service, id), Picked::Saved { path: "/chosen/logo.svg".into(), file_type: Some(0) });
 
-        // An ending no type lists is part of the name the user typed: the type's extension goes after it.
-        let (shown, .., (service, mut panels, id)) = stood_in(request(), vec![refused("/chosen/logo.v2", Some(0))]);
-        assert_eq!(shown.file_name.as_deref(), Some("logo.v2"));
-        assert_eq!(panels.finish(id, Answer::Saved { path: "/chosen/logo.v2".into(), filter: Some(0) }, false), None);
-        assert_eq!(answered(&service, id), Picked::Saved { path: "/chosen/logo.v2.svg".into(), file_type: Some(0) });
+        // An ending no type lists is part of a name the user typed: the type's extension goes after it, even when the
+        // suggestion had the same ending. Only the suggestion itself, left alone, has its ending replaced.
+        // A name without an ending leaves the suggested one as the ending that another type replaces.
+        for (suggested, given, saved, file_type, settled) in [
+            ("art.svg", "logo.v2", "logo.v2", 0, "logo.v2.svg"),
+            ("art.v2", "logo.v2", "logo.v2", 0, "logo.v2.svg"),
+            ("art.v2", "art.v2", "art.v2", 0, "art.svg"),
+            ("art.svg", "logo", "old.svg", 1, "old.svgz"),
+        ] {
+            let folder = Path::new("/chosen");
+            let given_path = folder.join(given);
+            let (shown, .., (service, mut panels, id)) =
+                stood_in(request().file_name(suggested), vec![refused(&given_path.to_string_lossy(), Some(0))]);
+            assert_eq!(shown.file_name.as_deref(), Some(given));
+            assert_eq!(panels.finish(id, Answer::Saved { path: folder.join(saved), filter: Some(file_type) }, false), None);
+            let expected = Picked::Saved { path: folder.join(settled), file_type: Some(file_type) };
+            assert_eq!(answered(&service, id), expected, "{saved} after {given}, suggested {suggested}");
+        }
 
         // The document portal's folder holds only the name its panel answered.
         let (shown, ..) = stood_in(request(), vec![refused("/run/user/1000/doc/a1b2c3d4/logo", None)]);
@@ -1808,6 +1846,14 @@ pub(crate) mod service_tests {
         let first = Answer::Saved { path: "/run/user/1000/doc/a1b2c3d4/logo".into(), filter: Some(1) };
         let (shown, file_type, opened, _) = stood_in(request, vec![first.into(), Answer::Unavailable("gone".into()).into()]);
         assert_eq!((shown.file_name.as_deref(), file_type, opened), (Some("logo.pdf"), Some(1), false));
+
+        // The service gave the second panel's name an ending no type lists, so another type still replaces it.
+        let request = PickRequest::save("export").file_name("Untitled.dat").suggested_extension("dat").filter("All", &["*"]).filter("SVG", &["svg"]);
+        let first = Answer::Saved { path: "/run/user/1000/doc/a1b2c3d4/logo".into(), filter: Some(0) };
+        let (shown, .., (service, mut panels, id)) = stood_in(request, vec![first.into(), Answer::Unavailable("gone".into()).into()]);
+        assert_eq!(shown.file_name.as_deref(), Some("logo.dat"));
+        assert_eq!(panels.finish(id, Answer::Saved { path: "/s/logo.dat".into(), filter: Some(1) }, false), None);
+        assert_eq!(answered(&service, id), Picked::Saved { path: "/s/logo.svg".into(), file_type: Some(1) });
     }
 
     // An Open or Folder panel that never answers cannot be closed from outside: once its pick is
