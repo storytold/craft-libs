@@ -7,10 +7,11 @@ use craft_ui::buttons::{Button, ButtonStyle};
 use craft_ui::choice::{SegmentStyle, Segmented};
 use craft_ui::contract::{Bind, Entry, Looks, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::{LayoutStyle, Stack};
+use craft_ui::menu::{MenuItem, MenuItemStyle};
 use craft_ui::pickers::{Select, SelectStyle};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Overrides, ThemeScope, with_env};
-use craft_ui::style::{Adjust, Stateful, TokenAdjust};
+use craft_ui::style::{Adjust, LetterCase, Stateful, TokenAdjust};
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Fixture, trial};
 use std::cell::{Cell, RefCell};
@@ -379,4 +380,27 @@ fn an_instance_takes_and_loses_its_adjustment_between_frames() {
         assert!((adjusted[at] - plain[at] - by).abs() < 1.0, "{name}: {} against {}", adjusted[at], plain[at]);
     }
     assert_eq!(back, plain, "the shared look comes back");
+}
+
+/// Menu headings in small capitals.
+static CAPITALS: Adjust<MenuItemStyle> = Adjust::new("test.capitals", |style, _| style.heading.case = Some(LetterCase::Upper));
+
+#[trial]
+fn an_app_sets_menu_headings_in_capitals_and_keeps_their_name() {
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&CAPITALS),
+            |ui| {
+                Stack::new().show(ui, |ui, _| {
+                    MenuItem::heading("Add effect").show(ui);
+                    MenuItem::new("Blur").show(ui);
+                });
+            },
+        );
+    });
+    fixture.room(egui::vec2(300.0, 200.0)).settle();
+    let painted: Vec<&str> = fixture.texts().iter().map(|text| text.text.as_str()).collect();
+    assert!(painted.contains(&"ADD EFFECT") && painted.contains(&"Blur"), "only the heading is in capitals: {painted:?}");
+    assert!(fixture.by_label("Add effect").is_some(), "its name stays as written");
 }

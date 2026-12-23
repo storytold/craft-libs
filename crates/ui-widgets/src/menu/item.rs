@@ -221,6 +221,9 @@ pub struct MenuItemStyle {
     /// ([`MenuDetailPlace::After`]).
     #[style(text)]
     pub detail: TextLook,
+    /// The label of a heading row.
+    #[style(text)]
+    pub heading: TextLook,
     /// The least space between the label and the shortcut, a sample or a detail after it: `space.gap.section`.
     pub shortcut_gap: f32,
     /// The gap between a submenu and its parent menu: `space.gap.tight`.
@@ -622,7 +625,7 @@ impl<'a> MenuItem<'a> {
 
     /// The look of the label: a heading's is the detail's.
     fn label_look<'s>(&self, style: &'s MenuItemStyle) -> &'s TextLook {
-        if self.heading { &style.detail } else { &style.text }
+        if self.heading { &style.heading } else { &style.text }
     }
 
     /// The icon a bound command names, when it names one with a static name.
@@ -682,7 +685,7 @@ impl<'a> MenuItem<'a> {
                 _ => None,
             },
         };
-        let keys = if style.shortcut_in_label_type { keys.map(|keys| keys.text_role(style.text.role)) } else { keys };
+        let keys = if style.shortcut_in_label_type { keys.map(|keys| keys.set_in(&style.text)) } else { keys };
         keys.map(|keys| keys.slanted(style.shortcut_slanted))
     }
 
@@ -786,11 +789,11 @@ impl<'a> MenuItem<'a> {
         Columns { lead, sample, trail, end }
     }
 
-    /// The type the detail reads in: the caption under the label, the label's own after it.
-    fn detail_role(&self, style: &MenuItemStyle) -> TypeRole {
+    /// The look the detail is set in: after the label it takes the label's type, and its own case, weight and factor.
+    fn detail_look(&self, style: &MenuItemStyle) -> TextLook {
         match self.detail_place {
-            MenuDetailPlace::Under => style.detail.role,
-            MenuDetailPlace::After => self.label_look(style).role,
+            MenuDetailPlace::Under => style.detail.clone(),
+            MenuDetailPlace::After => style.detail.in_role_of(self.label_look(style)),
         }
     }
 
@@ -798,7 +801,7 @@ impl<'a> MenuItem<'a> {
     fn detail_size(&self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.detail.as_ref().map_or(Vec2::ZERO, |detail| {
             let detail = cx.env.resolve(detail);
-            cx.layout_at(&TextRun::new(detail.as_str()).role(self.detail_role(cx.style)), f32::INFINITY).size()
+            cx.layout_at(&TextRun::new(detail.as_str()).look(&self.detail_look(cx.style)), f32::INFINITY).size()
         })
     }
 
@@ -908,6 +911,7 @@ impl Component for MenuItem<'_> {
             text: TextLook::new(TypeRole::Body, ink(normal)),
             icon: IconLook::new(side, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
+            heading: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
             shortcut_in_label_type: cx.env::<MenuShortcutType>().in_label_type(),
@@ -924,7 +928,7 @@ impl Component for MenuItem<'_> {
         }
         let detail = self.detail_under(cx);
         let text = Self::shown_label(cx.resolved, &cx.env);
-        let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role);
+        let run = TextRun::new(text.as_str()).look(self.label_look(cx.style));
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
         let metrics = &cx.style.metrics;
         let padding = metrics.padding;
@@ -1094,7 +1098,7 @@ impl Component for MenuItem<'_> {
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
         let detail_run =
-            detail.as_ref().map(|detail| TextRun::new(detail.as_str()).role(self.detail_role(cx.style)).color(cx.resolve(&cx.style.detail.color)));
+            detail.as_ref().map(|detail| TextRun::new(detail.as_str()).look(&self.detail_look(cx.style)).color(cx.resolve(&cx.style.detail.color)));
         let detail_after = self.detail_place == MenuDetailPlace::After;
         let detail_height = if detail_after { 0.0 } else { detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y) };
         let trail = self.trail_width(side, end, || cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()));
@@ -1135,7 +1139,7 @@ impl Component for MenuItem<'_> {
         let underlines = cx.env.get::<MenuMnemonics>() == MenuMnemonics::Underlined;
         let mnemonic = if underlines && (level.keyboard() || cx.modifiers().alt) { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
         let look = self.label_look(cx.style);
-        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
+        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().look(look).color(cx.resolve(&look.color));
         // A sample-only row draws no label: the label stays its accessible name and its mnemonic source.
         let mut label_width = 0.0;
         if !self.sample_replaces_label() {

@@ -552,7 +552,9 @@ pub struct Calendar {
     hovered: Option<PickedDate>,
     moved: Option<CalendarView>,
     /// The heights of the title, weekday and cell text, measured for centring.
-    lines: [f32; 4],
+    lines: Lines,
+    /// The room beyond the style's sizes that its text takes.
+    grown: Grown,
 }
 
 impl Calendar {
@@ -569,7 +571,8 @@ impl Calendar {
             picked: None,
             hovered: None,
             moved: None,
-            lines: [0.0; 4],
+            lines: Lines::default(),
+            grown: Grown::default(),
         }
         .label(label)
     }
@@ -626,9 +629,58 @@ impl Calendar {
     }
 
     fn measure_lines(&mut self, cx: &MeasureCx<'_, Self>) {
-        let line = |role: TypeRole| cx.layout(&TextRun::new("0").role(role)).size().y;
-        self.lines = [line(cx.style.title.role), line(cx.style.weekday.role), line(cx.style.text.role), line(cx.style.unavailable.role)];
+        let style = cx.style;
+        let line = |look: &TextLook| cx.layout(&TextRun::new("0").look(look)).size().y;
+        self.lines =
+            Lines { title: line(&style.title), weekday: line(&style.weekday), text: line(&style.text), unavailable: line(&style.unavailable) };
+        // The style's sizes hold text in the page's own roles, so only what a look adds to its role's text grows them.
+        let widest = |samples: &[String], set: &dyn Fn(TextRun<'static>) -> TextRun<'static>| {
+            samples.iter().map(|sample| cx.layout(&set(TextRun::new(sample.clone()))).size()).fold(Vec2::ZERO, Vec2::max)
+        };
+        let added = |samples: &[String], look: &TextLook, role: TypeRole| {
+            if look.layout_key() == TextLook::new(role, look.color.clone()).layout_key() {
+                return Vec2::ZERO;
+            }
+            (widest(samples, &|run| run.look(look)) - widest(samples, &|run| run.role(role))).max(Vec2::ZERO)
+        };
+        let dates = self.dates(&cx.env);
+        let names: Vec<String> = Weekday::ALL.iter().map(|day| dates.weekday_name(*day, NameLength::Short)).collect();
+        let day = [String::from(WIDEST_DAY)];
+        let title = added(&day, &style.title, TITLE_ROLE);
+        let weekday = added(&names, &style.weekday, WEEKDAY_ROLE);
+        let cell = added(&day, &style.text, TEXT_ROLE).max(added(&day, &style.unavailable, TEXT_ROLE));
+        self.grown = Grown { strip: title.y, weekday: weekday.y, cell: cell.y, column: weekday.x.max(cell.x) };
     }
+}
+
+/// The roles of the page title, the weekday names and the cells' text.
+const TITLE_ROLE: TypeRole = TypeRole::BodyStrong;
+const WEEKDAY_ROLE: TypeRole = TypeRole::Caption;
+const TEXT_ROLE: TypeRole = TypeRole::Body;
+
+/// A day as wide as any.
+const WIDEST_DAY: &str = "00";
+
+/// The heights of a page's lines of text.
+#[derive(Clone, Copy, Debug, Default)]
+struct Lines {
+    title: f32,
+    weekday: f32,
+    text: f32,
+    unavailable: f32,
+}
+
+/// The room a page's text takes beyond the sizes of its style.
+#[derive(Clone, Copy, Debug, Default)]
+struct Grown {
+    /// Added to the height of the title strip.
+    strip: f32,
+    /// Added to the height of the weekday row.
+    weekday: f32,
+    /// Added to a cell's height.
+    cell: f32,
+    /// Added to a column's least width.
+    column: f32,
 }
 
 /// Where the page's pieces sit inside a rect.
@@ -647,26 +699,29 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn of(rect: Rect, style: &CalendarStyle, rtl: bool, view: &CalendarView, columns: usize) -> Geometry {
-        let strip = Rect::from_min_size(rect.min, vec2(rect.width(), style.strip));
+    fn of(rect: Rect, style: &CalendarStyle, grown: Grown, rtl: bool, view: &CalendarView, columns: usize) -> Geometry {
+        let strip = Rect::from_min_size(rect.min, vec2(rect.width(), style.strip + grown.strip));
         let (previous, rest) = Flow::new(strip, rtl).take_start(style.strip);
         let (next, rest) = rest.take_end(style.strip);
         let below = strip.max.y + style.gap;
         let (weekdays, top) = if view.precision == DatePrecision::Day {
-            let row = Rect::from_min_size(egui::pos2(rect.min.x, below), vec2(rect.width(), style.cell));
-            (Some(row), below + style.cell + style.gap)
+            let height = style.cell + grown.weekday;
+            let row = Rect::from_min_size(egui::pos2(rect.min.x, below), vec2(rect.width(), height));
+            (Some(row), below + height + style.gap)
         } else {
             (None, below)
         };
+        // The buttons keep their own height in a strip a larger title makes taller.
+        let button = |slot: Rect| slot.shrink2(vec2(0.0, grown.strip / 2.0));
         Geometry {
-            previous,
-            next,
+            previous: button(previous),
+            next: button(next),
             title: rest.rect(),
             weekdays,
             top,
             min_x: rect.min.x,
             max_x: rect.max.x,
-            cell: style.cell,
+            cell: style.cell + grown.cell,
             gap: style.gap,
             columns,
             rtl,
@@ -703,15 +758,15 @@ impl Component for Calendar {
     fn style(cx: &StyleCx<'_>, _: CalendarStyleKey) -> CalendarStyle {
         let colors = &cx.tokens.color;
         let (cell, gap) = (cx.tokens.size.control.sm, cx.tokens.space.gap.tight);
-        let ink = |color| TextLook::new(TypeRole::Body, Stateful::new(color));
+        let ink = |color| TextLook::new(TEXT_ROLE, Stateful::new(color));
         CalendarStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
-            title: TextLook::new(TypeRole::BodyStrong, Stateful::new(cx.ink(Ink::OnPanel))),
-            weekday: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.muted))),
+            title: TextLook::new(TITLE_ROLE, Stateful::new(cx.ink(Ink::OnPanel))),
+            weekday: TextLook::new(WEEKDAY_ROLE, Stateful::new(cx.color(colors.text.muted))),
             text: {
                 let ink = cx.ink(Ink::OnPanel);
-                TextLook::new(TypeRole::Body, Stateful::new(ink).off(States::new(ink, ink, ink, cx.color(colors.text.disabled))))
+                TextLook::new(TEXT_ROLE, Stateful::new(ink).off(States::new(ink, ink, ink, cx.color(colors.text.disabled))))
             },
             unavailable: ink(cx.color(colors.text.faint)),
             fill: {
@@ -736,9 +791,11 @@ impl Component for Calendar {
     /// weekday row and six rows of cells.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.measure_lines(cx);
-        let style = cx.style;
-        let width = style.week().max(self.title_width(cx) + 2.0 * style.strip);
-        Vec2::new(width, style.strip + style.gap + style.cell + style.gap + ROWS as f32 * (style.cell + style.gap))
+        let (style, grown) = (cx.style, self.grown);
+        let columns = style.week() + DAY_COLUMNS as f32 * grown.column;
+        let width = columns.max(self.title_width(cx) + 2.0 * style.strip);
+        let (strip, weekday, cell) = (style.strip + grown.strip, style.cell + grown.weekday, style.cell + grown.cell);
+        Vec2::new(width, strip + style.gap + weekday + style.gap + ROWS as f32 * (cell + style.gap))
     }
 
     fn sense(&self) -> Sense {
@@ -750,7 +807,7 @@ impl Component for Calendar {
         let dates = self.dates(&cx.env);
         let numbers = Numbers(cx.env.format());
         let page = Page::of(&self.view, &dates, &numbers, false);
-        let geometry = Geometry::of(cx.content_rect, cx.style, cx.flow.is_rtl(), &self.view, page.columns);
+        let geometry = Geometry::of(cx.content_rect, cx.style, self.grown, cx.flow.is_rtl(), &self.view, page.columns);
         for (at, cell) in page.cells.iter().enumerate() {
             let Some(cell) = cell else { continue };
             let sense = if self.permitted(cell) { Sense::CLICK | Sense::FOCUS } else { Sense::FOCUS };
@@ -847,19 +904,24 @@ impl Component for Calendar {
         let numbers = Numbers(cx.env.format());
         let page = Page::of(&self.view, &dates, &numbers, false);
         let style = cx.style;
-        let geometry = Geometry::of(cx.content_rect, style, cx.flow.is_rtl(), &self.view, page.columns);
+        let geometry = Geometry::of(cx.content_rect, style, self.grown, cx.flow.is_rtl(), &self.view, page.columns);
         let draw = ui.draw();
         let centred = |rect: Rect, text: &str, look: &TextLook, line: f32| {
             let at = Rect::from_center_size(rect.center(), vec2(rect.width(), line));
-            draw.text(at, &TextRun::new(text).role(look.role).color(cx.resolve(&look.color)).align(HAlign::Center));
+            draw.text(at, &TextRun::new(text).look(look).color(cx.resolve(&look.color)).align(HAlign::Center));
         };
-        centred(geometry.title, &self.view.title(&numbers, &dates), &style.title, self.lines[0]);
+        centred(geometry.title, &self.view.title(&numbers, &dates), &style.title, self.lines.title);
         if let Some(row) = geometry.weekdays {
             let first = dates.first_weekday() as usize;
             for column in 0..DAY_COLUMNS {
                 let name = dates.weekday_name(Weekday::ALL[(first + column) % 7], NameLength::Short);
                 let x = geometry.column(column);
-                centred(Rect::from_min_max(egui::pos2(x.min.x, row.min.y), egui::pos2(x.max.x, row.max.y)), &name, &style.weekday, self.lines[1]);
+                centred(
+                    Rect::from_min_max(egui::pos2(x.min.x, row.min.y), egui::pos2(x.max.x, row.max.y)),
+                    &name,
+                    &style.weekday,
+                    self.lines.weekday,
+                );
             }
         }
         for (at, cell) in page.cells.iter().enumerate() {
@@ -873,7 +935,7 @@ impl Component for Calendar {
             if Self::holds_today(today, cell) {
                 draw.stroke(&shape, StrokeWidth::Thin, style.today);
             }
-            let (look, line) = if permitted { (&style.text, self.lines[2]) } else { (&style.unavailable, self.lines[3]) };
+            let (look, line) = if permitted { (&style.text, self.lines.text) } else { (&style.unavailable, self.lines.unavailable) };
             centred(rect, &cell.text, look, line);
         }
     }

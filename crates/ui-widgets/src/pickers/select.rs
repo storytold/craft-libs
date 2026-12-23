@@ -389,11 +389,16 @@ impl<'a, T: Value + 'static> Select<'a, T> {
         self.look.fits_pick() || fits(sizing, in_bar)
     }
 
+    /// The face of `text` in the look `style` gives it, a `pick`'s or a placeholder's.
+    fn text_face<'f>(&self, text: Label, pick: bool, fit: bool, style: &SelectStyle) -> SelectFace<'f> {
+        let face = SelectFace::new(text).fit(fit);
+        self.marked(if pick { face.set_in(&style.text) } else { face.set_in(&style.muted).placeholder() })
+    }
+
     /// The face of `text`, a `pick` or a placeholder, with the room before it of the face icon, else of the entry's own
     /// `icon`, and a pick's with the picture's or as the picture alone when the select has a picture.
-    fn sized_face(&self, text: Label, icon: Option<IconSpec<'static>>, pick: bool, fit: bool) -> SelectFace<'static> {
-        let face = self.marked(SelectFace::new(text).fit(fit).role(self.look.role()));
-        let face = if pick { face } else { face.placeholder() };
+    fn sized_face(&self, text: Label, icon: Option<IconSpec<'static>>, pick: bool, fit: bool, style: &SelectStyle) -> SelectFace<'static> {
+        let face = self.text_face(text, pick, fit, style);
         let face = match self.face_icon.clone().or(icon) {
             Some(icon) => face.leading(icon),
             None => face,
@@ -548,7 +553,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
-        let face = |(text, icon, pick): (Label, Option<IconSpec<'static>>, bool)| cx.face(self.sized_face(text, icon, pick, fit));
+        let face = |(text, icon, pick): (Label, Option<IconSpec<'static>>, bool)| cx.face(self.sized_face(text, icon, pick, fit, cx.style));
         let size = if self.look.fits_pick() {
             let (text, muted) = self.shown(cx.value(), &mixed);
             let icon = self.position(cx.value()).and_then(|at| self.entries[at].icon_spec()).cloned();
@@ -561,8 +566,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let texts = entries.chain(unlisted.map(|text| (text, None, !muted))).chain(std::iter::once((&mixed, None, false)));
             let faces: Vec<(Label, Option<IconSpec<'static>>, bool)> = texts.map(|(text, icon, pick)| (cx.env.resolve(text), icon, pick)).collect();
             let picture = self.picture.is_some().then(|| (self.picture_only, self.picture_aspect.of(1.0).to_bits()));
+            let looks = [&cx.style.text, &cx.style.muted].map(TextLook::layout_key);
             let texts = faces.iter().map(|(text, icon, pick)| (text.as_str(), icon.is_some(), *pick)).collect::<Vec<_>>();
-            let key = (texts, fit, picture, self.face_icon.is_some());
+            let key = (texts, looks, fit, picture, self.face_icon.is_some());
             cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };
         Vec2::new(if self.number_cell { cx.style.cell } else { size.x }, size.y)
@@ -860,7 +866,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let (text, muted) = self.shown(cx.value(), &mixed);
         let text = text.map_or(Label::Empty, |text| cx.env.resolve(text));
-        let mut face = self.marked(SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0)).role(self.look.role()));
+        let mut face = self.text_face(text, !muted, self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0), cx.style);
         if let Some(icon) = self.face_icon.as_ref().or_else(|| held.and_then(|at| self.entries[at].icon_spec())) {
             face = face.leading(icon.clone());
         }
@@ -868,7 +874,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         if let (Some(picture), Some(value)) = (self.picture.as_ref(), pictured) {
             face = face.thumb(self.picture_aspect, move |cx, rect| picture.paint(value, cx, rect)).name(!self.picture_only);
         }
-        ui.face(FACE, if muted { face.placeholder() } else { face });
+        ui.face(FACE, face);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<T> {

@@ -5,12 +5,13 @@ use crate::contract::{Access, Common, Component, Cx, MeasureCx, Meta as _, Name,
 use crate::primitives::{ChordText, TextRun};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, grown};
+use crate::style::{ComponentStyle, LetterCase, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, grown};
 use craft_behavior::{Flow, Insets, Metrics, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Chord, Layout, ReturnGlyph, Trigger};
 use craft_theme::Stateful;
 use egui::{Rect, Response, Vec2, pos2};
+use std::borrow::Cow;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -45,7 +46,7 @@ impl KbdStyle {
     pub(crate) fn grown_height(cx: &StyleCx<'_>, role: Option<TypeRole>) -> f32 {
         let height = |style: &KbdStyle| {
             let metrics = &style.metrics;
-            let line = cx.tokens.typography.get(style.text.role).line_height;
+            let line = style.text.line_height(&cx.tokens.typography);
             (line + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y)
         };
         let own = Kbd::style(cx, Kbd { text_role: role, ..Kbd::new(Label::Empty) }.style_key());
@@ -58,7 +59,7 @@ impl KbdStyle {
     pub fn keycaps_height(cx: &StyleCx<'_>) -> (f32, f32) {
         let height = |style: &KbdStyle, keys: &Metrics| {
             let metrics = &style.metrics;
-            let line = cx.tokens.typography.get(style.text.role).line_height;
+            let line = style.text.line_height(&cx.tokens.typography);
             (style.key_box(Vec2::new(0.0, line), keys).y + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y)
         };
         let own = Kbd::style(cx, Kbd::new(Label::Empty).keycap(true).style_key());
@@ -148,6 +149,8 @@ pub struct Kbd {
     single: bool,
     /// The room around the text of one key of the keycap form, as the chord it belongs to gives it.
     key_pad: Insets,
+    /// The look of the text the chord is set with (`set_in`).
+    host: Option<TextLook>,
 }
 
 impl Kbd {
@@ -163,13 +166,14 @@ impl Kbd {
             slanted: false,
             single: false,
             key_pad: Insets::uniform(0.0),
+            host: None,
         }
         .label(chord)
     }
 
-    /// `text` as the run a chord's keys are set in: in the style's role, slanted when the chord is.
-    fn run<'t>(&self, text: &'t ChordText, role: TypeRole) -> TextRun<'t> {
-        let mut run = text.run().role(role);
+    /// `text` as the run a chord's keys are set in: in `look`, slanted when the chord is.
+    fn run<'t>(&self, text: &'t ChordText, look: &TextLook) -> TextRun<'t> {
+        let mut run = text.run().look(look);
         if self.slanted {
             for span in &mut run.spans {
                 span.italic = true;
@@ -223,6 +227,24 @@ impl Kbd {
     /// The chord of `command`, in the platform's notation; a command with no chord shows nothing.
     pub fn command(command: impl Into<CommandRef>) -> Self {
         <Kbd as Props>::command(Kbd::new(Label::Empty), command)
+    }
+
+    /// The chord in the type of the text it sits beside: the role, weight and size of `look`. Its keys keep the letter
+    /// case the platform writes them in.
+    // design: allow[style/instance-setter](the look of the host's text, which the host's own style holds)
+    pub(crate) fn set_in(mut self, look: &TextLook) -> Self {
+        // design: allow[style/text-role](the role is the style key, and `text_look` takes the rest)
+        self.text_role = Some(look.role);
+        self.host = Some(look.clone());
+        self
+    }
+
+    /// The look the keys show in: the style's, with the weight and size of the text the chord is set with.
+    fn text_look<'s>(&self, style: &'s KbdStyle) -> Cow<'s, TextLook> {
+        let Some(host) = &self.host else { return Cow::Borrowed(&style.text) };
+        let mut look = style.text.set_in(host);
+        look.case = style.text.case.or(Some(LetterCase::AsWritten));
+        Cow::Owned(look)
     }
 
     /// One keycap of a chord drawn by the keycap form, with `key_pad` around its text.
@@ -298,7 +320,8 @@ impl Component for Kbd {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let keys = self.keys(cx.command(), cx.env.os(), cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
-        let size = |text: &str| cx.layout(&self.run(&ChordText::new(text), cx.style.text.role)).size();
+        let look = self.text_look(cx.style);
+        let size = |text: &str| cx.layout(&self.run(&ChordText::new(text), &look)).size();
         if self.single {
             return size(&keys.text()) + Vec2::new(self.key_pad.start + self.key_pad.end, self.key_pad.top + self.key_pad.bottom);
         }
@@ -327,6 +350,7 @@ impl Component for Kbd {
         if keys.parts.is_empty() {
             return;
         }
+        let look = self.text_look(cx.style);
         if self.keycap && !self.single {
             let pad = cx.style.key_pad;
             let sizes: Vec<Vec2> = {
@@ -335,7 +359,7 @@ impl Component for Kbd {
                     .iter()
                     .map(|part| {
                         let run = ChordText::new(part.as_str());
-                        cx.style.key_box(draw.layout(&run.run().role(cx.style.text.role), f32::INFINITY).size(), &cx.style.keys)
+                        cx.style.key_box(draw.layout(&run.run().look(&look), f32::INFINITY).size(), &cx.style.keys)
                     })
                     .collect()
             };
@@ -348,7 +372,7 @@ impl Component for Kbd {
             return;
         }
         let text = ChordText::new(keys.text());
-        let run = self.run(&text, cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+        let run = self.run(&text, &look).color(cx.resolve(&look.color));
         let draw = ui.draw();
         // The chord sized a key's box by its own `key_pad`, which an adjustment of one chord changes for that chord alone.
         let content = if self.single { Flow::new(cx.content_rect, cx.flow.is_rtl()).inset(self.key_pad) } else { cx.content_rect };

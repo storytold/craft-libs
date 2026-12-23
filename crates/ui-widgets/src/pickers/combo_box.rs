@@ -209,9 +209,11 @@ impl Component for ComboBox<'_> {
     /// scrolls the rest, so only the chevron's room counts.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let current = cx.value().map_or("", String::as_str);
-        let placeholder = self.placeholder.as_ref().map_or("", Label::as_str);
-        let texts = self.options.iter().filter_map(|option| option.value().map(String::as_str)).chain([current, placeholder]);
-        let widest = texts.map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+        let look = crate::text::FieldStyle::sample_text(&cx.style.text);
+        let placeholder = cx.field_text(&TextRun::new(self.placeholder.as_ref().map_or("", Label::as_str)).look(&look));
+        let look = look.as_written();
+        let texts = self.options.iter().filter_map(|option| option.value().map(String::as_str)).chain([current]);
+        let widest = texts.map(|text| cx.field_text(&TextRun::new(text).look(&look))).fold(placeholder, Vec2::max);
         let text = if cx.proposal == Proposal::Min { 0.0 } else { widest.x };
         let name = cx.words::<PickerWords>().combo_options.clone();
         let trailing = Self::trailing(name, cx.env.get());
@@ -236,7 +238,7 @@ impl Component for ComboBox<'_> {
             }
         }
         if let Some(value) = value.or(Some(&self.empty)) {
-            cx.text(text_key(), placed.text, &PlainText, value, &self.text_options());
+            cx.text(text_key(), placed.text, &PlainText, value, &self.text_options().set_in(&cx.style.text));
         }
     }
 

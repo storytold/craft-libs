@@ -9,6 +9,7 @@ use crate::text::{Adornment, FieldLine, FieldStyle, adorned_height_in, place_in,
 use craft_behavior::{Flow, Metrics, Proposal, Sense};
 use craft_theme::{Stateful, States};
 use egui::{Pos2, Rect, Response, Vec2};
+use std::borrow::Cow;
 
 /// The style of a select face: the field's metrics, the text, the faint placeholder, the thumbnail's height and its
 /// caption, and the chevron. The host owns the
@@ -118,6 +119,8 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     role: TypeRole,
+    /// The look the host gives the text (`set_in`).
+    host: Option<TextLook>,
 }
 
 impl<'a> SelectFace<'a> {
@@ -136,6 +139,7 @@ impl<'a> SelectFace<'a> {
             detail: None,
             thumb_size: None,
             role: TypeRole::Body,
+            host: None,
         }
         .label(text)
     }
@@ -158,22 +162,30 @@ impl<'a> SelectFace<'a> {
         self.thumb.as_ref().map_or(0.0, |(aspect, _)| aspect.of(style.thumb).max(caption) + if self.name { style.metrics.gap } else { 0.0 })
     }
 
-    /// The look of the text: a pick's, or the placeholder's.
-    fn look<'s>(&self, style: &'s SelectFaceStyle) -> &'s TextLook {
-        if self.placeholder { &style.placeholder } else { &style.text }
+    /// The face as the look of a host whose own text look is `look`: its text or placeholder is in the look's role and
+    /// takes its letter case, weight and size on top of the face's own. The colour reaches it as every face's does.
+    // design: allow[style/instance-setter](the look of the host's text, which the host's own style holds)
+    pub(crate) fn set_in(mut self, look: &TextLook) -> Self {
+        // design: allow[style/text-role](the role is the style key, and `text_look` takes the rest)
+        self.role = look.role;
+        self.host = Some(look.clone());
+        self
+    }
+
+    /// The look the text shows in: the face's own for a pick or a placeholder, with what the host's adds.
+    fn text_look<'s>(&self, style: &'s SelectFaceStyle) -> Cow<'s, TextLook> {
+        let own = if self.placeholder { &style.placeholder } else { &style.text };
+        self.host.as_ref().map_or(Cow::Borrowed(own), |host| Cow::Owned(own.set_in(host)))
     }
 
     /// The caption's run, when there is a thumbnail to show it under.
     fn caption_run<'s>(&'s self, look: &TextLook) -> Option<TextRun<'s>> {
-        self.thumb
-            .as_ref()
-            .and(self.thumb_caption.as_ref())
-            .map(|caption| TextRun::spans(vec![Span::new(caption.as_str()).tabular()]).role(look.role))
+        self.thumb.as_ref().and(self.thumb_caption.as_ref()).map(|caption| TextRun::spans(vec![Span::new(caption.as_str()).tabular()]).look(look))
     }
 
     /// The detail's run, on a card that shows its name.
     fn detail_run<'s>(&'s self, look: &TextLook) -> Option<TextRun<'s>> {
-        self.detail.as_ref().filter(|_| self.kind == FaceKind::Card && self.name).map(|detail| TextRun::new(detail.as_str()).role(look.role).elide())
+        self.detail.as_ref().filter(|_| self.kind == FaceKind::Card && self.name).map(|detail| TextRun::new(detail.as_str()).look(look).elide())
     }
 
     /// The rects of a card's name over its detail, of sizes `name` and `detail`: each as wide as `room`, the pair
@@ -271,7 +283,7 @@ impl Component for SelectFace<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         // At its least the face elides its name to its readable least.
-        let run = TextRun::new(cx.resolved.label).role(self.look(cx.style).role).elide();
+        let run = TextRun::new(cx.resolved.label).look(&self.text_look(cx.style)).elide();
         // A fitted box also needs the least to cap its text at.
         let (mut text, least) = if !self.name {
             (Vec2::ZERO, 0.0)
@@ -331,8 +343,9 @@ impl Component for SelectFace<'_> {
         let leading = self.leading_glyphs();
         let trailing = self.trailing(&chevron);
         let placed = place_in(flow.rect(), &self.placed_by(cx.style), &leading, trailing, rtl);
-        let look = self.look(cx.style);
+        let look = self.text_look(cx.style);
         if let (Some(rect), Some(icon)) = (placed.leading.first(), leading.first()) {
+            // design: allow[style/text-role](a glyph takes no text look)
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }
         if self.name {
@@ -353,6 +366,7 @@ impl Component for SelectFace<'_> {
             }
         }
         if let (Some(rect), Some(chevron)) = (placed.trailing.first(), trailing.first()) {
+            // design: allow[style/text-role](a glyph takes no text look)
             chevron.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }
     }
