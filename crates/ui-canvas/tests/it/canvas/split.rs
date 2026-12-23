@@ -156,6 +156,32 @@ fn views_without_an_active_mark_paint_no_edge() {
     assert!(painted(ActiveMark::None) < painted(ActiveMark::Edge), "the default edge is a shape the no-edge views leave out");
 }
 
+/// While the active view shows outside the panes (a floating document window), no pane has the active edge and a press
+/// on any pane, the first one included, activates it.
+#[trial]
+fn an_active_view_elsewhere_leaves_every_pane_to_activate() {
+    let shown = |elsewhere: bool| {
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        let held = pressed.clone();
+        let mut at = SplitAt::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(elsewhere);
+            held.borrow_mut().extend(views.show_panes(ui, |_, _, _| {}).output.activated);
+        });
+        fixture.room(ROOM).settle();
+        let shapes = fixture.frame_shapes().len();
+        for pane in [0, 1] {
+            let centre = rect_of(&fixture, PANE, pane).center();
+            fixture.click_at(centre).settle();
+        }
+        (shapes, pressed.take())
+    };
+    let (inside, elsewhere) = (shown(false), shown(true));
+    assert_eq!(inside.1, [1], "a press on the active pane reports nothing");
+    assert_eq!(elsewhere.1, [0, 1], "every pane activates");
+    assert!(elsewhere.0 < inside.0, "no pane has the active edge");
+}
+
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= TOLERANCE
 }

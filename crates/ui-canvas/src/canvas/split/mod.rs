@@ -478,6 +478,10 @@ pub struct SplitViews<'a, D: Clone + Send + Sync + 'static = ()> {
     /// The active pane: the full interactive view (0 by default).
     #[prop]
     active: usize,
+    /// The active view shows outside these panes, as in a floating window: no pane is marked active and every pane
+    /// activates on a press. False by default; [`active`](Self::active) is not read while it is true.
+    #[prop]
+    active_elsewhere: bool,
     /// How a press in an inactive pane selects it.
     #[prop]
     pane_press: PanePress,
@@ -510,6 +514,7 @@ impl<'a> SplitViews<'a> {
             layout,
             at,
             active: 0,
+            active_elsewhere: false,
             pane_press: PanePress::default(),
             active_mark: ActiveMark::default(),
             count: 0,
@@ -525,13 +530,28 @@ impl<'a> SplitViews<'a> {
     /// each whole pane, each only when `accepts` returns true.
     #[must_use]
     pub fn takes_tabs<D: Clone + Send + Sync + 'static>(self, accepts: impl Fn(&[D], TabDropTarget) -> bool + 'a) -> SplitViews<'a, D> {
-        let SplitViews { common, props, layout, at, active, pane_press, active_mark, count, columns, activated, accepts: _, tab_drop: _ } = self;
+        let SplitViews {
+            common,
+            props,
+            layout,
+            at,
+            active,
+            active_elsewhere,
+            pane_press,
+            active_mark,
+            count,
+            columns,
+            activated,
+            accepts: _,
+            tab_drop: _,
+        } = self;
         SplitViews {
             common,
             props,
             layout,
             at,
             active,
+            active_elsewhere,
             pane_press,
             active_mark,
             count,
@@ -552,8 +572,9 @@ impl<'a> SplitViews<'a> {
 }
 
 impl<D: Clone + Send + Sync + 'static> SplitViews<'_, D> {
-    fn active_pane(&self) -> usize {
-        self.active.min(pane_count(self.layout, self.count, &self.columns).saturating_sub(1))
+    /// The active pane, or `None` while the active view shows outside the panes.
+    fn active_pane(&self) -> Option<usize> {
+        (!self.active_elsewhere).then(|| self.active.min(pane_count(self.layout, self.count, &self.columns).saturating_sub(1)))
     }
 
     /// The layout laid out in `rect` with the lines at `at`.
@@ -633,7 +654,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         let flow = Flow::new(rect, cx.flow.is_rtl());
         let laid = self.laid(&at, rect);
         for (pane, pane_rect) in laid.panes.iter().map(|pane| flow.to_physical(*pane)).enumerate() {
-            if pane == active {
+            if Some(pane) == active {
                 cx.part(PANE.at(pane as u64), pane_rect).priority(HitPriority::new(HitLevel::Background, 0));
             } else {
                 let part = cx
@@ -690,7 +711,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
                 || cx.part_activated(part).is_some()
                 || pointer_pane == Some(*pane)
         };
-        self.activated = (0..pane_count(self.layout, self.count, &self.columns)).filter(|&pane| pane != active).find(chosen);
+        self.activated = (0..pane_count(self.layout, self.count, &self.columns)).filter(|&pane| Some(pane) != active).find(chosen);
         // The views' own target over their rect; it ranks above a strip's tear-off, which takes the window.
         if let Some(accepts) = self.accepts.as_deref() {
             let at = cx.value().cloned().unwrap_or_default();
@@ -710,7 +731,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             .panes
             .iter()
             .enumerate()
-            .map(|(index, rect)| SplitPaneAt { index, rect: flow.to_physical(*rect), active: index == active })
+            .map(|(index, rect)| SplitPaneAt { index, rect: flow.to_physical(*rect), active: Some(index) == active })
             .collect();
         values.set(SplitPanes(Arc::from(panes)));
     }
@@ -725,7 +746,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         }
         if laid.panes.len() > 1
             && self.active_mark == ActiveMark::Edge
-            && let Some(rect) = laid.panes.get(self.active_pane())
+            && let Some(rect) = self.active_pane().and_then(|pane| laid.panes.get(pane))
         {
             let rect = Flow::new(cx.rect, cx.flow.is_rtl()).to_physical(*rect);
             ui.draw().stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, cx.style.active_edge);
