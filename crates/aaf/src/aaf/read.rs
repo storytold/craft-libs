@@ -97,14 +97,29 @@ pub(super) fn amplitude(og: &Obj, len: Tick) -> Option<Gain> {
             .objs(pid::POINT_LIST)
             .iter()
             .filter_map(|cp| {
-                let (n, d) = cp.rational(pid::CP_TIME).filter(|r| r.1 != 0)?;
-                let v = cp.data(pid::CP_VALUE).and_then(indirect_f64)?;
+                let ((n, d), v) = control_point(cp)?;
                 Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), v))
             })
             .collect();
         return (!points.is_empty()).then_some(Gain::Varying { linear, points });
     }
     None
+}
+
+/// Whether [`amplitude`] follows the gain as stored: each point can be read, and the shape between
+/// them is one that [`Gain`] has.
+pub(super) fn follows_gain(og: &Obj) -> bool {
+    let lines = og.objs(pid::PARAMETERS).iter().filter(|p| p.class == cls::VARYING_VALUE);
+    lines.filter(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE)).all(|p| {
+        let shape = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok());
+        matches!(shape, Some(def::INTERP_LINEAR | def::INTERP_CONSTANT)) && p.objs(pid::POINT_LIST).iter().all(|cp| control_point(cp).is_some())
+    })
+}
+
+/// A control point's time, as a fraction of its line, and value.
+fn control_point(cp: &Obj) -> Option<((i64, i64), f64)> {
+    let time = cp.rational(pid::CP_TIME).filter(|r| r.1 != 0)?;
+    Some((time, cp.data(pid::CP_VALUE).and_then(indirect_f64)?))
 }
 
 /// The effect name a Craft app stored on a transition's operation.

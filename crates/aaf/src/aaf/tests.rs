@@ -1696,11 +1696,45 @@ fn damaged_turnovers_never_panic() {
     let clip = sound_component(cls::SOURCE_CLIP, i64::MAX);
     *turnover_track(&mut root) = audio_group(def::MONO_AUDIO_GAIN, i64::MAX, vec![clip]);
     let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
-    for slot in objs_mut(comp, pid::SLOTS) {
-        slot.set(pid::EDIT_RATE, Value::Data(store::rational(1, i64::from(i32::MAX))));
-    }
+    // (the timecode keeps its rate, or the file would be refused before its gain is read)
+    let slot = objs_mut(comp, pid::SLOTS).iter_mut().find(|s| s.strong(pid::SEGMENT).is_some_and(|x| x.class == cls::OPERATION_GROUP)).unwrap();
+    slot.set(pid::EDIT_RATE, Value::Data(store::rational(1, i64::from(i32::MAX))));
     let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
-    assert!(turnover::read_with(&bytes, None, turnover::Options::with_mix()).is_err());
+    let error = turnover::read_with(&bytes, None, turnover::Options::with_mix()).err().unwrap().to_string();
+    assert!(!error.contains("timecode"), "{error}");
+}
+
+/// A gain line of another shape, or with a point that can't be read, is close to the stored one and
+/// says so.
+#[test]
+fn a_gain_line_that_is_not_followed_exactly_is_named() {
+    let point =
+        |time: i64, value: Vec<u8>| Obj::new(cls::CONTROL_POINT).data_prop(pid::CP_TIME, store::rational(time, 2)).data_prop(pid::CP_VALUE, value);
+    let level = |quarters: i64| write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4));
+    let mut other = def::INTERP_LINEAR;
+    other[0] ^= 0xFF;
+    for (shape, middle, rough) in [
+        (def::INTERP_LINEAR, level(1), false),
+        (def::INTERP_CONSTANT, level(1), false),
+        (other, level(1), true),
+        (def::INTERP_LINEAR, vec![0; 3], true),
+    ] {
+        let mut root = turnover_root();
+        let cut = &mut objs_mut(turnover_track(&mut root), pid::COMPONENTS)[0];
+        let line = Obj::new(cls::VARYING_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec())
+            .with(pid::INTERPOLATION, Value::Weak(path::INTERPOLATION_DEFS.to_vec(), pid::IDENTIFICATION, shape.to_vec()))
+            .with(pid::POINT_LIST, Value::StrongVec(vec![point(0, level(4)), point(1, middle), point(2, level(4))]));
+        let group = audio_group(def::MONO_AUDIO_GAIN, cut.i64(pid::LENGTH).unwrap(), vec![cut.clone()]);
+        *cut = group.with(pid::PARAMETERS, Value::StrongVec(vec![line]));
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_mix()).unwrap();
+        let Some(Gain::Varying { points, .. }) = &t.tracks[0].cuts[0].mix.gain else { panic!("a line") };
+        assert_eq!(points.len(), if rough && shape == def::INTERP_LINEAR { 2 } else { 3 });
+        let named = t.warnings.iter().any(|w| w.contains("read a gain line as straight between the points that could be read"));
+        assert_eq!(named, rough, "{:?}", t.warnings);
+        assert!(!turnover::read(&bytes, None).unwrap().warnings.iter().any(|w| w.contains("straight between")));
+    }
 }
 
 #[test]

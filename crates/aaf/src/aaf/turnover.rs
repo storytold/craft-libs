@@ -4,7 +4,7 @@
 use super::FileReference;
 use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
-use super::read::{DataKind, amplitude, compose_gain, data_kind, is_gain, markers_of, package_umid, stored_effect};
+use super::read::{DataKind, amplitude, compose_gain, data_kind, follows_gain, is_gain, markers_of, package_umid, stored_effect};
 use super::store::{self, Obj};
 use crate::model::{CMarker, Gain, units_to_ticks};
 use crate::{Error, Result};
@@ -206,6 +206,8 @@ struct Mix {
     /// Within a recording's own chain, which many cuts can share: a gain line there is left out unread.
     recorded: bool,
     lost_gain: bool,
+    /// A gain line came back close to what is stored, not the same.
+    rough_gain: bool,
     bypassed: bool,
     dissolve: bool,
     muted: bool,
@@ -246,7 +248,10 @@ impl Mix {
                 let line = item.objs(pid::PARAMETERS).iter().any(|p| p.class == cls::VARYING_VALUE);
                 let gain = if self.recorded && line { None } else { amplitude(item, units_to_ticks(length(item)?, rate.0, rate.1)) };
                 match gain.and_then(usable) {
-                    Some(gain) => self.gains.push(gain),
+                    Some(gain) => {
+                        self.rough_gain |= !follows_gain(item);
+                        self.gains.push(gain);
+                    }
                     None => self.lost_gain = true,
                 }
             } else {
@@ -631,6 +636,9 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
         }
         if mix.lost_gain {
             out.warnings.push(format!("{name}: bypassed gain that isn't one level or one line for a clip"))
+        }
+        if mix.rough_gain {
+            out.warnings.push(format!("{name}: read a gain line as straight between the points that could be read"));
         }
         if mix.muted {
             out.warnings.push(format!("{name}: kept selected silence, omitted inactive alternatives"))

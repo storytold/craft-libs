@@ -8,7 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `turnover::read_with` and `read_from_with` with `Options::with_mix()` return each cut's gain, static or a line, and
   the dissolves over its start and end (`Cut::mix`), and the composition's markers (`Turnover::markers`). The cuts stay
-  where they are. The warnings then name only what is still left out, such as pan and plug-ins.
+  where they are. The warnings then name only what is still left out, such as pan and plug-ins, and a gain line that is
+  only close to the stored one.
 - `read` and `read_from` return the same edits and warnings as before. `Cut` and `Turnover` are now
   `#[non_exhaustive]`, so other crates can't build one themselves. SoundCraft, the only app that uses them, doesn't.
 - A time far outside a day in a damaged file no longer overflows while it is converted.
