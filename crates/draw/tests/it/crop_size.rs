@@ -4,13 +4,16 @@
 use craft_behavior::Mixed;
 use craft_behavior::kurbo::Size;
 use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, CropSizeFields, ResolutionUnit};
+use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::runtime::env::{ColumnSize, Env, PointSize, UnitKind, Units, with_env};
 use craft_ui::testing::{Fixture, Frames, Target, pointer, trial};
+use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The units of a scope whose point is `point_size`.
 fn units(point_size: PointSize) -> Units {
@@ -275,4 +278,84 @@ fn a_drag_on_w_h_or_resolution_leaves_the_size() {
         fixture.key(Key::Escape, Modifiers::NONE).settle();
     }
     assert_eq!(settings.borrow().size, start, "a drag on a field changes nothing");
+}
+
+/// A Crop bar in W × H × Resolution mode over `start` on a 300 px/in document, and the last range and invalid-entry
+/// alerts it reported.
+#[expect(clippy::type_complexity, reason = "the fixture and what it reports")]
+fn alerting_bar(start: CropSizeFields) -> (Fixture, Rc<RefCell<CropSettings>>, Rc<RefCell<[Option<RangeAlert>; 2]>>) {
+    let settings = Rc::new(RefCell::new(CropSettings { ratio: CropRatio::Size, size: start, ..CropSettings::default() }));
+    let alerts = Rc::new(RefCell::new([None, None]));
+    let (seen, reported) = (Rc::clone(&settings), Rc::clone(&alerts));
+    let doc = document(800.0, 500.0, 300.0).column_size(ColumnSize::new(180.0, 12.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut settings = seen.borrow_mut();
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = CropBar::new(&mut settings, &doc).show(ui);
+            let mut reported = reported.borrow_mut();
+            for (kept, new) in reported.iter_mut().zip([out.out_of_range, out.invalid_entry]) {
+                *kept = new.or(kept.take());
+            }
+        });
+    });
+    // The cases are written with a dot, whatever the machine's region.
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    fixture.host(Arc::new(AppHost::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build()));
+    fixture.room(Vec2::new(1600.0, 80.0)).settle();
+    (fixture, settings, alerts)
+}
+
+/// What an entry into W or H does: the length kept, and which alert is raised with the unit it words its range in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Told {
+    Nothing,
+    Clamped(UnitKind),
+    Restored(UnitKind),
+}
+
+/// photocraft#27137: W and H take 1 to 300 000 px at the Resolution field, at 72 px/in while it is empty. A longer entry
+/// keeps the largest length in the unit it was typed in; a shorter one brings back the length from before the edit.
+#[trial]
+fn w_and_h_limits_follow_the_resolution_field() {
+    use Told::{Clamped, Nothing, Restored};
+    use UnitKind::{Centimetres, Columns, Inches, Pixels};
+    let cases = [
+        ("300", Some((100.0, Pixels)), "2000 in", (1000.0, Inches), Clamped(Inches)),
+        ("300", Some((100.0, Pixels)), "0.001 in", (100.0, Pixels), Restored(Pixels)),
+        ("300", Some((1.0, Inches)), "0.001 in", (1.0, Inches), Restored(Inches)),
+        // Plain numbers apply while they are typed, so these pass through lengths in and under the range.
+        ("300", Some((4.0, Inches)), "0.001", (4.0, Inches), Restored(Inches)),
+        ("300", Some((100.0, Pixels)), "0", (100.0, Pixels), Restored(Pixels)),
+        ("300", None, "0.001 in", (1.0, Pixels), Restored(Pixels)),
+        ("", Some((100.0, Pixels)), "4500 in", (4166.667, Inches), Clamped(Inches)),
+        ("", Some((100.0, Pixels)), "4000 in", (4000.0, Inches), Nothing),
+        ("150", Some((100.0, Pixels)), "2500 in", (2000.0, Inches), Clamped(Inches)),
+        ("150", Some((1.0, Inches)), "2000", (2000.0, Inches), Nothing),
+        // The least length as the alert writes it.
+        ("300", Some((100.0, Pixels)), "0.003 in", (0.003, Inches), Nothing),
+        // A typed unit keeps the length as typed, also at the resolution an empty field stands for.
+        ("300", Some((100.0, Pixels)), "1 cm", (1.0, Centimetres), Nothing),
+        ("", Some((100.0, Pixels)), "1 cm", (1.0, Centimetres), Nothing),
+        // A count of columns is no length.
+        ("300", Some((100.0, Pixels)), "0.5 col", (0.5, Columns), Nothing),
+    ];
+    for (resolution, start, text, (value, unit), told) in cases {
+        for side in [0, 1] {
+            let (mut fixture, settings, alerts) = alerting_bar(fields(start, start, resolution, ResolutionUnit::PixelsPerInch));
+            let field = size_fields(&fixture)[side];
+            type_into(&mut fixture, &field, text);
+            let size = settings.borrow().size.clone();
+            let what = format!("{text:?} over {start:?} at {resolution:?}, side {side}");
+            let kept = [size.width, size.height][side].expect("a length");
+            assert!(kept.unit == unit && (kept.value - value).abs() < 1e-6, "{what}: {kept:?}");
+            let got = match &*alerts.borrow() {
+                [None, None] => Nothing,
+                [Some(range), None] => Clamped(range.unit_kind.expect("a unit")),
+                [None, Some(range)] => Restored(range.unit_kind.expect("a unit")),
+                both => panic!("{what}: one alert, {both:?}"),
+            };
+            assert_eq!(got, told, "{what}");
+        }
+    }
 }

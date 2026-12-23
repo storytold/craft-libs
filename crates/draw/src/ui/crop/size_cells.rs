@@ -2,7 +2,7 @@
 
 use super::options::{CropLength, FIELD_MAX, LENGTH_MIN, ResolutionUnit, trim_number};
 use super::{CropBarWords, CropDocument, CropSizeFields};
-use craft_behavior::{IconId, NumberCodec};
+use craft_behavior::{EditEvent, IconId, NumberCodec};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::Field;
@@ -16,6 +16,9 @@ use std::ops::RangeInclusive;
 /// Pixels per inch in one pixel per centimetre: 1 px/cm is 2.54 px/in.
 const CM_PER_INCH: f64 = 2.54;
 
+/// The px/in the crop bar's length range converts at while the Resolution field is empty.
+const EMPTY_RESOLUTION: f64 = 72.0;
+
 /// The units of the W and H menus, in the menu's order; Columns follows when the document has a column size.
 const MENU_UNITS: [UnitKind; 6] =
     [UnitKind::Pixels, UnitKind::Inches, UnitKind::Centimetres, UnitKind::Millimetres, UnitKind::Points, UnitKind::Picas];
@@ -25,9 +28,8 @@ const MENU_UNITS: [UnitKind; 6] =
 /// A range is in the field's own unit (a W typed in inches is held to a range of inches, a resolution in px/cm to a
 /// range of px/cm) unless `in_pixels` is set. Then `length` is in pixels and `resolution` in px/in, and the cells
 /// convert both into the field's unit at the field's resolution; a resolution range converted to px/cm is rounded
-/// inward to `resolution_decimals`, so a stored value never converts past the limit. With `length_in_inches`,
-/// `length` is in inches for a field in a physical unit (cm, mm, pt, ...), converted into that unit; a field in
-/// pixels keeps [`LENGTH_MIN`] to [`FIELD_MAX`].
+/// inward to `resolution_decimals`, so a stored value never converts past the limit. With
+/// `length_by_resolution_field`, `length` alone is in pixels, converted at the Resolution field.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SizeLimits {
     /// The length range.
@@ -36,8 +38,9 @@ pub(super) struct SizeLimits {
     pub resolution: (f64, f64),
     /// Whether the ranges are in pixels and px/in rather than the field's own unit.
     pub in_pixels: bool,
-    /// Whether the length range is in inches, for fields in a physical unit.
-    pub length_in_inches: bool,
+    /// Whether the length range is in pixels at the Resolution field ([`EMPTY_RESOLUTION`] while that is empty,
+    /// whatever the document's resolution) and a too short entry brings back the length from before the edit.
+    pub length_by_resolution_field: bool,
     /// The decimals the resolution field keeps.
     pub resolution_decimals: usize,
     /// Whether a right click on W or H opens its units menu (and the fields take Columns when the document has a
@@ -54,18 +57,19 @@ pub(super) struct SizeCells {
     pub changed: bool,
     /// A typed value was out of range.
     pub out_of_range: Option<RangeAlert>,
-    /// W or H took text with the other decimal mark and kept the number in front of it.
+    /// W or H took text with the other decimal mark and kept the number in front of it, or refused a length under its
+    /// range and went back to the one before the edit.
     pub invalid_entry: Option<RangeAlert>,
 }
 
 impl SizeLimits {
-    /// The crop bar's ranges: lengths of 0.003 to 1000 inches in the field's physical unit, and a resolution in the
-    /// field's own unit.
+    /// The crop bar's ranges: lengths of 1 to 300 000 px at the Resolution field (photocraft#27137), and a resolution in
+    /// the field's own unit.
     pub(super) const CROP: Self = Self {
-        length: (0.003, 1000.0),
+        length: (1.0, 300_000.0),
         resolution: (0.0, FIELD_MAX),
         in_pixels: false,
-        length_in_inches: true,
+        length_by_resolution_field: true,
         resolution_decimals: 2,
         unit_menu: true,
         strict_lengths: true,
@@ -75,7 +79,7 @@ impl SizeLimits {
         length: (1.0, 300_000.0),
         resolution: (1.0, 29_999.999),
         in_pixels: true,
-        length_in_inches: false,
+        length_by_resolution_field: false,
         resolution_decimals: 3,
         unit_menu: false,
         strict_lengths: false,
@@ -83,16 +87,20 @@ impl SizeLimits {
 
     /// The length range in `unit`, at `pixels_per_inch` and `points_per_inch`.
     fn length_range(&self, unit: UnitKind, pixels_per_inch: f64, points_per_inch: f64) -> RangeInclusive<f64> {
-        if self.length_in_inches {
-            return match unit.per_inch(points_per_inch) {
-                Some(per_inch) => self.length.0 * per_inch..=self.length.1 * per_inch,
-                None => LENGTH_MIN..=FIELD_MAX,
-            };
-        }
-        if !self.in_pixels {
+        if !self.in_pixels && !self.length_by_resolution_field {
             return self.length.0..=self.length.1;
         }
         let at = |pixels: f64| unit.from_pixels(pixels, 1.0, pixels_per_inch, points_per_inch);
+        if self.length_by_resolution_field {
+            // Each end reaches out to the number the alert writes for it, so a length the alert names is taken.
+            let scale = 10f64.powi(*unit.decimals().end() as i32);
+            let written = |end: f64| Some((end * scale).round() / scale).filter(|v| *v > 0.0).unwrap_or(end);
+            return match (at(self.length.0), at(self.length.1)) {
+                (Some(low), Some(high)) => low.min(written(low))..=high.max(written(high)),
+                // Columns hold no length of their own.
+                _ => LENGTH_MIN..=FIELD_MAX,
+            };
+        }
         match (at(self.length.0), at(self.length.1)) {
             (Some(low), Some(high)) if low <= high => low..=high,
             _ => LENGTH_MIN..=FIELD_MAX,
@@ -162,19 +170,20 @@ pub(super) fn show(
     let pixels_per_inch = size.resolution_ppi().unwrap_or(document.resolution);
     let columns = document.columns.filter(|_| limits.unit_menu);
     let lengths = Lengths { pixels_per_inch, points_per_inch, columns };
+    let entry_ppi = if limits.length_by_resolution_field { size.resolution_ppi().unwrap_or(EMPTY_RESOLUTION) } else { pixels_per_inch };
     let menu: Option<Vec<Entry<UnitKind>>> = limits.unit_menu.then(|| {
         let kinds = MENU_UNITS.into_iter().chain(columns.map(|_| UnitKind::Columns));
         kinds.map(|kind| Entry::new(kind, units.name(kind))).collect()
     });
     let menu = menu.as_deref();
     let width = LengthCell { salt: "size-width", caption: &words.width, menu };
-    changed |= width.show(ui, &mut size.width, &mut size.width_unit, lengths, &limits, units, (&mut out_of_range, &mut invalid_entry));
+    changed |= width.show(ui, &mut size.width, &mut size.width_unit, lengths, entry_ppi, &limits, units, (&mut out_of_range, &mut invalid_entry));
     if clicked(&IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).show(ui)) {
         size.swap();
         changed = true;
     }
     let height = LengthCell { salt: "size-height", caption: &words.height, menu };
-    changed |= height.show(ui, &mut size.height, &mut size.height_unit, lengths, &limits, units, (&mut out_of_range, &mut invalid_entry));
+    changed |= height.show(ui, &mut size.height, &mut size.height_unit, lengths, entry_ppi, &limits, units, (&mut out_of_range, &mut invalid_entry));
 
     let unit = size.resolution_unit;
     let (low, high) = limits.resolution_bounds(unit);
@@ -238,7 +247,9 @@ impl LengthCell<'_> {
     /// columns (`2 col`) is kept in Columns. A unit picked from the menu converts the length into that unit, or becomes
     /// `empty_unit` of an empty field. Returns whether `value` or `empty_unit` changed; a typed value outside the
     /// range of `limits` is clamped and reported in the first of `alerts`; with `limits.strict_lengths`, text with the
-    /// other decimal mark keeps the number in front of it and is reported in the second.
+    /// other decimal mark keeps the number in front of it and is reported in the second. With
+    /// `limits.length_by_resolution_field` only a value over the range is clamped: one under it brings back the length
+    /// from before the edit and is reported in the second. Typed text converts at `entry_ppi`.
     #[expect(clippy::too_many_arguments, reason = "the cell's inputs")]
     fn show(
         &self,
@@ -246,6 +257,7 @@ impl LengthCell<'_> {
         value: &mut Option<CropLength>,
         empty_unit: &mut Option<UnitKind>,
         lengths: Lengths,
+        entry_ppi: f64,
         limits: &SizeLimits,
         units: &Units,
         alerts: (&mut Option<RangeAlert>, &mut Option<RangeAlert>),
@@ -255,13 +267,17 @@ impl LengthCell<'_> {
         // The unit a typed length is read in: the field's, or inches for a Columns field, whose bare numbers count
         // columns.
         let base = if unit == UnitKind::Columns { UnitKind::Inches } else { unit };
-        let range = limits.length_range(unit, lengths.pixels_per_inch, lengths.points_per_inch);
+        // What typed text and the range convert at. The document's resolution stays out of it, so it moves no limit.
+        let entry = Lengths { pixels_per_inch: entry_ppi, ..lengths };
+        let range_in = |unit: UnitKind| limits.length_range(unit, entry.pixels_per_inch, entry.points_per_inch);
+        let range = range_in(unit);
         let mut typed = None;
+        let mut before = None;
         let mut typed_unit = None;
         let mut alert = None;
         let mut picked = None;
         Field::new(self.caption.clone()).id_salt(self.salt).show(ui, |ui, _| {
-            let shown = LengthUnits::new(unit, unit, lengths.pixels_per_inch);
+            let shown = LengthUnits::new(unit, unit, entry.pixels_per_inch);
             // An options bar's field: a drag on its body selects the text, it never scrubs (photocraft#16814).
             let mut field = NumberField::length(self.caption.clone(), Bind::given(value.map(|length| length.value)), shown)
                 .range(range.clone())
@@ -272,14 +288,22 @@ impl LengthCell<'_> {
             if self.menu.is_some() {
                 // Columns are no factor of a length: a typed `2 col` is read as a count, beside the lengths in `base`.
                 // The right click is the units menu, so the field opens no edit menu of its own.
-                let reader = units.length_reader(LengthUnits::new(base, base, lengths.pixels_per_inch));
+                let reader = units.length_reader(LengthUnits::new(base, base, entry.pixels_per_inch));
                 let reader = if unit == UnitKind::Columns || lengths.columns.is_some() { units.with_columns(reader) } else { reader };
                 field = field.codec(NumberCodec::new(reader, *unit.decimals().end())).own_context_menu();
             }
             let field = field.show(ui);
             typed = field.value().copied();
+            before = field.edit.events.iter().find_map(|event| match event {
+                EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => before.same().copied(),
+                _ => None,
+            });
             typed_unit = field.typed_unit;
             alert = field.out_of_range;
+            // A number under the range is not applied while it is typed: it may be the start of a longer one.
+            if limits.length_by_resolution_field && field.live_out_of_range.as_ref().is_some_and(|live| live.typed < *live.range.start()) {
+                typed = None;
+            }
             if field.invalid_entry.is_some() {
                 *invalid_entry = field.invalid_entry;
             }
@@ -288,6 +312,31 @@ impl LengthCell<'_> {
                 picked = Menu::context(self.caption.clone(), &field.edit.response).values().pick(ui, &entries).picked;
             }
         });
+        let mut held = None;
+        if limits.length_by_resolution_field
+            && let Some(mut refused) = alert.take()
+        {
+            // The typed length is judged in the unit it was typed in, which the field takes over.
+            let to = typed_unit.unwrap_or(unit);
+            let entered = if to == unit || to == UnitKind::Columns { Some(refused.typed) } else { entry.convert(refused.typed, base, to) };
+            let entered = entered.unwrap_or(refused.typed);
+            let range = range_in(to);
+            if range.contains(&entered) {
+                held = Some(CropLength::new(entered, to));
+            } else if entered > *range.end() {
+                let high = *range.end();
+                (refused.typed, refused.kept, refused.unit_kind) = (entered, high, Some(to));
+                (refused.range, refused.decimals) = (range, to.decimals());
+                held = Some(CropLength::new(high, to));
+                *out_of_range = Some(refused);
+            } else {
+                // Too short: the length from before the edit comes back; an empty field takes the least length.
+                let kept = before.flatten().unwrap_or(refused.kept);
+                refused.kept = kept;
+                held = Some(CropLength::new(kept, unit));
+                *invalid_entry = Some(refused);
+            }
+        }
         if alert.is_some() {
             *out_of_range = alert;
         }
@@ -308,12 +357,17 @@ impl LengthCell<'_> {
                 }
             }
         }
+        if let Some(held) = held {
+            changed |= *value != Some(held);
+            *value = Some(held);
+            return changed;
+        }
         let Some(next) = typed else { return changed };
         let next = next.map(|length| match typed_unit {
             // A count of columns as typed.
             Some(UnitKind::Columns) => CropLength::new(length, UnitKind::Columns),
             // The value is in the field's unit; a typed unit becomes the field's.
-            Some(to) if to != unit => lengths.convert(length, base, to).map_or(CropLength::new(length, unit), |value| CropLength::new(value, to)),
+            Some(to) if to != unit => entry.convert(length, base, to).map_or(CropLength::new(length, unit), |value| CropLength::new(value, to)),
             _ => CropLength::new(length, unit),
         });
         changed |= next != *value;
@@ -389,23 +443,22 @@ pub(crate) mod tests {
     use super::{SizeLimits, UnitKind};
     use craft_ui::testing::trial;
 
-    /// The crop bar holds W and H to the same lengths in whichever physical unit the field shows, and a field in
-    /// pixels to its own range.
+    /// The crop bar holds W and H to the same pixels in every unit, at whatever resolution, within the decimals the
+    /// alert writes the ends with.
     #[trial]
-    fn crop_lengths_hold_the_same_inches_in_every_physical_unit() {
-        let (ppi, ppt) = (300.0, UnitKind::POINTS_PER_INCH);
-        let inches = SizeLimits::CROP.length_range(UnitKind::Inches, ppi, ppt);
-        // A thousandth of an inch is too short and a million inches too long.
-        assert!(!inches.contains(&0.001) && !inches.contains(&1_000_000.0));
-        assert!(inches.contains(&12.345));
-        for unit in UnitKind::LENGTHS {
-            let per_inch = unit.per_inch(ppt).unwrap_or(f64::NAN);
-            let range = SizeLimits::CROP.length_range(unit, ppi, ppt);
-            let (low, high) = (range.start() / per_inch, range.end() / per_inch);
-            assert!((low - inches.start()).abs() < 1e-9 && (high - inches.end()).abs() < 1e-9, "{unit:?}: {low}..={high}");
+    fn crop_lengths_hold_the_same_pixels_in_every_unit() {
+        let ppt = UnitKind::POINTS_PER_INCH;
+        for ppi in [1.0, 72.0, 300.0, 10_000.0] {
+            let pixels = SizeLimits::CROP.length_range(UnitKind::Pixels, ppi, ppt);
+            for unit in UnitKind::LENGTHS {
+                let range = SizeLimits::CROP.length_range(unit, ppi, ppt);
+                let step = 10f64.powi(-(*unit.decimals().end() as i32));
+                let at = |px: f64| unit.from_pixels(px, 1.0, ppi, ppt).unwrap_or(f64::NAN);
+                let (low, high) = (at(*pixels.start()), at(*pixels.end()));
+                assert!(*range.start() > 0.0, "{unit:?} at {ppi}: no length of zero");
+                assert!(range.contains(&low) && range.contains(&high), "{unit:?} at {ppi}: {low}..={high} in {range:?}");
+                assert!(!range.contains(&(high + step)), "{unit:?} at {ppi}: {high} is the largest of {range:?}");
+            }
         }
-        // Pixels keep their own range, wider than the inches' at any resolution.
-        let pixels = SizeLimits::CROP.length_range(UnitKind::Pixels, ppi, ppt);
-        assert!(pixels.end() > &(inches.end() * ppi));
     }
 }
