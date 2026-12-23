@@ -293,6 +293,12 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     #[prop(flag)]
     edit_face: bool,
     action_rows: Vec<Label>,
+    /// A row with this name after the presets and the action rows, below a divider, listed only while the value is no
+    /// preset of the source's rows (`None`, or a key of no row; not a mixed value) and then shown as the chosen row;
+    /// choosing it closes the popover and changes nothing. A search that matches no preset hides it, unless the host
+    /// has action rows.
+    #[prop(into, must_use)]
+    unmatched_row: Option<Label>,
     /// Paints the thumbnail of the closed field in place of the picked preset's `preview`, whatever is picked: the
     /// value the host holds when it is more than a preset (a brush's current tip). Without it the field shows the
     /// picked preset's preview.
@@ -409,6 +415,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             thumb_range: self.thumb_range,
             edit_face: self.edit_face,
             action_rows: self.action_rows.clone(),
+            unmatched_row: self.unmatched_row.clone(),
             face_thumb: self.face_thumb.clone(),
             value_face: self.value_face.clone(),
             face_thumb_size: self.face_thumb_size,
@@ -476,6 +483,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             thumb_range: TileZoom::Ladder,
             edit_face: false,
             action_rows: Vec::new(),
+            unmatched_row: None,
             face_thumb: None,
             value_face: None,
             face_thumb_size: None,
@@ -544,6 +552,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             thumb_range,
             edit_face,
             action_rows,
+            unmatched_row,
             face_thumb,
             value_face,
             face_thumb_size,
@@ -622,9 +631,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 (edit_requested, cleared, reset) = (shown.edit_requested, shown.cleared, shown.reset);
                 face_edit = Some(shown.edit);
             }
-            let current = match value.reborrow().read(cx) {
-                Some(Mixed::Same(held)) => held,
-                _ => None,
+            let (current, one_value) = match value.reborrow().read(cx) {
+                Some(Mixed::Same(held)) => (held, true),
+                _ => (None, false),
             };
             // The pass the popover goes from closed to open, by any of its openers, starts it over: an empty search
             // and, unless the host turned it off, the current preset scrolled into view.
@@ -685,7 +694,15 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             let popover = if stays_under_modal { popover.stays_under_modal() } else { popover };
             // The actions follow the presets as rows of the browser's collection, set off by a divider, as the
             // preset menu lists them.
-            let actions = &action_rows;
+            // While the value is no preset of the source, as the field decides it for its placeholder, the unmatched
+            // row follows the host's action rows and shows as chosen. A mixed value is not one value to name.
+            let unmatched = unmatched_row.clone().filter(|_| {
+                one_value
+                    && current.as_ref().is_none_or(|key| !source.rows(ui.ctx(), &Env::of(ui)).iter().any(|row| !row.is_group() && row.key == *key))
+            });
+            let unmatched_at = unmatched.as_ref().map(|_| action_rows.len());
+            let listed: Vec<Label> = action_rows.iter().cloned().chain(unmatched).collect();
+            let actions = &listed;
             let action_labels = actions.iter().cloned();
             // The id the browser takes, which names its presets' view.
             let shown_browser = std::cell::Cell::new(None);
@@ -706,6 +723,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     .thumb_range(thumb_range)
                     .columns(columns)
                     .actions(action_labels.clone())
+                    .checked_action(unmatched_at)
                     .search_first()
                     .search_passes_escape();
                 if let Some(aspect) = list_columns {
@@ -723,7 +741,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 if let Some(id) = browser_id {
                     browser = browser.browser_id(id);
                 }
-                if let Some(key) = current.clone() {
+                // A key of no row selects nothing, and the unmatched row shows as chosen only with no selection.
+                if let Some(key) = current.clone().filter(|_| unmatched_at.is_none()) {
                     browser = browser.selection(Bind::given(Selection::single(key)));
                 }
                 if let Some(tip) = tip.as_ref() {
@@ -834,7 +853,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                             out.mods = mods;
                         }
                         PresetEvent::Open(_) | PresetEvent::Selection(_) => {}
-                        PresetEvent::Action(at) if at < actions.len() => out.action = Some(at),
+                        PresetEvent::Action(at) if at < action_rows.len() => out.action = Some(at),
+                        PresetEvent::Action(at) if Some(at) == unmatched_at => {}
                         other => out.events.push(other),
                     }
                 }
