@@ -33,6 +33,10 @@ pub fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report) -> Re
     write::write(doc, identity, report)
 }
 
+/// In the [`Report`] of [`fn@read`] when a composition has no timecode. It is then given 25 fps and a
+/// start of 0, which say nothing about the file. With several compositions it doesn't tell which.
+pub const NO_TIMECODE: &str = "an OMF composition has no timecode (25 fps was assumed)";
+
 /// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures).
 pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read::read(bytes, report)
@@ -43,5 +47,7 @@ pub fn sniff(bytes: &[u8]) -> bool {
     bento::sniff(bytes)
 }
 
+#[cfg(test)]
+mod spec_tests;
 #[cfg(test)]
 mod tests;

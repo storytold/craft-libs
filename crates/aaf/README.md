@@ -56,6 +56,9 @@ OMF: a composition mob with a timecode slot and a sound slot per track, in sampl
 `SimpleMonoAudioDissolve`; gain as `MonoAudioGain`; master, file (`WAVD` / `AIFD`, embedded `WAVE`
 data or a locator) and tape mobs.
 
+The OMF reader also takes a composition's timecode inside a sequence and multiplies nested gains. It reports clip
+fades, a gain around several clips and a composition without timecode (`omf::NO_TIMECODE`).
+
 Not represented: speed changes, video effects other than transitions, OMF picture and markers.
 
 Private tags, first written by FilmCraft and kept so existing files read back: AAF tagged values

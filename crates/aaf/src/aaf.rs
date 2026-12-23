@@ -50,6 +50,8 @@ pub(crate) mod store;
 pub mod turnover;
 mod write;
 
+pub(crate) use read::compose_gain;
+
 use crate::model::Document;
 use crate::{Identity, Report, Result};
 

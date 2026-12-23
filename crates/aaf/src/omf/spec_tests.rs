@@ -1,0 +1,269 @@
+//! Files with structures of the specification that this crate's writer never writes.
+
+use craft_timeline::FrameRate;
+
+use super::bento::Writer;
+use super::{NO_TIMECODE, read};
+use crate::model::{CItem, Composition, Gain};
+use crate::{Report, omf::write, testdoc};
+
+const FADES: &str = "clip fades were not imported";
+const GAIN_AROUND_SEVERAL: &str = "audio gain around several clips was not imported";
+/// The length of every component built here, in samples.
+const LEN: i32 = 48_000;
+
+/// An OMF file being built: one composition with one sound track, over one file source.
+struct File {
+    w: Writer,
+    sound: u32,
+    timecode: u32,
+}
+
+impl File {
+    fn new() -> File {
+        let mut w = Writer::new();
+        let [sound, timecode] = [b"omfi:data:Sound\0".as_slice(), b"omfi:data:Timecode\0"].map(|name| {
+            let kind = w.new_object();
+            w.set(kind, "OMFI:DDEF:DataKindID", "omfi:UniqueName", name);
+            kind
+        });
+        File { w, sound, timecode }
+    }
+
+    fn object(&mut self, class: &[u8; 4]) -> u32 {
+        let o = self.w.new_object();
+        self.w.set(o, "OMFI:OOBJ:ObjClass", "omfi:ClassID", class);
+        o
+    }
+    fn number(&mut self, o: u32, property: &str, value: i32) {
+        self.w.set(o, property, "omfi:Int32", &value.to_be_bytes());
+    }
+    fn rational(&mut self, o: u32, property: &str, (n, d): (i32, i32)) {
+        self.w.set(o, property, "omfi:Rational", &[n.to_be_bytes(), d.to_be_bytes()].concat());
+    }
+    fn reference(&mut self, o: u32, property: &str, target: u32) {
+        self.w.set(o, property, "omfi:ObjRef", &target.to_be_bytes());
+    }
+    fn references(&mut self, o: u32, property: &str, targets: &[u32]) {
+        let mut value = (targets.len() as u16).to_be_bytes().to_vec();
+        value.extend(targets.iter().flat_map(|t| t.to_be_bytes()));
+        self.w.set(o, property, "omfi:ObjRefArray", &value);
+    }
+
+    fn component(&mut self, class: &[u8; 4], kind: u32) -> u32 {
+        let o = self.object(class);
+        self.reference(o, "OMFI:CPNT:DataKind", kind);
+        self.number(o, "OMFI:CPNT:Length", LEN);
+        o
+    }
+    fn sequence(&mut self, kind: u32, components: &[u32]) -> u32 {
+        let o = self.component(b"SEQU", kind);
+        self.references(o, "OMFI:SEQU:Components", components);
+        o
+    }
+    fn clip(&mut self) -> u32 {
+        let o = self.component(b"SCLP", self.sound);
+        self.w.set(o, "OMFI:SCLP:SourceID", "omfi:UID", &[1; 12]);
+        self.number(o, "OMFI:SCLP:SourceTrackID", 1);
+        o
+    }
+    fn timecode(&mut self, start: i32) -> u32 {
+        let o = self.component(b"TCCP", self.timecode);
+        self.number(o, "OMFI:TCCP:Start", start);
+        self.w.set(o, "OMFI:TCCP:Drop", "omfi:Boolean", &[1]);
+        o
+    }
+
+    fn constant(&mut self, amplitude: (i32, i32)) -> u32 {
+        let o = self.component(b"CVAL", self.sound);
+        self.rational(o, "OMFI:CVAL:Value", amplitude);
+        o
+    }
+    /// A level that rises from silence to `end` over the whole component.
+    fn ramp(&mut self, end: (i32, i32)) -> u32 {
+        let points = [((0, 1), (0, 1)), ((1, 1), end)].map(|(time, value)| {
+            let p = self.object(b"CTLP");
+            self.rational(p, "OMFI:CTLP:Time", time);
+            self.rational(p, "OMFI:CTLP:Value", value);
+            p
+        });
+        let o = self.component(b"VVAL", self.sound);
+        self.references(o, "OMFI:VVAL:PointList", &points);
+        o
+    }
+    fn gain(&mut self, level: u32, input: u32) -> u32 {
+        let kind = self.object(b"EDEF");
+        self.w.set(kind, "OMFI:EDEF:EffectID", "omfi:UniqueName", b"omfi:effect:MonoAudioGain\0");
+        let slots = [(-1, input), (1, level)].map(|(id, value)| {
+            let slot = self.object(b"ESLT");
+            self.number(slot, "OMFI:ESLT:ArgID", id);
+            self.reference(slot, "OMFI:ESLT:ArgValue", value);
+            slot
+        });
+        let o = self.component(b"EFFE", self.sound);
+        self.reference(o, "OMFI:EFFE:EffectKind", kind);
+        self.references(o, "OMFI:EFFE:EffectSlots", &slots);
+        o
+    }
+
+    fn slot(&mut self, rate: (i32, i32), segment: u32) -> u32 {
+        let o = self.object(b"MSLT");
+        self.rational(o, "OMFI:MSLT:EditRate", rate);
+        self.reference(o, "OMFI:MSLT:Segment", segment);
+        o
+    }
+    fn file_source(&mut self) -> u32 {
+        let descriptor = self.object(b"WAVD");
+        self.rational(descriptor, "OMFI:MDFL:SampleRate", (48_000, 1));
+        self.number(descriptor, "OMFI:MDFL:Length", LEN);
+        let track = self.object(b"TRKD");
+        self.number(track, "OMFI:TRKD:TrackID", 1);
+        let fill = self.component(b"FILL", self.sound);
+        let slot = self.slot((48_000, 1), fill);
+        self.reference(slot, "OMFI:MSLT:TrackDesc", track);
+        let o = self.object(b"SMOB");
+        self.w.set(o, "OMFI:MOBJ:MobID", "omfi:UID", &[1; 12]);
+        self.reference(o, "OMFI:SMOB:MediaDescription", descriptor);
+        self.references(o, "OMFI:MOBJ:Slots", &[slot]);
+        o
+    }
+
+    /// Reads the file back with `segment` as its sound track and, if any, `timecode` at 24 fps.
+    fn read(mut self, segment: u32, timecode: Option<u32>, default_fade: i32) -> (Composition, Report) {
+        let mut slots = vec![self.slot((48_000, 1), segment)];
+        slots.extend(timecode.map(|t| self.slot((24, 1), t)));
+        self.read_slots(&slots, default_fade)
+    }
+
+    fn read_slots(mut self, slots: &[u32], default_fade: i32) -> (Composition, Report) {
+        let composition = self.object(b"CMOB");
+        self.references(composition, "OMFI:MOBJ:Slots", slots);
+        self.number(composition, "OMFI:CMOB:DefFadeLength", default_fade);
+        let source = self.file_source();
+        let head = self.object(b"HEAD");
+        self.references(head, "OMFI:HEAD:Mobs", &[composition, source]);
+        let mut report = Report::default();
+        let mut doc = read(&self.w.finish(), &mut report).unwrap();
+        (doc.compositions.remove(0), report)
+    }
+}
+
+/// The gain of the only clip of the only track.
+fn only_gain(composition: &Composition) -> Option<Gain> {
+    match composition.tracks[0].items.as_slice() {
+        [CItem::Clip(clip)] => clip.gain.clone(),
+        items => panic!("{items:?}"),
+    }
+}
+
+/// `File::ramp` as it is read.
+fn read_ramp(end: f64) -> Gain {
+    Gain::Varying { linear: true, points: vec![(craft_timeline::Tick::ZERO, 0.0), (FrameRate::new(48_000, 1).tick_of(LEN as i64), end)] }
+}
+
+#[test]
+fn nested_gains_are_multiplied() {
+    type Level = fn(&mut File) -> u32;
+    let half: Level = |f| f.constant((1, 2));
+    let quarter: Level = |f| f.constant((1, 4));
+    let ramp: Level = |f| f.ramp((1, 1));
+    for (inner, outer, expected, combined) in [
+        (half, quarter, Gain::Constant(0.125), true),
+        (ramp, half, read_ramp(0.5), true),
+        (half, ramp, read_ramp(0.5), true),
+        // The product of two ramps isn't a ramp, so the inner one stays.
+        (ramp, ramp, read_ramp(1.0), false),
+    ] {
+        let mut f = File::new();
+        let (clip, inner_level, outer_level) = (f.clip(), inner(&mut f), outer(&mut f));
+        let inner_gain = f.gain(inner_level, clip);
+        let outer_gain = f.gain(outer_level, inner_gain);
+        let (composition, report) = f.read(outer_gain, None, 0);
+        assert_eq!(only_gain(&composition), Some(expected));
+        assert_eq!(report.mentions("could not be combined"), !combined, "{report}");
+    }
+}
+
+#[test]
+fn a_gain_around_several_clips_is_reported() {
+    for (clips, reported) in [(0, false), (1, false), (2, true)] {
+        let mut f = File::new();
+        let mut components: Vec<u32> = (0..clips).map(|_| f.clip()).collect();
+        if clips == 0 {
+            components.push(f.component(b"FILL", f.sound));
+        }
+        let (sequence, level) = (f.sequence(f.sound, &components), f.constant((1, 2)));
+        let gain = f.gain(level, sequence);
+        let (composition, report) = f.read(gain, None, 0);
+        assert_eq!(composition.tracks[0].items.len(), components.len());
+        assert_eq!(report.mentions(GAIN_AROUND_SEVERAL), reported, "{clips} clips: {report}");
+    }
+}
+
+#[test]
+fn a_gain_without_a_readable_level_is_reported() {
+    let mut f = File::new();
+    let (clip, level) = (f.clip(), f.constant((1, 0)));
+    let gain = f.gain(level, clip);
+    let (composition, report) = f.read(gain, None, 0);
+    assert_eq!(only_gain(&composition), None);
+    assert!(report.mentions("unreadable or missing amplitude"), "{report}");
+}
+
+#[test]
+fn clip_fades_are_reported() {
+    for (fade_in, fade_out, default, reported) in [(0, 0, 0, false), (480, 0, 0, true), (0, 480, 0, true), (0, 0, 480, true)] {
+        let mut f = File::new();
+        let clip = f.clip();
+        f.number(clip, "OMFI:SCLP:FadeInLength", fade_in);
+        f.number(clip, "OMFI:SCLP:FadeOutLength", fade_out);
+        let (_, report) = f.read(clip, None, default);
+        assert_eq!(report.mentions(FADES), reported, "{fade_in} {fade_out} {default}");
+    }
+}
+
+#[test]
+fn a_timecode_is_found_inside_sequences() {
+    for depth in 0..3 {
+        let mut f = File::new();
+        let (clip, mut segment) = (f.clip(), f.timecode(86_400));
+        for _ in 0..depth {
+            segment = f.sequence(f.timecode, &[segment]);
+        }
+        let (composition, report) = f.read(clip, Some(segment), 0);
+        assert_eq!((composition.rate, composition.start_tc, composition.drop), (FrameRate::new(24, 1), 86_400, true), "{depth} deep");
+        assert!(!report.mentions(NO_TIMECODE));
+    }
+}
+
+#[test]
+fn a_repeated_timecode_search_ends_with_the_budget() {
+    let deep = |f: &mut File| {
+        let fill = f.component(b"FILL", f.timecode);
+        (0..40).fold(fill, |segment, _| f.sequence(f.timecode, &[segment; 50]))
+    };
+    let wide = |f: &mut File| {
+        let timecode = f.timecode(1);
+        f.sequence(f.timecode, &[timecode; 60_000])
+    };
+    for (search, slots) in [(deep as fn(&mut File) -> u32, 1), (wide, 60_000)] {
+        let mut f = File::new();
+        let segment = search(&mut f);
+        let slot = f.slot((24, 1), segment);
+        let (_, report) = f.read_slots(&vec![slot; slots], 0);
+        assert!(report.has_warnings() && !report.mentions(NO_TIMECODE), "{report}");
+    }
+}
+
+#[test]
+fn a_composition_without_timecode_is_reported() {
+    let mut f = File::new();
+    let clip = f.clip();
+    let (composition, report) = f.read(clip, None, 0);
+    assert_eq!((composition.rate, composition.start_tc), (FrameRate::FPS_25, 0));
+    assert!(report.mentions(NO_TIMECODE) && !report.has_warnings(), "{report}");
+
+    let mut report = Report::default();
+    read(&write(&testdoc::sound_only(None), &testdoc::IDENTITY, &mut report).unwrap(), &mut report).unwrap();
+    assert!(!report.mentions(NO_TIMECODE), "the writer writes one");
+}

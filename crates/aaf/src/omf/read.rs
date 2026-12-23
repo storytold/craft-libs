@@ -40,6 +40,7 @@ const MAX_COMPONENT_VISITS: usize = 1_000_000;
 
 /// Reported when the shared component budget runs out.
 const BUDGET_WARNING: &str = "OMF composition is too large to import completely (the remaining components are dropped)";
+const FADES_WARNING: &str = "clip fades were not imported";
 /// Most visited components, and most queued references, one source-clip search may spend.
 const MAX_CLIP_SEARCH_VISITS: usize = 100_000;
 const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
@@ -164,6 +165,10 @@ impl R<'_, '_> {
         let n = u16::from_be_bytes([v[0], v[1]]) as usize;
         v[2..].as_chunks::<4>().0.iter().take(n).map(|k| self.c.resolve(o, u32::from_be_bytes([k[0], k[1], k[2], k[3]]))).collect()
     }
+    /// Whether the boolean or number `p` is there and not zero.
+    fn is_set(&self, o: u32, p: &str) -> bool {
+        self.c.get(o, p).is_some_and(|v| v.iter().any(|b| *b != 0))
+    }
     fn data_kind(&self, o: u32) -> String {
         self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
     }
@@ -207,6 +212,10 @@ impl R<'_, '_> {
             tracks: Vec::new(),
             markers: Vec::new(),
         };
+        let mut has_timecode = false;
+        if self.is_set(m, "OMFI:CMOB:DefFadeLength") {
+            self.report.warn(FADES_WARNING);
+        }
         let slots = self.refs(m, "OMFI:MOBJ:Slots");
         let mut na = 0;
         for s in slots {
@@ -221,10 +230,11 @@ impl R<'_, '_> {
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
             let kind = self.data_kind(seg);
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
+                has_timecode = true;
                 comp.rate = FrameRate::new(rate.0, rate.1);
-                if self.class(seg) == *b"TCCP" {
-                    comp.start_tc = self.i32(seg, "OMFI:TCCP:Start").unwrap_or(0);
-                    comp.drop = self.c.get(seg, "OMFI:TCCP:Drop").and_then(|v| v.first().copied()).unwrap_or(0) != 0;
+                if let Some(tc) = self.first_timecode(seg, 0) {
+                    comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0);
+                    comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
                 }
                 continue;
             }
@@ -259,7 +269,29 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
+        if !has_timecode && self.budget > 0 {
+            self.report.info(super::NO_TIMECODE);
+        }
         comp
+    }
+
+    /// The first timecode at or under `seg`, which is one or a sequence of them.
+    fn first_timecode(&mut self, seg: u32, depth: usize) -> Option<u32> {
+        // As in `segment`: a sequence can be repeated at every level.
+        if self.budget == 0 {
+            self.report.warn(BUDGET_WARNING);
+            return None;
+        }
+        self.budget -= 1;
+        match &self.class(seg) {
+            b"TCCP" => Some(seg),
+            b"SEQU" if depth < 32 => {
+                let components = self.refs(seg, "OMFI:SEQU:Components");
+                self.budget = self.budget.saturating_sub(components.len());
+                components.into_iter().find_map(|c| self.first_timecode(c, depth + 1))
+            }
+            _ => None,
+        }
     }
 
     fn segment(&mut self, seg: u32, rate: (i64, i64), depth: usize) -> Vec<CItem> {
@@ -314,14 +346,18 @@ impl R<'_, '_> {
                     return vec![CItem::Filler(len)];
                 };
                 let gain = if kind == "omfi:effect:MonoAudioGain" {
-                    arg(self, 1).and_then(|v| self.gain(v, len))
+                    let gain = arg(self, 1).and_then(|v| self.gain(v, len));
+                    if gain.is_none() {
+                        self.report.warn("audio gain with an unreadable or missing amplitude was bypassed");
+                    }
+                    gain
                 } else {
                     self.report.warn("OMF effects other than audio gain are not imported (their input is used)");
                     None
                 };
                 let mut items = self.segment(input, rate, depth + 1);
-                if let (Some(g), [CItem::Clip(c)]) = (gain, items.as_mut_slice()) {
-                    c.gain = Some(g);
+                if let Some(g) = gain {
+                    self.apply_gain(&mut items, g);
                 }
                 items
             }
@@ -329,6 +365,23 @@ impl R<'_, '_> {
                 self.report.info("an unsupported OMF component was imported as a gap");
                 vec![CItem::Filler(len)]
             }
+        }
+    }
+
+    /// Gives `gain` to the one clip of `items`, over the gain it has. The messages are the AAF reader's.
+    fn apply_gain(&mut self, items: &mut [CItem], gain: Gain) {
+        match items {
+            [CItem::Clip(clip)] => match &clip.gain {
+                None => clip.gain = Some(gain),
+                Some(inner) => match crate::aaf::compose_gain(inner, &gain) {
+                    Some(combined) => clip.gain = Some(combined),
+                    None => {
+                        self.report.warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed");
+                    }
+                },
+            },
+            _ if items.iter().all(|item| matches!(item, CItem::Filler(_))) => {}
+            _ => self.report.warn("audio gain around several clips was not imported"),
         }
     }
 
@@ -363,6 +416,9 @@ impl R<'_, '_> {
         let (Some(id), Some(track)) = (self.uid(c, "OMFI:SCLP:SourceID"), self.u32(c, "OMFI:SCLP:SourceTrackID")) else { return CItem::Filler(len) };
         if id == [0; 12] {
             return CItem::Filler(len);
+        }
+        if self.is_set(c, "OMFI:SCLP:FadeInLength") || self.is_set(c, "OMFI:SCLP:FadeOutLength") {
+            self.report.warn(FADES_WARNING);
         }
         match self.resolve(id, track, start, None, 0) {
             Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
