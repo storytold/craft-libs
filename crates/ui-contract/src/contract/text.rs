@@ -689,6 +689,10 @@ fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id,
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
+        let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
+        if adapter::drop_replaced(ctx, preedit, &mut text, widget) {
+            state.draft = Some(text);
+        }
         let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
         changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }

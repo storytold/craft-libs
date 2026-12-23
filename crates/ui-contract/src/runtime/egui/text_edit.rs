@@ -272,6 +272,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     }
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_text_edit_run(ui.ctx());
+    // Composing text is no step of the field's history until it is committed, however long it rests; the widget records
+    // every text it is shown.
+    let history = preedit.is_some().then(|| read_state(ui.ctx(), id, TextEditState::undoer).unwrap_or_default());
     let mut edits = Vec::new();
     let output = {
         let ui = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(placed));
@@ -342,6 +345,12 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
+    if let Some(history) = history
+        && let Some(mut state) = TextEditState::load(ui.ctx(), id)
+    {
+        state.set_undoer(history);
+        state.store(ui.ctx(), id);
+    }
     // A press on a cut line placed the caret by the line the user saw.
     if elided.get() && (output.response.is_pointer_button_down_on() || output.response.clicked()) {
         let full = if password { "\u{2022}".repeat(text.chars().count()) } else { text.clone() };
@@ -766,6 +775,15 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
     state.set_undoer(Default::default());
     let mut undoer = state.undoer();
     undoer.add_undo(&(range, text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
+/// Makes `text`, the widget's text, with its selection an undo step now, before the widget would after a rest.
+pub(crate) fn add_undo(ctx: &Context, id: Id, text: &str) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), text.to_owned()));
     state.set_undoer(undoer);
     state.store(ctx, id);
 }
