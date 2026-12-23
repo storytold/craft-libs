@@ -9,6 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
   `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
   the wrong ones. `reorder::ItemMove::mods` has the key's.
+- A Shift range keeps its start when the app selects only part of the range the panel reported, such as its top-level
+  layers. The next Shift click used to start from the active layer.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 

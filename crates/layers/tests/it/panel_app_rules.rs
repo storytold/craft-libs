@@ -1,5 +1,6 @@
 //! `LayersPanel` over an app with rules of its own: what it is asked, what it keeps of a pick, and what its rows say.
 
+use craft_behavior::SelectionChange;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection};
@@ -74,4 +75,41 @@ fn a_stacking_key_beside_a_delivered_drop_keeps_its_own_modifiers() {
     let moved: Vec<_> = moves(&events).into_iter().map(|mv| (mv.layers, mv.target, mv.position)).collect();
     let (dropped, raised) = ((vec![b], e, LayerPosition::Before), (vec![b], one, LayerPosition::Into));
     assert_eq!(moved, [dropped, raised]);
+}
+
+/// An app that selects only the top-level layers of a picked range keeps the range's start for the next Shift click.
+#[trial]
+fn a_shift_range_keeps_its_start_when_the_app_keeps_part_of_it() {
+    let (mut tree, [one, .., two, _, _]) = groups();
+    let [three, four] = ["Three", "Four"].map(|name| tree.add(None, LayerInfo::new(name, LayerKind::Group), false));
+    let tops = [one, two, three, four];
+    let tree = Rc::new(RefCell::new(Tracked::new(tree)));
+    let shared = Rc::clone(&tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut tree = shared.borrow_mut();
+        for event in LayersPanel::new(&tree).show(ui).events {
+            if let LayersEvent::Select(picked) = event
+                && let SelectionChange::Set(mut layers) = picked.change
+            {
+                layers.retain(|layer| tops.contains(layer));
+                select(&mut tree, &layers);
+            }
+        }
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    for (held, row, picked) in [
+        (Modifiers::NONE, "One", &tops[..1]),
+        (Modifiers::SHIFT, "Three", &tops[..3]),
+        (Modifiers::SHIFT, "Four", &tops[..4]),
+        (Modifiers::SHIFT, "Two", &tops[..2]),
+    ] {
+        let at = name(&fixture, row);
+        fixture.advance(1.0).hold(held).click_at(at).settle();
+        let mut selected = tree.borrow().selection.layers.clone();
+        selected.sort_unstable();
+        let mut picked = picked.to_vec();
+        picked.sort_unstable();
+        assert_eq!(selected, picked, "{row}");
+    }
 }
