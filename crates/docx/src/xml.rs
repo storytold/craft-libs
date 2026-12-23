@@ -160,6 +160,8 @@ const REL_ELEMENTS: &[&str] = &[
     "a:hlinkHover",
     "a:audioFile",
     "a:videoFile",
+    "am3d:blip",
+    "am3d:model3d",
     "c:chart",
     "cx:chart",
     "dgm:relIds",

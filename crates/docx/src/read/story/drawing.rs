@@ -1,7 +1,8 @@
 use super::{
     AltText, Anchor, Arc, Blocks, CHARTEX_URI, ConnEnd, ContentTypes, El, Embedded, Float, FloatAlign, Glow, Graphic, GraphicItem, GraphicKind,
-    INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, MODEL_3D_URI, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra, ShapeKind,
-    StoryCtx, TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
+    INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, MODEL_3D_REL, MODEL_3D_URI, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra,
+    ShapeKind, StoryCtx, TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rel_is, rt,
+    shape_paint, u32_of,
 };
 use craft_wordmodel::para::{RelSize, SizeFrom};
 
@@ -219,7 +220,9 @@ impl Reader<'_> {
                 raster.kids.clear();
             }
         }
-        let ole = model.attr("r:embed").and_then(|_| self.keep_embedded(&bare, rels, &[]));
+        // Its file is a part of this package: not a link out of it, or a part of another kind.
+        let file = model.attr("r:embed").and_then(|id| rels.by_id(id)).filter(|r| !r.external && rel_is(&r.kind, MODEL_3D_REL));
+        let ole = file.and_then(|_| self.keep_embedded(&bare, rels, &[]));
         if ole.is_none() && media.is_none() {
             return None;
         }
@@ -229,7 +232,12 @@ impl Reader<'_> {
     /// A 3D model with a fallback picture (`mc:AlternateContent`), the way Office writes one: shown
     /// as that picture. `None` (read as any other alternate) when the model can't be kept.
     fn read_model_alternate(&mut self, sc: &mut StoryCtx, ac: &El, rels: &Rels) -> Option<InlineObject> {
-        let drawing = graphic_choice(ac, MODEL_3D_URI)?.child("w:drawing")?;
+        let choice = graphic_choice(ac, MODEL_3D_URI)?;
+        // The writer asks readers for `am3d` alone, so a choice that asks for more is not kept.
+        if choice.attr("Requires").unwrap_or("").split_whitespace().any(|p| p != "am3d") {
+            return None;
+        }
+        let drawing = choice.child("w:drawing")?;
         let mut object = self.read_drawing(sc, drawing, rels)?;
         let InlineObject::Image { ole: Some(model), .. } = &object else { return None };
         let model = model.clone();

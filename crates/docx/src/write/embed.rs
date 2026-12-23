@@ -673,7 +673,8 @@ pub(super) fn fit_model_3d(model: &mut El, w: f32, h: f32) {
                 let ext = part.els_mut().find(|e| e.name == "a:xfrm").and_then(|x| x.els_mut().find(|e| e.name == "a:ext"));
                 if let Some(ext) = ext {
                     let old = ext.attr("cy").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 1.0);
-                    let new = f64::from(craft_wordmodel::geom::finite(h).max(0.0)) * 12_700.0;
+                    // Rounded as it is written, so a save at the same size leaves the view alone.
+                    let new = craft_wordmodel::geom::to_emu(h.max(0.0)) as f64;
                     grown = old.map_or(1.0, |old| new / old);
                     set_size_attrs(ext, w, h);
                 }

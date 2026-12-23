@@ -191,3 +191,63 @@ fn a_new_model_is_saved_and_read_back() {
     let back = model(&mut craft_docx::read(&saved).unwrap()).unwrap();
     assert!(back.xml.contains(r#"ax="60000""#), "{}", back.xml);
 }
+
+/// `bytes` with `from` in the part `name` replaced by `to`.
+fn with(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
+    let mut all = parts(bytes);
+    let (_, part) = all.iter_mut().find(|(n, _)| n == name).unwrap();
+    let text = String::from_utf8(std::mem::take(part)).unwrap();
+    assert!(text.contains(from), "{from}");
+    *part = text.replace(from, to).into_bytes();
+    zip(&all.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect::<Vec<_>>())
+}
+
+/// A model is kept only with a file of its own, for the readers its document offered it to.
+#[test]
+fn a_model_that_cannot_be_kept_as_it_is_becomes_its_picture() {
+    let (doc, rels) = ("word/document.xml", "word/_rels/document.xml.rels");
+    let file = r#"Target="media/model3d1.glb""#;
+    let whole = document(Without::Nothing);
+    for (part_name, from, to) in [
+        (rels, file, r#"Target="https://example.com/a.glb" TargetMode="External""#),
+        (rels, MODEL_REL, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"),
+        (doc, r#"Requires="am3d""#, r#"xmlns:zz="urn:zz" Requires="am3d zz""#),
+    ] {
+        let mut d = craft_docx::read(&with(&whole, part_name, from, to)).unwrap();
+        assert!(model(&mut d).is_none(), "{to}");
+        let saved = part(&craft_docx::write(&d).unwrap(), doc);
+        assert!(saved.contains("<pic:pic>") && !saved.contains("am3d:model3d"), "{to}: {saved}");
+    }
+}
+
+/// Some producers leave the prefix of a relationship attribute out.
+#[test]
+fn a_model_that_names_its_file_without_a_prefix_is_kept() {
+    let bytes = with(&document(Without::Nothing), "word/document.xml", r#"r:embed="rIdModel""#, r#"embed="rIdModel""#);
+    let saved = craft_docx::write(&craft_docx::read(&bytes).unwrap()).unwrap();
+    assert!(parts(&saved).iter().any(|(_, b)| b == GLB));
+    assert!(model(&mut craft_docx::read(&saved).unwrap()).is_some());
+}
+
+/// The part a model names is one of its own document: in another, that name may be another model.
+#[test]
+fn a_model_adopted_by_another_document_does_not_take_its_model() {
+    let mut other = Document::new();
+    let file = craft_docx::add_embedded_part(&mut other.passthrough, ("word/media/model3d", ".glb"), "model/gltf.binary", b"glTF another".to_vec());
+    assert_eq!(file.as_deref(), Some("word/media/model3d1.glb"), "the name the adopted model has too");
+    let d = craft_docx::read(&document(Without::Nothing)).unwrap();
+    other.body = other.adopt_blocks(d, true, &mut 0).into_iter().map(Arc::new).collect();
+    let doc = part(&craft_docx::write(&other).unwrap(), "word/document.xml");
+    assert!(doc.contains("<pic:pic>") && !doc.contains("am3d:model3d"), "{doc}");
+}
+
+/// A part is shared only when it is the same in all: numbering with gaps doesn't hide it, and
+/// another content type makes it another part.
+#[test]
+fn an_added_part_is_shared_only_with_the_same_part() {
+    let mut d = Document::new();
+    let mut add = |stem: &str, ct: &str| craft_docx::add_embedded_part(&mut d.passthrough, (stem, ".glb"), ct, GLB.to_vec()).unwrap();
+    let kept = add("word/media/model3d1", "model/gltf.binary");
+    assert_eq!(add("word/media/model3d", "model/gltf.binary"), kept, "{kept} is numbered 11");
+    assert_ne!(add("word/media/model3d", "application/octet-stream"), kept);
+}
