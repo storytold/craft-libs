@@ -1,7 +1,8 @@
 //! Stories of `TabStrip`.
 
 use super::{StripEnd, TabKind, TabStrip};
-use crate::contract::{CollectionEvent, Entry, ReorderRule, ShowCollection as _};
+use crate::contract::{CollectionEvent, Entry, ReorderRule, ShowCollection as _, ShowContainer as _};
+use crate::layout_components::Stack;
 use crate::runtime::commands::{CommandRef, EditCommands};
 use crate::tabs::{PanelTabLook, Tab, TabRole};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
@@ -201,12 +202,16 @@ fn icon_strip(ui: &mut Ui, data: &mut StoryData, name: &'static str, shown_key: 
 /// shrink to share the room and no tab overflows.
 #[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
 fn tab_strip_icon(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let out = icon_strip(ui, data, "Browser views", "shown");
-    let _ = crate::testing::memory::scoped(ui, |ui| {
-        ui.set_max_width(ICON_NARROW_ROOM);
-        icon_strip(ui, data, "Narrow browser views", "narrow_shown")
+    // The stack lays the narrow strip out from the reading start, so it mirrors with the strip above it.
+    let shown = Stack::new().show(ui, |ui, _| {
+        let out = icon_strip(ui, data, "Browser views", "shown");
+        let _ = crate::testing::memory::scoped(ui, |ui| {
+            ui.set_max_width(ICON_NARROW_ROOM);
+            icon_strip(ui, data, "Narrow browser views", "narrow_shown")
+        });
+        out
     });
-    out
+    shown.inner.unwrap_or_default()
 }
 
 /// The width the narrow panel story's room is held to: the shown tab whole, the others at their first letters.
