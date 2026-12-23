@@ -156,6 +156,58 @@ fn views_without_an_active_mark_paint_no_edge() {
     assert!(painted(ActiveMark::None) < painted(ActiveMark::Edge), "the default edge is a shape the no-edge views leave out");
 }
 
+/// While the active view shows outside the panes (a floating document window), no pane has the active edge and a press
+/// on any pane, the first one included, activates it.
+#[trial]
+fn an_active_view_elsewhere_leaves_every_pane_to_activate() {
+    let shown = |elsewhere: bool| {
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        let held = pressed.clone();
+        let rects = Rc::new(RefCell::new(Vec::new()));
+        let laid = rects.clone();
+        let mut at = SplitAt::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(elsewhere);
+            let views = views.show_panes(ui, |_, _, pane| pane.rect);
+            held.borrow_mut().extend(views.output.activated);
+            *laid.borrow_mut() = views.inner.unwrap_or_default();
+        });
+        fixture.room(ROOM).settle();
+        let shapes = fixture.frame_shapes().len();
+        let panes = rects.borrow().clone();
+        for pane in panes {
+            fixture.click_at(pane.center()).settle();
+        }
+        // The press and its release may each report the pane.
+        let mut pressed = pressed.take();
+        pressed.dedup();
+        (shapes, pressed)
+    };
+    let (inside, elsewhere) = (shown(false), shown(true));
+    assert_eq!(inside.1, [1], "a press on the active pane reports nothing");
+    assert_eq!(elsewhere.1, [0, 1], "every pane activates");
+    assert!(elsewhere.0 < inside.0, "no pane has the active edge");
+}
+
+/// The Tab stop of a pane that is not active acts from the keyboard as from a press.
+#[trial]
+fn enter_and_space_activate_a_focused_pane() {
+    use egui::{Key, Modifiers};
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let held = activated.clone();
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(true);
+        held.borrow_mut().extend(views.show_panes(ui, |_, _, _| {}).output.activated);
+    });
+    fixture.room(ROOM).settle();
+    for key in [Key::Enter, Key::Space] {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(key, Modifiers::NONE).settle();
+    }
+    assert_eq!(*activated.borrow(), [0, 1], "Enter activates the first pane and Space the second");
+}
+
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= TOLERANCE
 }
@@ -547,6 +599,18 @@ fn the_panes_left_after_a_close_fill_the_area() {
             }
         }
     }
+}
+
+/// A restored 6-up can hold more groups than it has cells: once a pane closes, the group without a cell has a pane too.
+#[trial]
+fn a_group_without_a_cell_gets_a_pane_when_one_closes() {
+    let (mut at, mut windows) = (SplitAt::default(), arranged(SplitLayout::SixUp, 7));
+    close(&mut at, &mut windows, 1);
+    let shown = shown(&at, &windows);
+    let panes: Vec<Rect> = shown.iter().map(|(_, pane)| *pane).collect();
+    in_column_order_without_overlap(&panes, "after a close");
+    assert!(near(pane_of(&shown, 0).left(), pane_of(&shown, 3).left()), "the first column stays together: {shown:?}");
+    assert!(near(pane_of(&shown, 2).left(), pane_of(&shown, 5).left()), "the last column stays together: {shown:?}");
 }
 
 #[trial]
