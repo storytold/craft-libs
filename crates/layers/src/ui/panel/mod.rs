@@ -481,7 +481,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// A lock toggle column after the eye (default off): its edits are [`LayersEvent::Toggle`] with
-    /// [`LayerColumn::Lock`].
+    /// [`LayerColumn::Lock`]. The rows then show no lock at their end, except a spine ([`LayerKind::Spine`](super::tree::LayerKind::Spine)),
+    /// which has no lock cell.
     pub fn lock_column(mut self, lock_column: bool) -> Self {
         self.lock_column = lock_column;
         self

@@ -219,3 +219,26 @@ fn a_row_without_a_picture_or_a_mask_names_no_target() {
         assert_eq!(said.contains("targeted"), named, "{kind:?}, {size:?}, thumbnail {thumbnail}, mask {mask}: {said}");
     }
 }
+
+/// With the lock column on, a locked row shows its lock there only, with the app's hint in its name as the lock at the
+/// row's end has it. A spine has no cell in the column and keeps the lock at its end.
+#[trial]
+fn the_lock_column_replaces_the_lock_at_the_rows_end() {
+    for (kind, column, hint, shown) in [
+        (LayerKind::Layer, false, None, "Unlock Plate"),
+        (LayerKind::Layer, true, None, "Lock Plate"),
+        (LayerKind::Layer, false, Some("paintable"), "Unlock Plate: paintable"),
+        (LayerKind::Layer, true, Some("paintable"), "Unlock Plate: paintable"),
+        (LayerKind::Spine, true, None, "Unlock Plate"),
+    ] {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Plate", kind);
+        info.locks.all = true;
+        info.lock_hint = hint.map(String::from);
+        tree.add(None, info, false);
+        let (fixture, _) = rig(tree, move |panel| panel.lock_column(column));
+        for label in ["Unlock Plate", "Lock Plate", "Unlock Plate: paintable"] {
+            assert_eq!(fixture.by_label(label).is_some(), label == shown, "{kind:?}, column {column}, hint {hint:?}: {label}");
+        }
+    }
+}

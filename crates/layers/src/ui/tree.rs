@@ -210,7 +210,8 @@ pub struct LayerInfo {
     pub label: Option<LabelColor>,
     /// The layer's locks: any of them shows the lock indicator.
     pub locks: LayerLocks,
-    /// A parent locks this layer. With no own lock, the row shows a dimmed inherited indicator.
+    /// A parent locks this layer. With no own lock, the row shows a dimmed inherited indicator, or a dimmed lock in the
+    /// lock column where that is on.
     /// `locks` continues to describe only the layer itself. The host supplies the group's explanation in `description`.
     pub inherited_lock: bool,
     /// The Background: it can't move below another layer, isn't renamed in place (a double click
@@ -219,7 +220,8 @@ pub struct LayerInfo {
     pub background: bool,
     /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
     /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
-    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}". Read only while `locks` has a
+    /// tooltip and screen-reader name of the lock indicator, or of the lock column's cell, give them after "Unlock {row}".
+    /// Read only while `locks` has a
     /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
     pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.

@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-layers, craft-ui-contract: three fixes for apps with rules of their own in the Layers panel
+### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
 - A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
   `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
@@ -13,7 +13,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   layers. The next Shift click used to start from the active layer, and still does once the app selects something itself
   or the layer the range started at is hidden.
 - The description of an active layer no longer says "pixels targeted" where its row shows no picture and the layer has no
-  mask and no Smart Filters.
+  mask and no Smart Filters. A frame still does, for its shape and its content.
+- With `LayersPanel::lock_column` on, a locked row shows its lock in the column only, named and tipped with
+  `LayerInfo::lock_hint` where the app gives one. The row used to show a second lock at its end. A spine has no cell in
+  the column and keeps the lock at its end. The column draws one lock for a full and a partial lock; the row's
+  description tells them apart.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 

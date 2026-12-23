@@ -410,7 +410,9 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
-        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
+        // A lock with a hint reads as the indicator at the row's end does where there is no column.
+        let name = unlock_hint(words, info).unwrap_or_else(|| named(&words.lock_cell, &info.name));
+        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(name));
     }
     row
 }
@@ -449,16 +451,23 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
     }
 }
 
+/// "Unlock {row}" with the app's hint on the layer's own lock ([`LayerInfo::lock_hint`]); `None` without a lock or a hint.
+fn unlock_hint(words: &LayersPanelWords, info: &LayerInfo) -> Option<Label> {
+    let hint = info.lock_hint.as_deref().filter(|hint| info.locks.any() && !hint.is_empty())?;
+    Some(Label::from(craft_i18n::fmt(words.unlock_hint.as_str(), &[("row", info.name.as_str()), ("hint", hint)])))
+}
+
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
 /// Background's) an outlined one (photocraft#20351), both in the row's full ink (photocraft#12662); an inherited lock
 /// alone shows a dimmed one. The app's [`LayerInfo::lock_hint`] follows the indicator's "Unlock {row}" in its name and
-/// tooltip.
-fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
+/// tooltip. None where the lock column shows the lock, which it does on every row but a spine's.
+fn lock_indicator<'r, T: LayerTree>(cx: &PanelContext<'_, T>, row: ListRow<'r>, info: &LayerInfo) -> ListRow<'r> {
+    if cx.lock_column && info.kind != LayerKind::Spine {
+        return row;
+    }
+    let words = cx.words;
     if info.locks.any() {
-        let name = match info.lock_hint.as_deref().filter(|hint| !hint.is_empty()) {
-            Some(hint) => Label::from(craft_i18n::fmt(words.unlock_hint.as_str(), &[("row", info.name.as_str()), ("hint", hint)])),
-            None => named(&words.unlock, &info.name),
-        };
+        let name = unlock_hint(words, info).unwrap_or_else(|| named(&words.unlock, &info.name));
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
         let part = TrailingPart::new(LOCK_PART);
         row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)
@@ -631,7 +640,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
-    row = lock_indicator(row, words, &info);
+    row = lock_indicator(cx, row, &info);
     if has_effects_disclosure(&info, cx.effects_parts) {
         let open = cx.tree.sub_rows_open(id, SubRowGroup::Effects);
         let pattern = if open { &words.collapse_effects } else { &words.expand_effects };
