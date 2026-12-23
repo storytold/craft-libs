@@ -59,8 +59,19 @@ pub(super) fn map_events<T: LayerTree>(
         match event {
             CollectionEvent::Selection { change, by, mods } => {
                 // A set of one effects or Smart Filter row names that row; a set of several rows (Select All, a range)
-                // names none, so it selects layers only; a toggle acts on its layer only.
+                // names none, so it selects layers only; a toggle acts on its layer only. In a group that selects several
+                // items, each of them names the item picked and says in the modifiers how, for the app to apply.
+                let mut mods = mods;
                 let (row, named, mapped) = match change {
+                    SelectionChange::Set(keys) if keys.len() > 1 && keys.last().is_some_and(|key| multi_select(tree, key)) => {
+                        mods.shift = true;
+                        let picked = keys.last().cloned();
+                        (picked.clone(), true, SelectionChange::Set(picked.iter().map(|key| key.layer().clone()).collect()))
+                    }
+                    SelectionChange::Toggle(key) if multi_select(tree, &key) => {
+                        mods.cmd = true;
+                        (Some(key.clone()), true, SelectionChange::Set(vec![key.layer().clone()]))
+                    }
                     SelectionChange::Set(keys) => (keys.last().cloned(), keys.len() == 1, SelectionChange::Set(layers_of(&keys))),
                     SelectionChange::Toggle(key) => (Some(key.clone()), false, SelectionChange::Toggle(key.layer().clone())),
                     SelectionChange::Clear => (None, false, SelectionChange::Clear),
@@ -274,6 +285,11 @@ fn row_menu_target<T: LayerTree>(tree: &T, request: &ContextMenuRequest<LayerRow
     let on_effects_badge = layer_row && request.part == Some(TrailingPart::new(FX_BADGE).part());
     let on_disclosure = layer_row && request.part == Some(ListRow::disclosure_part());
     MenuTarget { row: Some(request.key.clone()), part, on_effects_badge, on_disclosure, on_selection }
+}
+
+/// Whether `key` is an item of a group of which several items may be selected.
+fn multi_select<T: LayerTree>(tree: &T, key: &LayerRowKey<T::Id>) -> bool {
+    matches!(key.sub_row(), Some((group, Some(_))) if tree.sub_rows(key.layer(), group).is_some_and(|rows| rows.multi_select))
 }
 
 fn layers_of<Id: Clone + PartialEq>(keys: &[LayerRowKey<Id>]) -> Vec<Id> {

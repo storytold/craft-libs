@@ -331,12 +331,29 @@ pub(in crate::ui::panel) fn reveal_plan<T: LayerTree>(tree: &T, named: Option<(T
     }
 }
 
-/// The tree's selection as the list holds it: the selected layers and the sub-row selected on its own, that row or
+/// The app's selected sub-row, in a pass that has to take the list's lead back to it. A sub-row key is a position, so
+/// once rows move, the lead the list kept names another one. That is after a move of sub-rows, and when the app's
+/// selected sub-rows or the one that leads them changed without a pick of the list (its own command, an undo); any other
+/// lead stays where it is.
+pub(super) fn lead_back<T: LayerTree>(cx: &PanelContext<'_, T>, session: &mut Session<T::Id>) -> Option<LayerRowKey<T::Id>> {
+    let selected: Vec<_> = cx.selection.sub_row.iter().chain(&cx.selection.sub_rows).cloned().collect();
+    // The set alone would miss a lead that went to another of its rows.
+    let changed = cx.selection.sub_row != session.sub_row
+        || selected.len() != session.sub_rows.len()
+        || !selected.iter().all(|row| session.sub_rows.contains(row));
+    session.sub_row.clone_from(&cx.selection.sub_row);
+    session.sub_rows = selected;
+    let picked = std::mem::take(&mut session.picked);
+    let moved = std::mem::take(&mut session.moved);
+    cx.selection.sub_row.clone().filter(|_| moved || (changed && !picked))
+}
+
+/// The tree's selection as the list holds it: the selected layers and the sub-rows selected on their own, the leading one or
 /// else the active layer as the lead, and the anchor the last pick left while the selection is still what that pick
 /// produced.
 pub(super) fn list_selection<T: LayerTree>(cx: &PanelContext<'_, T>, session: &Session<T::Id>) -> Selection<LayerRowKey<T::Id>> {
     let mut items: Vec<LayerRowKey<T::Id>> = cx.selection.layers.iter().cloned().map(LayerRowKey::Layer).collect();
-    items.extend(cx.selection.sub_row.clone());
+    items.extend(cx.selection.sub_row.iter().chain(&cx.selection.sub_rows).cloned());
     let lead = cx.selection.sub_row.clone().or_else(|| cx.selection.active.clone().map(LayerRowKey::Layer));
     let same = session.produced.len() == cx.selection.layers.len() && session.produced.iter().all(|id| cx.selection.layers.contains(id));
     let anchor = session.anchor.clone().filter(|_| same).or_else(|| lead.clone());

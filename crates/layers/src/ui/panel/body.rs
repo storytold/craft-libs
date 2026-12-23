@@ -7,9 +7,9 @@ mod rows;
 use map::map_events;
 pub(in crate::ui::panel) use map::{commit_typed_rename, start_rename};
 pub(in crate::ui::panel) use rows::{LayerRows, ToggleSweeps, reveal_plan, thumb_click_replaces_select};
-use rows::{RevealPlan, list_selection};
+use rows::{RevealPlan, lead_back, list_selection};
 
-use craft_behavior::{ColumnWidth, CopyKeys, IconId};
+use craft_behavior::{ColumnWidth, CopyKeys, EditEvent, IconId};
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, PendingDrop, Politeness, Props as _, ReorderRule, RowAlign, Show as _,
@@ -56,6 +56,8 @@ pub(super) fn show_body<T: LayerTree>(
     let relaxed = rows.flattened();
     let order = rows.keys();
     let mut selection = list_selection(cx, session);
+    // Bound for this pass alone: the list takes it as its lead before the keys, and keeps its own lead otherwise.
+    let mut lead = lead_back(cx, session).filter(|row| order.contains(row));
     // The reveal moves the lead, so a layer revealed with a sub-row of its own selected reveals that row.
     let reveal_key = reveal.target.clone().filter(|id| order.iter().any(|key| matches!(key, LayerRowKey::Layer(k) if k == id))).map(|id| {
         match &cx.selection.sub_row {
@@ -109,6 +111,9 @@ pub(super) fn show_body<T: LayerTree>(
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
     if let Some(drops) = cx.drops {
         list = drops.kinds(list, &host_place);
+    }
+    if lead.is_some() {
+        list = list.keyboard_lead(Bind::bound(&mut lead));
     }
     if let Some(key) = reveal_key {
         list = list.reveal(key);
@@ -215,6 +220,9 @@ pub(super) fn show_body<T: LayerTree>(
         });
         events.extend(mask_release_event(list_id, released, &std::mem::take(&mut session.mask_rows)));
     }
+    session.picked = selection_changed;
+    session.moved =
+        events.iter().any(|event| matches!(event, LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(_) | LayerDrop::Transfer(_), .. })));
     if selection_changed {
         let mut layers: Vec<T::Id> = Vec::new();
         for key in &selection.items {

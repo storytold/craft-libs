@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: several effects of one stack selected and dragged together
+
+- `SubRows::multi_select` lets an app select several items of a layer's effects, mask effects or Smart Filters. Shift
+  and Cmd/Ctrl clicks on an item, and the keys that extend or toggle, then report `LayerSelect::row` with the item's
+  layer and the modifiers, and the app extends or toggles its own selection. The flag is off by default, and such a pick
+  then reports layers only, as before.
+- `LayerSelection::sub_rows` holds the items selected besides `sub_row`. They are highlighted, dragged, stacked and
+  deleted with it.
+- `SubRowMove::rows` lists every moved item. `from` is the first of them, and `to` counts without them. A move of one
+  item reports the same `from` and `to` as before. `SubRowMove::with_rows` builds a move of several items, for an app's
+  own tests.
+- While an app keeps a `sub_row` that is shown, the list's keys go back to it after items move, and when the selected items change
+  without a click or key in the list. Before, the next stacking key or Delete could take the item that had moved into
+  the old place.
+- An Alt-drag of every item of a group with no header row now reports the copy. It was refused.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast

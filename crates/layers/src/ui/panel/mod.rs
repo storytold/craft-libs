@@ -141,6 +141,14 @@ pub(super) struct Session<Id> {
     filter: LayerFilter,
     /// Whether the previous rows pass had no matches, even while its search was unfocused.
     no_matches: bool,
+    /// The sub-rows the app had selected in the previous rows pass.
+    sub_rows: Vec<LayerRowKey<Id>>,
+    /// The one of them that led, if the app named one.
+    sub_row: Option<LayerRowKey<Id>>,
+    /// Whether the list picked something in that pass, for the app to apply.
+    picked: bool,
+    /// Whether that pass reported a move of sub-rows.
+    moved: bool,
     /// The layer of each row shown, at its visible rect, in the last pass of the panel's own mask thumbnail drag.
     mask_rows: Vec<(Id, egui::Rect)>,
     /// Whether the pointer was in the window in the previous pass of that drag.
@@ -156,6 +164,10 @@ impl<Id> Default for Session<Id> {
             sweeps: None,
             filter: LayerFilter::default(),
             no_matches: false,
+            sub_rows: Vec::new(),
+            sub_row: None,
+            picked: false,
+            moved: false,
             mask_rows: Vec::new(),
             mask_pointer_in: false,
         }
