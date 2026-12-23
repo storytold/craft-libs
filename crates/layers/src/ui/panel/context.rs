@@ -152,7 +152,7 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) effects_parts: bool,
     /// What Alt and Alt+Shift on an eye do.
     pub(super) eye_alt: EyeAlt,
-    /// Where a double click renames a row.
+    /// Which click renames a row.
     pub(super) rename_on: RenameOn,
     /// Which of the selected rows a drag carries.
     pub(super) drag_scope: DragScope,

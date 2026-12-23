@@ -21,13 +21,13 @@ use craft_ui::list::{HoverTint, List, SelectedTint};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use egui::Ui;
 
-use super::Session;
 use super::context::PanelContext;
 use super::drag::{
     LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask, reorderable,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
+use super::{RenameOn, Session};
 use crate::ui::tree::{LayerRowKey, LayerTree, sub_row_of};
 
 /// What the rows' pass returns.
@@ -90,8 +90,6 @@ pub(super) fn show_body<T: LayerTree>(
         .focus_on_press(cx.focus_rows_on_press)
         .drag_scope(cx.drag_scope)
         .rename(true)
-        .rename_column(NAME)
-        .rename_on_name_only(cx.rename_on == super::RenameOn::Name)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| match key {
@@ -109,6 +107,11 @@ pub(super) fn show_body<T: LayerTree>(
             accepts_part_drop(tree, list_id, drag, at)
         }))
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
+    list = match cx.rename_on {
+        RenameOn::Name => list.rename_column(NAME).rename_on_name_only(true),
+        RenameOn::Column => list.rename_column(NAME),
+        RenameOn::SlowClick => list.slow_click_rename(true),
+    };
     if let Some(drops) = cx.drops {
         list = drops.kinds(list, &host_place);
     }

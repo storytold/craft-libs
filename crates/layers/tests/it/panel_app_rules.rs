@@ -3,10 +3,11 @@
 use craft_behavior::SelectionChange;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::options::{LayersOptions, LayersSettings};
-use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel};
+use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel, RenameOn};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection, MaskInfo};
 use craft_ui::contract::{DragScope, Tracked};
 use craft_ui::list::ThumbSize;
+use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
@@ -204,4 +205,31 @@ fn alt_copies_only_where_the_app_lets_a_drag_copy() {
         let reported = if copies { vec![true] } else { vec![] };
         assert_eq!(moves(&events).into_iter().map(|mv| mv.copy).collect::<Vec<_>>(), reported);
     }
+}
+
+fn field_open(fixture: &Fixture) -> bool {
+    !fixture.by_role(Role::TEXT_INPUT).is_empty()
+}
+
+/// With `RenameOn::SlowClick` a second click on the selected row's name renames after the double-click interval, and a
+/// double click there activates the row and renames nothing.
+#[trial]
+fn a_slow_second_click_renames_and_a_double_click_activates() {
+    let rig = || {
+        let (mut tree, [_, a, ..]) = groups();
+        select(&mut tree, &[a]);
+        rig(tree, |panel| panel.rename_on(RenameOn::SlowClick))
+    };
+    let (mut fixture, _) = rig();
+    let at = name(&fixture, "a");
+    fixture.click_at(at);
+    assert!(!field_open(&fixture), "the rename waits for the double-click interval");
+    fixture.advance(1.0).idle(2);
+    assert!(field_open(&fixture), "a slow click on the selected name renames it");
+
+    let (mut fixture, events) = rig();
+    fixture.click_at(at).click_at(at);
+    fixture.advance(1.0).idle(2);
+    assert!(!field_open(&fixture), "a double click opens no rename");
+    assert!(events.borrow().iter().any(|event| matches!(event, LayersEvent::Activate { .. })), "it activates the row");
 }

@@ -20,6 +20,7 @@ Each is off, or as before, unless the app sets it.
 - `drag_scope`: a drag carries the selection, the grabbed row, or with the new `DragScope::Siblings` the selected rows of
   the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well.
 - `drag_copies(false)`: Alt copies nothing.
+- `RenameOn::SlowClick`: a slow second click on the selected layer's name renames it, and a double click activates it.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
