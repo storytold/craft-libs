@@ -2,7 +2,7 @@
 //! Table, Matte, Convert to sRGB, Metadata and Image Size.
 
 use super::{
-    ColorTable, ColorTableEdit, ColorTableEvent, Dither, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope, OptimizeStart,
+    ColorTable, ColorTableEdit, ColorTableEvent, Dither, Editing, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope, OptimizeStart,
     PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias, WebDocument,
     WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, hex, percent_of,
 };
@@ -43,6 +43,18 @@ craft_ui::words! {
     struct TableFileWords {
         save_table: "saveForWeb.saveTable" = "Save Color Table…";
         load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
+// The same for the Color Table list's later entries and its tooltip.
+craft_ui::words! {
+    /// The Color Table list's Custom and system palette entries, and its tooltip.
+    struct TableListWords {
+        custom: "saveForWeb.customTable" = "Custom";
+        system_mac: "saveForWeb.systemMac" = "Mac OS";
+        system_windows: "saveForWeb.systemWindows" = "Windows";
+        /// The tooltip of the Color Table list.
+        tip: "saveForWeb.colorTableTip" = "Color reduction algorithm";
     }
 }
 
@@ -146,7 +158,7 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             format_options(ui, kit, options);
         });
         if options.format.indexed() {
-            color_table_section(ui, kit, live, asked);
+            color_table_section(ui, kit, options.reduction(), live, asked);
         }
         Stack::new().sizing(Sizing::FillWidth).id_salt("output").show(ui, |ui, _| {
             if options.has_matte() {
@@ -373,7 +385,7 @@ fn quality_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
 }
 
 /// The word of the palette method `table`.
-fn color_table_name(words: &SaveForWebWords, table: ColorTable) -> Label {
+fn color_table_name(words: &SaveForWebWords, list_words: &TableListWords, table: ColorTable) -> Label {
     match table {
         ColorTable::Perceptual => words.perceptual.clone(),
         ColorTable::Selective => words.selective.clone(),
@@ -382,14 +394,32 @@ fn color_table_name(words: &SaveForWebWords, table: ColorTable) -> Label {
         ColorTable::Exact => words.exact.clone(),
         ColorTable::BlackWhite => words.black_white.clone(),
         ColorTable::Grayscale => words.grayscale.clone(),
+        ColorTable::Custom => list_words.custom.clone(),
+        ColorTable::SystemMac => list_words.system_mac.clone(),
+        ColorTable::SystemWindows => list_words.system_windows.clone(),
     }
+}
+
+/// The Color Table list's entries for `tables`, in their order, with a separator wherever the group changes: the
+/// generated palettes, Custom, then the fixed palettes.
+fn color_table_entries(words: &SaveForWebWords, list_words: &TableListWords, tables: &[ColorTable]) -> Vec<Entry<ColorTable>> {
+    let mut entries = Vec::with_capacity(tables.len() + 2);
+    for (at, table) in tables.iter().enumerate() {
+        if at > 0 && tables[at - 1].group() != table.group() {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(*table, color_table_name(words, list_words, *table)));
+    }
+    entries
 }
 
 fn color_table_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
     let words = kit.words;
-    let entries: Vec<Entry<ColorTable>> = kit.color_tables.iter().map(|table| Entry::new(*table, color_table_name(words, *table))).collect();
+    let list_words = Env::of(ui).words::<TableListWords>();
+    let entries = color_table_entries(words, &list_words, kit.color_tables);
     row(ui, &words.color_table, "table", |ui| {
-        if let Some(table) = Select::new(words.color_table.clone(), Bind::given(options.color_table), &entries).show(ui).value().cloned() {
+        let select = Select::new(words.color_table.clone(), Bind::given(options.color_table), &entries).tooltip(list_words.tip.clone());
+        if let Some(table) = select.show(ui).value().cloned() {
             options.color_table = table;
         }
     });
@@ -415,8 +445,8 @@ fn cell_marks(marks: Option<&TableMarks>, color: Option<[u8; 3]>) -> CellMarks {
 
 /// The Color Table: the shown pane's palette, one cell per index, with icon buttons, a menu and the Delete key for the
 /// selected colours. Opening a cell asks the host for its colour, keyed [`PALETTE_COLOR_KEY`]; the colour waits in
-/// `live.editing` for the answer. While the shown pane's encode failed, the note and Restore Generated Table show.
-fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut Asked) {
+/// `live.editing` for the answer, with the `reduction` it was asked under. While the shown pane's encode failed, the note and Restore Generated Table show.
+fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, reduction: (WebFormat, ColorTable, u16), live: &mut Live, asked: &mut Asked) {
     let Kit { words, marks, failed, .. } = *kit;
     let Some(palette) = kit.palette.filter(|palette| !palette.is_empty()) else {
         if failed {
@@ -442,7 +472,7 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
         let selected: Vec<[u8; 3]> = shown.chosen.iter().filter_map(|at| palette.get(*at).copied()).collect();
         if let Some(color) = shown.open.and_then(|index| palette.get(index).copied()) {
             asked.color = Some(ColorRequest::new(PALETTE_COLOR_KEY, srgba(color)));
-            live.editing = Some(color);
+            live.editing = Some(Editing { color, asked_under: reduction, superseded: false });
         }
         let deleted: Vec<[u8; 3]> = shown.delete.iter().filter_map(|at| palette.get(*at).copied()).collect();
         if !deleted.is_empty() {
