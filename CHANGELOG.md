@@ -31,6 +31,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   exactly one control in a crowded header. Headers whose items already had more room see no change.
 - A group whose `group_header` shows nothing keeps the same room, so its tabs stay in place when only some of its panels
   have items. Return `HeaderPlace::Start` from `header_place` for a group none of whose panels has any.
+- With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
+  where a drag moves the group, and the drag band narrows before any title is cut.
+- Tab and assistive technology reach end-placed items after the tabs.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

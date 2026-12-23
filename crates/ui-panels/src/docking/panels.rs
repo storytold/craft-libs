@@ -254,7 +254,8 @@ impl HeaderPlace {
         Self::End { share, when: HeaderShare::WhenNeeded }
     }
 
-    /// Places the host's items after the tabs, never in more than `share` of the header's line.
+    /// Places the host's items after the tabs, never in more than `share` of the header's line. The tab strip has the
+    /// rest, where a drag moves the group. At 0 the items take one control at every width.
     /// In a titled header, long titles elide to leave this share for the items, down to their readable least.
     pub const fn end_capped(share: f32) -> Self {
         Self::End { share, when: HeaderShare::Always }

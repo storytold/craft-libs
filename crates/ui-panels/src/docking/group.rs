@@ -761,9 +761,15 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// The room the header keeps for the tabs before the drag band narrows. Block and Underline keep every tab's
     /// whole title, so the band is at its least before any title is cut. Other looks keep the shown tab's least
     /// room. Items after the tabs ([`HeaderPlace::End`]) fill the space the tabs leave, so those headers also
-    /// use the shown tab's least room to avoid depending on their own leftover width.
+    /// use the shown tab's least room to avoid depending on their own leftover width. Items capped at no share
+    /// (`HeaderPlace::end_capped(0.0)`) take one control whatever the tabs leave, so there the tabs keep their titles.
     fn tabs_keep(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        let items_follow = self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. });
+        let fills = |place| match place {
+            HeaderPlace::End { share, when: HeaderShare::Always } => share > 0.0,
+            HeaderPlace::End { .. } => true,
+            _ => false,
+        };
+        let items_follow = self.extra.is_some() && fills(self.place);
         if !matches!(self.tab_look, PanelTabLook::Block | PanelTabLook::Underline) || items_follow {
             return self.shown_tab_least(cx);
         }
@@ -1335,6 +1341,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 };
                 let line_rect = ui.available_rect_before_wrap();
                 let mut items_width = 0.0;
+                // Items after the tabs, with their room: they show after the tab row, so Tab reaches them in that order.
+                let mut end_items = None;
                 // The panels' toggle commands resolve here, outside the memoized row, so the marks are part of its key
                 // and a mark that comes or goes repaints the row.
                 let marks = if titled { Vec::new() } else { tab_marks(ui.ctx(), self.panels.as_slice()) };
@@ -1356,7 +1364,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // The items run once, at the line's end in the room the tabs leave at their ideal widths, and in
                     // at least `share` of the line where the tabs need more: a row aligned to the end sets their row
                     // flush against the end parts, and the row fills that room, so the room is what the tab row gives
-                    // up. The tabs' width is a measure that runs nothing, so the tab row still runs once, after the
+                    // up. The tabs' width is a measure that runs nothing, so the tab row still runs once, before the
                     // items. The room, not the width the row reports, is handed forward: a sizing run's row reports
                     // none, and handing that forward made every real run's width a change, a discard pass each frame.
                     (Some(hook), Some((share, when))) => {
@@ -1377,15 +1385,13 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                             _ => (line_width - tabs_ideal - gap).max(line_width * share).min(line_width),
                         }
                         .max(control);
-                        // The tabs shrink before any overflows: where every tab fits at its least, the items give up
-                        // the room of their share the tabs need, down to one control. Where the tabs do not fit even
-                        // on the whole line, the items keep their share.
+                        // The tabs shrink before any overflows: where every tab fits at its least beside one control,
+                        // the items give up the room of their share the tabs need. Where a tab overflows even so, the
+                        // items keep it.
                         let beside_least = line_width - tabs_least - gap;
-                        let width = if beside_least >= 0.0 { held.min(beside_least.max(control)) } else { held };
+                        let width = if beside_least >= control { held.min(beside_least) } else { held };
                         let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))
-                        });
+                        end_items = Some((hook, room));
                         items_width = room.width();
                         let took = if items_width > 0.0 { items_width + gap } else { 0.0 };
                         layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took);
@@ -1451,7 +1457,13 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 // one of its memo inputs, so it reruns only when the items' width changes.
                 let before_items = if items_width > 0.0 { items_width + gap } else { 0.0 };
                 let tabs = craft_behavior::Flow::new(line_rect, rtl).take_start((line_rect.width() - before_items).max(0.0)).0;
-                ui.scope_builder(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| view.show(ui)).inner
+                let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| view.show(ui)).inner;
+                if let Some((hook, room)) = end_items {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                        Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))
+                    });
+                }
+                shown
             })
             .inner;
         if title_below && let Some(panel) = shown {
