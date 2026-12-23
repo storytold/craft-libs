@@ -268,8 +268,22 @@ const CLOSE: PartKey = PartKey::new("close");
 /// Where the group menu hangs while a context request on a tab holds it open: the request's point.
 const MENU_AT: &str = "menu_at";
 
+#[derive(Clone, Copy)]
+enum PointMenu {
+    Group(Pos2),
+    Tab(Pos2),
+}
+
+impl PointMenu {
+    fn at(self) -> Pos2 {
+        match self {
+            Self::Group(at) | Self::Tab(at) => at,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
-struct MenuAt(Option<Pos2>);
+struct MenuAt(Option<PointMenu>);
 
 /// Whether the open group menu shows the rows the user hid: its Show All Menu Items ran. The menu's next opening hides
 /// them again.
@@ -278,8 +292,7 @@ const SHOW_HIDDEN: &str = "menu_show_hidden";
 #[derive(Clone, Copy, Default)]
 struct ShowHidden(bool);
 
-/// The point of a request to open the group menu, a shown slot of the group read once by its next `update`: a context
-/// request on a tab in the last pass, or a host's request ([`ask_menu`]).
+/// A tab-context request's point, read once by the group's next `update`, whether sent by the tab or by the host.
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
 
@@ -486,6 +499,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// `DockConfig::tab_context_menu` at the dock. The panel menu button still opens the group menu.
     #[prop]
     tab_menu: Vec<PanelRow>,
+    /// Context requests follow their tab. An enabled tab menu with no rows opens nothing.
+    #[prop]
+    tab_context_enabled: bool,
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
@@ -572,6 +588,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             host_body: false,
             menu: None,
             tab_menu: Vec::new(),
+            tab_context_enabled: false,
             panel_menu_shown: true,
             menu_at_start: false,
             panel_menu_icon: IconId::new("more"),
@@ -922,27 +939,32 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     /// point. A context request opens the tab menu when the dock gave one, and the group menu otherwise; the button
     /// always opens the group menu. Its rows are built only while it is open.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
-        if self.menu.is_none() && self.tab_menu.is_empty() {
-            return;
-        }
         let popup = cx.popup("panel_menu");
         let at_id = sub(cx.core.id, MENU_AT);
+        let at = cx.core.memory.shown::<MenuAt>(at_id).0;
+        let has_rows = match at {
+            Some(PointMenu::Tab(_)) => !self.tab_menu.is_empty(),
+            _ => self.menu.is_some(),
+        };
+        let open = popup.is_open(cx);
         let hidden_id = sub(cx.core.id, SHOW_HIDDEN);
-        if !popup.is_open(cx) {
+        if !open || !has_rows {
+            if open {
+                popup.close(cx);
+            }
             cx.core.memory.shown::<MenuAt>(at_id).0 = None;
             cx.core.memory.shown::<ShowHidden>(hidden_id).0 = false;
             return;
         }
         let show_hidden = cx.core.memory.shown::<ShowHidden>(hidden_id).0;
-        let at = cx.core.memory.shown::<MenuAt>(at_id).0;
         let anchor = match at {
-            Some(at) => Anchor::Point(at),
+            Some(menu) => Anchor::Point(menu.at()),
             None if cx.part_if_declared(MENU).is_some() => ui.anchor_part(MENU),
             None => Anchor::Pointer,
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
         let rows = match at {
-            Some(_) if !self.tab_menu.is_empty() => self.tab_menu.clone(),
+            Some(PointMenu::Tab(_)) => self.tab_menu.clone(),
             _ => self.menu.as_mut().map_or_else(Vec::new, |menu| menu.rows()),
         };
         // The rows are keyed under the host's rows key, else the panel-menu button's (`<key>.<row part>`); the menu's own
@@ -1001,11 +1023,19 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // A context request on a tab in the last pass, or a host's request, opens the group or tab menu at its point.
         // The slot moves out, so a later pass of the frame opens nothing again, and a host's request made while the
         // header or body runs stays for the next pass.
-        let asked = cx.take::<MenuAsked>().and_then(|asked| asked.0);
-        if self.menu.is_some() || !self.tab_menu.is_empty() {
-            let popup = cx.popup("panel_menu");
-            if let Some(at) = asked {
-                cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(at);
+        // Register even without a new request or a visible button; the popup can outlive both.
+        let popup = cx.popup("panel_menu");
+        if let Some(at) = cx.take::<MenuAsked>().and_then(|asked| asked.0) {
+            let menu = if !self.tab_menu.is_empty() {
+                Some(PointMenu::Tab(at))
+            } else if self.tab_context_enabled {
+                popup.close(cx);
+                None
+            } else {
+                self.menu.as_ref().map(|_| PointMenu::Group(at))
+            };
+            if let Some(menu) = menu {
+                cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(menu);
                 popup.open(cx);
             }
         }
@@ -1475,7 +1505,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // The tab menu is the shown panel's, as its rows reach the group's command scope: a context request on a tab
         // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first, as a
         // right click on it does.
-        let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
+        let shown = (self.tab_context_enabled || !self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
             Some(document) => reported.picked_document = Some(document),

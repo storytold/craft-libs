@@ -1887,9 +1887,9 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     let config = scene.config;
     let host = panels.panel_rows(panel);
     let hosted = !host.is_empty();
-    // With the Tab Group item on, the menu starts with Tab Group > and a separator in either order (photocraft#19814).
+    // For panels with the full dock menu, the Tab Group option adds the submenu first in either order.
     let mut rows = Vec::new();
-    if config.tab_group_item {
+    if shows_tab_group_item(config, panels, panel) {
         let (tabs, active) = group_tabs(scene.layout, panel);
         let tabs = tabs
             .iter()
@@ -1909,7 +1909,7 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         let (closing, rest): (Vec<_>, Vec<_>) = host.into_iter().partition(|row| rank(row) < 2);
         group.extend(closing);
         group.sort_by_key(rank);
-        if !rest.is_empty() {
+        if !group.is_empty() && !rest.is_empty() {
             group.push(PanelRow::Separator);
         }
         group.extend(rest);
@@ -1917,11 +1917,15 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         return (rows, hosted);
     }
     rows.extend(host);
-    if hosted {
+    if hosted && !group.is_empty() {
         rows.push(PanelRow::Separator);
     }
     rows.extend(group);
     (rows, hosted)
+}
+
+fn shows_tab_group_item<P>(config: &DockConfig, panels: &dyn DockPanels<P>, panel: &P) -> bool {
+    config.tab_group_item && !panels.dock_menu_close_only(panel)
 }
 
 /// The dock's own rows of the menu of `panel`'s group, in the order the dock lists them: each one the config shows and
@@ -1930,7 +1934,10 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
 /// and those two.
 fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let config = scene.config;
-    let shows = |command: DockCommands| panels.show_dock_menu_command(panel, command);
+    let close_only = panels.dock_menu_close_only(panel);
+    let shows = |command: DockCommands| {
+        (!close_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)) && panels.show_dock_menu_command(panel, command)
+    };
     // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
     let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
     let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
@@ -2006,14 +2013,16 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
             rows.push(command(DockCommands::CloseGroup));
         }
     }
-    if config.group_order_items {
-        rows.push(command(DockCommands::ToggleMinimized));
+    if !panels.dock_menu_close_only(panel) {
+        if config.group_order_items {
+            rows.push(command(DockCommands::ToggleMinimized));
+        }
+        if !rows.is_empty() {
+            rows.push(PanelRow::Separator);
+        }
+        rows.push(command(DockCommands::CollapseToIcons));
+        rows.push(auto_collapse_row(words, scene.auto_collapse));
     }
-    if !rows.is_empty() {
-        rows.push(PanelRow::Separator);
-    }
-    rows.push(command(DockCommands::CollapseToIcons));
-    rows.push(auto_collapse_row(words, scene.auto_collapse));
     rows.extend(panels.tab_rows(panel));
     rows
 }
@@ -2310,6 +2319,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The tab titles, the menu rows and the panel commands' states, built when the group runs.
         // The tab titles, whether the host gives menu rows and the panel commands' states, built once per pass; the
         // menu's rows are built only while it is open.
+        let tab_context_enabled = scene.config.tab_context_menu && !look.flyout && matches!(scene.layout.place(shown), Some(PanelPlace::Dock { .. }));
         let parts: OnceCell<GroupParts> = OnceCell::new();
         let parts_of = || {
             parts.get_or_init(|| {
@@ -2343,14 +2353,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 });
                 let titles = Titles::clone(&titles);
                 let hosted = !panels.borrow_mut().panel_rows(shown).is_empty();
-                let tab = if scene.config.tab_context_menu && !look.flyout && matches!(scene.layout.place(shown), Some(PanelPlace::Dock { .. })) {
-                    panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown)
-                } else {
-                    Vec::new()
-                };
+                let tab = if tab_context_enabled { panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown) } else { Vec::new() };
                 // A menu with no rows never opens, so its group takes none, and shows no button for it. The Tab Group
                 // submenu is a row of its own.
-                let menu = hosted || scene.config.tab_group_item || !dock_menu_rows(scene, &**panels.borrow(), &words, shown).is_empty();
+                let host = panels.borrow();
+                let menu = hosted || shows_tab_group_item(scene.config, &**host, shown) || !dock_menu_rows(scene, &**host, &words, shown).is_empty();
+                drop(host);
                 let permissions = |panel: &P| scene.permissions(panel);
                 let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), shown);
                 names.retitle(&mut states, &command_words);
@@ -2392,7 +2400,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
                 .tab_menu(tab.clone())
-                .panel_menu_shown(*hosted || scene.config.panel_menu_always)
+                .tab_context_enabled(tab_context_enabled)
+                .panel_menu_shown(*menu && (*hosted || scene.config.panel_menu_always))
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
