@@ -298,7 +298,8 @@ pub struct WaveformStripStyle {
     pub centre: StyleColor,
     /// The room the centre line leaves on each side of a pending or silent strip's label.
     pub label_gap: f32,
-    /// The label of a pending or silent strip, and the type role of a region's caption and a grip's mark.
+    /// The label of a pending or silent strip, a region's caption and a grip's mark. The caption and the mark have inks of
+    /// their own.
     pub text: TextLook,
     /// The cursor line, a region's caption and its crossed diagonals: `text.normal`.
     pub ink: StyleColor,
@@ -1071,7 +1072,8 @@ impl Component for WaveformStrip<'_> {
         Some(Axis::Y)
     }
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.room.unwrap_or(0.0), cx.tokens.size.control.md)
+        let line = cx.style.text.grown_line(TypeRole::Caption, &cx.tokens.typography);
+        Vec2::new(cx.room.unwrap_or(0.0), cx.tokens.size.control.md.max(line))
     }
     fn bind(&mut self) -> Option<BindMut<'_, Tick>> {
         Some(self.playhead.reborrow())

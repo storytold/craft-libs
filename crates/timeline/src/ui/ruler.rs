@@ -5,6 +5,7 @@
 pub(crate) mod stories;
 
 use craft_behavior::{Axis, CursorIcon, HitLevel, HitPriority, Metrics, NavMove, PartKey, PointerButton, PressPhase, RulerUnits, Sense, Ticks};
+use craft_theme::TypeTokens;
 use craft_ui::canvas::{Rulers, StepLadder, TickRule};
 use craft_ui::contract::Remember as _;
 use craft_ui::contract::{
@@ -365,14 +366,13 @@ pub struct TimelineRulerStyle {
     pub needs_render: StyleColor,
     /// The render bar over a span cached on disk: `data.blue`.
     pub on_disk: StyleColor,
-    /// The tick labels and the split-edit tags. Their ink only: the rows and the spacing of the labels are made
-    /// for the caption role.
+    /// The tick labels and the split-edit tags.
     pub label: TextLook,
     /// The label of a major tick that starts a phrase, under the view's [`DivisionLook::Phrases`]: larger and in the
-    /// full ink, so a phrase's first bar reads apart. Its ink only: the row is made for the label role.
+    /// full ink, so a phrase's first bar reads apart.
     pub phrase_label: TextLook,
     /// The tick row of a timeline's ruler: the label line over the split-mark row, or over the ticks under
-    /// [`TimelineLook::Video`].
+    /// [`TimelineLook::Video`]. A higher line of the labels deepens it.
     pub body: f32,
     /// The work-area band above the body, a monitor's row over its In and Out band, and a lane header's room for ticks
     /// under its labels.
@@ -397,10 +397,11 @@ pub struct TimelineRulerStyle {
     pub pad: f32,
     /// How far from a snap target a scrub still snaps to it.
     pub reach: f32,
-    /// The label row's height.
+    /// The label row's height, which a higher line of the labels deepens.
     #[style(closed = "it is the line of the caption role, which the labels are set in; a `TokenAdjust` changes both")]
     line: f32,
-    /// The [`RulerLook::Music`] row's height: the label line, no thinner than a small icon.
+    /// The [`RulerLook::Music`] row's height: the label line, no thinner than a small icon. A higher line of the labels
+    /// deepens it.
     pub music: f32,
     /// The height of a split-edit bracket: that of an audio edit rises from the marks into the labels when it is higher.
     pub bracket_height: f32,
@@ -429,8 +430,25 @@ pub struct TimelineRulerStyle {
 }
 
 impl TimelineRulerStyle {
-    fn height(&self) -> f32 {
-        self.band + self.body + self.render
+    /// The line of the labels, a phrase's among them, where an app made one higher, else 0.
+    fn grown_label(&self, sizes: &TypeTokens) -> f32 {
+        self.label.grown_line(LABEL_ROLE, sizes).max(self.phrase_label.grown_line(PHRASE_ROLE, sizes))
+    }
+
+    /// The label row's height: `line`, or a higher line of the labels.
+    fn label_row(&self, sizes: &TypeTokens) -> f32 {
+        self.line.max(self.grown_label(sizes))
+    }
+
+    /// The tick row's height: `body`, deeper by what a taller line of the labels adds to its label row and, outside
+    /// [`TimelineLook::Video`], to the split-mark row under it, which holds a line of the labels too.
+    fn tick_body(&self, sizes: &TypeTokens) -> f32 {
+        let rows = if self.video { 1.0 } else { 2.0 };
+        self.body + rows * (self.label_row(sizes) - self.line)
+    }
+
+    fn height(&self, sizes: &TypeTokens) -> f32 {
+        self.band + self.tick_body(sizes) + self.render
     }
 }
 
@@ -452,11 +470,11 @@ fn label_line(tokens: &UiTokens) -> f32 {
 
 /// The split-mark row along the bottom of the tick body: video brackets hang from its top, audio brackets stand on its
 /// bottom, and their tags stay inside it, clear of the tick labels above.
-fn mark_row(body: Rect, style: &TimelineRulerStyle) -> Rect {
+fn mark_row(body: Rect, style: &TimelineRulerStyle, sizes: &TypeTokens) -> Rect {
     if style.video {
         return tick_row(body, style);
     }
-    Rect::from_min_max(Pos2::new(body.left(), body.bottom() - style.line), body.max)
+    Rect::from_min_max(Pos2::new(body.left(), body.bottom() - style.label_row(sizes)), body.max)
 }
 
 /// Under [`TimelineLook::Video`]: the row the ticks stand in along the bottom of the tick body, a gap over the render
@@ -468,9 +486,9 @@ fn tick_row(body: Rect, style: &TimelineRulerStyle) -> Rect {
 }
 
 /// The rows of the ruler inside `rect`: the work-area band, the tick body and the render bar.
-fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
+fn rows(rect: Rect, style: &TimelineRulerStyle, sizes: &TypeTokens) -> (Rect, Rect, Rect) {
     let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), style.band));
-    let body = Rect::from_min_size(band.left_bottom(), Vec2::new(rect.width(), style.body));
+    let body = Rect::from_min_size(band.left_bottom(), Vec2::new(rect.width(), style.tick_body(sizes)));
     let render = Rect::from_min_size(body.left_bottom(), Vec2::new(rect.width(), style.render));
     (band, body, render)
 }
@@ -937,12 +955,13 @@ impl TimelineRuler<'_> {
     fn ticks(&self, cx: &Cx<'_, Self>, axis: &TimeAxis) -> ShownTicks {
         let style = cx.style;
         let visible = axis.visible;
+        let line = style.label_row(cx.env.type_sizes());
         let set = time_divisions(&cx.env);
         let timecode = TimecodeDivisions { format: axis.format };
         let divisions: &dyn TimeDivisions = set.as_deref().unwrap_or(&timecode);
         let label_gap = if self.look == RulerLook::Music { MUSIC_LABEL_GAP_LINES } else { style.label_gap };
         let ticks = divisions
-            .lines(visible, axis.view.points_per_second, tick_gap(style.line), style.line * label_gap)
+            .lines(visible, axis.view.points_per_second, tick_gap(line), line * label_gap)
             .into_iter()
             .map(|line| TimeTick { at: line.at, label: line.label.filter(|_| line.level == 0), rank: rank_of(line.level) })
             .collect();
@@ -1094,12 +1113,11 @@ struct ShownTicks {
     phrases: Vec<Tick>,
 }
 
-/// The run of a tick label: a major tick that starts a phrase in the phrase-start look (the label role, the normal
-/// ink), every other label in the ruler's label look.
+/// The run of a tick label: a major tick that starts a phrase in the phrase-start look, every other label in the ruler's label look.
 fn label_run<'t>(cx: &Cx<'_, TimelineRuler<'_>>, tick: &TimeTick, text: &'t str, phrases: &[Tick]) -> TextRun<'t> {
     let starts = matches!(tick.rank, TickRank::Major) && phrases.contains(&tick.at);
-    let (look, role) = if starts { (&cx.style.phrase_label, PHRASE_ROLE) } else { (&cx.style.label, LABEL_ROLE) };
-    TextRun::new(text).role(role).color(cx.resolve(&look.color))
+    let look = if starts { &cx.style.phrase_label } else { &cx.style.label };
+    TextRun::new(text).look(look).color(cx.resolve(&look.color))
 }
 
 /// The playhead's head. With `pentagon` (the monitor look, and [`TimelineLook::Video`]) a pentagon, square above its point, that stands on the bottom edge
@@ -1161,11 +1179,11 @@ fn time_at(axis: &TimeAxis, x: f32, left: f32) -> Tick {
 }
 
 /// The centre of a bracket's tag and the top of its stem.
-fn bracket_points(axis: &TimeAxis, rect: Rect, style: &TimelineRulerStyle, bracket: Bracket) -> (Pos2, Pos2) {
+fn bracket_points(axis: &TimeAxis, rect: Rect, style: &TimelineRulerStyle, sizes: &TypeTokens, bracket: Bracket) -> (Pos2, Pos2) {
     let at = if bracket.is_in { bracket.time } else { bracket.time + axis.frame() };
     let x = axis.x_of(at, rect.left());
-    let (_, body, _) = rows(rect, style);
-    let marks = mark_row(body, style);
+    let (_, body, _) = rows(rect, style, sizes);
+    let marks = mark_row(body, style, sizes);
     let top = if bracket.audio { marks.bottom() - style.bracket_height } else { marks.top() };
     let arm = style.bracket_height * SPLIT_ARM_SHARE * if bracket.is_in { 1.0 } else { -1.0 };
     (Pos2::new(x + SPLIT_TAG_ARMS * arm, top + style.bracket_height / 2.0), Pos2::new(x, top))
@@ -1242,10 +1260,10 @@ impl Component for TimelineRuler<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let rows = match self.look {
-            RulerLook::Timeline => cx.style.height(),
+            RulerLook::Timeline => cx.style.height(&cx.tokens.typography),
             RulerLook::Monitor => cx.style.band + cx.style.line,
-            RulerLook::Lane => cx.style.line + cx.style.band,
-            RulerLook::Music => cx.style.music,
+            RulerLook::Lane => cx.style.label_row(&cx.tokens.typography) + cx.style.band,
+            RulerLook::Music => cx.style.music.max(cx.style.grown_label(&cx.tokens.typography)),
         };
         // The soft edge of the triangle's point reaches about a line's width past it.
         let head = if self.shows_triangle(cx.style) { grown(cx.style.head_side, cx.tokens.size.handle.sm) } else { 0.0 };
@@ -1269,7 +1287,7 @@ impl Component for TimelineRuler<'_> {
         // under it.
         let whole = axis.time_rect(rect);
         let rect = under_markers(whole, self.rows_top(cx.style));
-        let (band, _, strip) = rows(rect, cx.style);
+        let (band, _, strip) = rows(rect, cx.style, &cx.tokens.typography);
         let handle = HitPriority::new(HitLevel::Handle, 0);
         let (left, grab) = (rect.left(), cx.style.grab);
         cx.part(SCRUB, whole)
@@ -1327,7 +1345,7 @@ impl Component for TimelineRuler<'_> {
         }
         for (at, bracket) in self.split_marks.listed().into_iter().enumerate() {
             let Some(bracket) = bracket else { continue };
-            let (centre, _) = bracket_points(&axis, rect, cx.style, bracket);
+            let (centre, _) = bracket_points(&axis, rect, cx.style, &cx.tokens.typography, bracket);
             let spot = Rect::from_center_size(
                 centre,
                 Vec2::new(cx.style.bracket_height * SPLIT_ARM_SHARE * (SPLIT_TAG_ARMS + 1.0), cx.style.bracket_height),
@@ -1411,7 +1429,8 @@ impl Component for TimelineRuler<'_> {
         draw.fill(&shape(cx.rect), style.fill);
         let Some(axis) = time_axis(&cx.env) else { return };
         let rect = under_markers(axis.time_rect(cx.rect), self.rows_top(style));
-        let (band, body, strip) = rows(rect, style);
+        let sizes = cx.env.type_sizes();
+        let (band, body, strip) = rows(rect, style, sizes);
         // A lane header is all tick body: it has no work band or render bar.
         let (lane, body) = if self.look == RulerLook::Lane { (true, rect) } else { (false, body) };
         if !(axis.view.points_per_second > 0.0 && axis.view.points_per_second.is_finite() && rect.width() > 0.0) {
@@ -1487,14 +1506,14 @@ impl Component for TimelineRuler<'_> {
         }
 
         let words = cx.words::<TimelineRulerWords>();
-        let split_row = mark_row(body, style);
+        let split_row = mark_row(body, style, sizes);
         for bracket in self.split_marks.listed().into_iter().flatten().filter(|_| !lane) {
-            let (centre, top) = bracket_points(&axis, rect, style, bracket);
+            let (centre, top) = bracket_points(&axis, rect, style, sizes, bracket);
             let arm = style.bracket_height * SPLIT_ARM_SHARE * if bracket.is_in { 1.0 } else { -1.0 };
             draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x, top.y + style.bracket_height)]), StrokeWidth::Medium, style.bracket);
             draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x + arm, top.y)]), StrokeWidth::Medium, style.bracket);
             let tag = if bracket.audio { words.audio_tag.as_str() } else { words.video_tag.as_str() };
-            let layout = draw.layout(&TextRun::new(tag).role(LABEL_ROLE).color(color), f32::INFINITY);
+            let layout = draw.layout(&TextRun::new(tag).look(&style.label).color(color), f32::INFINITY);
             // The tag sits beside its arm, kept inside the mark row: it is taller than the bracket.
             let at = centre - layout.size() / 2.0;
             let at = Pos2::new(at.x, at.y.min(split_row.bottom() - layout.size().y).max(split_row.top()));

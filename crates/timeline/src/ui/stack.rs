@@ -39,7 +39,7 @@ use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::access::PopupKind;
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, EnvView, Label};
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, GlyphRole, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2};
@@ -424,14 +424,12 @@ impl HeaderColumns {
                 })
                 .fold(0.0, f32::max),
             None => {
-                let role = env.get::<TrackNameRole>().for_layout(layout);
+                // As the rows draw the names: in the row's style as the app left it.
+                let cx = StyleCx::of_env(ui.ctx(), &env);
+                let row = cx.adjusted_style(TrackRow::style(&cx, TrackRowStyleKey));
                 let widest = tracks
                     .iter()
-                    .enumerate()
-                    .map(|(at, track)| {
-                        let text = Text::new(track.name.to_owned()).role(role).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
-                        text + 2.0 * name_inset(pad, track)
-                    })
+                    .map(|track| TextRun::new(track.name).look(&row.name).width_in(&cx) + 2.0 * name_inset(pad, track))
                     .fold(0.0, f32::max);
                 // Above its line of switches and buttons the name spans them too, so its column adds only what that
                 // line leaves short of the widest name.
@@ -1310,9 +1308,8 @@ pub struct TrackRowStyle {
     /// Under [`TimelineLook::Music`] at standard contrast, `header_fill` is a face in the header cells: the colour round
     /// it, how far it stands in from the cells' edges, and its corners.
     pub lane_face: Option<(StyleColor, f32, CornerRadius)>,
-    /// The track name, and the detail line under it under `HeaderLayout::Columns`. Its ink only: the name column is
-    /// measured in the role [`TrackNameRole`] gives, so set that for another type role. Under
-    /// `HeaderLayout::LabelTarget` the name is a toggle button's.
+    /// The track name, and the detail line under it under `HeaderLayout::Columns`; [`TrackNameRole`] gives the role it
+    /// starts in. Under `HeaderLayout::LabelTarget` the name is a toggle button's.
     #[style(text)]
     pub name: TextLook,
     /// The detail line under the switches (`HeaderLayout::LabelTarget`).
@@ -1345,6 +1342,14 @@ pub struct TrackRowStyle {
     pub clip: ClipLook,
     /// The cell cursor's outline: the focus ring every component draws.
     pub focus: FocusLook,
+}
+
+impl TrackRowStyle {
+    /// The height of a header line: the least track's, or a line of the name an app made higher.
+    fn line(&self, env: &EnvView<'_>) -> f32 {
+        let own = env.get::<TrackNameRole>().for_layout(env.get());
+        self.sizes.least.max(self.name.grown_line(own, env.type_sizes()))
+    }
 }
 
 /// One track: its header in the header cells, its clips as parts of the lane cell.
@@ -1614,7 +1619,7 @@ impl Component for TrackRow<'_> {
         // The detail line shows when the row holds two header lines, each a short track high; a one-line row keeps the
         // name alone, centred. The name, the switches and the buttons share the first line; under the labelled layout
         // the switches up to the targeting one stand the row's height instead.
-        let line = cx.style.sizes.least;
+        let line = cx.style.line(&cx.env);
         let layout = cx.env.get::<HeaderLayout>();
         // Under the name-above layout the name takes a line of its own and shows no detail; a row of two lines holds
         // the switches and buttons on the second.
@@ -1708,7 +1713,7 @@ impl Component for TrackRow<'_> {
         }
         // The name above the switches is the rename button, keyed `<track key>.name`; that layout has no name column
         // whose toggle cell could take the same key.
-        if self.name_band(cx.style.sizes.least).is_some() {
+        if self.name_band(cx.style.line(&cx.env)).is_some() {
             let node = access.node(NAME_PART, Role::BUTTON);
             node.name = Name::Text(self.track.name.to_owned());
             node.automation_key("name");
@@ -2139,6 +2144,7 @@ impl TrackRow<'_> {
     fn paint_name(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, labelled: bool) {
         let rtl = cx.flow.is_rtl();
         let style = cx.style;
+        let line = style.line(&cx.env);
         let draw = ui.draw();
         if labelled {
             // The name is on the targeting switch's tile, or plain in its column for a track without one; the detail
@@ -2148,7 +2154,7 @@ impl TrackRow<'_> {
             let badge_cell = self.cell(&SOURCE_PATCH).or_else(|| self.cell(&TARGET));
             if let Some(cell) = badge_cell.filter(|_| self.track.targeted.is_none()) {
                 let (ink, inset, corner) = style.badge;
-                let badge = self.first_line(cell, style.sizes.least).shrink(inset);
+                let badge = self.first_line(cell, line).shrink(inset);
                 if self.track.enabled == Some(false) {
                     draw.surface(badge, craft_ui::style::SurfaceKind::Well, craft_ui::style::Corners::All);
                 } else {
@@ -2159,13 +2165,13 @@ impl TrackRow<'_> {
                     };
                     draw.data_fill(&PaintShape::Rect(badge, craft_ui::style::UiTokens::corner(corner)), DataColor::new(fill));
                 }
-                let run = TextRun::new(self.track.name).role(NAME_ROLE).align(craft_ui::primitives::HAlign::Center).color(ink).elide();
+                let run = TextRun::new(self.track.name).look(&style.name).align(craft_ui::primitives::HAlign::Center).color(ink).elide();
                 draw.text(badge, &run);
             }
-            if let (Some(detail), Some(lower)) = (self.track.detail, self.label_detail(style.sizes.least, style.pad, rtl)) {
+            if let (Some(detail), Some(lower)) = (self.track.detail, self.label_detail(line, style.pad, rtl)) {
                 draw.text(lower, &TextRun::new(detail).role(DETAIL_ROLE).color(style.detail).elide());
             }
-        } else if let Some(band) = self.name_band(style.sizes.least) {
+        } else if let Some(band) = self.name_band(line) {
             // The name on its own line; a muted track's in the muted ink, as its detail would be.
             let flow = craft_behavior::Flow::new(band, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
@@ -2175,21 +2181,20 @@ impl TrackRow<'_> {
         } else if let Some(cell) = self.cell(&NAME) {
             let flow = craft_behavior::Flow::new(cell, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
-            let ink = cx.resolve(&style.name.color);
+            let name = TextRun::new(self.track.name).look(&style.name).color(cx.resolve(&style.name.color)).elide();
             match self.track.detail.filter(|_| self.two_lines) {
                 // Two lines: the name on the first, beside the switches; the detail under it, reaching from the name's
                 // start to the headers' far end, as nothing else shares its line.
                 Some(detail) => {
                     let headers = self.headers();
-                    let line = style.sizes.least;
                     let upper = self.first_line(text, line);
                     let (start, end) = if rtl { (headers.left() + style.pad, text.right()) } else { (text.left(), headers.right() - style.pad) };
                     let lower = Rect::from_x_y_ranges(start..=end, upper.bottom()..=upper.bottom() + line);
-                    draw.text(upper, &TextRun::new(self.track.name).role(NAME_ROLE).color(ink).elide());
-                    draw.text(lower, &TextRun::new(detail).role(NAME_ROLE).color(ink).elide());
+                    draw.text(upper, &name);
+                    draw.text(lower, &TextRun::new(detail).look(&style.name).color(cx.resolve(&style.name.color)).elide());
                 }
                 None => {
-                    draw.text(text, &TextRun::new(self.track.name).role(NAME_ROLE).color(ink).elide());
+                    draw.text(text, &name);
                 }
             }
         }

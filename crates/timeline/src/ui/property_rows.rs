@@ -980,7 +980,7 @@ pub struct RowItemStyle {
     #[style(metrics)]
     #[style(closed = "the rows and the controls over them are placed from the tokens before a row's style is read; a `TokenAdjust` changes both")]
     metrics: Metrics,
-    /// The row's name. Its ink only: a name is set in the label role and a heading in its own.
+    /// The row's name. A heading takes it in a role of its own.
     #[style(text)]
     pub name: TextLook,
     /// A group's icon (a mask's shape), in the accent ink as the shape is drawn over the picture.
@@ -1124,8 +1124,9 @@ impl Component for RowItem<'_> {
             draw.icon(Rect::from_center_size(rect.center(), Vec2::splat(style.icon_side)), &icon.clone().color(style.icon));
         }
         if let Some(name) = places.name {
-            let role = if matches!(self.info.kind, RowKind::Heading) { HEADING_ROLE } else { NAME_ROLE };
-            draw.text(name, &TextRun::new(self.info.label.as_str()).role(role).color(cx.resolve(&style.name.color)).elide());
+            let heading = matches!(self.info.kind, RowKind::Heading).then(|| style.name.in_role(HEADING_ROLE));
+            let look = heading.as_ref().unwrap_or(&style.name);
+            draw.text(name, &TextRun::new(self.info.label.as_str()).look(look).color(cx.resolve(&look.color)).elide());
         }
     }
 
