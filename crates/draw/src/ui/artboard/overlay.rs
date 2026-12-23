@@ -193,11 +193,10 @@ impl<'a> ArtboardOverlay<'a> {
         Boards { items: self.items, selected: if self.labels_only.is_some() { &[] } else { self.selected } }
     }
 
-    /// Where each board's name shows ([`name_rect`]). The first selected board is the `Pasteboard`'s active one, also
-    /// under `labels_only`.
+    /// Where each board's name shows ([`name_rect`]). Every selected board is taken as one the `Pasteboard` marks
+    /// active (its name semibold), also under `labels_only`, which only empties [`Self::boards`]'s selection.
     fn name_rects(&self, cx: &PartsCx<'_, Self>, view: &craft_behavior::CanvasView) -> Vec<Option<Rect>> {
-        let active = self.selected.first();
-        self.items.iter().enumerate().map(|(index, item)| name_rect(cx, view, item, active == Some(&index))).collect()
+        self.items.iter().enumerate().map(|(index, item)| name_rect(cx, view, item, self.selected.contains(&index))).collect()
     }
 
     /// What a press follows; under `labels_only` no Shift or double click has a meaning of its own.

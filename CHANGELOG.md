@@ -90,7 +90,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Pasteboard` draws the name of the active artboard in the semibold face and the other names in the regular one; the
   colours stay. The name's click area and its cut follow the wider text, and so does the label area of
-  `ArtboardOverlay`, for the first board of its selection.
+  `ArtboardOverlay`, for every board of its selection.
 
 ### craft-font-catalog: reading parts of a cataloged font file
 
