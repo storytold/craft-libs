@@ -46,7 +46,7 @@ mod values;
 mod view;
 
 pub use app_values::{AppValues, EnvValue, StyleValue};
-pub use craft_platform::appearance::SystemReader;
+pub use craft_platform::appearance::{CaretBlink, SystemReader};
 use host_words::{host_dates, host_format, host_words};
 pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env, with_values};
 pub use root::{ResolvedRoot, RootEnv};
@@ -1039,17 +1039,20 @@ impl Env {
         let app = host.as_ref().and_then(|host| craft_theme::AppId::parse(host.app().id).ok());
         let inputs = TokenInputs::of(root, resolved, app);
         let tokens = tokens_for(ctx, &inputs);
-        let motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        motion.caret = system::caret_blink(ctx);
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
         let shell = Arc::new(windows::shell_of(ctx, pass::current_viewport(ctx)));
         let active = shell.window.active;
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
-        // The window facts, the safe rect and the layout are tracked inputs: a view that read them runs when they change.
+        // The window facts, the safe rect, the layout and the caret blink are tracked inputs: a view that read them runs
+        // when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
             .with_line(line_ratio)
