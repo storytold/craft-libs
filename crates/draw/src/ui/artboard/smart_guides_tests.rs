@@ -271,3 +271,26 @@ fn a_centre_guide_runs_to_the_board_as_drawn() {
     let (_, to) = centre.span.expect("a guide between the two centres");
     assert!((to - drawn.center().x).abs() < 0.5, "the guide ends at the drawn board's centre {}: {centre:?}", drawn.center().x);
 }
+
+/// A label drag Shift holds to the horizontal axis is not pulled off it by a board whose edges are within snapping
+/// reach above or below (photocraft#25456).
+#[trial]
+fn a_shift_locked_label_drag_does_not_snap_off_its_axis() {
+    let start = Rect::new(599.0, BOARD_1.y0 + 4.0, 799.0, BOARD_1.y1 + 4.0);
+    let mut rig = Rig::new(vec![filled("Artboard 1", BOARD_1), filled("Artboard 2", start)], vec![1], SnapOptions::default());
+    // The view shows half size: 10 screen points above the corner, on the name.
+    let grab = (start.x0 + 16.0, start.y0 - 20.0);
+    rig.hold_drag(grab, &[(grab.0 + 30.0, grab.1)]);
+    rig.fixture.hold(Modifiers::SHIFT);
+    let to = (grab.0 + 70.0, grab.1 + 10.0);
+    let pos = rig.at(to.0, to.1);
+    rig.fixture.frame(vec![pointer::moved(pos)]);
+    rig.release(to);
+    rig.fixture.hold(Modifiers::NONE);
+    let events = rig.host.borrow().events.clone();
+    let by = events.iter().rev().find_map(|event| match event {
+        ArtboardEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+        _ => None,
+    });
+    assert!(by.is_some_and(|by| by.x > 0.0 && by.y == 0.0), "the board stays on its row: {events:?}");
+}

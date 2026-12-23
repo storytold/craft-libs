@@ -6,7 +6,7 @@ use crate::geometry::artboard::drawn_rect;
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
 use crate::ui::slice::{Run, handle_point, snapped_move, whole};
-use craft_behavior::geometry::SnapLine;
+use craft_behavior::geometry::{Directions, SnapLine, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
@@ -85,6 +85,32 @@ impl Outcome for ArtboardOverlayOutput {
     }
 }
 
+/// Shift during a label drag: holds the move to the horizontal or the vertical axis, whichever the pointer went further
+/// along. Only a Shift that goes down after the press counts; one held at the press does nothing until it is released.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShiftLock {
+    /// A Shift that goes down from now on locks.
+    armed: bool,
+    /// The last locked offset: its axis holds near the diagonal, as in the Move tool.
+    locked: Option<DocVec>,
+}
+
+impl ShiftLock {
+    /// The move of `rect` for the pointer's offset `by`, in whole pixels: locked while Shift is held, then snapped
+    /// through `snap` along the axes it is free on.
+    fn moved(&mut self, on_label: bool, rect: DocRect, by: DocVec, shift: bool, snap: &dyn Fn(Axis, f64) -> f64) -> DocVec {
+        self.armed |= on_label && !shift;
+        if !(self.armed && shift) {
+            self.locked = None;
+            return whole(snapped_move(rect, by, snap));
+        }
+        let locked = lock_direction(by, self.locked, Directions::Four);
+        self.locked = Some(locked);
+        let snapped = whole(snapped_move(rect, locked, snap));
+        DocVec::new(if locked.x == 0.0 { 0.0 } else { snapped.x }, if locked.y == 0.0 { 0.0 } else { snapped.y })
+    }
+}
+
 /// What a press took, kept from its press to its release.
 #[derive(Clone, Debug, Default)]
 enum Held {
@@ -93,7 +119,16 @@ enum Held {
     Hold,
     /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`. `by` is the move
     /// shown now.
-    Move { indices: Vec<usize>, copy: bool, narrow: Option<usize>, rect: DocRect, run: Run<DocVec>, start: Point, by: Option<DocVec> },
+    Move {
+        indices: Vec<usize>,
+        copy: bool,
+        narrow: Option<usize>,
+        rect: DocRect,
+        run: Run<DocVec>,
+        start: Point,
+        by: Option<DocVec>,
+        lock: ShiftLock,
+    },
     /// Board `index`, whose rect was `rect` at the press, resized by `handle`.
     Resize { index: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
     /// Shift-press inside board `toggle`: a new board when it drags, else the board toggles in the selection.
@@ -120,10 +155,10 @@ struct LabelPressed(Option<(usize, f64)>);
 /// - A press in a board selects it; a drag moves it with its contents in whole pixels (the canvas's snapping applies
 ///   to the boards' edges); a locked board selects and never moves. Under [`ArtboardRules::move_by_label`] a press on
 ///   a board's name label or on its [`content`](ArtboardItem::content) does the same, and a press inside a board off
-///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). The
-///   second press of a double click on the label is left to the `Pasteboard`'s name beneath (its rename). The
-///   active board's eight handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag;
-///   Alt about the centre).
+///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). Shift
+///   pressed during a drag of the label keeps the move on the horizontal or the vertical axis. The second press of a
+///   double click on the label is left to the `Pasteboard`'s name beneath (its rename). The active board's eight
+///   handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
 /// - The boards, then the active board's handles, are one Tab stop. On a focused part the arrows move the selected
@@ -240,7 +275,16 @@ impl<'a> ArtboardOverlay<'a> {
                         }
                         let rect = union(self.items, &indices);
                         let run = Run::new(mint(cx), label(&words.move_board), DocVec::ZERO);
-                        held = Held::Move { indices, copy: rules.alt_copies && mods.alt, narrow, rect, run, start: at, by: None };
+                        held = Held::Move {
+                            indices,
+                            copy: rules.alt_copies && mods.alt,
+                            narrow,
+                            rect,
+                            run,
+                            start: at,
+                            by: None,
+                            lock: ShiftLock::default(),
+                        };
                     }
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
@@ -248,8 +292,8 @@ impl<'a> ArtboardOverlay<'a> {
                     *cx.memory::<LabelPressed>() = LabelPressed::default();
                     let to = space.view.to_doc(pos);
                     match &mut held {
-                        Held::Move { indices, copy, rect, run, start, by: shown, .. } => {
-                            let by = whole(snapped_move(*rect, to - *start, &snapping(press.mods)));
+                        Held::Move { indices, copy, rect, run, start, by: shown, lock, .. } => {
+                            let by = lock.moved(part.key == LABEL, *rect, to - *start, press.mods.shift, &snapping(press.mods));
                             self.events.extend(run.follow(by).into_iter().map(|event| ArtboardEvent::Move {
                                 indices: indices.clone(),
                                 event,
@@ -270,9 +314,9 @@ impl<'a> ArtboardOverlay<'a> {
                     let to = space.view.to_doc(pos);
                     let mods = press.mods;
                     match std::mem::take(&mut held) {
-                        Held::Move { indices, copy, narrow, rect, run, start, .. } => {
+                        Held::Move { indices, copy, narrow, rect, run, start, mut lock, .. } => {
                             if run.began() {
-                                let by = whole(snapped_move(rect, to - start, &snapping(mods)));
+                                let by = lock.moved(part.key == LABEL, rect, to - start, mods.shift, &snapping(mods));
                                 self.events.extend(run.commit(by).into_iter().map(|event| ArtboardEvent::Move {
                                     indices: indices.clone(),
                                     event,
