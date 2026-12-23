@@ -2335,3 +2335,42 @@ fn a_press_just_inside_a_large_handles_edge_grabs_it() {
     assert!(quad[2].x > RECT.x1 + 1.0 && quad[2].y > RECT.y1 + 1.0, "the corner moved with the drag: {quad:?}");
     assert_eq!(quad[0], Point::new(RECT.x0, RECT.y0), "the opposite corner stayed: {quad:?}");
 }
+
+/// A middle drag over an open box pans the canvas by the distance dragged, wherever on the box or beside it the press
+/// starts, and the box reports no edit, no apply and no discard.
+#[trial]
+fn a_middle_drag_over_the_box_pans_the_canvas_and_leaves_the_box() {
+    let centre = RECT.center();
+    for (place, at) in [
+        ("inside", Point::new(centre.x + 30.0, centre.y + 20.0)),
+        ("the reference point", centre),
+        ("a corner", Point::new(RECT.x1, RECT.y1)),
+        ("a side", Point::new(RECT.x1, centre.y + 25.0)),
+        ("outside", Point::new(RECT.x1 + 60.0, RECT.y1 + 40.0)),
+    ] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::NOTHING, centre, 1.0)));
+        let reported = Rc::new(Cell::new(0));
+        let (kept, count) = (Rc::clone(&view), Rc::clone(&reported));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = kept.get();
+            given.rect = ui.available_rect_before_wrap();
+            let shown = Canvas::new("Document")
+                .view(given)
+                .show(ui, |ui, body| TransformBox::new("Free Transform", Bind::given(BoxState::from_rect(RECT)), RECT, 0.0).show_at(ui, body.rect));
+            kept.set(shown.output.view.unwrap_or(given));
+            if let Some(output) = shown.inner {
+                count.set(count.get() + output.edit.events.iter().count() + usize::from(output.apply.is_some()) + usize::from(output.discard));
+            }
+        });
+        fixture.settle();
+        let (from, by) = (view.get().to_screen(at), by(40.0, 30.0));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+        for event in [pointer::moved(from), button(from, true), pointer::moved(from + by), button(from + by, false)] {
+            fixture.frame(vec![event]);
+        }
+        fixture.settle();
+        let panned = view.get().to_screen(at) - from;
+        assert!((panned - by).length() < 0.01, "{place}: the canvas follows the drag: {panned:?}");
+        assert_eq!(reported.get(), 0, "{place}: the box reports nothing");
+    }
+}
