@@ -149,11 +149,15 @@ impl TitleFace {
         TitleFace { common: Common::new(), lit, mnemonic }.label(label)
     }
 
-    fn spec<'a>(&self, label: &'a str, role: TypeRole) -> FaceSpec<'a> {
+    fn sample() -> Self {
+        TitleFace::new("Title", false, None)
+    }
+
+    fn spec<'s>(&self, label: &'s str, text: &'s TextLook) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: crate::buttons::Arrangement::Inline,
             label,
-            role: (role != TypeRole::Label).then_some(role),
+            text,
             lead: None,
             picture: None,
             trail: None,
@@ -163,10 +167,6 @@ impl TitleFace {
             chord: None,
             detail: None,
         }
-    }
-
-    fn sample() -> Self {
-        TitleFace::new("Title", false, None)
     }
 }
 
@@ -205,7 +205,7 @@ impl Component for TitleFace {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label, cx.style.text.role), cx.style.icon.side)
+        face::measure(cx, &self.spec(cx.resolved.label, &cx.style.text), cx.style.icon.side)
     }
 
     fn sense(&self) -> Sense {
@@ -217,8 +217,7 @@ impl Component for TitleFace {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let spec = self.spec(cx.resolved.label, cx.style.text.role);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+        face::paint(ui, cx, &cx.style.icon, &cx.style.face, &self.spec(cx.resolved.label, &cx.style.text), cx.content_rect);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {

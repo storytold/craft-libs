@@ -84,7 +84,7 @@ impl ButtonStyle {
     /// component that gives its buttons a height of its own makes room by it.
     pub(crate) fn grown_height(cx: &StyleCx<'_>) -> f32 {
         let height = |style: &ButtonStyle| {
-            let (padding, line) = (style.metrics.padding, cx.tokens.typography.get(style.text.role).line_height);
+            let (padding, line) = (style.metrics.padding, style.text.line_height(&cx.tokens.typography));
             (style.icon.side.max(line) + padding.top + padding.bottom).max(style.metrics.min_size.y)
         };
         let own = Button::style(cx, Button::new("").style_key());
@@ -416,13 +416,13 @@ impl<'a> Button<'a> {
         cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
     }
 
-    /// The face showing `label` as it is, with `chord` after it, in the role and inks of `style`.
+    /// The face showing `label` as it is, in the text look of `style`, with `chord` after it.
     fn face_of<'s>(&'s self, label: &'s str, style: &'s ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         let detail_wrap = if self.wrap_detail { Wrap::Wrap } else { Wrap::Line };
         FaceSpec {
             arrangement: self.arrangement,
             label,
-            role: Some(style.text.role),
+            text: &style.text,
             lead: self.icon.as_ref(),
             picture: self.picture.as_ref().map(|(aspect, _)| *aspect),
             trail: self.trailing_icon.as_ref(),
@@ -738,7 +738,7 @@ impl Component for Button<'_> {
         let chord = self.chord_text(cx.command.as_deref(), || (cx.env.os(), cx.words::<DisplayWords>()));
         let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         spec.mnemonic = self.shown_access_key(cx);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+        face::paint(ui, cx, &cx.style.icon, &cx.style.face, &spec, cx.content_rect);
         if cx.part_if_declared(SPINNER).is_some() {
             ui.face(SPINNER, Spinner::new().size(cx.resolved.size));
         }

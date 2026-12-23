@@ -139,12 +139,12 @@ impl<'a> ToggleButton<'a> {
         <ToggleButton as Props>::command(button, command)
     }
 
-    fn spec<'s>(&'s self, label: &'s str, style: &ToggleButtonStyle, on: bool) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, text: &'s TextLook, on: bool) -> FaceSpec<'s> {
         let lead = if on { self.on_icon.as_ref().or(self.icon.as_ref()) } else { self.icon.as_ref() };
         FaceSpec {
             arrangement: self.arrangement,
             label: if self.icon_only { "" } else { self.painted.as_ref().map_or(label, Label::as_str) },
-            role: Some(style.text.role),
+            text,
             lead,
             picture: None,
             trail: self.trailing_icon.as_ref(),
@@ -263,7 +263,7 @@ impl Component for ToggleButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure_spaced(cx, &self.spec(cx.resolved.label, cx.style, true), cx.style.icon.side, cx.style.face.gap(&cx.style.metrics))
+        face::measure_spaced(cx, &self.spec(cx.resolved.label, &cx.style.text, true), cx.style.icon.side, cx.style.face.gap(&cx.style.metrics))
     }
 
     fn sense(&self) -> Sense {
@@ -298,7 +298,7 @@ impl Component for ToggleButton<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let on = cx.value().copied().unwrap_or(false);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, cx.style, on), cx.content_rect);
+        face::paint(ui, cx, &cx.style.icon, &cx.style.face, &self.spec(cx.resolved.label, &cx.style.text, on), cx.content_rect);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ToggleButtonOutput {

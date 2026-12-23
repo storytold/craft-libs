@@ -10,6 +10,7 @@ use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PointerButton, PressPha
 use craft_theme::States;
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// The part a link in a sentence takes the pointer on, one per row the link's characters cover, and its `Link` node
@@ -50,6 +51,7 @@ struct Laid {
 /// One row of a link's sentence, as its access node reads it.
 #[derive(Clone, Debug)]
 struct LaidLine {
+    /// The row's text as written, whatever letter case it is painted in.
     text: String,
     /// Each character's start offset from the row's left edge, and its advance.
     positions: Vec<f32>,
@@ -100,6 +102,8 @@ pub struct Link {
     expanded: Option<bool>,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
+    /// The look of the text the link stands beside (`set_in`).
+    host: Option<TextLook>,
     laid: Laid,
 }
 
@@ -118,6 +122,7 @@ impl Link {
             popup: None,
             expanded: None,
             sentence: None,
+            host: None,
             laid: Laid::default(),
         }
         .label(label)
@@ -132,9 +137,29 @@ impl Link {
         self
     }
 
+    /// The link beside a host's text in `look`: in its role, with its letter case, weight and size on top of the link's
+    /// own. The colour stays the link's.
+    // design: allow[style/instance-setter](the look of the host's text, which the host's own style holds)
+    pub(crate) fn set_in(mut self, look: &TextLook) -> Self {
+        // design: allow[style/text-role](the role is the style key, and `text_look` takes the rest)
+        self.role = look.role;
+        self.host = Some(look.clone());
+        self
+    }
+
+    /// The look the link shows in: the style's, with what the host's adds.
+    fn text_look<'s>(&self, style: &'s LinkStyle) -> Cow<'s, TextLook> {
+        self.host.as_ref().map_or(Cow::Borrowed(&style.text), |host| Cow::Owned(style.text.set_in(host)))
+    }
+
     /// The sentence's text before and after the link in the env's words.
     fn around(&self, resolve: impl Fn(&Label) -> Label) -> Option<(Label, Label)> {
         self.sentence.as_ref().map(|(before, after)| (resolve(before), resolve(after)))
+    }
+
+    /// How the run fits its room. A sentence wraps: its rows are read back as written, so none of it is cut.
+    fn fit(&self) -> Wrap {
+        if self.sentence.is_some() { Wrap::Wrap } else { self.wrap }
     }
 
     /// The run: the link span alone, underlined unless `style` says not, or the paragraph `before` + link + `after`
@@ -143,12 +168,57 @@ impl Link {
         let link = Span::new(label).link();
         let link = if style.underline || self.sentence.is_some() { link.underline() } else { link };
         let spans = [Span::new(before), link, Span::new(after)];
-        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(style.text.role).wrap(self.wrap)
+        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).look(&self.text_look(style)).wrap(self.fit())
     }
 
     /// Whether the link was activated this pass: on the node, or on one of its parts in a sentence.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.activation().is_some() || (0..self.laid.rows).any(|row| cx.part_activated(LINK.at(row)).is_some())
+    }
+}
+
+/// Reads the painted rows of a sentence back as it is written: the text look can set capitals, and one character can
+/// take several ("ß" is painted "SS").
+struct Written<'l, I> {
+    look: &'l TextLook,
+    text: I,
+    /// The painted characters the last one read still takes.
+    more: usize,
+}
+
+impl<'l, I: Iterator<Item = char>> Written<'l, I> {
+    fn new(look: &'l TextLook, text: I) -> Self {
+        Written { look, text, more: 0 }
+    }
+
+    /// The characters of the next row, whose `painted` characters come with their start and advance: the text as
+    /// written, and each character's start and advance over all it is painted as.
+    fn row(&mut self, painted: impl Iterator<Item = (char, (f32, f32))>) -> (String, Vec<f32>, Vec<f32>) {
+        let (mut text, mut starts, mut widths) = (String::new(), Vec::<f32>::new(), Vec::<f32>::new());
+        for (glyph, (start, width)) in painted {
+            if self.more > 0 {
+                self.more -= 1;
+                if let (Some(first), Some(whole)) = (starts.last_mut(), widths.last_mut()) {
+                    *first = first.min(start);
+                    *whole += width;
+                }
+                continue;
+            }
+            // A glyph that stands for no character of the text (an ellipsis) stays as painted.
+            let mut shown = glyph;
+            if let Some(c) = self.text.next() {
+                let mut buffer = [0; 4];
+                let cased = self.look.cased(c.encode_utf8(&mut buffer));
+                if cased.starts_with(glyph) {
+                    shown = c;
+                    self.more = cased.chars().count().saturating_sub(1);
+                }
+            }
+            text.push(shown);
+            starts.push(start);
+            widths.push(width);
+        }
+        (text, starts, widths)
     }
 }
 
@@ -202,7 +272,7 @@ impl Component for Link {
     }
 
     fn cut_first(&self) -> bool {
-        matches!(self.wrap, Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
+        matches!(self.fit(), Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -225,15 +295,20 @@ impl Component for Link {
         let Some((before, label)) = around.as_ref().map(|(before, _)| (before.as_str(), cx.resolved.label)) else { return };
         let run = self.run(cx.style, label, stretches(&around));
         let layout = cx.layout_at(&run, cx.content_rect.width());
-        let from = before.chars().count();
-        let chars = from..from + label.chars().count();
+        // A line break has no glyph in any row.
+        let glyphs = |text: &str| text.chars().filter(|c| *c != '\n').count();
+        let from = glyphs(before);
+        let chars = from..from + glyphs(label);
+        let (_, after) = stretches(&around);
+        let look = self.text_look(cx.style);
+        let mut written = Written::new(&look, [before, label, after].into_iter().flat_map(str::chars).filter(|c| *c != '\n'));
         let origin = origin(cx.content_rect, &cx.flow, &layout).to_vec2();
         let mut lines = Vec::new();
         let mut first = 0;
-        for (text, row, runs) in layout.row_lines() {
-            let count = text.chars().count();
-            let positions: Vec<f32> = runs.iter().flat_map(|run| run.positions.iter().copied()).collect();
-            let widths: Vec<f32> = runs.iter().flat_map(|run| run.widths.iter().copied()).collect();
+        for (painted, row, runs) in layout.row_lines() {
+            let places = runs.iter().flat_map(|run| run.positions.iter().copied().zip(run.widths.iter().copied()));
+            let (text, positions, widths) = written.row(painted.chars().zip(places));
+            let count = positions.len();
             let (start, end) = (chars.start.max(first), chars.end.min(first + count));
             let covered = positions.iter().zip(&widths).skip(start.saturating_sub(first)).take(end.saturating_sub(start));
             let (left, right) = covered.fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), (at, width)| (left.min(*at), right.max(at + width)));
