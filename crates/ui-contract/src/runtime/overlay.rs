@@ -203,6 +203,8 @@ pub struct OpenEntry {
     /// A popup that stands among the floating windows (`Overlay::among_windows`, a dock column's flyout): left to
     /// egui's area order with them, so the last of them opened or pressed is on top.
     pub(crate) among_windows: bool,
+    /// The layer can also show in a window above the palettes (`windows::lift_layer`).
+    pub(crate) liftable: bool,
 }
 
 /// A replay moves the entry's screen rects with its record; the rest stays.
@@ -259,6 +261,7 @@ impl OpenEntry {
             place: None,
             dialog: None,
             among_windows: false,
+            liftable: false,
         }
     }
 
@@ -563,14 +566,41 @@ pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
     })
 }
 
-/// The popups and modals the running pass has shown, for the end of the pass: whether a modal is among them, and the id
-/// and screen rect of each popup.
-pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<(Id, Rect)>) {
+/// The modals and popups a pass has shown, each with its id and screen rect.
+pub(crate) struct ModalsAndPopups {
+    /// A modal that can show in no window above the palettes has no rect.
+    pub modals: Vec<(Id, Option<Rect>)>,
+    pub popups: Vec<(Id, Rect)>,
+}
+
+/// The modals and popups the running pass has shown, for the end of the pass.
+pub(crate) fn modals_and_popups(ctx: &Context) -> ModalsAndPopups {
     with_pass(ctx, |pass| {
         let live = || pass.current.iter().filter(|entry| !entry.exiting);
-        let modal = live().any(|entry| entry.rank.is_modal());
-        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect)).collect())
+        let modals = live().filter(|entry| entry.rank.is_modal()).map(|entry| (entry.id, entry.liftable.then_some(entry.rect)));
+        let popups = live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect));
+        ModalsAndPopups { modals: modals.collect(), popups: popups.collect() }
     })
+}
+
+/// The parts of the layers over the running viewport's modals that those modals do not cover, with the layers' ids, for
+/// the end of the pass. Only layers that show in no window above the palettes count: a floating layer or a toast.
+pub(crate) fn beside_modals(ctx: &Context) -> Vec<(Id, Rect)> {
+    let layers: Vec<(Id, Rect)> = with_pass(ctx, |pass| {
+        let inline = pass.current.iter().filter(|entry| !entry.exiting && !entry.window && !entry.liftable && !entry.rank.is_modal());
+        inline.map(|entry| (entry.id, entry.rect)).collect()
+    });
+    let mut parts = Vec::new();
+    for (id, rect) in layers {
+        let below = modals_below(ctx, id);
+        if below.is_empty() {
+            continue;
+        }
+        let covers: Vec<Rect> =
+            with_pass(ctx, |pass| pass.current.iter().filter(|entry| below.contains(&entry.id)).map(|entry| entry.rect).collect());
+        parts.extend(areas::parts_outside(rect, &covers).into_iter().map(|part| (id, part)));
+    }
+    parts
 }
 
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
@@ -1295,7 +1325,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let pressed = pointer_frame.press.map(|press| press.origin);
     let primary_held = pointer_frame.buttons.contains(craft_behavior::Buttons::PRIMARY);
     let now = pass::root_frame_nr(ctx);
-    let (order, lifted, floats, asked) = with_persist(ctx, viewport, |persist| {
+    let (order, lifted, floats, asked, modal_changed) = with_persist(ctx, viewport, |persist| {
         let carried = std::mem::take(&mut persist.raise_again);
         let carried_count = carried.len();
         let raise: Vec<Id> = carried.into_iter().chain(raise).collect();
@@ -1397,8 +1427,11 @@ pub(crate) fn end_pass(ctx: &Context) {
             }
         }
         let top = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
-        persist.modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
-        persist.top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
+        let modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
+        let top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
+        let frame_changed = std::mem::replace(&mut persist.modal, modal) != modal;
+        let modal_changed = frame_changed || persist.top_modal.map(|entry| entry.id) != top_modal.map(|entry| entry.id);
+        persist.top_modal = top_modal;
         persist.modals = current
             .iter()
             .filter(|entry| entry.blocks_window() && !entry.exiting)
@@ -1427,8 +1460,12 @@ pub(crate) fn end_pass(ctx: &Context) {
         persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {
             members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
         });
-        (order, lifted, floats, asked)
+        (order, lifted, floats, asked, modal_changed)
     });
+    // Palettes drawn earlier in the frame read the previous modal state of this window.
+    if modal_changed {
+        crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+    }
     // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the
     // raise order, a raise carried from the last pass and a raise asked in this one cannot go up together: the carried
     // one would stay above the newer one. Only this pass's raises go up then, and `held_back` asks every raise again in
@@ -1552,6 +1589,29 @@ pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
     })
 }
 
+/// The modal layers over the whole running viewport that stand below the layer `layer` there, as of the last pass. A
+/// layer that first shows in this pass stands above them all.
+pub(crate) fn modals_below(ctx: &Context, layer: Id) -> Vec<Id> {
+    let viewport = pass::current_viewport(ctx);
+    let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
+    let at = |id: Id| stack.iter().position(|shown| *shown == id);
+    let ceiling = at(layer).unwrap_or(stack.len());
+    with_pass(ctx, |pass| {
+        let below =
+            |entry: &&OpenEntry| entry.blocks_window() && !entry.exiting && entry.id != layer && at(entry.id).is_some_and(|shown| shown < ceiling);
+        pass.last.iter().filter(below).map(|entry| entry.id).collect()
+    })
+}
+
+/// Whether a popup layer in the running viewport is below a framework modal or first showed in an earlier root frame
+/// than the app-reported modal in that viewport.
+pub(crate) fn popup_under_modal(ctx: &Context, layer: Id) -> bool {
+    modal_above(ctx, layer)
+        || crate::runtime::frame::app_modal(ctx).is_some_and(|(viewport, since)| {
+            viewport == pass::current_viewport(ctx) && appeared_at(ctx, layer).is_some_and(|(opened, _)| opened < since)
+        })
+}
+
 /// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last
 /// finished pass (`Persist::modal`), or the app's own egui modal (`FrameInput::app_modal`), which blocks the app's other
 /// windows as a modal layer does. With both, the one that opened later is the window's top modal.
@@ -1569,17 +1629,18 @@ fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (V
     })
 }
 
-/// The viewport whose modal blocks `viewport`: of the other viewports whose top modal opened in a later frame than
-/// `viewport`'s own (any, when it has none), the one that opened last, the window a blocked press raises.
+/// The window a blocked press raises: the viewport outside `viewport`'s modal family with the latest modal, if it
+/// opened in a later frame than every modal in the family.
 pub(crate) fn modal_viewport(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
-    let own = modal_viewports(ctx).find(|(shown, _)| *shown == viewport).map(|(_, opened)| opened);
+    let family = crate::runtime::windows::modal_family(ctx, viewport);
+    let own = modal_viewports(ctx).filter(|(shown, _)| family.contains(shown)).map(|(_, opened)| opened).max();
     modal_viewports(ctx)
-        .filter(|(other, opened)| *other != viewport && own.is_none_or(|own| *opened > own))
+        .filter(|(other, opened)| !family.contains(other) && own.is_none_or(|own| *opened > own))
         .max_by_key(|(_, opened)| *opened)
         .map(|(other, _)| other)
 }
 
-/// The viewport at the top of the modal stack (`modal_viewports`): the window that blocks the app's other windows.
+/// The window of the app's top modal. See [`modal_viewport`] for which modal blocks a given window.
 pub(crate) fn app_modal_viewport(ctx: &Context) -> Option<ViewportId> {
     app_modal_among(ctx, pass::live_viewports(ctx))
 }
@@ -1587,7 +1648,12 @@ pub(crate) fn app_modal_viewport(ctx: &Context) -> Option<ViewportId> {
 /// [`app_modal_viewport`] among the viewports `open`, for the end of a root pass: the live ones leave out a window that
 /// opened in the frame and hold one that closed in it.
 pub(crate) fn app_modal_among(ctx: &Context, open: Vec<ViewportId>) -> Option<ViewportId> {
-    modals_among(ctx, open).max_by_key(|(_, opened)| *opened).map(|(viewport, _)| viewport)
+    app_modal_with_opened_among(ctx, open).map(|(viewport, _)| viewport)
+}
+
+/// The top modal's window and opened frame among the viewports `open`.
+pub(crate) fn app_modal_with_opened_among(ctx: &Context, open: Vec<ViewportId>) -> Option<(ViewportId, u64)> {
+    modals_among(ctx, open).max_by_key(|(_, opened)| *opened)
 }
 
 /// Whether a layer of key class `class` that is not fading out was shown last frame and the screen point `at` lies in

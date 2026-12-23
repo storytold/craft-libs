@@ -25,6 +25,8 @@ const MAX_ENTRIES: usize = 200_000;
 const MAX_SCAN_READ: u64 = 256 << 20;
 /// The largest font file loaded.
 const MAX_LOAD: u64 = 512 << 20;
+/// The most bytes read of the font store's manifest; a larger one, cut off, doesn't parse and lists nothing.
+const MAX_STORE_MANIFEST: u64 = 16 << 20;
 /// The most font files a change check compares one by one ([`Catalog::installed_fonts_changed`]). Files in the app's
 /// folders and the font store come first.
 const MAX_STAMPED_FILES: usize = 8192;
@@ -185,12 +187,13 @@ struct Index {
 impl Index {
     /// Added faces first: a document's or the app's own face wins over an installed face of the
     /// same family and style. Among scanned duplicates the font store's face wins, so a store
-    /// font copied into the OS font folder stays the store's wherever the folders sort, then a
-    /// face the platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
+    /// font copied into the OS font folder stays the store's wherever the folders sort, then a file
+    /// the store's manifest lists wins over an earlier build left beside it, then a face the
+    /// platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
     fn build(added: &[Face], scanned: &[Face]) -> Self {
         let all: Vec<&Face> = added.iter().chain(scanned).collect();
         // How a scanned face ranks among its versions: lower wins.
-        let rank = |f: &Face| (f.info.source != Source::Store, f.info.hidden);
+        let rank = |f: &Face| (f.info.source != Source::Store, f.unlisted, f.info.hidden);
         // The positions in `all` of each face's versions, the listed one first.
         let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
         for (i, f) in all.iter().enumerate() {
@@ -1707,10 +1710,21 @@ impl Catalog {
         // By path as well as by source: an app folder inside a system folder walked first has its files found as system
         // files.
         walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
+        let mut store_confined = false;
         for (root, source) in &roots {
             let held = *source == Source::App && held_app_dirs.contains(root);
-            walk.dir(root, *source, 0, Found { named: false, held, in_store: *source == Source::Store });
+            let in_store = *source == Source::Store;
+            let confined = walk.dir(root, *source, 0, Found { named: false, held, in_store });
+            store_confined |= in_store && confined;
         }
+        #[cfg(test)]
+        crate::confined::walked();
+        // After the store's folders were stamped: writing the manifest later changes the store's folder. A store that was
+        // confined during the walk stays so here: its path can lead elsewhere since.
+        let listed = font_store_dir(&self.env).and_then(|dir| {
+            let confinement = walk.confinement.as_ref().filter(|confinement| store_confined || confinement.holds_dir(&dir));
+            store_manifest_files(&dir, confinement)
+        });
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
@@ -1729,13 +1743,11 @@ impl Catalog {
 
         let mut files = HashMap::new();
         let mut read = false;
-        // A cached file whose faces became hidden or listed.
+        // A cached file whose faces became hidden or listed, by the platform or the store's manifest.
         let mut relisted = false;
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
-        #[cfg(test)]
-        crate::confined::walked();
         for WalkedFile { path, key, source, first, confined } in walked {
             let confinement = walk.confinement.as_ref().filter(|_| confined);
             let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -1744,6 +1756,7 @@ impl Catalog {
                 continue;
             }
             let hidden = hide_unnamed && source == Source::System && !walk.is_named(&key);
+            let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
             let stamp = FileStamp::of(&meta);
             let (len, mtime) = (stamp.len, stamp.modified);
             let cached = state.files.remove(&path).filter(|c| {
@@ -1756,7 +1769,7 @@ impl Catalog {
             read |= cached.is_none();
             let mut faces = match cached {
                 Some(c) => {
-                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
+                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
                     c.faces
                 }
                 None if walk.explicitly_named_files.contains(&key) || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
@@ -1775,6 +1788,7 @@ impl Catalog {
                 f.info.source = source;
                 f.info.hidden = hidden;
                 f.info.found_in = FoundIn(confinement.cloned());
+                f.unlisted = unlisted;
             }
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
@@ -1804,6 +1818,24 @@ impl Catalog {
         self.pending.store(false, Ordering::Release);
         self.scans.fetch_add(1, Ordering::Release);
     }
+}
+
+/// The font files that `manifest.json` in the font store `dir` lists; `None` when there is none to read. A store in a
+/// confined folder passes its `confinement`: a manifest that is a link out of the confined folders is not read.
+fn store_manifest_files(dir: &Path, confinement: Option<&Confinement>) -> Option<HashSet<PathBuf>> {
+    use std::io::Read as _;
+    let file = open_font(&dir.join("manifest.json"), confinement).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_MANIFEST).read_to_end(&mut bytes).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let mut files = HashSet::new();
+    for family in manifest.get("families")?.as_array()? {
+        let folder = dir.join(family.get("dir")?.as_str()?);
+        for file in family.get("files")?.as_array()? {
+            files.insert(folder.join(file.get("name")?.as_str()?));
+        }
+    }
+    Some(files)
 }
 
 /// Stops a [`Catalog::watch`] when dropped.
@@ -1911,16 +1943,17 @@ impl Walk {
     /// found in it counts as named, a link's target outside the folder included, and a folder the walk of the font
     /// folders already listed is listed again to mark its files. With [`Found::in_store`] the folder is recorded as one of
     /// the store's. A folder inside the store that another walk listed first is listed again to record the folders in it;
-    /// one outside the store is not.
-    pub(crate) fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) {
+    /// one outside the store is not. Tells whether `dir` is a confined folder or in one.
+    pub(crate) fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) -> bool {
         let Found { named, in_store, .. } = found;
         // Another program can create the store during the walk.
         if self.store_key.is_none() {
             self.store_key = self.store.as_ref().and_then(|store| std::fs::canonicalize(store).ok()).map(|real| self.key_of(&real));
         }
         let real = real_path(dir);
+        let confined = self.confined(&real);
         // A link out of the confined folders, or a confined folder that a link has replaced.
-        if !self.confined(&real) && (found.held || self.given(dir)) {
+        if !confined && (found.held || self.given(dir)) {
             // An app folder or the font store is stamped, so a change check sees it come back.
             if depth == 0 {
                 let stamp = (dir.to_path_buf(), modified(dir));
@@ -1929,7 +1962,7 @@ impl Walk {
                 }
                 self.dirs.push(stamp);
             }
-            return;
+            return true;
         }
         let key = self.key_of(&real);
         let is_store = self.store_key.as_ref() == Some(&key);
@@ -1938,7 +1971,7 @@ impl Walk {
         let newly_in_store = in_store && (new || inside_store) && self.seen_store_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
         if !new && !newly_named && !newly_in_store {
-            return;
+            return confined;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
         let stamp = (dir.to_path_buf(), modified(dir));
@@ -1948,7 +1981,7 @@ impl Walk {
         if new {
             self.dirs.push(stamp);
         }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else { return confined };
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
         for e in entries.flatten() {
             // Listing a folder again counts nothing more toward the limit.
@@ -1978,6 +2011,7 @@ impl Walk {
                 self.file(path, source, false, found);
             }
         }
+        confined
     }
 
     /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; [`Found::named`] is

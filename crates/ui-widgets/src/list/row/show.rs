@@ -676,7 +676,7 @@ impl Component for ListRow<'_> {
         }
         let style = cx.style;
         let sizes = &style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         self.paint_status_tone(ui, cx);
         if self.rule_head {
@@ -912,7 +912,7 @@ impl ListRow<'_> {
 
     /// Paints the lead column in its slot: its lines placed as its `LeadAlign` says, or the lead picture.
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         let body = self.lead_body(rect, &cx.style.sizes);
         let gap_row = cx.style.sizes.gap_row;
