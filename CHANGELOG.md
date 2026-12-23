@@ -233,6 +233,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
   the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
 
+### craft-behavior, craft-imaging: a Fixed Ratio marquee keeps its ratio at the canvas edge
+
+- `MarqueeTool` holds a Fixed Ratio rectangle inside the document at its ratio, also for a press outside it. Its box used
+  to run past the edge, where the app's selection cut it to another ratio. The outline of the drag is the committed box.
+  A drag that the document's edge leaves with no area, as one beside the document, deselects with New or Intersect and
+  reports nothing with Add or Subtract; a drag inside the document that its ratio leaves with no area (along one axis)
+  selects the pixel under the press, as before.
+- `MarqueeGesture::size_to_inside` is `size_to` for a document that covers a given rectangle.
+
 ### craft-font-marks: the user's font library data, read only
 
 - New crate, `craft`'s `font-marks` feature. `LibraryReader` reads the collections, tags, favorites, library folders and
