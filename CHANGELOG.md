@@ -28,6 +28,7 @@ Each is off, or as before, unless the app sets it.
 - `type_ahead(true)` and `select_all(true)`: with the rows focused, typed letters move to a layer and Cmd/Ctrl+A selects
   every shown one.
 - `LayersOutput::list` and `list_rect`: the rows' list, for a focus request, and where it shows.
+- `thumbnail_size`: the size of the rows' thumbnails, or none, for an app without Panel Options.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 

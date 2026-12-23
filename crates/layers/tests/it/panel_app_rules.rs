@@ -395,3 +395,14 @@ fn typed_letters_find_a_row_only_where_the_panel_takes_them() {
         assert_eq!(found, on);
     }
 }
+
+/// The panel's own thumbnail size wins over the settings: at `None` the rows are as low as without thumbnails.
+#[trial]
+fn the_panels_thumbnail_size_wins_over_the_settings() {
+    let height = |size: Option<ThumbSize>| {
+        let (fixture, _) = rig(groups().0, move |panel| if let Some(size) = size { panel.thumbnail_size(size) } else { panel });
+        fixture.by_label("a").expect("the row has a node").rect.height()
+    };
+    assert!(height(Some(ThumbSize::None)) < height(None));
+    assert!(height(Some(ThumbSize::Large)) > height(None));
+}
