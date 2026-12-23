@@ -7,12 +7,13 @@ use craft_keymap::editor::{self, ClickRecorded, DOUBLE_PRESS, EditSession, Recor
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, Overrides, ParseError, Platform, Policy, Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, Mods, Overrides, ParseError, Platform, Policy, Scope,
+    Trigger,
 };
 use craft_ui::primitives::ChordText;
 use craft_ui::runtime::pointer::RecordedClick;
 
-use super::keyboard::KeyboardState;
+use super::keyboard::{KeyboardState, Mod};
 use super::page::{BindingEdit, ShortcutEdit};
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
@@ -369,6 +370,8 @@ pub struct DialogState {
     pub(crate) match_case: bool,
     /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
     pub(crate) query_by_key: bool,
+    /// The modifier toggles that are on ([`Options::modifier_filter`]).
+    pub(crate) mods: Mods,
     pub(crate) collapsed: BTreeSet<String>,
     /// The menus of an entry listed as a tree ([`Area::tree`](super::Area::tree)) opened while no search is typed: they
     /// start closed. With a search typed every menu over a hit shows open, and `collapsed` holds the ones closed.
@@ -447,6 +450,7 @@ impl DialogState {
             query: String::new(),
             match_case: false,
             query_by_key: false,
+            mods: Mods::NONE,
             collapsed: BTreeSet::new(),
             tree_open: BTreeSet::new(),
             toggled: None,
@@ -622,6 +626,7 @@ impl DialogState {
             match_case: self.match_case && env.options.match_case && !self.query_by_key,
             area: &self.area,
             filter: self.filter,
+            mods: if env.options.modifier_filter { self.mods } else { Mods::NONE },
             collapsed: &self.collapsed,
             opened: &self.tree_open,
         };
@@ -651,6 +656,17 @@ impl DialogState {
         self.filter = filter;
     }
 
+    /// Turns a modifier of the filter ([`Options::modifier_filter`]) on or off. A cell being recorded into is left, as by
+    /// a press on the toggle: an accessibility click leaves the focus in the cell, whose row this can take away.
+    pub(crate) fn toggle_modifier(&mut self, env: &mut Env, modifier: Mod) {
+        let in_cell = |r: &Recording| matches!(r.target, Target::Cell { .. } | Target::HoldCell { .. } | Target::ClickCell { .. });
+        if self.recording.as_ref().is_some_and(in_cell) {
+            self.stop_pending_recording(env);
+            self.stop_recording();
+        }
+        modifier.flip(&mut self.mods);
+    }
+
     pub(crate) fn set_query(&mut self, query: String) {
         self.query = query;
         self.query_by_key = false;
@@ -671,7 +687,7 @@ impl DialogState {
     }
 
     /// Selects a command and shows its row: area All (or, when Show does not list All, the first listed area that holds
-    /// the row), no search, no filter.
+    /// the row), no search, no filter, no modifier picked.
     pub(crate) fn go_to(&mut self, env: &Env, command: &CommandRef) {
         self.select_row(command);
         self.keys_pick = None;
@@ -679,6 +695,7 @@ impl DialogState {
         self.query.clear();
         self.query_by_key = false;
         self.filter = Filter::All;
+        self.mods = Mods::NONE;
         self.collapsed.clear();
         self.open_menus_over(env, command);
         self.reveal = true;

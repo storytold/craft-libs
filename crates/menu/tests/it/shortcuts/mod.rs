@@ -6,6 +6,7 @@ pub(crate) mod hosted;
 pub(crate) mod import_offer;
 pub(crate) mod keyboard;
 pub(crate) mod lists;
+pub(crate) mod modifier_filter;
 pub(crate) mod page;
 pub(crate) mod pending;
 pub(crate) mod recorder;

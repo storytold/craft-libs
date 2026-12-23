@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use craft_i18n::Folder;
-use craft_keymap::chord::{Platform, Trigger};
+use craft_keymap::chord::{Mods, Platform, Trigger};
 use craft_keymap::command::CommandRef;
 use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
@@ -209,6 +209,8 @@ pub(crate) struct View<'a> {
     pub match_case: bool,
     pub area: &'a AreaId,
     pub filter: Filter,
+    /// The modifiers one shortcut of a listed command uses, all of them ([`Options::modifier_filter`]).
+    pub mods: Mods,
     pub collapsed: &'a BTreeSet<String>,
     /// The menus of a tree ([`Area::tree`]) opened while no search is typed; they start closed.
     pub opened: &'a BTreeSet<String>,
@@ -221,6 +223,7 @@ struct Key {
     folder: Folder,
     area: AreaId,
     filter: Filter,
+    mods: Mods,
     collapsed: BTreeSet<String>,
     opened: BTreeSet<String>,
     overrides: Overrides,
@@ -278,6 +281,7 @@ impl RowCache {
                 && k.folder == text.folder()
                 && k.area == *view.area
                 && k.filter == view.filter
+                && k.mods == view.mods
                 && k.collapsed == *view.collapsed
                 && k.opened == *view.opened
                 && k.platform == keymap.platform()
@@ -296,6 +300,7 @@ impl RowCache {
                 folder: text.folder(),
                 area: view.area.clone(),
                 filter: view.filter,
+                mods: view.mods,
                 collapsed: view.collapsed.clone(),
                 opened: view.opened.clone(),
                 overrides: keymap.overrides().clone(),
@@ -516,6 +521,12 @@ impl Query {
     }
 }
 
+/// Whether `trigger` uses every modifier in `mods`, as `platform` sees them.
+fn uses(trigger: &Trigger, mods: Mods, platform: Platform) -> bool {
+    let (held, asked) = (trigger.mods().effective(platform), mods.effective(platform));
+    [(asked.cmd, held.cmd), (asked.ctrl, held.ctrl), (asked.alt, held.alt), (asked.shift, held.shift)].into_iter().all(|(asked, held)| held || !asked)
+}
+
 /// Count non-held triggers within tool groups to mark keys that cycle.
 fn tool_key_counts<'a>(keymap: &Keymap, catalog: &'a [CommandDef], bindings: &[Vec<Binding>]) -> HashMap<(Option<&'a str>, Trigger), usize> {
     let platform = keymap.platform();
@@ -595,7 +606,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             Filter::Changed => changed,
             Filter::Conflicts => conflict,
         };
-        if !keep {
+        if !keep || !(view.mods.is_none() || list.iter().any(|x| uses(&x.trigger, view.mods, platform))) {
             continue;
         }
         let (mut rank, mut header, depth) = group(view.area, b, submenus, text, keymap.scopes());
@@ -667,7 +678,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             tree.insert(&menus, row);
         }
         tree.order(own.map_or(&[], |area| area.tree_order));
-        tree.emit(&mut built, &mut Vec::new(), text, view, !query.is_empty(), key_rows);
+        // The modifiers look for shortcuts as a search does: the menus over what they find show open.
+        let searching = !query.is_empty() || !view.mods.is_none();
+        tree.emit(&mut built, &mut Vec::new(), text, view, searching, key_rows);
         return built;
     }
     groups.sort_by_key(|(rank, _, _)| *rank);
@@ -807,6 +820,11 @@ fn build_fixed(keymap: &Keymap, options: &Options, text: &Say, view: &View, quer
                     || query.trigger.is_some_and(|t| f.chord.is_some_and(|c| c.effective(platform) == t))
             })
         {
+            continue;
+        }
+        // A row without a trigger of its own counts by its keys where they spell one.
+        let trigger = || f.chord.or_else(|| Trigger::parse(&f.keys).ok());
+        if !view.mods.is_none() && !trigger().is_some_and(|t| uses(&t, view.mods, platform)) {
             continue;
         }
         let now_used_by = f.chord.and_then(|c| {

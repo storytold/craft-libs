@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: the Keyboard Shortcuts dialog can filter by modifier key
+
+- `Options::modifier_filter`, off by default, adds a toggle for each modifier key beside Filter: Command, Control, Option
+  and Shift for a macOS keymap, Ctrl, Alt and Shift for the others. With some on, the table lists only the commands with
+  one shortcut that uses all of them, a hold or mouse shortcut too, among those Show, Filter and Search leave. The
+  toggles' keys for automation are `<dialog key>.modifier.cmd`, `.ctrl` (macOS), `.alt` and `.shift`.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast

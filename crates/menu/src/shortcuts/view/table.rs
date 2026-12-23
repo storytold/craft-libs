@@ -915,7 +915,8 @@ pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state
     let source = Lines(&built.lines, row_env.measure_revision(built.revision));
     // A key the selected command gains or loses with a line per shortcut moves the lines after it, which the rows'
     // positions in the stamp catch: the lead starts over from the selection.
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), row_keys(&built.lines));
+    let filter = format!("{:?} {:?}", state.filter, state.mods);
+    let stamp = stamp_of(&state.area, &state.query, &filter, row_keys(&built.lines));
     // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
     let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let mut table = ShortcutTable::new(words.commands.clone(), columns, &built.lines)
