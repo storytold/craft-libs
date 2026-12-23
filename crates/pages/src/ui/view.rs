@@ -90,8 +90,10 @@ pub struct PageViewState {
     pub continuous: bool,
     /// Two-page spreads start with the first page alone.
     pub cover: bool,
-    /// Two-page spreads place the earlier page of each pair on the right (right-to-left reading
-    /// order, PdfCraft's #2339). A page left alone keeps the right slot, as the cover does.
+    /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads place the earlier
+    /// page of each pair on the right, and a page left alone keeps the right slot, as the cover
+    /// does (PdfCraft's #2339). The view lays out with this value, not the `rtl` of the options
+    /// it is given, as it does for `display`, `cover` and `continuous`.
     pub rtl: bool,
     /// Separate pages with a gap and shadow; off joins adjacent page edges.
     pub page_gaps: bool,
@@ -1922,6 +1924,7 @@ impl LayoutKey {
         self.options.display != state.display
             || self.options.continuous != state.continuous
             || self.options.cover != state.cover
+            || self.options.rtl != state.rtl
             || self.fit != state.fit
             || self.rotation != state.rotation
     }

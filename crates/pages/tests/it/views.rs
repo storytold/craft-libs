@@ -1827,6 +1827,43 @@ fn reselecting_the_display_moves_nothing_and_a_change_keeps_the_current_page() {
 }
 
 #[trial]
+fn flipping_the_spread_order_keeps_the_current_page_like_the_cover() {
+    // The right-to-left order keeps the rows of a spread, so only the reposition brings the view to the current
+    // page's top: a view left mid-page shows that the flip was not taken as a change of display.
+    type Change = (&'static str, fn(&mut PageViewState));
+    let changes: [Change; 2] = [("cover", |s| s.cover = !s.cover), ("right-to-left order", |s| s.rtl = !s.rtl)];
+    for (what, change) in changes {
+        let mut view = rig(
+            8,
+            state_with(|s| {
+                s.display = PageDisplay::TwoUp;
+                s.fit = Fit::Width;
+            }),
+        );
+        let fifth = view.out.borrow().rects[4];
+        view.state.borrow_mut().offset.1 = fifth.y0 + 0.3 * fifth.height();
+        view.fixture.idle(2);
+        let current = view.state.borrow().current;
+
+        let mut reference = rig(8, view.state.borrow().clone());
+        {
+            let mut state = reference.state.borrow_mut();
+            change(&mut state);
+            state.go_to(current);
+        }
+        reference.fixture.idle(2);
+        change(&mut view.state.borrow_mut());
+        view.fixture.idle(2);
+        let (got, want) = (view.state.borrow().offset, reference.state.borrow().offset);
+        assert!(
+            (got.0 - want.0).abs() < 1.0 && (got.1 - want.1).abs() < 1.0,
+            "a new {what} keeps the current page in view, as a go-to to it: {got:?} against {want:?}"
+        );
+        assert_eq!(view.state.borrow().current, current, "a new {what} keeps the current page");
+    }
+}
+
+#[trial]
 fn a_go_to_rect_fits_and_centres_the_rect_and_a_written_zoom_is_brought_into_range() {
     let Rig { mut fixture, state, out, .. } = rig(5, PageViewState::default());
     let rect = kurbo::Rect::new(100.0, 200.0, 300.0, 300.0);
