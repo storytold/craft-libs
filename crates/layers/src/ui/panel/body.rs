@@ -84,8 +84,9 @@ pub(super) fn show_body<T: LayerTree>(
         .tree(true)
         .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
-        // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
-        .select_all(false)
+        // Off, Cmd/Ctrl+A with the rows focused is the app's Select All (pixels), and letters are its keys.
+        .select_all(cx.select_all)
+        .type_ahead(cx.type_ahead)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
         .drag_scope(cx.drag_scope)
