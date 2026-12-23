@@ -137,17 +137,30 @@ impl<'a> FaceOutlines<'a> {
         self.count(glyph)
     }
 
+    /// Whether the font's glyphs are drawn with their instructions but `glyph` is not, because it has more parts or
+    /// more [program points](Self::program_points) than [`Self::draw`] allows. A glyph with too many parts counts only
+    /// when it has instructions itself or in the parts read up to the limit.
+    pub fn is_over_limit(&self, glyph: GlyphId) -> bool {
+        self.interpreter(&self.font.outline_glyphs()).is_some() && self.walk(glyph).is_some_and(|walk| walk.over_limit && walk.has_program)
+    }
+
     /// The program points of `glyph`; `None` when it is over a limit.
     fn count(&self, glyph: GlyphId) -> Option<usize> {
+        self.walk(glyph).filter(|walk| !walk.over_limit).map(|walk| walk.program_points)
+    }
+
+    fn walk(&self, glyph: GlyphId) -> Option<Walk<'a>> {
         let mut walk = Walk {
             loca: self.font.loca(None).ok()?,
             glyf: self.font.glyf().ok()?,
             each_program: PROGRAM_POINTS + usize::from(self.font.maxp().ok()?.max_twilight_points().unwrap_or_default()),
             parts: 0,
             program_points: 0,
+            has_program: false,
+            over_limit: false,
         };
-        walk.visit(glyph)?;
-        Some(walk.program_points)
+        walk.over_limit = walk.visit(glyph).is_none();
+        Some(walk)
     }
 }
 
@@ -159,6 +172,10 @@ struct Walk<'a> {
     each_program: usize,
     parts: usize,
     program_points: usize,
+    /// Whether a glyph read so far has a program.
+    has_program: bool,
+    /// Whether the glyph ended past a limit.
+    over_limit: bool,
 }
 
 impl Walk<'_> {
@@ -172,15 +189,18 @@ impl Walk<'_> {
         let (points, has_program) = match self.loca.get(glyph, &self.glyf).and_then(|glyph| glyph.into_glyph()) {
             Some(Glyph::Simple(simple)) => (simple.num_points(), simple.instruction_length() != 0),
             Some(Glyph::Composite(composite)) => {
+                let has_program = composite.instructions().is_some_and(|program| !program.is_empty());
+                self.has_program |= has_program;
                 let mut points = 0;
                 for (part, _) in composite.component_glyphs_and_flags() {
                     points += self.visit(part.into())?;
                 }
-                (points, composite.instructions().is_some_and(|program| !program.is_empty()))
+                (points, has_program)
             }
             None => (0, false),
         };
         if has_program {
+            self.has_program = true;
             self.program_points += self.each_program + points;
         }
         (self.program_points <= MAX_PROGRAM_POINTS).then_some(points)

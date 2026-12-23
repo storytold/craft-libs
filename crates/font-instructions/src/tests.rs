@@ -125,7 +125,29 @@ fn programs_that_reach_too_many_points_are_not_run() -> Result<(), ReadError> {
     let most = MAX_PROGRAM_POINTS / (SQUARES * 4 + PROGRAM_POINTS);
     let last_glyph = |programs: usize| programs as u32 + 1;
     assert_eq!(left_edges(&nested(most), last_glyph(most))?[1], f32::from(MOVED_BY) * most as f32, "every program moves the square");
-    assert_eq!(left_edges(&nested(most + 1), last_glyph(most + 1))?[..2], STORED);
+    let bytes = nested(most + 1);
+    assert_eq!(left_edges(&bytes, last_glyph(most + 1))?[..2], STORED);
+    let face = FaceOutlines::new(FontRef::new(&bytes)?, Location::default());
+    assert!(face.is_over_limit(GlyphId::new(last_glyph(most + 1))));
+    assert!(!face.is_over_limit(GlyphId::new(last_glyph(most))), "the glyph with one program less");
+    Ok(())
+}
+
+#[test]
+fn a_glyph_that_has_no_instructions_to_run_is_not_over_a_limit() -> Result<(), ReadError> {
+    // Glyph 3 has too many parts, the first of which is glyph 2.
+    let mut parts = [1; MAX_GLYPH_PARTS];
+    parts[0] = 2;
+    let is_over_limit = |family, prep: &[u8], of_part: &[u8], of_glyph: &[u8]| -> Result<bool, ReadError> {
+        let bytes = font(family, prep, &[Vec::new(), square(), composite(&[1, 1], of_part), composite(&parts, of_glyph)]);
+        Ok(FaceOutlines::new(FontRef::new(&bytes)?, Location::default()).is_over_limit(GlyphId::new(3)))
+    };
+    let program = move_second_square();
+    assert!(is_over_limit(INSTRUCTED_FAMILY, &[], &[], &program)?, "the glyph has a program");
+    assert!(is_over_limit(INSTRUCTED_FAMILY, &[], &program, &[])?, "a part has a program");
+    assert!(!is_over_limit(INSTRUCTED_FAMILY, &[], &[], &[])?, "no program");
+    assert!(!is_over_limit("Ordinary", &[], &[], &program)?, "a font drawn from its stored points");
+    assert!(!is_over_limit(INSTRUCTED_FAMILY, &endless(), &[], &program)?, "the font's own program fails");
     Ok(())
 }
 

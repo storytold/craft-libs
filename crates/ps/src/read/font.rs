@@ -373,7 +373,7 @@ fn outline(ip: &mut Interp, font: &PDict, code: u8) -> Option<std::rc::Rc<crate:
         std::rc::Rc::new(set.glyph(k, gid)?)
     } else if font.get_name(b"FontType").and_then(|o| o.num()) == Some(42.0) {
         let face = crate::read::type42::face_by_fid(ip, font, fid)?;
-        std::rc::Rc::new(crate::read::type42::glyph(ip, &face, crate::read::type42::glyph_index(font, &g))?)
+        crate::read::type42::glyph(ip, &face, crate::read::type42::glyph_index(font, &g))?
     } else {
         let std = crate::read::encodings::standard();
         std::rc::Rc::new(crate::read::type1::glyph(font, &g, &std)?)
@@ -397,7 +397,7 @@ fn cid_outline(ip: &mut Interp, font: &PDict, cid: u32) -> Option<std::rc::Rc<cr
     if let Some(hit) = ip.glyphs.get(&key) {
         return Some(hit.clone());
     }
-    let g = std::rc::Rc::new(crate::read::composite::cid_glyph(ip, font, cid)?);
+    let g = crate::read::composite::cid_glyph(ip, font, cid)?;
     let _ = ip.charge(g.cost as u64 / 4 + 1);
     let _ = ip.alloc(g.path.len().saturating_mul(crate::read::interp::SEG_BYTES));
     if ip.glyphs.len() < 100_000 {
