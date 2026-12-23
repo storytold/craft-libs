@@ -4,13 +4,13 @@
 use craft_behavior::Axis;
 use craft_behavior::Mixed;
 use craft_behavior::PartKey;
-use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs, WindowMenuRows};
 use craft_ui::menu::{Menu, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Event, Key, Modifiers, PointerButton, Ui, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -552,6 +552,29 @@ fn a_host_shows_one_panels_menu_button_and_greys_its_close_rows() {
     assert_eq!(panels_of(&workspace), vec![0, 1, 2, 5], "a greyed Close closes nothing");
 }
 
+/// A floating window that names its one panel in its title row shows the menu button there for a panel whose host asks
+/// for it, with the held rows greyed, and none for another panel.
+#[trial]
+fn a_titled_window_shows_the_menu_button_the_host_asks_for() {
+    for (panel, asked) in [(0usize, true), (5, false)] {
+        let at = Rect::from_min_size(Pos2::new(500.0, 100.0), Vec2::new(300.0, 300.0));
+        let window = Floating::new(100, Column::new(vec![Group::new(vec![panel], 0)]), at);
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1usize, 2], 0)), vec![window])));
+        let specs = Tracked::new(Specs);
+        let mut fixture = Fixture::new(move |ui| {
+            let config = DockConfig::default().titled_headers(true);
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut HoldsOpen, config).show(ui);
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let button = fixture.by_label("Panel Menu");
+        assert_eq!(button.is_some(), asked, "panel {panel}'s window");
+        if let Some(button) = button {
+            fixture.click(&button).idle(2);
+            assert!(disabled(&fixture, "Close") && disabled(&fixture, "Close Tab Group"), "the host holds panel {panel} open");
+        }
+    }
+}
+
 /// A host that holds every dock command of its panels while `held` is on.
 struct HoldsAll {
     held: Rc<std::cell::Cell<bool>>,
@@ -671,6 +694,35 @@ fn a_window_floated_after_an_undo_takes_a_new_id() {
         assert_eq!(ids.len(), 1, "Float made a window again");
         assert_ne!(ids, undone, "the window after the undo does not take the undone window's id");
     }
+}
+
+/// With the group order rows on, a floating window's panel menu offers Minimize as a docked group's does, and the row
+/// minimizes the window's group.
+#[trial]
+fn a_floating_windows_panel_menu_minimizes_it() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0, 1], 0), Node::tabs(vec![2, 3], 0));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let config = DockConfig::default().group_order_items(true);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut *held.borrow_mut()), &specs, &mut Panels, config.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    float_second_group(&mut fixture);
+    let minimized = |workspace: &Rc<RefCell<Arc<Workspace<usize>>>>| {
+        let layout = workspace.borrow().layout().clone();
+        layout.place(&2).and_then(|place| layout.group(&place).map(|group| group.minimized))
+    };
+    assert_eq!(minimized(&workspace), Some(false), "panel 2 floats in an expanded window");
+    let window_menu = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .rfind(|button| fixture.tree().name_of(button.node) == Some("Panel Menu"))
+        .expect("the window's panel menu button");
+    fixture.click(&window_menu).idle(2);
+    let minimize = fixture.by_label("Minimize").expect("the window's menu offers Minimize");
+    fixture.click(&minimize).idle(2);
+    assert_eq!(minimized(&workspace), Some(true), "Minimize minimizes the floating window");
 }
 
 /// A host that names each group's panel-menu button after its panel.

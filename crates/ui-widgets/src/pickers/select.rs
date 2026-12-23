@@ -701,7 +701,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let reports_hover = self.hover_preview.is_some() && cx.resolved.enabled && !cx.resolved.read_only;
         let mut hovered = None;
         let list = cx.id.with("options");
-        let overlay = Overlay::dropdown().list(list);
+        let overlay = cx.env.get::<super::PickListWidth>().apply(Overlay::dropdown().list(list));
         // The list as tall as its options within the screen, not the dropdown's share of the window.
         let overlay = if self.lists_every_option { overlay.fit(crate::contract::overlay::OverlayFit::Content) } else { overlay };
         let overlay = match self.list_width {

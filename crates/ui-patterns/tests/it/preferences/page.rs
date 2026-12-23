@@ -940,3 +940,49 @@ fn a_two_column_page_keeps_both_columns_in_the_room_when_a_group_is_wider_than_h
     assert!(stacked || last.max.x <= next.min.x, "the line runs into the next column: {wide:?} {last:?} {next:?}");
     assert!(last.max.x <= width, "the line's last button stays inside the room: {last:?}");
 }
+
+/// Three pages, two of them hinted ([`PageSpec::hint`]); no rows.
+struct Hinted;
+
+impl PreferencesModel for Hinted {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![
+            PageSpec::new("audio", "Audio", Vec::new()).hint("Audio settings"),
+            PageSpec::new("midi", "MIDI", Vec::new()).hint("MIDI settings"),
+            PageSpec::new("theme", "Theme", Vec::new()),
+        ]
+    }
+
+    fn set(&mut self, _: &str, _: PrefValue) {}
+
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _: &str) {}
+}
+
+/// A page's hint is what its tab, or its entry in the page list, shows under the pointer (LoopCraft's "Audio settings"
+/// over its settings tabs); a page with none shows none.
+#[trial]
+fn a_pages_hint_shows_over_its_tab_and_its_list_entry() {
+    for layout in [PreferencesLayout::Tabs, PreferencesLayout::Paged] {
+        let seen: Rc<RefCell<Option<std::sync::Arc<str>>>> = Rc::new(RefCell::new(None));
+        let read = Rc::clone(&seen);
+        let mut state = PreferencesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            PreferencesPage::new(Bind::bound(&mut state)).layout(layout).show(ui, &mut Hinted);
+            *read.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+        });
+        fixture.room(Vec2::new(700.0, 400.0)).settle();
+        for (name, wanted) in [("MIDI", Some("MIDI settings")), ("Theme", None)] {
+            let at = fixture.by_label(name).expect("the page's tab or entry").center();
+            fixture.frame(vec![moved(at)]).idle(1);
+            assert_eq!(seen.borrow().as_deref(), wanted, "over {name} in {layout:?}");
+        }
+    }
+}

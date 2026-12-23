@@ -162,6 +162,21 @@ fn a_kept_axis_has_its_bars_where_a_left_to_right_body_has_them() {
     assert!(body.part(BAR_X.at(THUMB)).left() > thumb.left(), "the thumb follows the pointer");
 }
 
+/// A thumb follows the whole drag, including the first motion past slop, in the bar's own direction.
+#[trial]
+fn a_scroll_thumb_keeps_its_grip_through_the_first_move() {
+    for (direction, kept) in [(Direction::Ltr, false), (Direction::Rtl, false), (Direction::Rtl, true)] {
+        let mut body = Wide::new(Scroll::both(), direction, kept, false);
+        let forward = if direction == Direction::Rtl && !kept { -1.0 } else { 1.0 };
+        for (bar, by) in [(BAR_X, vec2(forward * 40.0, 0.0)), (BAR_Y, vec2(0.0, 40.0))] {
+            let from = body.part(bar.at(THUMB)).center();
+            body.fixture.drag_at(from, by).settle();
+            let moved = body.part(bar.at(THUMB)).center() - from;
+            assert!((moved - by).length() <= 1.0, "{direction:?}, kept {kept}: thumb moved {moved:?} for a drag of {by:?}");
+        }
+    }
+}
+
 /// Bars that take their own lanes leave the corner free. With overlay bars, the horizontal track spans the full width.
 #[trial]
 fn a_horizontal_bar_leaves_the_corner_free_when_the_bars_take_lanes() {
