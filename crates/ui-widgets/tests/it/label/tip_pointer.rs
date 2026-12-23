@@ -150,6 +150,17 @@ fn a_tooltip_at_the_pointer_stands_under_its_picture() {
     assert!(!covered(tip, at, LARGE) && tip.top() > at.y, "{tip:?}");
 }
 
+/// The standard hand reaches 6 pixels left of the finger it points with, where a tooltip that opens back from the
+/// pointer ends.
+#[trial]
+fn a_right_to_left_tooltip_at_the_standard_pointer_clears_the_hand() {
+    let mut fixture = fixture(button_at(MIDDLE), TooltipAt::Pointer);
+    fixture.direction(Direction::Rtl).root_value(PointerExtent::default());
+    let tip = rest(&mut fixture, MIDDLE);
+    let hand = Rect::from_min_size(MIDDLE - Vec2::new(6.0, 0.0), Vec2::new(18.0, 24.0));
+    assert!(!tip.shrink(0.5).intersects(hand), "{tip:?} {hand:?}");
+}
+
 /// The system's pointer keeps its size on the display when the interface zooms, so it takes half the points at twice
 /// the zoom.
 #[trial]

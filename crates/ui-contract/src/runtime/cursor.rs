@@ -67,12 +67,13 @@ pub enum WindowsTextCursor {
 #[derive(Clone, Copy, Debug, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 pub struct PointerExtent(Rect);
 
-/// The part a desktop's standard arrow or hand covers right of and below its hot spot, in logical pixels.
-const STANDARD_POINTER: Vec2 = Vec2::new(16.0, 22.0);
+/// What a desktop's standard arrow or hand covers around its hot spot, in logical pixels: the hand points with a finger,
+/// and its palm reaches left of the hot spot too.
+const STANDARD_POINTER: Rect = Rect { min: Pos2::new(-6.0, 0.0), max: Pos2::new(16.0, 24.0) };
 
 impl Default for PointerExtent {
     fn default() -> Self {
-        PointerExtent(Rect::from_min_size(Pos2::ZERO, STANDARD_POINTER))
+        PointerExtent(STANDARD_POINTER)
     }
 }
 
