@@ -4,7 +4,7 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
 };
 use super::options::apply_preset;
 use super::{
@@ -77,6 +77,9 @@ pub struct HostedSaveForWeb {
     optimize: bool,
     table_files: bool,
     ok_label: Option<Label>,
+    /// The host's foreground and background colours, for the Matte list.
+    foreground: Option<[u8; 3]>,
+    background: Option<[u8; 3]>,
     /// The next confirm answers Done: the settings with no path.
     done: bool,
     /// What automation set on the dialog's own state, handed to the next pass once.
@@ -158,6 +161,16 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
         self.ok_label = Some(label.into());
+        self
+    }
+
+    /// The host's foreground and background colours: the Matte list's Foreground Color and Background Color stand for
+    /// them. Without them those entries are disabled.
+    #[must_use]
+    pub fn matte_colors(mut self, foreground: [u8; 3], background: [u8; 3]) -> Self {
+        self.foreground = Some(foreground);
+        self.background = Some(background);
+        self.options.settle_matte(self.foreground, self.background);
         self
     }
 
@@ -251,6 +264,8 @@ impl HostedSaveForWeb {
             optimize: false,
             table_files: false,
             ok_label: None,
+            foreground: None,
+            background: None,
             done: false,
             inputs: Vec::new(),
             browser_pressed: false,
@@ -273,6 +288,7 @@ impl HostedSaveForWeb {
     pub fn options(mut self, options: SaveForWebOptions) -> Self {
         self.options = options;
         self.options.clamp_exact_size(self.size);
+        self.options.settle_matte(self.foreground, self.background);
         self
     }
 
@@ -498,6 +514,7 @@ impl StackDialog for HostedSaveForWeb {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset);
+                self.options.settle_matte(self.foreground, self.background);
                 self.restore_if_reduced(before);
                 Ok(())
             }
@@ -556,6 +573,23 @@ impl StackDialog for HostedSaveForWeb {
                 self.options.size = None;
                 Ok(())
             }
+            // A colour set on its own is a picked colour, as the colour picker's answer is.
+            "matte" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.matte_kind = WebMatte::Other;
+                Ok(())
+            }
+            // The entry alone, and the matte follows it. An entry the list does not offer is refused, as its row is
+            // disabled.
+            "matteKind" => {
+                let kind: WebMatte = parsed(field, &value)?;
+                if !kind.offered(self.foreground, self.background) {
+                    return Err(rejected());
+                }
+                self.options.matte_kind = kind;
+                self.options.resolve_matte(self.foreground, self.background);
+                Ok(())
+            }
             _ => {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
@@ -563,6 +597,30 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
         }
+    }
+
+    /// Sets every field or none. The default undoes a refused batch by writing the old fields back one by one, which
+    /// does not give the old state here: a matte colour written back makes the entry Other, an entry the list does not
+    /// offer now (one the host's settings came with) is refused, a width written back turns a percentage into an exact
+    /// size, and the path takes no value for "no path". So this puts the typed state back instead. What the batch
+    /// queued for the dialog's next pass and for the host is dropped, so a refused batch starts nothing; what was
+    /// queued before the batch stays.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let options = self.options.clone();
+        let path = self.path.clone();
+        let shown = (self.view, self.frame, self.speed, self.zoom, self.done);
+        let queued = (self.inputs.len(), self.table_events.len());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.options = options;
+                self.path = path;
+                (self.view, self.frame, self.speed, self.zoom, self.done) = shown;
+                self.inputs.truncate(queued.0);
+                self.table_events.truncate(queued.1);
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     fn id(&self) -> DialogId {
@@ -604,6 +662,8 @@ impl StackDialog for HostedSaveForWeb {
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
+                foreground: self.foreground,
+                background: self.background,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
                 ..dialog
             };
