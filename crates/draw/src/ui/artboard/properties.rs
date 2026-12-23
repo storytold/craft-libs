@@ -2,10 +2,10 @@
 
 use super::background::background_cells;
 use super::bar::SIDE;
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, current_preset, preset_entries};
 use craft_behavior::EditEvents;
-use craft_behavior::kurbo::Rect;
-use craft_ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Show as _, ShowContainer as _, SideLabel};
+use craft_behavior::kurbo::{Rect, Size};
+use craft_ui::contract::{Bind, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
@@ -44,7 +44,8 @@ impl Outcome for ArtboardPropertiesOutput {
     }
 }
 
-/// The Artboard section: Size preset, W and H (1 to 300,000 px), X and Y (±300,000 px, all four in pixels) and
+/// The Artboard section: Size preset (Custom, then the app's presets, a separator before each preset that starts a
+/// group), W and H (1 to 300,000 px), X and Y (±300,000 px, all four in pixels) and
 /// Background (White, Black, Transparent, Other… with a swatch of the custom colour). Every field is a Tab stop in
 /// reading order.
 #[must_use = "show the section with `show`"]
@@ -52,12 +53,20 @@ impl Outcome for ArtboardPropertiesOutput {
 pub struct ArtboardProperties<'a> {
     board: &'a ArtboardItem,
     presets: &'a [ArtboardPreset],
+    preset: Option<&'a str>,
 }
 
 impl<'a> ArtboardProperties<'a> {
     /// The section of `board`, with the app's `presets`.
     pub fn new(board: &'a ArtboardItem, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardProperties { board, presets }
+        ArtboardProperties { board, presets, preset: None }
+    }
+
+    /// The name of the board's stored preset. When that preset has the board's size, Size shows it; otherwise Size
+    /// shows the first preset of that size, so two presets of one size stay apart.
+    pub fn preset(mut self, name: Option<&'a str>) -> Self {
+        self.preset = name;
+        self
     }
 
     /// Shows the section.
@@ -70,11 +79,10 @@ impl<'a> ArtboardProperties<'a> {
         let mut picked = None;
         let mut pick_color = None;
         let mut preset_picked = None;
-        let mut presets = vec![Entry::new(None, words.custom.clone())];
-        presets.extend(self.presets.iter().enumerate().map(|(i, preset)| Entry::new(Some(i), preset.name.clone())));
+        let presets = preset_entries(words.custom.clone(), self.presets);
         let section = Section::new(words.artboard.clone()).show(ui, |ui, _| {
             FieldGroup::new(words.artboard.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                let current = self.presets.iter().position(|preset| preset.size.width == width && preset.size.height == height);
+                let current = current_preset(self.presets, Size::new(width, height), self.preset);
                 Field::new(words.size.clone()).show(ui, |ui, _| {
                     let pick = Select::new(words.size.clone(), Bind::given(current), &presets).show(ui);
                     if let Some(Some(i)) = pick.value().copied()
