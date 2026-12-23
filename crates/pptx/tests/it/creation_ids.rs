@@ -65,7 +65,7 @@ fn kept_xml_and_a_shape_do_not_share_a_creation_id() {
             r#"<a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{BOX}"/></a:ext>"#
         );
         let xml = format!(
-            r#"<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:nvGraphicFramePr><p:cNvPr id="{id}" name="Kept"><a:extLst>{ext}</a:extLst></p:cNvPr><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="9" cy="9"/></p:xfrm><a:graphic><a:graphicData uri="urn:test"/></a:graphic></p:graphicFrame>"#
+            r#"<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:nvGraphicFramePr><p:cNvPr id="{id}" name="Kept"><a:extLst>{ext}</a:extLst></p:cNvPr><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="9" cy="9"/></p:xfrm><a:graphic><a:graphicData uri="urn:test"><x:ext xmlns:x="urn:x"><x:creationId id="{BOX}"/></x:ext></a:graphicData></a:graphic></p:graphicFrame>"#
         );
         let kind = ShapeKind::Opaque { xml, label: "Kept".into(), preview: None, parts: vec![] };
         Shape { id: ShapeId(id), name: "Kept".into(), kind, creation_id: Some(BOX.into()), ..Default::default() }
@@ -76,7 +76,8 @@ fn kept_xml_and_a_shape_do_not_share_a_creation_id() {
         shapes.insert(at, kept(30));
         shapes.push(kept(31));
         let xml = part(&export(&p), SLIDE);
-        assert_eq!(xml.matches(BOX).count(), 1);
+        assert_eq!(xml.matches(&format!(r#"main" id="{BOX}""#)).count(), 1);
+        assert_eq!(xml.matches(&format!(r#"<x:creationId id="{BOX}""#)).count(), 2, "not a shape's id");
         assert_eq!(xml.matches(r#"uri="urn:test""#).count(), 2);
         xml.find(BOX) < xml.find(r#"name="Kept""#)
     };

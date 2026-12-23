@@ -153,7 +153,7 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
     if s.decorative || creation_id.is_some() {
         w.open("a:extLst", &[]);
         if let Some(guid) = creation_id {
-            w.tag("a:ext").attr("uri", "{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}").open();
+            w.tag("a:ext").attr("uri", CREATION_ID_EXT_URI).open();
             w.tag("a16:creationId").attr("xmlns:a16", "http://schemas.microsoft.com/office/drawing/2014/main").attr("id", guid).empty();
             w.close();
         }
@@ -1041,12 +1041,20 @@ fn set_cnvpr_id(el: &mut craft_xml::El, id: u32) {
     rec(el, id, 0);
 }
 
+/// The extension that holds a shape's creation id.
+const CREATION_ID_EXT_URI: &str = "{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}";
+
 /// Takes out of kept XML the creation ids that another shape of the part was written with.
 fn drop_claimed_creation_ids(e: &mut craft_xml::El, o: &mut Out, id: u32, depth: usize) {
     if depth > xmlx::MAX_DEPTH {
         return;
     }
-    e.children.retain(|node| !matches!(node, craft_xml::Node::El(c) if has_claimed_creation_id(c, o, id)));
+    if e.is(Local("cNvPr")) {
+        if let Some(extensions) = e.child_mut(Local("extLst")) {
+            extensions.children.retain(|node| !matches!(node, craft_xml::Node::El(ext) if has_claimed_creation_id(ext, o, id)));
+        }
+        return;
+    }
     for c in e.elements_mut() {
         drop_claimed_creation_ids(c, o, id, depth + 1);
     }
@@ -1054,7 +1062,8 @@ fn drop_claimed_creation_ids(e: &mut craft_xml::El, o: &mut Out, id: u32, depth:
 
 /// Whether `ext` is the extension with a creation id that another shape was written with.
 fn has_claimed_creation_id(ext: &craft_xml::El, o: &mut Out, id: u32) -> bool {
-    ext.is(Local("ext")) && ext.child_attr(Local("creationId"), "id").is_some_and(|guid| !o.claims_creation_id(guid, id))
+    ext.attr_local("uri") == Some(CREATION_ID_EXT_URI)
+        && ext.child_attr(Local("creationId"), "id").is_some_and(|guid| !o.claims_creation_id(guid, id))
 }
 
 /// The fixed group header every shape tree starts with.
