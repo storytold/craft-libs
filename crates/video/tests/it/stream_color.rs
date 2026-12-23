@@ -252,6 +252,14 @@ fn payload(unit: &[u8], obu_type: u8) -> &[u8] {
     if unit[0] == (obu_type << 3) | 2 { payload } else { self::payload(rest, obu_type) }
 }
 
+/// The bits of `bytes`, and `bits` as bytes.
+fn unpacked(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().flat_map(|byte| (0..8).rev().map(move |at| (byte >> at) & 1)).collect()
+}
+fn packed(bits: &[&[u8]]) -> Vec<u8> {
+    bits.concat().chunks(8).map(|bits| bits.iter().zip((0..8).rev()).map(|(bit, at)| bit << at).sum()).collect()
+}
+
 /// A decoder tags a frame it shows again with the colour the frame was decoded with, whatever sequence
 /// header came since. The colour read is that one where every frame that can be meant has it, as in any
 /// conforming stream, and otherwise it can't be told.
@@ -261,12 +269,21 @@ fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
     // a frame header that is only show_existing_frame and the slot, with its trailing bits
     let shown = |slot: u8| obu(3, &[0x88 | (slot << 4)]);
     let retagged = [bt709_header.as_slice(), &predicted].concat();
+    // The key frame with show_frame 0, then showable_frame and error_resilient_mode, and further on the
+    // first slot as the one it takes. Its header takes 53 bits.
+    let (header, tiles) = payload(&hlg, 6).split_at(7);
+    let bits = unpacked(header);
+    let hidden = packed(&[&bits[..3], &[0, 1, 1], &bits[4..6], &[0, 0, 0, 0, 0, 0, 0, 1], &bits[6..53]]);
+    let hidden = [bt709_header.as_slice(), &obu(6, &[hidden.as_slice(), tiles].concat())].concat();
     let track = params(CodecId::Av1, &[]);
     for (case, run, decoded_color, stated) in [
         ("under its own header", vec![hlg.clone(), shown(0)], HLG, Some(HLG)),
         ("under another header", vec![hlg.clone(), [bt709_header.as_slice(), &shown(0)].concat()], HLG, Some(HLG)),
+        ("in a redundant header", vec![hlg.clone(), [bt709_header.as_slice(), &obu(7, &[0x88])].concat()], HLG, Some(HLG)),
         ("of two colours, the later", vec![hlg.clone(), retagged.clone(), shown(0)], BT709, None),
         ("of two colours, the earlier", vec![hlg.clone(), retagged.clone(), shown(1)], HLG, None),
+        ("of two colours, the later a hidden key frame's", vec![hlg.clone(), hidden.clone(), shown(0)], BT709, None),
+        ("of two colours, the earlier not a hidden key frame's", vec![hlg.clone(), hidden, shown(1)], HLG, None),
         ("after a key frame, which takes every slot", vec![hlg.clone(), retagged, bt709, shown(1)], BT709, Some(BT709)),
     ] {
         let (refused, colors) = decode(&track, &run);
@@ -274,14 +291,6 @@ fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
         assert_eq!(from_picture(&track, &run), stated, "{case}");
     }
     assert_eq!(from_picture(&params(CodecId::Av1, &av1c), &[shown(0)]), Some(HLG), "without the frame, the configuration is the best guess");
-}
-
-/// The bits of `bytes`, and `bits` as bytes.
-fn unpacked(bytes: &[u8]) -> Vec<u8> {
-    bytes.iter().flat_map(|byte| (0..8).rev().map(move |at| (byte >> at) & 1)).collect()
-}
-fn packed(bits: &[&[u8]]) -> Vec<u8> {
-    bits.concat().chunks(8).map(|bits| bits.iter().zip((0..8).rev()).map(|(bit, at)| bit << at).sum()).collect()
 }
 
 /// A sample can hold frames that it doesn't show before the one it does, and a still picture's frame
