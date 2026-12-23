@@ -958,13 +958,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// field and selects), with or without the focus, and the pointer over the body is the text cursor. A drag on the
     /// label scrubs as with [`scrub_by_label`](Self::scrub_by_label). Its scrub drops the fraction a fine (Alt) drag
     /// leaves instead of rounding it up, as [`truncate_scrubbed`](Self::truncate_scrubbed) does (photocraft#19750).
-    /// The drag also focuses the field and leaves its whole text selected, wheel notches during it add to it, and
-    /// Escape afterwards keeps the dragged value (photocraft#27194).
+    /// With [`NumberKeys::Bar`] the drag also focuses the field and leaves its whole text selected, wheel notches
+    /// during it add to it, and Escape afterwards keeps the dragged value (photocraft#27194).
     #[must_use]
     pub fn label_scrub_only(mut self) -> Self {
         self.label_scrub_only = true;
         self.scrub = true;
         self
+    }
+
+    /// Whether a drag on the side label focuses the field: only the label scrubs, and the field ends an edit as an
+    /// options bar's does ([`NumberKeys::Bar`]), so the same field in a panel or a popover keeps the focus where it is.
+    fn label_scrub_focuses(&self) -> bool {
+        self.label_scrub_only && self.options.restore_on_escape
     }
 
     /// The range and step in the shown unit.
@@ -1715,7 +1721,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     let stepped = next.is_some();
                     cx.wheel_run(wheel.phase, next);
                     // A notch during a drag on an options bar's label adds to the drag (photocraft#27194).
-                    if self.label_scrub_only
+                    if self.label_scrub_focuses()
                         && stepped
                         && let Some(at) = self.shown_number(cx.value())
                     {
@@ -2271,7 +2277,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 list.open(cx);
             }
         }
-        if self.label_scrub_only {
+        if self.label_scrub_focuses() {
             cx.focus_from_label_scrub();
         }
         let rule = self.rule();

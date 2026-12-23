@@ -18,14 +18,16 @@ struct Setup {
     range: (f64, f64),
     bar_steps: bool,
     label_scrub_only: bool,
+    /// The field ends an edit as an options bar's does (`NumberKeys::Bar`).
+    bar_keys: bool,
     /// The field has a popup slider, whose close key is Alt+Up.
     popup_slider: bool,
 }
 
 /// An Opacity-like field: whole percents from 1 to 100.
-const OPACITY: Setup = Setup { step: 1.0, range: (1.0, 100.0), bar_steps: true, label_scrub_only: false, popup_slider: false };
+const OPACITY: Setup = Setup { step: 1.0, range: (1.0, 100.0), bar_steps: true, label_scrub_only: false, bar_keys: false, popup_slider: false };
 /// A Feather-like field: a tenth of a pixel from 0 to 1000.
-const FEATHER: Setup = Setup { step: 0.1, range: (0.0, 1000.0), bar_steps: true, label_scrub_only: false, popup_slider: false };
+const FEATHER: Setup = Setup { step: 0.1, range: (0.0, 1000.0), bar_steps: true, label_scrub_only: false, bar_keys: false, popup_slider: false };
 
 /// A field named "Amount" with a scrubbing side label, at `start`.
 fn field(setup: Setup, start: f64) -> (Fixture, Rc<Cell<Option<f64>>>) {
@@ -40,7 +42,10 @@ fn field(setup: Setup, start: f64) -> (Fixture, Rc<Cell<Option<f64>>>) {
                 field = field.bar_steps();
             }
             if setup.label_scrub_only {
-                field = field.label_scrub_only().keys(NumberKeys::Bar);
+                field = field.label_scrub_only();
+            }
+            if setup.bar_keys {
+                field = field.keys(NumberKeys::Bar);
             }
             if setup.popup_slider {
                 field = field.popup_slider(range.clone());
@@ -190,10 +195,10 @@ fn caption(fixture: &Fixture) -> egui::Pos2 {
 
 /// storytold/photocraft#27194: a drag on the label of a bar's field puts the field in edit with all of its text
 /// selected, also where the drag gave it more digits, so the arrows step it and typing replaces it; Escape then keeps
-/// the dragged value and leaves the field. A field that also scrubs from its body takes no focus from its label.
+/// the dragged value and leaves the field. Without the bar's keys (a panel, a popover) the drag takes no focus.
 #[trial]
 fn a_label_drag_leaves_a_bar_s_field_in_edit() {
-    let setup = Setup { label_scrub_only: true, ..OPACITY };
+    let setup = Setup { label_scrub_only: true, bar_keys: true, ..OPACITY };
     let (mut fixture, value) = field(setup, 95.0);
     let at = caption(&fixture);
     fixture.drag_at(at, vec2(20.0, 0.0)).settle();
@@ -210,18 +215,20 @@ fn a_label_drag_leaves_a_bar_s_field_in_edit() {
     fixture.frame(vec![egui::Event::Text("42".into())]).settle();
     assert_eq!(value.get(), Some(42.0), "typing replaces the whole text");
 
-    let (mut fixture, value) = field(OPACITY, 50.0);
-    let at = caption(&fixture);
-    fixture.drag_at(at, vec2(20.0, 0.0)).settle();
-    assert_eq!(value.get(), Some(70.0));
-    assert!(fixture.focused_stop().is_none(), "a plain field's label takes no focus");
+    for outside in [OPACITY, Setup { bar_keys: false, ..setup }] {
+        let (mut fixture, value) = field(outside, 50.0);
+        let at = caption(&fixture);
+        fixture.drag_at(at, vec2(20.0, 0.0)).settle();
+        assert_eq!(value.get(), Some(70.0));
+        assert!(fixture.focused_stop().is_none(), "a label outside an options bar takes no focus");
+    }
 }
 
 /// storytold/photocraft#27194: wheel notches with the button held on the label add to the drag, and the travel after
 /// them goes on from there, also from past the end of the range. Escape during the drag still puts the start back.
 #[trial]
 fn wheel_notches_add_to_a_label_drag() {
-    let setup = Setup { label_scrub_only: true, ..OPACITY };
+    let setup = Setup { label_scrub_only: true, bar_keys: true, ..OPACITY };
     let start_drag = |start: f64, by: f32| {
         let (mut fixture, value) = field(setup, start);
         let at = caption(&fixture);
