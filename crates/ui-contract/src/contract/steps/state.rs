@@ -118,8 +118,7 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     let report = Hover { over: hovered, entered: hovered && !was, left: was && !hovered, clicked: shown.clicked_over };
     // A face shows a look, not a stay of the pointer: it keeps no report.
     if !face {
-        let core = p.core();
-        *core.memory.shown::<Hover>(super::ShownState::hover_slot(core.id)) = report;
+        p.core().hover_report = report;
     }
     // An open control (`Flags::OPEN`) shows the press it counts as.
     let open = flags.contains(Flags::OPEN) && core_live;

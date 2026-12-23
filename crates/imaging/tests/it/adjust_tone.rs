@@ -8,12 +8,15 @@ use std::sync::Arc;
 use craft_behavior::Mixed;
 use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{
-    AdjustContext, AdjustWords, CurvesPanel, Levels, LevelsEditor, LevelsFields, LevelsOutputs, LevelsPanel, LevelsWords, ToneChannels, ToneCurves,
-    TonePicker, ToneSpace,
+    AdjustContext, AdjustWords, CurvesPanel, Levels, LevelsEditor, LevelsFields, LevelsOutputs, LevelsPanel, LevelsWords, ToneAutoCommands,
+    ToneChannels, ToneCurves, TonePicker, ToneSpace,
 };
 use craft_imaging::ui::curve::Curve;
+use craft_keymap::Overrides;
 use craft_theme::Srgba;
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, CommandSet, Show as _};
+use craft_ui::runtime::commands::CommandRef;
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -85,6 +88,127 @@ fn auto_without_samples_leaves_the_levels_alone() {
     counts[200] = 500;
     let (levels, edited) = click_auto(start, counts);
     assert!(edited && levels[0] != start, "with samples Auto edits the shown channel");
+}
+
+/// Options… is opt-in and sits directly after Auto, as the next Tab stop, with the access key T that Alt+T presses. A
+/// press is reported to the host and edits nothing: the host opens its options and runs Auto itself.
+#[trial]
+fn options_after_auto_is_opt_in_and_only_reports_its_press() {
+    let mut counts = [0u32; 256];
+    counts[40] = 500;
+    counts[200] = 500;
+    let start = Levels::new(3.0, 0.5, 100.0, 7.0, 9.0);
+    let state = Rc::new(RefCell::new(vec![start; 4]));
+    let offered = Rc::new(Cell::new(false));
+    let usable = Rc::new(Cell::new(true));
+    let seen = Rc::new(Cell::new((0, false)));
+    let (held, offer, on, saw) = (Rc::clone(&state), Rc::clone(&offered), Rc::clone(&usable), Rc::clone(&seen));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LevelsPanel::new("Levels", Bind::bound(&mut *held.borrow_mut()), rgb())
+            .histograms(&[counts; 4])
+            .auto_options(offer.get())
+            .enabled(on.get())
+            .show(ui);
+        let (asks, edited) = saw.get();
+        saw.set((asks + usize::from(out.auto_options), edited || !out.edit.is_empty()));
+    });
+    fixture.room(Vec2::new(800.0, 600.0));
+    fixture.settle();
+    assert!(fixture.by_label("Options…").is_none(), "no Options… button unless the host asks for it");
+
+    offered.set(true);
+    fixture.settle();
+    let auto = fixture.by_label("Auto").expect("the panel has an Auto button");
+    let options = fixture.by_label("Options…").expect("the panel has an Options… button");
+    assert!(options.rect.left() >= auto.rect.right(), "Options… follows Auto: {:?} {:?}", auto.rect, options.rect);
+    assert_eq!(fixture.tree().access_key_of(options.node).map(|key| key.to_ascii_lowercase()), Some('t'));
+
+    fixture.click(&options).settle();
+    assert_eq!(seen.get(), (1, false), "one press is one ask, and no edit");
+    assert_eq!(*state.borrow(), vec![start; 4], "the levels are as they were");
+
+    fixture.access(AccessActionKind::Focus, &auto).idle(2);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(focus_in_field(&fixture, "Options…"), "Tab from Auto lands on Options…");
+    assert_eq!(seen.get().0, 1, "the focus alone asks for nothing");
+
+    fixture.key(Key::T, Modifiers::ALT).settle();
+    assert_eq!(seen.get(), (2, false), "Alt+T presses Options…: one more ask, and no edit");
+
+    usable.set(false);
+    fixture.settle();
+    fixture.key(Key::T, Modifiers::ALT).settle();
+    assert_eq!(seen.get().0, 2, "a disabled panel does not report Alt+T");
+    usable.set(true);
+
+    offered.set(false);
+    fixture.settle();
+    fixture.access(AccessActionKind::Focus, &auto).idle(2);
+    fixture.key(Key::T, Modifiers::ALT).settle();
+    assert_eq!(seen.get().0, 2, "without Options… Alt+T asks for nothing");
+}
+
+/// An app's own command on Alt+T, as a host may bind it outside the adjustment panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "toneTrial")]
+#[non_exhaustive]
+enum AppKeys {
+    #[command(label = "App Command", default = "Alt+T")]
+    AltT,
+}
+
+/// Alt+T is Options…'s only in a panel that shows it: a Levels panel without Options… and a Curves panel leave the key
+/// to the app's own binding. A rebound Options… reports its new letter, and that key presses it.
+#[trial]
+fn alt_t_is_options_only_where_the_panel_shows_it() {
+    let mut counts = [0u32; 256];
+    counts[40] = 500;
+    counts[200] = 500;
+    let levels = Rc::new(RefCell::new(vec![Levels::identity(0.0..=255.0); 4]));
+    let curves = Rc::new(RefCell::new(ToneCurves::identity(&rgb())));
+    let (offered, curved, asks) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let (held, drawn, offer, curve, asked) = (Rc::clone(&levels), Rc::clone(&curves), Rc::clone(&offered), Rc::clone(&curved), Rc::clone(&asks));
+    let mut fixture = Fixture::new(move |ui| {
+        if curve.get() {
+            let _ = CurvesPanel::new("Curves", Bind::bound(&mut *drawn.borrow_mut()), rgb()).show(ui);
+        } else {
+            let out =
+                LevelsPanel::new("Levels", Bind::bound(&mut *held.borrow_mut()), rgb()).histograms(&[counts; 4]).auto_options(offer.get()).show(ui);
+            asked.set(asked.get() + usize::from(out.auto_options));
+        }
+    });
+    fixture.room(Vec2::new(800.0, 700.0));
+    fixture.settle();
+    // The keyboard is in the panel, as in a dialog: Tab focuses the panel's first stop.
+    let app_ran = |fixture: &mut Fixture, key: Key| {
+        if fixture.focused().is_none() {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+        take_output(fixture.ctx());
+        fixture.key(key, Modifiers::ALT).settle();
+        take_output(fixture.ctx()).fired.iter().filter(|fired| fired.command == CommandRef::from(AppKeys::AltT)).count()
+    };
+
+    assert_eq!(app_ran(&mut fixture, Key::T), 1, "a Levels panel without Options… leaves Alt+T to the app");
+    curved.set(true);
+    fixture.settle();
+    assert_eq!(app_ran(&mut fixture, Key::T), 1, "a Curves panel leaves Alt+T to the app");
+
+    curved.set(false);
+    offered.set(true);
+    fixture.settle();
+    assert_eq!(app_ran(&mut fixture, Key::T), 0, "with Options… shown, Alt+T is its press");
+    assert_eq!(asks.get(), 1, "and asks once");
+
+    let mut rebound = Overrides::default();
+    rebound.insert(ToneAutoCommands::Options.id(), vec!["Alt+P".to_owned()]);
+    fixture.overrides(Arc::new(rebound)).settle();
+    let options = fixture.by_label("Options…").expect("the panel has an Options… button");
+    assert_eq!(fixture.tree().access_key_of(options.node).map(|key| key.to_ascii_lowercase()), Some('p'), "the access key follows the binding");
+    assert_eq!(app_ran(&mut fixture, Key::P), 0, "Alt+P is Options…'s now");
+    assert_eq!(asks.get(), 2, "and presses it");
+    assert_eq!(app_ran(&mut fixture, Key::T), 1, "Alt+T is the app's again");
+    assert_eq!(asks.get(), 2, "and asks for nothing");
 }
 
 /// The output at the sampled input is the curve's as drawn: each run between corner points is sampled on its own.
