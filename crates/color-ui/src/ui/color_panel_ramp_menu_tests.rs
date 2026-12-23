@@ -12,7 +12,7 @@ use super::{ColorPanel, ColorPanelMode, ColorPanelState};
 fn the_ramp_menu_draws_a_separator_before_make_ramp_web_safe() {
     let mut state = ColorPanelState { mode: ColorPanelMode::RgbSliders, ..Default::default() };
     let mut fixture = Fixture::new(move |ui| {
-        ColorPanel::new(Bind::bound(&mut state), [Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(1.0, 1.0, 1.0)]).show(ui);
+        let _ = ColorPanel::new(Bind::bound(&mut state), [Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(1.0, 1.0, 1.0)]).show(ui);
     });
     fixture.room(vec2(400.0, 700.0)).settle();
     let at = fixture.by_label("Color Ramp").expect("the ramp").rect.center();
