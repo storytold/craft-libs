@@ -113,6 +113,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
   as before craft-libs#7965. An app that wants the button turns the setting on.
 
+### craft-pages, craft-ui-widgets: the page strip can fill its width, and one column of tiles takes drops up and down
+
+- `PageThumbnails::fill_width` lays the page strip out in as many columns as fit at the size set, widened to the far
+  edge. It is off by default, which keeps the one column.
+- A tile grid in one column with groups, tail rows or a column rule puts a dragged tile before or after another by that
+  tile's upper and lower halves. It used the left and right halves before. A drop on a group header still lands first in
+  the group.
+- `ItemLayout::inserts_across` says which halves a layout uses. By default it follows `nav()`, as before.
+
 ### craft-timeline, craft-ui-widgets, craft-layers, craft-font-manager: widgets follow their own axis under a right-to-left interface
 
 - Right Arrow on a focused `TimelineRuler` steps the playhead to a later frame under a right-to-left interface too, and
