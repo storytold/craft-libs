@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use craft_flow::{FBlock, Inline};
 use craft_wordmodel::numbering::Counters;
+use craft_wordmodel::table::{MAX_COLS, MAX_ROWS};
 use craft_wordmodel::{Block, Document, Paragraph};
 
 use crate::doc::{export_flow, import, parse};
@@ -157,6 +158,36 @@ fn a_list_keeps_its_labels_from_one_table_cell_to_the_next() {
         let html = format!("{}<table>{rows}</table>{}", items[..before].concat(), items[3]);
         assert_eq!(shown(&import(&html)), written.map(|(_, text)| format!("{text} | x")), "{html}");
     }
+}
+
+/// A document has no room for the 64th cell of a row, nor for a row past the last that a table can
+/// have: the list of an item there does not count it.
+#[test]
+fn an_item_that_the_document_leaves_out_is_not_counted() {
+    let item = |level, text| item(&format!("l0 level{level} lfo1"), &marker("Calibri", text), "x");
+    let (cells, rows) = ("<td></td>".repeat(MAX_COLS), "<tr><td></td></tr>".repeat(MAX_ROWS));
+    for table in [
+        format!("<table><tr>{cells}<td>ITEM</td></tr></table>"),
+        format!("<table><tr>{cells}<td><table><tr><td>ITEM</td></tr></table></td></tr></table>"),
+        format!("<table>{rows}<tr><td>ITEM</td></tr></table>"),
+    ] {
+        // The next item shows the number of the one left out, and the last goes on from it.
+        let doc = import(&[item(1, "1."), table.replace("ITEM", &item(1, "2.")), item(2, "2.1."), item(1, "3.")].concat());
+        let read: Vec<String> = shown(&doc).into_iter().filter(|p| !p.is_empty()).collect();
+        assert_eq!(read, ["1. | x", "2.1. | x", "3. | x"]);
+    }
+}
+
+/// An item has one label. A second marker right after it stays text, and a paragraph with a marker is
+/// an item of its own, also when it is not the first in its `li`.
+#[test]
+fn an_item_keeps_its_own_label() {
+    let [one, two, three] = ["1.", "2.", "3."].map(|text| marker("Calibri", text));
+    let item = |marker: &str, text| item("l0 level1 lfo1", marker, text);
+    let joined = item(&format!("{one}{two}"), "x") + &item(&three, "y");
+    assert_eq!(shown(&import(&joined)), ["1. | 2.\u{a0}\u{a0}\u{a0} x", "3. | y"]);
+    let in_one_li = format!("<ul><li>{}{}</li></ul>", item(&one, "x"), item(&two, "y"));
+    assert_eq!(shown(&import(&in_one_li)), ["1. | x", "2. | y"]);
 }
 
 /// Written to HTML without a document between, a list that other text breaks goes on from the number

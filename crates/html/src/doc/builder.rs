@@ -65,6 +65,13 @@ struct TableB {
 }
 
 impl TableB {
+    /// Whether a document's table has room for the cell being read, going by the cells read before it
+    /// in its row. Those that merged cells above it cover only come in when the table ends.
+    fn has_room(&self) -> bool {
+        use craft_wordmodel::table::{MAX_COLS, MAX_ROWS};
+        self.rows.len() < MAX_ROWS && self.row.as_ref().is_none_or(|cells| cells.len() < MAX_COLS)
+    }
+
     fn finish_row_group(&mut self) {
         if let Some(row) = self.row.take() {
             self.rows.push(row);
@@ -745,9 +752,11 @@ impl<'r> Builder<'r> {
     }
 
     fn open_marker(&mut self) {
-        let before = self.para.as_ref().map_or(&[][..], |p| p.inlines.as_slice());
-        // A marker comes before its item's text: right after text there is none.
-        if self.marker.is_none() && !matches!(before.last(), Some(Inline::Text(..))) {
+        let (before, label) = self.para.as_ref().map_or((&[][..], None), |p| (p.inlines.as_slice(), p.list.and_then(|item| item.label)));
+        // A marker comes before its item's text, and an item has one. An item in a cell that a
+        // document has no room for would be counted without being there.
+        let late = label.is_some() || matches!(before.last(), Some(Inline::Text(..)));
+        if self.marker.is_none() && !late && self.tables.iter().all(TableB::has_room) {
             self.marker = Some(Marker { from: before.len(), pictures: Vec::new() });
         }
     }
@@ -781,6 +790,8 @@ impl<'r> Builder<'r> {
         // The label stands for its text or picture; anything else in it (a bookmark) stays.
         let written = p.inlines.split_off(marker.from.min(p.inlines.len()));
         p.inlines.extend(written.into_iter().filter(|i| !matches!(i, Inline::Text(..) | Inline::Image(_))));
+        // It is an item of its own, also after another paragraph of the same `li`.
+        self.para_cont = false;
     }
 
     fn flush(&mut self) {
