@@ -8,7 +8,7 @@ use crate::runtime::frame::PerViewport;
 use craft_behavior::EditCommand;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 mod claims;
@@ -527,12 +527,10 @@ pub(crate) struct Stage {
     /// the command's. A press is fresh as the platform sends it, even where egui reads it as a repeat because the key's
     /// release went to another window.
     hold_ends: Vec<(Key, usize)>,
-    /// The pastes the focused component reads through its clipboard handle or text adapter, in intent order.
-    pasted: VecDeque<(Id, ClipContent)>,
-    /// The places in `pasted` the text adapter has taken this pass (`pasted_text`), so each paste it handles takes its
-    /// own payload while `pasted` stays whole for every reader of the pass.
-    pasted_taken: Vec<usize>,
-    /// Edit commands fired from the queue for the focused component, paired with any host-clipboard paste content.
+    /// The paste the focused component reads through its clipboard handle.
+    pasted: Option<(Id, ClipContent)>,
+    /// Edit commands fired from the queue for the focused component, each paste with its host-clipboard content. A pass
+    /// has one paste for all its readers, so a second paste, and every edit after it, waits for the next pass.
     queued_edits: Vec<(EditCommand, Option<ClipContent>)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
@@ -561,6 +559,18 @@ pub(crate) struct Stage {
     fired_panes: Vec<bool>,
     /// A menu, palette or automation fire of `NavCommand::FocusMenuBar` asked for the menu bar.
     fired_menu: bool,
+}
+
+impl Stage {
+    /// Whether the focused component `id` can still take `command` in the running pass: it has not read its intents, no
+    /// earlier edit waits for the next pass, and a paste is the pass's first.
+    fn takes_edit(&self, id: Id, command: EditCommand) -> bool {
+        let pasting = || {
+            let routed = self.routed.get(&Some(id));
+            routed.is_some_and(|routed| routed.items.iter().any(|item| matches!(item.intent, Intent::Edit(EditCommand::Paste))))
+        };
+        !self.intents_read && self.queued_edits.is_empty() && !(command == EditCommand::Paste && pasting())
+    }
 }
 
 fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Stage) -> R) -> R {

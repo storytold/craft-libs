@@ -282,3 +282,81 @@ fn direct_host_paste_turns_crlf_into_lf_as_the_paste_event_does() {
     let delivered: Vec<_> = take_output(&frames.ctx).fired.into_iter().filter_map(|fired| fired.pasted?.text).collect();
     assert_eq!(delivered.iter().map(|text| &**text).collect::<Vec<_>>(), ["a\nb"], "the direct paste carries LF line endings");
 }
+
+/// An editor or grid reads the pass's one paste through its clipboard handle, whichever Paste it handles, so two pastes
+/// queued together used to reach it as the first one twice.
+#[trial]
+fn queued_host_pastes_reach_a_clipboard_handle_reader_one_by_one_and_in_order() {
+    use craft_behavior::{EditCommand, EditorInput, PartKey, Sense};
+    use craft_platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft_ui::contract::{Common, Component, Cx, Input, PartsCx, Props as _, Role, Show as _};
+    use craft_ui::primitives::EditorPurpose;
+    use craft_ui::runtime::commands::{ClipItem, ClipboardHandle, Commands as _, FireSource, fire};
+    use craft_ui::runtime::pending::Pending;
+    use craft_ui::style::StyleCx;
+    use craft_ui_test_kit::contract::PlainStyle;
+    use std::cell::RefCell;
+
+    #[derive(craft_ui::contract::Component)]
+    struct Editor<'a> {
+        #[common]
+        common: Common,
+        log: &'a RefCell<Vec<String>>,
+    }
+    impl Component for Editor<'_> {
+        const ROLE: Role = Role::MULTILINE_TEXT_INPUT;
+        const INPUT: Input = Input::Editor;
+        type Style = PlainStyle;
+        type Output = egui::Response;
+        fn style(_: &StyleCx<'_>, _: EditorStyleKey) -> PlainStyle {
+            PlainStyle::default()
+        }
+        fn sense(&self) -> Sense {
+            Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+        }
+        fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
+            cx.editor(PartKey::new("editor"), rect, EditorPurpose::Code);
+        }
+        fn update(&mut self, cx: &mut Cx<'_, Self>) {
+            let inputs: Vec<EditorInput> = cx.editor_input().collect();
+            for input in inputs {
+                match input {
+                    EditorInput::Edit(EditCommand::Paste) => {
+                        let text = match cx.clipboard().paste() {
+                            Pending::Ready(content) => content.text.as_deref().unwrap_or_default().to_owned(),
+                            _ => "nothing".to_owned(),
+                        };
+                        self.log.borrow_mut().push(text);
+                    }
+                    EditorInput::Edit(EditCommand::SelectAll) => self.log.borrow_mut().push("<select all>".to_owned()),
+                    _ => {}
+                }
+            }
+        }
+        fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+            cx.response.clone()
+        }
+    }
+
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(MemoryClipboard::default()))).expect("the runtime installs once");
+    let log = RefCell::new(Vec::new());
+    let at = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 80.0));
+    let mut show = |ui: &mut Ui| {
+        Editor { common: Common::new(), log: &log }.label("Source").id_salt("source").show_at(ui, at);
+    };
+    frames.idle(3, &mut show);
+    craft_ui::testing::pointer::click(&mut frames, at.center(), &mut show);
+    log.take();
+
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("first".into())]);
+    assert!(fire(&frames.ctx, EditCommands::Paste, FireSource::Automation));
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("second".into())]);
+    assert!(fire(&frames.ctx, EditCommands::Paste, FireSource::Automation));
+    assert!(fire(&frames.ctx, EditCommands::SelectAll, FireSource::Automation));
+    // The platform's own paste lands in the pass the queue is due in, and an edit fired then waits its turn.
+    frames.frame(vec![Event::Paste("event".into())], &mut show);
+    assert!(fire(&frames.ctx, EditCommands::SelectAll, FireSource::Automation));
+    frames.idle(4, &mut show);
+    assert_eq!(log.take(), ["event", "first", "second", "<select all>", "<select all>"]);
+}

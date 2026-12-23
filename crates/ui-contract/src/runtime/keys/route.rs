@@ -13,7 +13,7 @@ use craft_behavior::{EditCommand, Intent, KeyOwner, MoveMods, NavMove, OwnerClas
 use craft_host::target::Os;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The begin hook's intents: the pass's key events, AccessKit requests and claimed chords, routed to the
@@ -251,7 +251,6 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let root = target.as_ref().filter(|rec| rec.stop.root != rec.stop.id && !rec.stop.text).map(|rec| rec.stop.root);
     let record = focus::record(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     let (menu, menu_bar) = (record.menu, record.menu_bar);
-    let mut pasted = VecDeque::new();
     // The web sends a chord's key press and its clipboard event: the command reaches the component once, in the
     // press's place among the frame's events, so an editor reads a paste in order with the keys and texts around it.
     let mut clips = batch.clips.clone();
@@ -266,12 +265,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             reported: None,
         });
     }
-    pasted.extend(focused.zip(batch.paste.clone()));
-    let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    for (command, content) in queued {
-        push(&mut routed, focused, Intent::Edit(command), false);
-        pasted.extend(focused.zip(content));
-    }
+    let pasted = route_queued(ctx, &batch, focused, &mut routed);
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
@@ -383,7 +377,6 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             stage.shortcuts.layout = stage.layout.clone();
         }
         stage.pasted = pasted;
-        stage.pasted_taken.clear();
         stage.modal_open = modal;
         stage.escape_mods = cancel_mods;
         stage.alt_tapped = alt_tapped;
@@ -940,6 +933,25 @@ pub fn leftover_events(ctx: &Context) -> Vec<Event> {
     left
 }
 
+/// Routes the queued edits due this pass to `focused` and returns the pass's paste: the platform's, else the first queued
+/// one. A second paste, and every edit after it, stays queued for the next pass.
+fn route_queued(ctx: &Context, batch: &Batch, focused: Option<Id>, routed: &mut HashMap<Option<Id>, Routed>) -> Option<(Id, ClipContent)> {
+    let mut pasted = focused.zip(batch.paste.clone());
+    let mut queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
+    let mut pastes = batch.clips.iter().any(|(command, _)| *command == EditCommand::Paste);
+    let due = queued.iter().position(|(command, _)| *command == EditCommand::Paste && std::mem::replace(&mut pastes, true));
+    let waiting = queued.split_off(due.unwrap_or(queued.len()));
+    for (command, content) in queued {
+        push(routed, focused, Intent::Edit(command), false);
+        pasted = pasted.or(focused.zip(content));
+    }
+    if !waiting.is_empty() {
+        current(ctx, |stage| stage.queued_edits = waiting);
+        crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
+    }
+    pasted
+}
+
 /// Puts `clip` in `left` in [`leftover_events`] when no command took the press it stands for (`took`); a press a command
 /// took holds the key `took` names for it in `down` until its release, as a key's own press does.
 fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mut Vec<Key>, left: &mut Vec<Event>) {
@@ -970,8 +982,8 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
         // A text or editor part takes the text of a paste alone, so the image is left unread.
         if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx, !text) {
             if with(ctx, viewport, |stage| {
-                if in_pass && !stage.intents_read {
-                    stage.pasted.push_back((id, content));
+                if in_pass && stage.takes_edit(id, command) {
+                    stage.pasted = Some((id, content));
                     push(&mut stage.routed, Some(id), Intent::Edit(EditCommand::Paste), false);
                     false
                 } else {
@@ -985,7 +997,7 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
         }
         crate::runtime::egui::clipboard::request_paste(ctx);
     } else if with(ctx, viewport, |stage| {
-        if in_pass && !stage.intents_read {
+        if in_pass && stage.takes_edit(id, command) {
             push(&mut stage.routed, Some(id), Intent::Edit(command), false);
             false
         } else {
@@ -1000,16 +1012,12 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
 
 /// The paste the focused component `id` takes this pass.
 pub(crate) fn pasted(ctx: &Context, id: Id) -> Option<ClipContent> {
-    current(ctx, |stage| stage.pasted.iter().find(|(owner, _)| *owner == id).map(|(_, content)| content.clone()))
+    current(ctx, |stage| stage.pasted.as_ref().filter(|(owner, _)| *owner == id).map(|(_, content)| content.clone()))
 }
 
-/// Takes the text of the next paste the focused component `id` handles this pass.
+/// The text of the paste the focused component `id` takes this pass.
 pub(crate) fn pasted_text(ctx: &Context, id: Id) -> Option<Arc<str>> {
-    current(ctx, |stage| {
-        let at = (0..stage.pasted.len()).find(|at| stage.pasted[*at].0 == id && !stage.pasted_taken.contains(at))?;
-        stage.pasted_taken.push(at);
-        stage.pasted[at].1.text.clone()
-    })
+    pasted(ctx, id).and_then(|content| content.text)
 }
 
 /// The collection that takes the list keys of the focused stop: the collection of an open `KeepAnchor` dropdown whose
