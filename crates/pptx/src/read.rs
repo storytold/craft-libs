@@ -758,6 +758,7 @@ fn read_aux_master(imp: &mut Imp, part: &Part, doc: &Doc, m: &mut Master) {
     let mut ctx = shapes::IdCtx::default();
     if let Some(csld) = doc.root.child(Local("cSld")) {
         m.background = background(imp, part, csld);
+        m.creation_id = creation_id(csld);
         if let Some(tree) = csld.child(Local("spTree")) {
             m.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, 0);
         }
@@ -1105,6 +1106,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
     if let Some(csld) = root.child(Local("cSld")) {
         m.name = csld.attr_local("name").unwrap_or("").to_string();
         m.background = background(imp, &part, csld);
+        m.creation_id = creation_id(csld);
         if let Some(tree) = csld.child(Local("spTree")) {
             let mut ctx = shapes::IdCtx::default();
             m.shapes = shapes::sp_tree(imp, &part, &mut ctx, tree, 0);
@@ -1175,6 +1177,7 @@ fn read_layout(imp: &mut Imp, part: &Part, doc: &Doc) -> Layout {
     if let Some(csld) = root.child(Local("cSld")) {
         l.name = csld.attr_local("name").unwrap_or("").to_string();
         l.background = background(imp, part, csld);
+        l.creation_id = creation_id(csld);
         if let Some(tree) = csld.child(Local("spTree")) {
             let mut ctx = shapes::IdCtx::default();
             l.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, 0);
@@ -1185,6 +1188,11 @@ fn read_layout(imp: &mut Imp, part: &Part, doc: &Doc) -> Layout {
         l.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
     }
     l
+}
+
+/// The `p14:creationId` in the extension list of a slide's, layout's or master's `p:cSld`.
+fn creation_id(csld: &El) -> Option<u32> {
+    csld.child(Local("extLst"))?.find(Local("creationId"))?.attr_local("val")?.parse().ok()
 }
 
 /// A layout's or slide's `clrMapOvr/overrideClrMapping` (None for `masterClrMapping` or none).
@@ -1207,6 +1215,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         s.name = csld.attr_local("name").unwrap_or("").to_string();
         s.tags = tags(imp, part, csld);
         s.background = background(imp, part, csld);
+        s.creation_id = creation_id(csld);
         if let Some(tree) = csld.child(Local("spTree")) {
             s.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, 0);
         }

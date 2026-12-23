@@ -145,6 +145,12 @@ fn picture_aspect_lock(pic: &El) -> AspectLock {
     aspect_lock(locks).unwrap_or(AspectLock::Omitted)
 }
 
+/// `{8-4-4-4-12}` hexadecimal digits.
+fn is_guid(text: &str) -> bool {
+    let Some(digits) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else { return false };
+    digits.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && digits.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
+}
+
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
 fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
@@ -156,6 +162,7 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
         s.hidden = c.attr_local("hidden").and_then(value::to_bool).unwrap_or(false);
         s.click = c.child(Local("hlinkClick")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.hover = c.child(Local("hlinkHover")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
+        s.creation_id = c.find(Local("creationId")).and_then(|e| e.attr_local("id")).filter(|id| is_guid(id)).map(String::from);
         s.decorative = c.find(Local("decorative")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
     }
     if let Some(nv) = nv {
