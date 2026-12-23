@@ -499,7 +499,9 @@ pub struct EditorState<'a> {
     /// The editor draws the marked text of the pre-edits it is given ([`EditorState::marked`]). Such an editor that
     /// reports `composing: false` while the input method still composes ended the composition itself, even in the pass
     /// the pre-edit arrived in (a pre-edit and a refused deletion in one frame), and the OS composition is interrupted.
-    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit.
+    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit. When the
+    /// window loses the focus first, it gets the pre-edit as a commit, and an editor that draws marked text gets
+    /// `EditorInput::EndComposition`.
     pub shows_marked: bool,
     /// Whether undo and redo have something to do; false sends them to the app command (11.3).
     pub can_undo: bool,

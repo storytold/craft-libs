@@ -344,9 +344,19 @@ pub struct Access {
     pub(crate) keeps_name: bool,
     /// The tooltip does not describe the node.
     pub(crate) untipped: bool,
+    /// The own node declares no `Click` though the component senses a click.
+    pub(crate) no_click: bool,
 }
 
 impl Access {
+    /// The component's own node declares no `Click`, for a component whose press acts on the part under the pointer
+    /// (a lane of steps): a click on the whole would name none of them. The parts declare theirs
+    /// ([`SubNode::click`]).
+    pub fn no_click(&mut self) -> &mut Self {
+        self.no_click = true;
+        self
+    }
+
     /// The component's own node reports no automation key, because the component gave its key to one of its parts
     /// or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
     pub fn key_moved(&mut self) -> &mut Self {
@@ -657,6 +667,8 @@ pub struct SubNode {
     pub flags: Flags,
     pub(crate) custom_actions: Vec<(i32, Label)>,
     pub(crate) steps: bool,
+    /// The node declares `Click` though its part senses none.
+    pub(crate) click: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
     /// The part name `automation_key` recorded, composed with the owner's key at report time.
@@ -704,6 +716,7 @@ impl SubNode {
             flags: Flags::empty(),
             custom_actions: Vec::new(),
             steps: false,
+            click: false,
             bounds: None,
             run: None,
             key_part: None,
@@ -756,6 +769,13 @@ impl SubNode {
     #[doc(hidden)]
     pub fn steps(&mut self) -> &mut Self {
         self.steps = true;
+        self
+    }
+
+    /// Declares `Click` on the node of a focusable part whose press the whole component takes (a step of a lane): the
+    /// click moves the focus to the part and activates it, as Enter on it does.
+    pub fn click(&mut self) -> &mut Self {
+        self.click = true;
         self
     }
 

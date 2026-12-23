@@ -185,8 +185,8 @@ pub enum ItemKeys {
     Owner,
     /// A cursor of the collection's own (a timeline stack's cell cursor): the arrows, with every modifier, reach the
     /// collection's `update` as moves (`Intent::Move`) and move no lead; the arrow moves it leaves stay untaken, so an
-    /// Alt+arrow the table gives no move stays the host's. Home, End and the Page keys stay with the collection, as
-    /// under [`Owner`](Self::Owner).
+    /// Alt+arrow the table gives no move stays the host's. Home, End and the Page keys reach `update` first too, and
+    /// the ones it leaves move the lead.
     Cursor,
 }
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::{
     Axis, CancelReason, CursorIcon, DragSegments, EditEvent, GestureId, Granularity, HitLevel, HitPriority, KeyRole, Metrics, Mixed, NavMove,
-    PartKey, PointerButton, PressPhase, PressState, Sense, ValueDrag,
+    PartKey, PointerButton, PressCancel, PressPhase, PressState, Sense, ValueDrag,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
@@ -23,7 +23,7 @@ use craft_ui::runtime::drag::DragPreview;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::LineOwner;
@@ -639,8 +639,12 @@ impl<'a> WaveformStrip<'a> {
     }
 
     /// The Draw tool's press: the stroke stays in the lane the press began in, and each pass adds the points between
-    /// the stroke's last point and the pointer.
+    /// the stroke's last point and the pointer. A read-only strip begins no stroke and cancels the one it holds.
     fn run_draw(&mut self, axis: &TimeAxis, cx: &mut Cx<'_, Self>) {
+        if !editable(cx) {
+            self.events.stroke = cx.press_slot::<StrokeDrag>().take().map(|_| DragEvent::Cancel);
+            return;
+        }
         let rect = cx.rect;
         let step = 1.0 / cx.response.ctx.pixels_per_point();
         let Some(phase) = cx.part_if_declared(BODY).map(|result| result.press.phase) else { return };
@@ -677,16 +681,23 @@ impl<'a> WaveformStrip<'a> {
     }
 
     /// The hosted envelope line under [`WaveTool::Envelope`], adding keys: its edits, a click's added key among them,
-    /// and its key menus.
+    /// and its key menus. A read-only strip edits nothing; a drag that began before it turned read-only ends cancelled.
     fn run_envelope(&mut self, axis: &TimeAxis, cx: &mut Cx<'_, Self>) {
         let Some(info) = self.envelope.clone().filter(|_| self.tool == WaveTool::Envelope) else { return };
         let look = cx.style.lines.clone();
+        let editable = editable(cx);
+        let ended = if editable { None } else { ValueLine::end_edit(cx) };
         let line = ValueLine::new(LineOwner::Strip, info, cx.rect).update(axis, &look, true, cx);
-        self.events.envelope = line.edit;
+        if !editable {
+            // A drag that began in this pass is let go unreported, so none of its later events come.
+            ValueLine::end_edit(cx);
+        }
+        self.events.envelope = if editable { line.edit } else { ended };
         self.events.envelope_context = line.context;
     }
 
-    /// The grips' presses and keys, written through their binding.
+    /// The grips' presses and keys, written through their binding. A read-only strip's grips still take the focus, and
+    /// no press or key begins an edit.
     fn run_grips(&mut self, axis: &TimeAxis, cx: &mut Cx<'_, Self>) {
         let grips = self.grips;
         let mut values = self.grip_values();
@@ -702,9 +713,9 @@ impl<'a> WaveformStrip<'a> {
                 self.events.grip_focused = true;
                 // A double click also targets the part on its second press. Wait for its release in `run`.
                 let reset = cx.reset_part() == Some(part) && !press.double_pressed();
-                if let Some(event) = held.keys(cx, reset, grip.shift_fine_arrows) {
-                    events.push((n, event));
-                }
+                // The grip takes its keys whether or not it moves, so none scrolls what holds the strip.
+                let stepped = held.keys(cx, reset, grip.shift_fine_arrows);
+                events.extend(stepped.filter(|_| editable(cx)).map(|event| (n, event)));
             }
             events.extend(held.run(cx, &press).into_iter().map(|event| (n, event)));
         }
@@ -834,6 +845,11 @@ fn level_at(lane: Rect, y: f32) -> f32 {
     if reach > 0.0 { ((lane.center().y - y) / reach).clamp(-1.0, 1.0) } else { 0.0 }
 }
 
+/// Whether the strip takes edits: it is enabled and not read-only.
+fn editable(cx: &Cx<'_, WaveformStrip<'_>>) -> bool {
+    cx.resolved.enabled && !cx.resolved.read_only
+}
+
 /// The x of a grip at `value` on `track`.
 fn grip_x(track: &Range<f32>, value: f64) -> f32 {
     track.start + (track.end - track.start) * value.clamp(0.0, 1.0) as f32
@@ -955,10 +971,15 @@ impl GripPress<'_> {
     }
 
     /// The grip's events of the pass: a drag is one gesture under one `GestureId` (`Begin`, `Update`s, `Commit` or
-    /// `Cancel`, Escape's from `behavior/src/press.rs` `PressCancel::Escape`), a double click one `Set` of the reset.
+    /// `Cancel`, Escape's from `behavior/src/press.rs` `PressCancel::Escape`), a double click one `Set` of the reset. A
+    /// read-only strip begins none and cancels the drag it holds.
     fn run(self, cx: &mut Cx<'_, WaveformStrip<'_>>, press: &PressState) -> Vec<EditEvent<f64>> {
-        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return Vec::new() };
         let n = self.n;
+        if !editable(cx) {
+            let held = cx.press_slot::<GripDrag>().take_if(|held| held.index == n);
+            return held.map(|held| EditEvent::cancel(held.id, PressCancel::Disabled.into(), Some(Mixed::Same(held.rest)))).into_iter().collect();
+        }
+        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return Vec::new() };
         match press.phase {
             PressPhase::DragStart { .. } => {
                 let id = next_gesture_id(&cx.response.ctx);
@@ -1111,6 +1132,9 @@ impl Component for WaveformStrip<'_> {
             let node = access.node(GRIP.at(n as u64), Role::SLIDER);
             node.name = Name::Text(cx.env.resolve(&grip.label).as_str().to_owned());
             node.numeric = Some(Numeric::new(value.clamp(0.0, 1.0), 0.0..=1.0));
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.full_key(grip.key.clone());
         }
     }

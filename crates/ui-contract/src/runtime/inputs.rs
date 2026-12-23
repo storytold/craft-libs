@@ -40,8 +40,9 @@ pub(crate) enum Input {
     Drag,
     /// Where key focus is (`focus::focused_rec`, `focus_in_scope`, `commands::focus_within`).
     Focus,
-    /// The key, text, IME, clipboard and AccessKit action events of the frame: a run that ends holding focus reads them
-    /// (`replay::close`), so any such event runs the views the focus is in, and an idle frame replays them.
+    /// The key, text, IME, clipboard and AccessKit action events of the frame, and the window losing the focus: a run that
+    /// ends holding focus reads them (`replay::close`), so any such event runs the views the focus is in, and an idle
+    /// frame replays them.
     Sent,
     /// The layers shown last frame (`overlay::is_open`, `any_open`, `top`, `family`, `entry`).
     Overlays,

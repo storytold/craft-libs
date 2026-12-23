@@ -90,59 +90,35 @@ fn a_delete_before_marked_text_moves_the_caret_it_leaves_behind() {
     assert_eq!(*text.borrow(), "abZd", "typing then goes in between \"ab\" and \"d\"");
 }
 
-/// A delete after the marked text moves the saved selection's own endpoints with it: one that lay beyond the deleted
-/// characters loses them, so the next edit replaces the characters the selection covered and not one more.
+/// Marked text composed over a selection stands in its place, so a delete around it takes the characters on either side
+/// of the selection, whichever way it was made, and none of the selected ones.
 #[trial]
-fn a_delete_after_marked_text_moves_the_selection_endpoints_beyond_it() {
-    let text = Rc::new(RefCell::new("abcdef".to_owned()));
-    let field = Rc::new(std::cell::Cell::new(egui::Id::NULL));
-    let (held, seen) = (text.clone(), field.clone());
-    let mut fixture = Fixture::new(move |ui| {
-        seen.set(TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui).response.id);
-    });
-    fixture.settle();
-    let name = fixture.by_label("Name").expect("the field");
-    fixture.click(&name).settle();
-    let widget = craft_ui::testing::text::widget_id(field.get(), craft_behavior::PartKey::new("text"));
-    // The saved selection is "cde" (caret 5, anchor 2), and the input method marks its text at the anchor.
-    let mut state = egui::text_edit::TextEditState::load(fixture.ctx(), widget).unwrap_or_default();
-    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(2), egui::text::CCursor::new(5))));
-    state.store(fixture.ctx(), widget);
-    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "XY".to_owned(), active_range_chars: None })]).settle();
-    // One character is deleted after the marked text: "c" goes, and the caret that lay at 5 belongs at 4.
-    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 1 })]).settle();
-    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None })]).settle();
-    fixture.type_text("Z").settle();
-    assert_eq!(*text.borrow(), "abZf", "the caret followed the deletion, so Z replaces only the \"de\" the selection still covers");
-}
-
-/// When the caret is at the start of a backwards selection, deleting around the marked text must move its
-/// anchor without reversing the selection or moving the caret past surviving text.
-#[trial]
-fn a_delete_around_marked_text_preserves_a_reversed_selection() {
-    let text = Rc::new(RefCell::new("abcdé🙂g".to_owned()));
-    let field = Rc::new(std::cell::Cell::new(egui::Id::NULL));
-    let (held, seen) = (text.clone(), field.clone());
-    let mut fixture = Fixture::new(move |ui| {
-        seen.set(TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui).response.id);
-    });
-    fixture.settle();
-    let name = fixture.by_label("Name").expect("the field");
-    fixture.click(&name).settle();
-    let widget = craft_ui::testing::text::widget_id(field.get(), craft_behavior::PartKey::new("text"));
-    // Select "cdé" backwards: the input method marks at the anchor, between "é" and "🙂".
-    let mut state = egui::text_edit::TextEditState::load(fixture.ctx(), widget).unwrap_or_default();
-    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(5), egui::text::CCursor::new(2))));
-    state.store(fixture.ctx(), widget);
-    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "XY".to_owned(), active_range_chars: None })]).settle();
-    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes: 2, after_bytes: 4 })]).settle();
-    assert_eq!(*text.borrow(), "abcdg", "the characters on either side of the marked text are deleted");
-    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None })]).settle();
-    let selection = egui::text_edit::TextEditState::load(fixture.ctx(), widget).and_then(|state| state.cursor.char_range());
-    let endpoints = selection.map(|range| (range.primary.index.0, range.secondary.index.0));
-    assert_eq!(endpoints, Some((2, 4)), "the caret stays at the start and the anchor follows the deleted character");
-    fixture.type_text("Z").settle();
-    assert_eq!(*text.borrow(), "abZg", "typing replaces the surviving selection, leaving both neighbours intact");
+fn a_delete_around_text_composed_over_a_selection_takes_the_selections_neighbours() {
+    for (anchor, caret) in [(2, 5), (5, 2)] {
+        for (end, expected) in [(ImeEvent::Commit("XY".to_owned()), "aXYZg"), (ImeEvent::Commit(String::new()), "aZg")] {
+            let text = Rc::new(RefCell::new("abcdé🙂g".to_owned()));
+            let field = Rc::new(std::cell::Cell::new(egui::Id::NULL));
+            let (held, seen) = (text.clone(), field.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                seen.set(TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui).response.id);
+            });
+            fixture.settle();
+            let name = fixture.by_label("Name").expect("the field");
+            fixture.click(&name).settle();
+            let widget = craft_ui::testing::text::widget_id(field.get(), craft_behavior::PartKey::new("text"));
+            // "cdé" is selected.
+            let mut state = egui::text_edit::TextEditState::load(fixture.ctx(), widget).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(anchor), egui::text::CCursor::new(caret))));
+            state.store(fixture.ctx(), widget);
+            fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "XY".to_owned(), active_range_chars: None })]).settle();
+            fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes: 1, after_bytes: 4 })]).settle();
+            let name = fixture.by_label("Name").expect("the field");
+            assert_eq!(fixture.tree().value_of(name.node), Some("aXYg"), "\"b\" and the emoji are deleted; selected from {anchor} to {caret}");
+            fixture.frame(vec![Event::Ime(end.clone())]).settle();
+            fixture.type_text("Z").settle();
+            assert_eq!(*text.borrow(), expected, "after {end:?}, selected from {anchor} to {caret}");
+        }
+    }
 }
 
 /// A deletion after a selection leaves the selection covering the same characters: the text the input method deletes
