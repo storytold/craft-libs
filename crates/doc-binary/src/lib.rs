@@ -1121,6 +1121,14 @@ struct FieldResult {
     /// longer appears whole in `marks`, so later classifications consult this
     /// set to keep holding the end.
     held_ends: std::collections::HashSet<String>,
+    /// How many of the leading `marks` are permanently held for the field
+    /// object: an earlier flush already classified them as enclosing the
+    /// cached text, and that verdict cannot change — the cached text only
+    /// grows, and a completed pair can gain no new object inside it (any
+    /// later object is anchored at or after its end). Later flushes skip
+    /// that prefix instead of reclassifying and re-moving every held
+    /// boundary at each object-bearing paragraph mark.
+    parked: usize,
     /// The latest byte offset of each bookmark start already emitted into
     /// an earlier paragraph, indexed by name as the starts go out:
     /// `finish_field` and the paragraph-flush classification use it to place
@@ -1224,13 +1232,15 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     if result.objects.is_empty() {
         return;
     }
-    let (cover, split_ends) = if result.marks.is_empty() { (Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
+    let parked = result.parked;
+    let (cover, split_ends) = if result.marks.len() <= parked { (Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
     for name in split_ends {
         result.held_ends.insert(name);
     }
     let mut emitted: Vec<(String, usize)> = Vec::new();
     let objects = std::mem::take(&mut result.objects);
-    let marks = std::mem::take(&mut result.marks);
+    let mut marks = std::mem::take(&mut result.marks);
+    let parked_marks: Vec<(usize, InlineObject)> = marks.drain(..parked).collect();
     let mut rest = marks.into_iter().enumerate();
     let mut pending = rest.next();
     let mut held: Vec<(usize, InlineObject)> = Vec::new();
@@ -1262,7 +1272,9 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     for (name, off) in emitted {
         result.emitted_latest.insert(name, off);
     }
-    result.marks = held;
+    result.parked = parked_marks.len() + held.len();
+    result.marks = parked_marks;
+    result.marks.extend(held);
     result.marks.extend(pending.into_iter().chain(rest).map(|(_, m)| m));
 }
 
@@ -1276,7 +1288,11 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
     // `cached` is maintained by `push` as the text grows: the non-anchor
     // offsets, already in order — no rescan of the accumulated text here.
     let cached = &result.cached;
-    let mut cover = vec![false; result.marks.len()];
+    // Only the unparked suffix is classified: the leading `parked` marks
+    // were held by an earlier flush and cannot change verdict, and no
+    // suffix boundary pairs with a parked start (a parked start's end was
+    // parked with it; a split pair's start is in `emitted_latest` instead).
+    let mut cover = vec![false; result.marks.len() - result.parked];
     // Ends whose pair covers cached text but whose start goes out with a
     // flushed object: the caller records these so later flushes, which can
     // no longer pair the end with its emitted start, keep holding it.
@@ -1287,7 +1303,7 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
     // rebuild of the whole emission history on every flush.
     let emitted = &result.emitted_latest;
     let mut open: std::collections::HashMap<String, Vec<(usize, usize)>> = std::collections::HashMap::new();
-    for (i, (off, obj)) in result.marks.iter().enumerate() {
+    for (i, (off, obj)) in result.marks[result.parked..].iter().enumerate() {
         match obj {
             InlineObject::BookmarkStart { name } => open.entry(name.clone()).or_default().push((i, *off)),
             InlineObject::BookmarkEnd { name } => {
