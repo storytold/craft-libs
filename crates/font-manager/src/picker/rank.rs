@@ -320,6 +320,7 @@ impl FamilyInfos {
         if let Some((_, rows)) = cache.iter().find(|(held, _)| *held == key) {
             return (rows.clone(), false);
         }
+        let favorites: HashSet<&str> = key.favorites.iter().map(String::as_str).collect();
         let matcher = Matcher::new(language.folder, listing.query);
         let style_search = listing.search_styles && !matcher.is_empty();
         let mut styles = style_search.then(StyleMatches::new);
@@ -349,7 +350,7 @@ impl FamilyInfos {
                 };
                 let row = FamilyRow {
                     family: family.clone(),
-                    starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
+                    starred: favorites.contains(family.as_str()),
                     class: self.traits(family).and_then(|t| t.class),
                     format: Some(info.format),
                     styles: info.styles,
@@ -361,12 +362,13 @@ impl FamilyInfos {
                 Some((rank, row))
             })
             .collect();
+        let mut served = HashSet::new();
         for name in listing.served {
-            if self.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
+            if self.families.contains_key(name) || !served.insert(name.as_str()) {
                 continue;
             }
             if let Some(found) = matcher.score(name) {
-                let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
+                let starred = favorites.contains(name.as_str());
                 let row = FamilyRow {
                     family: name.clone(),
                     shown: name.clone(),
