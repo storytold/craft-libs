@@ -1,12 +1,21 @@
 //! The font store's on-disk transaction: the lock, the manifest, staging and committing files.
 
+use std::fs::TryLockError;
+use std::time::Duration;
+
 use super::folder::{BeforeMove, Folder, put_back};
+use super::os_fonts::LEDGER;
 use super::own::is_link;
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name,
 };
+use crate::cancel::Cancel;
 use crate::language_packs::PackRemovalRoot;
+
+const LOCK_POLL: Duration = Duration::from_millis(10);
+/// The ledger's name in a removal's stage. Managed file names cannot start with a dot.
+pub(super) const LEDGER_BACKUP: &str = ".os-fonts.json";
 
 impl FontStore {
     pub(super) fn rescan(&self) {
@@ -16,9 +25,35 @@ impl FontStore {
     }
 
     pub(crate) fn lock(&self) -> Result<File, Error> {
+        self.lock_with_cancel(None)
+    }
+
+    pub(crate) fn lock_with_cancel(&self, cancel: Option<&Cancel>) -> Result<File, Error> {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
         let file = File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK)).map_err(io("locking the font store"))?;
-        file.lock().map_err(io("locking the font store"))?;
+        if let Some(cancel) = cancel {
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                match file.try_lock() {
+                    Ok(()) => break,
+                    Err(TryLockError::WouldBlock) => {
+                        #[cfg(test)]
+                        if let Some(contended) = &self.lock_contended {
+                            let _ = contended.send(());
+                        }
+                        std::thread::sleep(LOCK_POLL);
+                    }
+                    Err(TryLockError::Error(e)) => return Err(io("locking the font store")(e)),
+                }
+            }
+        } else {
+            file.lock().map_err(io("locking the font store"))?;
+        }
         self.sweep_committed_pack_removals();
         Ok(file)
     }
@@ -44,6 +79,79 @@ impl FontStore {
         self.write_file(MANIFEST, &bytes)
     }
 
+    /// Moves files out of `folder`, each from the first path to the second one, in `stage`, and
+    /// records `removal`. When a step fails, everything goes back; what can't go back stays in
+    /// `stage`, which the error names.
+    pub(super) fn commit_removal(
+        &self,
+        stage: Stage,
+        folder: &Folder,
+        moving: &[(PathBuf, PathBuf)],
+        removal: &Removal<'_>,
+        before: BeforeMove<'_>,
+    ) -> Result<(), Error> {
+        let mut taken = TakenOut::new(folder);
+        let result = taken.take(moving, before).and_then(|()| self.record_removal(&stage, &mut taken, removal));
+        if !taken.kept {
+            return result.map_err(|error| self.put_removal_back(stage, taken, error));
+        }
+        // Committed removals can be swept like install stages if cleanup is interrupted.
+        if let Ok(cleanup) = Stage::new(&self.dir) {
+            let removed = cleanup.dir.join("removal");
+            // Windows doesn't move a folder while a file in it is mapped, but it moves the files.
+            if std::fs::rename(&stage.dir, &removed).is_err() && std::fs::create_dir(&removed).is_ok() {
+                for (_, to) in moving {
+                    let _ = to.file_name().map(|name| std::fs::rename(to, removed.join(name)));
+                }
+            }
+        }
+        result
+    }
+
+    /// Records the removal of the files in `taken`: an agent's ledger first, then the manifest,
+    /// then the user's withdrawal of the copies in the OS user font folder. `taken` is kept once
+    /// the manifest on disk no longer lists the files, and otherwise goes back with
+    /// [`FontStore::put_removal_back`].
+    pub(super) fn record_removal(&self, stage: &Stage, taken: &mut TakenOut<'_>, removal: &Removal<'_>) -> Result<(), Error> {
+        let Removal { manifest, source, name, copies } = *removal;
+        let before = self.read_manifest();
+        if let Some(ledger) = self.without_references(source, name, copies)? {
+            let backup = stage.dir.join(LEDGER_BACKUP);
+            std::fs::copy(self.dir.join(LEDGER), &backup).map_err(io("backing up the OS font ledger"))?;
+            if let Err(e) = self.write_ledger(&ledger) {
+                let _ = std::fs::remove_file(backup);
+                return Err(e);
+            }
+            taken.ledger = Some(backup);
+        }
+        self.write_manifest(manifest)?;
+        let withdrawn = self.withdraw_for_removal(source, name, copies);
+        // A manifest that can't be put back lists the files as removed, so they stay out.
+        taken.kept = withdrawn.is_ok() || self.write_manifest(&before).is_err();
+        withdrawn
+    }
+
+    /// After a removal failed with `error`: puts back what it took out and the ledger it replaced,
+    /// and gives the error to return.
+    pub(super) fn put_removal_back(&self, stage: Stage, taken: TakenOut<'_>, error: Error) -> Error {
+        let mut failed = None;
+        for (from, to) in taken.moved.iter().rev() {
+            if let Err(restore) = taken.put_back(from, to) {
+                failed.get_or_insert_with(|| (format!("restoring {}", from.display()), restore));
+            }
+        }
+        if let Some(backup) = &taken.ledger {
+            if let Err(restore) = std::fs::rename(backup, self.dir.join(LEDGER)) {
+                failed.get_or_insert_with(|| ("restoring the OS font ledger".to_owned(), restore));
+            }
+            self.clear_ledger_cache();
+        }
+        let Some((what, restore)) = failed else { return error };
+        let context = format!("Font removal failed ({error}). Backups are kept for recovery in {}. Failed while {what}", stage.dir.display());
+        stage.keep_for_recovery();
+        io(context)(restore)
+    }
+
     pub(crate) fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         match self.write_file_flushed(name, bytes) {
             Err(Error::Io { source, .. }) if craft_atomic::written_but_not_flushed(&source) => Ok(()),
@@ -53,7 +161,12 @@ impl FontStore {
 
     pub(crate) fn write_file_flushed(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
-        craft_atomic::atomic_write(&self.dir.join(name), bytes).map_err(io(format!("saving {name}")))
+        let path = self.dir.join(name);
+        #[cfg(test)]
+        if let Some(before_write) = &self.before_write {
+            before_write(&path);
+        }
+        craft_atomic::atomic_write(&path, bytes).map_err(io(format!("saving {name}")))
     }
 
     pub(crate) fn sweep_staging(&self) {
@@ -67,7 +180,13 @@ impl FontStore {
 }
 
 /// The family's manifest entry after installing `files`, merged into `manifest`.
-pub(super) fn merge_entry(manifest: &mut Manifest, index: &Index, family: &Family, files: &[&FontFile]) -> InstalledFamily {
+pub(super) fn merge_entry(
+    manifest: &mut Manifest,
+    index: &Index,
+    family: &Family,
+    files: &[&FontFile],
+    initial_choice: Option<bool>,
+) -> InstalledFamily {
     let pos = match manifest.families.iter().position(|f| f.is(&family.source, &family.family)) {
         Some(p) => p,
         None => {
@@ -78,7 +197,7 @@ pub(super) fn merge_entry(manifest: &mut Manifest, index: &Index, family: &Famil
                 license: family.license.clone(),
                 license_file: None,
                 files: Vec::new(),
-                available_to_all: None,
+                available_to_all: initial_choice,
             });
             manifest.families.len() - 1
         }
@@ -233,51 +352,49 @@ impl Drop for Stage {
     }
 }
 
-/// Where the family's file `name` goes in `stage` as it is taken out: `<name>.old`, which no font
-/// scan picks up.
-pub(super) fn staged_out(stage: &Stage, name: impl AsRef<Path>) -> PathBuf {
-    let mut name = name.as_ref().as_os_str().to_os_string();
-    name.push(".old");
-    stage.dir.join(name)
+/// What a removal records once the family's files are out of its folder.
+pub(super) struct Removal<'a> {
+    /// The manifest without the files.
+    pub(super) manifest: &'a Manifest,
+    pub(super) source: &'a str,
+    pub(super) name: &'a str,
+    /// The store files whose copies in the OS user font folder go too; `None` for all.
+    pub(super) copies: Option<&'a [String]>,
 }
 
-/// Files moved out of a family folder, put back unless kept.
+/// Files moved out of a family folder. [`FontStore::put_removal_back`] puts them back.
 pub(super) struct TakenOut<'a> {
     folder: &'a Folder,
     /// Where each file was, and where it went.
     moved: Vec<(PathBuf, PathBuf)>,
-    kept: bool,
+    /// The ledger as it was, once the removal replaced it.
+    ledger: Option<PathBuf>,
+    /// The files stay out.
+    pub(super) kept: bool,
 }
 
 impl<'a> TakenOut<'a> {
-    /// Moves each file in `folder` from the first path to the second; one that isn't there is
-    /// skipped. When one can't be moved, the ones moved before it go back.
-    pub(super) fn take(folder: &'a Folder, moving: &[(PathBuf, PathBuf)], before: BeforeMove<'_>) -> Result<Self, Error> {
-        let mut taken = Self { folder, moved: Vec::new(), kept: false };
+    pub(super) fn new(folder: &'a Folder) -> Self {
+        Self { folder, moved: Vec::new(), ledger: None, kept: false }
+    }
+
+    /// Moves each file in the folder from the first path to the second; one that isn't there is
+    /// skipped. It stops at one that can't be moved.
+    pub(super) fn take(&mut self, moving: &[(PathBuf, PathBuf)], before: BeforeMove<'_>) -> Result<(), Error> {
         for (from, to) in moving {
-            if folder.find(from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            if self.folder.find(from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
                 continue;
             }
-            before(from, to).and_then(|()| folder.move_out(from, to)).map_err(io(format!("removing {}", from.display())))?;
-            taken.moved.push((from.clone(), to.clone()));
+            before(from, to).and_then(|()| self.folder.move_out(from, to)).map_err(io(format!("removing {}", from.display())))?;
+            self.moved.push((from.clone(), to.clone()));
         }
-        Ok(taken)
+        Ok(())
     }
 
-    pub(super) fn keep(mut self) {
-        self.kept = true;
-    }
-}
-
-impl Drop for TakenOut<'_> {
-    fn drop(&mut self) {
-        if !self.kept {
-            for (from, to) in self.moved.iter().rev() {
-                // A link never goes back over something that took its place.
-                let link = matches!(self.folder, Folder::ByPath(_)) && is_link(to);
-                let _ = if link { put_back(to, from) } else { self.folder.move_in(to, from) };
-            }
-        }
+    fn put_back(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        // A link never goes back over something that took its place.
+        let link = matches!(self.folder, Folder::ByPath(_)) && is_link(to);
+        if link { put_back(to, from) } else { self.folder.move_in(to, from) }
     }
 }
 

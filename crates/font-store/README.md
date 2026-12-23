@@ -162,7 +162,7 @@ store.remove_family(&own_source("my-app")?, &family.family)?;
 - a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes;
 - a link is in the place of the family's folder. Removing the family takes only the link out, and removing one of its styles fails.
 
-The store holds the family's folder open while it installs or removes files. When another program puts a link or another folder in its place meanwhile, nothing there is written, moved or deleted, and an install is refused. When a file or a folder takes the place of a link that a removal is taking out, the removal fails and puts it back, or leaves it under `.set-aside/` and names the path in the error.
+The store holds the family's folder open while it installs or removes files. When another program puts a link or another folder in its place meanwhile, nothing there is written, moved or deleted, and an install is refused. When a file or a folder takes the place of a link that a removal is taking out, the removal fails and puts it back, or leaves it under `.removing/` and names the path in the error.
 
 The files go in `own-<app>-<family>-<hash of both>/` (shortened to 64 characters), each named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`. The face is the PostScript name or, if absent, the style name, cut to 64 ASCII letters, digits, hyphens and underscores (`font` when none is left). An update moves the new files in, writes `manifest.json`, then takes out the older files. The manifest lists the old build or the new one, and every file it lists is in place throughout (a damaged one is out of place for a moment while it is repaired). A font scan that runs between the first step and the last can find files of both builds; `craft-font-catalog` prefers the ones the manifest lists.
 
@@ -204,18 +204,18 @@ previews/            preview subsets (WOFF2) the preview pool caches, at most 50
 language-packs/      installed Language packs, one folder per locale
 language-packs.json  which Language packs are installed
 .staging/            downloads being installed
-.set-aside/          what a removal moved out of an app family's place and couldn't put back
+.removing/           files on their way out, and what a failed removal couldn't put back
 .lock                held while the store changes
 ```
 
 A Google Fonts family's folder is google/fonts' own folder name (`lato/`); another source's is `<source>/<family>` (`notofonts/noto-sans-cjk-jp/`, `user-fonts-example-org-myfonts-bfeb06e2/some-family/`), and a family an app makes is in `own-<app>-<family>-<hash>` (see Fonts an app makes).
 
-`manifest.json` lists each installed family: its name, source, folder, licence and licence file, per file its name, path in its repository, size, sha256, the index commit it came from, and its PostScript names, and `available_to_all`: the user's choice to copy the family into the OS user font folder (`true`) or keep it in Craft apps only (`false`), absent when none is recorded. A family an app makes has no licence or commit, and its files' paths are their names. `set_available_to_all_choice(source, name, on)` records it (user only); it doesn't copy or withdraw. An entry is one family of one source, so the same name from two sources is two entries. A manifest that can't be read is moved aside to `manifest.json.bad` and counts as empty.
+`manifest.json` lists each installed family: its name, source, folder, licence and licence file, per file its name, path in its repository, size, sha256, the index commit it came from, and its PostScript names, and `available_to_all`: the user's choice to copy the family into the OS user font folder (`true`) or keep it in Craft apps only (`false`), absent when none is recorded. A new family an agent installs starts with `false`. A family an app makes has no licence or commit, and its files' paths are their names. `set_available_to_all_choice(source, name, on)` records it (user only); it doesn't copy or withdraw. An entry is one family of one source, so the same name from two sources is two entries. A manifest that can't be read is moved aside to `manifest.json.bad` and counts as empty.
 
 | Call | What it does |
 |---|---|
 | `installed()`, `installed_family(source, name)`, `is_installed(family, file)` | Read the manifest. |
-| `remove_family(source, name)` | Moves the family folder out at once (for a family an app makes, the store's files in it), updates the manifest, withdraws the family's copies from the OS user font folder (user only when it has some), then deletes the files and the licence. When a step fails, the family goes back. After a crash before the copies were withdrawn, the call withdraws them. `remove_files` withdraws the copies of the files it removes; when one can't be moved out, the others go back. |
+| `remove_family(source, name)` | Moves the family folder out at once (for a family an app makes, the store's files in it), updates the manifest, withdraws the family's copies from the OS user font folder (user only when it has some), then deletes the files and the licence. When a step fails, the family goes back; files that can't go back stay under `.removing/`, which the error names. After a crash before the copies were withdrawn, the call withdraws them. `remove_files` withdraws the copies of the files it removes; when one can't be moved out, the others go back. |
 | `verify()` | Reads every installed file and reports the missing, damaged and unparseable ones. |
 | `user_sources()`, `add_user_source(url)`, `remove_user_source(url)` | The sources the user added. Removing one leaves its installed families installed. |
 

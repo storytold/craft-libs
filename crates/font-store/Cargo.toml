@@ -16,6 +16,7 @@ bundled-index = []
 [dependencies]
 base64 = "0.22"
 brotli-decompressor = "5"
+craft-font-cmap = { workspace = true }
 craft-font-info = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The public keys of the signed index records: SubjectPublicKeyInfo PEM and DER.

@@ -145,7 +145,9 @@ impl Fixture {
         let mut want: Vec<String> = names(family).into_iter().chain(others.iter().map(|n| n.to_string())).collect();
         want.sort();
         assert_eq!(entries(&self.folder(family)), want);
-        assert!(entries(&self.store.dir.join(super::super::STAGING)).is_empty());
+        for staged in [super::super::STAGING, super::super::REMOVING] {
+            assert!(entries(&self.store.dir.join(staged)).is_empty(), "{staged}");
+        }
     }
 
     /// The file the catalog lists for the face `postscript`, the only version of it.
@@ -199,7 +201,8 @@ fn entries(dir: &Path) -> Vec<String> {
 
 /// Stops the files that go out of a family's folder; a new one goes in.
 fn in_use(_: &Path, to: &Path) -> std::io::Result<()> {
-    if to.extension().is_some_and(|e| e == "old") { Err(std::io::ErrorKind::PermissionDenied.into()) } else { Ok(()) }
+    let out = to.iter().any(|name| name == super::super::STAGING || name == super::super::REMOVING);
+    if out { Err(std::io::ErrorKind::PermissionDenied.into()) } else { Ok(()) }
 }
 
 fn refusal(result: Result<InstalledFamily, OwnInstallError>) -> OwnFontError {
@@ -441,7 +444,7 @@ fn what_takes_a_links_place_during_a_removal_is_never_deleted() {
     let family = f.install(&[&font("My Sans", "Regular", 500)]);
     let (folder, elsewhere) = (f.folder(&family), f.root.join("elsewhere"));
     std::fs::rename(&folder, &elsewhere).unwrap();
-    let aside = f.store.dir.join(super::super::SET_ASIDE);
+    let aside = f.store.dir.join(super::super::REMOVING);
     let write = |a_folder: bool, text: &str| {
         let file = if a_folder { folder.join("Mine.ttf") } else { folder.clone() };
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -673,11 +676,50 @@ fn copies_for_every_program_follow_the_users_update_and_wait_for_an_agents() {
     f.assert_holds(&third, &[]);
     assert_eq!(std::fs::read(&second[0]).unwrap(), newer);
     assert_eq!(agent.pending_files(SOURCE, "My Sans"), names(&third));
+    // The copy has the earlier build's name, and goes with the style.
+    assert!(agent.has_copies_for_removal(SOURCE, "My Sans", Some(&names(&third))).unwrap());
+    assert!(!agent.has_copies_for_removal(SOURCE, "My Sans", Some(&["Other.ttf".into()])).unwrap());
     assert!(matches!(agent.remove_family(SOURCE, "My Sans"), Err(Error::NotAllowed)));
     f.assert_holds(&third, &[]);
 
     f.store.remove_family(SOURCE, "My Sans").unwrap();
     assert!(!second[0].exists() && f.store.available_files(SOURCE, "My Sans").is_empty());
+}
+
+#[test]
+fn a_family_an_agent_adds_stays_in_craft_apps_until_the_user_chooses() {
+    let f = Fixture::new();
+    let choice = || f.store.installed_family(SOURCE, "My Sans").unwrap().available_to_all;
+    f.agent().install_own_family(APP, &[&font("My Sans", "Regular", 500)]).unwrap();
+    assert_eq!(choice(), Some(false));
+    f.store.set_available_to_all_choice(SOURCE, "My Sans", true).unwrap();
+    f.agent().install_own_family(APP, &[&font("My Sans", "Regular", 600)]).unwrap();
+    assert_eq!(choice(), Some(true));
+}
+
+/// While a removal goes back, a folder is in the place of one of the family's files.
+#[test]
+fn a_file_that_cant_go_back_is_kept_and_named() {
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Bold", 500), &font("My Sans", "Regular", 500)]);
+    let [first, second] = [0, 1].map(|i| f.folder(&family).join(&family.files[i].name));
+    let bytes = std::fs::read(&first).unwrap();
+    let before = |from: &Path, to: &Path| {
+        if from == second {
+            std::fs::create_dir(&first).unwrap();
+            return in_use(from, to);
+        }
+        Ok(())
+    };
+    let Err(Error::Io { what, .. }) = f.store.remove_files_with(SOURCE, "My Sans", None, &before) else { panic!("not refused") };
+    let removing = f.store.dir.join(super::super::REMOVING);
+    let stages = entries(&removing);
+    assert_eq!(stages.len(), 1);
+    let kept = removing.join(&stages[0]);
+    assert!(what.contains(kept.to_str().unwrap()), "{what}");
+    assert_eq!(std::fs::read(kept.join(&family.files[0].name)).unwrap(), bytes);
+    assert_eq!(f.store.installed_family(SOURCE, "My Sans"), Some(family));
+    assert!(second.is_file());
 }
 
 #[test]

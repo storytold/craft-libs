@@ -1142,6 +1142,99 @@ fn an_app_folder_inside_a_system_folder_comes_first_among_the_compared_files() {
     assert!(cat.installed_fonts_changed(), "a font in the app's folder saved again in place is a change");
 }
 
+/// A font store inside a system folder is walked as part of that folder, and its working folders are left out then too.
+/// Another folder of the same name is not one of them.
+#[test]
+fn a_font_store_inside_a_system_folder_hides_its_working_folders() {
+    let root = temp("store-in-system-folder");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = system.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Removed-Regular.ttf"), font(&spec("Removed Sans", "Regular", 400)));
+    write(&store.join(".staging/1-1/removal/Staged-Regular.ttf"), font(&spec("Staged Sans", "Regular", 400)));
+    write(&system.join("mine/.removing/Mine-Regular.ttf"), font(&spec("Mine Sans", "Regular", 400)));
+    let cat = Catalog::new(FontEnv { font_store: Some(store), ..linux_env(&root) }).with_font_service(false);
+    cat.rescan();
+    assert_eq!(cat.families()[..], ["Kept Sans", "Mine Sans"]);
+}
+
+/// A family installed in a font store inside a system folder is a store change, also in a store folder that a system
+/// folder's link reaches before the store does. A system folder that a link in the store leads to is not the store's.
+#[cfg(unix)]
+#[test]
+fn a_font_store_inside_a_system_folder_reports_its_changes() {
+    let root = temp("nested-store-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = system.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&system.join("aside/Aside-Regular.ttf"), font(&spec("Aside Sans", "Regular", 400)));
+    std::os::unix::fs::symlink(store.join("ofl"), system.join("alias")).unwrap();
+    std::os::unix::fs::symlink(system.join("aside"), store.join("link")).unwrap();
+    let cat = Catalog::new(FontEnv { font_store: Some(store.clone()), ..linux_env(&root) }).with_font_service(false);
+    cat.rescan();
+    assert!(!cat.store_changed());
+
+    let mark = |folder: &Path| {
+        let was = std::fs::metadata(folder).unwrap().modified().unwrap();
+        write(&folder.join("new/New-Regular.ttf"), font(&spec("New Sans", "Regular", 400)));
+        std::fs::File::open(folder).unwrap().set_modified(was + Duration::from_secs(2)).unwrap();
+    };
+    mark(&system);
+    mark(&system.join("aside"));
+    assert!(!cat.store_changed(), "a change beside the store is not the store's");
+    mark(&store.join("ofl"));
+    assert!(cat.store_changed());
+}
+
+/// The font store's working folders stay out of the scan when a link in a system folder leads into them, and when a
+/// lister names a file in them.
+#[cfg(unix)]
+#[test]
+fn links_into_the_font_stores_working_folders_are_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let root = temp("links-into-working-folders");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = root.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Folder-Regular.ttf"), font(&spec("Folder Sans", "Regular", 400)));
+    write(&store.join(".removing/2-0/deep/Deep-Regular.ttf"), font(&spec("Deep Sans", "Regular", 400)));
+    write(&store.join(".staging/1-1/File-Regular.ttf"), font(&spec("File Sans", "Regular", 400)));
+    std::fs::create_dir_all(&system).unwrap();
+    symlink(store.join(".removing"), system.join("folder")).unwrap();
+    symlink(store.join(".removing/2-0/deep"), system.join("deep")).unwrap();
+    symlink(store.join(".staging/1-1/File-Regular.ttf"), system.join("File-Regular.ttf")).unwrap();
+    let named = system.join("folder/1-0/Folder-Regular.ttf");
+    let env = FontEnv { font_store: Some(store), ..linux_env(&root) };
+    let cat = Catalog::new(env).with_font_service(false).with_lister(Arc::new(move || vec![named.clone()]));
+    cat.rescan();
+    assert_eq!(cat.families()[..], ["Kept Sans"]);
+}
+
+/// A font store created after the scan started is recognized when its path leads through a link.
+#[cfg(unix)]
+#[test]
+fn a_font_store_created_during_the_scan_is_recognized_through_a_link() {
+    use crate::catalog::{Found, Walk};
+
+    let root = temp("store-created-during-scan");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("fonts");
+    write(&system.join("a/First-Regular.ttf"), b"not read by the walk");
+    std::os::unix::fs::symlink(&system, root.join("linked")).unwrap();
+    let mut walk = Walk::new(false, Some(root.join("linked/store")));
+    walk.dir(&system.join("a"), Source::System, 0, Found::default());
+
+    write(&system.join("store/ofl/Kept-Regular.ttf"), b"not read by the walk");
+    write(&system.join("store/.removing/1-0/Removed-Regular.ttf"), b"not read by the walk");
+    walk.dir(&system, Source::System, 0, Found::default());
+    let names: Vec<_> = walk.files.iter().filter_map(|file| file.path.file_name()?.to_str()).collect();
+    assert_eq!(names, ["First-Regular.ttf", "Kept-Regular.ttf"]);
+}
+
 #[test]
 fn a_font_store_install_shows_in_the_change_list() {
     let root = temp("store-watch");
@@ -1477,6 +1570,40 @@ fn a_store_link_moved_during_the_scan_gives_no_manifest_from_outside() {
     assert_eq!(listed, "Made-1.ttf", "without a manifest the first file by path is listed");
 }
 
+/// A font store in a confined folder gives no font once a link out of the folder takes its place, and its return is a
+/// store change. A link in the store that leads into a working folder stays out of the scan there too.
+#[cfg(unix)]
+#[test]
+fn a_font_store_in_a_confined_folder_is_not_followed_out_of_it() {
+    use std::os::unix::fs::symlink;
+
+    let root = temp("confined-store");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let store = picked.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Removed-Regular.ttf"), font(&spec("Removed Sans", "Regular", 400)));
+    symlink(store.join(".removing/1-0"), store.join("ofl/link")).unwrap();
+    write(&elsewhere.join("ofl/Outside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    let was = std::fs::metadata(&store).unwrap().modified().unwrap();
+    std::fs::File::open(&elsewhere).unwrap().set_modified(was + Duration::from_secs(2)).unwrap();
+    let cat = Catalog::new(FontEnv { font_store: Some(store.clone()), ..linux_env(&root) }).with_font_service(false);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    assert_eq!(&*cat.families(), ["Kept Sans"]);
+
+    std::fs::rename(&store, picked.join("aside")).unwrap();
+    symlink(&elsewhere, &store).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+    assert!(!cat.store_changed());
+
+    std::fs::remove_file(&store).unwrap();
+    std::fs::rename(picked.join("aside"), &store).unwrap();
+    assert!(cat.store_changed());
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Kept Sans"]);
+}
+
 /// A confined folder that didn't exist when it was set gives its fonts once it does.
 #[test]
 fn a_confined_folder_made_later_is_read() {
@@ -1701,6 +1828,39 @@ fn a_folder_swapped_for_a_link_after_the_scan_gives_no_font_from_outside() {
     assert!(refused(cat.load_single(&face)), "load_single");
     assert!(refused(face.open_file()), "open_file");
     assert!(cat.load_family("Inside Face").is_empty(), "load_family");
+}
+
+/// A suitcase font keeps its bytes in the file's resource fork, which is read apart from the file's data.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_suitcase_in_a_confined_folder_loads_until_a_link_takes_the_folders_place() {
+    let root = temp("confined-suitcase");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let suitcase = |file: &Path, family: &'static str| {
+        let bytes = font(&spec(family, "Regular", 400));
+        write(file, Vec::new());
+        std::fs::write(file.join("..namedfork/rsrc"), crate::suitcase::tests::fork_of(std::slice::from_ref(&bytes))).unwrap();
+        bytes
+    };
+    let inside = suitcase(&picked.join("sub/Suitcase"), "Inside Face");
+    suitcase(&elsewhere.join("Suitcase"), "Outside Face");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    assert_eq!(&*cat.load(&face).unwrap().bytes, inside);
+    assert_eq!(&*cat.load_single(&face).unwrap().bytes, inside);
+
+    std::fs::remove_dir_all(picked.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, picked.join("sub")).unwrap();
+    fn refused<T>(read: Result<T, FontFileError>) -> bool {
+        matches!(read, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    assert!(refused(cat.load(&face)), "load");
+    assert!(refused(cat.load_single(&face)), "load_single");
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
 }
 
 /// The confined folder is the one its path led to when it was set, for the scans after it too.

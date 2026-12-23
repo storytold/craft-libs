@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 
 use super::folder::{BeforeMove, Folder, go_on};
 use super::os_fonts::file_id;
-use super::transaction::staged_out;
 use super::{Commit, Error, FontStore, InstalledFamily, InstalledFile, Stage, io, sha256_hex};
 use crate::index::MAX_FILE_BYTES;
 use crate::preflight::{FontBinaryFormat, FontPreflightError, inspect_font};
@@ -313,7 +312,7 @@ impl FontStore {
                 source: source.clone(),
                 dir,
                 files: files.iter().map(|f| f.entry.clone()).collect(),
-                available_to_all: before.as_ref().and_then(|b| b.available_to_all),
+                available_to_all: before.as_ref().map_or_else(|| self.initial_choice(), |b| b.available_to_all),
                 ..InstalledFamily::empty()
             };
             let wanted: Vec<&OwnFile<'_>> =
@@ -354,14 +353,14 @@ impl FontStore {
                 && let Ok(stage) = Stage::new(&self.dir)
             {
                 for OldFile { name, .. } in old.iter().filter(|f| f.checked.is_ok()) {
-                    let (from, to) = (folder.join(name), staged_out(&stage, name));
+                    let (from, to) = (folder.join(name), stage.dir.join(name));
                     let _ = before_move(&from, &to).and_then(|()| held.move_out(&from, &to));
                 }
             }
             entry
         };
         self.rescan();
-        self.reshare(&source, &family).map_err(OwnInstallError::Copies)?;
+        self.reshare(&source, &family, None).map_err(OwnInstallError::Copies)?;
         Ok(entry)
     }
 }
