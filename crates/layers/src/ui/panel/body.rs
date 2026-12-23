@@ -130,11 +130,16 @@ pub(super) fn show_body<T: LayerTree>(
                 mask_rows.retain(|(shown, _): &(LayerRowKey<T::Id>, egui::Rect)| shown != key);
                 mask_rows.push((key.clone(), item.rect));
             }
-            let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
-            match rows.rows().get(item.at) {
+            let (row, info) = build_row(cx, key);
+            let row = row.cells(item.cells()).state(item.row.clone());
+            let row = match rows.rows().get(item.at) {
                 Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
                 Some(shown) => row.depth(shown.paint_depth),
                 None => row,
+            };
+            match (cx.row, &info) {
+                (Some(hook), Some(info)) => hook.change(key, info, row),
+                _ => row,
             }
         })
     };
