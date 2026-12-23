@@ -7,8 +7,13 @@
 //! [`try_combine`] and `combine.rs`); a PICT region past it loses its last rectangles, which can only
 //! hide drawing.
 
+use std::sync::Arc;
+
 /// Rectangles in one region list.
 pub(crate) const MAX_CLIP_RECTS: usize = 64;
+
+/// A region list that the drawing state, its saves and the items drawn under it share.
+pub(crate) type Rects = Arc<[[f64; 4]]>;
 
 pub(crate) const RGN_AND: u32 = 1;
 pub(crate) const RGN_OR: u32 = 2;
@@ -83,19 +88,35 @@ fn subtract_all(subject: Vec<[f64; 4]>, cuts: &[[f64; 4]], max: usize) -> Vec<[f
     cur
 }
 
+/// Rectangles of a current region read to change it, counted for the tests.
+#[cfg(test)]
+pub(crate) mod counted {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn add(current: Option<&[[f64; 4]]>) {
+        READ.set(READ.get() + current.map_or(0, <[_]>::len));
+    }
+}
+
 /// Intersects the current region with one rectangle.
-pub(crate) fn intersect(current: Option<Vec<[f64; 4]>>, rect: [f64; 4]) -> Option<Vec<[f64; 4]>> {
-    let Some(rect) = normalize(rect) else { return Some(Vec::new()) };
-    Some(match current {
+pub(crate) fn intersect(current: Option<&[[f64; 4]]>, rect: [f64; 4]) -> Vec<[f64; 4]> {
+    #[cfg(test)]
+    counted::add(current);
+    let Some(rect) = normalize(rect) else { return Vec::new() };
+    match current {
         None => vec![rect],
         Some(rects) => cap(rects.iter().filter_map(|r| intersection(*r, rect)).collect(), MAX_CLIP_RECTS),
-    })
+    }
 }
 
 /// [`combine`], or None when the result is not a list of up to [`MAX_CLIP_RECTS`] rectangles:
 /// it takes more, or it cuts the default clip of a picture that gives no `surface`.
 pub(crate) fn try_combine(
-    current: Option<&Vec<[f64; 4]>>,
+    current: Option<&[[f64; 4]]>,
     incoming: &[[f64; 4]],
     mode: u32,
     surface: Option<[f64; 4]>,
@@ -104,7 +125,9 @@ pub(crate) fn try_combine(
     if endless || incoming.len() > MAX_CLIP_RECTS {
         return None;
     }
-    let out = combine_within(current.cloned(), incoming.to_vec(), mode, surface, MAX_CLIP_RECTS + 1);
+    #[cfg(test)]
+    counted::add(current);
+    let out = combine_within(current.map(<[_]>::to_vec), incoming.to_vec(), mode, surface, MAX_CLIP_RECTS + 1);
     out.as_ref().is_none_or(|r| r.len() <= MAX_CLIP_RECTS).then_some(out)
 }
 

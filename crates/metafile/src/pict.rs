@@ -634,7 +634,7 @@ struct Pict {
     region_work: u64,
     row_bytes_left: u64,
     pixels_left: u64,
-    clip: Option<Vec<[f64; 4]>>,
+    clip: Option<clip::Rects>,
     pending: BezPath,
     pending_pen: Option<([u8; 3], f64)>,
     skipped_records: u32,
@@ -702,7 +702,7 @@ impl Pict {
             return;
         }
         if !keep_region {
-            if self.clip.as_ref().is_some_and(Vec::is_empty) {
+            if self.clip.as_ref().is_some_and(|c| c.is_empty()) {
                 return;
             }
             raw.set_region(RawClip { rects: self.clip.clone(), paths: Vec::new() });
@@ -1146,7 +1146,7 @@ impl Pict {
             self.ignored_clips = self.ignored_clips.saturating_add(1);
         }
         mapped.truncate(clip::MAX_CLIP_RECTS);
-        self.clip = Some(mapped);
+        self.clip = Some(mapped.into());
         Some(())
     }
 
@@ -1372,10 +1372,10 @@ impl Pict {
             }
             mapped.truncate(clip::MAX_CLIP_RECTS);
             let combined = match &self.clip {
-                Some(cur) => clip::combine(Some(cur.clone()), mapped, clip::RGN_AND, None),
+                Some(cur) => clip::combine(Some(cur.to_vec()), mapped, clip::RGN_AND, None),
                 None => Some(mapped),
             };
-            (RawClip { rects: combined, paths: Vec::new() }, true)
+            (RawClip { rects: combined.map(Into::into), paths: Vec::new() }, true)
         } else {
             (RawClip { rects: self.clip.clone(), paths: Vec::new() }, false)
         };

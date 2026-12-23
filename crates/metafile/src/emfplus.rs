@@ -163,6 +163,8 @@ mod counted {
     thread_local! {
         /// Gradient stops compared with a position.
         pub static STOPS: Cell<usize> = const { Cell::new(0) };
+        /// Painters made for a record.
+        pub static PAINTERS: Cell<usize> = const { Cell::new(0) };
         /// Drawings the painter began.
         pub static DRAWS: Cell<usize> = const { Cell::new(0) };
     }
@@ -322,6 +324,8 @@ impl Plus {
 
     /// Draws under the current clip, whose polygon and paths it shares.
     fn painter(&self) -> Painter {
+        #[cfg(test)]
+        counted::add(&counted::PAINTERS);
         Painter { xf: self.xf(), clip: self.clip.clone() }
     }
 
@@ -2127,18 +2131,20 @@ mod cost_tests {
         assert_eq!(holders(), 5, "the canvas it draws on");
         painter.end(&mut cv);
         assert_eq!(holders(), 4);
-        // FillRects, DrawRects and DrawString with nothing to draw, or with a list that is cut short.
-        counted::DRAWS.set(0);
-        for (typ, flags, rec) in [
-            (0x400A, 0x8000, data(&[0xFF00_0000, 0], &[])),
-            (0x400A, 0x8000, data(&[0xFF00_0000, 5], &[])),
-            (0x400B, 1, data(&[0], &[])),
-            (0x400B, 1, data(&[5], &[])),
-            (0x401C, 0x8002, data(&[0xFF00_0000, 9, 0], &[0.0; 4])),
+        // FillRects, DrawRects and DrawString with nothing to draw make a painter that begins no
+        // drawing. A list that is cut short is refused before there is a painter.
+        for (typ, flags, rec, painters) in [
+            (0x400A, 0x8000, data(&[0xFF00_0000, 0], &[]), 1),
+            (0x400A, 0x8000, data(&[0xFF00_0000, 5], &[]), 0),
+            (0x400B, 1, data(&[0], &[]), 1),
+            (0x400B, 1, data(&[5], &[]), 0),
+            (0x401C, 0x8002, data(&[0xFF00_0000, 9, 0], &[0.0; 4]), 1),
         ] {
+            counted::PAINTERS.set(0);
+            counted::DRAWS.set(0);
             plus.record(&mut cv, typ, flags, Bytes(&rec));
+            assert_eq!((counted::PAINTERS.get(), counted::DRAWS.get(), cv.full()), (painters, 0, false), "{typ:#x}");
         }
-        assert_eq!((counted::DRAWS.get(), cv.full()), (0, false));
     }
 
     #[test]

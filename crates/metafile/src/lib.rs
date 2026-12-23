@@ -400,7 +400,7 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
             };
             paths.push(mapped?);
         }
-        Some((map_region(region.rects, &tf)?, paths))
+        Some((map_region(region.rects.as_deref(), &tf)?, paths))
     };
     let items = raw.into_iter().filter_map(|r| match r {
         Raw::Path { ops, fill, stroke, line, even_odd, region } => {
@@ -500,10 +500,12 @@ type ItemClip = (Option<Vec<[f32; 4]>>, Vec<Arc<ClipPath>>);
 /// Device clip paths already mapped into the picture, by address.
 type ClipCache = HashMap<*const canvas::RawClipPath, (Arc<canvas::RawClipPath>, Option<Arc<ClipPath>>)>;
 
-fn map_region(region: Option<Vec<[f64; 4]>>, tf: &impl Fn(P) -> P) -> Option<Option<Vec<[f32; 4]>>> {
+/// Copies a region for one item. Every item was charged for the rectangles it is drawn under, so the
+/// copies stay within the byte limit.
+fn map_region(region: Option<&[[f64; 4]]>, tf: &impl Fn(P) -> P) -> Option<Option<Vec<[f32; 4]>>> {
     let Some(rects) = region else { return Some(None) };
     let mut out = Vec::with_capacity(rects.len());
-    for [x0, y0, x1, y1] in rects {
+    for &[x0, y0, x1, y1] in rects {
         let (p, q) = (tf((x0, y0)), tf((x1, y1)));
         out.push([f(p.0.min(q.0))?, f(p.1.min(q.1))?, f(p.0.max(q.0))?, f(p.1.max(q.1))?]);
     }

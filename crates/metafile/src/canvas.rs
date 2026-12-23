@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::clip::Rects;
 use crate::combine::{self, Combine, MAX_REGION_RECTS};
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
@@ -104,9 +105,21 @@ const DEFAULT_MITER: f64 = 10.0;
 #[derive(Clone, Default)]
 pub(crate) struct RawClip {
     /// The clip region as rectangles. None is the default clip.
-    pub rects: Option<Vec<[f64; 4]>>,
+    pub rects: Option<Rects>,
     /// Clip paths (SELECTCLIPPATH): the item shows inside all of them.
     pub paths: Vec<Arc<RawClipPath>>,
+}
+
+/// The clip region and the metaregion it is inside, as rectangles in device units. A clone shares
+/// all three lists.
+#[derive(Clone, Default)]
+struct Region {
+    /// None is the default clip (the whole surface). An empty list draws nothing.
+    clip: Option<Rects>,
+    /// The rectangle of the metaregion, if it has one. It holds one at most.
+    meta: Option<Rects>,
+    /// What the two leave together, which drawing is limited to (see [`Canvas::set_regions`]).
+    shown: Option<Rects>,
 }
 
 /// A clip path in device units.
@@ -420,9 +433,9 @@ struct Saved {
     even_odd: bool,
     rop2: u32,
     text: TextState,
-    clip: Option<Vec<[f64; 4]>>,
+    region: Region,
     clip_paths: Vec<Arc<RawClipPath>>,
-    meta: RawClip,
+    meta_paths: Vec<Arc<RawClipPath>>,
     miter: f64,
     arc_clockwise: bool,
 }
@@ -457,18 +470,19 @@ pub(crate) struct Canvas {
     in_path: bool,
     path: Vec<Op>,
     full: bool,
-    /// Current clip in device units. None is the default (the whole surface); Some([]) draws nothing.
-    clip: Option<Vec<[f64; 4]>>,
+    /// The clip region and the metaregion (SETMETARGN), which every clip is inside.
+    region: Region,
     /// Device bounds of the picture, so excluding from the default clip has a surface to cut.
     surface: Option<[f64; 4]>,
     /// EMF+ convex device clip polygon: drawing is cut to it geometrically.
     plus_clip: Option<Arc<[P]>>,
     /// EMF+ clip paths beside that polygon, which items are clipped to like `clip_paths`.
     plus_paths: Vec<Arc<RawClipPath>>,
-    /// Clip paths beside `clip`: drawing shows inside all of them. Innermost last.
+    /// Clip paths beside the clip region, at most [`MAX_CLIP_PATHS`]: drawing shows inside all of
+    /// them. Innermost last.
     clip_paths: Vec<Arc<RawClipPath>>,
-    /// The metaregion (SETMETARGN), which every clip is inside. It holds one rectangle at most.
-    meta: RawClip,
+    /// Clip paths of the metaregion, at most [`MAX_CLIP_PATHS`].
+    meta_paths: Vec<Arc<RawClipPath>>,
     /// The tile of the last fill, shared by the fills after it that paint the same.
     last_tile: Option<Arc<RawTile>>,
     /// The last [`KEPT_CLIPS`] clip paths added, shared when the same one is added again. Newest last.
@@ -514,12 +528,12 @@ impl Canvas {
             in_path: false,
             path: Vec::new(),
             full: false,
-            clip: None,
+            region: Region::default(),
             surface: None,
             plus_clip: None,
             plus_paths: Vec::new(),
             clip_paths: Vec::new(),
-            meta: RawClip::default(),
+            meta_paths: Vec::new(),
             last_tile: None,
             last_clips: Vec::new(),
             miter: DEFAULT_MITER,
@@ -586,16 +600,27 @@ impl Canvas {
 
     /// Whether nothing drawn now is kept: the clip is empty, or the parse is stopping.
     pub fn hidden(&self) -> bool {
-        self.full || self.region_rects().is_some_and(|r| r.is_empty())
+        self.full || self.region.shown.as_ref().is_some_and(|r| r.is_empty())
     }
 
-    /// The clip region and the metaregion together.
-    fn region_rects(&self) -> Option<Vec<[f64; 4]>> {
-        match (&self.meta.rects, &self.clip) {
+    /// Changes the clip region and the metaregion's rectangle, and works out what they leave
+    /// together, so that no save or drawing has to. Reading the clip against the metaregion is taken
+    /// from the work budget; nothing is shown when the steps are not there.
+    fn set_regions(&mut self, clip: Option<Rects>, meta: Option<Rects>) {
+        let shown = match (&meta, &clip) {
             (None, c) => c.clone(),
             (m, None) => m.clone(),
-            (Some(m), Some(c)) => m.first().map_or(Some(Vec::new()), |r| clip::intersect(Some(c.clone()), *r)),
-        }
+            (Some(m), Some(c)) => match m.first() {
+                Some(r) if self.work(c.len()) => Some(clip::intersect(Some(c), *r).into()),
+                _ => Some(Rects::default()),
+            },
+        };
+        self.region = Region { clip, meta, shown };
+    }
+
+    /// Changes the clip region inside the same metaregion.
+    fn set_clip_region(&mut self, clip: Option<Rects>) {
+        self.set_regions(clip, self.region.meta.clone());
     }
 
     fn push(&mut self, raw: Raw) {
@@ -616,13 +641,14 @@ impl Canvas {
     }
 
     fn push_raw(&mut self, mut raw: Raw) {
-        let rects = self.region_rects();
-        if rects.as_ref().is_some_and(Vec::is_empty) {
+        let rects = self.region.shown.clone();
+        if rects.as_ref().is_some_and(|r| r.is_empty()) {
             return;
         }
         // An item of a nested picture comes with clip paths of its own.
-        let paths: Vec<_> = [&self.meta.paths, &self.clip_paths, &self.plus_paths, &raw.region().paths].into_iter().flatten().cloned().collect();
-        // A clip path's own ops were charged when it was selected; an item holds a pointer to it.
+        let paths: Vec<_> = [&self.meta_paths, &self.clip_paths, &self.plus_paths, &raw.region().paths].into_iter().flatten().cloned().collect();
+        // A clip path's own ops were charged when it was selected; an item holds a pointer to it. The
+        // rectangles are shared here, but the picture gets a list for each item.
         let region_cost =
             rects.as_ref().map_or(0, |c| c.len() * std::mem::size_of::<[f64; 4]>()) + paths.capacity() * std::mem::size_of::<Arc<RawClipPath>>();
         raw.set_region(RawClip { rects, paths });
@@ -861,7 +887,9 @@ impl Canvas {
     }
 
     /// Pushes the drawing state. Past [`MAX_STACK`] levels the parse stops, since later restores
-    /// could no longer match the file.
+    /// could no longer match the file. A save shares the region lists, the font, the brush tile and
+    /// the outline of every clip path: it copies at most [`MAX_DASH_ENTRIES`] lengths and two lists
+    /// of [`MAX_CLIP_PATHS`] pointers.
     pub fn save_dc(&mut self) {
         if self.saved.len() < MAX_STACK {
             self.saved.push(Saved {
@@ -871,9 +899,9 @@ impl Canvas {
                 even_odd: self.even_odd,
                 rop2: self.rop2,
                 text: self.text.clone(),
-                clip: self.clip.clone(),
+                region: self.region.clone(),
                 clip_paths: self.clip_paths.clone(),
-                meta: self.meta.clone(),
+                meta_paths: self.meta_paths.clone(),
                 miter: self.miter,
                 arc_clockwise: self.arc_clockwise,
             });
@@ -886,17 +914,20 @@ impl Canvas {
     pub fn restore_dc(&mut self, n: i32) {
         let idx = if n < 0 { self.saved.len().checked_sub(n.unsigned_abs() as usize) } else { (n as usize).checked_sub(1) };
         let Some(idx) = idx else { return };
-        let Some(s) = self.saved.get(idx).cloned() else { return };
-        self.saved.truncate(idx);
+        if idx >= self.saved.len() {
+            return;
+        }
+        self.saved.truncate(idx + 1);
+        let Some(s) = self.saved.pop() else { return };
         self.map = s.map;
         self.pen = s.pen;
         self.brush = s.brush;
         self.even_odd = s.even_odd;
         self.rop2 = s.rop2;
         self.text = s.text;
-        self.clip = s.clip;
+        self.region = s.region;
         self.clip_paths = s.clip_paths;
-        self.meta = s.meta;
+        self.meta_paths = s.meta_paths;
         self.miter = s.miter;
         self.arc_clockwise = s.arc_clockwise;
     }
@@ -920,10 +951,8 @@ impl Canvas {
 
     /// INTERSECTCLIPRECT: later drawing is limited to this logical rectangle as well.
     pub fn intersect_clip_rect(&mut self, logical: [f64; 4]) {
-        self.clip = match self.device_rect(logical) {
-            Some(rect) => clip::intersect(self.clip.clone(), rect),
-            None => Some(Vec::new()),
-        };
+        let clip = self.device_rect(logical).map(|rect| clip::intersect(self.region.clip.as_deref(), rect));
+        self.set_clip_region(Some(clip.unwrap_or_default().into()));
     }
 
     /// EXCLUDECLIPRECT: this logical rectangle is removed from the clip.
@@ -944,11 +973,11 @@ impl Canvas {
         // Adding to a clip that clip paths cut has to take the paths in. Every other mode works on
         // the rectangles alone, inside the same paths.
         let merges = matches!(mode, clip::RGN_OR | clip::RGN_XOR) && !self.clip_paths.is_empty();
-        if !merges && let Some(clip) = clip::try_combine(self.clip.as_ref(), &rects, mode, self.surface) {
+        if !merges && let Some(clip) = clip::try_combine(self.region.clip.as_deref(), &rects, mode, self.surface) {
             if mode == clip::RGN_COPY {
                 self.clip_paths.clear();
             }
-            self.clip = clip;
+            self.set_clip_region(clip.map(Into::into));
             return;
         }
         self.combine_clip(RawClipPath::rects(&rects), mode);
@@ -957,7 +986,7 @@ impl Canvas {
     /// The default clip: later records are not limited by a region or a clip path (the metaregion
     /// stays).
     pub fn reset_clip(&mut self) {
-        self.clip = None;
+        self.set_clip_region(None);
         self.clip_paths.clear();
     }
 
@@ -990,7 +1019,7 @@ impl Canvas {
         };
         // A shape that encloses no area changes nothing, and neither does adding to a clip that is
         // still the whole surface.
-        let unclipped = self.clip.is_none() && self.clip_paths.is_empty();
+        let unclipped = self.region.clip.is_none() && self.clip_paths.is_empty();
         if shape.is_nothing() || (unclipped && how == Combine::Or) {
             return;
         }
@@ -1005,7 +1034,7 @@ impl Canvas {
 
     /// The clip region and the clip paths as one shape.
     fn clip_shape(&self) -> Option<RawClipPath> {
-        let region = self.clip.as_deref().map(RawClipPath::rects);
+        let region = self.region.clip.as_deref().map(RawClipPath::rects);
         combine::fold(region.iter().chain(self.clip_paths.iter().map(|p| &**p)))
     }
 
@@ -1017,8 +1046,7 @@ impl Canvas {
             return;
         }
         if shape.is_nothing() {
-            self.clip = Some(Vec::new());
-            return;
+            return self.set_clip_region(Some(Rects::default()));
         }
         let shape = if self.clip_paths.len() < MAX_CLIP_PATHS {
             shape
@@ -1028,8 +1056,7 @@ impl Canvas {
             };
             self.clip_paths.clear();
             if merged.is_nothing() {
-                self.clip = Some(Vec::new());
-                return;
+                return self.set_clip_region(Some(Rects::default()));
             }
             merged
         };
@@ -1063,8 +1090,9 @@ impl Canvas {
         if !(d.0.is_finite() && d.1.is_finite()) || d == (0.0, 0.0) {
             return;
         }
-        for r in self.clip.iter_mut().flatten() {
-            *r = [r[0] + d.0, r[1] + d.1, r[2] + d.0, r[3] + d.1];
+        if let Some(rects) = &self.region.clip {
+            let moved = rects.iter().map(|r| [r[0] + d.0, r[1] + d.1, r[2] + d.0, r[3] + d.1]).collect();
+            self.set_clip_region(Some(moved));
         }
         for p in std::mem::take(&mut self.clip_paths) {
             if !self.work(p.ops.len() * STEPS_PER_POINT) {
@@ -1081,39 +1109,38 @@ impl Canvas {
     /// starts again as the default clip. Past [`MAX_CLIP_PATHS`] the metaregion's paths are merged
     /// into one; when they cannot be, the ones past it are left out and counted in `ignored_clips`.
     pub fn set_meta_region(&mut self) {
-        let rects = self.region_rects();
         let mut added = std::mem::take(&mut self.clip_paths);
-        self.clip = None;
-        match rects {
+        match self.region.shown.clone() {
             // The rectangle the metaregion has holds as well: these are cut to it.
             Some(r) if r.len() > 1 => {
+                self.set_clip_region(None);
                 let Some(shape) = self.keep_clip(Arc::new(RawClipPath::rects(&r))) else { return };
                 added.push(shape);
             }
-            r => self.meta.rects = r,
+            r => self.set_regions(None, r),
         }
         for shape in added {
-            if !self.work(shape.ops.len().saturating_mul(self.meta.paths.len())) {
+            if !self.work(shape.ops.len().saturating_mul(self.meta_paths.len())) {
                 return;
             }
-            if !self.meta.paths.contains(&shape) {
-                self.meta.paths.push(shape);
+            if !self.meta_paths.contains(&shape) {
+                self.meta_paths.push(shape);
             }
         }
-        if self.meta.paths.len() <= MAX_CLIP_PATHS {
+        if self.meta_paths.len() <= MAX_CLIP_PATHS {
             return;
         }
-        match combine::fold(self.meta.paths.iter().map(|p| &**p)) {
+        match combine::fold(self.meta_paths.iter().map(|p| &**p)) {
             Some(merged) => {
-                self.meta.paths.clear();
+                self.meta_paths.clear();
                 if merged.is_nothing() {
-                    self.meta.rects = Some(Vec::new());
+                    self.set_regions(None, Some(Rects::default()));
                 } else if let Some(merged) = self.keep_clip(Arc::new(merged)) {
-                    self.meta.paths.push(merged);
+                    self.meta_paths.push(merged);
                 }
             }
             None => {
-                self.meta.paths.truncate(MAX_CLIP_PATHS);
+                self.meta_paths.truncate(MAX_CLIP_PATHS);
                 self.ignore_clip();
             }
         }
@@ -1853,6 +1880,108 @@ fn cubics(pts: &[P]) -> Vec<Op> {
         ops.push(Op::C(a, b, e));
     }
     ops
+}
+
+#[cfg(test)]
+mod shared_clip_tests {
+    use super::*;
+    use crate::clip::{MAX_CLIP_RECTS, RGN_COPY, counted};
+    use crate::geom::rect;
+
+    const TIMES: usize = 1000;
+
+    fn row(n: usize) -> Vec<[f64; 4]> {
+        (0..n).map(|i| [i as f64 * 3.0, 0.0, i as f64 * 3.0 + 2.0, 10.0]).collect()
+    }
+
+    /// Fills a small square inside the first rectangle of [`row`].
+    fn draw(cv: &mut Canvas) {
+        cv.shape(rect(0.5, 1.0, 1.5, 2.0), true, false);
+    }
+
+    /// Draws that an EMF+ clip polygon elsewhere leaves nothing of.
+    fn draw_beside_the_polygon(cv: &mut Canvas) {
+        cv.set_clip(Some(crate::cliprect::rect_poly([900.0, 900.0, 910.0, 910.0]).into()));
+        for _ in 0..TIMES {
+            assert!(!cv.hidden());
+            draw(cv);
+        }
+        cv.set_clip(None);
+    }
+
+    #[test]
+    fn saves_and_drawings_copy_no_rectangle_of_the_clip() {
+        budget::start(budget::MAX_WORK);
+        let mut cv = Canvas::new();
+        cv.intersect_clip_rect([0.0, 0.0, 1000.0, 10.0]);
+        cv.set_meta_region();
+        counted::READ.set(0);
+        cv.select_clip_rects(&row(MAX_CLIP_RECTS), RGN_COPY);
+        assert_eq!(counted::READ.get(), MAX_CLIP_RECTS, "the clip is read against the metaregion once");
+        let shown = cv.region.shown.clone().expect("a list of rectangles");
+        assert_eq!(shown.len(), MAX_CLIP_RECTS);
+        let holders = || Arc::strong_count(&shown);
+        assert_eq!(holders(), 2);
+        for _ in 0..TIMES {
+            cv.save_dc();
+            assert_eq!(holders(), 3, "a save");
+            cv.restore_dc(-1);
+            assert_eq!(holders(), 2);
+        }
+        draw_beside_the_polygon(&mut cv);
+        assert_eq!((cv.items.len(), cv.used(), holders()), (0, 0, 2));
+        // An item shares the list as well, and is charged for the copy that the picture gets.
+        draw(&mut cv);
+        assert!(cv.items[0].region().rects.as_ref().is_some_and(|r| Arc::ptr_eq(r, &shown)));
+        assert!(cv.used() >= MAX_CLIP_RECTS * std::mem::size_of::<[f64; 4]>());
+        assert_eq!(counted::READ.get(), MAX_CLIP_RECTS, "nothing since has read the clip");
+        // Beside the metaregion nothing is shown, which a drawing can tell without reading the clip.
+        cv.select_clip_rects(&[[2000.0, 0.0, 2010.0, 10.0]], RGN_COPY);
+        counted::READ.set(0);
+        for _ in 0..TIMES {
+            assert!(cv.hidden());
+            draw(&mut cv);
+        }
+        assert_eq!((cv.items.len(), counted::READ.get(), cv.full()), (1, 0, false));
+    }
+
+    #[test]
+    fn a_region_of_many_rectangles_is_one_shared_path() {
+        budget::start(budget::MAX_WORK);
+        let mut cv = Canvas::new();
+        cv.select_clip_rects(&row(MAX_REGION_RECTS), RGN_COPY);
+        assert!(cv.region.clip.is_none() && cv.clip_paths.len() == 1);
+        let path = cv.clip_paths[0].clone();
+        assert_eq!(path.ops.len(), 5 * MAX_REGION_RECTS);
+        // The clip, the clips remembered and this test hold it.
+        let (holders, used) = (|| Arc::strong_count(&path), cv.used());
+        assert_eq!(holders(), 3);
+        for _ in 0..TIMES {
+            cv.save_dc();
+            assert_eq!(holders(), 4, "a save");
+            cv.restore_dc(-1);
+            assert_eq!(holders(), 3);
+        }
+        draw_beside_the_polygon(&mut cv);
+        assert_eq!((cv.items.len(), cv.used(), holders()), (0, used, 3));
+        draw(&mut cv);
+        assert_eq!((cv.items.len(), holders()), (1, 4), "an item");
+    }
+
+    #[test]
+    fn a_clip_read_against_the_metaregion_is_taken_from_the_work_budget() {
+        let mut cv = Canvas::new();
+        cv.intersect_clip_rect([0.0, 0.0, 1000.0, 10.0]);
+        cv.set_meta_region();
+        // Eight rectangles are paid for as the record's, and then for the reading.
+        for (steps, full) in [(8 * STEPS_PER_RECT + 8, false), (8 * STEPS_PER_RECT + 7, true)] {
+            budget::start(steps as u64);
+            cv.select_clip_rects(&row(8), RGN_COPY);
+            assert_eq!((cv.full(), cv.hidden()), (full, full), "{steps} steps");
+            draw(&mut cv);
+            assert_eq!(cv.items.len(), 1, "drawn with the steps, and not without");
+        }
+    }
 }
 
 #[cfg(test)]
