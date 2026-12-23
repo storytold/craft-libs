@@ -9,6 +9,8 @@ pub(crate) mod display_part;
 pub(crate) mod document_origin;
 pub(crate) mod editor;
 
+pub(crate) mod escape_keeps_press;
+
 pub(crate) mod flick_glide;
 
 pub(crate) mod focus_on_show;
