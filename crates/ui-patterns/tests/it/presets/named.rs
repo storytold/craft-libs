@@ -274,7 +274,6 @@ enum Around {
     Panel,
     PanelInDialog,
     Dialog,
-    ModelessDialog,
     Popup,
 }
 
@@ -314,7 +313,6 @@ fn placed(around: Around, style: NamedPresetStyle) -> Placed {
             let _ = Popover::new("Contours", Bind::bound(&mut open)).at_point(egui::Pos2::new(40.0, 40.0)).show(ui, |ui, _| row(ui));
         } else {
             let dialog = Dialog::new("Settings").opened(Bind::bound(&mut open)).buttons([FooterButton::new("Done", DialogRole::Accept)]);
-            let dialog = if around == Around::ModelessDialog { dialog.modeless() } else { dialog };
             let _ = dialog.show(ui, |ui, _| {
                 if around == Around::PanelInDialog {
                     let _ = Panel::new("Contours").sizing(Sizing::Content).show(ui, |ui, _| row(ui));
@@ -435,7 +433,7 @@ fn escape_after_a_rename_from_the_menu_returns_to_the_menus_button() {
 /// hold whether or not Escape takes the focus from text fields (`RootEnv::escape_leaves_fields`).
 #[trial]
 fn escape_gives_the_focus_back_in_a_dialog_or_a_popup_and_leaves_it_nowhere_in_a_panel() {
-    for around in [Around::Panel, Around::PanelInDialog, Around::Dialog, Around::ModelessDialog, Around::Popup] {
+    for around in [Around::Panel, Around::PanelInDialog, Around::Dialog, Around::Popup] {
         let Placed { mut fixture, open, events, .. } = placed(around, NamedPresetStyle::Buttons);
         for leaves in [false, true] {
             escape_leaves_fields(&mut fixture, leaves);

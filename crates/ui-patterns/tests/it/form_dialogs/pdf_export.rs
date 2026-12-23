@@ -1090,11 +1090,12 @@ fn the_name_prompt_stays_open_on_a_name_the_app_refuses() {
     }
 }
 
-/// An app that names the row to correct, and leaves rows out.
+/// An app that names the row to correct, and leaves out or disables rows.
 #[derive(Default)]
 struct Corrects {
     row: Option<&'static str>,
     leaves_out: &'static [&'static str],
+    disables: &'static [&'static str],
 }
 
 impl PdfExportHost for Corrects {
@@ -1104,6 +1105,10 @@ impl PdfExportHost for Corrects {
 
     fn shows(&self, path: &str) -> bool {
         !self.leaves_out.contains(&path)
+    }
+
+    fn disabled(&self, path: &str, _: &PdfSettings) -> Option<Label> {
+        self.disables.contains(&path).then(|| NOT_WRITTEN.into())
     }
 }
 
@@ -1131,14 +1136,21 @@ fn the_row_an_app_wants_corrected_gets_the_focus() {
     }
 }
 
+/// A row that is left out or off under a standard has nothing to focus. One the app disables has the focus on its first
+/// control, as any control disabled with a reason can, so that the reason is read.
 #[trial]
-fn a_row_that_is_left_out_or_takes_no_input_moves_no_focus() {
+fn a_row_without_input_gets_the_focus_only_where_it_says_why() {
     const ROW: &str = "security.openPassword";
-    const LEFT_OUT: &[&str] = &[ROW];
+    const ROWS: &[&str] = &[ROW];
+    const NONE: &[&str] = &[];
     let standard = PdfSettings { standard: Standard::PdfX1a, ..mine().settings };
-    for (case, leaves_out, settings) in [("left out", LEFT_OUT, mine().settings), ("off under the standard", &[], standard)] {
-        let (shown, mut fixture) = Shown { settings, ..Shown::new(Corrects { row: None, leaves_out }) }.open();
+    for (case, leaves_out, disables, settings, focused) in [
+        ("left out", ROWS, NONE, mine().settings, "Standard"),
+        ("off under the standard", NONE, NONE, standard, "Standard"),
+        ("disabled by the app", NONE, ROWS, mine().settings, "Require a password to open the document"),
+    ] {
+        let (shown, mut fixture) = Shown { settings, ..Shown::new(Corrects { row: None, leaves_out, disables }) }.open();
         assert_eq!(corrected(&shown, &mut fixture, "standard").as_deref(), Some("Standard"), "{case}");
-        assert_eq!(corrected(&shown, &mut fixture, ROW).as_deref(), Some("Standard"), "{case}: the focus stays");
+        assert_eq!(corrected(&shown, &mut fixture, ROW).as_deref(), Some(focused), "{case}");
     }
 }

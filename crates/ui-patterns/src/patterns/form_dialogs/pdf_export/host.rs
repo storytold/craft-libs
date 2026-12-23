@@ -139,6 +139,7 @@ pub trait PdfExportHost {
 
     /// The path of the dialog's row to focus: the setting the app wants corrected after it refused OK. A password's field
     /// gets the focus while it takes input; otherwise the row's first control does, unless the focus is in the row already.
+    /// In a row [`disabled`](Self::disabled) gives a reason for, that control shows the reason.
     /// The focus stays where it is while the row isn't shown or nothing in it takes the focus, and for the artboards, the
     /// bleed sides, the flattener preset and the app's own rows.
     ///
