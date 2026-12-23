@@ -14,7 +14,8 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   `write::PictWriter` writes a QuickDraw picture's polygons and pixel maps.
 - `parse_pict(bytes)` reads QuickDraw pictures, and `parse_cgm(bytes, abstract_side)` and
   `is_cgm(bytes)` read binary Computer Graphics Metafiles (see [CGM](#cgm)), into the same
-  `Picture`.
+  `Picture`. `parse_pict_blended(bytes)` also gives the blend each item of a QuickDraw picture
+  needs (see [QuickDraw pictures](#quickdraw-pictures)).
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
@@ -46,7 +47,7 @@ differently:
 | `truncated` | The reader returned partial artwork after a limit stopped the parse or discarded an operation from a full path bracket. Truncation in a nested metafile also sets this flag. |
 | `dropped_images` | Images that were not read: bitmaps past a size, item, byte or decode limit or not decodable, EMF+ metafile images that do not parse or are nested too deep, and pattern or texture brushes whose bitmap was not read, a pen's brush included (counted when the brush or pen is created). An image with no pixels, or drawn from a source rectangle that selects none, is not counted. |
 | `ignored_clips` | Clip changes not applied as the file asks: `SELECTCLIPPATH` with `RGN_OR`, `RGN_XOR` or `RGN_DIFF`, EMF+ clips combined with XOR, exclude or complement, EMF+ unions drawn as the rectangle around both areas, and EMF+ clips whose area stands in for the one the file gives (a path that is not one convex figure, drawn as its rectangle, or a region built with XOR, exclude or complement). A change that cannot alter the clip is not counted: an area whose figures all lie on a line (except in an EMF+ complement of a clip that encloses some area, which would empty it), `RGN_OR` on a clip that is still the whole surface, and a union whose rectangle is no larger than the union. |
-| `unplayed_raster_ops` | Raster operations not played: bitmaps drawn as plain copies because their operation is not one of `SRCCOPY`, `SRCAND`, `SRCPAINT` and `SRCINVERT`, and operations without a source (such as `DSTINVERT` or `PATINVERT`) that are left out. |
+| `unplayed_raster_ops` | Raster operations not played: bitmaps drawn as plain copies because their operation is not one of `SRCCOPY`, `SRCAND`, `SRCPAINT` and `SRCINVERT`, and operations without a source (such as `DSTINVERT` or `PATINVERT`) that are left out. In a QuickDraw picture, drawings whose transfer mode is unknown or whose result can differ from QuickDraw's (see [QuickDraw pictures](#quickdraw-pictures)). |
 
 An EMF+ metafile image adds its own counts, `skipped_records` included, once, the first time it is
 drawn. A metafile image that the byte limit refuses is counted in `dropped_images`, and its own
@@ -146,6 +147,41 @@ outlining strokes and compositing transparency are the caller's.
 The reader reads back what the writers write; the tests round-trip EMF and WMF through `parse` and
 PICT through `parse_pict`.
 
+## QuickDraw pictures
+
+`parse_pict` reads a PICT file, version 1 or 2, or a picture on its own into a `Picture` in points.
+`parse_pict_blended` returns a `Blended`: the same picture, and in `blends` how each item mixes
+with the items before it (`None` draws over them). A `Blend` works on each RGB channel from 0 to 1,
+with `s` the item's color and `d` what is below: `Darken` is `min(s, d)`, `Lighten` `max(s, d)`,
+`Multiply` `s·d`, `Screen` `s + d - s·d` and `Difference` `|s - d|`.
+
+Pen, text and source transfer modes are played by *Imaging With QuickDraw*
+([opcodes](https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-461.html),
+[pattern modes](https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-75.html),
+[color modes](https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-199.html)):
+
+| Mode | Drawn as |
+|---|---|
+| Copy, or, bic and their opposites | Pixels alone: the foreground or background color as far as the source is black (or white), clear elsewhere. |
+| Xor and its opposite, and the invert verbs | White with `Difference`, over white paper: a white item of the same shape below all others. |
+| Inverting after `HiliteMode`, and `hilite`, in a picture that sets a highlight color | That color with `Multiply`. Counted when the background color is not white. |
+| `blend` | Alpha from `OpColor`, 50% without one. Unequal channels are averaged and counted. |
+| `addPin`, `subPin` | `Screen`, and `Multiply` by the inverse, then `Darken` or `Lighten` to an `OpColor` that limits them. Counted when a source channel is neither 0 nor full. |
+| `addOver`, `subOver` | The source, and its inverse, with black left out. Always counted. |
+| `transparent`, `addMax`, `adMin`, `grayishTextOr` | The background color left out; `Lighten`; `Darken`; half the foreground color. |
+
+`unplayed_raster_ops` counts the drawings named as counted, the ones in a mode QuickDraw does not
+have (drawn as a copy), and text whose mode also changes the cells behind the glyphs, other than a
+copy. A pattern of colors is drawn as it is in every pen mode. Lines and frames take a pattern's
+average color. `parse_pict` leaves the invert verbs out (`skipped_records`) and draws the other
+modes that need a blend opaque (`unplayed_raster_ops`).
+
+`CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read,
+with their transfer mode and mask region; other formats are counted in `dropped_images`. An image
+of 2 or 4 bits a pixel needs its color table in the picture, and `rle ` of 1 bit is not read.
+`UncompressedQuickTime` draws the pixel map inside it, placed by its matrix. A matte is not applied
+and is counted in `ignored_clips`.
+
 ## CGM
 
 `parse_cgm` reads the first picture of a Computer Graphics Metafile in the binary encoding of
@@ -222,7 +258,10 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Pixels in one bitmap | 40,000,000 | The bitmap is left out. |
 | Bitmap side drawn | 30,000 | The bitmap is left out before it is decoded. |
 | JPEG or PNG side | 32,768 | The image is left out before it is decoded. |
-| JPEG and PNG pixels decoded in one file | 2^28 | Further images are left out before they are decoded. |
+| Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame, a TIFF's whole tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. |
+| Bytes a TIFF's decoder reads | four times the file, 65,536, and 512 for each strip or tile | The image is left out. |
+| TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
+| Pixels of all images and pixel patterns in one QuickDraw picture | 40,000,000 | Further images are left out before they are decoded. |
 | Pattern tile side | 256 | The brush is not made. |
 | Characters in one string | 16,384 (EMF+: 32,768) | The string is cut. |
 | EMF+ objects, save stack | 64, 64 | Ignored. |

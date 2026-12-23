@@ -1,0 +1,85 @@
+//! The budgets one picture's images and items share, with a small part of each left.
+
+use super::*;
+
+fn picture() -> Pict {
+    dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
+    Pict::new(Rect::new(0.0, 0.0, 100.0, 100.0), true)
+}
+
+fn play(q: &mut Pict, op: u16, data: &[u8]) {
+    assert_eq!(q.op(op, &mut Be::new(data, 0)), Some(()));
+}
+
+/// The data of a `CompressedQuickTime` opcode that holds a red 4 × 4 `rpza` image.
+fn red_blocks() -> Vec<u8> {
+    let one = 0x1_0000u32.to_be_bytes();
+    let mut q = vec![0; 2];
+    for v in [one, [0; 4], [0; 4], [0; 4], one, [0; 4], [0; 4], [0; 4], one] {
+        q.extend(v);
+    }
+    q.extend([0; 14]);
+    q.extend([0, 0, 0, 0, 0, 4, 0, 4]);
+    q.extend([0; 8]);
+    let data = [0xE1, 0, 0, 7, 0xA0, 0x7C, 0];
+    let mut desc = vec![0, 0, 0, 86];
+    desc.extend(b"rpza");
+    desc.resize(32, 0);
+    desc.extend([0, 4, 0, 4]);
+    desc.resize(44, 0);
+    desc.extend((data.len() as u32).to_be_bytes());
+    desc.resize(86, 0);
+    q.extend(desc);
+    q.extend(data);
+    [(q.len() as u32).to_be_bytes().to_vec(), q].concat()
+}
+
+/// A 16 × 1 bitmap.
+fn bitmap() -> Vec<u8> {
+    let rect = [0, 0, 0, 0, 0, 1, 0, 16];
+    [vec![0, 2], rect.to_vec(), rect.to_vec(), rect.to_vec(), vec![0, 0], vec![0xFF, 0]].concat()
+}
+
+#[test]
+fn every_image_of_a_picture_draws_on_one_pixel_budget() {
+    let mut q = picture();
+    q.pixels_left = 40;
+    play(&mut q, 0x8200, &red_blocks());
+    play(&mut q, 0x90, &bitmap());
+    assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (2, 0, 8));
+    // 8 pixels are left: neither kind of image is decoded.
+    play(&mut q, 0x8200, &red_blocks());
+    play(&mut q, 0x90, &bitmap());
+    assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (2, 2, 8));
+}
+
+#[test]
+fn quicktime_images_draw_on_the_files_decode_budget() {
+    let mut q = picture();
+    dib::set_decode_budget(20);
+    play(&mut q, 0x8200, &red_blocks());
+    assert_eq!((q.items.len(), q.dropped_images), (1, 0));
+    play(&mut q, 0x8200, &red_blocks());
+    assert_eq!((q.items.len(), q.dropped_images), (1, 1));
+}
+
+#[test]
+fn the_paper_under_a_blend_counts_as_an_item_and_as_bytes() {
+    let invert = [0, 0, 0, 0, 0, 10, 0, 10];
+    let mut q = picture();
+    let blank = || (solid(Vec::new(), [0; 4], false, RawClip::default()), None);
+    q.items = std::iter::repeat_with(blank).take(MAX_ITEMS - 2).collect();
+    play(&mut q, 0x33, &invert);
+    assert_eq!((q.items.len(), q.paper.len(), q.truncated), (MAX_ITEMS - 1, 1, false));
+    play(&mut q, 0x33, &invert);
+    assert_eq!((q.items.len(), q.paper.len(), q.truncated), (MAX_ITEMS - 1, 1, true));
+
+    // The bytes one shape holds, then too few for the paper and the shape.
+    let mut q = picture();
+    play(&mut q, 0x31, &invert);
+    let shape = q.used_bytes;
+    q.used_bytes = MAX_BYTES - 2 * shape + 1;
+    play(&mut q, 0x33, &invert);
+    assert_eq!((q.items.len(), q.truncated), (1, true));
+    assert!(q.used_bytes <= MAX_BYTES);
+}
