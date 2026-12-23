@@ -46,6 +46,7 @@ pub(crate) mod host_runs;
 pub(crate) mod panel_scope;
 pub(crate) mod tab_focus;
 pub(crate) mod workspace_dialogs;
+pub(crate) mod workspace_name_length;
 
 pub(crate) mod native;
 pub(crate) mod native_drag;

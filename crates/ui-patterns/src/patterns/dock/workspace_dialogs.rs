@@ -121,7 +121,7 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                 field = field.help(help);
             }
             field.show(ui, |ui, _| {
-                let name = TextField::new(words.name.clone(), Bind::bound(&mut value.name));
+                let name = TextField::new(words.name.clone(), Bind::bound(&mut value.name)).limit(80);
                 let name = match &automation_key {
                     Some(key) => name.automation_key(part_key(key, "name")),
                     None => name,
