@@ -679,6 +679,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 
+### craft-platform: an app that goes back to the system's mode shows the mode the system has now
+
+- On macOS and Windows `Watcher` reads the system's light or dark mode once a second, and `Watcher::current()` and
+  `SystemReader::read()` answer it. The mode used to come from the window alone, which reports no change while the app
+  fixes it to light or dark: an app that went back to System could show the mode from before.
+- A change that `SystemReader::report_theme` tells still counts at once, and stands until the next read.
+
 ### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
 
 - On Windows it reads the integrity level from the process's access token. Before, it started `whoami` and waited for
