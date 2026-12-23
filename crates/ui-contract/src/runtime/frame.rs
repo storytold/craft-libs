@@ -1003,16 +1003,19 @@ fn egui_follows_os(ctx: &Context, root: &RootEnv) -> bool {
 
 /// Gives the running viewport's Windows window its theme again after a change of the OS's mode took the title bar out of
 /// it (`style::WindowTheme`). `mode` is what the pass gives the window as a theme of its own, `opens` whether the pass is
-/// the viewport's first, `now` the pass's time.
+/// the viewport's first, `now` the pass's time. While the app owns egui's style there is no `mode`, and a due theme waits
+/// until the theme sets the style again.
 ///
 /// A focused Windows window loses the focus and gets it back each time it is given a theme. That ends a press, a drag, a
 /// held key and an input method's composition, so the theme waits for the end of each. A window whose title bar the app
 /// draws (`WindowChrome::Integrated`) has none to restore and is left alone until it has one.
 fn restore_window_theme(ctx: &Context, mode: Option<Mode>, opens: bool, now: f64) {
-    let viewport = ctx.viewport_id();
-    let mode = mode.filter(|_| windows::os_of(ctx) == Os::Windows);
+    if windows::os_of(ctx) != Os::Windows {
+        return;
+    }
+    let (viewport, preference) = (ctx.viewport_id(), style::theme_preference(ctx));
     let (due, holds) =
-        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| (record.window_theme.advance(mode, opens, now), record.held.holds()));
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| (record.window_theme.advance(preference, opens, now), record.held.holds()));
     let Some((mode, due)) = mode.zip(due) else { return };
     if windows::shell_of(ctx, viewport).window.chrome == WindowChrome::Integrated {
         return;

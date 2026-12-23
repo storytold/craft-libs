@@ -245,9 +245,8 @@ const RESTORE_SECS: f64 = 0.3;
 /// not report: nothing restores the title bar then.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct WindowTheme {
-    /// The mode the viewport's latest pass gave its window as a theme of its own. `None` where the window follows the OS
-    /// or the app keeps egui's style.
-    given: Option<Mode>,
+    /// egui's theme preference in the viewport's latest pass, which egui gives the window as its theme.
+    given: Option<ThemePreference>,
     /// The OS's mode the running frame's input reported last.
     reported: Option<Theme>,
     /// The mode the window may have painted its title bar in, and when the last paint of that change is over.
@@ -261,19 +260,19 @@ impl WindowTheme {
         self.reported = last.or(self.reported);
     }
 
-    /// The step of the pass at `now` that gives the window `mode` as its theme (`None`: no theme of its own), `opens`
-    /// where it is the viewport's first one. Returns when the window is due its theme again.
+    /// The step of the pass at `now` under egui's theme `preference` (`System`: the window has no theme of its own),
+    /// `opens` where it is the viewport's first one. Returns when the window is due its theme again.
     ///
     /// egui sends the window a theme that changed itself, at the end of the pass. That is enough in a viewport's first
     /// pass, and where the OS's change is over. Shortly after a report the window can still paint its title bar in the
     /// OS's mode over that theme, so the theme is due again then too.
-    pub(crate) fn advance(&mut self, mode: Option<Mode>, opens: bool, now: f64) -> Option<f64> {
-        let changed = std::mem::replace(&mut self.given, mode) != mode;
+    pub(crate) fn advance(&mut self, preference: ThemePreference, opens: bool, now: f64) -> Option<f64> {
+        let changed = self.given.replace(preference) != Some(preference);
         if let Some(os) = self.reported.take().filter(|_| !opens) {
             self.painted = Some((os, now + RESTORE_SECS));
         }
         let (os, over_at) = self.painted?;
-        let wrong = mode.is_some_and(|mode| egui_theme(mode) != os);
+        let wrong = preference != ThemePreference::System && preference != os.into();
         if now >= over_at && (changed || !wrong) {
             self.painted = None;
         }
@@ -284,6 +283,11 @@ impl WindowTheme {
     pub(crate) fn restored(&mut self) {
         self.painted = None;
     }
+}
+
+/// egui's theme preference, which egui gives each window as its theme at the end of its pass.
+pub(crate) fn theme_preference(ctx: &Context) -> ThemePreference {
+    ctx.options(|options| options.theme_preference)
 }
 
 /// Gives the running viewport's window the theme of `mode`, which egui sent it before. An app that turned egui's window
@@ -319,7 +323,7 @@ pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, follow
     // `root` was copied from the style egui showed when the pass began.
     let shown = ctx.theme() == theme;
     let preference = if follows_os { ThemePreference::System } else { theme.into() };
-    if ctx.options(|options| options.theme_preference) != preference {
+    if theme_preference(ctx) != preference {
         ctx.set_theme(preference);
     }
     let key = super::memory::unique("craft.theme_visuals");

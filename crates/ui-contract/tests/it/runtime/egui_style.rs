@@ -533,6 +533,38 @@ fn a_windows_window_gets_the_themes_mode_again_after_a_composition() {
     assert_eq!(frame(90.0, None, None), [SystemTheme::Dark], "a system dialog ended the composition");
 }
 
+/// An app that takes egui's style over for a while gets no theme for its window meanwhile. The window gets the theme's mode
+/// again once the theme sets the style, for a change of the OS's mode before that time or in it.
+#[trial]
+fn a_windows_window_gets_the_themes_mode_again_after_the_app_owned_the_style() {
+    let theme = themed_root(ModeChoice::Dark);
+    let mut own = theme.clone();
+    own.values.set(EguiStyle::App);
+    for (what, reported_under) in [("before", &theme), ("meanwhile", &own)] {
+        let ctx = context_on(Os::Windows);
+        given(&ctx, &theme, at(0.0, None));
+        given(&ctx, reported_under, at(10.0, Some(Theme::Light)));
+        assert_eq!(given(&ctx, &own, at(10.1, None)).0, [], "{what}");
+        assert_eq!(given(&ctx, &own, at(20.0, None)).0, [], "{what}: the app owns the style");
+        let back = [30.0, 40.0, 50.0].map(|time| given(&ctx, &theme, at(time, None)).0);
+        assert_eq!(back.concat(), [SystemTheme::Dark], "{what}: the theme sets the style again");
+    }
+
+    // Where egui sends the theme itself, the window does not get it twice.
+    let ctx = context_on(Os::Windows);
+    given(&ctx, &own, at(0.0, Some(Theme::Light)));
+    ctx.set_theme(Theme::Light);
+    given(&ctx, &own, at(5.0, None));
+    let first = [10.0, 20.0].map(|time| given(&ctx, &theme, at(time, None)).0);
+    assert_eq!(first.concat(), [SystemTheme::Dark], "the app owned the style from the start");
+    given(&ctx, &theme, at(30.0, Some(Theme::Light)));
+    ctx.set_theme(Theme::Light);
+    given(&ctx, &own, at(30.1, None));
+    given(&ctx, &own, at(40.0, None));
+    let back = [50.0, 60.0].map(|time| given(&ctx, &theme, at(time, None)).0);
+    assert_eq!(back.concat(), [SystemTheme::Dark], "the app changed egui's theme meanwhile");
+}
+
 /// The theme waits where the due frame holds events back for the next one, as they can press a key: an Escape after the
 /// release of a button in one frame is read a frame later.
 #[trial]
