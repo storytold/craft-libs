@@ -51,6 +51,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
 
+### craft-tablet: a tablet's own mouse or puck is not read as a pen
+
+- The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
+  `None`, as a pen that left does, or nothing while the pen is pressing the tablet. Before, its packets were reported
+  as a pen's samples.
+- It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
+- A cursor whose type the driver does not report is still read as a pen.
+
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
