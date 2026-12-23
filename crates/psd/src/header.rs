@@ -5,8 +5,9 @@ use crate::io::{Reader, WriteExt};
 
 /// Maximum width/height accepted by the parser (PSB limit).
 pub const MAX_DIMENSION: u32 = 300_000;
-/// Maximum number of channels accepted (spec: 1..=56).
-pub const MAX_CHANNELS: u16 = 56;
+/// Maximum number of stored channels accepted: the 56 a document can have (spec: 1..=56) and, beside them,
+/// the merged image's transparency, which files with 56 channels and transparency store as a 57th.
+pub const MAX_CHANNELS: u16 = 57;
 
 /// File format version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,7 +112,7 @@ pub struct Header {
     pub version: Version,
     /// Reserved bytes (spec: must be zero). Preserved for exact round-trip.
     pub reserved: [u8; 6],
-    /// Number of channels in the merged image, including alpha channels (1..=56).
+    /// Number of channels in the merged image, including its transparency and the alpha channels (1..=[`MAX_CHANNELS`]).
     pub channels: u16,
     /// Height in pixels.
     pub height: u32,
@@ -158,7 +159,7 @@ impl Header {
     /// Checks the header against spec constraints and safety limits.
     pub fn validate(&self) -> Result<()> {
         if self.channels == 0 || self.channels > MAX_CHANNELS {
-            return Err(PsdError::invalid(format!("channel count {} out of range 1..=56", self.channels)));
+            return Err(PsdError::invalid(format!("channel count {} out of range 1..={MAX_CHANNELS}", self.channels)));
         }
         if self.width == 0 || self.height == 0 {
             return Err(PsdError::invalid(format!("image dimensions {}x{} must be at least 1x1", self.width, self.height)));
@@ -232,12 +233,19 @@ mod tests {
             Header::new(Version::Psd, 1, 0, 1, 8, ColorMode::Rgb),
             Header::new(Version::Psb, 0, 0, 1, 8, ColorMode::Rgb),
             Header::new(Version::Psd, 1, 1, 0, 8, ColorMode::Rgb),
-            Header::new(Version::Psd, 1, 1, 57, 8, ColorMode::Rgb),
+            Header::new(Version::Psd, 1, 1, 58, 8, ColorMode::Rgb),
             Header::new(Version::Psd, 1, 1, 3, 12, ColorMode::Rgb),
         ] {
             let b = bytes(&h);
             assert!(Header::read(&mut Reader::new(&b)).is_err(), "{h:?}");
         }
+    }
+
+    /// 56 channels and the merged transparency.
+    #[test]
+    fn full_document_with_transparency_is_accepted() {
+        let h = Header::new(Version::Psd, 1, 1, 57, 8, ColorMode::Rgb);
+        assert_eq!(Header::read(&mut Reader::new(&bytes(&h))).unwrap(), h);
     }
 
     #[test]
