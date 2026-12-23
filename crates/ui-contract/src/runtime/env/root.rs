@@ -1,7 +1,7 @@
 //! RootEnv, the app's root values each frame, and their resolved form.
 
 use super::app_values::AppValues;
-use super::values::{AltCodeKeys, AltCodePages, Scale, WheelSpeed};
+use super::values::{AltCodeKeys, AltCodePages, Scale, ScaleChoice, WheelSpeed};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::focus::{DialogFocus, TabReach};
 use crate::style::{AppIconSets, IconPacks};
@@ -32,8 +32,11 @@ pub struct RootEnv {
     pub contrast: ContrastChoice,
     /// The density preset.
     pub density: Size,
-    /// The interface scale over the native pixels per point.
+    /// The interface scale over the native pixels per point. Under [`ScaleChoice::System`] the runtime sets it each
+    /// frame to the scale it follows, so a pass reads the scale it is drawn at.
     pub scale: Scale,
+    /// Whether the interface scale is `scale` or follows the OS's text scale.
+    pub scale_choice: ScaleChoice,
     /// Whether Tab reaches every control.
     pub tab_all_controls: bool,
     /// Whether a bare Tab toggles the window's chrome in place of moving focus where the key stage's gate allows it.
@@ -110,6 +113,7 @@ impl Default for RootEnv {
             contrast: ContrastChoice::Standard,
             density: Size::default(),
             scale: Scale::default(),
+            scale_choice: ScaleChoice::Set,
             tab_all_controls: true,
             tab_toggles_chrome: false,
             escape_leaves_fields: false,
@@ -148,9 +152,23 @@ impl RootEnv {
         Self::default()
     }
 
-    /// Sets the interface scale.
+    /// Sets the interface scale ([`ScaleChoice::Set`]).
     pub fn scale(mut self, scale: Scale) -> Self {
         self.scale = scale;
+        self.scale_choice = ScaleChoice::Set;
+        self
+    }
+
+    /// Makes the interface scale follow the OS's text scale ([`ScaleChoice::System`]): the desktop's text size within
+    /// 50–250%, 100% where the OS gives none.
+    ///
+    /// Either choice counts the text size once where the window's own scale already carries it (an X11 window under
+    /// GNOME or Cinnamon, whose settings daemon turns the text size into the window's DPI): the zoom is what the
+    /// window's scale lacks, so a set 100% stays 100% of the display while the text size is larger. While the window's
+    /// scale and the system's text size disagree, a new display scale is taken only once the disagreement has lasted
+    /// ten seconds; before that it is the text size the reader has not heard of yet.
+    pub fn system_scale(mut self) -> Self {
+        self.scale_choice = ScaleChoice::System;
         self
     }
 
