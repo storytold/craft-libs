@@ -1180,3 +1180,59 @@ fn one_workspace_in_two_areas_shows_its_window_alike_in_each() {
     alike(after, "after the move");
     assert!(near(after[0].min - before[0].min, by) && near(after[1].min - before[1].min, by), "both copies moved alike: {before:?} -> {after:?}");
 }
+
+/// Two floating windows of one panel each, side by side over the docked root.
+const LEFT_AT: Rect = Rect { min: Pos2::new(10.0, 130.0), max: Pos2::new(180.0, 280.0) };
+const RIGHT_AT: Rect = Rect { min: Pos2::new(210.0, 30.0), max: Pos2::new(390.0, 180.0) };
+
+fn two_windows() -> Layout<usize> {
+    Layout::new(
+        Some(Node::tabs(vec![DOCKED], 0)),
+        vec![Floating::single(100, vec![WINDOW], 0, LEFT_AT), Floating::single(101, vec![SECOND], 0, RIGHT_AT)],
+    )
+}
+
+/// The rect of the tab shown inside `window`.
+fn tab_inside(bed: &Bed, window: Rect) -> Rect {
+    bed.fixture.by_role(Role::TAB).iter().find(|tab| window.contains(tab.center())).expect("the window's tab shows").rect
+}
+
+/// Drags the left window's tab to `over` and releases it there.
+fn drop_left_tab(bed: &mut Bed, over: Pos2) {
+    let from = tab_inside(bed, LEFT_AT).center();
+    press_and_move(&mut bed.fixture, from, over - from);
+    bed.fixture.frame(Vec::new());
+    bed.fixture.frame(vec![release(over)]);
+    bed.fixture.settle();
+}
+
+/// A floating window's tab dropped on another floating window's tab row joins its group, and dropped on the narrow
+/// zone at the bottom of its body stacks below it, whether or not a release no spot takes floats.
+#[trial]
+fn a_floating_windows_tab_dropped_on_another_window_groups_or_stacks_with_it() {
+    for float_on_empty in [true, false] {
+        let config = DockConfig::default().float_on_empty_drop(float_on_empty);
+        let mut bed = bed_with(two_windows(), config.clone());
+        let target = tab_inside(&bed, RIGHT_AT);
+        drop_left_tab(&mut bed, Pos2::new(target.right() - 4.0, target.center().y));
+        let layout = bed.workspace.borrow().layout().clone();
+        let joined: Vec<_> = layout.floating.iter().filter(|window| window.panels().any(|panel| *panel == WINDOW)).collect();
+        assert!(
+            joined.len() == 1 && joined[0].column.groups.iter().any(|group| group.panels.contains(&WINDOW) && group.panels.contains(&SECOND)),
+            "float_on_empty {float_on_empty}: the tab joined the other window's group: {:?} {:?}",
+            layout.floating,
+            bed.actions.borrow()
+        );
+
+        let mut bed = bed_with(two_windows(), config);
+        drop_left_tab(&mut bed, Pos2::new(RIGHT_AT.center().x, RIGHT_AT.bottom() - 3.0));
+        let layout = bed.workspace.borrow().layout().clone();
+        let stacked: Vec<_> = layout.floating.iter().filter(|window| window.panels().any(|panel| *panel == WINDOW)).collect();
+        assert!(
+            stacked.len() == 1 && stacked[0].panels().any(|panel| *panel == SECOND) && stacked[0].column.groups.len() == 2,
+            "float_on_empty {float_on_empty}: the tab stacked below the other window's group: {:?} {:?}",
+            layout.floating,
+            bed.actions.borrow()
+        );
+    }
+}

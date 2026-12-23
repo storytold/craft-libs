@@ -37,8 +37,8 @@ thread_local! {
     static CHILD_FILES: RefCell<(Vec<HoveredFile>, Vec<String>)> = const { RefCell::new((Vec::new(), Vec::new())) };
     /// The window facts every child opened from the root reports.
     static CHILD_INFO: RefCell<ViewportInfo> = RefCell::new(ViewportInfo::default());
-    /// The window facts of each child that has its own ([`has_own_facts`]): it opens where its builder puts it and
-    /// follows its own commands.
+    /// The window facts of each child that has its own ([`has_own_facts`], or given by [`Windows::own_info`]): it opens
+    /// where its builder puts it and follows its own commands.
     static OWN_INFO: RefCell<Vec<(ViewportId, ViewportInfo)>> = const { RefCell::new(Vec::new()) };
     /// The actual visibility and level of the open windows, with the last step that raised each one.
     static STACK: RefCell<WindowStack> = const { RefCell::new(WindowStack { step: 0, windows: Vec::new() }) };
@@ -129,8 +129,8 @@ fn facts_of(id: ViewportId) -> ViewportInfo {
     info
 }
 
-/// Runs `f` on the facts `id` reports: its own for a child that has some ([`has_own_facts`]), else the ones the other
-/// children opened from the root share.
+/// Runs `f` on the facts `id` reports: its own for a child that has some ([`has_own_facts`], or given by
+/// [`Windows::own_info`]), else the ones the other children opened from the root share.
 fn with_facts<R>(id: ViewportId, f: impl FnOnce(&mut ViewportInfo) -> R) -> R {
     let own = OWN_INFO.with(|own| {
         let mut own = own.borrow_mut();
@@ -527,6 +527,16 @@ impl Windows {
         CHILD_INFO.with(|kept| *kept.borrow_mut() = info);
     }
 
+    /// The window facts the child `viewport` reports from now on: its own, in place of those
+    /// [`child_info`](Self::child_info) gives every child opened from the root, so two such windows lie apart.
+    pub fn own_info(&self, viewport: ViewportId, info: ViewportInfo) {
+        OWN_INFO.with(|own| {
+            let mut own = own.borrow_mut();
+            own.retain(|(held, _)| *held != viewport);
+            own.push((viewport, info));
+        });
+    }
+
     /// The window facts the root's input lists for every child from now on, whatever the child's own passes see: eframe's
     /// listing of a child window can stay passes behind the child's own pass, which reads the window (wordcraft#8838).
     /// `None` lists what the children's passes see.
@@ -534,7 +544,8 @@ impl Windows {
         LISTED.with(|kept| *kept.borrow_mut() = info);
     }
 
-    /// The window facts `viewport` reports: its own for a nested child or a window showing a lifted layer, else those
+    /// The window facts `viewport` reports: its own for a nested child, a window showing a lifted layer or a child given
+    /// facts by [`own_info`](Self::own_info), else those
     /// [`child_info`](Self::child_info) gave, with the focus [`focus`](Self::focus) gave.
     pub fn facts(&self, viewport: ViewportId) -> ViewportInfo {
         facts_of(viewport)

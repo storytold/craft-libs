@@ -1430,6 +1430,41 @@ fn a_drag_end_read_in_another_window_lies_in_that_windows_space() {
     assert!(SLOT.contains(in_other), "the other window reads the end inside its slot: {in_other:?}");
 }
 
+/// A whole-window target in another window takes a release anywhere, also where its window has no pointer. The source
+/// reads where the button went up, whether the platform places the windows on the desktop or not.
+#[trial]
+fn a_drop_taken_without_a_pointer_in_another_window_ends_where_it_was_let_go() {
+    for placed in [true, false] {
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let other = ViewportId::from_hash_of("other");
+        let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: placed.then_some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+        windows.root_info(at(Pos2::new(50.0, 40.0), Vec2::new(800.0, 600.0)));
+        windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(200.0, 200.0)));
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(events, vec![], |ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                    Catch { common: Common::new(), seen: &seen }.id_salt("catch").show_at(other_ui, SLOT);
+                });
+            });
+        };
+        let over = Pos2::new(600.0, 500.0);
+        let from = CHIP.center();
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(30.0, 0.0))], vec![moved(over)], vec![]] {
+            frame(events);
+        }
+        frame(vec![release(over)]);
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let seen = seen.borrow();
+        assert_eq!(seen.caught, 1, "the other window's target takes the drop (windows placed: {placed})");
+        let [(Some(_), end)] = seen.ended[..] else { panic!("the source reads one drop: {:?}", seen.ended) };
+        assert!((end - over).length() < 0.5, "the source reads where the button went up: {end:?} (windows placed: {placed})");
+    }
+}
+
 /// A drag's end read from another window lies where the release was, even when the source window moved after it.
 #[trial]
 fn a_drag_end_read_in_another_window_stays_where_it_was_released_when_the_source_moves() {

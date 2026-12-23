@@ -36,7 +36,7 @@ pub(crate) enum Input {
     Caret,
     /// The keymap: the chords commands show (`commands::chord`, `bindings`, `holder`, a resolved command's chord).
     Keymap,
-    /// A drag session and its payloads (`drag::active`, `started`).
+    /// A drag session, its payloads and whether a target in another window holds the pointer (`drag::active`, `started`).
     Drag,
     /// Where key focus is (`focus::focused_rec`, `focus_in_scope`, `commands::focus_within`).
     Focus,

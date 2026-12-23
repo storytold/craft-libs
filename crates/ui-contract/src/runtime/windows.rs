@@ -44,7 +44,10 @@ pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
+pub(crate) use host::{
+    Spot, clear_source_pointer, end_tracked_move, note_let_go, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held,
+    take_let_go,
+};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
@@ -64,7 +67,7 @@ pub(crate) use shell::{has_machine_shell, set_chrome, set_machine_shell, set_os}
 use shell::{refresh, window_info};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
-pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
+pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, covered_at, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 #[cfg(feature = "suite")]
 pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
 
@@ -126,8 +129,8 @@ pub(crate) struct Shared {
     /// The window the OS moves for a drag it was handed where the platform tracks such moves
     /// ([`Caps::OS_MOVES_TRACKED`]), until the move ends.
     tracked_move: Option<ViewportId>,
-    /// The pointer of the viewport a drag started in, in desktop points, for platforms that tell no system pointer.
-    source_pointer: Option<Pos2>,
+    /// The pointer of the viewport a drag started in, on the desktop, for platforms that tell no system pointer.
+    source_pointer: Option<host::Spot>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
     /// Where a root close that found a text field in focus stands.
@@ -238,6 +241,9 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
+    /// The level a [`WindowAction`] last sent to the window. A window that no `show_viewport` builds (the root) keeps it
+    /// until another is sent; for one that is built, `stood_at` counts.
+    told_level: Option<egui::WindowLevel>,
     /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
     /// level. `None` while the window is hidden.
     in_front_since: Option<u64>,
@@ -303,7 +309,9 @@ pub(crate) struct Record {
     moved_by_app: bool,
     /// While the app moves the window: the desktop pointer, at the pressed point of the window where the move last put
     /// it. The window's reported place lags the move.
-    moved_pointer: Option<Pos2>,
+    moved_pointer: Option<host::Spot>,
+    /// Where the pointer let go of a move the app ran, in the pass that ends the move ([`note_let_go`]).
+    let_go: Option<host::Spot>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
     /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,

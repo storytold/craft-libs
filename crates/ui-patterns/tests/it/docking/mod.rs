@@ -50,6 +50,7 @@ pub(crate) mod workspace_dialogs;
 pub(crate) mod native;
 pub(crate) mod native_drag;
 pub(crate) mod native_float;
+pub(crate) mod native_stack;
 pub(crate) mod panes;
 pub(crate) mod tool_window_keys;
 
