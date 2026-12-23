@@ -523,7 +523,7 @@ impl Header {
                 let edge = if rtl { within(rect.min.x, rect.min.x + grip) } else { within(rect.max.x - grip, rect.max.x) };
                 grip_rect = Some(shown(edge));
                 pcx.part(GRIP.at(hash), shown(edge))
-                    .sense(Sense::DRAG | Sense::CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");
@@ -594,7 +594,7 @@ impl Header {
                 };
                 grip_rect = Some(shown(edge));
                 pcx.part(GRIP.at(hash), shown(edge))
-                    .sense(Sense::DRAG | Sense::CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");

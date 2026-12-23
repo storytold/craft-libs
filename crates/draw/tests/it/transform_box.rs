@@ -2335,3 +2335,21 @@ fn a_press_just_inside_a_large_handles_edge_grabs_it() {
     assert!(quad[2].x > RECT.x1 + 1.0 && quad[2].y > RECT.y1 + 1.0, "the corner moved with the drag: {quad:?}");
     assert_eq!(quad[0], Point::new(RECT.x0, RECT.y0), "the opposite corner stayed: {quad:?}");
 }
+
+/// A slow drag smaller than slop moves a line's free end, whose click does nothing.
+#[trial]
+fn a_slow_small_drag_moves_a_free_line_end() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reference_point = false;
+        config.zone = RotateZone::Band;
+        config.line = Some(LineLook::new(from, to).ends(LineEnds::Free));
+    });
+    let (at, by) = (h.screen(to), by(2.0, 2.0));
+    h.fixture.drag_at(at, by).settle();
+    assert!(h.host.borrow().line_ends.is_empty(), "a click moves nothing");
+    h.fixture.drag_slowly_at(at, by).settle();
+    let host = h.host.borrow();
+    let last = host.line_ends.last().expect("the drag is reported");
+    assert!(last.phase == GesturePhase::Commit && last.end == LineEnd::To && last.at != to, "{last:?}");
+}

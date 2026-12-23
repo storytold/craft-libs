@@ -1529,7 +1529,9 @@ impl<'a> ClipLane<'a> {
         let geometry = self.geometry(axis, lane, look);
         // Under `LockedClips::Pickable` a locked clip still takes clicks and menus (picks are no edits), and its drags,
         // which the lane refuses; an inert one takes hover alone.
-        let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
+        // The Hand's click does nothing, so a long hold may start its pan.
+        let hold = if self.tool == TimelineTool::Hand { Sense::HOLD_DRAGS } else { Sense::empty() };
+        let sense = Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK;
         let sense = match (self.locked, look.locked_picks) {
             (false, _) => sense | Sense::TAKE_FOCUS,
             (true, true) => sense,
@@ -1538,7 +1540,7 @@ impl<'a> ClipLane<'a> {
         if !self.locked {
             let backdrop = cx
                 .part(BACKDROP, lane)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                .sense(Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK)
                 .priority(BACKDROP_PRIORITY)
                 .pointer_only("the clips' own keys and the selection commands pick without the pointer");
             if let Some(cursor) = self.tool.body_cursor(false).filter(|_| matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom)) {
@@ -1621,7 +1623,7 @@ impl<'a> ClipLane<'a> {
                         (false, false) => continue,
                     };
                     cx.part(handle.key().at(clip.id.0), area)
-                        .sense(Sense::CLICK | Sense::DRAG)
+                        .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                         .priority(HANDLE_PRIORITY)
                         .cursor(handle.cursor())
                         .pointer_only("the host's gain and fade commands change them without the pointer");

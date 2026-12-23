@@ -230,7 +230,7 @@ impl Component for ToneZones<'_> {
         for (at, zone) in self.zones.iter().enumerate() {
             let tip = words.zone_tooltip.fill(&[("zone", zone.label(&words)), ("value", self.value_text(at))]);
             cx.part(ZONE.at(at as u64), self.zone_rect(rect, strip, zone))
-                .sense(Sense::DRAG | Sense::CLICK)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .tooltip(Tooltip::from(TooltipSpec::new(Label::from(tip))))
                 .pointer_only("the arrow keys step the focused zone and Page Up and Page Down move between zones");
@@ -267,6 +267,12 @@ impl Component for ToneZones<'_> {
                 PressPhase::Down { .. } => {
                     cx.focus_own();
                     cx.memory::<Held>().focused = Some(at);
+                    // The second press of a double click resets the zone, however long it is held.
+                    if press.double_pressed()
+                        && let Some(values) = shown(cx, at, &|_: f32, scale: &ZoneScale| scale.reset)
+                    {
+                        cx.set(values);
+                    }
                 }
                 PressPhase::DragStart { start, pos, .. } => {
                     cx.focus_own();
@@ -283,18 +289,13 @@ impl Component for ToneZones<'_> {
                         cx.propose(values);
                     }
                 }
-                PressPhase::Release { start, pos, click, .. } => {
+                PressPhase::Release { start, pos, .. } => {
                     cx.memory::<Held>().pressed = None;
                     if cx.gesture().is_some() {
                         if let Some(values) = dragged(cx, start.origin, pos) {
                             cx.propose(values);
                         }
                         cx.commit();
-                    } else if click
-                        && start.clicks >= 2
-                        && let Some(values) = shown(cx, at, &|_: f32, scale: &ZoneScale| scale.reset)
-                    {
-                        cx.set(values);
                     }
                 }
                 _ => {}

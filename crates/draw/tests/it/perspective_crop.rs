@@ -531,3 +531,16 @@ fn ctrl_on_a_corner_drag_inverts_snap_for_that_drag_only() {
         assert!(near(rig.quad(), expected), "snap {}, bounds {}, {first:?} then {last:?}: {:?}", options.on, options.document_bounds, rig.quad());
     }
 }
+
+/// A slow drag smaller than slop moves the whole quad, which a click leaves where it is.
+#[trial]
+fn a_slow_small_drag_moves_the_quad() {
+    let start = [Point::new(120.0, 100.0), Point::new(280.0, 100.0), Point::new(280.0, 200.0), Point::new(120.0, 200.0)];
+    let (mut fixture, quad) = bounded(start);
+    let (at, by) = (screen(&fixture, 200.0, 130.0), Vec2::new(2.0, 2.0));
+    fixture.drag_at(at, by).settle();
+    assert_eq!(*quad.borrow(), Some(start), "a click moves nothing");
+    fixture.drag_slowly_at(at, by).settle();
+    let moved = quad.borrow().expect("the quad");
+    assert!(moved != start && same_shape(&start, &moved), "{moved:?}");
+}

@@ -577,3 +577,16 @@ fn a_nodes_reported_step_is_what_an_arrow_moves_its_frequency() {
     assert!(after.0 > before.0, "the arrow raises the frequency: {before:?} then {after:?}");
     assert!(near(step, after.0 - before.0, 1e-3), "the reported step {step} is the arrow's move {}", after.0 - before.0);
 }
+
+/// A slow drag smaller than slop moves a node, which a click leaves where it is; the same drag made at once is a click.
+#[trial]
+fn a_slow_small_drag_moves_a_node() {
+    let by = vec2(2.0, -2.0);
+    let mut rig = Rig::new();
+    let at = rig.node("Peak").center();
+    rig.fixture.drag_at(at, by).settle();
+    assert_eq!(rig.value(0), (PEAK[0], PEAK[1]), "a click moves nothing");
+    rig.fixture.drag_slowly_at(at, by).settle();
+    let (x, y) = rig.value(0);
+    assert!(x > PEAK[0] && y > PEAK[1], "right and up raise both: {x}, {y}");
+}

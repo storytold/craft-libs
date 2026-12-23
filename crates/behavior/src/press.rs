@@ -1228,7 +1228,15 @@ mod tests {
             timed(&[PointerEvent::pressed_by(button, pos2(0.0, 0.0), 1.0, 1)], 1.0);
             let held = timed(&[PointerEvent::moved(near, None)], 1.0 + wait).phase;
             let up = timed(&[PointerEvent::released_by(button, near)], 1.0 + wait);
-            (matches!(held, Some(PressPhase::DragStart { .. })), up.phase.is_some_and(|phase| phase.is_click()))
+            let drags = match held {
+                Some(PressPhase::DragStart { pos, .. }) => {
+                    assert_eq!(pos, near, "the drag starts where the pointer is: {sense:?}");
+                    true
+                }
+                _ => false,
+            };
+            assert_eq!(up.dragging, drags, "the release ends the drag the hold began, and no other: {sense:?}");
+            (drags, up.phase.is_some_and(|phase| phase.is_click()))
         };
         let (click, drag) = (Sense::CLICK, Sense::CLICK | Sense::DRAG);
         let context = Sense::CONTEXT_CLICK;

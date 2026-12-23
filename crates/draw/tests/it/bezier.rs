@@ -3485,3 +3485,23 @@ fn a_press_on_an_anchor_takes_it_over_a_shown_handle_end_within_reach() {
     assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::In, .. }) if knot == kr(2)), "{:?}", h.last_change());
     assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "a handle drag keeps the selection");
 }
+
+/// A slow drag smaller than slop moves a handle's end, whose click does nothing; a slow click on an anchor picks it and
+/// moves nothing.
+#[trial]
+fn a_slow_press_drags_a_handle_and_picks_an_anchor() {
+    let by = vec2(2.0, 2.0);
+    let mut h = harness(vec![path_a()]);
+    h.update(|state| state.selection = sel(1, &[(0, 2)]));
+    let handle = h.screen(p(290.0, 100.0));
+    h.fixture.drag_at(handle, by).settle();
+    assert_eq!(h.last_change(), None, "a click moves nothing");
+    h.fixture.drag_slowly_at(handle, by).settle();
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { side: HandleSide::Out, .. })), "{:?}", h.last_change());
+
+    let mut h = harness(vec![path_a()]);
+    let anchor = h.screen(p(160.0, 60.0));
+    h.fixture.drag_slowly_at(anchor, by).settle();
+    assert_eq!(h.last_change(), None, "a slow click moves nothing");
+    assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "it picks the anchor");
+}

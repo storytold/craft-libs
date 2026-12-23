@@ -288,3 +288,25 @@ fn a_tight_pair_shows_its_first_body_alone_by_the_lanes_measured_height() {
     fixture.settle();
     assert_eq!(shown.borrow().1.len(), 2, "a pair without it keeps both bodies when tight");
 }
+
+/// A slow drag smaller than slop edits a transition in its own lane, whose click does nothing; a slow click on one in a
+/// clip lane picks it.
+#[trial]
+fn a_slow_press_edits_in_the_transitions_own_lane_and_picks_in_a_clip_lane() {
+    let (mut fixture, events, phases) = lane(SnapTargets::new(), false);
+    let rect = fixture.by_label("Dissolve").expect("the transition").rect;
+    let by = vec2(2.5, 0.0);
+    // The span, its start and the cut.
+    for at in [pos2(rect.left() + rect.width() * 0.3, rect.center().y), pos2(rect.left() + 1.0, rect.center().y), rect.center()] {
+        phases.borrow_mut().clear();
+        fixture.advance(1.0).drag_at(at, by).settle();
+        assert!(phases.borrow().is_empty(), "a click at {at:?} changes nothing");
+        fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        assert!(events.borrow_mut().pop().is_some(), "a slow small drag at {at:?} edits");
+    }
+
+    let (mut fixture, picks) = lane_with_a_transition();
+    let at = fixture.by_label("Dissolve").expect("the transition").center();
+    fixture.drag_slowly_at(at, by).settle();
+    assert!(!picks.borrow().is_empty(), "a slow click picks the transition");
+}

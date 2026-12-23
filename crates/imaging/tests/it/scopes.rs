@@ -373,3 +373,22 @@ fn plot_cells_stand_in_one_dark_field_set_apart_by_their_edges() {
     let edged = rects.iter().filter(|rect| rect.stroke.width > 0.0 && cells.iter().any(|cell| cell.contains_rect(rect.rect))).count();
     assert!(edged >= 2, "each cell's edge is stroked: {edged} over {:?}", field.rect);
 }
+
+/// A slow drag smaller than slop moves a zone's value, which one click leaves alone; the second press of a double click
+/// resets it, however long it is held.
+#[trial]
+fn a_slow_small_drag_moves_a_tone_zone_and_a_slow_double_click_resets_it() {
+    let (mut fixture, edits) = zone_rig();
+    let at = fixture.by_label("Shadows").expect("a slider per zone").center();
+    fixture.drag_at(at, vec2(2.0, 0.0)).settle();
+    assert!(edits.borrow().is_empty(), "a click changes nothing: {:?}", edits.borrow());
+    fixture.advance(1.0).drag_slowly_at(at, vec2(2.0, 0.0)).settle();
+    let last = edits.borrow().iter().rev().find_map(|event| event.value().cloned()).expect("the drag reports values");
+    assert!(last.0[1] > start_values().0[1], "{last:?}");
+
+    edits.borrow_mut().clear();
+    fixture.advance(1.0).click_at(at).drag_slowly_at(at, egui::Vec2::ZERO).settle();
+    let sets: Vec<f32> =
+        edits.borrow().iter().filter_map(|event| if let EditEvent::Set { after, .. } = event { Some(after.0[1]) } else { None }).collect();
+    assert_eq!(sets, [0.0], "one reset of the zone: {:?}", edits.borrow());
+}

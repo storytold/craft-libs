@@ -4,12 +4,19 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::Mixed;
 use craft_behavior::press::MAX_CLICK_TIME;
+use craft_behavior::{ColumnKey, ColumnWidth, Mixed, keyed};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft_ui::contract::{
+    Bind, CollectionEvent, ColumnEvent, ColumnSpec, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowCollection as _,
+    ShowContainer as _, SideLabel,
+};
+use craft_ui::form::Field;
+use craft_ui::list::ListRow;
 use craft_ui::pickers::Select;
+use craft_ui::table::Table;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
+use craft_ui::text::NumberField;
 use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointPicker, Slider, TrackPress};
 use egui::{Pos2, Vec2};
 
@@ -76,16 +83,17 @@ fn a_drag_over_checkboxes_sets_them_with_and_without_a_long_hold_first() {
     }
 }
 
-/// Each control of a mixer whose click leaves the value alone moves by a drag smaller than slop once the press was held
-/// long, as a fader's thumb does; the same small drag made at once leaves the value.
-#[trial]
-fn a_long_hold_starts_the_drag_of_a_value_a_click_leaves_alone() {
-    #[derive(Clone, Copy, Debug)]
-    enum Control {
-        Rail,
-        Knob,
-        Pad,
-    }
+/// A control of a mixer whose click leaves the value alone.
+#[derive(Clone, Copy, Debug)]
+enum Control {
+    Rail,
+    Knob,
+    Pad,
+}
+
+/// `control` moves by a drag smaller than slop once the press was held long, as a fader's thumb does; the same small
+/// drag made at once leaves the value.
+fn a_long_hold_drags(control: Control) {
     let moved = |control: Control, long: bool| {
         let value = Rc::new(RefCell::new(50.0));
         let shown = value.clone();
@@ -116,8 +124,61 @@ fn a_long_hold_starts_the_drag_of_a_value_a_click_leaves_alone() {
         fixture.frame(vec![pointer::moved(to)]).release_at(to).settle();
         *value.borrow()
     };
-    for control in [Control::Rail, Control::Knob, Control::Pad] {
-        assert_eq!(moved(control, false), 50.0, "{control:?}: a short press leaves the value");
-        assert_ne!(moved(control, true), 50.0, "{control:?}: a long hold drags it");
-    }
+    assert_eq!(moved(control, false), 50.0, "a short press leaves the value");
+    assert_ne!(moved(control, true), 50.0, "a long hold drags it");
+}
+
+#[trial]
+fn a_long_hold_drags_the_rail_of_a_drag_only_slider() {
+    a_long_hold_drags(Control::Rail);
+}
+
+#[trial]
+fn a_long_hold_drags_a_relative_dial() {
+    a_long_hold_drags(Control::Knob);
+}
+
+#[trial]
+fn a_long_hold_drags_a_relative_point_picker() {
+    a_long_hold_drags(Control::Pad);
+}
+
+/// The grip of a table's column resizes it, and the label inside a number field scrubs the value, by a slow drag smaller
+/// than slop; a click on either changes nothing.
+#[trial]
+fn a_long_hold_drags_a_column_grip_and_an_inside_label() {
+    let by = Vec2::new(2.5, 0.0);
+    let widths = Rc::new(RefCell::new(Vec::new()));
+    let seen = widths.clone();
+    let name = ColumnKey::new("name");
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(name.clone(), "Name", ColumnWidth::Controls(6.0)).resizable()];
+        let out =
+            Table::new("Files", columns).show_items(ui, &keyed(&[0_usize], |key: &usize| *key), &mut |_, icx| ListRow::new("A").cells(icx.cells()));
+        seen.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
+            CollectionEvent::Column(ColumnEvent::Resized { width, .. }) => Some(width),
+            _ => None,
+        }));
+    });
+    let column = fixture.room(Vec2::new(500.0, 200.0)).settle().by_label("Name").expect("the column").rect;
+    let grip = Pos2::new(column.right() - 1.0, column.center().y);
+    fixture.drag_at(grip, by).settle();
+    assert!(widths.borrow().is_empty(), "a click resizes nothing");
+    fixture.advance(1.0).drag_slowly_at(grip, by).settle();
+    assert!(widths.borrow().last().is_some_and(|width| *width > column.width()), "{:?}", widths.borrow());
+
+    let value = Rc::new(RefCell::new(Some(10.0)));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("Width scale"))).layout(FieldLayout::Inside).scrub(true);
+        Field::new("Angle").side(side).show(ui, |ui, _| {
+            NumberField::new("Angle", Bind::bound(&mut *shown.borrow_mut())).scrub_by_label().show(ui);
+        });
+    });
+    let field = fixture.settle().by_label("Angle").expect("the field").rect;
+    let label = Pos2::new(field.left() + 14.0, field.center().y);
+    fixture.drag_at(label, by).settle();
+    assert_eq!(*value.borrow(), Some(10.0), "a click scrubs nothing");
+    fixture.advance(1.0).drag_slowly_at(label, by).settle();
+    assert!(*value.borrow() > Some(10.0), "{:?}", value.borrow());
 }

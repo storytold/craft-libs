@@ -421,7 +421,7 @@ impl Component for BlurPinsOverlay<'_> {
                 }
                 _ => {
                     cx.part(mark.part, mark.shape)
-                        .sense(sense)
+                        .sense(sense | Sense::HOLD_DRAGS)
                         .priority(mark.priority)
                         .cursor(cursor)
                         .drag_cursor(cursor)

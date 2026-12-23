@@ -11,9 +11,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `CLICK | DRAG` now keeps the click however long the press lasts, and a slow secondary or middle click stays a click
   too.
 - A long hold still starts the drag where no click is lost: on a part that senses no `CLICK`, on one that senses
-  `SETS_ON_PRESS`, and on one that asks with the new `Sense::HOLD_DRAGS`. Slider thumbs, the rail of a slider with
-  `TrackPress::DragOnly` or `DesktopDragOnly`, relative dials and relative point pickers move by a slow small drag as
-  before. An app's own part that senses `CLICK | DRAG`, and whose click changes nothing, adds `HOLD_DRAGS` for that.
+  `SETS_ON_PRESS`, and on one that asks with the new `Sense::HOLD_DRAGS`. Slider thumbs move by a slow small drag as
+  before, and so does each part whose click changes nothing: the rail of a slider with `TrackPress::DragOnly` or
+  `DesktopDragOnly`, relative dials and point pickers, a scrubbing label inside a field, column and row resize edges,
+  split view dividers, the crop and perspective crop frames, the compass, the canvas rulers, a line's free ends, path
+  handles, the line of a gradient, blur pin handles, tone zones, equaliser nodes, and in a timeline the gain and fade
+  handles, line keys and bends, waveform grips and strokes, the work area bar, a transition in its own lane and the
+  Hand tool. The bars of a step lane and a waveform's playhead, which the press sets, follow a slow small drag too; over
+  a waveform with a drag source the playhead stays where the press set it. An app's own part that senses `CLICK | DRAG`, and whose click changes nothing, adds
+  `HOLD_DRAGS` for that.
+- A double click resets a tone zone or a waveform grip on its second press, not on the release. That press drags
+  nothing on a waveform grip, and nothing on `RotateView`, which it resets too.
+- `testing::Fixture::drag_slowly_at` presses, holds past the longest click, moves and releases.
+
+### craft-audio: a key, pad or clip slot releases what it struck
+
+- `PianoKeys`, `PadGrid` and `ClipLauncher` release the key the pointer struck. A press on a piano key that came up over
+  the next key, after a drift within slop or in the frame of its last move, released that key and left the struck one
+  sounding.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

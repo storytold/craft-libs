@@ -700,7 +700,7 @@ impl<'a> WaveformStrip<'a> {
             let held = GripPress { n, value, reset: grip.reset, label, drag: &drag };
             if cx.active_part() == Some(part) {
                 self.events.grip_focused = true;
-                // A double click also targets the part on its second press. Wait for its release in `run`.
+                // A double click also targets the part on its second press, which `run` reads.
                 let reset = cx.reset_part() == Some(part) && !press.double_pressed();
                 if let Some(event) = held.keys(cx, reset, grip.shift_fine_arrows) {
                     events.push((n, event));
@@ -955,11 +955,18 @@ impl GripPress<'_> {
     }
 
     /// The grip's events of the pass: a drag is one gesture under one `GestureId` (`Begin`, `Update`s, `Commit` or
-    /// `Cancel`, Escape's from `behavior/src/press.rs` `PressCancel::Escape`), a double click one `Set` of the reset.
+    /// `Cancel`, Escape's from `behavior/src/press.rs` `PressCancel::Escape`), the second press of a double click one `Set`
+    /// of the reset and no drag.
     fn run(self, cx: &mut Cx<'_, WaveformStrip<'_>>, press: &PressState) -> Vec<EditEvent<f64>> {
         let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return Vec::new() };
         let n = self.n;
         match press.phase {
+            PressPhase::Down { .. } if press.double_pressed() => {
+                let reset = self.reset.clamp(0.0, 1.0);
+                if reset == self.value { Vec::new() } else { vec![EditEvent::set(Mixed::Same(self.value), reset, self.label, None)] }
+            }
+            // The grip follows the pointer's place on the strip, so a second press held long would undo the reset.
+            _ if start.clicks >= 2 => Vec::new(),
             PressPhase::DragStart { .. } => {
                 let id = next_gesture_id(&cx.response.ctx);
                 let mut segments = DragSegments::default();
@@ -983,10 +990,6 @@ impl GripPress<'_> {
                 .map(|held| EditEvent::commit(held.id, Mixed::Same(held.rest), held.now))
                 .into_iter()
                 .collect(),
-            PressPhase::Release { click: true, .. } if start.clicks >= 2 => {
-                let reset = self.reset.clamp(0.0, 1.0);
-                if reset == self.value { Vec::new() } else { vec![EditEvent::set(Mixed::Same(self.value), reset, self.label, None)] }
-            }
             PressPhase::Cancel { reason, .. } => cx
                 .press_slot::<GripDrag>()
                 .take_if(|held| held.index == n)
@@ -1059,7 +1062,15 @@ impl Component for WaveformStrip<'_> {
             WaveTool::Envelope | WaveTool::View => None,
         };
         if let Some(reason) = reason {
-            let body = cx.part(BODY, rect).sense(Sense::DRAG | Sense::CLICK).priority(BODY_PRIORITY);
+            let hold = match self.tool {
+                // The press sets the playhead. With a drag source, a slow click that drifts up or down would begin that
+                // drag and take the playhead back.
+                WaveTool::Scrub if self.source.is_none() => Sense::SETS_ON_PRESS,
+                // A click draws nothing.
+                WaveTool::Draw => Sense::HOLD_DRAGS,
+                _ => Sense::empty(),
+            };
+            let body = cx.part(BODY, rect).sense(Sense::DRAG | Sense::CLICK | hold).priority(BODY_PRIORITY);
             // Only the scrub's body shows the playhead: elsewhere a double click is the tool's (Select's select-all).
             let body = if self.tool == WaveTool::Scrub { body.value_part() } else { body };
             body.pointer_only(reason);
@@ -1078,7 +1089,7 @@ impl Component for WaveformStrip<'_> {
             let Some(&value) = values.get(n) else { continue };
             let x = grip_x(&track, value);
             cx.part(GRIP.at(n as u64), Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom())))
-                .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS)
                 .priority(GRIP_PRIORITY)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .focusable()

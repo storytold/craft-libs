@@ -365,3 +365,16 @@ fn the_clip_menu_arrow_reports_the_clip_and_is_absent_on_a_clip_too_narrow_for_i
     assert!(keyed(&fixture, "timeline.clip.2").is_some(), "premise: the narrow clip is shown");
     assert!(keyed(&fixture, "timeline.clip.2.menu").is_none(), "a clip too narrow for the arrow has none");
 }
+
+/// A slow drag smaller than slop moves a clip's gain, which a click leaves alone.
+#[trial]
+fn a_slow_small_drag_moves_the_gain() {
+    let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let (mut fixture, seen) = lane(vec![faded], None, false, TimelineTool::Selection);
+    let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle").center();
+    fixture.drag_at(gain, vec2(0.0, -2.0)).settle();
+    assert!(seen.borrow().handles.is_empty(), "a click changes nothing");
+    fixture.advance(1.0).drag_slowly_at(gain, vec2(0.0, -2.0)).settle();
+    let updates = seen.borrow().handles.iter().filter(|(_, event)| matches!(event, EditEvent::Update { .. })).count();
+    assert!(updates > 0, "{:?}", seen.borrow().handles);
+}

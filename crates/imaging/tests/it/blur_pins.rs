@@ -199,3 +199,27 @@ fn blur_pins_leave_a_cmd_press_to_the_host() {
     o.release(empty);
     assert_eq!(o.pins.borrow().pins.len(), 2, "a plain press adds a pin");
 }
+
+/// A slow drag smaller than slop turns the ring of the selected pin, whose click does nothing; a slow click on another
+/// pin selects it and moves nothing.
+#[trial]
+fn blur_pins_slow_press_turns_the_ring_and_selects_a_pin() {
+    let mut o = overlay(pins_of(BlurKind::Field, &[15.0, 15.0]));
+    let centre = o.at(100.0, 150.0);
+    let radius = (1..=200u16).map(|step| f32::from(step) / 2.0).find(|distance| {
+        o.move_to(centre + egui::Vec2::new(*distance, 0.0));
+        craft_ui::runtime::cursor::current(o.fixture.ctx()) == Some(Cursor::System(CursorIcon::Alias))
+    });
+    let at = centre + egui::Vec2::new(radius.expect("the pointer meets the ring"), 0.0);
+    let by = egui::Vec2::new(0.0, 2.5);
+    o.fixture.drag_at(at, by).settle();
+    assert_eq!(o.pins.borrow().pins[0].amount, 15.0, "a click turns nothing");
+    o.fixture.drag_slowly_at(at, by).settle();
+    assert!(o.pins.borrow().pins[0].amount > 15.0, "a slow small drag turns it: {}", o.pins.borrow().pins[0].amount);
+
+    let before = o.pins.borrow().pins[1];
+    let other = o.at(200.0, 150.0);
+    o.fixture.drag_slowly_at(other, by).settle();
+    assert_eq!(o.pins.borrow().selected, Some(1), "a slow click selects the pin");
+    assert_eq!(o.pins.borrow().pins[1].y, before.y, "and moves nothing");
+}

@@ -715,18 +715,20 @@ impl<'a> ValueLine<'a> {
         }
         for (bend, rect) in self.shown_bends(axis, look) {
             hinted(cx.part(self.bend_part(bend.segment), rect), hint)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS | Sense::CONTEXT_CLICK)
                 .priority(BEND_PRIORITY)
                 .cursor(CursorIcon::ResizeVertical)
                 .pointer_only("the host's bend commands change a bend without the pointer");
         }
+        // Only the Select tool's click picks a key; under the others it changes nothing, so a long hold may start the drag.
+        let hold = if self.tool == ValueTool::Select { Sense::empty() } else { Sense::HOLD_DRAGS };
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
             if !self.key_shown(rect) {
                 continue;
             }
             hinted(cx.part(self.key_part(n), rect), hint)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(KEY_PRIORITY)
                 .cursor(CursorIcon::Move)
                 .focusable()

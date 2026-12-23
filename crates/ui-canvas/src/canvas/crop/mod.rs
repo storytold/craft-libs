@@ -712,7 +712,7 @@ impl Component for CropOverlay<'_> {
         let reach = cx.style.reach.min(lu.min(lv) / 4.0);
         let body = if self.default_frame { self.draw_cursor(&space) } else { CursorIcon::Grab.into() };
         cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Polygon(q.to_vec()))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
             .cursor(body)
             .focusable()

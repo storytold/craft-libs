@@ -601,3 +601,31 @@ fn row_headers_widen_for_the_rows_the_view_shows() {
     let row = rig.cell_under(rig.geometry.borrow().as_ref().expect("the grid showed").cells().center());
     assert!(row.row >= 99, "the view shows row 100, not {row:?}");
 }
+
+/// A slow drag smaller than slop resizes a column or a row at its edge, where a click does nothing; a slow click on a
+/// column's heading selects the column.
+#[trial]
+fn a_slow_press_resizes_at_an_edge_and_selects_at_a_heading() {
+    let mut rig = rig(None, a1(), 1.0);
+    let resized = |edits: Vec<GridEdit>| {
+        edits.iter().any(|edit| {
+            matches!(
+                edit,
+                GridEdit::ResizeColumn { column: 1, width: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. }
+                | GridEdit::ResizeRow { row: 1, height: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. } if after > from
+            )
+        })
+    };
+    for (edge, by) in [("column_edge", Vec2::X * 2.0), ("row_edge", Vec2::Y * 2.0)] {
+        let at = rig.part_rect(PartKey::new(edge).at(1)).center();
+        rig.fixture.drag_at(at, by).settle();
+        assert!(rig.take_edits().is_empty(), "{edge}: a click changes nothing");
+        rig.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        assert!(resized(rig.take_edits()), "{edge}: a slow small drag resizes");
+    }
+    let heading = rig.part_rect(PartKey::new("column_header").at(2)).center();
+    rig.fixture.drag_slowly_at(heading, Vec2::X * 2.0).settle();
+    let state = rig.state.borrow();
+    let range = state.selection.current().expect("a selection");
+    assert_eq!(range.columns, 2..3, "a slow click selects the column alone");
+}

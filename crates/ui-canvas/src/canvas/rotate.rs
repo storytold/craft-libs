@@ -181,7 +181,7 @@ impl Component for RotateView<'_> {
     /// The rim: one part that drags and takes the keyboard.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         cx.part(RIM, HitShape::circle(rect.center(), rect.width() / 2.0))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .cursor(CursorIcon::Grab)
             .focusable();
@@ -203,6 +203,8 @@ impl Component for RotateView<'_> {
             return;
         }
         match press.phase {
+            // The second press of a double click has reset the view; held long or moved, it turns nothing.
+            phase if phase.start().is_some_and(|start| start.clicks >= 2) => {}
             PressPhase::DragStart { pos, .. } => {
                 cx.begin();
                 cx.propose(angle(pos, snap));

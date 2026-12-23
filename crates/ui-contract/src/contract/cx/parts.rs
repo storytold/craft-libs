@@ -506,7 +506,7 @@ impl<C: Component> PartsCx<'_, C> {
     /// `Scrub::by_label` scrubs with, in edit too. Declares nothing without an inside label.
     pub fn label_part(&mut self, rect: Rect) {
         let Some(inside) = self.measure.env.inside_label() else { return };
-        let sense = if inside.scrubs() { Sense::CLICK | Sense::DRAG } else { Sense::HOVER };
+        let sense = if inside.scrubs() { Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS } else { Sense::HOVER };
         let tooltip = inside.tooltip().cloned();
         let builder = self
             .part(crate::contract::InsideLabel::PART, rect)

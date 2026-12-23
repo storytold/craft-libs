@@ -205,7 +205,7 @@ impl CellGrid<'_> {
             let x = if rtl { header.left() } else { header.right() };
             let edge = Rect::from_min_max(Pos2::new(x - reach, top), Pos2::new(x + reach, bottom.max(top)));
             cx.part(COLUMN_EDGE.at(u64::from(column)), edge)
-                .sense(Sense::CLICK | Sense::DRAG)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                 .priority(HitPriority::new(HitLevel::Body, 1))
                 .cursor(CursorIcon::ResizeColumn)
                 .over()
@@ -242,7 +242,7 @@ impl CellGrid<'_> {
                     .pointer_only("Select the row is Shift+Space");
                 let edge = Rect::from_center_size(header.center_bottom(), Vec2::new(header.width(), reach * 2.0));
                 cx.part(ROW_EDGE.at(u64::from(row)), edge)
-                    .sense(Sense::CLICK | Sense::DRAG)
+                    .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeVertical)
                     .over()

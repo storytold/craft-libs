@@ -551,7 +551,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         // accessible Click.
         for (index, divider) in dividers(&laid, rect, &sizes).iter().enumerate() {
             divider::declare(cx, rect, DIVIDER, index as u64, divider)
-                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)
                 .access_click(false);
         }
     }

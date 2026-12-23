@@ -586,3 +586,41 @@ fn a_strip_shades_the_span_a_monitor_ruler_marks() {
         "the strip's shade {shade:?} and the ruler's band {band:?} share both edges"
     );
 }
+
+/// A slow drag smaller than slop moves a grip and the playhead and draws a stroke. A slow click sets the cursor of the
+/// Select tool and begins no drag of the strip's source, and a double click resets a grip however long its second press
+/// is held.
+#[trial]
+fn a_slow_press_moves_what_a_click_leaves_and_clicks_where_a_click_acts() {
+    let by = vec2(2.0, 0.0);
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let at = grips.at(0.5);
+    grips.fixture.drag_at(at, by).settle();
+    assert_eq!(grips.values.borrow()[2], 0.5, "a click moves no grip");
+    grips.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    assert!(grips.values.borrow()[2] > 0.5, "a slow small drag moves it");
+    grips.fixture.advance(1.0).click_at(at).drag_slowly_at(at, egui::Vec2::ZERO).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "a slow double click resets it");
+
+    let middle = |fixture: &Fixture| fixture.by_label("Waveform").expect("waveform").center();
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, false, false);
+    let at = middle(&fixture);
+    fixture.click_at(at).settle();
+    let clicked = playhead.get();
+    assert!(clicked > Tick::ZERO, "premise: a click sets the playhead");
+    fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    assert!(playhead.get() > clicked, "a slow small drag scrubs on");
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, true, false);
+    fixture.drag_slowly_at(at, vec2(0.0, 2.0)).settle();
+    assert_eq!(playhead.get(), clicked, "a slow click sets the playhead over a drag source");
+
+    let mut draw = lane_rig(WaveTool::Draw);
+    let at = middle(&draw.fixture);
+    draw.fixture.drag_at(at, by).settle();
+    assert!(draw.stroke.borrow().is_empty(), "a click draws nothing");
+    draw.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    assert!(draw.stroke.borrow().iter().any(|event| matches!(event, DragEvent::Commit(_))), "a slow small drag draws");
+    let mut select = lane_rig(WaveTool::Select);
+    select.fixture.drag_slowly_at(at, by).settle();
+    assert!(select.selection.borrow().is_empty(), "a slow click selects no range: {:?}", select.selection.borrow());
+}
