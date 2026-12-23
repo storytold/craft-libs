@@ -292,8 +292,7 @@ impl Component for FindingsSummary<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let rtl = cx.env.direction().is_rtl();
-        let (mark, rest) = Flow::new(cx.content_rect, rtl).take_start(cx.style.good.side);
+        let (mark, rest) = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_start(cx.style.good.side);
         let (_, rest) = rest.take_start(cx.style.metrics.gap);
         let draw = ui.draw();
         let look = if self.has_errors() { &cx.style.bad } else { &cx.style.good };

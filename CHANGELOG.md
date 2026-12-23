@@ -4,36 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
+### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
-- Text composed over a selection is shown in the selection's place from its first character on, in every text and number
-  field and in an open `CellGrid` cell. The selected text used to stay beside it until the commit, and leaving the field
-  while composing kept both: 7 composed over a selected 10 gave 710.
-- A cancelled composition leaves the selected text deleted, as in egui's `TextEdit`. The app's value changes once, when
-  the composition ends, unless the input method deletes text around it before that.
-- The composed text is kept as typed when a composition ends without a commit: by a press in the field or elsewhere, by
-  Select All, Cut, Paste or Delete, and by the window losing the focus. A press on another cell commits the text composed
-  in the open one, which used to be lost, and a commit the input method still sends no longer opens that other cell. A
-  selection an assistive technology set in the shown text meanwhile stays on its characters, unless the app has put
-  another value in since.
-- A caret move or a selection in an open `CellGrid` cell ends the composition, its text kept as typed, as in the text
-  editor of craft-text. So does an arrow or page key that leaves the cell; a commit the input method still sends no
-  longer goes into the next cell. In a formula an arrow while composing counts the composing text as typed: after `=7`
-  it points at no cell, after `=1+` it does.
-- `EditorInput::EndComposition` is new: the window lost the focus, so an editor keeps the marked text it shows as typed
-  text, and does nothing when it shows none. The text editor of craft-text and the open cell do so; Wayland used to delete
-  the composed text there. An editor of your own that draws composing text handles it too, or the text is lost: no commit
-  follows. An editor that reports none (neither `EditorState::marked` nor `composing`), as `NotesEditor` and a canvas's
-  editor part that shows no composing text, gets the text as a commit and has nothing to change. A platform that clears
-  the composing text before it reports the lost focus still cancels the composition.
-- A number field with a text of its own for rest (`NumberField::format`) puts text composed as the focus leaves into its
-  number. It used to go into the text for rest, which is no number, and was lost.
-- A `MemoView` with the focus in it runs in the pass in which the window loses the focus.
-- Composing text is no undo step; a composition that rested for a second used to leave one. The text typed just before
-  it is a step of its own. Undo while text is composed in a text or number field takes back that composition alone, and
-  Redo does nothing; neither runs the app's own command.
-- A field that turns read-only while text is composed in it shows its value again, without the composing text, also when
-  the focus has just left it.
+- The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
+  painted: along the control, clear of a label above or beside it. The end of a body under its label now scrolls into
+  view.
+- A body that scrolls along both axes scrolls until the end of its content is beside the bars. The last bar's width and
+  height of the content used to stay under them. The wheel, the thumbs, the scroll actions of assistive technology,
+  `BodyCx::reveal_widget` and `Scroll::anchored_end` all end there. Its content no longer paints under bars with their
+  own lanes or takes their presses. A drag held near an edge scrolls by its distance from the edge of the content that
+  shows, and one held over a bar scrolls on toward it.
+- A body with scroll strips that also scrolls along x (`Scroll::both().strips()`) shows its horizontal bar below them
+  when the body is tall enough for whole strips and the bar.
+- A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
+  whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
+  fits along an axis until the other bar takes its lane gets a bar there too.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
@@ -102,6 +87,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
   as before craft-libs#7965. An app that wants the button turns the setting on.
 
+### craft-timeline, craft-ui-widgets, craft-layers, craft-font-manager: widgets follow their own axis under a right-to-left interface
+
+- Right Arrow on a focused `TimelineRuler` steps the playhead to a later frame under a right-to-left interface too, and
+  Left Arrow to an earlier one. They were swapped, while the ruler itself runs left to right in both.
+- A `NumberField`, `Select` or `FontPicker` that declares `ltr_axis` reads a sideways wheel in that order.
+- The marks a `SplitButton`, `Disclosure`, `TextField`, `ListRow`, `FindingsSummary` or `FontPicker` draws, and the
+  controls inside a `SliderField`, `LinkedFields` or `BlendPair`, follow the widget's `ltr_axis` as its parts do. They
+  used to mirror with the interface, so a `FontPicker`'s warning icon stood away from the part its tooltip hangs on.
+- Under a right-to-left interface a long title of a `ListRow` with `heading` no longer runs under the row's detail.
+
 ### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
 
 - `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
@@ -121,6 +116,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-ui-contract: what a component with a left-to-right axis shows from its paint keeps that order
+
+- The children, labeled children, containers and faces that a component with `ltr_axis` shows from `paint` and
+  `paint_over`, or measures through `MeasureCx`, run left to right under a right-to-left interface, as its own parts
+  do. They used to mirror. Directional icons it draws with `PaintUi::draw` keep that order too. A layer opened from inside still follows the
+  interface.
+- A face or a member of a collection's run (`Collection::MEMBERS`) that declares `ltr_axis` itself keeps its order, and
+  the member's accessibility node, or the face's part's, reports it. The declaration used to have no effect there.
+- A horizontal scrub drag (`Component::scrub`) on a component with `ltr_axis` raises the value to the right under either
+  interface direction.
 
 ### craft-ui-contract: a collection or an edge pane with a left-to-right axis uses one direction
 
@@ -241,6 +247,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   faces.
 - `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
   the shape.
+
+### craft-layers: the filter bar's switch keeps its place for every type
+
+- `LayerFilterBar` with a `switch` gives a type's controls the room of Kind's five buttons, so the switch stands at the
+  same place whatever the type: the Name field and the Effect, Mode, Attribute and Color dropdowns are that wide, and
+  Selected, Artboard and Group leave the room empty. The Objects type and a bar without a switch are laid out as before.
 
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
@@ -584,6 +596,38 @@ All crates share the workspace version. See [the versioning policy](docs/version
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
+
+- Text composed over a selection is shown in the selection's place from its first character on, in every text and number
+  field and in an open `CellGrid` cell. The selected text used to stay beside it until the commit, and leaving the field
+  while composing kept both: 7 composed over a selected 10 gave 710.
+- A cancelled composition leaves the selected text deleted, as in egui's `TextEdit`. The app's value changes once, when
+  the composition ends, unless the input method deletes text around it before that.
+- The composed text is kept as typed when a composition ends without a commit: by a press in the field or elsewhere, by
+  Select All, Cut, Paste or Delete, and by the window losing the focus. A press on another cell commits the text composed
+  in the open one, which used to be lost, and a commit the input method still sends no longer opens that other cell. A
+  selection an assistive technology set in the shown text meanwhile stays on its characters, unless the app has put
+  another value in since.
+- A caret move or a selection in an open `CellGrid` cell ends the composition, its text kept as typed, as in the text
+  editor of craft-text. So does an arrow or page key that leaves the cell; a commit the input method still sends no
+  longer goes into the next cell. In a formula an arrow while composing counts the composing text as typed: after `=7`
+  it points at no cell, after `=1+` it does.
+- `EditorInput::EndComposition` is new: the window lost the focus, so an editor keeps the marked text it shows as typed
+  text, and does nothing when it shows none. The text editor of craft-text and the open cell do so; Wayland used to
+  delete the composed text there. An editor of your own that draws composing text handles it too, or the text is lost:
+  no commit follows. An editor that has reported none (neither `EditorState::marked` nor `composing`), as `NotesEditor`
+  and a canvas's editor part that shows no composing text, gets the text as a commit and has nothing to change. A
+  platform that clears the composing text before it reports the lost focus still cancels the composition.
+- A number field with a text of its own for rest (`NumberField::format`) puts text composed as the focus leaves into its
+  number. It used to go into the text for rest, which is no number, and was lost.
+- A `MemoView` with the focus in it runs in the pass in which the window loses the focus.
+- Composing text is no undo step; a composition that rested for a second used to leave one. The text typed just before
+  it is a step of its own. Undo while text is composed in a text or number field takes back that composition alone, and
+  Redo does nothing; neither runs the app's own command.
+- A field that turns read-only while text is composed in it shows its value again, without the composing text, also when
+  the focus has just left it.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
