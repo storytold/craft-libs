@@ -28,6 +28,7 @@ re-sync brings these PdfCraft changes:
 | #3378 | hayro-syntax | Patch 20: spaces or tabs between `stream` and its line break are accepted |
 | #3363 | hayro-syntax | A JP2 image in a color space the decoder refuses is drawn by its component count |
 | #3412 | hayro-interpret | Type 3 glyph bounding boxes are transformed to device space before shading bounds are intersected |
+| #9773 | hayro-interpret | `InterpreterSettings::also_cancelled` (more cancel flags, read with `is_cancelled()` at each operator) and `TilingPattern::tile_cell_offsets` (the cells that overlap a tile smaller than its box, at most 8 a side; `overlap_exceeds_cap` says when more are needed) |
 
 PdfCraft's vendored `vello_common` patch (clip-intersection performance) is not part of this
 reader snapshot.
@@ -55,6 +56,13 @@ ignored"), so `\737` decodes to `0xDF` instead of being dropped; code comments l
 `string::tests::literal_octal_short_escape_stops_at_a_non_octal_byte`. Its `SOURCE.json` records the
 registry hashes. Consuming workspaces need a `hayro-postscript` patch entry beside the other
 Hayro entries.
+
+`hayro-svg` 0.7.0 is the crates.io package (upstream revision
+0c98904d2ced8e37b63ed2bd1e60f95bc0c7c774), the page-to-SVG writer behind craft-pdf's `svg`
+feature. Three local patches, listed in `hayro-svg/README.craft.md`: clipping text paints nothing,
+a tiling cell's resources are registered with the cell's own transform, and `convert_region` writes
+one rectangle of a page. Its `SOURCE.json` records the registry hashes. Consuming workspaces that
+enable `svg` need a `hayro-svg` patch entry beside the other Hayro entries.
 
 Changes ported from PdfCraft pull requests that were open when they were ported, under the
 same MIT OR Apache-2.0 license. Code comments keep the pull request's patch numbers, except
