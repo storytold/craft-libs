@@ -236,6 +236,11 @@ pub(super) fn accepts_gap<K: Clone + PartialEq>(
     })
 }
 
+/// Whether two rows lie in the same group of the tree: layers with one parent, or sub-rows of one layer.
+pub(super) fn share_group<T: LayerTree>(tree: &T, a: &LayerRowKey<T::Id>, b: &LayerRowKey<T::Id>) -> bool {
+    if a.is_layer() && b.is_layer() { tree.parent(a.layer()) == tree.parent(b.layer()) } else { a.layer() == b.layer() }
+}
+
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
 /// asked about the layer drop `mv` means ([`layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
 pub(super) fn accepts_drop<T: LayerTree>(

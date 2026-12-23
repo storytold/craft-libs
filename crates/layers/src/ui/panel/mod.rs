@@ -31,7 +31,7 @@ use std::cell::{Cell, RefCell};
 use craft_behavior::Mixed;
 use craft_theme::LabelColor;
 use craft_ui::contract::{
-    Bind, CommandSet as _, Commands as _, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
+    Bind, CommandSet as _, Commands as _, DragScope, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
 };
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ListRow, ListWords};
@@ -325,6 +325,8 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    drag_scope: DragScope,
+    drag_copies: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -428,6 +430,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            drag_scope: DragScope::default(),
+            drag_copies: true,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -637,6 +641,21 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Which rows a drag carries: the selection, the default, only the grabbed row, or with [`DragScope::Siblings`] the
+    /// selected rows of the grabbed row's group, which the stacking keys pressed in the rows then move too. Delete, and
+    /// the stacking commands of [`LayersPanelCommands`], act on the selection whatever the scope.
+    pub fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.drag_scope = scope;
+        self
+    }
+
+    /// Whether Alt copies the dragged rows (default on). An app whose layers can't be copied by a drag turns it off:
+    /// a drop with Alt held then does nothing.
+    pub fn drag_copies(mut self, on: bool) -> Self {
+        self.drag_copies = on;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -760,6 +779,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            drag_scope,
+            drag_copies,
             label_colors,
             reveal,
             rename,
@@ -800,6 +821,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            drag_scope,
+            drag_copies,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,

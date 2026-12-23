@@ -25,6 +25,7 @@ use super::Session;
 use super::context::PanelContext;
 use super::drag::{
     LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask, reorderable,
+    share_group,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
@@ -78,7 +79,8 @@ pub(super) fn show_body<T: LayerTree>(
 
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
     // neighbouring listed layers wherever their groups are.
-    let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
+    let reorder = ReorderRule::new().into_groups();
+    let reorder = if cx.drag_copies { reorder.copy_with(CopyKeys::Alt) } else { reorder };
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
@@ -88,6 +90,9 @@ pub(super) fn show_body<T: LayerTree>(
         .select_all(false)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
+        .drag_scope(cx.drag_scope)
+        // A filter lists layers without their groups, so the tree says which of them share one.
+        .siblings(|a: &LayerRowKey<T::Id>, b: &LayerRowKey<T::Id>| share_group(tree, a, b))
         .rename(true)
         .rename_column(NAME)
         .rename_on_name_only(cx.rename_on == super::RenameOn::Name)

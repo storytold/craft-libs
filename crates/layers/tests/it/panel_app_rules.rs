@@ -1,11 +1,12 @@
 //! `LayersPanel` over an app with rules of its own: what it is asked, what it keeps of a pick, and what its rows say.
 
 use craft_behavior::SelectionChange;
+use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::options::{LayersOptions, LayersSettings};
 use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection, MaskInfo};
-use craft_ui::contract::{MemoProps, MemoView, Outbox, Tracked};
+use craft_ui::contract::{Bind, DragScope, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::list::ThumbSize;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
@@ -240,5 +241,86 @@ fn the_lock_column_replaces_the_lock_at_the_rows_end() {
         for label in ["Unlock Plate", "Lock Plate", "Unlock Plate: paintable"] {
             assert_eq!(fixture.by_label(label).is_some(), label == shown, "{kind:?}, column {column}, hint {hint:?}: {label}");
         }
+    }
+}
+
+/// `DragScope::Siblings` drags the selected layers of the grabbed layer's group; the default drags the selection.
+#[trial]
+fn a_sibling_drag_leaves_the_other_groups_layers() {
+    for (scope, siblings_only) in [(DragScope::Siblings, true), (DragScope::Selection, false)] {
+        let (mut tree, [_, a, _, c, _, d, _]) = groups();
+        select(&mut tree, &[a, c, d]);
+        let (mut fixture, events) = rig(tree, move |panel| panel.drag_scope(scope));
+        let to = drag_over(&mut fixture, "c", "Two");
+        fixture.frame(vec![pointer::release(to)]).idle(2);
+        let carried = if siblings_only { vec![a, c] } else { vec![a, c, d] };
+        assert_eq!(moves(&events).into_iter().map(|mv| mv.layers).collect::<Vec<_>>(), [carried], "{scope:?}");
+    }
+}
+
+/// A stacking key moves the selection; with `DragScope::Siblings` the selected layers of its row's group, as a drag.
+#[trial]
+fn a_stacking_key_follows_the_sibling_scope() {
+    for (scope, moved) in [(DragScope::Siblings, vec!["b"]), (DragScope::Grabbed, vec!["b", "e"]), (DragScope::Selection, vec!["b", "e"])] {
+        let (mut tree, [_, _, b, _, _, _, e]) = groups();
+        select(&mut tree, &[e, b]);
+        let (mut fixture, events) = rig(tree, move |panel| panel.drag_scope(scope));
+        let at = name(&fixture, "b");
+        fixture.click_at(at).idle(40);
+        events.borrow_mut().clear();
+        fixture.key(Key::CloseBracket, Modifiers::COMMAND).idle(2);
+        let named = |layer: u32| if layer == b { "b" } else { "e" };
+        let layers: Vec<Vec<&str>> = moves(&events).into_iter().map(|mv| mv.layers.into_iter().map(named).collect()).collect();
+        assert_eq!(layers, [moved], "{scope:?}");
+    }
+}
+
+/// While a filter lists the layers without their groups, `DragScope::Siblings` still keeps to the grabbed layer's group,
+/// for a drag and for a stacking key.
+#[trial]
+fn a_sibling_drag_knows_the_groups_a_filter_leaves_out() {
+    for by_key in [false, true] {
+        let (mut tree, [_, a, b, c, _, d, e]) = groups();
+        for layer in [a, b, c, d, e] {
+            tree.layer_mut(layer).info.name = format!("kept {layer}");
+        }
+        select(&mut tree, &[d, b, a]);
+        let mut filter = LayerFilter::default();
+        (filter.by, filter.name) = (FilterBy::Name, String::from("kept"));
+        let (tree, events) = (Tracked::new(tree), Events::default());
+        let sink = Rc::clone(&events);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = LayersPanel::new(&tree).drag_scope(DragScope::Siblings).filter(Bind::bound(&mut filter)).show(ui);
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(420.0, 560.0)).settle();
+        assert!(fixture.by_label("One").is_none(), "the filter leaves the groups out");
+        let from = format!("kept {b}");
+        if by_key {
+            let at = name(&fixture, &from);
+            fixture.click_at(at).idle(40);
+            events.borrow_mut().clear();
+            fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
+        } else {
+            let to = drag_over(&mut fixture, &from, &format!("kept {d}"));
+            fixture.frame(vec![pointer::release(to)]).idle(2);
+        }
+        let carried: Vec<Vec<u32>> = moves(&events).into_iter().map(|mv| mv.layers).collect();
+        assert_eq!(carried, [vec![a, b]], "by key {by_key}");
+    }
+}
+
+/// Alt copies the dragged layers unless the app turned copying off, where such a drop does nothing.
+#[trial]
+fn alt_copies_only_where_the_app_lets_a_drag_copy() {
+    for copies in [true, false] {
+        let (mut tree, [_, a, ..]) = groups();
+        select(&mut tree, &[a]);
+        let (mut fixture, events) = rig(tree, move |panel| panel.drag_copies(copies));
+        fixture.hold(Modifiers::ALT);
+        let to = drag_over(&mut fixture, "a", "Two");
+        fixture.frame_held(vec![pointer::release(to)]).idle(2);
+        let reported = if copies { vec![true] } else { vec![] };
+        assert_eq!(moves(&events).into_iter().map(|mv| mv.copy).collect::<Vec<_>>(), reported);
     }
 }
