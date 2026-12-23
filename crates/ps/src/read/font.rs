@@ -370,17 +370,14 @@ fn outline(ip: &mut Interp, font: &PDict, code: u8) -> Option<std::rc::Rc<crate:
             Some(Obj::Dict(cs)) => cs.get(&Key::Name(name(&g))).and_then(|o| o.num()).map_or(0, |v| v as u32),
             _ => 0,
         };
-        std::rc::Rc::new(set.glyph(k, gid)?)
+        ip.made(set.glyph(k, gid)?)
     } else if font.get_name(b"FontType").and_then(|o| o.num()) == Some(42.0) {
         let face = crate::read::type42::face_by_fid(ip, font, fid)?;
         crate::read::type42::glyph(ip, &face, crate::read::type42::glyph_index(font, &g))?
     } else {
         let std = crate::read::encodings::standard();
-        std::rc::Rc::new(crate::read::type1::glyph(font, &g, &std)?)
+        ip.made(crate::read::type1::glyph(font, &g, &std)?)
     };
-    // Running the glyph's program was work; failing to charge it ends the run at the next step.
-    let _ = ip.charge(glyph.cost as u64 / 4 + 1);
-    let _ = ip.alloc(glyph.path.len().saturating_mul(crate::read::interp::SEG_BYTES));
     if ip.glyphs.len() < 100_000 {
         ip.glyphs.insert((fid, g), glyph.clone());
     }
@@ -398,8 +395,6 @@ fn cid_outline(ip: &mut Interp, font: &PDict, cid: u32) -> Option<std::rc::Rc<cr
         return Some(hit.clone());
     }
     let g = crate::read::composite::cid_glyph(ip, font, cid)?;
-    let _ = ip.charge(g.cost as u64 / 4 + 1);
-    let _ = ip.alloc(g.path.len().saturating_mul(crate::read::interp::SEG_BYTES));
     if ip.glyphs.len() < 100_000 {
         ip.glyphs.insert(key, g.clone());
     }
@@ -803,6 +798,35 @@ mod tests {
         data.resize(52, 0);
         data.extend_from_slice(&post);
         data
+    }
+
+    /// A simple font and a CIDFont with the same TrueType data, and other sizes of them, draw one glyph.
+    #[test]
+    fn a_truetype_glyph_that_fonts_share_is_paid_for_once() {
+        use craft_font_instructions::test_support::{INSTRUCTED_FAMILY, MOVED_GLYPH, stroke_font};
+        let mut ip = Interp::new(vec![], (0.0, 0.0), Default::default());
+        let data = stroke_font(INSTRUCTED_FAMILY);
+        let mut draw = |cid: bool| {
+            let font = PDict::new(6);
+            font.put_name(b"FontType", Obj::Int(42));
+            font.put_name(b"CIDFontType", Obj::Int(2));
+            font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(PStr::new(data.clone()), false)]), false));
+            font.put_name(b"Encoding", Obj::Array(PArr::new(vec![Obj::lit(b"A")]), false));
+            let names = PDict::new(1);
+            names.put_name(b"A", Obj::Int(i64::from(MOVED_GLYPH)));
+            font.put_name(b"CharStrings", Obj::Dict(names));
+            add_fid(&mut ip, &font);
+            let memory = ip.memory;
+            let glyph = if cid { cid_outline(&mut ip, &font, MOVED_GLYPH) } else { outline(&mut ip, &font, 0) };
+            (glyph.expect("the font has the glyph"), ip.memory - memory)
+        };
+        let (first, memory) = draw(false);
+        assert!(memory >= data.len() + first.path.len() * crate::read::interp::SEG_BYTES, "the font and the path: {memory}");
+        for cid in [false, true] {
+            let (glyph, memory) = draw(cid);
+            assert!(std::rc::Rc::ptr_eq(&glyph, &first));
+            assert_eq!(memory, 0, "nothing was made, CIDFont: {cid}");
+        }
     }
 
     #[test]

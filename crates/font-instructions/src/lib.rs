@@ -11,6 +11,7 @@
 //! Advance widths are not part of an outline. Take them from the font's `hmtx` table, as for any other font.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use skrifa::instance::{Location, NormalizedCoord, Size};
@@ -139,9 +140,15 @@ impl<'a> FaceOutlines<'a> {
 
     /// Whether the font's glyphs are drawn with their instructions but `glyph` is not, because it has more parts or
     /// more [program points](Self::program_points) than [`Self::draw`] allows. A glyph with too many parts counts only
-    /// when it has instructions itself or in the parts read up to the limit.
+    /// when it or a part of it has instructions, or when none are found in the first 512 references to parts.
     pub fn is_over_limit(&self, glyph: GlyphId) -> bool {
-        self.interpreter(&self.font.outline_glyphs()).is_some() && self.walk(glyph).is_some_and(|walk| walk.over_limit && walk.has_program)
+        self.is_instructed() && self.walk(glyph).is_some_and(|walk| walk.over_limit && walk.may_have_program(glyph))
+    }
+
+    /// Whether the font's glyphs are drawn with their instructions: it needs them, and its own programs neither fail
+    /// nor turn them off.
+    pub fn is_instructed(&self) -> bool {
+        self.interpreter(&self.font.outline_glyphs()).is_some()
     }
 
     /// The program points of `glyph`; `None` when it is over a limit.
@@ -156,7 +163,6 @@ impl<'a> FaceOutlines<'a> {
             each_program: PROGRAM_POINTS + usize::from(self.font.maxp().ok()?.max_twilight_points().unwrap_or_default()),
             parts: 0,
             program_points: 0,
-            has_program: false,
             over_limit: false,
         };
         walk.over_limit = walk.visit(glyph).is_none();
@@ -172,13 +178,42 @@ struct Walk<'a> {
     each_program: usize,
     parts: usize,
     program_points: usize,
-    /// Whether a glyph read so far has a program.
-    has_program: bool,
     /// Whether the glyph ended past a limit.
     over_limit: bool,
 }
 
 impl Walk<'_> {
+    /// Whether `glyph` or a part of it has a program. Each glyph is read once. True also when none is found in the
+    /// first [`MAX_SEARCHED_PARTS`] references to parts.
+    fn may_have_program(&self, glyph: GlyphId) -> bool {
+        let (mut seen, mut unread) = (HashSet::from([glyph]), vec![glyph]);
+        let mut left = MAX_SEARCHED_PARTS;
+        while let Some(glyph) = unread.pop() {
+            let has_program = match self.loca.get(glyph, &self.glyf).and_then(|glyph| glyph.into_glyph()) {
+                Some(Glyph::Simple(simple)) => simple.instruction_length() != 0,
+                Some(Glyph::Composite(composite)) => {
+                    for (part, _) in composite.component_glyphs_and_flags() {
+                        if left == 0 {
+                            return true;
+                        }
+                        left -= 1;
+                        let part = GlyphId::from(part);
+                        if seen.insert(part) {
+                            unread.push(part);
+                        }
+                    }
+                    // This reads the parts again, which are within the limit here.
+                    composite.instructions().is_some_and(|program| !program.is_empty())
+                }
+                None => false,
+            };
+            if has_program {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The number of points of `glyph`, with its parts. `None` past a limit, which also ends a glyph that contains
     /// itself.
     fn visit(&mut self, glyph: GlyphId) -> Option<usize> {
@@ -189,10 +224,14 @@ impl Walk<'_> {
         let (points, has_program) = match self.loca.get(glyph, &self.glyf).and_then(|glyph| glyph.into_glyph()) {
             Some(Glyph::Simple(simple)) => (simple.num_points(), simple.instruction_length() != 0),
             Some(Glyph::Composite(composite)) => {
+                let parts = composite.component_glyphs_and_flags();
+                // Finding the instructions reads the whole list of parts, so a list that is too long ends here.
+                if parts.clone().nth(MAX_GLYPH_PARTS - self.parts).is_some() {
+                    return None;
+                }
                 let has_program = composite.instructions().is_some_and(|program| !program.is_empty());
-                self.has_program |= has_program;
                 let mut points = 0;
-                for (part, _) in composite.component_glyphs_and_flags() {
+                for (part, _) in parts {
                     points += self.visit(part.into())?;
                 }
                 (points, has_program)
@@ -200,7 +239,6 @@ impl Walk<'_> {
             None => (0, false),
         };
         if has_program {
-            self.has_program = true;
             self.program_points += self.each_program + points;
         }
         (self.program_points <= MAX_PROGRAM_POINTS).then_some(points)
@@ -209,6 +247,8 @@ impl Walk<'_> {
 
 /// Glyphs in one outline, the composite ones included.
 const MAX_GLYPH_PARTS: usize = 128;
+/// References to parts that the search for a program in a glyph over the limit reads.
+const MAX_SEARCHED_PARTS: usize = 512;
 /// The most program points of one outline.
 const MAX_PROGRAM_POINTS: usize = 2048;
 /// The points that the instructions of a program which visit no points count as.

@@ -76,6 +76,10 @@ fn stored_points_are_drawn_when_the_font_programs_fail_or_turn_instructions_off(
     let turned_off = instructed(&[0xB1, 1, 1, 0x8E], &move_second_square());
     assert_eq!(left_edges(&turned_off, MOVED_GLYPH)?, STORED);
     assert_eq!(program_points(&turned_off, MOVED_GLYPH)?, None, "nothing to pay for");
+    let is_instructed = |bytes: &[u8]| Ok::<_, ReadError>(FaceOutlines::new(FontRef::new(bytes)?, Location::default()).is_instructed());
+    assert!(!is_instructed(&turned_off)?);
+    assert!(!is_instructed(&stroke_font("Ordinary"))?);
+    assert!(is_instructed(&stroke_font(INSTRUCTED_FAMILY))?);
     Ok(())
 }
 
@@ -148,6 +152,42 @@ fn a_glyph_that_has_no_instructions_to_run_is_not_over_a_limit() -> Result<(), R
     assert!(!is_over_limit(INSTRUCTED_FAMILY, &[], &[], &[])?, "no program");
     assert!(!is_over_limit("Ordinary", &[], &[], &program)?, "a font drawn from its stored points");
     assert!(!is_over_limit(INSTRUCTED_FAMILY, &endless(), &[], &program)?, "the font's own program fails");
+    Ok(())
+}
+
+#[test]
+fn a_program_in_a_part_past_the_limit_counts() -> Result<(), ReadError> {
+    let is_over_limit = |glyphs: &[Vec<u8>]| -> Result<bool, ReadError> {
+        let bytes = font(INSTRUCTED_FAMILY, &[], glyphs);
+        Ok(FaceOutlines::new(FontRef::new(&bytes)?, Location::default()).is_over_limit(GlyphId::new(glyphs.len() as u32 - 1)))
+    };
+    let mut parts = [1; MAX_GLYPH_PARTS];
+    parts[MAX_GLYPH_PARTS - 1] = 2;
+    let last_part = |program: &[u8]| [Vec::new(), square(), composite(&[1, 1], program), composite(&parts, &[])];
+    assert!(is_over_limit(&last_part(&move_second_square()))?, "the last part has a program");
+    assert!(!is_over_limit(&last_part(&[]))?, "no part has one");
+
+    // Each glyph is the one before it twice, so the last one is a million squares.
+    let mut doubled = vec![Vec::new(), square()];
+    doubled.extend((1..=20).map(|glyph| composite(&[glyph, glyph], &[])));
+    assert!(!is_over_limit(&doubled)?, "each glyph is read once");
+
+    assert!(!is_over_limit(&[Vec::new(), square(), composite(&[1; MAX_SEARCHED_PARTS], &[])])?, "every part is read");
+    assert!(is_over_limit(&[Vec::new(), square(), composite(&[1; MAX_SEARCHED_PARTS + 1], &[])])?, "not every part is read");
+    Ok(())
+}
+
+/// Finding a composite glyph's instructions reads its whole list of parts.
+#[test]
+fn a_list_of_too_many_parts_is_not_read_for_each_part() -> Result<(), ReadError> {
+    // The first part of glyph 2 is glyph 2, so each part visited would lead back to the same list.
+    let mut parts = vec![1; 10_000];
+    parts[0] = 2;
+    let bytes = font(INSTRUCTED_FAMILY, &[], &[Vec::new(), square(), composite(&parts, &move_second_square())]);
+    let face = FaceOutlines::new(FontRef::new(&bytes)?, Location::default());
+    let walk = face.walk(GlyphId::new(2)).ok_or(ReadError::OutOfBounds)?;
+    assert!(walk.over_limit);
+    assert_eq!(walk.parts, 1, "the glyph itself, and no part of it");
     Ok(())
 }
 

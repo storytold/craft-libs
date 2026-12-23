@@ -476,7 +476,7 @@ fn font_matrix(d: &PDict) -> M {
 pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Rc<Glyph>> {
     if let Some((set, k)) = cff_of(ip, cidfont) {
         let gid = set.gid_of_cid(k, cid).unwrap_or(0);
-        return set.glyph(k, gid).map(Rc::new);
+        return Some(ip.made(set.glyph(k, gid)?));
     }
     if cidfont.get_name(b"CIDFontType").and_then(|o| o.num()) == Some(2.0) {
         let gid = match cidfont.get_name(b"CIDMap") {

@@ -5,12 +5,15 @@
 //! and use its result (tint transforms, BuildChar, `pathforall`) call [`Interp::call`], a
 //! nested run of the loop with a bounded depth.
 
+use std::rc::Rc;
+
 use crate::read::gstate::GState;
 use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
 use crate::read::ops::{self, OpId};
 use crate::read::pdf::Out;
 use crate::read::scan;
 use crate::read::source::{Source, Sources};
+use crate::read::type1::Glyph;
 
 /// A PostScript error (`typecheck`, …), `stop`, `quit`, or a fatal problem that ends the run.
 #[derive(Debug, Clone, PartialEq)]
@@ -726,6 +729,14 @@ impl Interp {
         let n = self.gs.path.len() + self.gs.dash.0.len() + self.gs.clip_saves.len() + self.gs.color.len();
         self.charge(n as u64 / 4 + 1)?;
         self.alloc(n.saturating_mul(SEG_BYTES).saturating_add(GSTATE_BYTES))
+    }
+
+    /// Charge the work and memory that making `glyph` took. The fonts that share it afterwards pay nothing more. Over a
+    /// limit, the run ends at the next step.
+    pub fn made(&mut self, glyph: Glyph) -> Rc<Glyph> {
+        let _ = self.charge(glyph.cost as u64 / 4 + 1);
+        let _ = self.alloc(glyph.path.len().saturating_mul(SEG_BYTES));
+        Rc::new(glyph)
     }
 
     /// Charge work and memory for copying or walking `n` path segments.
