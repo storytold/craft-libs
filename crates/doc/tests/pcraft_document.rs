@@ -2,8 +2,10 @@
 
 use super::common;
 
+use std::cell::Cell;
+
 use common::*;
-use craft_doc::{Error, Kind, Limits, outline, pcraft_document};
+use craft_doc::{Error, Kind, Limits, outline, pcraft_document, pcraft_document_with_cancel};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -31,6 +33,24 @@ fn manifest() -> String {
 /// Exercise both supported ZIP storage methods with the same manifest bytes.
 fn bundle(json: &str, compressed: bool) -> Vec<u8> {
     zip(&[if compressed { deflated("manifest.json", json.as_bytes()) } else { store("manifest.json", json.as_bytes()) }])
+}
+
+#[test]
+fn metadata_cancellation_interrupts_stored_and_deflated_manifest_reads() {
+    let json = pcraft_manifest(1, "[]", &format!(r#","padding":"{}""#, "x".repeat(2 << 20)));
+    for compressed in [false, true] {
+        let bytes = bundle(&json, compressed);
+        let limits = Limits::default();
+        let head = pcraft_document::<Head>(&bytes, &limits).unwrap();
+        assert_eq!(pcraft_document_with_cancel::<Head>(&bytes, &limits, &|| false), Ok(head));
+        let polls = Cell::new(0);
+        let canceled = pcraft_document_with_cancel::<Head>(&bytes, &limits, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() == 20
+        });
+        assert_eq!(canceled, Err(Error::Cancelled));
+        assert_eq!(polls.get(), 20);
+    }
 }
 
 #[test]

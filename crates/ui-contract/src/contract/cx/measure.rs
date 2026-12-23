@@ -52,6 +52,12 @@ impl<C: Component> MeasureCx<'_, C> {
         self.env.measure()
     }
 
+    /// How far in this layer's points a shape's feathered edge spans when tessellated into [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh)
+    /// (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        crate::runtime::egui::areas::feather_reach(self.ui.ctx(), self.ui.layer_id())
+    }
+
     /// The bound command as step 1 resolved it, with the scoped bindings of the scopes above the component.
     pub fn command(&self) -> Option<&ResolvedCommand> {
         self.resolved.command
@@ -97,9 +103,12 @@ impl<C: Component> MeasureCx<'_, C> {
     /// column that sizes its width from its content (which offers no room), it is `least`: a picture needs no width of
     /// its own, so it never sets that column's width, and the real run shows it across the width the column settles
     /// on. Offered less room than `least` (a panel at its narrowest width), it takes that room, down to the plot's
-    /// least height (`size.plot.height`, or `least` when that is smaller), so it stays inside its container.
+    /// least height (`size.plot.height`, or `least` when that is smaller), so it stays inside its container. A picture
+    /// the host sized to its content (`Sizing::Content`) is `least` whatever the room, so the units beside it in a row
+    /// take the rest.
     pub fn picture_width(&self, least: f32, most: f32) -> f32 {
-        match self.room.filter(|_| self.proposal != Proposal::Min) {
+        let content = self.resolved.sizing() == Some(crate::contract::Sizing::Content);
+        match self.room.filter(|_| self.proposal != Proposal::Min && !content) {
             Some(room) => room.clamp(least.min(self.tokens.size.plot.height), most.max(least)),
             None => least,
         }
@@ -127,6 +136,12 @@ impl<C: Component> MeasureCx<'_, C> {
         self.resolved.label_value.clone()
     }
 
+    /// The label of the enclosing field container, when the component sits in one: `Accessible::field_label` as the
+    /// measure reads it, so a composite that names its parts by it measures them as it shows them.
+    pub fn field_label(&self) -> Option<crate::runtime::access::FieldLabel> {
+        crate::runtime::access::scope::field_label(self.ui.ctx())
+    }
+
     /// Reports, from the `Ideal` measure of a collection's item, the width its content in `column` takes unclipped,
     /// its padding included. The collection sizes its `Content` columns by the widest it hears and fits a column to it
     /// on a double click on the column's edge. Outside such a measure it does nothing.
@@ -141,7 +156,20 @@ impl<C: Component> MeasureCx<'_, C> {
 
     /// Lays `run` out `width` wide, for a text that paints in a band narrower than the room.
     pub fn layout_at(&self, run: &TextRun<'_>, width: f32) -> TextLayout {
-        run.layout(self.ui.ctx(), &self.text_env(), width)
+        let layout = run.layout(self.ui.ctx(), &self.text_env(), width);
+        // Its lines break at the width it is given: a label step measures it again where that width changes.
+        if run.wrap == crate::primitives::text::Wrap::Wrap && width.is_finite() {
+            crate::runtime::access::scope::record_control_wraps(self.ui.ctx());
+        }
+        // A text laid out at its scope's line length that broke a line there (not at a newline of its own) would take
+        // more of a column that settles wider: the column sweeps again across its width (`layout::LineBreaks`).
+        if let Some(line) = self.env.measure()
+            && (width - line).abs() <= 0.5
+            && layout.galley.rows.iter().rev().skip(1).any(|row| !row.ends_with_newline)
+        {
+            crate::layout::report_line_break(self.ui.ctx());
+        }
+        layout
     }
 
     /// `run`, a run that elides, laid out whole and its width at its readable least
@@ -178,6 +206,20 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&self.under()))
     }
 
+    /// Measures a container child with its body under `key`, through the measure memo, as a leaf child is measured.
+    pub fn container<D: crate::contract::ShowContainer, R>(
+        &self,
+        key: impl Hash + Debug,
+        container: &mut D,
+        body: &mut dyn FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>) -> R,
+        proposal: Proposal,
+    ) -> Vec2 {
+        // The id and env are the ones `PaintUi::container` shows the container under, so the measure memo keys the
+        // measurement where the shown run reads it.
+        let id = self.id.with(key);
+        crate::contract::run::measure_container(container, self.ui, proposal, body, Some(id), Some(&self.under()))
+    }
+
     /// Measures a child as `PaintUi::labelled` will show it with `side`: under the inside label `side` gives it
     /// (`FieldLayout::Inside`), and otherwise as `child` does. The label's own room is the composite's to add.
     pub fn labelled<D: Show>(&self, key: impl Hash + Debug, side: &crate::contract::SideLabel, child: &mut D, proposal: Proposal) -> Vec2 {
@@ -187,8 +229,22 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&under))
     }
 
+    /// The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows (`lead`
+    /// 0) or `PaintUi::labelled_in_column_after` shows with `lead` points kept free before it: the label column of the
+    /// group around the composite, which a measuring run reports the lead and the label to, or the lead and the
+    /// label's own width where no column is shared. The gap after it is the composite's to add.
+    pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32 {
+        // The child is not known here: the column is capped as for a control of no least width.
+        let key = self.id.with(key).with("label");
+        crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), (lead, 0.0)).width
+    }
+
+    /// What the component hands the children, faces and labels it measures, which are as `paint` shows them. The `Ui`
+    /// it measures in holds the env of the component being shown, so a component measured inside a kept axis hands
+    /// that order on to what it measures.
     fn under(&self) -> crate::contract::cx::Under {
-        crate::contract::cx::Under::new(self.enabled_size.0, self.enabled_size.1)
+        let ltr_axis = self.resolved.ltr_axis || !self.scope.direction.is_rtl();
+        crate::contract::cx::Under { ltr_axis, ..crate::contract::cx::Under::new(self.enabled_size.0, self.enabled_size.1) }
     }
 
     /// The size `face` has when `PaintUi::face` shows it as the look of a part: steps 1, 2 and 4 of the face run
@@ -210,12 +266,12 @@ impl<C: Component> MeasureCx<'_, C> {
     /// The size `measure` gives, kept across passes: a later call of the same component with an equal `key` takes the
     /// kept size and does not run `measure`. `key` holds what `measure` reads besides what the call keys on itself:
     /// whether the proposal is `Min` (what [`face`](Self::face) reads of it), the resolved `enabled`, `size` and
-    /// sizing, the ink, the scope's style and inherited values, and egui's fonts. A `measure` that reads the room, or
-    /// more of the proposal than whether it is `Min`, feeds what it reads into `key`. A scope whose key cannot follow
-    /// its inputs (an item's facts, an inside label) keeps nothing, and `measure` runs on every call. Each component
-    /// keeps the sizes of its last two keys, so a component asked at its least and its ideal in turn keeps both. A
-    /// `measure` that reads the width of the column around it (`column_room`, `picture_size`) is not kept: a kept size
-    /// reads nothing.
+    /// sizing, the order of its axis (`Props::ltr_axis`), the ink, the scope's style and inherited values, and egui's
+    /// fonts. A `measure` that reads the room, or more of the proposal than whether it is `Min`, feeds what it reads
+    /// into `key`. A scope whose key cannot follow its inputs (an item's facts, an inside label) keeps nothing, and
+    /// `measure` runs on every call. Each component keeps the sizes of its last two keys, so a component asked at its
+    /// least and its ideal in turn keeps both. A `measure` that reads the width of the column around it (`column_room`,
+    /// `picture_size`) is not kept: a kept size reads nothing.
     pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
         let (scope, follows) = self.scope.scope_key(self.ui.ctx());
         if !follows {
@@ -224,7 +280,8 @@ impl<C: Component> MeasureCx<'_, C> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
         (scope, self.scope.key, self.ink, self.enabled_size, self.resolved.sizing.as_ref().map(std::mem::discriminant)).hash(&mut hasher);
-        (self.proposal == Proposal::Min).hash(&mut hasher);
+        // What it measures inside itself takes the order of its axis (`under`).
+        (self.proposal == Proposal::Min, self.resolved.ltr_axis).hash(&mut hasher);
         let key = std::hash::Hasher::finish(&hasher);
         let ctx = self.ui.ctx();
         let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());

@@ -27,6 +27,9 @@
 
 use craft_gpu::{DeviceCaps, GpuContext, GpuFault, HandleId, ReadOutcome, ReadRequest, WorkerKind};
 
+#[cfg(all(feature = "gray-filters", not(target_arch = "wasm32")))]
+pub mod filters;
+
 #[cfg(test)]
 mod tests;
 
@@ -36,7 +39,7 @@ fn probe_fallback(backend_name: &str, device_name: &str) -> DeviceCaps {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 fn probe_caps_native() -> DeviceCaps {
-    native::instance().as_ref().map(native::probe_caps_on).unwrap_or_else(|| probe_fallback("wgpu", "no-adapter"))
+    native::probe_selected()
 }
 
 /// Adapter-advertised limits, when an adapter is available; otherwise conservative defaults. This
@@ -69,7 +72,7 @@ mod native {
     use craft_gpu::DeviceCaps;
     use craft_gpu_device::{Capabilities, DeviceHealth, Opened, Preference, Request};
 
-    use crate::{Backing, DeviceBacking, probe_fallback};
+    use crate::{Backing, DeviceBacking};
 
     /// Features this context asks a device for. No provider dispatches a real WGSL job on wgpu
     /// yet (`craft-gpu-providers` ships CPU stand-ins, by design, until that lands); extend this
@@ -85,34 +88,57 @@ mod native {
     /// is ever requested); FilmCraft's own off-screen export device uses the same constructor for
     /// the same reason (`filmcraft-gpu`'s `export_renderer.rs`, see `docs/gpu-backends.md`).
     ///
-    /// The process holds one instance, made on the first call and returned by every later one,
-    /// so `WGPU_BACKEND` is read once. Every context and every probe requests its adapter from
-    /// it. An instance per context loads and unloads every installed Vulkan driver each time, and
-    /// on Linux with Ubuntu's `mesa-vulkan-drivers` installed, contexts opened that way from
-    /// several threads at once crash with SIGSEGV while a lavapipe device is in use.
-    pub(crate) fn instance() -> Option<wgpu::Instance> {
-        instance_with_backends(wgpu::Instance::enabled_backend_features())
+    /// Primary drivers stay loaded for the lifetime of the process. Each headless GL worker
+    /// needs its own EGL context because an EGL context can be current on only one thread.
+    pub(super) fn selected_backends() -> wgpu::Backends {
+        static SELECTED: std::sync::OnceLock<wgpu::Backends> = std::sync::OnceLock::new();
+        *SELECTED.get_or_init(|| {
+            let configured = wgpu::Backends::from_env().unwrap_or_else(|| craft_gpu_device::native_descriptor().backends);
+            configured & wgpu::Instance::enabled_backend_features()
+        })
     }
 
-    pub(crate) fn instance_with_backends(backends: wgpu::Backends) -> Option<wgpu::Instance> {
+    pub(super) fn with_instances<T>(selected: wgpu::Backends, open: impl Fn(&[wgpu::Instance]) -> T, preferred: impl Fn(&T) -> bool) -> T {
+        // NVIDIA uses the same driver for EGL setup and Vulkan enumeration. Overlap can crash inside the driver.
+        static DISCOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = DISCOVERY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut instances: Vec<_> = instance_with_backends(selected - wgpu::Backends::GL).into_iter().collect();
+        if selected.contains(wgpu::Backends::GL) {
+            if best_adapter(&instances).is_some_and(|a| a.get_info().device_type == wgpu::DeviceType::DiscreteGpu) {
+                let primary = open(&instances);
+                // Auto ranks a discrete GPU first, breaking ties by discovery order. GL follows
+                // native backends and cannot displace this choice. Other results need both inventories.
+                if preferred(&primary) {
+                    return primary;
+                }
+            }
+            instances.extend(instance_with_backends(wgpu::Backends::GL));
+        }
+        open(&instances)
+    }
+
+    fn instance_with_backends(backends: wgpu::Backends) -> Option<wgpu::Instance> {
         if backends.is_empty() {
             return None;
         }
-        static SHARED: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
-        Some(
-            SHARED
-                .get_or_init(|| {
-                    let mut desc = craft_gpu_device::native_descriptor();
-                    if let Some(backends) = wgpu::Backends::from_env() {
-                        desc.backends = backends;
-                    }
-                    wgpu::Instance::new(desc)
-                })
-                .clone(),
-        )
+
+        let create = || {
+            let mut descriptor = craft_gpu_device::native_descriptor();
+            descriptor.backends = backends;
+            wgpu::Instance::new(descriptor)
+        };
+        if backends == wgpu::Backends::GL {
+            // Keep EGL initialized while workers come and go. NVIDIA shares driver state with Vulkan.
+            static GL_DRIVER: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+            GL_DRIVER.get_or_init(create);
+            return Some(create());
+        }
+
+        static PRIMARY: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+        Some(PRIMARY.get_or_init(create).clone())
     }
 
-    /// Open a real device on `instance` with `craft-gpu-device`'s choice for
+    /// Open a real device across these instances with `craft-gpu-device`'s choice for
     /// `Preference::Auto`. `None` on the defined no-adapter path (no usable adapter): the caller
     /// degrades to the staging backing, identical in shape to `craft-gpu-null`.
     ///
@@ -120,14 +146,18 @@ mod native {
     /// [`DESIRED_FEATURES`] the adapter has, and for the adapter's own limits (never more), so
     /// `request_device`'s documented panics ("features/limits not supported by this adapter")
     /// cannot trigger here.
-    pub(crate) fn create_device_on(instance: &wgpu::Instance) -> Option<(DeviceCaps, Backing)> {
+    pub(crate) fn create_device_on(instances: &[wgpu::Instance]) -> Option<(DeviceCaps, Backing)> {
         let request = Request { label: Some("craft-gpu-wgpu"), optional_features: DESIRED_FEATURES, ..Default::default() };
-        let opened = craft_gpu_device::open(instance, None, &Preference::Auto, &request).ok()?;
+        let opened = craft_gpu_device::open_headless_instances(instances, &Preference::Auto, &request).ok()?;
         Some(backing_of(&opened))
     }
 
     pub(crate) fn create_device() -> Option<(DeviceCaps, Backing)> {
-        create_device_on(&instance()?)
+        with_instances(
+            selected_backends(),
+            create_device_on,
+            |opened| matches!(opened, Some((_, Backing::Device(d))) if d.device.adapter_info().device_type == wgpu::DeviceType::DiscreteGpu),
+        )
     }
 
     pub(crate) fn backing_of(opened: &Opened) -> (DeviceCaps, Backing) {
@@ -142,12 +172,27 @@ mod native {
 
     /// The adapter `craft-gpu-device` would open for `Preference::Auto`, with its advertised
     /// limits and no features (no device was opened to grant any).
-    pub(crate) fn probe_caps_on(instance: &wgpu::Instance) -> DeviceCaps {
-        let (adapters, _) = craft_gpu_device::list(instance, None);
-        match craft_gpu_device::pick(&adapters, None, &Preference::Auto) {
-            Ok((adapter, _)) => DeviceCaps { features: Vec::new(), ..Capabilities::of_adapter(&adapter).into_device_caps() },
-            Err(_) => probe_fallback("wgpu", "no-adapter"),
-        }
+    fn best_adapter(instances: &[wgpu::Instance]) -> Option<wgpu::Adapter> {
+        let adapters: Vec<_> = instances.iter().flat_map(|instance| craft_gpu_device::list(instance, None).0).collect();
+        craft_gpu_device::pick(&adapters, None, &Preference::Auto).ok().map(|(a, _)| a)
+    }
+
+    fn advertised(adapter: Option<wgpu::Adapter>) -> DeviceCaps {
+        adapter.map_or_else(
+            || crate::probe_fallback("wgpu", "no-adapter"),
+            |a| DeviceCaps { features: Vec::new(), ..Capabilities::of_adapter(&a).into_device_caps() },
+        )
+    }
+
+    pub(crate) fn probe_selected() -> DeviceCaps {
+        advertised(with_instances(selected_backends(), best_adapter, |adapter| {
+            adapter.as_ref().is_some_and(|a| a.get_info().device_type == wgpu::DeviceType::DiscreteGpu)
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_caps_on(instances: &[wgpu::Instance]) -> DeviceCaps {
+        advertised(best_adapter(instances))
     }
 }
 

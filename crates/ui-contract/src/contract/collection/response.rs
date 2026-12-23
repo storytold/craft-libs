@@ -75,6 +75,31 @@ impl<K, E> CollectionResponse<K, E> {
         }
     }
 
+    /// The output of a collection that did not run this pass, because the container around it ran no body (a
+    /// measuring run that only counts it): no rows and no events, under the container's `response`.
+    pub fn unshown(response: Response) -> Self {
+        Self::new(response, ItemsOut::default(), 0..0, Gestures::default())
+    }
+
+    /// Maps this collection's item events to another event type, dropping those `f` answers `None` for; every other
+    /// field is kept.
+    pub fn map_events<F>(self, f: impl FnMut(CollectionEvent<K, E>) -> Option<CollectionEvent<K, F>>) -> CollectionResponse<K, F> {
+        CollectionResponse {
+            response: self.response,
+            events: self.events.into_iter().filter_map(f).collect(),
+            visible: self.visible,
+            shown: self.shown,
+            select: self.select,
+            rename: self.rename,
+            reorder: self.reorder,
+            activation_clicks: self.activation_clicks,
+            pending_drop: self.pending_drop,
+            hovered: self.hovered,
+            menu: self.menu,
+            auto_scrolling: self.auto_scrolling,
+        }
+    }
+
     /// The response of the item part `opener` names: its click this pass and its rect. A menu or popover hangs from
     /// it with `opened_by`, as from a button. `None` while the item is not shown.
     pub fn opener(&self, opener: crate::contract::ItemOpener) -> Option<&Response> {
@@ -111,6 +136,9 @@ pub struct ShownRow<K> {
     pub id: egui::Id,
     /// The row's rect.
     pub rect: egui::Rect,
+    /// The part of the row exposed inside its viewport, clear of frozen rows and a docked
+    /// scroll bar. Use this for hit testing. Keep `rect` for the layout of the whole row.
+    pub visible_rect: egui::Rect,
     /// The rect of each cell, by column key; empty for a collection with no columns.
     pub cells: Vec<(ColumnKey, egui::Rect)>,
     /// The openers the row's item asked for (`ItemCx::part_opener`), each with the part's response this pass.
@@ -120,8 +148,8 @@ pub struct ShownRow<K> {
 }
 
 impl<K> ShownRow<K> {
-    pub(crate) fn new(key: K, id: egui::Id, rect: egui::Rect, cells: Vec<(ColumnKey, egui::Rect)>) -> Self {
-        ShownRow { key, id, rect, cells, openers: Vec::new(), hovered: false }
+    pub(crate) fn new(key: K, id: egui::Id, rect: egui::Rect, clip: egui::Rect, cells: Vec<(ColumnKey, egui::Rect)>) -> Self {
+        ShownRow { key, id, rect, visible_rect: rect.intersect(clip), cells, openers: Vec::new(), hovered: false }
     }
 
     /// The row with its hover fact set.

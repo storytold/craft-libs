@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use raw_window_handle::RawWindowHandle;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use crate::service::ends_with_extension;
-use crate::{FileDialog, Filter, SaveHint};
+use crate::service::{ends_with_extension, matches_suffix_pattern, normal, supported_suffix};
+use crate::{Answer, DialogAnswer, FileDialog, Filter, SaveHint};
 
 /// How soon an empty answer means the dialog never showed: a portal that fails answers at once
 /// (#2999), and no user closes a file dialog this quickly.
@@ -48,8 +48,12 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(crate) struct SaveRequest {
     /// The portal's parent window identifier (`x11:<xid>`), or empty.
     pub parent: String,
-    /// The name the dialog shows: the stem of the suggested file (`test`), see
-    /// [`crate::service::dialog_file_name`], or the whole name when the dialog keeps its extension.
+    /// The name the dialog shows. A dialog that explicitly keeps its extension shows the whole name.
+    /// When the recipient settles the picked type, an offered glob other than `*` that matches
+    /// the suggested basename as `*.{pattern}`, ignoring ASCII case, also keeps the whole name.
+    /// When neither rule keeps the whole name, the picked-type hint allows the longest offered
+    /// literal suffix to be hidden if it has no ASCII uppercase letters. A nonempty suffix with
+    /// no ASCII uppercase letters can also be hidden if the stem has no extension of its own.
     pub name: Option<String>,
     /// The folder the dialog opens in.
     pub folder: Option<PathBuf>,
@@ -57,30 +61,117 @@ pub(crate) struct SaveRequest {
     pub filters: Vec<Filter>,
     /// The filter the dialog starts on.
     pub current: Option<usize>,
+    /// The suffix removed from the shown name, when the recipient settles the picked type.
+    omitted_suffix: Option<String>,
 }
 
 impl SaveRequest {
-    /// The portal request for a Save `dialog` attached to the window `parent` names, shown as
-    /// `hint` says. The dialog starts on the hint's filter, else the type that lists the suggested
-    /// name's extension (`tar.gz` whole), else the first, so a name left alone keeps its extension:
-    /// the app lists the type it suggests among its filters.
+    /// The portal request for a Save `dialog` attached to the window `parent` names. When the
+    /// recipient settles the picked type, the longest matching literal suffix identifies the initial
+    /// type, and any offered glob other than `*` that matches the suggested basename as
+    /// `*.{pattern}`, ignoring ASCII case, keeps the suggestion whole. A valid filter in `hint`
+    /// takes precedence when choosing the initial type.
     // pc: apps/photocraft/src/services.rs:244-280 show_file_dialog (the Linux Save request)
     pub(crate) fn new(dialog: &FileDialog, hint: SaveHint, parent: String) -> Self {
         let suggested = dialog.file_name.as_deref().and_then(|n| Path::new(n).file_name()).map(|n| n.to_string_lossy().into_owned());
-        let lists = |f: &Filter, name: &str| f.extensions.iter().any(|e| ends_with_extension(name, e));
         let current = hint
             .filter
             .filter(|&at| at < dialog.filters.len())
-            .or_else(|| suggested.as_deref().and_then(|name| dialog.filters.iter().position(|f| lists(f, name))))
+            .or_else(|| {
+                let name = suggested.as_deref()?;
+                if hint.picked_type {
+                    suggested_type(&dialog.filters, name)
+                } else {
+                    dialog.filters.iter().position(|filter| filter.extensions.iter().any(|ext| ends_with_extension(name, ext)))
+                }
+            })
             .or(Some(0));
+        // Keep the suggestion whole under the picked-type hint if an offered glob other than `*` matches it.
+        let matches_glob = hint.picked_type
+            && suggested.as_deref().is_some_and(|name| {
+                dialog.filters.iter().flat_map(|filter| &filter.extensions).any(|extension| matches_suffix_pattern(name, extension))
+            });
+        let cut = !hint.keeps_extension && !matches_glob;
+        let stripped = suggested.as_deref().filter(|_| hint.picked_type && cut).and_then(|name| {
+            offered_suffix(name, dialog.filters.iter().flat_map(|filter| &filter.extensions)).or_else(|| {
+                // A suffix no type lists is left off as for a raw caller, and recorded.
+                let (stem, suffix) = name.rsplit_once('.')?;
+                (crate::service::dialog_file_name(name, true).as_deref() == Some(stem)).then(|| (stem, suffix.to_owned()))
+            })
+        });
         Self {
             parent,
-            name: dialog.file_name.as_deref().and_then(|n| crate::service::dialog_file_name(n, !hint.keeps_extension)),
+            name: stripped
+                .as_ref()
+                .map(|(stem, _)| (*stem).to_owned())
+                .or_else(|| suggested.as_deref().and_then(|name| crate::service::dialog_file_name(name, cut))),
             folder: dialog.directory.clone(),
             filters: dialog.filters.clone(),
             current: current.filter(|_| !dialog.filters.is_empty()),
+            omitted_suffix: stripped.map(|(_, suffix)| suffix),
         }
     }
+
+    /// Records the portal's raw answer and the chosen name when a suffix was hidden and
+    /// the submitted basename still matches the name shown.
+    fn answer(&self, saved: Saved) -> SaveOutcome {
+        let filter = saved.filter.as_deref().and_then(|label| {
+            let mut matches = self.filters.iter().enumerate().filter(|(_, filter)| filter.name == label);
+            let (index, _) = matches.next()?;
+            matches.next().is_none().then_some(index)
+        });
+        let omitted = self.omitted_suffix.as_deref().filter(|_| saved.path.file_name().and_then(|name| name.to_str()) == self.name.as_deref());
+        let settled_portal_path = if let Some(suffix) = omitted {
+            let chosen = filter.and_then(|index| self.filters.get(index)).or_else(|| self.filters.first());
+            let offered = chosen.map_or(&[][..], |filter| filter.extensions.as_slice());
+            let settled = with_untouched_suffix(&saved.path, suffix, offered);
+            if filter.is_none() && self.filters.iter().skip(1).any(|f| with_untouched_suffix(&saved.path, suffix, &f.extensions) != settled) {
+                return SaveOutcome::Unavailable(AMBIGUOUS.into());
+            }
+            Some(settled)
+        } else {
+            if filter.is_none() && is_ambiguous(&self.filters, &saved.path) {
+                return SaveOutcome::Unavailable(AMBIGUOUS.into());
+            }
+            None
+        };
+        SaveOutcome::Saved(DialogAnswer { answer: Answer::Saved { path: saved.path, filter }, settled_portal_path })
+    }
+}
+
+/// Starts on the type that lists the longest matching literal suffix, with the first type winning ties.
+fn suggested_type(filters: &[Filter], name: &str) -> Option<usize> {
+    filters
+        .iter()
+        .enumerate()
+        .flat_map(|(index, filter)| filter.extensions.iter().map(move |extension| (index, extension)))
+        .filter(|(_, extension)| ends_with_extension(name, extension))
+        .filter_map(|(index, extension)| supported_suffix(extension).map(|suffix| (index, suffix.len())))
+        .max_by_key(|&(index, length)| (length, std::cmp::Reverse(index)))
+        .map(|(index, _)| index)
+}
+
+/// The portal leaves the entered name alone when the filter changes. Remove an offered lowercase
+/// suffix from the initial name so the selected type can supply its own. The longest offered suffix
+/// in any letter case is the one considered: `backup.TAR.gz` stays whole where `tar.gz` is offered,
+/// even if another type offers `gz`.
+fn offered_suffix<'a, 'ext>(name: &'a str, extensions: impl Iterator<Item = &'ext String>) -> Option<(&'a str, String)> {
+    let suffix =
+        extensions.filter(|extension| ends_with_extension(name, extension)).filter_map(|ext| supported_suffix(ext)).max_by_key(String::len)?;
+    let stem = name.strip_suffix(suffix.as_str())?.strip_suffix('.')?;
+    Some((stem, suffix))
+}
+
+/// Settle a name the person accepted exactly as shown. A dot at the end of that stem belongs
+/// to the name. The original suffix returns when the chosen type lists it (a compound or alternate
+/// suffix) or names no suffix of its own (`*`, or no type offered).
+fn with_untouched_suffix(answered: &Path, original: &str, chosen: &[String]) -> PathBuf {
+    let listed = chosen.iter().any(|ext| normal(ext) == original);
+    let own = chosen.iter().find_map(|ext| supported_suffix(ext)).filter(|_| !listed);
+    let mut path = answered.as_os_str().to_owned();
+    path.push(".");
+    path.push(own.as_deref().unwrap_or(original));
+    PathBuf::from(path)
 }
 
 /// What the user chose: the path, as typed, and the label of the file type picked.
@@ -132,9 +223,8 @@ impl Cancel {
 /// How a portal Save ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SaveOutcome {
-    /// The user saved to this path, as typed, with the index of the file type picked (into the
-    /// request's filters) when the portal reported one.
-    Saved(PathBuf, Option<usize>),
+    /// The saved path, picked type and any name that follows from an unchanged portal stem.
+    Saved(DialogAnswer),
     /// The user cancelled, or the Save was cancelled.
     Cancelled,
     /// The portal could not show the dialog: the caller shows rfd's.
@@ -285,7 +375,7 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
 /// A filter as the portal takes it: its label and one `*.ext` glob per pattern (the case-insensitive
 /// patterns [`Filter`] gives rfd).
 fn wire(filter: &Filter) -> (String, Vec<(u32, String)>) {
-    (filter.name.clone(), filter.patterns().iter().map(|p| (0u32, format!("*.{p}"))).collect())
+    (filter.name.clone(), filter.patterns().iter().map(|p| (0u32, if p == "*" { p.clone() } else { format!("*.{p}") })).collect())
 }
 
 /// The `SaveFile` options for `req`.
@@ -360,9 +450,11 @@ fn is_ambiguous(filters: &[Filter], path: &Path) -> bool {
 }
 
 /// Save on Linux and the BSDs: the portal's dialog, answering the typed path and the index of the
-/// file type picked (into `req.filters`); the service settles the name from them. A portal that
-/// can't be reached or can't show the dialog answers [`SaveOutcome::UseRfd`]; an answer whose file
-/// type nothing tells answers [`SaveOutcome::Unavailable`], never a guess.
+/// file type picked (into `req.filters`); the service settles the name from them.
+/// When the request hid a suffix under the picked-type hint, an unchanged name also comes with its
+/// settled path.
+/// An unreachable portal or one that can't show the dialog returns [`SaveOutcome::UseRfd`].
+/// A reply with no usable type and no unambiguous name returns [`SaveOutcome::Unavailable`].
 // pc: apps/photocraft/src/portal_save.rs:174 save_as, services.rs:244-280; apps/wordcraft/src/portal_save.rs:471 save_as
 pub(crate) fn save_as(req: SaveRequest, cancel: &Cancel) -> SaveOutcome {
     let conn = match zbus::blocking::connection::Builder::session().and_then(|b| b.build()) {
@@ -375,12 +467,7 @@ pub(crate) fn save_as(req: SaveRequest, cancel: &Cancel) -> SaveOutcome {
         Ok(Decision::Retry) => return SaveOutcome::UseRfd(CLOSED_AT_ONCE.into()),
         Ok(Decision::Unavailable(why)) | Err(why) => return SaveOutcome::UseRfd(why),
     };
-    let picked = saved.filter.as_deref().and_then(|label| req.filters.iter().position(|f| f.name == label));
-    // With one type offered the service takes that one; with several, the typed extension must name one.
-    if picked.is_none() && is_ambiguous(&req.filters, &saved.path) {
-        return SaveOutcome::Unavailable(AMBIGUOUS.into());
-    }
-    SaveOutcome::Saved(saved.path, picked)
+    req.answer(saved)
 }
 
 #[cfg(test)]

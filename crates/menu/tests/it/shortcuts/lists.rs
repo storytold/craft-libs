@@ -1,12 +1,16 @@
 //! The Customize Keyboard layout: each change is applied at once and Escape closes without rolling back.
 
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Scope, Scopes, Trigger};
-use craft_menu::shortcuts::{Area, Layout, Outcome};
-use craft_ui::contract::Role;
-use craft_ui::testing::trial;
+use craft_menu::shortcuts::{Area, DialogState, Layout, Outcome, ShortcutsDialog};
+use craft_theme::Size;
+use craft_ui::contract::{Role, ShowContainer as _};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::env::ThemeScope;
+use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
+use serde_json::json;
 
-use super::fixture::{Rig, options};
+use super::fixture::{Rig, keymap, options};
 
 /// Records `key` with the command modifier in the New Shortcut field.
 fn record(rig: &mut Rig, key: Key) {
@@ -36,6 +40,52 @@ fn remove_identifies_the_retained_shortcut_that_blocks_saving() {
     rig.click("Remove");
     assert_eq!(rig.bindings("text.save"), [retained.to_string(), "Cmd+S".into()]);
     assert!([Role::STATUS, Role::ALERT].into_iter().any(|role| !rig.names_with(role, "for Save Text cannot be saved").is_empty()));
+}
+
+/// The controls named Undo, of any role.
+fn undos(rig: &Rig) -> usize {
+    [Role::BUTTON, Role::LINK].into_iter().flat_map(|role| rig.names_with(role, "Undo")).filter(|name| name == "Undo").count()
+}
+
+/// By default a reassignment's message offers its own Undo: beside the footer's in the table layout, alone in the
+/// command lists, whose footer has none.
+#[trial]
+fn a_reassignment_offers_the_messages_undo_beside_the_footers_by_default() {
+    let mut rig = Rig::mac();
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
+    rig.click("Take It");
+    assert_eq!(undos(&rig), 2, "the message offers Undo beside the footer's");
+
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.click("Bring to Front");
+    record(&mut rig, Key::E);
+    rig.click("Assign");
+    assert_eq!(undos(&rig), 1, "the command lists' message offers its Undo");
+}
+
+/// Under `single_undo` a reassignment is taken back by one Undo: the footer's where the dialog has one, else the
+/// message's own.
+#[trial]
+fn a_reassignment_offers_one_undo_the_footers_or_else_the_messages() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.single_undo = true);
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
+    rig.click("Take It");
+    assert_eq!(undos(&rig), 1, "beside the footer's Undo the message offers none");
+
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.layout = Layout::CommandLists;
+        options.single_undo = true;
+    });
+    rig.click("Bring to Front");
+    record(&mut rig, Key::E);
+    rig.click("Assign");
+    assert!(rig.bindings("file.export").is_empty(), "the chord is taken from its holder");
+    assert_eq!(undos(&rig), 1, "with no footer Undo the message offers its own");
+    rig.click("Undo");
+    assert!(rig.bindings("object.front").is_empty(), "Undo takes the chord back");
+    assert!(!rig.bindings("file.export").is_empty(), "and gives it to its holder again");
 }
 
 /// Production applies each change at once and has no Cancel: an Escape that rolled back would silently lose them.
@@ -104,4 +154,32 @@ fn commands_keep_room_beside_a_long_categories_list() {
         shared.state.snapshot(&shared.km).expect("the dialog has shown").area
     };
     assert_eq!(area, "L", "the last Categories entry is reachable");
+}
+
+/// In a compact area of a comfortable window, the Categories list keeps the height it has in a window that is compact
+/// everywhere.
+#[trial]
+fn the_categories_list_counts_its_rows_in_the_area_the_dialog_is_in() {
+    let list_height = |area: Size, window: Size| {
+        let (mut km, mut state, mut options) = (keymap(Platform::Mac), DialogState::new(), options());
+        options.layout = Layout::CommandLists;
+        options.own_areas = true;
+        options.size = Some(egui::vec2(640.0, 660.0));
+        options.areas = [["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"], ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"]]
+            .into_iter()
+            .chain([["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"], ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]])
+            .flatten()
+            .map(|name| Area::new(name, name, |_| true))
+            .collect();
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().theme(ThemeScope::new().density(area)).fill().show(ui, |ui, _| {
+                ShortcutsDialog::new(&mut km).options(&options).show(ui, &mut state);
+            });
+        });
+        fixture.density(window).room(egui::vec2(1000.0, 760.0)).settle();
+        let top = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect.top();
+        top("Bring to Front") - top("A1")
+    };
+    let (shown, wanted) = (list_height(Size::Compact, Size::Comfortable), list_height(Size::Compact, Size::Compact));
+    assert!((shown - wanted).abs() <= 1.5, "a compact area in a comfortable window: {shown}, not {wanted}");
 }

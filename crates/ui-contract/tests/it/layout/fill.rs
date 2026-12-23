@@ -5,8 +5,8 @@
 use crate::collection::kit::{Count, List, Row as ListRow};
 use craft_behavior::{Proposal, Sense};
 use craft_ui::contract::{
-    Common, Component, ContainerProps, Cx, MeasureCx, MemoProps, MemoView, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing,
+    Common, Component, ContainerProps, Cx, Lazy, MeasureCx, MemoProps, MemoView, Props as _, Role, Scroll, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::style::StyleCx;
@@ -115,6 +115,51 @@ fn a_scrolled_stack_gives_its_fill_children_what_the_view_leaves_and_scrolls_pas
     assert!((content.height() - TALL).abs() < 0.5, "a taller container keeps its content height: {dump}");
     assert!((content.bottom() - view.bottom()).abs() < 1.0, "nothing in it is cut: the view scrolls to the content's end: {dump}");
     assert!((held.bottom() - view.bottom()).abs() < 1.0, "the container reaches the view's end: {dump}");
+}
+
+/// In a `Stack` body 200 by 200 that scrolls along y, a block `fixed` tall over a row that fills the height holding a
+/// padded container that fills it, with a 16-high footer under its body and in its body a leaf that fills: the view, the container and the leaf, as shown
+/// after scrolling to the end.
+fn footed(fixed: f32) -> [Rect; 3] {
+    use craft_ui::contract::{FooterRegion, Pad};
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let leaf = RefCell::new(Seen::default());
+        let body = Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id_salt("view").show(ui, |ui, _| {
+            Block::new(Vec2::new(40.0, fixed)).show(ui);
+            // As a mixer's strip: the container stands in a row that fills the height, so its own height is the row's.
+            Panel::new()
+                .layout(BodyLayout::row())
+                .sizing(Sizing::FillHeight)
+                .id_salt("row")
+                .show(ui, |ui, _| {
+                    let props = ContainerProps::new().sizing(Sizing::FillHeight).footer(FooterRegion::new()).pad(Pad::Regular);
+                    Slab::new(props).id_salt("footed").show(ui, |ui, _| {
+                        Probe::new(&leaf).sizing(Sizing::Fill).id_salt("leaf").show(ui);
+                    })
+                })
+                .inner
+        });
+        if let Some(Some(footed)) = body.inner {
+            shown.set([body.output.rect, footed.output.rect, leaf.borrow().rect]);
+        }
+    });
+    fixture.room(Vec2::splat(200.0)).settle();
+    fixture.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))]);
+    fixture.frame(vec![pointer::wheel(-10_000.0)]).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_container_that_fills_a_scrolled_stack_keeps_its_footer_inside_it_and_in_the_scroll_range() {
+    const FOOTER: f32 = 16.0;
+    for fixed in [40.0, 400.0] {
+        let [view, footed, leaf] = footed(fixed);
+        let dump = format!("block {fixed}: view {view:?}, container {footed:?}, leaf {leaf:?}");
+        assert!(leaf.bottom() + FOOTER <= footed.bottom() + 0.5, "the footer lies under the leaf, inside the container: {dump}");
+        assert!((footed.bottom() - view.bottom()).abs() < 1.0, "the view scrolls to the container's end, footer and all: {dump}");
+    }
 }
 
 /// A `Stretch`'s ideal width, least width and height.
@@ -801,6 +846,52 @@ fn a_fill_child_of_a_content_sized_row_takes_its_measured_width_and_the_next_mem
     assert!(leaf.width() >= IDEAL - 0.5, "the held leaf shows at least its ideal: {leaf:?}");
 }
 
+/// The row, what fills its start and the member after it, in a fill-width `Row` inside a content-sized column that a
+/// block `wide` across widens; inside a fill-width `Stack` there when `held`.
+fn fill_row_in_content_column(wide: f32, held: bool) -> [Rect; 3] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (sink, after) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let asked = Asked::default();
+        let rects = Panel::new().id_salt("column").show(ui, |ui, _| {
+            Block::new(Vec2::new(wide, LINE)).show(ui);
+            let row = |ui: &mut egui::Ui| {
+                let row = Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                    let filled = Stretch::new(&sink, &asked).sizing(Sizing::FillWidth).id_salt("fill").show(ui).rect;
+                    let next = Probe::new(&after).size(Vec2::new(100.0, LINE)).id_salt("after").show(ui).rect;
+                    [filled, next]
+                });
+                let [filled, next] = row.inner.unwrap_or([Rect::NOTHING; 2]);
+                [row.output.rect, filled, next]
+            };
+            if held {
+                Panel::new().sizing(Sizing::FillWidth).id_salt("held").show(ui, |ui, _| row(ui)).inner.unwrap_or([Rect::NOTHING; 3])
+            } else {
+                row(ui)
+            }
+        });
+        out.set(rects.inner.unwrap_or([Rect::NOTHING; 3]));
+    });
+    fixture.room(Vec2::new(1200.0, 400.0)).settle();
+    seen.get()
+}
+
+// A fill-width row in a column sized from its content (a popup's) shares the width the column settles on: its child
+// that fills leaves the room of the members after it, which stay inside the row, whether the column settles on the
+// row's own content width or wider, and whether the row sits in the column or in a fill-width stack there.
+#[trial]
+fn a_fill_width_row_in_a_content_sized_column_keeps_the_member_after_its_fill_child_inside_it() {
+    for wide in [0.0, IDEAL * 2.0] {
+        for held in [false, true] {
+            let [row, fill, after] = fill_row_in_content_column(wide, held);
+            assert!(fill.width() > 0.0, "{wide} {held}: the fill child shows: {fill:?}");
+            assert!(fill.max.x <= after.min.x + 0.5, "{wide} {held}: the member after the fill child follows it: {fill:?}, {after:?}");
+            assert!(row.contains_rect(fill) && row.contains_rect(after), "{wide} {held}: both stay inside the row {row:?}: {fill:?}, {after:?}");
+        }
+    }
+}
+
 /// A reveal of a rect a scroll body's view already shows moves nothing, so it asks for no second pass: a part that
 /// asks every frame must not make every frame run twice (egui's "request_discard has been called N frames in a row").
 #[trial]
@@ -819,4 +910,278 @@ fn a_reveal_of_a_rect_in_a_scroll_bodys_view_runs_no_second_pass() {
         craft_ui::testing::contract::queue_reveal(&frames.ctx, owner, Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(20.0, 20.0)));
         assert_eq!(frames.frame(vec![], &mut show), idle, "a reveal of a rect in view runs no extra pass");
     }
+}
+
+#[trial]
+fn a_native_widget_can_reveal_itself_in_a_scroll_body() {
+    let owner = egui::Id::unique("native widget scroll owner");
+    let reveal = Cell::new(false);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+        Slab::new(props).id(owner).show(ui, |ui, body| {
+            Block::new(Vec2::new(40.0, 900.0)).show(ui);
+            let response = ui.button("Native button");
+            if reveal.get() {
+                body.reveal_widget(&response);
+            }
+        });
+    };
+    frames.idle(4, &mut show);
+    let before = craft_ui::contract::scroll_position(&frames.ctx, owner).y;
+    reveal.set(true);
+    frames.idle(4, &mut show);
+    assert!(craft_ui::contract::scroll_position(&frames.ctx, owner).y > before);
+}
+
+thread_local! {
+    /// The rects of the two lists of `two_lists`, of its last block and of row 5 of each list, as their last run showed
+    /// them.
+    static TWO_LISTS: &'static [Cell<Rect>; 5] = Box::leak(Box::new(std::array::from_fn(|_| Cell::new(Rect::NOTHING))));
+}
+
+/// A view whose content is the filling `Stack` of `two_lists`.
+#[derive(MemoProps)]
+struct TwoLists {
+    version: u32,
+}
+
+fn two_lists_view(_: &mut TwoLists, ui: &mut egui::Ui) {
+    two_lists(ui);
+}
+
+/// A filling `Stack` holding a block, a list of 40 rows that fills, a block, a second such list and a block.
+fn two_lists(ui: &mut egui::Ui) {
+    let seen = TWO_LISTS.with(|seen| *seen);
+    Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+        Block::new(Vec2::new(40.0, 20.0)).show(ui);
+        let first = List::new(SelectMode::None).id_salt("first").show_items(ui, &Count(40), &mut |key, _| {
+            if *key == 5 { ListRow::new().record_rect(&seen[2]) } else { ListRow::new() }
+        });
+        seen[0].set(first.response.rect);
+        Block::new(Vec2::new(40.0, 20.0)).show(ui);
+        let second = List::new(SelectMode::None).id_salt("second").show_items(ui, &Count(40), &mut |key, _| {
+            if *key == 5 { ListRow::new().record_rect(&seen[3]) } else { ListRow::new() }
+        });
+        seen[1].set(second.response.rect);
+        seen[4].set(Block::new(Vec2::new(40.0, 20.0)).show(ui).rect);
+    });
+}
+
+/// The view, the two lists, the last block and row 5 of each list (in view before and after a 60 px scroll), in a 200-wide `Stack` body `height` tall that
+/// scrolls along y and holds `two_lists`, through a memoized view when `memo`; after the frames settle and after a wheel
+/// over the first list.
+fn two_lists_in_scrolled_body(memo: bool, height: f32) -> ([Rect; 6], [Rect; 6]) {
+    let view = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let body = Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id_salt("view").show(ui, |ui, _| {
+            if memo {
+                let _ = MemoView::new("lists", TwoLists { version: 0 }, two_lists_view).show(ui);
+            } else {
+                two_lists(ui);
+            }
+        });
+        shown.set(body.output.rect);
+    });
+    fixture.room(Vec2::new(200.0, height)).settle();
+    let read = || TWO_LISTS.with(|seen| [view.get(), seen[0].get(), seen[1].get(), seen[4].get(), seen[2].get(), seen[3].get()]);
+    let settled = read();
+    fixture.frame(vec![pointer::moved(settled[1].center())]);
+    fixture.frame(vec![pointer::wheel(-60.0)]).settle();
+    (settled, read())
+}
+
+/// Two lists that fill a `Stack` share the room the blocks beside them leave, inside a memoized view in a body that
+/// scrolls as directly, and each scrolls its own rows. In a room shorter than the blocks and the lists' least, every
+/// part still follows the one before it.
+#[trial]
+fn two_filling_lists_in_a_stack_share_its_room_and_scroll_their_own_rows() {
+    for memo in [false, true] {
+        let ([view, first, second, last, first_row, second_row], [_, _, _, _, first_row_after, second_row_after]) =
+            two_lists_in_scrolled_body(memo, 400.0);
+        let dump = format!("memo {memo}: view {view:?}, lists {first:?} {second:?}, last block {last:?}");
+        assert!(first.height() > 60.0 && (first.height() - second.height()).abs() < 1.0, "the lists share the room: {dump}");
+        assert!(view.contains_rect(first) && view.contains_rect(second), "both lists show in the view: {dump}");
+        assert!(second.top() >= first.bottom() && last.top() >= second.bottom(), "each part follows the one before it: {dump}");
+        assert!(view.contains_rect(last), "the last block shows in the view: {dump}");
+        assert!(first_row_after.top() < first_row.top(), "the wheel scrolls the first list's rows: {first_row:?} then {first_row_after:?} ({dump})");
+        assert_eq!(second_row_after, second_row, "the second list's rows stay where they were: {dump}");
+        let ([view, first, second, last, ..], _) = two_lists_in_scrolled_body(memo, 50.0);
+        let dump = format!("memo {memo}, short room: view {view:?}, lists {first:?} {second:?}, last block {last:?}");
+        assert!(second.top() >= first.bottom() - 0.5 && last.top() >= second.bottom() - 0.5, "nothing overlaps: {dump}");
+    }
+}
+
+/// Content that only a real run shows (what waits for a canvas's space, which a measuring run does not have) measures
+/// the same without it each time: a leaf and a list that fills, alone in a `Stack`, ask for no second pass once
+/// settled.
+#[trial]
+fn content_only_a_real_run_shows_settles_to_one_pass_a_frame() {
+    for list in [false, true] {
+        let shown = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&shown);
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+                if is_measuring(ui.ctx()) {
+                    return;
+                }
+                seen.set(if list {
+                    List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(3), &mut |_, _| ListRow::new()).response.rect
+                } else {
+                    Block::new(Vec2::new(40.0, 20.0)).show(ui).rect
+                });
+            });
+        });
+        fixture.room(Vec2::new(200.0, 200.0)).settle();
+        let passes: Vec<usize> = (0..6).map(|_| fixture.idle(1).passes()).collect();
+        assert!(shown.get().height() > 0.0, "list {list}: the content shows: {:?}", shown.get());
+        assert_eq!(passes, [1; 6], "list {list}: each settled frame runs one pass");
+    }
+}
+
+/// A list only the real runs showed, above a block that follows it, counts in the `Stack` in the first frame a
+/// measuring run shows it too, with nothing else changed: it leaves the block its room there.
+#[trial]
+fn content_only_a_real_run_showed_counts_once_a_measuring_run_shows_it() {
+    let (waits, block) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (gate, seen) = (Rc::clone(&waits), Rc::clone(&block));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+            if !(gate.get() && is_measuring(ui.ctx())) {
+                List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(40), &mut |_, _| ListRow::new());
+            }
+            seen.set(Block::new(Vec2::new(40.0, 20.0)).show(ui).rect);
+        });
+    });
+    fixture.room(Vec2::new(200.0, 200.0)).settle();
+    fixture.idle(4);
+    waits.set(false);
+    fixture.idle(1);
+    let rect = block.get();
+    assert!(rect.min.y > 100.0 && rect.max.y <= 200.5, "the list takes the room the block leaves: {rect:?}");
+}
+
+/// A list that fills, switched on above a block in a settled `Stack`, is measured in the frame it first shows in: it
+/// leaves the block its room there. The frames after it run one pass.
+#[trial]
+fn a_list_switched_on_in_a_stack_is_measured_in_its_first_frame() {
+    let (on, block) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (shows, seen) = (Rc::clone(&on), Rc::clone(&block));
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+            if shows.get() {
+                List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(40), &mut |_, _| ListRow::new());
+            }
+            seen.set(Block::new(Vec2::new(40.0, 20.0)).show(ui).rect);
+        });
+    });
+    fixture.room(Vec2::new(200.0, 200.0)).settle();
+    fixture.idle(2);
+    assert!(block.get().min.y < 20.0, "the block starts the stack: {:?}", block.get());
+    on.set(true);
+    fixture.idle(1);
+    let first = block.get();
+    assert!(first.min.y > 100.0 && first.max.y <= 200.5, "the list takes the room the block leaves: {first:?}");
+    fixture.settle();
+    let passes: Vec<usize> = (0..4).map(|_| fixture.idle(1).passes()).collect();
+    assert_eq!((block.get(), passes), (first, vec![1; 4]), "nothing moves after it, in one pass a frame");
+}
+
+#[trial]
+fn an_out_of_view_lazy_unit_keeps_its_extent_when_the_row_shrinks() {
+    let first = Rc::new(RefCell::new(Seen::default()));
+    let last = Rc::new(RefCell::new(Seen::default()));
+    let end = Rc::new(Cell::new(Rect::NOTHING));
+    let viewport = Rc::new(Cell::new(Rect::NOTHING));
+    let skipped = Rc::new(Cell::new(false));
+    let (shown_first, shown_last, shown_end) = (Rc::clone(&first), Rc::clone(&last), Rc::clone(&end));
+    let shown_skipped = Rc::clone(&skipped);
+    let shown_viewport = Rc::clone(&viewport);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::horizontal());
+        let view = Slab::new(view).id_salt("view").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                let asked = Asked::default();
+                Lazy::new("first", IDEAL).show(ui, |ui| {
+                    Stretch::new(&shown_first, &asked).id_salt("first").show(ui);
+                });
+                Block::new(Vec2::new(250.0, LINE)).show(ui);
+                let last = Lazy::new("last", IDEAL).show(ui, |ui| {
+                    Stretch::new(&shown_last, &asked).id_salt("last").show(ui);
+                });
+                if !is_measuring(ui.ctx()) && last.is_none() {
+                    shown_skipped.set(true);
+                }
+                shown_end.set(Block::new(Vec2::new(LEAST, LINE)).show(ui).rect);
+            });
+        });
+        shown_viewport.set(view.output.rect);
+    });
+    fixture.room(Vec2::new(1000.0, 100.0)).settle();
+    let kept = last.borrow().rect.width();
+    let wide = first.borrow().rect;
+    let distance = end.get().left() - wide.right();
+    assert!(kept > LEAST, "the second unit has a shown extent to keep");
+    skipped.set(false);
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    assert!(skipped.get(), "the remembered unit must be out of view when the row narrows");
+    let narrowed = first.borrow().rect;
+    assert!(
+        narrowed.width() < wide.width() && narrowed.width() >= LEAST - 1.0,
+        "the visible unit narrows from {wide:?} while its neighbour keeps its extent: {narrowed:?}"
+    );
+    let after = end.get().left() - narrowed.right();
+    assert!((after - distance).abs() < 1.0, "the off-screen unit keeps its shown extent: {distance} -> {after}");
+    fixture
+        .frame(vec![
+            pointer::moved(Pos2::new(100.0, 50.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(-10000.0, 0.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ])
+        .settle();
+    let reached = last.borrow().rect;
+    let view = viewport.get();
+    assert!(reached.width() > 0.0 && reached.intersects(view), "scrolling brings the kept neighbour into the view: {reached:?} in {view:?}");
+    let trailing = end.get();
+    assert!(
+        trailing.left() >= reached.right() - 1.0,
+        "the following child stays after the neighbour when it comes back into view: {reached:?}, {trailing:?}"
+    );
+}
+
+/// A skipped child is fixed at its kept extent, so it needs no least-width probe as a live body would.
+#[trial]
+fn an_offscreen_lazy_extent_is_a_fixed_unit_in_the_rows_shrink() {
+    let first = Rc::new(RefCell::new(Seen::default()));
+    let last = Rc::new(RefCell::new(Seen::default()));
+    let skipped = Rc::new(Cell::new(false));
+    let (shown_first, shown_last, shown_skipped) = (first.clone(), last.clone(), skipped.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::horizontal())).id_salt("fixed view").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("fixed row").show(ui, |ui, _| {
+                let asked = Asked::default();
+                Stretch::new(&shown_first, &asked).id_salt("flexible").show(ui);
+                Block::new(Vec2::new(250.0, LINE)).show(ui);
+                let result = Lazy::new("kept", IDEAL).show(ui, |ui| {
+                    Stretch::new(&shown_last, &asked).id_salt("kept child").show(ui);
+                });
+                if !is_measuring(ui.ctx()) && result.is_none() {
+                    shown_skipped.set(true);
+                }
+            });
+        });
+    });
+    fixture.room(Vec2::new(1000.0, 100.0)).settle();
+    let kept = last.borrow().rect.width();
+    assert!(kept > LEAST, "the last child was shown at its content width");
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    assert!(skipped.get(), "the kept child is now off screen");
+    assert!(first.borrow().rect.width() < IDEAL, "the visible child narrows around the fixed extent");
+    assert!(craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "an offscreen fixed extent needs no body least probe");
 }

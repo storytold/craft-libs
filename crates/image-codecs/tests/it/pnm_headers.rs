@@ -120,3 +120,115 @@ fn pfm_export_writes_native_float_bits_bottom_up() {
         assert_eq!(encode(&image, Format::Pnm, &EncodeOptions::default()).unwrap(), expected, "{layout:?}");
     }
 }
+
+// Original synthetic fixtures based on the Netpbm PBM, PGM and PPM
+// specifications (7 November 2025).
+// https://netpbm.sourceforge.net/doc/pbm.html
+//
+// A comment before the raster delimiter excludes its terminating
+// CR or LF. That terminator is the single raster separator.
+
+#[test]
+fn raw_pbm_accepts_a_comment_before_the_raster_separator() {
+    for separator in *b"\n\r" {
+        let mut bytes = b"P4\n9 2# generated bitmap".to_vec();
+
+        bytes.push(separator);
+
+        // Two nine-pixel rows, each padded to two bytes.
+        bytes.extend_from_slice(&[0x80, 0x80, 0x01, 0x00]);
+
+        let image = decode(&bytes).unwrap();
+
+        assert_eq!(image.dimensions(), (9, 2));
+        assert_eq!(image.layout(), ChannelLayout::Gray);
+
+        assert_eq!(image.data(), &[0, 255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 0, 255,]);
+    }
+}
+
+#[test]
+fn raw_pgm_accepts_a_comment_before_the_raster_separator() {
+    for separator in *b"\n\r" {
+        let mut bytes = b"P5\n2 1\n255# generated graymap".to_vec();
+
+        bytes.push(separator);
+        bytes.extend_from_slice(&[0x23, 0x20]);
+
+        let image = decode(&bytes).unwrap();
+
+        assert_eq!(image.dimensions(), (2, 1));
+        assert_eq!(image.layout(), ChannelLayout::Gray);
+        assert_eq!(image.data(), &[0x23, 0x20]);
+    }
+}
+
+#[test]
+fn raw_ppm_accepts_a_comment_before_the_raster_separator() {
+    for separator in *b"\n\r" {
+        let mut bytes = b"P6\n1 1\n255# generated pixmap".to_vec();
+
+        bytes.push(separator);
+        bytes.extend_from_slice(&[0x0a, 0x23, 0x0d]);
+
+        let image = decode(&bytes).unwrap();
+
+        assert_eq!(image.dimensions(), (1, 1));
+        assert_eq!(image.layout(), ChannelLayout::Rgb);
+        assert_eq!(image.data(), &[0x0a, 0x23, 0x0d]);
+    }
+}
+
+#[test]
+fn wide_pgm_preserves_samples_after_a_final_header_comment() {
+    let mut bytes = b"P5\n2 1\n65535# generated wide graymap\n".to_vec();
+
+    bytes.extend_from_slice(&[0x23, 0x0a, 0x20, 0x0d]);
+
+    let image = decode(&bytes).unwrap();
+
+    assert_eq!(image.sample_type(), SampleType::U16);
+    assert_eq!(image.to_u16_samples().unwrap(), vec![0x230a, 0x200d]);
+}
+
+#[test]
+fn binary_pnm_rejects_an_unterminated_final_comment() {
+    let bytes = b"P5\n1 1\n255# no terminating separator";
+    assert!(
+        matches!(decode_as(Format::Pnm, bytes), Err(CodecError::Malformed { format: Format::Pnm, message }) if message == "missing whitespace after header")
+    );
+}
+
+#[test]
+fn binary_pnm_rejects_missing_raster_after_final_comment() {
+    for bytes in [b"P5\n1 1\n255# no raster\n", b"P5\n1 1\n255# no raster\r"] {
+        assert!(
+            matches!(decode_as(Format::Pnm, bytes), Err(CodecError::Malformed { format: Format::Pnm, message }) if message == "truncated raster"),
+            "fixture {bytes:?}"
+        );
+    }
+}
+
+#[test]
+fn binary_pnm_accepts_comments_between_header_values() {
+    let image = decode(b"P5\n2# width\n1# height\n255\n\x23\x20").unwrap();
+
+    assert_eq!(image.data(), &[0x23, 0x20]);
+}
+
+#[test]
+fn final_header_comment_preserves_every_first_raster_byte() {
+    // In particular, CR, LF and '#' must remain raster bytes
+    // after the single comment-terminating separator.
+    for separator in *b"\n\r" {
+        for first in 0..=255u8 {
+            let mut bytes = b"P5\n1 1\n255# final comment".to_vec();
+
+            bytes.extend_from_slice(&[separator, first]);
+
+            let image = decode(&bytes).unwrap();
+
+            assert_eq!(image.data(), &[first], "separator {separator}, first raster byte {first}");
+        }
+    }
+}

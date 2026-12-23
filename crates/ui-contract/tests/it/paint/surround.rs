@@ -8,11 +8,11 @@ use craft_ui::testing::{Frames, trial};
 use egui::{CornerRadius, Rect, Shape, TextureId, pos2, vec2};
 use std::sync::Arc;
 
-/// `base` with its canvas pattern set to `pattern`, or to the canvas fill for none.
+/// `base`, a dark-mode set, with its canvas pattern set to `pattern`, or to the canvas fill for none.
 fn with_pattern(base: &UiTokens, pattern: Option<Rgba>) -> UiTokens {
     let mut tokens = (**base.tokens()).clone();
     tokens.color.surface.canvas_pattern = pattern.unwrap_or(tokens.color.surface.canvas);
-    UiTokens::new(Arc::new(tokens), Contrast::Standard, Size::Compact)
+    UiTokens::new(Arc::new(tokens), Mode::Dark, Contrast::Standard, Size::Compact)
 }
 
 #[trial]

@@ -1,5 +1,7 @@
 //! Embedded Type 1 and CFF font programs in PostScript / EPS source.
 
+use crate::ascii85::end_of_data;
+
 /// A font program embedded in the PostScript source of an EPS file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbeddedFontProgram {
@@ -110,12 +112,7 @@ fn find_eexec(ps: &[u8], from: usize) -> Option<usize> {
                 Some(b'<') => pos += 2,
                 Some(b'~') => {
                     pos += 2;
-                    pos = ps
-                        .get(pos..)
-                        .and_then(|rest| {
-                            rest.windows(2).position(|window| window == b"~>").map(|offset| pos.saturating_add(offset).saturating_add(2))
-                        })
-                        .unwrap_or(ps.len());
+                    pos = ps.get(pos..).and_then(end_of_data).map_or(ps.len(), |len| pos.saturating_add(len));
                 }
                 _ => {
                     pos += 1;
@@ -239,6 +236,18 @@ mod tests {
         let fonts = embedded_font_programs(ps);
         assert_eq!(fonts.len(), 1);
         assert_eq!(fonts[0].name.as_deref(), Some("eexecTest"));
+    }
+
+    #[test]
+    fn fonts_after_an_ascii85_string_with_a_split_end_mark_are_found() {
+        for end in ["~>", "~\n>", "~\r\n >"] {
+            let ps = format!("%!PS-AdobeFont-1.0: Test\n/FontName /Test def\n<~eexec{end} pop\ncurrentfile eexec\n0000\ncleartomark\n");
+            let fonts = embedded_font_programs(ps.as_bytes());
+            assert_eq!(fonts.len(), 1, "{end:?}");
+            assert_eq!(fonts[0].name.as_deref(), Some("Test"), "{end:?}");
+        }
+        // A string without an end runs to the end of the source.
+        assert!(embedded_font_programs(b"%!PS-AdobeFont-1.0: Test\n<~!!~\ncurrentfile eexec\n0000\ncleartomark\n").is_empty());
     }
 
     #[test]

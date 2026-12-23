@@ -27,14 +27,6 @@ pub(crate) struct ShownState {
     pub tweens: Option<StateTweens>,
 }
 
-impl ShownState {
-    /// The shown slot under which step 12 leaves the pass's `Hover` report of component `id`, for `Pointer::hover`:
-    /// the core that answers it cannot name the typed `Shown` record this state lives in.
-    pub(crate) fn hover_slot(id: Id) -> Id {
-        crate::runtime::memory::sub(id, "hover")
-    }
-}
-
 impl<V> Clone for Shown<V> {
     fn clone(&self) -> Self {
         Shown { copy: self.copy.clone(), state: self.state.clone() }
@@ -98,10 +90,10 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
     let slot = gesture_key(id);
     let (serial, all_reason) = crate::runtime::edit::latest(stage.ctx());
     let mut cancelled = None;
-    // A component not shown for a pass, by a run or a replay of one, loses its press at the end hook; its running gesture
-    // ends here, the first pass it is shown again.
-    let removed = !crate::runtime::memory::shown_last_pass(stage.ctx(), id);
     if stage.shown::<Gesture<V>>(slot).is_running() {
+        // A component not shown for a pass, by a run or a replay of one, loses its press at the end hook; its running gesture
+        // ends here, the first pass it is shown again.
+        let removed = !crate::runtime::memory::shown_last_pass(stage.ctx(), id);
         // A typing run cut short by the removal is forgotten: its text reached the binding as it was typed, and the value
         // from before it may be long stale by the time the component is shown again.
         let typing_cut_short = removed && crate::contract::text::run_open(stage, id);

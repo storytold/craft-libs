@@ -14,4 +14,5 @@ mod marquee_fixed_ratio_fit;
 mod move_gesture;
 mod outside;
 mod quad;
+mod quad_corner_shear;
 mod snap;
