@@ -745,19 +745,124 @@ fn smooth_rounds_corners() {
     assert_eq!(same, rect(0.0, 0.0, 10.0, 10.0));
 }
 
-/// Object › Path › Smooth: a rectangle, whose corners no curve rounds within the tolerance, stays as
-/// it is even at maximum smoothing; a polygon of 16 sides becomes a closed curve of fewer anchors once the tolerance
-/// passes its 0.96 pt sagitta, smooth all round.
+/// Object › Path › Smooth: a rectangle's corners turn by less than the path turning back, so it
+/// stays as it is only at level 0 and rounds from the lowest level up, all the way to a closed curve
+/// with no corner at maximum smoothing; a polygon of 16 sides becomes a closed curve smooth all round,
+/// with fewer anchors at maximum smoothing.
 #[test]
-fn smooth_level_keeps_corners_it_cannot_round_and_curves_polygons() {
+fn smooth_level_rounds_rectangles_and_curves_polygons() {
+    use kurbo::ParamCurveNearest;
+
     let r = rect(0.0, 0.0, 100.0, 50.0);
-    assert_eq!(smooth_level(&r, 100.0), r);
+    assert_eq!(smooth_level(&r, 0.0), r);
+    let low = smooth_level(&r, 1.0);
+    let outline = &low.subpaths[0];
+    assert!(
+        r.subpaths[0].anchors.iter().any(|a| (0..outline.segment_count()).all(|i| outline.segment(i).nearest(a.p, 1e-9).distance_sq > 1e-12)),
+        "level 1 rounds the outline away from an original corner"
+    );
+    let round = smooth_level(&r, 100.0);
+    assert!(round.subpaths.len() == 1 && round.subpaths[0].closed, "{round:?}");
+    assert!(round.subpaths[0].anchors.iter().all(|a| a.kind == AnchorKind::Smooth), "no corner left: {round:?}");
     let pts: Vec<Point> = (0..16).map(|i| Point::new(50.0 * (f64::from(i) * PI / 8.0).cos(), 50.0 * (f64::from(i) * PI / 8.0).sin())).collect();
     let polygon = PathData::single(SubPath::polyline(&pts, true));
     let s = smooth_level(&polygon, SMOOTH_AUTO_LEVEL);
-    assert!(s.subpaths.len() == 1 && s.subpaths[0].closed && s.anchor_count() < 8, "{}", s.anchor_count());
+    assert!(s.subpaths.len() == 1 && s.subpaths[0].closed, "{s:?}");
     assert!(s.subpaths[0].anchors.iter().all(|a| a.kind == AnchorKind::Smooth), "no kink, its start included: {s:?}");
+    let s = smooth_level(&polygon, 100.0);
+    assert!(s.subpaths.len() == 1 && s.subpaths[0].closed && s.anchor_count() < 8, "{}", s.anchor_count());
     assert_eq!(smooth_level(&polygon, 0.0), polygon, "0.1 pt is less than the sagitta");
+}
+
+/// Object › Path › Smooth at maximum smoothing lowers a one-segment arch towards the line between
+/// its ends, which stay put; an empty path and a one-anchor path come back as they were.
+#[test]
+fn smooth_level_lowers_a_one_segment_arch_and_leaves_paths_with_no_segment() {
+    let arch = PathData::single(SubPath::new(
+        vec![
+            Anchor::with_handles(Point::new(0.0, 0.0), Point::new(0.0, 0.0), Point::new(50.0, -100.0)),
+            Anchor::with_handles(Point::new(200.0, 0.0), Point::new(150.0, -100.0), Point::new(200.0, 0.0)),
+        ],
+        false,
+    ));
+    let height = |p: &PathData| {
+        let sp = &p.subpaths[0];
+        (0..sp.segment_count()).flat_map(|i| (0..=64).map(move |k| -sp.segment(i).eval(f64::from(k) / 64.0).y)).fold(0.0, f64::max)
+    };
+    let nearly_zero = smooth_level(&arch, 1e-300);
+    assert!((height(&nearly_zero) - height(&arch)).abs() <= 0.2, "a level near zero preserves the arch");
+    let low = smooth_level(&arch, 100.0);
+    let ends = |p: &PathData| (p.subpaths[0].anchors[0].p, p.subpaths[0].anchors[p.subpaths[0].anchors.len() - 1].p);
+    assert_eq!(ends(&low), ends(&arch));
+    assert!(height(&low) < 0.92 * height(&arch), "{} pt high, from {}", height(&low), height(&arch));
+    assert_eq!(smooth_level(&PathData::default(), 100.0), PathData::default());
+    let dot = PathData::single(SubPath::new(vec![Anchor::corner(Point::new(5.0, 5.0))], false));
+    assert_eq!(smooth_level(&dot, 100.0), dot);
+}
+
+#[test]
+fn smoothing_keeps_runs_when_flow_integrals_overflow() {
+    // The open run's y-offset integral is 2.64e308, even though its samples and length are finite.
+    let points = [Point::ZERO, Point::new(0.0, 1.2e154), Point::new(1e154, 1.2e154), Point::new(1e154, 0.0)];
+    let anchors: std::collections::BTreeMap<_, _> = (0..points.len()).map(|i| ((0, i), (0, i))).collect();
+    for closed in [false, true] {
+        let sp = SubPath::polyline(&points, closed);
+        let picked = (0..sp.segment_count()).map(|i| (0, i)).collect();
+        let path = PathData::single(sp);
+        assert_eq!(smooth_level(&path, 100.0), path);
+        let all = smooth_level_with_origin(&path, 100.0);
+        assert_eq!(all.path, path);
+        assert_eq!(all.anchors, anchors);
+        assert_eq!(all.segments, picked);
+        assert_eq!(smooth_part(&path, &picked, 100.0), all);
+
+        if closed {
+            // This run starts at segment 3 and crosses anchor 0, leaving segment 2 unselected.
+            let picked = [(0, 3), (0, 0), (0, 1)].into_iter().collect();
+            let part = smooth_part(&path, &picked, 100.0);
+            assert_eq!(part.path, path);
+            assert_eq!(part.anchors, anchors);
+            assert_eq!(part.segments, picked);
+        }
+    }
+}
+
+#[test]
+fn smoothing_a_selected_zero_length_subpath_keeps_its_anchors() {
+    let dot = Anchor::corner(Point::new(5.0, 5.0));
+    let zero_length = SubPath::new(vec![dot, dot], false);
+    let other = SubPath::polyline(&[Point::ZERO, Point::new(50.0, 50.0)], false);
+    let path = PathData::new(vec![zero_length, other]);
+    let picked = [(0, 0)].into_iter().collect();
+    for level in [0.0, 100.0] {
+        let smoothed = smooth_part(&path, &picked, level);
+        assert_eq!(smoothed.path, path);
+        assert_eq!(smoothed.anchors.get(&(0, 1)), Some(&(0, 1)));
+        assert!(smoothed.segments.contains(&(0, 0)));
+    }
+}
+
+#[test]
+fn smoothing_a_wrapped_coincident_run_preserves_the_original_start_identity() {
+    let points = [Point::ZERO, Point::ZERO, Point::new(60.0, 0.0), Point::new(30.0, 40.0), Point::ZERO];
+    let path = PathData::single(SubPath::polyline(&points, true));
+    let picked = [(0, 4), (0, 0)].into_iter().collect();
+    let smoothed = smooth_part(&path, &picked, 75.0);
+    assert_eq!(smoothed.path, path);
+    assert_eq!(smoothed.segments, picked);
+    assert_eq!(smoothed.anchors, (0..points.len()).map(|i| ((0, i), (0, i))).collect());
+}
+
+#[test]
+fn smoothing_a_standalone_coincident_pair_keeps_its_selected_segment() {
+    let path = PathData::single(SubPath::polyline(&[Point::new(5.0, 5.0); 2], false));
+    let picked = [(0, 0), (0, 1), (1, 0)].into_iter().collect();
+    for level in [0.0, 100.0] {
+        let smoothed = smooth_part(&path, &picked, level);
+        assert_eq!(smoothed.path, path);
+        assert_eq!(smoothed.segments, [(0, 0)].into_iter().collect());
+        assert_eq!(smoothed.anchors, [((0, 0), (0, 0)), ((0, 1), (0, 1))].into_iter().collect());
+    }
 }
 
 /// The largest distance from a point of `a` to `b` (sampled on `a`, exact on `b`).
@@ -804,6 +909,10 @@ fn smooth_level_0_keeps_a_closed_paths_start_corner_within_tolerance() {
     let s = smooth_level(&p, 0.0);
     let moved = one_way_distance(&p, &s).max(one_way_distance(&s, &p));
     assert!(moved <= limit, "level 0 moved the path by {moved} pt, more than {limit} pt: {:?}", s.subpaths[0].anchors[0]);
+    let picked = (0..p.subpaths[0].segment_count()).map(|i| (0, i)).collect();
+    for level in [0.0, 8.0, 48.0, 100.0] {
+        assert_eq!(smooth_part(&p, &picked, level), smooth_level_with_origin(&p, level), "closed seam at level {level}");
+    }
 }
 
 /// Twice the area `sp` encloses, from 16 points along each segment: positive when it runs
@@ -886,6 +995,21 @@ fn remove_redundant_collinear_and_curve() {
     let r = remove_redundant_points(&c, 1e-3);
     assert!(r.anchor_count() < n0, "{} vs {}", r.anchor_count(), n0);
     assert!(close(ar(&r), ar(&c), 1e-4));
+}
+
+#[test]
+fn remove_redundant_line_joints_share_the_original_tolerance() {
+    use kurbo::ParamCurveNearest;
+
+    let points = [(0.0, 0.0), (1.0, 1.2), (2.0, 0.8), (3.0, 0.0)].map(|(x, y)| Point::new(x, y));
+    let path = PathData::single(SubPath::polyline(&points, false));
+    let simplified = remove_redundant_points(&path, 1.0);
+    assert_eq!(simplified.anchor_count(), 3);
+    let outline = simplified.to_bezpath();
+    for point in points {
+        let distance_sq = outline.segments().map(|seg| seg.nearest(point, 1e-9).distance_sq).fold(f64::INFINITY, f64::min);
+        assert!(distance_sq <= 1.0, "original anchor {point:?} is outside tolerance");
+    }
 }
 
 #[test]

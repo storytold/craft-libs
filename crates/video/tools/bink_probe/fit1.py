@@ -1,5 +1,7 @@
 """Offline test of candidate integer dequantisation + inverse DCT structures against the ffmpeg dataset."""
 import sys, os, json, math, itertools
+from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 W = [[16,16,16,19,16,19,22,22],[22,22,26,24,26,22,22,27],[27,27,26,26,26,29,29,29],[27,27,27,26,34,34,34,29],[29,29,27,27,37,34,34,32],[32,29,29,38,37,35,35,34],[35,40,40,40,38,38,48,48],[46,46,58,56,56,69,69,83]]
 SC = [1.0] + [math.cos(k * math.pi / 16) * math.sqrt(2) for k in range(1, 8)]
 def make(cbits, qbits, qshift, final_bias, final_shift, order, qround, mround):
@@ -29,7 +31,9 @@ def make(cbits, qbits, qshift, final_bias, final_shift, order, qround, mround):
     return decode
 if __name__ == '__main__':
     # the table in make() is quantiser 0's (its scale is 1), so only its rows can be compared
-    rows = [r for r in json.load(open(sys.argv[1])) if r['q'] == 0]
+    base = Path.cwd().resolve(); path = Path(sys.argv[1]).resolve()
+    if not path.is_relative_to(base): raise SystemExit('%s is outside the working directory %s' % (sys.argv[1], base))
+    rows = [r for r in json.load(open(path)) if r['q'] == 0]
     if not rows: raise SystemExit('no row of quantiser 0: collect them with dataset.py and a fixed quantiser of 0')
     res = []
     for cbits, qbits, order, qround, mround, fb in itertools.product((8, 11, 12, 13), (14, 16), ('cols', 'rows'), (0, 1), (0, 1), (0x7F, 0x80)):

@@ -39,6 +39,14 @@ fn gradient_map_names_the_current_preset_and_shows_how_to_add_a_stop() {
     let picker = fixture.by_label("Preset").expect("a named preset picker");
     fixture.click(&picker).settle();
     let blue_to_white = fixture.by_label("Blue to White").expect("the library preset");
+    // Only the open preset popup can paint this blue-to-white ramp while the active map is still black-to-white.
+    assert!(
+        fixture.frame_shapes().iter().any(|shape| {
+            let egui::Shape::Mesh(mesh) = shape else { return false };
+            [egui::Color32::BLUE, egui::Color32::WHITE].iter().all(|&color| mesh.vertices.iter().any(|vertex| vertex.color == color))
+        }),
+        "the open picker paints the preset's ramp before it is selected"
+    );
     fixture.click(&blue_to_white).settle();
     visible(&fixture, "Blue to White");
     assert_eq!(value.borrow().stops, stops(blue));

@@ -1,19 +1,19 @@
 //! The loopback JSON-lines TCP transport: one request per line, one reply per line.
 
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Value, json};
 
-use crate::control::{ControlRequest, REPLY_DEADLINE};
+use crate::control::{ControlRequest, PICKUP_DEADLINE, REPLY_DEADLINE, undrawn_error};
 use crate::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use crate::security::{
     AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, ConnectionPermit, DeadlineClock, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES,
@@ -31,11 +31,13 @@ pub struct ServerLimits {
     pub max_response: usize,
     /// The time a connection has to authenticate.
     pub auth_deadline: Duration,
+    /// The time a request waits for a frame to pick it up before it is withdrawn ([`PICKUP_DEADLINE`]).
+    pub pickup_deadline: Duration,
 }
 
 impl Default for ServerLimits {
     fn default() -> Self {
-        Self { max_request: MAX_REQUEST_BYTES, max_response: MAX_RESPONSE_BYTES, auth_deadline: AUTH_DEADLINE }
+        Self { max_request: MAX_REQUEST_BYTES, max_response: MAX_RESPONSE_BYTES, auth_deadline: AUTH_DEADLINE, pickup_deadline: PICKUP_DEADLINE }
     }
 }
 
@@ -54,16 +56,22 @@ impl ServerLimits {
     pub fn auth_deadline(self, d: Duration) -> Self {
         Self { auth_deadline: d, ..self }
     }
+
+    /// Sets the time a request waits for a frame to pick it up.
+    pub fn pickup_deadline(self, d: Duration) -> Self {
+        Self { pickup_deadline: d, ..self }
+    }
 }
 
-/// How [`serve_with`] runs a server: its [`ServerLimits`], the clock its authentication deadline is
-/// read against, and a signal for each ended connection. A [`ServerLimits`] converts into the
+/// How [`serve_with`] runs a server: its [`ServerLimits`], the clock its authentication deadline and
+/// the drain of a refused connection are read against, and a signal for each ended connection. A [`ServerLimits`] converts into the
 /// options with the real clock and no signal.
 #[non_exhaustive]
 pub struct ServeOptions {
     /// The caps on lines and the time a connection has to authenticate.
     pub limits: ServerLimits,
-    /// The clock the authentication deadline is read against.
+    /// The clock the authentication deadline, and the drain of a connection refused at the
+    /// connection limit, are read against.
     pub clock: DeadlineClock,
     /// Sent `()` each time a connection has ended: its request sender is dropped and its place under
     /// [`MAX_CONNECTIONS`] is free again.
@@ -71,7 +79,8 @@ pub struct ServeOptions {
 }
 
 impl ServeOptions {
-    /// Sets the clock the authentication deadline is read against.
+    /// Sets the clock the authentication deadline, and the drain of a connection refused at the
+    /// connection limit, are read against.
     pub fn clock(self, clock: DeadlineClock) -> Self {
         Self { clock, ..self }
     }
@@ -133,9 +142,10 @@ pub fn serve_with(
                 if let Some(permit) = refusals.try_acquire() {
                     // A silent refused peer must not hold the accept thread through the linger.
                     // Spawn failure drops the closure, releasing its permit and socket.
+                    let clock = Arc::clone(&clock);
                     let _ = std::thread::Builder::new().name("control-refused".into()).spawn(move || {
                         let _permit = permit;
-                        close_after_reply(&stream);
+                        close_after_reply(&stream, &*clock);
                     });
                 }
                 continue;
@@ -293,9 +303,15 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
                     break;
                 }
                 host.repaint_in(ViewportId::ROOT, -1.0);
-                let mut r = rrx
-                    .recv_timeout(deadline.saturating_duration_since(motion::now()))
-                    .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}));
+                // No frame picked it up in time: the window is not drawn, so withdraw it rather than wait or run late.
+                let mut r = rrx.recv_timeout(limits.pickup_deadline.min(REPLY_DEADLINE)).unwrap_or_else(|_| {
+                    if dispatch.withdraw() {
+                        json!({"ok": false, "error": undrawn_error()})
+                    } else {
+                        rrx.recv_timeout(deadline.saturating_duration_since(motion::now()))
+                            .unwrap_or_else(|_| json!({"ok": false, "error": dispatch.give_up()}))
+                    }
+                });
                 if let Some(o) = r.as_object_mut() {
                     o.insert("id".into(), id);
                 }
@@ -307,7 +323,7 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             break;
         }
     }
-    close_after_reply(&out);
+    close_after_reply(&out, &motion::now);
 }
 
 /// How long a closing connection's leftover input is read and dropped ([`close_after_reply`]).
@@ -315,19 +331,23 @@ const CLOSE_LINGER: Duration = Duration::from_millis(250);
 
 /// Closes `stream` after its last reply without resetting it: the write side ends first, so the client reads the
 /// reply and then the end of the stream, and what the client still sends is read and dropped until it closes too, for
-/// at most [`CLOSE_LINGER`]. A socket closed with input unread is reset instead, and the client loses the reply
-/// (Linux) or reads the reset where the end of the stream should be (Windows).
-fn close_after_reply(mut stream: &TcpStream) {
+/// at most [`CLOSE_LINGER`] read against `now`. A read that times out before `now` reaches the end of the linger reads
+/// again. A socket closed with input unread is reset instead, and the client loses the reply (Linux) or reads the reset
+/// where the end of the stream should be (Windows).
+fn close_after_reply(mut stream: &TcpStream, now: &dyn Fn() -> Instant) {
     let _ = stream.shutdown(Shutdown::Write);
-    let deadline = motion::now() + CLOSE_LINGER;
+    let deadline = now() + CLOSE_LINGER;
     let mut sink = [0; 1024];
     loop {
-        let left = deadline.saturating_duration_since(motion::now());
+        let left = deadline.saturating_duration_since(now());
         if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
             return;
         }
-        if matches!(stream.read(&mut sink), Ok(0) | Err(_)) {
-            return;
+        match stream.read(&mut sink) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(_) => return,
         }
     }
 }

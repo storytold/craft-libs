@@ -5,14 +5,14 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::{EaseToken, PasteboardColor};
+use super::{CoveredEdges, EaseToken, PasteboardColor};
 use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
 use crate::runtime::memory::{sub, with_session};
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::SnapLine;
-use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{Axis, CanvasView, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
 use craft_keymap::Mods;
 use egui::{Pos2, Vec2};
@@ -43,13 +43,16 @@ pub struct CanvasSpace {
     ease_token: Option<EaseToken>,
     follows_pointer: bool,
     keys: BodyKeys,
-    document: Option<Size>,
+    document: Option<Rect>,
+    /// The view's edges the canvas's chrome covers ([`ViewTarget::covered`](super::ViewTarget::covered)).
+    covered: CoveredEdges,
     rulers: Option<CanvasRulers>,
     background: BackgroundPress,
     /// The canvas's id, under which its controls claim keys on the focused canvas.
     canvas: Option<egui::Id>,
     pasteboard: PasteboardColor,
     precise: bool,
+    whole_pixel_smart_lines: bool,
     zoom_scheme: ZoomScheme,
     space_held: bool,
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
@@ -74,11 +77,13 @@ impl CanvasSpace {
             follows_pointer: false,
             keys: BodyKeys::default(),
             document: None,
+            covered: CoveredEdges::default(),
             rulers: None,
             background: BackgroundPress::default(),
             canvas: None,
             pasteboard: PasteboardColor::Default,
             precise: false,
+            whole_pixel_smart_lines: false,
             zoom_scheme: ZoomScheme::PHOTOSHOP,
             space_held: false,
             picture: None,
@@ -159,6 +164,18 @@ impl CanvasSpace {
         self
     }
 
+    #[must_use]
+    pub(crate) fn with_whole_pixel_smart_lines(mut self, whole: bool) -> Self {
+        self.whole_pixel_smart_lines = whole;
+        self
+    }
+
+    /// Whether smart lines are drawn on whole pixels in place of centred on the edge they mark
+    /// ([`Canvas::whole_pixel_smart_lines`](super::Canvas::whole_pixel_smart_lines)).
+    pub fn whole_pixel_smart_lines(&self) -> bool {
+        self.whole_pixel_smart_lines
+    }
+
     /// Whether pointers over the canvas show their precise cursor (a crosshair) in this pass: Preferences > Cursors >
     /// Other Cursors is Precise ([`Canvas::precise_cursors`](super::Canvas::precise_cursors)), toggled by Caps Lock.
     /// The one source for the canvas's tool (`ToolContext::precise`) and its controls.
@@ -191,9 +208,28 @@ impl CanvasSpace {
     /// This space with the size of the document the canvas shows, in document units: the one size the zoom ladder's
     /// lower limit and the zoom tools read.
     #[must_use]
-    pub fn with_document(mut self, document: Option<Size>) -> Self {
-        self.document = document;
+    pub fn with_document(self, document: Option<Size>) -> Self {
+        self.with_document_bounds(document.map(|size| Rect::new(0.0, 0.0, size.width, size.height)))
+    }
+
+    /// [`with_document`](Self::with_document) for a document that covers `bounds`, which may start anywhere.
+    #[must_use]
+    pub fn with_document_bounds(mut self, bounds: Option<Rect>) -> Self {
+        self.document = bounds;
         self
+    }
+
+    /// This space with the view's edges that the canvas's chrome covers.
+    #[must_use]
+    pub(crate) fn with_covered(mut self, covered: CoveredEdges) -> Self {
+        self.covered = covered;
+        self
+    }
+
+    /// The view's edges the canvas's chrome covers, as the canvas's target gave them: the part of the view a limit that
+    /// keeps the document in sight keeps it in. Nothing covered for a space built with [`new`](Self::new).
+    pub(crate) fn covered(&self) -> CoveredEdges {
+        self.covered
     }
 
     /// This space with the rulers `rulers` published.
@@ -294,6 +330,11 @@ impl CanvasSpace {
 
     /// The size of the document, in document units, as given to [`Canvas::document`](super::Canvas::document).
     pub fn document(&self) -> Option<Size> {
+        self.document.map(|bounds| bounds.size())
+    }
+
+    /// The document's bounds, in document units: where a control that draws over the whole document draws.
+    pub fn document_bounds(&self) -> Option<Rect> {
         self.document
     }
 
@@ -470,7 +511,7 @@ impl Default for CanvasRulers {
 }
 
 /// The presses that reached the canvas background in a pass: ones no canvas control claimed. A middle-button press
-/// pans and is never one.
+/// pans and is never one, unless the canvas leaves the middle button to its tool ([`MiddlePress::Tool`](super::MiddlePress::Tool)).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct BackgroundPress {
@@ -533,6 +574,8 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
 struct InCanvas(Option<CanvasSpace>);
 
 impl EnvValue for InCanvas {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InCanvas(None)
     }

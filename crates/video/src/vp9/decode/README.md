@@ -131,8 +131,8 @@ draft mode.
   multi-threaded; a frame whose picture store exceeds the memory budget is refused.
 - Superframe length regressions (`header::tests::hostile_lengths_*`, #2801) run without media
   fixtures on native and 32-bit WASI targets. Oversized frame lengths cannot wrap an offset;
-  truncated indexes retain the existing remaining-payload fallback. See
-  [32-bit parser tests](../../docs/testing.md#32-bit-parser-regressions).
+  truncated indexes retain the existing remaining-payload fallback. For general codec and test coverage, see the
+  [video crate overview](../../../README.md).
 
 ### Fixture matrix (all bit-exact, 1 thread and thread pool)
 

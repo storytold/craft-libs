@@ -28,10 +28,73 @@ craft_ui::words! {
         auto: "rawDevelop.auto" = "Auto";
         /// The history step of Load Settings.
         load_step: "rawDevelop.loadStep" = "Load Settings";
+        /// The "…" button and the settings menu it opens.
+        more_settings: "rawDevelop.moreSettings" = "More image settings";
+        /// The history step of Reset to Open.
+        reset_to_open: "rawDevelop.resetToOpen" = "Reset to Open";
+        /// The history step of Reset to Default.
+        reset_to_default: "rawDevelop.resetToDefault" = "Reset to Default";
+        /// The history step of Apply Previous Settings.
+        apply_previous: "rawDevelop.applyPrevious" = "Apply Previous Settings";
+        /// The history step of Paste Edit Settings.
+        paste_settings: "rawDevelop.pasteSettings" = "Paste Edit Settings";
+        /// The Synchronize window's title and the history step of its OK.
+        sync_title: "rawDevelop.syncTitle" = "Synchronize";
+        /// The Copy Edit Settings window's title.
+        copy_title: "rawDevelop.copyTitle" = "Copy Edit Settings";
+        /// The Copy Edit Settings window's accept button.
+        copy: "rawDevelop.copy" = "Copy";
+        /// The Synchronize window's button that ticks every group.
+        check_all: "rawDevelop.checkAll" = "Check All";
+        /// The Synchronize window's button that unticks every group.
+        check_none: "rawDevelop.checkNone" = "Check None";
+        /// The Subset list of the Synchronize and Copy Edit Settings windows.
+        subset: "rawDevelop.subset" = "Subset";
+        /// The Subset entry that ticks every group.
+        subset_all: "rawDevelop.subsetAll" = "All";
+        /// The Subset entry that ticks the groups the shown raw has edits in.
+        subset_modified: "rawDevelop.subsetModified" = "Modified";
+        /// The Subset entry that ticks the groups that start ticked.
+        subset_default: "rawDevelop.subsetDefault" = "Default";
+        /// The Subset entry that unticks every group.
+        subset_none: "rawDevelop.subsetNone" = "None";
+        /// The Subset entry shown for any other pick of groups.
+        subset_custom: "rawDevelop.subsetCustom" = "Custom Subset";
+        /// The accessible name of the list of groups in the Synchronize and Copy Edit Settings windows.
+        groups: "rawDevelop.groups" = "Settings groups";
+        /// The note beside a group RAW Develop has no settings for yet.
+        not_yet: "rawDevelop.notYet" = "Not in RAW Develop yet";
+        /// The announcement once the shown raw's settings are copied.
+        copied: "rawDevelop.copied" = "Edit settings copied";
+        /// The Profile group.
+        group_profile: "rawDevelop.groupProfile" = "Profile";
+        /// The High Dynamic Range group.
+        group_hdr: "rawDevelop.groupHdr" = "High Dynamic Range";
+        /// The Optics group.
+        group_optics: "rawDevelop.groupOptics" = "Optics";
+        /// The Lens Blur group.
+        group_lens_blur: "rawDevelop.groupLensBlur" = "Lens Blur";
+        /// The Process Version group.
+        group_process_version: "rawDevelop.groupProcessVersion" = "Process Version";
+        /// The Crop & Geometry group.
+        group_crop_geometry: "rawDevelop.groupCropGeometry" = "Crop & Geometry";
+        /// The Remove group.
+        group_remove: "rawDevelop.groupRemove" = "Remove";
+        /// The Masking group.
+        group_masking: "rawDevelop.groupMasking" = "Masking";
         /// The accessible name of the filmstrip.
         filmstrip: "rawDevelop.filmstrip" = "Raw files";
         /// The tip of the edited dot on a filmstrip tile.
         edited: "rawDevelop.edited" = "Edited";
+        /// The title's subject with one raw selected; `{name}` the raw shown, `{n}` its place in the filmstrip, `{count}`
+        /// how many raws the filmstrip holds.
+        title_place: template "rawDevelop.titlePlace" = "{name} ({n} of {count})";
+        /// The title's subject with several raws selected; `{name}` the raw shown, `{k}` how many are selected,
+        /// `{count}` how many raws the filmstrip holds.
+        title_selected: template "rawDevelop.titleSelected" = "{name} ({k}/{count} Selected)";
+        /// The announcement when the selection in the filmstrip changes; `{k}` how many raws are selected, `{count}`
+        /// how many the filmstrip holds.
+        selected_count: template "rawDevelop.selectedCount" = "{k} of {count} selected";
         /// The accessible name of the clipping overlay.
         clipping: "rawDevelop.clipping" = "Clipping";
         /// The accessible name of the color sampler marks and of the Color Sampler tool's readouts.
@@ -200,5 +263,89 @@ craft_ui::words! {
         primary_green: "rawDevelop.primaryGreen" = "Green";
         /// The blue primary.
         primary_blue: "rawDevelop.primaryBlue" = "Blue";
+        /// The accessible name of the filmstrip's right-click menu.
+        filmstrip_menu: "rawDevelop.filmstripMenu" = "Filmstrip";
+        /// The submenu of the rating commands.
+        set_rating: "rawDevelop.setRating" = "Set Rating";
+        /// The submenu of the label commands.
+        set_label: "rawDevelop.setLabel" = "Set Label";
+        /// The submenu of the filmstrip's orientations.
+        filmstrip_orientation: "rawDevelop.filmstripOrientation" = "Filmstrip Orientation";
+        /// The red label.
+        label_select: "rawDevelop.labelSelect" = "Select";
+        /// The yellow label.
+        label_second: "rawDevelop.labelSecond" = "Second";
+        /// The green label.
+        label_approved: "rawDevelop.labelApproved" = "Approved";
+        /// The blue label.
+        label_review: "rawDevelop.labelReview" = "Review";
+        /// The purple label.
+        label_to_do: "rawDevelop.labelToDo" = "To Do";
+        /// The filter's toggle of the photos without a label.
+        no_label: "rawDevelop.noLabel" = "No Label";
+        /// A rejected photo's mark and the filter's toggle of rejected photos.
+        rejected: "rawDevelop.rejected" = "Rejected";
+        /// The star bar's trash button.
+        mark_delete: "rawDevelop.markDelete" = "Mark for Deletion";
+        /// A photo's deletion mark and the filter's toggle of marked photos.
+        marked_delete: "rawDevelop.markedDelete" = "Marked for Deletion";
+        /// The star bar's stars under the preview.
+        star_rating: "rawDevelop.starRating" = "Star Rating";
+        /// The grid view's button, and the grid's accessible name.
+        grid_view: "rawDevelop.gridView" = "Grid View";
+        /// The grid view's size slider.
+        thumbnail_size: "rawDevelop.thumbnailSize" = "Thumbnail Size";
+        /// What the grid or the filmstrip shows when the filter hides every photo.
+        none_shown: "rawDevelop.noneShown" = "No photos match the filter";
+        /// The sort select.
+        sort_by: "rawDevelop.sortBy" = "Sort By";
+        /// The sort's Reverse Order check box.
+        sort_reverse: "rawDevelop.sortReverse" = "Reverse Order";
+        /// Sorted in the order opened.
+        sort_added: "rawDevelop.sortAdded" = "Added Order";
+        /// Sorted by capture date.
+        sort_capture_date: "rawDevelop.sortCaptureDate" = "Capture Date";
+        /// Sorted by file name.
+        sort_file_name: "rawDevelop.sortFileName" = "File Name";
+        /// Sorted by file type.
+        sort_file_type: "rawDevelop.sortFileType" = "File Type";
+        /// Sorted by pixel dimensions.
+        sort_pixel_dimensions: "rawDevelop.sortPixelDimensions" = "Pixel Dimensions";
+        /// Sorted by aspect ratio.
+        sort_aspect_ratio: "rawDevelop.sortAspectRatio" = "Aspect Ratio";
+        /// Sorted by star rating.
+        sort_rating: "rawDevelop.sortRating" = "Star Rating";
+        /// Sorted by colour label.
+        sort_label: "rawDevelop.sortLabel" = "Color Label";
+        /// Sorted by aperture.
+        sort_aperture: "rawDevelop.sortAperture" = "Aperture";
+        /// Sorted by focal length.
+        sort_focal_length: "rawDevelop.sortFocalLength" = "Focal Length";
+        /// Sorted by shutter speed.
+        sort_shutter_speed: "rawDevelop.sortShutterSpeed" = "Shutter Speed";
+        /// Sorted by ISO speed.
+        sort_iso: "rawDevelop.sortIso" = "ISO Speed";
+        /// The filter button, which shows the filter row.
+        filter: "rawDevelop.filter" = "Filter";
+        /// The filter's rating comparison select.
+        filter_rating: "rawDevelop.filterRating" = "Rating";
+        /// The filter's stars.
+        filter_stars: "rawDevelop.filterStars" = "Filter Stars";
+        /// The rating comparison: at least the stars.
+        rating_at_least: "rawDevelop.ratingAtLeast" = "At Least";
+        /// The rating comparison: exactly the stars.
+        rating_exactly: "rawDevelop.ratingExactly" = "Exactly";
+        /// The rating comparison: at most the stars.
+        rating_at_most: "rawDevelop.ratingAtMost" = "At Most";
+        /// The filter's date select.
+        filter_date: "rawDevelop.filterDate" = "Date";
+        /// The filter's file type select.
+        filter_type: "rawDevelop.filterType" = "Type";
+        /// The filter's camera select.
+        filter_camera: "rawDevelop.filterCamera" = "Camera";
+        /// The filter's lens select.
+        filter_lens: "rawDevelop.filterLens" = "Lens";
+        /// A filter select's entry that filters nothing.
+        filter_any: "rawDevelop.filterAny" = "All";
     }
 }

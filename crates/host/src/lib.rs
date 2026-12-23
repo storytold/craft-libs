@@ -7,6 +7,7 @@ pub mod queue;
 mod queue_tests;
 mod services;
 pub mod target;
+pub mod time;
 
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ pub use files::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
-pub use services::{AppInfo, Commands, InlineJobs, Jobs, ManualJobs, MemorySections, NoCommands, Section, SectionStore, Wake};
+pub use services::{AppIconSource, AppInfo, Commands, InlineJobs, Jobs, ManualJobs, MemorySections, NoCommands, Section, SectionStore, Wake};
 #[cfg(feature = "ui")]
 pub use ui::HostScope;
 
@@ -26,7 +27,7 @@ pub use ui::HostScope;
 #[derive(Clone)]
 pub struct Host {
     app: AppInfo,
-    icon_png: Option<&'static [u8]>,
+    app_icon: Option<AppIconSource>,
     i18n: Option<Arc<I18n>>,
     lang: Lang,
     settings: Arc<dyn SectionStore>,
@@ -46,7 +47,7 @@ fn next_generation() -> u64 {
 /// Collects a [`Host`]'s services; each one defaults when not set.
 pub struct HostBuilder {
     app: AppInfo,
-    icon_png: Option<&'static [u8]>,
+    app_icon: Option<AppIconSource>,
     i18n: Option<Arc<I18n>>,
     lang: Option<Lang>,
     settings: Option<Arc<dyn SectionStore>>,
@@ -58,7 +59,7 @@ pub struct HostBuilder {
 impl Host {
     /// Starts a host for `app`; every service not set on the builder gets its default.
     pub fn builder(app: AppInfo) -> HostBuilder {
-        HostBuilder { app, icon_png: None, i18n: None, lang: None, settings: None, commands: None, jobs: None, files: None }
+        HostBuilder { app, app_icon: None, i18n: None, lang: None, settings: None, commands: None, jobs: None, files: None }
     }
 
     /// Which host this is: a host and its clones hold the same services and language, and one built anew
@@ -73,9 +74,9 @@ impl Host {
         &self.app
     }
 
-    /// The app's icon as PNG bytes ([`HostBuilder::icon_png`]); `None` when the app gave none.
-    pub fn icon_png(&self) -> Option<&'static [u8]> {
-        self.icon_png
+    /// The app's shipped icon ([`HostBuilder::app_icon`]); `None` when the app gave none.
+    pub fn app_icon(&self) -> Option<&AppIconSource> {
+        self.app_icon.as_ref()
     }
 
     /// The app's catalogs; `None` until the app uses craft-i18n (library words are English then).
@@ -158,10 +159,11 @@ impl Host {
 }
 
 impl HostBuilder {
-    /// The app's icon as PNG bytes, its 128 px app icon: the library dialogs that name the app (the update dialogs)
-    /// show it beside the name. Default: none; those dialogs then show the name's first letter in its place.
-    pub fn icon_png(mut self, png: &'static [u8]) -> Self {
-        self.icon_png = Some(png);
+    /// The app's shipped icon: its window icon on Windows and Linux, and what the suite's places that show the app
+    /// draw (`AppIcon`, the update dialogs), unless the followed theme names an app-icon set with an entry for
+    /// [`AppInfo::id`]. Default: none; the window then has no icon and those dialogs show the name's first letter.
+    pub fn app_icon(mut self, icon: AppIconSource) -> Self {
+        self.app_icon = Some(icon);
         self
     }
 
@@ -206,7 +208,7 @@ impl HostBuilder {
         let lang = self.lang.or_else(|| self.i18n.as_ref().map(|i18n| i18n.system_lang())).unwrap_or(Lang::EN);
         Host {
             app: self.app,
-            icon_png: self.icon_png,
+            app_icon: self.app_icon,
             i18n: self.i18n,
             lang,
             settings: self.settings.unwrap_or_else(|| Arc::new(MemorySections::default())),
@@ -311,6 +313,19 @@ mod tests {
 
     const APP: AppInfo = AppInfo { id: "test", name: "Test", version: "1.0" };
 
+    #[test]
+    fn scripted_non_save_picks_return_the_path_from_a_save_answer() {
+        let files = ScriptedFiles::held();
+        let path = std::path::PathBuf::from("/docs/chosen");
+        for request in [PickRequest::open("import"), PickRequest::open_many("import"), PickRequest::folder("import")] {
+            let id = files.pick(request);
+            assert_eq!(files.answer_next(Picked::Saved { path: path.clone(), file_type: Some(0) }), Ok(()));
+            assert_eq!(files.take_answer(id), Some(Picked::Paths(vec![path.clone()])));
+        }
+        assert!(files.written().is_empty(), "non-save picks write nothing");
+        assert!(files.file(&path).is_none());
+    }
+
     /// A write to a path set with `failing_writes` returns the refused-write error and keeps what the path held; every
     /// other path writes: a refusal that wrote anyway, or that refused every path, would test a failed save on the
     /// wrong path.
@@ -353,20 +368,16 @@ mod tests {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let dir = std::env::temp_dir().join(format!("craft-host-exists-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let scratch = craft_testkit::TempDir::new("craft-host-exists").unwrap();
+            let dir = scratch.path();
             let on_disk = dir.join("present.pdf");
             let absent = dir.join("absent.pdf");
-            let _ = std::fs::remove_file(&on_disk);
-            let _ = std::fs::remove_file(&absent);
             let disk = NoPickFiles::default();
             assert!(!disk.exists(&on_disk));
             assert!(!disk.exists(&absent));
             assert_eq!(disk.write(&on_disk, b"data", WriteIntent::SaveAs), Ok(false));
             assert!(disk.exists(&on_disk), "NoPickFiles reports a written file on disk");
             assert!(!disk.exists(&absent), "NoPickFiles reports a missing path as absent");
-            let _ = std::fs::remove_file(&on_disk);
-            let _ = std::fs::remove_dir(&dir);
         }
     }
 
