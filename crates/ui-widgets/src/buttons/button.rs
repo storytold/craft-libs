@@ -608,7 +608,7 @@ impl Component for Button<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        if let Some(picture) = self.face_picture.as_mut() {
+        if let Some(picture) = cx.with_changes_in(&mut self.face_picture) {
             return cx.child("picture", picture, cx.proposal);
         }
         let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.words::<DisplayWords>()));

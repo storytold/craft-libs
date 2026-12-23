@@ -940,7 +940,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     /// The width the strip takes to show every tab of `tabs` whole, side by side at its ideal width after the room
     /// before the first: a measure that runs nothing and allocates nothing, so a host that shares a line with the strip
     /// can size its neighbours before the strip runs. The tabs are dressed as the strip dresses its items; end items are
-    /// not counted.
+    /// not counted. In a scope an app may change components in (`Change`), ask the strip `with_changes(ui)`: as it is
+    /// shown.
     pub fn ideal_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>) -> f32 {
         let env = crate::runtime::env::Env::of(ui);
         let gap = tab_gap(self.kind, self.width, env.get::<super::DocumentTabLook>(), &env.tokens);
@@ -948,7 +949,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         let mut width = self.row_padding(ui, &env);
         let (mut count, mut sum, mut widest) = (0usize, 0.0_f32, 0.0_f32);
         for tab in tabs {
-            let each = Collection::dress(self, tab, &RowState::default()).measure_in(ui, craft_behavior::Proposal::Ideal).x;
+            let each = Collection::dress(self, tab, &RowState::default()).with_changes(ui).measure_in(ui, craft_behavior::Proposal::Ideal).x;
             sum += each;
             widest = widest.max(each);
             count += 1;
@@ -979,7 +980,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         let widths: Vec<(f32, f32)> = tabs
             .into_iter()
             .map(|tab| {
-                let mut tab = Collection::dress(self, tab, &RowState::default());
+                let mut tab = Collection::dress(self, tab, &RowState::default()).with_changes(ui);
                 (tab.measure_in(ui, craft_behavior::Proposal::Ideal).x, tab.measure_in(ui, craft_behavior::Proposal::Min).x)
             })
             .collect();

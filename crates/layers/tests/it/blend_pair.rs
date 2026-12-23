@@ -4,8 +4,9 @@ use craft_layers::ui::blend_pair::{BlendArrangement, BlendPair, BlendPairStyle, 
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::LayerPropertyEdit;
 use craft_layers::ui::tree::LayerTree as _;
-use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::runtime::env::Direction;
+use craft_ui::contract::{Change, Props as _, Show as _};
+use craft_ui::pickers::Select;
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
@@ -250,4 +251,34 @@ fn the_pairs_padding_and_gap_move_its_controls() {
     assert!((low.top() - mode.top() - 10.0).abs() < 1.0, "the padding moves the select down: {mode:?} then {low:?}");
     let (gap, wide) = (field.top() - mode.bottom(), lower.top() - low.bottom());
     assert!((wide - gap - 20.0).abs() < 1.0, "the gap between the two grows: {gap} then {wide}");
+}
+
+/// Opens the pair's mode list as tall as its modes.
+const EVERY_MODE: Change<Select<'static, String>> = Select::change("test.every-mode", |select, _| select.lists_every_option());
+
+/// How many mode names the pair's open list paints, with or without the change around the pair.
+fn listed_modes(changed: bool) -> usize {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(CELL);
+        let pair = |ui: &mut egui::Ui| drop(BlendPair::new(modes.clone(), "normal", START).name(OWNER).show(ui));
+        if changed {
+            with_env(ui, |scope| _ = scope.change(&EVERY_MODE), pair);
+        } else {
+            pair(ui);
+        }
+    });
+    fixture.window(vec2(500.0, 1400.0)).settle();
+    let name = BlendPairWords::default().blend_mode_of.fill(&[("owner", OWNER)]).to_string();
+    let select = fixture.by_label(&name).expect("the select is named after its owner");
+    fixture.click(&select);
+    fixture.settle();
+    fixture.texts().len()
+}
+
+/// `BlendPair` builds its select itself and has no option for the length of its list.
+#[trial]
+fn an_app_changes_an_option_of_the_select_a_blend_pair_builds() {
+    let (shared, changed) = (listed_modes(false), listed_modes(true));
+    assert!(changed > shared, "the list shows more of its modes: {changed} against {shared}");
 }

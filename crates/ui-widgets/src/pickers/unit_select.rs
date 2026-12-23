@@ -191,10 +191,10 @@ impl Component for UnitSelect<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let group = cx.label();
-        let mut number = self.number(group.clone(), shown_of(cx.value()), None);
-        let mut select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
-        let number = cx.child("number", &mut number, Proposal::Ideal);
-        let select = cx.child("unit", &mut select, Proposal::Ideal);
+        let number = self.number(group.clone(), shown_of(cx.value()), None);
+        let select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
+        let number = cx.built_child("number", number, Proposal::Ideal);
+        let select = cx.built_child("unit", select, Proposal::Ideal);
         Vec2::new(number_width(cx.resolved, cx.style, self.cell_number) + cx.gap() + select.x, number.y.max(select.y))
     }
 

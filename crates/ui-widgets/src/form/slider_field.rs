@@ -821,8 +821,8 @@ impl Component for SliderField<'_> {
         let shown = shown_of(cx.value());
         let name = parts_name(cx.label(), cx.field_label());
         let look = self.look();
-        let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
-        let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
+        let slider = cx.built_child("slider", look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
+        let field = cx.built_child("field", look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
         // The field is measured at its ideal under any proposal (a label after the control measures it at its least),
         // so every measure records the size `paint` gives it.
         self.field_size = field;
@@ -834,7 +834,7 @@ impl Component for SliderField<'_> {
                 // its least, so the slider ends inside its container instead of past its edge.
                 let caption = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.caption)).size().x;
                 let caption = (caption + cx.style.caption_pad).max(cx.style.caption_least);
-                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
+                let least_slider = cx.built_child("least", look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);
                 let ideal = slider.x.max(cx.style.width).max(least);
                 let width = match (cx.proposal, cx.room) {

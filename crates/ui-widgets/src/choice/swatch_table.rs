@@ -577,6 +577,7 @@ impl<'a> SwatchTable<'a> {
 
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
+        self = self.with_changes(ui);
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
         let cell_keys = self.cell_keys.take();
         let shape = if self.arrangement == SwatchArrangement::Honeycomb { SwatchShape::Hexagon } else { SwatchShape::Square };

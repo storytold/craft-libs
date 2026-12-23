@@ -180,7 +180,7 @@ impl Component for ThumbnailSlider<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let shown = cx.value().copied().map_or(Mixed::Mixed, Mixed::Same);
-        let track = cx.child("slider", &mut self.track(shown, cx.label()), cx.proposal);
+        let track = cx.built_child("slider", self.track(shown, cx.label()), cx.proposal);
         let (width, height) = match self.ends {
             Ends::Buttons => {
                 let button = cx.face(IconButton::new(IconId::new(SMALLER_ICON)));

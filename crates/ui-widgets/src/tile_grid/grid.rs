@@ -606,14 +606,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     }
 
     /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
-    /// pictures at, so a thumbnail is made at the size the cells show it.
+    /// pictures at, so a thumbnail is made at the size the cells show it. In a scope an app may change components in
+    /// (`Change`), ask the grid `with_changes(ui)`: as it is shown.
     pub fn cell_picture_side(&self, ui: &Ui) -> f32 {
         let style = self.sizes_in(ui);
         self.picture_side(&style, None, style.around.get(self.caption, self.detail_line))
     }
 
     /// The width the grid takes to show one column of its cards at their size, its padding included, from its style in the
-    /// env of `ui`: the least width of a pane that holds the grid, under which its cards shrink.
+    /// env of `ui`: the least width of a pane that holds the grid, under which its cards shrink. In a scope an app may
+    /// change components in (`Change`), ask the grid `with_changes(ui)`: as it is shown.
     pub fn column_width(&self, ui: &Ui) -> f32 {
         let env = crate::runtime::env::Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);

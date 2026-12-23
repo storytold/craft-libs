@@ -200,7 +200,7 @@ impl Component for DropVeil {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let held = drag::active::<OsFiles>(cx.ui.ctx()).is_some_and(|files| !files.files.is_empty());
         self.card = held.then(|| {
-            let size = cx.child("card", &mut StatusCard::new(cx.label()), Proposal::Width(rect.width()));
+            let size = cx.built_child("card", StatusCard::new(cx.label()), Proposal::Width(rect.width()));
             Rect::from_center_size(rect.center(), size)
         });
     }

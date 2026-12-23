@@ -295,9 +295,9 @@ impl Arranged {
 /// room for "+N more" in the last line, the draft's line counted.
 fn arrange(cx: &MeasureCx<'_, ChipField<'_>>, field: &ChipField<'_>, chips: &[String], room: Option<f32>) -> Arranged {
     let metrics = &cx.style.metrics;
-    let sizes: Vec<Vec2> = chips.iter().enumerate().map(|(at, chip)| cx.child(("chip", at), &mut field.face(chip), Proposal::Ideal)).collect();
+    let sizes: Vec<Vec2> = chips.iter().enumerate().map(|(at, chip)| cx.built_child(("chip", at), field.face(chip), Proposal::Ideal)).collect();
     let words = cx.words::<ChipWords>();
-    let button = |key: &'static str, text: String| cx.child(key, &mut Badge::new(text), Proposal::Ideal).x;
+    let button = |key: &'static str, text: String| cx.built_child(key, Badge::new(text), Proposal::Ideal).x;
     // The widest count names every chip, so the button keeps its width whatever it counts.
     let more = field.max_lines.map(|_| button("more", more_text(&words, chips.len(), &cx.format().integer(chips.len() as u64))));
     let clear = (field.clear_all && !chips.is_empty()).then(|| button("clear", words.clear_all.as_str().to_owned()));

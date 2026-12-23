@@ -188,8 +188,8 @@ impl Component for BlendPair {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
         let gap = cx.gap();
-        let least_select = cx.child("mode", &mut self.select(&blend, &reason), Proposal::Min);
-        let least_field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Min);
+        let least_select = cx.built_child("mode", self.select(&blend, &reason), Proposal::Min);
+        let least_field = cx.built_child("opacity", self.field(&opacity, &reason), Proposal::Min);
         self.least = [least_select.x, least_field.x];
         if cx.proposal == Proposal::Min {
             return match self.arrangement {
@@ -197,15 +197,14 @@ impl Component for BlendPair {
                 BlendArrangement::Inline => Vec2::new(least_select.x + gap + least_field.x, least_select.y.max(least_field.y)),
             };
         }
-        let field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Ideal);
+        let field = cx.built_child("opacity", self.field(&opacity, &reason), Proposal::Ideal);
         let select = {
-            let mut select = self.select(&blend, &reason);
             // Inline, the select takes its own width, not what the field leaves of the room.
             let room = match (self.arrangement, cx.room.filter(|room| room.is_finite())) {
                 (BlendArrangement::Stacked, Some(room)) => Proposal::Width(room),
                 _ => Proposal::Ideal,
             };
-            cx.child("mode", &mut select, room)
+            cx.built_child("mode", self.select(&blend, &reason), room)
         };
         self.sizes = [select, field];
         let natural = match self.arrangement {
