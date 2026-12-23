@@ -2,16 +2,20 @@
 //! shows the mark's opaque rects over the target's window. [`super::lift`] decides which mark shows, as on macOS, where the
 //! mark is in a window of egui's.
 //!
+//! The rects have one source in a frame: the target's window leaves them out while this window shows them
+//! ([`takes_lines`]). This one changes at once and the target's a few frames later, once the graphics card has drawn it, so
+//! two sources would show an old mark beside a new one.
+//!
 //! An egui window is no choice there. On Windows it is opaque where it paints nothing. On X11 whether it is see-through
-//! depends on the graphics driver. Cut to a shape, it shows a new mark's shape a frame or more before its paint on Windows, and
-//! the compositors that show XWayland windows whole ignore the shape.
+//! depends on the graphics driver. Cut to a shape, it shows a new mark's shape a frame or more before its paint on Windows,
+//! and the compositors that show XWayland windows whole ignore the shape.
 
 use super::host::WindowHost;
 use super::lift::{lifted_mark, mark_place};
 use super::shared;
 use super::shell::{SeeThrough, base_shell, see_through};
 use crate::runtime::drag;
-use crate::runtime::egui::pass;
+use crate::runtime::egui::{pass, repaint};
 use craft_window::system::{FilledRect, RectsWindow};
 use egui::{Color32, Context, Rect, ViewportId};
 
@@ -20,8 +24,8 @@ use egui::{Color32, Context, Rect, ViewportId};
 pub(super) struct MarkWindow {
     /// The window a drag moves, with the root frame it last showed in.
     moving: Option<(ViewportId, u64)>,
-    /// The opaque rects of the mark a window last painted, with that window and the root frame.
-    painted: Option<(ViewportId, u64, Vec<FilledRect>)>,
+    /// The opaque rects of the mark a target's window last left to this one, with that window and the root frame.
+    left: Option<(ViewportId, u64, Vec<FilledRect>)>,
     open: Option<Box<dyn RectsWindow>>,
     /// The drag, by the root frame it began in, for which the window system gave no window or failed it.
     refused: Option<u64>,
@@ -46,28 +50,41 @@ fn pixels_of(rect: Rect, pixels_per_point: f32) -> [i32; 4] {
     [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|at| (at * pixels_per_point).round() as i32)
 }
 
-/// The running window painted the mark of its drop target: `rects` are the opaque ones, in points, each over the ones before
-/// it.
-pub(crate) fn note_mark(ctx: &Context, rects: impl Iterator<Item = (Rect, Color32)>) {
-    if !is_used(ctx) {
-        return;
+/// While a drag moves a window: the root frame the drag began in, and the window, if any, whose mark this window shows in
+/// this frame. That is [`lifted_mark`]'s, while the window system serves the drag.
+fn shown_mark(ctx: &Context) -> Option<(u64, Option<ViewportId>)> {
+    let (frame, at_root) = (pass::root_frame_nr(ctx), pass::current_viewport(ctx) == ViewportId::ROOT);
+    // The root's pass ends last. In another window's the moved one may still be to come in this frame.
+    let shows = |shown: u64| shown == frame || (!at_root && shown + 1 == frame);
+    let (moving, _) = shared(ctx, |shared| shared.mark_window.moving).filter(|(_, shown)| shows(*shown))?;
+    let (drag, marked) = lifted_mark(ctx, moving)?;
+    let served = shared(ctx, |shared| shared.system.is_some() && shared.mark_window.refused != Some(drag));
+    Some((drag, marked.filter(|_| served)))
+}
+
+/// Takes over the opaque rects of the mark of the running window's drop target, in points, each over the ones before it.
+/// Returns whether this window shows them in this frame. Otherwise the running window paints them.
+pub(crate) fn takes_lines(ctx: &Context, rects: impl Iterator<Item = (Rect, Color32)>) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    if !is_used(ctx) || shown_mark(ctx).and_then(|(_, marked)| marked) != Some(viewport) {
+        return false;
     }
-    let (viewport, frame, scale) = (pass::current_viewport(ctx), pass::root_frame_nr(ctx), ctx.pixels_per_point());
+    let (frame, scale) = (pass::root_frame_nr(ctx), ctx.pixels_per_point());
     let rects = rects.map(|(rect, color)| FilledRect { rect: pixels_of(rect, scale), color: color.to_array() }).collect();
-    shared(ctx, |shared| shared.mark_window.painted = Some((viewport, frame, rects)));
+    shared(ctx, |shared| shared.mark_window.left = Some((viewport, frame, rects)));
+    true
 }
 
 /// Shows the mark of this frame, or none, and closes the window once no drag moves a window. It runs as the root's pass
 /// ends. Every other window's pass runs inside the root's, also one that paints in the move loop of Windows, so each frame
-/// comes here. The main window, which may hold the target, has painted its mark then, and a moved window that is gone since
+/// comes here. The main window, which may hold the target, has left its mark then, and a moved window that is gone since
 /// ends the mark as well.
 pub(super) fn settle(ctx: &Context) {
     if !is_used(ctx) || crate::runtime::measure::active(ctx) {
         return;
     }
     let frame = pass::root_frame_nr(ctx);
-    let moving = shared(ctx, |shared| shared.mark_window.moving).filter(|(_, shown)| *shown == frame);
-    let Some((drag, marked)) = moving.and_then(|(moving, _)| lifted_mark(ctx, moving)) else {
+    let Some((drag, marked)) = shown_mark(ctx) else {
         let closed = shared(ctx, |shared| shared.mark_window.open.take());
         drop(closed);
         return;
@@ -75,16 +92,13 @@ pub(super) fn settle(ctx: &Context) {
     let mark = marked.and_then(|target| {
         let place = mark_place(ctx, target)?;
         let (scale, _) = WindowHost::of(ctx).pixels_per_point_of(target)?;
-        let painted = shared(ctx, |shared| shared.mark_window.painted.clone());
-        let (_, _, rects) = painted.filter(|(window, painted, _)| (*window, *painted) == (target, frame))?;
+        let left = shared(ctx, |shared| shared.mark_window.left.clone());
+        let (_, _, rects) = left.filter(|(window, left, _)| (*window, *left) == (target, frame))?;
         let [left, top, right, bottom] = pixels_of(place.inner, scale);
         Some(([left, top], [right.abs_diff(left), bottom.abs_diff(top)], rects))
     });
-    let (open, refused, system) = shared(ctx, |shared| {
-        let state = &mut shared.mark_window;
-        (state.open.take(), state.refused == Some(drag), shared.system.clone())
-    });
-    if refused || (open.is_none() && mark.is_none()) {
+    let (open, system) = shared(ctx, |shared| (shared.mark_window.open.take(), shared.system.clone()));
+    if open.is_none() && mark.is_none() {
         return;
     }
     let window = open.or_else(|| system?.open_rects()).and_then(|mut window| {
@@ -94,6 +108,10 @@ pub(super) fn settle(ctx: &Context) {
         };
         served.then_some(window)
     });
+    if window.is_none() {
+        // The target's window left its lines out of this frame, and paints them in the next.
+        repaint::request_of(ctx, ViewportId::ROOT);
+    }
     shared(ctx, |shared| {
         if window.is_none() {
             shared.mark_window.refused = Some(drag);

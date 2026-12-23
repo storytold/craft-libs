@@ -677,7 +677,7 @@ pub(super) struct MarkOf {
 ///
 /// This window is as large as the target's, so it must show what lies behind it. Where that is not certain
 /// ([`SeeThrough`]) one window outside egui shows the mark's opaque lines, as the root's pass ends ([`mark_window`]), and the
-/// target's window paints the whole mark under it.
+/// target's window paints only the wash of a region under it.
 pub(crate) fn lift_drop_mark(ctx: &Context, moving: Id) {
     let moving = viewports::viewport_id(moving);
     if mark_window::is_used(ctx) {

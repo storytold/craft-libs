@@ -223,8 +223,7 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
 /// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
     if let Some((drag::Marked { mark, beside }, tokens)) = session.mark.as_ref().filter(|_| session.paints_mark) {
-        let rects = paint_mark(painter, tokens, *mark);
-        windows::note_mark(ctx, rects.halos.into_iter().chain(rects.bands));
+        paint_mark(painter, tokens, *mark);
         if let DragPreview::Named(name) = &session.preview {
             let record = RefCell::new(PaintRecord::default());
             let flag_mark = env.get::<crate::primitives::FlagMark>();
@@ -535,11 +534,14 @@ fn mark_rects(tokens: &UiTokens, mark: DropMark, ppp: f32) -> MarkRects {
     }
 }
 
-/// Paints the drop mark `mark` ([`mark_rects`]) and returns its rects.
-fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) -> MarkRects {
-    let rects = mark_rects(tokens, mark, painter.ctx().pixels_per_point());
-    for &(rect, color) in rects.wash.iter().chain(&rects.halos).chain(&rects.bands) {
+/// Paints the drop mark `mark` ([`mark_rects`]), without its opaque lines while a window above shows them
+/// ([`windows::takes_lines`]).
+fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
+    let ctx = painter.ctx();
+    let MarkRects { wash, halos, bands } = mark_rects(tokens, mark, ctx.pixels_per_point());
+    let lines = halos.into_iter().chain(bands);
+    let taken = windows::takes_lines(ctx, lines.clone());
+    for (rect, color) in wash.into_iter().chain(lines.filter(|_| !taken)) {
         painter.rect_filled(rect, CornerRadius::ZERO, color);
     }
-    rects
 }

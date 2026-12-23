@@ -565,8 +565,8 @@ fn place(rect: Rect, scale: f32) -> ([i32; 2], [u32; 2]) {
 }
 
 /// On Windows and X11 a window of the window system's, not one of egui's, shows the lines of the mark over the main window,
-/// on its pixels whatever the scale of the palette's display, and in the colours the main window paints the whole mark in
-/// under it. The palette paints none. The same window stays while the drag goes on: it shows nothing while no target takes
+/// on its pixels whatever the scale of the palette's display, and as the main window paints them while the app is away and
+/// that window is hidden. The main window paints only the wash under it, and the palette nothing of the mark. The same window stays while the drag goes on: it shows nothing while no target takes
 /// the palette, the app is away or the main window is minimized, and closes with the palette. Another palette beside it
 /// changes nothing. On Windows nothing touches the palette meanwhile: a change of its styles or of the focus ends the move
 /// loop of the system.
@@ -591,14 +591,14 @@ fn a_drop_mark_under_a_dragged_palette_shows_in_a_still_window_of_rects() {
         let [Some(mark)] = shown.as_slice() else { panic!("{os:?}: one window shows the mark: {shown:?}") };
         assert_eq!((mark.origin, mark.size), place(MAIN_AT, scale), "{os:?}: over the main window");
         let Some(DropMark::Region { area, .. }) = drag::mark(&dock.windows.ctx) else { panic!("the main window's group marks the region") };
-        let whole = |dock: &NativeDock| {
+        let own_lines = |dock: &NativeDock| {
             let root = rects(&dock.root_shapes);
-            // The mark is the last the main window paints: its wash, then its opaque lines.
+            // The mark is the last the main window paints: its wash, then any lines.
             let wash = root.iter().rposition(|(rect, _)| *rect == area)?;
             Some(root[wash + 1..].iter().map(|(rect, color)| (pixels(*rect, scale), color.to_array())).collect::<Vec<_>>())
         };
         let painted: Vec<_> = mark.rects.iter().map(|filled| (filled.rect, filled.color)).collect();
-        assert_eq!(whole(&dock).as_ref(), Some(&painted), "the lines the main window paints, in its order");
+        assert_eq!(own_lines(&dock), Some(vec![]), "{os:?}: the main window paints the wash alone");
         assert!(!painted.is_empty() && painted.iter().all(|(_, color)| color[3] == u8::MAX), "all opaque: {painted:?}");
 
         type Pause = (&'static str, fn(&mut NativeDock, &FakeSystem, (Os, f32), bool));
@@ -628,6 +628,9 @@ fn a_drop_mark_under_a_dragged_palette_shows_in_a_still_window_of_rects() {
             if what != "Ctrl" || os == Os::Windows {
                 assert_eq!(system.open_rects_windows(), [None], "{os:?}, {what}: the window stays and shows nothing");
             }
+            if what == "app away" {
+                assert_eq!(own_lines(&dock).as_ref(), Some(&painted), "{os:?}: the main window paints the same lines, in the same order");
+            }
             pause(&mut dock, &system, (os, palette_scale), false);
             for _ in 0..4 {
                 dock.frame(vec![]);
@@ -645,7 +648,7 @@ fn a_drop_mark_under_a_dragged_palette_shows_in_a_still_window_of_rects() {
             }
             dock.frame(vec![]);
             assert_eq!(system.open_rects_windows(), shown, "{os:?}: the mark stays in place as the palette moves");
-            assert!(whole(&dock).is_some() && !palette_copies(&dock));
+            assert!(own_lines(&dock) == Some(vec![]) && !palette_copies(&dock));
             assert!(os != Os::Windows || dock.sent.is_empty(), "nothing touches a window of the app: {:?}", dock.sent);
         }
 
@@ -712,6 +715,94 @@ fn the_window_of_rects_follows_the_drop_mark_to_another_palette() {
         dock.frame(vec![]);
         assert_eq!(system.open_rects_windows(), [None], "{os:?}: a palette that closes takes its mark with it");
         assert_eq!(system.rects_asked(), 1, "{os:?}: the same window");
+    }
+}
+
+/// Whether `shapes` hold the opaque lines of the mark of the region `area`.
+fn paints_lines(shapes: &[Shape], area: Rect) -> bool {
+    // The mark's wash with its first line after it: a palette may have a translucent background of that place too.
+    let thin = |rect: Rect| rect.width().min(rect.height()) < 12.0;
+    let marked = |[(wash, light), (line, solid)]: [(Rect, egui::Color32); 2]| wash == area && !light.is_opaque() && thin(line) && solid.is_opaque();
+    rects(shapes).array_windows().any(|pair| marked(*pair))
+}
+
+/// On Windows and X11 the lines of the mark have one source in every frame, the window of rects or the target's window, since
+/// the two reach the screen at different times and would show an old mark beside a new one. The mark goes from one target of
+/// the main window to another, to another palette, whichever pass runs first, and back. The app goes
+/// away and comes back, and last the system fails the window: the frame in which either happens may show no lines, and the
+/// next one does.
+#[trial]
+fn the_lines_of_a_drop_mark_have_one_source_in_every_frame() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Step {
+        Over(Pos2),
+        Away(bool),
+        Refused,
+    }
+    let main = Step::Over(OVER_GROUP);
+    let edge = Step::Over(Pos2::new(MAIN_AT.min.x + 40.0, OVER_GROUP.y));
+    let other = Step::Over(OTHER_AT.center());
+    let gap = Step::Over(Pos2::new(1200.0, 900.0));
+    let (away, back) = (Step::Away(true), Step::Away(false));
+    let steps = [edge, main, other, main, gap, other, gap, edge, away, back, other, away, main, back, other];
+    for (os, other_first, refused_over) in
+        [Os::Linux, Os::Windows].into_iter().flat_map(|os| [(os, false, main), (os, false, other), (os, true, main), (os, true, other)])
+    {
+        let system = Arc::new(FakeSystem::new());
+        let (mut dock, _) = dock_with_another(os, Arc::clone(&system), other_first);
+        drag_over_group(&mut dock, &system, os, 1.0);
+        let (mut at, mut hidden) = (OVER_GROUP, false);
+        let mut areas = Vec::new();
+        for step in steps.into_iter().chain([refused_over, Step::Refused, edge, other, main]) {
+            let mut events = Vec::new();
+            match step {
+                Step::Over(to) if os == Os::Windows => drag_on(&mut dock, &system, os, to - OVER_GROUP, 1.0),
+                Step::Over(to) => {
+                    events = vec![moved(ROW_AT + (to - at))];
+                    at = to;
+                }
+                Step::Away(away) => {
+                    system.set_app_active(Some(!away));
+                    hidden = away;
+                }
+                Step::Refused => {
+                    system.refuse_rects(true);
+                    hidden = true;
+                }
+            }
+            let mut missing = 0;
+            for frame in 0..5 {
+                dock.frame(std::mem::take(&mut events));
+                let shown = system.open_rects_windows();
+                let what = format!("{os:?}, other first {other_first}, {step:?}, frame {frame}");
+                let area = match drag::mark(&dock.windows.ctx) {
+                    Some(DropMark::Region { area, .. }) => area,
+                    None => {
+                        assert!(shown.iter().all(Option::is_none), "{what}: no mark shows: {shown:?}");
+                        continue;
+                    }
+                    mark => panic!("{what}: every target here marks a region: {mark:?}"),
+                };
+                areas.push(area);
+                let above: Vec<_> = shown.iter().flatten().filter(|shown| !shown.rects.is_empty()).collect();
+                for shown in &above {
+                    let bounds =
+                        shown.rects.iter().map(|filled| filled.rect).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+                    assert_eq!(bounds, Some(pixels(area, 1.0)), "{what}: the window shows the mark of this frame");
+                }
+                let own = dock.painted.iter().filter(|(_, shapes)| paints_lines(shapes, area)).count();
+                missing += usize::from(above.len() + own == 0);
+                assert!(above.len() + own <= 1, "{what}: {} windows of rects and {own} of the app show the lines", above.len());
+                if frame == 4 {
+                    assert_eq!((above.len(), own), if hidden { (0, 1) } else { (1, 0) }, "{what}: the source of the lines");
+                }
+            }
+            let allowed = usize::from(matches!(step, Step::Away(true) | Step::Refused));
+            assert!(missing <= allowed, "{os:?}, other first {other_first}, {step:?}: {missing} frames without lines");
+        }
+        areas.dedup();
+        assert!(areas.len() > steps.len() / 2, "the target changes: {areas:?}");
+        assert_eq!(system.rects_asked(), 1, "one window in the drag");
     }
 }
 
@@ -934,13 +1025,12 @@ fn every_frame_of_a_drag_shows_the_drop_mark_on_macos() {
                     painters = Vec::new();
                     continue;
                 };
-                // The mark's wash with its first line after it: a palette may have a translucent background of that place too.
-                let thin = |rect: Rect| rect.width().min(rect.height()) < 12.0;
-                let marked = |[(wash, light), (line, solid)]: [(Rect, egui::Color32); 2]| {
-                    wash == area && !light.is_opaque() && thin(line) && solid.is_opaque()
-                };
-                let shows = |shapes: &[Shape]| rects(shapes).array_windows().any(|pair| marked(*pair));
-                painters = dock.painted.iter().filter(|(_, shapes)| shows(shapes)).map(|(window, _)| is_lifted(&dock.windows.ctx, *window)).collect();
+                painters = dock
+                    .painted
+                    .iter()
+                    .filter(|(_, shapes)| paints_lines(shapes, area))
+                    .map(|(window, _)| is_lifted(&dock.windows.ctx, *window))
+                    .collect();
                 assert!(
                     (1..=2).contains(&painters.len()),
                     "{step:?}, other first {other_first}, frame {frame}: {} windows show the mark",
@@ -1025,11 +1115,13 @@ fn a_drop_mark_the_system_gives_no_window_for_shows_only_in_the_targets_window()
         dock.frame(vec![]);
         assert_eq!(system.open_rects_windows().len(), usize::from(opened), "{os:?}");
         system.refuse_rects(true);
-        for _ in 0..3 {
+        for frame in 0..3 {
             dock.frame(vec![]);
             assert_eq!(system.open_rects_windows(), [], "{os:?}: no window is left");
             let Some(DropMark::Region { area, .. }) = drag::mark(&dock.windows.ctx) else { panic!("the main window's group marks the region") };
-            assert!(rects(&dock.root_shapes).iter().any(|(rect, _)| *rect == area) && !palette_copies(&dock), "only the main window shows it");
+            // The main window left the lines to the window that fails in the first of these frames.
+            assert_eq!(paints_lines(&dock.root_shapes, area), !opened || frame > 0, "{os:?}, frame {frame}: the main window paints the whole mark");
+            assert!(!palette_copies(&dock), "the palette shows none");
         }
         assert_eq!(system.rects_asked(), 1, "{os:?}: one attempt in a drag");
         system.refuse_rects(false);
@@ -5245,7 +5337,7 @@ fn a_native_palette_that_opens_os_minimized_waits_for_normal_geometry() {
 }
 
 #[trial]
-fn a_float_going_native_ends_its_keyboard_gesture_before_single_float_resizes() {
+fn a_float_going_native_ends_its_keyboard_gesture_before_another_float_resizes() {
     use craft_ui::runtime::commands::{self, FireSource, WindowCommand};
     use craft_ui::testing::focus::{AccessActionKind, access_request};
 

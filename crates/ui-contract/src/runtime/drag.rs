@@ -1665,7 +1665,7 @@ pub(crate) struct Ghost {
     pub env: Option<Env>,
     /// What the target that would take a drop shows, and the tokens of the target's region.
     pub mark: Option<(Marked, Arc<UiTokens>)>,
-    /// Whether this window paints `mark`: not while a window above it shows the mark ([`windows::lift_drop_mark`]).
+    /// Whether this window paints `mark`: not while a window above it shows the whole mark ([`windows::mark_is_lifted`]).
     pub paints_mark: bool,
     /// A drop here would be taken: the verdict the cursor shows, which the item ghost's mark shows too.
     pub would_take: bool,
@@ -1673,8 +1673,9 @@ pub(crate) struct Ghost {
 
 /// The running session's ghost data for the running viewport. The window the session moves lies over the mark of a
 /// target in another window, so a window above both shows the mark, which stays in place while the drag goes on
-/// ([`windows::lift_drop_mark`]). The target's own window paints it until that one is on the screen, and throughout where
-/// that one shows only the mark's opaque lines ([`windows::mark_is_lifted`]).
+/// ([`windows::lift_drop_mark`]). The target's own window paints it until that one is on the screen
+/// ([`windows::mark_is_lifted`]). Where that one shows only the mark's opaque lines, the target's paints the rest
+/// ([`windows::takes_lines`]).
 pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
     if delivering(ctx) {
         return None;

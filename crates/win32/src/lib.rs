@@ -1,8 +1,8 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
 //! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
-//! (the `display` module), a window for a picture above the others, the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`), the
-//! owner and access list of files (`security`), and the text caret's blink time. Windows only; the crate is empty
-//! elsewhere.
+//! (the `display` module), opening a window for a picture above the others, the pointer message hooks and pen flags for
+//! pen tablet input (`pointer_hooks`), the owner and access list of files (`security`), and the text caret's blink time.
+//! Windows only; the crate is empty elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -70,6 +70,7 @@ pub fn picture_window() -> w::SysResult<w::HWND> {
 
 /// The red, green and blue the screen shows at the physical point `at`, for a test of what a window looks like. `None` off the
 /// screen.
+#[cfg(feature = "testing")]
 pub fn screen_color(at: w::POINT) -> Option<[u8; 3]> {
     use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetDC, GetPixel, ReleaseDC};
     // SAFETY: a null window asks for the screen's device context, which is released right after the read and used nowhere

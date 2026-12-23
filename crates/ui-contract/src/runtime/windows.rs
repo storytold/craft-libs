@@ -52,7 +52,7 @@ pub(crate) use lift::{
     LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_drop_mark, lift_layer, lifted_input, mark_is_lifted,
     shows_mark, shows_mark_of,
 };
-pub(crate) use mark_window::note_mark;
+pub(crate) use mark_window::takes_lines;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;

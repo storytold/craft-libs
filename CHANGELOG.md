@@ -10,15 +10,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   window above the panel, which stays over the target's window however the panel moves. Before, the panel painted a copy
   of the mark, which slid along with the panel between its frames.
 - On macOS that window is transparent and shows the whole mark. On Windows and X11 (XWayland included) the window system
-  fills a window outside egui with the mark's opaque lines, and the target's window paints the whole mark, a region's wash
-  included, under the panel. If the system does not give the window, only the target's window shows the mark. On Wayland a
-  floating panel is part of the main window, so no window opens.
+  fills a window outside egui with the mark's opaque lines, and the target's window paints only a region's wash, under the
+  panel. If the system does not give the window, the target's window paints the whole mark. On Wayland a floating panel is
+  part of the main window, so no window opens.
 - The window opens with the first mark and closes when the drag ends. It shows nothing while the drag is over no target. A
   drag over targets in several windows opens one for each on macOS, and moves the one on Windows and X11.
 - `craft_window::system::WindowSystem::open_rects` opens a `RectsWindow`, a window of filled rects above the others, on
   Windows and X11. An implementation of the trait that leaves it out gets the running platform's window, so one for tests
   overrides it. `FakeSystem` tells what its windows show, and `NoWindows` opens none.
-- `craft_win32::picture_window` opens the Windows window, and `screen_color` reads a pixel of the screen for its test.
+- `craft_win32::picture_window` opens the Windows window, and its `testing` feature adds
+  `screen_color`, which reads a pixel of the screen.
 - `craft_ui_test_kit::windows::Windows::child_info_of` gives one child window facts of its own.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
