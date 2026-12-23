@@ -199,7 +199,8 @@ fn failed(error: impl std::fmt::Display) -> ReadError {
     ReadError::Failed(error.to_string())
 }
 
-fn connect_display(end: Instant) -> Result<Option<Connection>, ReadError> {
+/// A connection of its own to `WAYLAND_DISPLAY`; `None` when that names no compositor that answers by `end`.
+pub(super) fn connect_display(end: Instant) -> Result<Option<Connection>, ReadError> {
     let Some(display) = std::env::var_os("WAYLAND_DISPLAY") else { return Ok(None) };
     let mut path = PathBuf::from(display);
     if !path.is_absolute() {

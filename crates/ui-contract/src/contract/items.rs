@@ -30,7 +30,11 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         menu_open: false,
         view: egui::Rect::EVERYTHING,
     };
-    let installed = Env::install_for(ui, Env::of(ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))));
+    let env = Env::of(ui).derive_local(|scoped| {
+        scoped.item_facts = Some(Arc::new(facts));
+        scoped.sweep_group = None;
+    });
+    let installed = Env::install_for(ui, env);
     let shown = body(ui, id);
     Env::restore(ui.ctx(), installed);
     shown

@@ -10,13 +10,14 @@ mod kind_button;
 pub(crate) mod stories;
 mod switch;
 
-use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed, SelectionChange};
 use craft_theme::{ControlSize, LabelColor, Mode};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout_components::Row;
+use craft_ui::layout::{GridFit, empty_cell};
+use craft_ui::layout_components::{Grid, Row};
 use craft_ui::list::{ListWords, label_color_label};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
@@ -504,7 +505,8 @@ pub struct LayerFilter {
     pub by: FilterBy,
     /// Kind: the kinds toggled on, in the order they were toggled.
     pub kinds: Vec<FilterKind>,
-    /// Name: the text as typed; matched trimmed and ignoring case.
+    /// Name: the text as typed, matched ignoring case; spaces around it count, and only spaces filter nothing. Objects
+    /// matches it trimmed.
     pub name: String,
     /// Effect: the effect kind; Bevel & Emboss at first.
     pub effect: EffectKind,
@@ -577,13 +579,13 @@ impl LayerFilter {
 
     /// Whether a layer is listed under this filter, from its row alone: always when the filter
     /// isn't [`active`](Self::active). Kind: its [`LayerKind::filter_kind`] is one of `kinds` (a
-    /// group matches none). Name: `info.name` lowercased contains the trimmed `name` lowercased.
+    /// group matches none). Name: `info.name` lowercased contains `name` lowercased, spaces around it included.
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
     /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Library, Out of Date
     /// and Missing list none here). Selected, Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
-    /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
+    /// group takes every row while nothing is ticked in it) and the trimmed name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
         // pc: crates/ui-egui/src/panels/layer_filter_ui.rs `Filter::shows`.
         if !self.active() {
@@ -591,7 +593,7 @@ impl LayerFilter {
         }
         match self.by {
             FilterBy::Kind => info.kind.filter_kind().is_some_and(|kind| self.kinds.contains(&kind)),
-            FilterBy::Name => info.name.to_lowercase().contains(&self.name.trim().to_lowercase()),
+            FilterBy::Name => info.name.to_lowercase().contains(&self.name.to_lowercase()),
             FilterBy::Effect => info.effect_kinds.contains(&self.effect),
             FilterBy::Mode => info.blend_key == self.mode,
             FilterBy::Attribute => self.attribute.shows(info),
@@ -836,8 +838,10 @@ craft_ui::words! {
 /// - **Objects**: a search field and a Filter button whose popover ticks object kinds and row states;
 ///   Clear All unticks both. The type select shows only when more than one type is offered.
 /// - **Switch** (when the host gives one, [`switch`](Self::switch)): a small vertical pill after the
-///   controls; the knob is up while filtering is on, in the bad status colour (adjusted where needed to
-///   contrast with the track) once the filter has a criterion ([`LayerFilter::active`]), in the normal ink while it has none, and down while off.
+///   controls, at the same place for every type but Objects: the controls take the room of Kind's five
+///   buttons, which Selected, Artboard and Group leave empty. The knob is up while filtering is on, in the
+///   bad status colour (adjusted where needed to contrast with the track) once the filter has a criterion
+///   ([`LayerFilter::active`]), in the normal ink while it has none, and down while off.
 ///   A mixed binding rests the knob halfway in the normal ink and keeps the controls live; a click
 ///   turns it on. While off the toggles are drawn unpressed and every control is disabled; the
 ///   criteria stay, and [`focus_name`](Self::focus_name) does nothing.
@@ -1005,8 +1009,10 @@ impl<'a> LayerFilterBar<'a> {
             }
             // Controls follow the type picked before this pass; a find shows the Name field at once.
             let shown = if focus_name { next.by } else { current.by };
-            match shown {
-                _ if !known => {}
+            // With a switch the controls stand in a cell as wide as Kind's buttons, so it keeps its place whatever the
+            // type shows. Objects has its own layout: a search field that may fill the bar, and a button.
+            let slot = switch.is_some() && shown != FilterBy::Objects;
+            let mut controls = |ui: &mut Ui, cx: &mut BodyCx<'_>| match shown {
                 FilterBy::Kind => {
                     let kinds = [
                         (FilterKind::Pixel, "image", &words.pixel),
@@ -1024,7 +1030,7 @@ impl<'a> LayerFilterBar<'a> {
                     if focus_name || select_name {
                         field = field.select_on_focus();
                     }
-                    let typed = field.show(ui);
+                    let typed = filling(field, slot).show(ui);
                     if let Some(text) = typed.value() {
                         next.name.clone_from(text);
                     }
@@ -1036,15 +1042,19 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Effect => {
                     let effects: Vec<Entry<EffectKind>> =
                         EffectKind::ALL.into_iter().map(|kind| Entry::new(kind, kind.label(&words).clone())).collect();
-                    let picked =
-                        Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects).tab_moves_on().enabled(live).show(ui);
+                    let picked = filling(Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects), slot)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(effect) = picked.value() {
                         next.effect = *effect;
                     }
                 }
                 FilterBy::Mode => {
-                    let picked =
-                        Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes).tab_moves_on().enabled(live).show(ui);
+                    let picked = filling(Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes), slot)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(mode) = picked.value() {
                         next.mode.clone_from(mode);
                     }
@@ -1052,7 +1062,7 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Attribute => {
                     let attributes: Vec<Entry<LayerAttribute>> =
                         LayerAttribute::ALL.into_iter().map(|attribute| Entry::new(attribute, attribute.label(&words).clone())).collect();
-                    let picked = Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes)
+                    let picked = filling(Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes), slot)
                         .tab_moves_on()
                         .enabled(live)
                         .show(ui);
@@ -1066,7 +1076,10 @@ impl<'a> LayerFilterBar<'a> {
                         .chain(LabelColor::ALL.into_iter().map(Some))
                         .map(|color| Entry::new(color, label_color_label(color, &list_words)))
                         .collect();
-                    let picked = Select::new(words.filter_color.clone(), Bind::given(current.color), &colors).tab_moves_on().enabled(live).show(ui);
+                    let picked = filling(Select::new(words.filter_color.clone(), Bind::given(current.color), &colors), slot)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(color) = picked.value() {
                         next.color = *color;
                     }
@@ -1082,7 +1095,7 @@ impl<'a> LayerFilterBar<'a> {
                     toggles(ui, &kinds, smart_salt, &mut next.smart, live);
                 }
                 // Selected lists the selection; the selected layers pick the artboards; Group lists every group.
-                FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => {}
+                FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => empty_cell(ui),
                 FilterBy::Objects => {
                     let mut field = TextField::search(words.search_layers.clone(), Bind::given(current.name.clone()))
                         .placeholder(words.search_all.clone())
@@ -1128,6 +1141,11 @@ impl<'a> LayerFilterBar<'a> {
                     });
                     cx.memory::<FilterPopup>().open = open;
                 }
+            };
+            if known && slot {
+                Grid::new(&CONTROLS_SLOT).fit(GridFit::Fixed).show(ui, |ui, cx| controls(ui, cx));
+            } else if known {
+                controls(ui, cx);
             }
             if let Some(on) = switch.as_mut() {
                 let armed = if enabled && live { next.active() } else { current.active() };
@@ -1167,6 +1185,14 @@ impl<'a> LayerFilterBar<'a> {
         });
         LayerFilterOutput { response: row.output, search_focused: enabled && search_focused, changed: edit.is_some(), edit, switched }
     }
+}
+
+/// The room beside the switch for a type's controls: Kind's touching buttons, as many as Smart Object's.
+const CONTROLS_SLOT: [ColumnWidth; 1] = [ColumnWidth::Fixed(kind_button::SLOT_SIZE.x * FilterKind::ALL.len() as f32)];
+
+/// `control` as wide as the room it is given when it stands in the slot beside the switch, else at its own width.
+fn filling<C: craft_ui::contract::Props>(control: C, slot: bool) -> C {
+    if slot { control.sizing(Sizing::FillWidth) } else { control }
 }
 
 fn type_label(by: FilterBy, words: &LayerFilterWords) -> &Label {

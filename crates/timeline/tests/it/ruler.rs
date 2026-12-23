@@ -16,7 +16,7 @@ use craft_timeline::ui::{
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
-use craft_ui::runtime::env::with_env;
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
@@ -416,6 +416,31 @@ fn escape_during_a_scrub_gives_back_the_time_it_began_at() {
     assert_eq!(ruler.playhead(), began, "Escape gave back the time the scrub began at");
     ruler.fixture.release_at(from + vec2(100.0, 0.0));
     assert_eq!(ruler.playhead(), began, "the release after Escape scrubs nothing");
+}
+
+/// Time runs left to right on the ruler in either direction of the interface, so Right Arrow steps the playhead to a
+/// later frame and Left Arrow to an earlier one, five frames with Shift.
+#[trial]
+fn the_arrow_keys_step_the_playhead_along_the_ruler_in_either_direction() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut ruler = ruler_with(Setup::default());
+        ruler.fixture.direction(direction).settle();
+        // A click focuses the ruler and puts the playhead under the pointer.
+        let clicked = ruler.at(secs(5.0), ruler.rect().height() / 4.0);
+        ruler.fixture.click_at(clicked).settle();
+        let from = FrameRate::FPS_30.frame_at(ruler.playhead());
+        assert!(from > 5, "{direction:?}: the click moved the playhead: frame {from}");
+        for (key, mods, frames) in [
+            (Key::ArrowRight, Modifiers::NONE, 1),
+            (Key::ArrowLeft, Modifiers::NONE, 0),
+            (Key::ArrowLeft, Modifiers::SHIFT, -5),
+            (Key::ArrowRight, Modifiers::SHIFT, 0),
+        ] {
+            ruler.fixture.key(key, mods).settle();
+            let at = FrameRate::FPS_30.frame_at(ruler.playhead());
+            assert_eq!(at - from, frames, "{direction:?}: {key:?} with {mods:?} steps along the time axis");
+        }
+    }
 }
 
 /// With Snap on, a scrub ends on a target it comes near, and moves freely where none is near, even with the
