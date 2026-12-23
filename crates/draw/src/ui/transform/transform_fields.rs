@@ -187,7 +187,8 @@ pub struct TransformFieldsOutput {
     /// The edits of the row, in order: every field's value after the box maths, one gesture per field gesture. A
     /// binding that writes through has them already; a given one applies them.
     pub events: EditEvents<TransformRow>,
-    /// The unit picked from the W and H menu this pass; the host keeps it with its settings.
+    /// The unit picked from the W and H menu this pass; the host keeps it with its settings. With
+    /// `TransformFields::length_units` set, W and H picks are [`length_unit_picked`](Self::length_unit_picked) instead.
     pub unit_picked: Option<UnitKind>,
     /// The unit picked this pass from the menu of one length field (see `TransformFields::length_units`), and the
     /// field: X, Y, W or H. The host keeps it and shows the field in it from the next pass on.
@@ -236,8 +237,8 @@ impl Outcome for TransformFieldsOutput {
 ///   the whole row, the V skew included.
 /// - **W and H unit.** With [`size_units`](Self::size_units), a secondary click, the Menu key or Shift+F10 on W or H
 ///   opens a menu of the units; a pick is [`TransformFieldsOutput::unit_picked`]. With
-///   [`length_units`](Self::length_units), X, Y, W and H each open the menu for their own unit; a pick is
-///   [`TransformFieldsOutput::length_unit_picked`].
+///   [`length_units`](Self::length_units), X, Y, W and H each open the menu for their own unit, in place of that menu
+///   when both are set; a pick, on W and H too, is [`TransformFieldsOutput::length_unit_picked`].
 /// - **Panel form** (the default): two field columns that fill the width, the link's column between them: W, the
 ///   link and H on one row, X and Y on the next, the angle, then the H and V skews; the compact reference point, when
 ///   shown, leads the first row. [`groups`](Self::groups) leaves out the rows of hidden groups. With
@@ -382,7 +383,7 @@ impl<'a> TransformFields<'a> {
         self
     }
 
-    /// The units of the W and H menu, the current one checked.
+    /// The units of the W and H menu, the current one checked. An empty list opens no menu, not even the edit menu.
     pub fn size_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
         self.size_units = Some(units);
         self
@@ -399,7 +400,8 @@ impl<'a> TransformFields<'a> {
     }
 
     /// The document's resolution, which a length typed in another unit converts through. Without it the resolution is
-    /// the one the X ruler's unit implies, and 72 for a ruler in pixels.
+    /// the one the X ruler's unit implies, and 72 for a ruler in pixels. A value that is not finite or not above 0
+    /// counts as no call; one below 1 converts as 1, as in [`UnitKind::to_pixels`].
     pub fn pixels_per_inch(mut self, resolution: f64) -> Self {
         self.pixels_per_inch = Some(resolution).filter(|v| v.is_finite() && *v > 0.0);
         self

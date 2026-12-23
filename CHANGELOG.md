@@ -328,8 +328,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `TransformFields::length_units` gives X, Y, W and H each a units menu on a right click, the Menu key or Shift+F10; the
   pick and its field come back in `TransformFieldsOutput::length_unit_picked`. An empty list opens no menu, not even the
-  edit menu, for fields that only read for now. Without it `size_units` and `unit_picked` work as before; with both set
-  it replaces the W and H menu of `size_units`, and `unit_picked` reports no W or H pick.
+  edit menu, for fields that only read for now. Without it `size_units` and `unit_picked` work as before, except that an
+  empty `size_units` list now opens no menu either; with both set it replaces the W and H menu of `size_units`, and
+  `unit_picked` reports no W or H pick.
 - `TransformFields::pixels_per_inch` sets the resolution a length typed in another unit converts through. Without it the
   X ruler's unit still implies it, which is 72 for a ruler in pixels.
 
