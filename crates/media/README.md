@@ -501,8 +501,9 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
 - **Limits:** indexing stops with `Error::TooLarge` past 2²⁶ frames in the file, past one frame
   per file byte (each frame counts its stored size, and at least one byte), or past 2¹⁶
   TrackEntries. `index_span` applies the frame limits to each call, so a caller that keeps the
-  tables of many spans limits their total itself. Level-1 elements read at most the file's length
-  in all, so SeekHead entries that point into one another are skipped with a warning.
+  tables of many spans limits their total itself, counting a table per track and span besides the
+  samples. Level-1 elements read at most the file's length in all, so SeekHead entries that point
+  into one another are skipped with a warning.
 - **Seeking** (`Demuxer::seek(track, time_ns)`): uses the sample index when present, otherwise Cues
   (refined by scanning the cued cluster for the exact keyframe), otherwise builds the index by
   scanning all clusters. `Demuxer::keyframe_index(track)` returns the keyframe list.
