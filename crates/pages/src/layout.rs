@@ -107,8 +107,9 @@ pub struct LayoutOptions {
     pub min_columns: usize,
     /// Right-to-left reading order. [`PageDisplay::Columns`]: rows run right to left (the first
     /// page in the right-hand slot, and a short last row sits under it). [`PageDisplay::TwoUp`]:
-    /// the earlier page of each spread sits on the right, and a page left alone (the cover, or the
-    /// last page of an odd count) keeps the right slot.
+    /// the mirror image of left to right: the earlier page of each spread sits on the right, the
+    /// cover sits alone left of the centre line, and a page left alone at the end (or the only
+    /// page) is centred, as it is left to right.
     pub rtl: bool,
 }
 
@@ -164,8 +165,9 @@ pub struct PagedLayout {
 ///   from `margin` at the top.
 /// - [`PageDisplay::TwoUp`]: pages in pairs, each pair centred and a shorter page centred vertically
 ///   on the taller one; with a cover the first
-///   page sits alone right of the centre line. With [`rtl`](LayoutOptions::rtl) the earlier page of
-///   a pair sits on the right, and a page alone keeps the right slot.
+///   page sits alone right of the centre line, and a page alone at the end is centred. With
+///   [`rtl`](LayoutOptions::rtl) the rows are the mirror image: the earlier page of a pair sits on
+///   the right and the cover alone left of the centre line; a page alone at the end stays centred.
 /// - [`PageDisplay::Columns`]: rows of as many slots as fit (`(width - gap) / (slot + gap)`,
 ///   at least `min_columns`, at most the page count), each slot as wide as the widest page plus
 ///   the markup area; a narrower page is centred in its slot, keeping its markup area beside it.
@@ -212,10 +214,14 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
             content_w = (rows.iter().map(|r| row_width(r)).fold(0.0, f64::max) + 2.0 * spacing.side).max(vw);
             for (index, row) in rows.into_iter().enumerate() {
                 let row_h = row.iter().map(|s| s.height).fold(0.0, f64::max);
-                let mut x = if (options.cover && index == 0) || (options.rtl && row.len() == 1) {
-                    // A page alone keeps the right slot: the cover convention, and in
-                    // right-to-left order the earlier page of its would-be pair.
-                    (content_w / 2.0 + gap / 2.0).max(spacing.side)
+                let mut x = if options.cover && index == 0 {
+                    // The cover sits alone in the slot the second page of a spread takes: right of
+                    // the centre line, or left of it in right-to-left order.
+                    if options.rtl {
+                        (content_w / 2.0 - gap / 2.0 - row_width(row)).max(spacing.side)
+                    } else {
+                        (content_w / 2.0 + gap / 2.0).max(spacing.side)
+                    }
                 } else {
                     ((content_w - row_width(row)) / 2.0).max(spacing.side)
                 };

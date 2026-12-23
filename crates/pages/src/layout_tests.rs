@@ -173,21 +173,19 @@ fn two_up_rtl_puts_the_earlier_page_on_the_right() {
     assert_eq!(right_to_left.rects[0].x0, right_to_left.rects[1].x1 + SPACING.gap, "one gap between the pair");
     // A shorter page is still centred vertically on the taller one.
     assert_eq!(right_to_left.rects[0].y0, right_to_left.rects[1].y0, "same height, same top");
-    // The last page, alone, keeps the right slot in right-to-left order.
-    assert!(right_to_left.rects[4].x0 > left_to_right.rects[4].x0, "the lone page moves right");
-    assert!(right_to_left.rects[4].x1 <= left_to_right.rects[3].x1 + 1e-6, "and stays inside the spread's room");
+    // The last page, alone, is centred in both orders, as the mirror image of a centred page is itself.
+    assert_eq!(right_to_left.rects[4], left_to_right.rects[4], "the lone page stays centred");
 
-    // Left-to-right is untouched: page 0 left of page 1, the lone page centred.
+    // Left-to-right is untouched: page 0 left of page 1.
     assert!(left_to_right.rects[0].x0 < left_to_right.rects[1].x0, "page 0 left of page 1");
-    assert!(left_to_right.rects[4].x0 < right_to_left.rects[4].x0, "the lone page is centred left-to-right");
 }
 
 #[trial]
 fn two_up_rtl_keeps_the_cover_on_its_own() {
     let options = LayoutOptions { display: PageDisplay::TwoUp, cover: true, rtl: true, continuous: false, ..LayoutOptions::ACROBAT };
     let laid = place_pages(&[LETTER; 5], 0.5, viewport(), &options, &SPACING);
-    // The cover sits alone right of the centre line, as left-to-right does.
-    assert!(laid.rects[0].x0 >= 500.0, "cover right of the centre line");
+    // The cover sits alone left of the centre line, the mirror of left-to-right's right slot.
+    assert!(laid.rects[0].x1 <= 500.0, "cover left of the centre line");
     // The first spread is (1, 2) with page 1 on the right, on one row.
     assert_eq!(laid.rects[1].y0, laid.rects[2].y0, "the first spread shares a row");
     assert!(laid.rects[1].x0 > laid.rects[2].x0, "page 1 right of page 2");
@@ -195,6 +193,38 @@ fn two_up_rtl_keeps_the_cover_on_its_own() {
     // Rows group as left-to-right does: the right-to-left order changes slots, not spreads.
     assert_eq!(shown_row(5, 1, &options), 1..3);
     assert_eq!(shown_row(5, 3, &options), 3..5);
+}
+
+#[trial]
+fn two_up_rtl_mirrors_left_to_right_and_stays_inside_the_content() {
+    // A wide odd last page, and zooms far past the viewport where a row is wider than it.
+    let wide_last = [LETTER, LETTER, Size::new(1400.0, 600.0)];
+    let cases: [(&[Size], f64, bool); 7] = [
+        (&[LETTER], 6.0, false),
+        (&wide_last, 6.0, false),
+        (&wide_last, 6.0, true),
+        (&wide_last, 0.5, false),
+        (&wide_last, 0.5, true),
+        (&[LETTER; 5], 0.5, true),
+        (&[LETTER; 4], 0.5, true),
+    ];
+    for (sizes, scale, cover) in cases {
+        let ltr = LayoutOptions { display: PageDisplay::TwoUp, cover, ..LayoutOptions::ACROBAT };
+        let rtl = LayoutOptions { rtl: true, ..ltr };
+        let left_to_right = place_pages(sizes, scale, viewport(), &ltr, &SPACING);
+        let right_to_left = place_pages(sizes, scale, viewport(), &rtl, &SPACING);
+        let width = right_to_left.size.width;
+        assert_eq!(right_to_left.size, left_to_right.size, "{} pages at {scale}, cover {cover}: same content", sizes.len());
+        for (page, (r, l)) in right_to_left.rects.iter().zip(&left_to_right.rects).enumerate() {
+            assert!(r.x0 >= 0.0 && r.x1 <= width + 1e-6, "page {page} of {} at {scale}, cover {cover}: {r:?} inside 0..{width}", sizes.len());
+            // The mirror image about the content's centre line, on the same row.
+            assert!(
+                (r.x0 - (width - l.x1)).abs() < 1e-6 && (r.x1 - (width - l.x0)).abs() < 1e-6,
+                "page {page} at {scale}, cover {cover}: {r:?} mirrors {l:?}"
+            );
+            assert_eq!((r.y0, r.y1), (l.y0, l.y1), "page {page} keeps its row");
+        }
+    }
 }
 
 // Every zoom the view offers lays out as shown: 6400 % is not cut to a smaller scale.

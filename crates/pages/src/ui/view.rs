@@ -90,10 +90,11 @@ pub struct PageViewState {
     pub continuous: bool,
     /// Two-page spreads start with the first page alone.
     pub cover: bool,
-    /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads place the earlier
-    /// page of each pair on the right, and a page left alone keeps the right slot, as the cover
-    /// does (PdfCraft's #2339). The view lays out with this value, not the `rtl` of the options
-    /// it is given, as it does for `display`, `cover` and `continuous`.
+    /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads are the mirror image
+    /// of left to right, the earlier page of each pair on the right and the cover alone left of the
+    /// centre line, while a page alone at the end stays centred (PdfCraft's #2339). The view lays
+    /// out with this value, not the `rtl` of the options it is given, as it does for `display`,
+    /// `cover` and `continuous`.
     pub rtl: bool,
     /// Separate pages with a gap and shadow; off joins adjacent page edges.
     pub page_gaps: bool,
