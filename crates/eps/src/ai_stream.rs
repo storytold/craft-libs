@@ -24,8 +24,8 @@ use std::fmt;
 use std::io::{self, BufRead, Read};
 
 use crate::ai_lex::{
-    self, AfterEndData, AtSizedEnd, DOCUMENT, END_DATA, NOTES, OPERAND_LINE, PLACE, PREVIEW, RELATIVE, after_end_data, alpha_bytes, at_sized_end,
-    counted, data_count, find, hex_decode, hidden_after, is_delim, is_eol, is_space, number, previous_line, samples_window, sized_end,
+    self, AfterEndData, AtSizedEnd, DOCUMENT, END_DATA, OPERAND_LINE, PREVIEW, after_end_data, alpha_bytes, at_sized_end, counted, data_count, find,
+    hex_decode, hidden_after, hidden_marker, is_delim, is_eol, is_space, number, previous_line, samples_window, sized_end, without_marker_prefix,
 };
 
 /// The most bytes one token may take by default: 1 GiB, or 256 MiB where `usize` is 32 bits.
@@ -481,9 +481,9 @@ impl<R: Read> Lexer<R> {
         if start {
             return Ok(Step::Token(Token { tok: Tok::Comment(text.to_vec()), hidden: false }));
         }
-        // A hidden placed file's markers, a hidden path's note, and a line of hex digits (a hidden
-        // blend's record).
-        if prefixed && PLACE.iter().chain(&NOTES).chain(&RELATIVE).any(|m| line.starts_with(m)) {
+        // A hidden placed file's or image's markers, a hidden path's note, and a line of hex digits
+        // (a hidden blend's record).
+        if prefixed && hidden_marker(line) {
             return Ok(Step::Token(Token { tok: Tok::Comment(text.to_vec()), hidden: true }));
         }
         let digits = text.trim_ascii_end();
@@ -678,7 +678,7 @@ impl<R: Read> Lexer<R> {
         }
         let mut skip = self.scan_until(from, |b| !is_space(b))? - from;
         let at = from + skip;
-        let hidden = loop {
+        let hidden_xi = loop {
             let region = self.held(at, self.visible_end().min(at + 4));
             if region.starts_with(b"XI") {
                 break false;
@@ -691,8 +691,9 @@ impl<R: Read> Lexer<R> {
             }
             self.fill_to(at + region.len() + 1)?;
         };
-        // A hidden object's section is on `%_` lines up to its samples.
-        if hidden {
+        // A hidden object's section is on `%_` lines, except that `XI` and the `%%EndData` after the
+        // samples can be without the `%_`.
+        if hidden_xi {
             skip += 2;
         }
         let mut data = from + skip + 2;
@@ -707,9 +708,12 @@ impl<R: Read> Lexer<R> {
         self.fill_to(from.saturating_add(n))?;
         let declared = from.saturating_add(n).min(self.end()).max(data);
         // The alpha channel the line before gives the image follows the counted samples.
-        let line_start = if line_start >= 2 && self.held(line_start - 2, line_start) == b"%_" { line_start - 2 } else { line_start };
+        let hidden_line = line_start >= 2 && self.held(line_start - 2, line_start) == b"%_";
+        let line_start = if hidden_line { line_start - 2 } else { line_start };
+        let hidden = hidden_xi || hidden_line;
         let operands = line_start.checked_sub(self.base).and_then(|at| previous_line(self.bytes(), at)).unwrap_or_default();
-        let (start, stop) = samples_window(declared, n, alpha_bytes(operands), data);
+        let alpha = alpha_bytes(operands);
+        let (start, stop) = samples_window(declared, n, alpha, data);
         // Try the size first if its marker can fit within the token's limit. Otherwise, try the
         // count first to avoid reading to the limit if its window has a marker. Report an error
         // from the size probe only if the count finds no marker; the reader's error otherwise waits
@@ -741,8 +745,8 @@ impl<R: Read> Lexer<R> {
             },
         };
         self.pos = end;
-        let samples = self.held(data, end);
-        let samples = if hidden { samples.strip_suffix(b"%_").unwrap_or(samples) } else { samples };
+        let uncounted = end.saturating_sub(declared.saturating_add(alpha));
+        let samples = without_marker_prefix(self.held(data, end), hidden, uncounted);
         Ok(Some(Token { tok: Tok::Data(samples.to_vec()), hidden: false }))
     }
 

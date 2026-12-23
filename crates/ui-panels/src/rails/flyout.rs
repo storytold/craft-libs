@@ -10,10 +10,10 @@ use crate::contract::{
 };
 use crate::display::TargetMark;
 use crate::layout_components::Row;
-use crate::menu::{self, Menu, MenuItem};
+use crate::menu::{self, Menu, MenuIconScale, MenuItem};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Label, Overrides, with_env};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
@@ -162,9 +162,10 @@ impl DoubleOpen {
 
     /// A double-click opens on press but still activates on a click release. A real hold or drag
     /// loses that exception. Only a pass with the button still `down` times the hold: a quick release
-    /// the press machine delivers in a later pass must not become a hold by that delay.
+    /// the press machine delivers in a later pass must not become a hold by that delay, and neither must a release
+    /// seen while a newer press holds the button: `down` then belongs to that press, not to the one that ended.
     fn activates_as_click(&mut self, phase: PressPhase, down: bool, now: f64, hold_delay: f64) -> bool {
-        if down && phase.start().is_some_and(|start| now >= start.time + hold_delay) {
+        if down && phase.button_down() && phase.start().is_some_and(|start| now >= start.time + hold_delay) {
             self.click_opening = false;
         }
         self.click_opening
@@ -507,7 +508,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             };
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
-            if (away || reveal || double_open) && !menu.is_open(cx) {
+            // One-tool slots opt in to double-click only, never ordinary drag or reveal.
+            if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
                 menu.open(cx);
             }
             open = menu.is_open(cx);
@@ -589,41 +591,51 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let name = name.map_or(Label::Empty, Label::Shared);
         let bar_name = cx.words::<RailWords>().tear_off.clone();
         let layer = menu::layer(false).place(Place::anchored(Anchor::Response, self.opens, Align::Start));
+        // The rows show their tools' icons at the size of a scaled rail they open from, else at the scope's own.
+        let percent = cx.env.get::<RailDensity>().percent();
         // PLAN: dp.T2 asks the flyout to bring `reveal_row` into view, but a menu row has no reveal request of its own
         // (`MenuItem` calls no `Focus::reveal`); the rows show from the top, which holds a tool group in every window
         // the rail fits. Owner of the menu rows: ui-widgets.
         let shown_rows = ui.show(popup, layer, |ui, _| {
             let row = Row::new().show(ui, |ui, _| {
-                let rows = Menu::inline(name.clone()).show(ui, |ui, _| {
-                    let mut ran = None;
-                    // Without tools the lead row stands for the button, as the shown tool's row does, and is checked.
-                    if let Some((label, icon)) = &lead {
-                        let item = MenuItem::new(label.clone()).icon(IconSpec::svg(icon.clone()));
-                        let item = if tools.is_empty() { item.check(true) } else { item };
-                        if item.show(ui).ran {
-                            ran = Some(FlyoutRow::Lead);
-                        }
+                let scaled = |overrides: &mut Overrides| {
+                    if percent != 100 {
+                        overrides.values.set(MenuIconScale::new(percent));
                     }
-                    for (at, tool) in tools.iter().enumerate() {
-                        // A check before the shown tool and nothing before the others, as the reference application's
-                        // flyouts do: an unchosen radio row would draw an empty ring before every other tool.
-                        let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
-                        if let Some(icon) = &tool.icon {
-                            item = item.icon(icon.clone());
+                };
+                let menu = Menu::inline(name.clone());
+                let rows = with_env(ui, scaled, |ui| {
+                    menu.show(ui, |ui, _| {
+                        let mut ran = None;
+                        // Without tools the lead row stands for the button, as the shown tool's row does, and is checked.
+                        if let Some((label, icon)) = &lead {
+                            let item = MenuItem::new(label.clone()).icon(IconSpec::svg(icon.clone()));
+                            let item = if tools.is_empty() { item.check(true) } else { item };
+                            if item.show(ui).ran {
+                                ran = Some(FlyoutRow::Lead);
+                            }
                         }
-                        // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
-                        if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
-                            item = item.automation_key(crate::runtime::access::part_key(owner, key));
+                        for (at, tool) in tools.iter().enumerate() {
+                            // A check before the shown tool and nothing before the others, as the reference application's
+                            // flyouts do: an unchosen radio row would draw an empty ring before every other tool.
+                            let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
+                            if let Some(icon) = &tool.icon {
+                                item = item.icon(icon.clone());
+                            }
+                            // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
+                            if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
+                                item = item.automation_key(crate::runtime::access::part_key(owner, key));
+                            }
+                            let row = show_tooltip(item, ui, tips, &tool.id);
+                            if marked == Some(at) {
+                                TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
+                            }
+                            if row.ran {
+                                ran = Some(FlyoutRow::Tool(at));
+                            }
                         }
-                        let row = show_tooltip(item, ui, tips, &tool.id);
-                        if marked == Some(at) {
-                            TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
-                        }
-                        if row.ran {
-                            ran = Some(FlyoutRow::Tool(at));
-                        }
-                    }
-                    ran
+                        ran
+                    })
                 });
                 let bar = tear_off.then(|| TearOffBar::new().label(bar_name.clone()).show(ui));
                 (rows.inner.flatten(), bar)

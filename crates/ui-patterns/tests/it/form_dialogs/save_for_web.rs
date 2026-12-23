@@ -333,6 +333,59 @@ fn the_table_menu_has_no_table_files_unless_the_host_offers_them() {
     assert!(fixture.by_label("Load Color Table…").is_none());
 }
 
+/// Whether Output Settings… was pressed since the last call.
+fn output_settings_pressed(host: &Rc<RefCell<DialogHost>>) -> bool {
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().map(HostedSaveForWeb::take_output_settings).expect("the dialog is open")
+}
+
+/// With `output_settings`, a click on Output Settings… and the automation field each report one press, and the dialog
+/// stays open with its settings as they were.
+#[trial]
+fn output_settings_reports_each_press_once_for_a_host_that_offers_it() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).output_settings());
+    let before = current(&host);
+    assert!(!output_settings_pressed(&host), "nothing is pressed at opening");
+
+    let button = fixture.by_label("Output Settings…").expect("the button");
+    fixture.click(&button).settle();
+    assert!(output_settings_pressed(&host), "the click is reported");
+    assert!(!output_settings_pressed(&host), "the press is reported once");
+
+    let set = |value: bool| {
+        let fields = [("outputSettingsOpen".to_owned(), value.into())];
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields)
+    };
+    set(true).expect("automation presses the button");
+    set(false).expect_err("the field takes no press back");
+    assert!(output_settings_pressed(&host), "the refused field keeps the press the host has not taken");
+    assert_eq!(current(&host), before, "the settings are unchanged");
+}
+
+/// A refused batch of fields leaves the settings, the view, the table edits and the Output Settings press as they were.
+#[trial]
+fn a_refused_batch_of_fields_changes_nothing() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).output_settings());
+    let shown = || host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the dialog's fields");
+    let before = (current(&host), shown());
+    let fields = serde_json::json!({ "colors": 4, "view": "original", "path": "a.gif", "choice": "done", "outputSettingsOpen": true });
+    let mut fields: Vec<(String, serde_json::Value)> = fields.as_object().expect("an object").clone().into_iter().collect();
+    fields.push(("quality".to_owned(), "bad".into()));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields).expect_err("a bad quality");
+    assert_eq!((current(&host), shown()), before);
+    assert_eq!(table_events(&host), [], "the refused color count restores no table");
+    assert!(!output_settings_pressed(&host));
+}
+
+/// A host that does not offer `output_settings` has no Output Settings… button and no automation field for it.
+#[trial]
+fn output_settings_is_absent_unless_the_host_offers_it() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    assert!(fixture.by_label("Output Settings…").is_none());
+    let set = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "outputSettingsOpen", true.into());
+    assert!(set.is_err());
+    assert!(!output_settings_pressed(&host));
+}
+
 /// A missing or failed encode supplies no table to save or replace, even for a host that offers file actions.
 #[trial]
 fn table_file_actions_are_absent_without_a_usable_palette() {

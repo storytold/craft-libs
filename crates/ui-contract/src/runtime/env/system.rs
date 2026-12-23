@@ -2,7 +2,7 @@
 //! resolve from.
 
 use crate::runtime::egui::memory::Service;
-use craft_platform::appearance::{SystemReader, Theme};
+use craft_platform::appearance::{CaretBlink, SystemReader, Theme};
 use craft_theme::SystemAppearance;
 use egui::{Context, Event};
 
@@ -32,7 +32,9 @@ const SETTLE_SECS: f64 = 10.0;
 
 /// The interface scale a frame shows under `root`'s choice, and the zoom over the window's native pixels per point
 /// that shows it: the zoom leaves out the text size the window's scale already carries (`native`, the window's
-/// native pixels per point, at input time `now`). The reader is read once, here, for the frame.
+/// native pixels per point, at input time `now`), but not under `ScaleChoice::OverWindow`. What the window's scale
+/// carries is followed under every choice, so a change of choice shows at once. The reader is read once, here, for
+/// the frame.
 pub(crate) fn interface_zoom(ctx: &Context, root: &super::RootEnv, native: Option<f32>, now: f64) -> (f32, f32) {
     Service::<Source>::run(ctx, |Source(reader, window)| {
         let reading = reader.text_scale().map(f64::from).filter(|scale| scale.is_finite() && *scale > 0.0);
@@ -47,15 +49,20 @@ pub(crate) fn interface_zoom(ctx: &Context, root: &super::RootEnv, native: Optio
                 (1.0, reading.unwrap_or(1.0))
             }
         };
-        if let Some((_, since)) = window.candidate {
-            // The settle ends without waiting for input.
+        let set = f64::from(root.scale.0);
+        let (scale, zoom) = match root.scale_choice {
+            super::ScaleChoice::System => {
+                let scale = text.clamp(0.5, 2.5);
+                (scale, scale / carried)
+            }
+            super::ScaleChoice::Set => (set, set / carried),
+            super::ScaleChoice::OverWindow => (set, set),
+        };
+        // The settle ends without waiting for input. A scale over the window's own shows nothing of it.
+        if let Some((_, since)) = window.candidate.filter(|_| root.scale_choice != super::ScaleChoice::OverWindow) {
             crate::runtime::egui::repaint::request_after(ctx, egui::ViewportId::ROOT, since + SETTLE_SECS - now);
         }
-        let scale = match root.scale_choice {
-            super::ScaleChoice::System => text.clamp(0.5, 2.5),
-            _ => f64::from(root.scale.0),
-        };
-        (scale as f32, (scale / carried) as f32)
+        (scale as f32, zoom as f32)
     })
 }
 
@@ -131,8 +138,12 @@ pub fn system_text_scale(ctx: &Context) -> Option<f32> {
     Service::<Source>::run(ctx, |source| source.0.text_scale())
 }
 
-/// Tells the reader whether the app is active, so a desktop source that reports the appearance only for an active app
-/// reads again when the root window gains focus.
+/// How the installed [`SystemReader`] says a text caret blinks; the default blink where the OS gives none.
+pub(crate) fn caret_blink(ctx: &Context) -> CaretBlink {
+    Service::<Source>::run(ctx, |source| source.0.caret_blink()).unwrap_or_default()
+}
+
+/// Tells the reader whether the app is active. A focus gain after all windows were unfocused triggers a fresh read.
 pub(crate) fn set_active(ctx: &Context, active: bool) {
     // PLAN: assumed SystemReader::set_active(&self, bool) (pdf-shell-w3)
     Service::<Source>::run(ctx, |source| source.0.set_active(active));
@@ -167,6 +178,17 @@ pub(crate) fn report_theme(ctx: &Context, dark: bool) {
 #[cfg(feature = "testing")]
 pub(crate) fn report_text_scale(ctx: &Context, scale: Option<f32>) {
     Service::<Source>::run(ctx, |source| source.0.report_text_scale(scale));
+}
+
+/// Reports `blink` as the OS's caret blink (`None`: no setting), as a desktop source would.
+#[cfg(feature = "testing")]
+pub(crate) fn report_caret_blink(ctx: &Context, blink: Option<CaretBlink>) {
+    Service::<Source>::run(ctx, |source| source.0.report_caret_blink(blink));
+}
+
+#[cfg(feature = "testing")]
+pub(crate) fn activation_count(ctx: &Context) -> u64 {
+    Service::<Source>::run(ctx, |source| source.0.activation_count())
 }
 
 /// Reports whether an X11 window's scale carries the text scale, as GNOME's and Cinnamon's settings daemons do.
