@@ -196,18 +196,28 @@ fn sweeps_while_scrolled(past_end: PastEnd, steps: &[f32]) -> Vec<(Vec<usize>, f
             }
         });
     };
+    let (prev_last, prev_changed) = (Cell::new(60.0), Cell::new(false));
     let mut frame = |events, last: f32| {
+        let changed = last != prev_last.get();
+        let gated = changed && prev_changed.get();
         last_height.set(last);
         let passes = frames.frame(events, &mut show);
         let mut counted = sweeps.replace(vec![0]);
         assert_eq!(counted.pop(), Some(0), "no sweep follows the last real run");
         assert_eq!(counted.len(), passes, "a real run a pass");
         // A repeat change inside the gate asks for no discard pass in its own frame; the same
-        // content one frame later is where its fresh measurement shows.
+        // content one frame later is where its fresh measurement shows. The trigger frame's own
+        // sweeps are the counted ones above, so assert them empty on a gated step instead of
+        // letting the following frame's fresh run cover an added discard pass there.
         let settled_passes = frames.frame(vec![], &mut show);
         let mut settled = sweeps.replace(vec![0]);
         assert_eq!(settled.pop(), Some(0), "no sweep follows the last real run");
         assert_eq!(settled.len(), settled_passes, "a real run a pass");
+        if gated {
+            assert!(counted.iter().all(|sweeps| *sweeps == 0), "a gated repeat change asks no discard pass in its own frame; counted {counted:?}");
+        }
+        prev_last.set(last);
+        prev_changed.set(changed);
         let counted = if settled.iter().any(|sweeps| *sweeps > 0) { settled } else { counted };
         (counted, AT.min.y - start.get())
     };
