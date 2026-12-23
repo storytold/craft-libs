@@ -329,8 +329,11 @@ fn commits<P>(events: &[CollectionEvent<usize, P>]) -> Vec<(usize, String)> {
         .collect()
 }
 
+/// The renames a rig committed, each as the item's position and its new name.
+type Committed = Rc<RefCell<Vec<(usize, String)>>>;
+
 /// A collection of `ITEMS` whose items can be renamed, and the renames it committed.
-fn renaming(which: Renames) -> (Fixture, Rc<RefCell<Vec<(usize, String)>>>) {
+fn renaming(which: Renames) -> (Fixture, Committed) {
     use craft_behavior::{ColumnKey, ColumnWidth, keyed};
     use craft_ui::contract::{ColumnSpec, ShowCollection as _};
     use craft_ui::list::{List, ListRow};
