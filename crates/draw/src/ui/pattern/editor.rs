@@ -17,12 +17,12 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::{ContentPainterCx, FacePaint};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::{Rect, Response, Ui};
 
-/// The angle of the dial runs over half a turn each way.
-pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// The angle of the dial runs over a full turn each way.
+pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
 /// What [`PatternFillEditor`] reports.
 #[derive(Debug)]
@@ -33,6 +33,11 @@ pub struct PatternFillOutput {
     /// The edits of the options this pass, in order: a pick, a check box, Snap to Origin and a typed value are `Set`;
     /// a scrub or a dial drag is a gesture. The binding holds the new value when it writes through.
     pub events: EditEvents<PatternFillOptions>,
+    /// A value typed into the Scale or the Angle field outside its range, or a Scale with a fraction, in the pass it
+    /// committed (Enter, Tab, focus loss); never for a scrub, a step or a dial drag. The field holds the closest value
+    /// and `events` carries it. Worded as the reference words its alert: Scale as a whole number and Angle as a number
+    /// with two decimals, both without a unit ("An integer between 1 and 1000 is required."). The host shows it.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for PatternFillOutput {
@@ -48,7 +53,9 @@ impl Outcome for PatternFillOutput {
 /// Bitmap mode ([`PatternFillOptions::colors`] `None`, Photoshop's Pattern Fill):
 /// - The pattern picker: a thumbnail field opening a grid of every swatch, names in tooltips; "No patterns" when the
 ///   list is empty. "Snap to Origin" beside it sets the phase to (0, 0).
-/// - "Angle": an angle dial, -180 to 180. "Scale": a percent number field, [`PatternFillOptions::SCALE`]. "Link
+/// - "Angle": an angle dial and a degree number field (two decimals), both -360 to 360. "Scale": a whole percent number
+///   field, [`PatternFillOptions::SCALE`]. A value typed into either field outside its range, or a Scale with a
+///   fraction, inserts the closest value and is reported in [`PatternFillOutput::out_of_range`]. "Link
 ///   with Layer" check box.
 ///
 /// Preset mode (`colors` set, PowerPoint's Pattern fill): a grid of the swatches, then Foreground and Background
@@ -80,8 +87,10 @@ impl<'a> PatternFillEditor<'a> {
         let name: Arc<str> = label.as_str().into();
         let rows = PresetSource::new(swatches, PresetFns::new(tile_rows));
         let mut events = EditEvents::new();
+        let mut out_of_range = None;
         let shown = FieldGroup::new(label).show(ui, |ui, cx| {
             events = EditEvents::new();
+            out_of_range = None;
             let Some(Mixed::Same(current)) = options.reborrow().read(cx) else { return };
             let mut state = cx.keep::<PresetState<String>>().clone();
             let mut next: EditEvents<PatternFillOptions> = EditEvents::new();
@@ -137,25 +146,59 @@ impl<'a> PatternFillEditor<'a> {
                 let angle = Field::new(words.angle.clone())
                     .id_salt("angle")
                     .side(SideLabel::new().scrub(true))
-                    .show(ui, |ui, _| AngleDial::new(Bind::given(current.angle)).range(ANGLE_RANGE).show(ui).events)
+                    .show(ui, |ui, _| {
+                        Row::new()
+                            .show(ui, |ui, _| {
+                                let dial = AngleDial::new(Bind::given(current.angle))
+                                    .label(words.angle.clone())
+                                    .range(ANGLE_RANGE)
+                                    .id_salt("dial")
+                                    .show(ui)
+                                    .events;
+                                let typed = NumberField::new(words.angle.clone(), Bind::given(Some(current.angle)))
+                                    .codec(NumberCodec::new(units.reader(Some(UnitKind::Degrees)), ANGLE_DECIMALS))
+                                    .commit_decimals(ANGLE_DECIMALS)
+                                    .unit_kind(UnitKind::Degrees)
+                                    .range(ANGLE_RANGE)
+                                    .id_salt("field")
+                                    .show(ui);
+                                (dial, typed.edit.events, typed.out_of_range)
+                            })
+                            .inner
+                    })
                     .inner
-                    .unwrap_or_default();
-                take(angle.map(|v| edited(&current, |o| o.angle = v.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()))));
-                let scale = Field::new(words.scale.clone())
+                    .flatten();
+                let clamped = |v: f64| v.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
+                // Both edits start from `current`, so when the dial moves in the pass the typed field commits (a click
+                // on the dial ends the typing), the dial, the later action, wins.
+                if let Some((dial, typed, held)) = angle {
+                    if let Some(alert) = held {
+                        out_of_range = Some(worded(alert, false, ANGLE_DECIMALS));
+                    }
+                    if dial.is_empty() {
+                        take(typed.map(|v| edited(&current, |o| o.angle = clamped(v.unwrap_or(current.angle)))));
+                    } else {
+                        take(dial.map(|v| edited(&current, |o| o.angle = clamped(v))));
+                    }
+                }
+                let (scale, held) = Field::new(words.scale.clone())
                     .id_salt("scale")
                     .side(SideLabel::new().scrub(true))
                     .show(ui, |ui, _| {
-                        NumberField::new(words.scale.clone(), Bind::given(Some(current.scale)))
+                        let shown = NumberField::new(words.scale.clone(), Bind::given(Some(current.scale)))
                             .range(PatternFillOptions::SCALE)
                             .unit_kind(UnitKind::Percent)
                             .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), SCALE_DECIMALS))
+                            .whole_only(true)
                             .scrub_by_label()
-                            .show(ui)
-                            .edit
-                            .events
+                            .show(ui);
+                        (shown.edit.events, shown.out_of_range)
                     })
                     .inner
                     .unwrap_or_default();
+                if let Some(alert) = held {
+                    out_of_range = Some(worded(alert, true, 0));
+                }
                 take(scale.map(|v| edited(&current, |o| o.scale = v.unwrap_or(current.scale))));
                 let link = Field::new(words.link.clone())
                     .id_salt("link")
@@ -172,12 +215,26 @@ impl<'a> PatternFillEditor<'a> {
             events = next;
             *cx.keep::<PresetState<String>>() = state;
         });
-        PatternFillOutput { response: shown.output, events }
+        PatternFillOutput { response: shown.output, events, out_of_range }
     }
 }
 
-/// The most decimals the Scale field shows.
-const SCALE_DECIMALS: usize = 2;
+/// The decimals the Angle field shows and commits: the reference's range alert writes its ends with two
+/// ("-360.00 and 360.00").
+const ANGLE_DECIMALS: usize = 2;
+
+/// The decimals the Scale field shows: it takes whole percents only.
+const SCALE_DECIMALS: usize = 0;
+
+/// `alert` as the reference words a Pattern Fill range alert: a whole number or a number at `decimals`, without the
+/// field's unit ("between 1 and 1000", "between -360.00 and 360.00").
+fn worded(mut alert: RangeAlert, whole: bool, decimals: usize) -> RangeAlert {
+    alert.whole = whole;
+    alert.unit = None;
+    alert.unit_kind = None;
+    alert.decimals = decimals..=decimals;
+    alert
+}
 
 /// The preset row of each swatch: its name, with the tile painter when the host gave one.
 fn tile_rows(swatches: &&[PatternSwatch], _: &Env) -> Vec<PresetRow<String>> {

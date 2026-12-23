@@ -4,12 +4,15 @@ use super::editor::ANGLE_RANGE;
 use super::{PatternColors, PatternFillEditor, PatternFillOptions, PatternSwatch, PatternWords};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, CanvasGesture, Sampler as _, ShowContainer as _};
-use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use craft_ui::dialog::{Alert, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::form_dialogs::FormDialog;
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::sections::DialogRole;
+use craft_ui::text::{RangeAlert, TextWords};
 use egui::Ui;
 use serde_json::{Value, json};
+use std::cell::Cell;
 
 /// Photoshop's Pattern Fill dialog (Layer, New Fill Layer, Pattern...; a Pattern Fill layer's thumbnail; Layer Content
 /// Options): [`PatternFillEditor`] in bitmap mode with OK and Cancel. No Preview check box: the app previews live
@@ -19,6 +22,12 @@ use serde_json::{Value, json};
 /// OK answers the options; OK with the values it opened with answers them too. When the dialog edits an existing fill
 /// the app makes no step for an unchanged edit ([`unchanged`](Self::unchanged)); a new fill layer is made whatever
 /// the values (PhotoCraft). Cancel answers nothing. Enter is OK, Esc Cancel.
+///
+/// A value typed into the Scale or the Angle field outside its range, or a Scale with a fraction, inserts the closest
+/// value and holds the reference's "Closest value inserted" alert, titled like the dialog, for
+/// [`take_range_alert`](Self::take_range_alert); the host opens it over the dialog. The Enter or OK that commits such
+/// a value does not confirm: the dialog stays open on the closest value, and the next Enter or OK confirms. Automation
+/// ([`set_json_field`](StackDialog::set_json_field)) holds values to their ranges silently.
 pub struct PatternFillDialog {
     id: DialogId,
     initial: PatternFillOptions,
@@ -28,6 +37,8 @@ pub struct PatternFillDialog {
     canvas: Option<egui::Id>,
     /// Whether the dialog is open: bound to the form's open state, so the host's dialog closes with it.
     open: bool,
+    /// A typed value the editor held to its range in the last pass, with the scope that words its alert.
+    range_alert: Option<(RangeAlert, Env)>,
 }
 
 impl PatternFillDialog {
@@ -41,6 +52,7 @@ impl PatternFillDialog {
             changed: false,
             canvas: None,
             open: true,
+            range_alert: None,
         }
     }
 
@@ -69,6 +81,26 @@ impl PatternFillDialog {
         self.changed
     }
 
+    /// The typed value the editor held to its range, while its alert waits for
+    /// [`take_range_alert`](Self::take_range_alert): its range, and whether it is worded as a whole number.
+    pub fn range_alert(&self) -> Option<&RangeAlert> {
+        self.range_alert.as_ref().map(|(alert, _)| alert)
+    }
+
+    /// The alert for a typed value the editor held to its range, once, titled like the dialog ("Pattern Fill"): "An
+    /// integer between 1 and 1000 is required. Closest value inserted." for Scale, "A number between -360.00 and 360.00
+    /// is required. Closest value inserted." for Angle, the numbers in the scope's language with no digit groups. The
+    /// host opens it over the dialog.
+    pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
+        let (alert, env) = self.range_alert.take()?;
+        let (texts, units) = (env.words::<TextWords>(), env.units());
+        let low = units.number_ungrouped(*alert.range.start(), alert.decimals.clone());
+        let high = units.number_ungrouped(*alert.range.end(), alert.decimals.clone());
+        let sentence = if alert.whole { &texts.range_integer } else { &texts.range_number };
+        let message = Label::from(sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]));
+        Some(Alert::new(env.words::<PatternWords>().title.clone(), message))
+    }
+
     /// Whether the current values equal the ones it opened with. Only the edit of an existing fill skips its history
     /// step on this; creating a new fill layer ignores it.
     pub fn unchanged(&self) -> bool {
@@ -94,9 +126,9 @@ impl StackDialog for PatternFillDialog {
         }))
     }
 
-    /// Sets a field as the editor's row does: `pattern` takes one of the swatches, `scale` and `angle` are held to
-    /// their ranges. The bitmap rows (`scale`, `angle`, `link`, `phase`) refuse as inactive in preset mode, and
-    /// `colors` in bitmap mode.
+    /// Sets a field as the editor's row does: `pattern` takes one of the swatches, `scale` is rounded to a whole
+    /// percent, and `scale` and `angle` are held to their ranges. The bitmap rows (`scale`, `angle`, `link`, `phase`)
+    /// refuse as inactive in preset mode, and `colors` in bitmap mode.
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         let preset = self.current.colors.is_some();
@@ -111,7 +143,8 @@ impl StackDialog for PatternFillDialog {
                 options.pattern = pattern.to_owned();
             }
             "scale" => {
-                options.scale = value.as_f64().ok_or_else(rejects)?.clamp(*PatternFillOptions::SCALE.start(), *PatternFillOptions::SCALE.end())
+                let scale = value.as_f64().ok_or_else(rejects)?.round();
+                options.scale = scale.clamp(*PatternFillOptions::SCALE.start(), *PatternFillOptions::SCALE.end());
             }
             "angle" => options.angle = value.as_f64().ok_or_else(rejects)?.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()),
             "link" => options.link = value.as_bool().ok_or_else(rejects)?,
@@ -127,6 +160,19 @@ impl StackDialog for PatternFillDialog {
         Ok(())
     }
 
+    /// Sets every field of `fields` or none: a refusal puts the values back as they were, a stored fractional
+    /// scale included (setting it back through [`set_json_field`](Self::set_json_field) would round it).
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let (before, changed) = (self.current.clone(), self.changed);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.current, self.changed) = (before, changed);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     /// Answers the current values, as OK does.
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<Self::Result> {
         Some(self.current.clone())
@@ -137,10 +183,16 @@ impl StackDialog for PatternFillDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<PatternFillOptions>> {
-        let words = Env::of(ui).words::<PatternWords>();
-        let PatternFillDialog { current, swatches, changed, canvas, open, .. } = self;
+        let env = Env::of(ui);
+        let words = env.words::<PatternWords>();
+        let PatternFillDialog { current, swatches, changed, canvas, open, range_alert, .. } = self;
         let before = current.clone();
-        let form = FormDialog::new(words.title.clone(), Bind::bound(&mut *current)).opened(Bind::bound(open));
+        // A typed value held to its range in this pass: the Enter or OK that committed it does not confirm.
+        let held_now = Cell::new(false);
+        let mut held = None;
+        let form = FormDialog::new(words.title.clone(), Bind::bound(&mut *current))
+            .opened(Bind::bound(open))
+            .shaped(|dialog| dialog.close_guard(|button, _| button.role() != DialogRole::Accept || !held_now.get()));
         let shown = form.show(ui, |ui, _, value| {
             // While Link with Layer is on, a drag on the document moves the pattern: the modal layer lets that press
             // through to the canvas, and the app's drag sets the phase.
@@ -149,11 +201,18 @@ impl StackDialog for PatternFillDialog {
                 if let (Some(canvas), true) = (*canvas, link) {
                     cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
                 }
-                PatternFillEditor::new(words.pattern.clone(), Bind::bound(&mut *value), swatches).show(ui);
+                let shown = PatternFillEditor::new(words.pattern.clone(), Bind::bound(&mut *value), swatches).show(ui);
+                if let Some(alert) = shown.out_of_range {
+                    held_now.set(true);
+                    held = Some(alert);
+                }
             });
             true
         });
         *changed = *current != before;
+        if let Some(alert) = held {
+            *range_alert = Some((alert, env));
+        }
         match (shown.accepted, shown.closed) {
             (Some(options), _) => Some(DialogResult::Ok(options)),
             (None, Some(_)) => Some(DialogResult::Cancel),
