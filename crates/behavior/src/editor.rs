@@ -85,6 +85,10 @@ pub enum EditorInput {
     },
     /// The preedit became text; delivered as `Text` right after.
     ImeCommit,
+    /// The composition ends here without a commit, as when the window loses the focus: the editor keeps the preedit it
+    /// shows as typed text. An editor that shows none by now, because an earlier input ended the composition, does nothing.
+    /// No commit follows. An editor that has not reported that it draws the preedit gets an `ImeCommit` and the text instead.
+    EndComposition,
     /// An edit command from the command queue.
     Edit(EditCommand),
     /// Enter.
@@ -93,6 +97,8 @@ pub enum EditorInput {
         /// Shift was held: an editor that gives Shift+Enter its own meaning (a line break within the paragraph) tells
         /// it from a plain Enter.
         shift: bool,
+        /// A logical Enter delivered from a distinct physical keypad Enter.
+        keypad: bool,
     },
     /// Tab.
     Tab,
@@ -115,7 +121,12 @@ impl EditorInput {
 
     /// A `Newline`, with Shift held when `shift`.
     pub const fn newline(shift: bool) -> Self {
-        EditorInput::Newline { shift }
+        Self::newline_from_key(shift, false)
+    }
+
+    /// A newline from a key press, keeping its physical keypad position when available.
+    pub const fn newline_from_key(shift: bool, keypad: bool) -> Self {
+        EditorInput::Newline { shift, keypad }
     }
 
     /// A `DeleteSurrounding` of `before` and `after` characters.

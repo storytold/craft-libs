@@ -1,11 +1,13 @@
-//! `Switch`: an on/off setting that applies at once, a track with a thumb that slides to the on end. Its text is the
-//! label step's, as the check box's is.
+//! `Switch`: an on/off setting that applies at once, a track with a thumb that slides to the on end, or under
+//! `SwitchLook::Lamp` a lamp lit while on. Its text is the label step's, as the check box's is; a lamp shows none and
+//! keeps its label as its accessible name.
 
 use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
 
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle};
+use crate::display::lamp::{lamp_face_unlit, lamp_mark};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::{Stateful, States};
 use egui::{CornerRadius, Rect, Stroke, Vec2};
@@ -31,20 +33,57 @@ pub struct SwitchStyle {
     height: f32,
     /// Between the track's edge and the thumb.
     inset: f32,
+    /// The side of the square the lamp look measures, its hit area.
+    lamp_square: f32,
+    /// The side of the lamp face inside that square.
+    lamp_face: f32,
+    /// The side of the square the field lamp measures and fills.
+    field_lamp: f32,
+    /// The colour the lamp look lights in.
+    lamp_tone: Stateful<StyleColor>,
+    /// The lamp's face while off: the accent's soft tint, so an unlit lamp still reads as the accent's lamp.
+    lamp_unlit: StyleColor,
+    /// The dash inside an enabled lamp when off.
+    lamp_mark: StyleColor,
 }
 
-/// A switch over a bool; a `Mixed` binding rests the thumb in the middle and a click turns it on.
-#[derive(crate::contract::Component)]
+/// How a switch is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SwitchLook {
+    /// A track with a thumb that slides to the on end.
+    #[default]
+    Track,
+    /// A `size.control.sm` square holding a lamp, lit while on, as the lamp of a rack row. Role, keys and binding are
+    /// the track's. It shows no text: its label is its accessible name only.
+    Lamp,
+    /// The lamp look at a field's size: a control-high square the lamp fills, as a form's on/off settings stand in the
+    /// field column beside their labels (LoopCraft's dialogs). Everything else is [`SwitchLook::Lamp`]'s.
+    FieldLamp,
+}
+
+impl SwitchLook {
+    fn is_lamp(self) -> bool {
+        matches!(self, SwitchLook::Lamp | SwitchLook::FieldLamp)
+    }
+}
+
+/// A switch over a bool; a `Mixed` binding rests the thumb in the middle (half lights the lamp) and a click turns it
+/// on.
+#[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Switch<'a> {
     #[common]
     common: Common,
     value: Bind<'a, bool>,
+    /// How the switch is drawn: a track (the default) or a lamp.
+    #[prop]
+    look: SwitchLook,
 }
 
 impl<'a> Switch<'a> {
     /// A switch of `value`.
     pub fn new(value: Bind<'a, bool>) -> Self {
-        Switch { common: Common::new(), value }
+        Switch { common: Common::new(), value, look: SwitchLook::Track }
     }
 }
 
@@ -55,6 +94,11 @@ impl Component for Switch<'_> {
     const OVERLAYS: bool = false;
     type Style = SwitchStyle;
     type Output = EditResponse<bool>;
+
+    /// A lamp shows no text beside it: its label names it for assistive tech only, as a rack row's lamp shows none.
+    fn shows_label(&self) -> bool {
+        !self.look.is_lamp()
+    }
 
     fn style(cx: &StyleCx<'_>, _: SwitchStyleKey) -> SwitchStyle {
         let control = cx.control();
@@ -82,11 +126,21 @@ impl Component for Switch<'_> {
             width: control.icon * LENGTH_IN_HEIGHTS,
             height: control.icon,
             inset: cx.tokens.space.gap.tight,
+            lamp_square: cx.tokens.size.control.sm,
+            lamp_face: cx.tokens.size.icon.sm,
+            field_lamp: control.height,
+            lamp_tone: cx.track_fill(cx.color(colors.accent.indicator)),
+            lamp_unlit: cx.color(colors.accent.soft),
+            lamp_mark: lamp_mark(cx, colors.accent.soft),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.width, cx.style.height)
+        match self.look {
+            SwitchLook::Lamp => Vec2::splat(cx.style.lamp_square),
+            SwitchLook::FieldLamp => Vec2::splat(cx.style.field_lamp),
+            SwitchLook::Track => Vec2::new(cx.style.width, cx.style.height),
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -98,6 +152,7 @@ impl Component for Switch<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
         if cx.activation().is_some() {
             let on = cx.value().copied().unwrap_or(false);
             cx.set(!on);
@@ -108,6 +163,20 @@ impl Component for Switch<'_> {
         let style = cx.style;
         let on = cx.value().copied().unwrap_or(false);
         let at = if cx.mixed { MIXED_AT } else { cx.anim_bool("on", on, spec::CHECK) };
+        if self.look.is_lamp() {
+            // The face sits in the middle of the square the switch measures, which stays its hit area. A field lamp
+            // fills its square at the start of the field column, however wide a filling cell makes its rect.
+            let face = if self.look == SwitchLook::FieldLamp {
+                let side = style.field_lamp.min(cx.rect.height());
+                let start = Flow::new(cx.rect, cx.flow.is_rtl()).span(0.0, side);
+                Rect::from_center_size(start.center(), Vec2::splat(side))
+            } else {
+                Rect::from_center_size(cx.rect.center(), Vec2::splat(style.lamp_face))
+            };
+            let mark = (cx.resolved.enabled && !cx.mixed).then_some(style.lamp_mark);
+            lamp_face_unlit(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, cx.state().t, mark);
+            return;
+        }
         let track = Rect::from_center_size(cx.rect.center(), Vec2::new(style.width, style.height));
         let draw = ui.draw();
         draw.surface_look(track, &style.track, cx.state());

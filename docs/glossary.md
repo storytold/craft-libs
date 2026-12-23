@@ -172,7 +172,7 @@ One row per name in the author table (Overview) and per `pub` item a component a
 | `Metrics` | A style's padding, minimum size, wrap width, gap and least text width | craft-behavior | 6.2 |
 | `Mixed<T>` | A value that is the same across a multi-selection, or mixed | craft-behavior | 10.2 |
 | `MotionMode`, `MotionKind` | The motion level (`Full`, `Reduced`, `Off`) and an animation's kind (`Fade`, `Travel`, `Loop`, `Blink`), inputs of the motion table | craft-behavior | 13 |
-| `MotionPolicy` | The motion mode in effect with the motion tokens, carried in `Env.motion` | `craft_ui::runtime::env` | 13.1 |
+| `MotionPolicy` | The motion mode in effect with the motion tokens and the system's caret blink, carried in `Env.motion` | `craft_ui::runtime::env` | 13.1 |
 | `MoveMods`, `Granularity` | A move's modifiers (extend the selection, move the lead only) and its unit (`Unit`, `Word`, `Line`, `Paragraph`, `Document`) | craft-behavior | 9.2 |
 | `Mount` | Where a container lives | `craft_ui::contract` | 16.2 |
 | `Move` and `Size` commands | The `window` command set's keyboard path for moving and resizing the focused floating container (Alt+F7 and Alt+F8 on Windows and Linux, menu only on macOS) | `WindowCommand` variants | 16.3 |

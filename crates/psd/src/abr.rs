@@ -16,6 +16,10 @@
 //! section   := "8BIM", key [4], length u32, data[length] (padded to 4 bytes)
 //! "samp"    := entries: length u32 (padded to 4), Pascal uuid, skip (10 if subversion 1,
 //!              264 if 2), bounds 4 × i32, depth i16, compression u8, data
+//!              (subversion 2's 264 bytes: version u16 (1), 0 u16, then a virtual memory array list
+//!              as in [`crate::patterns`] of 56 channels, whose last one is the tip's bounds,
+//!              depth, compression and data; its two mask arrays, absent, end the entry. Seen in
+//!              the sample files of ag-psd's `test/abr-read`, MIT)
 //! "patt"    := patterns as in the `Patt` global block
 //! "desc"    := version u32 (16) + ActionDescriptor; key `Brsh` lists `brushPreset` objects
 //! "phry"    := version u32 (16) + ActionDescriptor; key `hierarchy` lists objects read as a
@@ -334,18 +338,28 @@ fn read_desc(data: &[u8], out: &mut AbrFile) {
 /// into their ancestor at this depth.
 pub const MAX_FOLDER_DEPTH: usize = 32;
 /// Longest folder name kept (characters).
-const MAX_FOLDER_NAME: usize = 255;
+pub(super) const MAX_FOLDER_NAME: usize = 255;
 
 /// Most bytes of folder names held across all presets' folder paths (each name also counts its
 /// `String`). Presets past it are imported at the top level. 20,000 presets three folders deep
 /// with 20-character names take about 3 MB.
-const MAX_FOLDER_BYTES: usize = 16 << 20;
+pub(super) const MAX_FOLDER_BYTES: usize = 16 << 20;
 
-/// Reads the `phry` token stream into one folder path per preset (`presets` of them, the count
-/// read from `desc`), in order. Paths are built only for those presets, within
-/// [`MAX_FOLDER_BYTES`]: a small section can't make the reader allocate more than that. `None`
-/// (with a warning) when the section is unreadable.
+/// Retains one folder path per brush with the ABR reader's existing allocation accounting.
 fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
+    read_phry_bounded(data, presets, presets, size_of::<String>(), warnings)
+}
+
+/// Reads the `phry` token stream in preset order. Count every marker against `presets`
+/// but retain at most `retained` paths, charging each name and its `name_overhead`
+/// against [`MAX_FOLDER_BYTES`]. Returns `None` with a warning for an unreadable section.
+pub(super) fn read_phry_bounded(
+    data: &[u8],
+    presets: usize,
+    retained: usize,
+    name_overhead: usize,
+    warnings: &mut Vec<String>,
+) -> Option<Vec<Vec<String>>> {
     let vd = match VersionedDescriptor::parse_prefix(data) {
         Ok((vd, _)) => vd,
         Err(e) => {
@@ -360,8 +374,9 @@ fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<
     let mut stack: Vec<String> = Vec::new();
     // Folders opened past MAX_FOLDER_DEPTH: their `groupEnd`s close nothing on `stack`.
     let mut overflow = 0usize;
-    let mut out = Vec::with_capacity(presets.min(MAX_BRUSHES));
-    // Preset tokens seen (only counted past `presets`), and the bytes held by `out`'s paths.
+    let retained = retained.min(presets);
+    let mut out = Vec::with_capacity(retained);
+    // Count every preset token but charge only paths we retain.
     let (mut listed, mut bytes) = (0usize, 0usize);
     let (mut unbalanced, mut too_deep, mut too_big) = (false, false, false);
     for v in items {
@@ -386,10 +401,10 @@ fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<
             }
         } else if d.class_id.is("preset") {
             listed = listed.saturating_add(1);
-            if out.len() >= presets {
+            if out.len() >= retained {
                 continue;
             }
-            let size = stack.iter().map(|n| n.len().saturating_add(size_of::<String>())).fold(0usize, usize::saturating_add);
+            let size = stack.iter().map(|n| n.len().saturating_add(name_overhead)).fold(0usize, usize::saturating_add);
             match bytes.checked_add(size).filter(|&b| b <= MAX_FOLDER_BYTES) {
                 Some(b) if !too_big => {
                     bytes = b;
@@ -416,7 +431,7 @@ fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<
             "brush folders (phry) list {listed} brushes but the file holds {presets}; {}",
             if listed > presets { "the extra entries were ignored" } else { "the rest were imported at the top level" }
         ));
-        out.resize(presets, Vec::new());
+        out.resize(retained, Vec::new());
     }
     Some(out)
 }
@@ -582,6 +597,31 @@ fn section(o: &mut Vec<u8>, key: &[u8; 4], data: &[u8]) {
     o.extend(std::iter::repeat_n(0u8, pad));
 }
 
+/// Channels of a sampled tip's virtual memory array list; the tip is the last one.
+const TIP_CHANNELS: u32 = 56;
+
+/// The 264 bytes before a subversion 2 tip's bounds, for a tip whose bounds, depth, compression
+/// and data take `body` bytes: see the module's layout.
+fn tip_list_header(s: &AbrSample, body: usize) -> Vec<u8> {
+    let mut o = Vec::with_capacity(264);
+    put_u16(&mut o, 1);
+    put_u16(&mut o, 0);
+    put_u32(&mut o, 3);
+    let absent = (TIP_CHANNELS as usize - 1) * 4;
+    // The channel's length counts its 32-bit depth and `body`; the list's counts all after itself:
+    // the rectangle and channel count, the absent channels, this one and the two mask arrays.
+    let channel = 4 + body;
+    put_u32(&mut o, (16 + 4 + absent + 8 + channel + 8) as u32);
+    for v in [0, 0, s.height, s.width, TIP_CHANNELS] {
+        put_u32(&mut o, v);
+    }
+    o.extend(std::iter::repeat_n(0u8, absent));
+    for v in [1, channel as u32, u32::from(s.depth)] {
+        put_u32(&mut o, v);
+    }
+    o
+}
+
 /// Writes a v6 (`subversion` 1 or 2) file: sampled tips, embedded patterns and the preset
 /// descriptors (each a `brushPreset` object), listed under `Brsh`. Every preset is at the top
 /// level ([`write_v6_folders`] keeps folders).
@@ -606,7 +646,7 @@ fn folder_uuid(path: &[&str], seq: usize) -> String {
 
 /// The `phry` descriptor for presets in `folders` (one path per preset, in preset order).
 /// Presets of one folder that are not adjacent reopen it (a reader merges them by path).
-fn hierarchy_descriptor(folders: &[Vec<String>]) -> Descriptor {
+pub(super) fn hierarchy_descriptor(folders: &[Vec<String>]) -> Descriptor {
     let text = |s: &str| Value::Text(crate::descriptor::UnicodeString::new_nul(s));
     let mut items = Vec::new();
     let mut open: Vec<&str> = Vec::new();
@@ -658,8 +698,16 @@ pub fn write_v6_folders(
         let n = id.len().min(255);
         e.push(n as u8);
         e.extend_from_slice(&id[..n]);
+        let header = e.len();
         e.extend(std::iter::repeat_n(0u8, if subversion == 1 { 10 } else { 264 }));
+        let body = e.len();
         write_sample_body(&mut e, s, rle)?;
+        if subversion == 2 {
+            let list = tip_list_header(s, e.len() - body);
+            e[header..body].copy_from_slice(&list);
+            // The absent user and sheet mask arrays.
+            e.extend([0u8; 8]);
+        }
         put_u32(&mut samp, e.len() as u32);
         let pad = (4 - e.len() % 4) % 4;
         samp.extend_from_slice(&e);
