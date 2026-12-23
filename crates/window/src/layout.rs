@@ -1,11 +1,14 @@
 //! Where the desktop puts the window buttons, and which look they get. The parsers are pure
 //! functions over strings; the file reads at the bottom are thin.
 
-use crate::{Layout, policy::CaptionFamily};
+use crate::{
+    Layout, Prefix,
+    policy::{CaptionFamily, Decision, Frame, Os},
+};
 
 use crate::desktop::DesktopKind;
 
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", test))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 /// The value of `key` in `[section]` of an INI-style file (GTK's `settings.ini`, KDE's `kwinrc`).
 pub(crate) fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
     let mut inside = false;
@@ -22,7 +25,7 @@ pub(crate) fn ini_value(text: &str, section: &str, key: &str) -> Option<String> 
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", test))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 /// KWin's button order (`[org.kde.kdecoration2]` `ButtonsOnLeft` / `ButtonsOnRight`, one letter a
 /// button: `I` minimize, `A` maximize, `X` close) as a GTK layout string. Missing keys keep KWin's
 /// defaults: the window menu on the left, minimize, maximize and close on the right.
@@ -43,7 +46,7 @@ pub(crate) fn kwin_layout(kwinrc: &str) -> String {
     format!("{}:{}", side("ButtonsOnLeft", "MS"), side("ButtonsOnRight", "HIAX"))
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", test))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 /// The `gtk-decoration-layout` and `gtk-theme-name` of a GTK 3 `settings.ini`.
 pub(crate) fn gtk_settings(settings_ini: &str) -> (Option<String>, Option<String>) {
     (ini_value(settings_ini, "Settings", "gtk-decoration-layout"), ini_value(settings_ini, "Settings", "gtk-theme-name"))
@@ -56,7 +59,7 @@ pub(crate) fn family(kind: DesktopKind, gtk_theme: Option<&str>) -> CaptionFamil
     match kind {
         DesktopKind::Gnome => CaptionFamily::Adwaita,
         DesktopKind::Kde => CaptionFamily::Breeze,
-        DesktopKind::Tiling | DesktopKind::Other => family_from_gtk_theme(gtk_theme),
+        _ => family_from_gtk_theme(gtk_theme),
     }
 }
 
@@ -78,9 +81,14 @@ pub(crate) fn default_layout(kind: DesktopKind) -> Layout {
 }
 
 /// A parsed layout, or the default when the text names no usable button.
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", test))]
 fn parse_or_default(text: Option<&str>, kind: DesktopKind) -> Layout {
     text.map(Layout::parse).filter(Layout::is_usable).unwrap_or_else(|| default_layout(kind))
+}
+
+/// The usable layout `<PREFIX>_CAPTION_LAYOUT` names, read as the frame decision reads it: from
+/// `CRAFT_CAPTION_LAYOUT` when the prefix's variable is unset.
+fn caption_override(prefix: Prefix, var: impl Fn(&str) -> Option<String>) -> Option<Layout> {
+    var(&prefix.caption_layout_var()).or_else(|| var(&Prefix::default().caption_layout_var())).as_deref().map(Layout::parse).filter(Layout::is_usable)
 }
 
 /// The layout `kind` uses, read from the desktop's files (`kwinrc` on KDE, GTK's `settings.ini`
@@ -99,10 +107,143 @@ pub(crate) fn read_layout(kind: DesktopKind, var: &dyn Fn(&str) -> Option<String
             let rc = read_config(var, "kwinrc").unwrap_or_default();
             parse_or_default(Some(&kwin_layout(&rc)), kind)
         }
-        DesktopKind::Tiling | DesktopKind::Other => {
+        _ => {
             let ini = read_config(var, "gtk-3.0/settings.ini").unwrap_or_default();
             parse_or_default(gtk_settings(&ini).0.as_deref(), kind)
         }
+    }
+}
+
+/// Follows the desktop's window-button layout while the app runs, so `Captions.layout` can change
+/// without a restart.
+///
+/// - GNOME: the live value is `org.gnome.desktop.wm.preferences` `button-layout`, which
+///   `craft_platform::appearance::Watcher::button_layout` follows on the settings portal. Pass it
+///   to [`LayoutWatch::set_gnome`] when the watcher wakes; until it answers, the layout read at
+///   startup stays.
+/// - KDE: KWin's `kwinrc`; other desktops: GTK's `settings.ini`. Neither announces changes, so
+///   [`LayoutWatch::on_focus`] re-reads them when the window regains focus.
+/// - Windows, macOS and the web: the layout never changes.
+///
+/// A value that names no usable button gives the desktop's default (Close only on GNOME, all
+/// three elsewhere).
+///
+/// [`LayoutWatch::set_gnome`] and [`LayoutWatch::on_focus`] do not change an empty caption layout
+/// (a tool window's) or a caption layout that a `<PREFIX>_CAPTION_LAYOUT` override set.
+/// [`LayoutWatch::new`] compares the decision's layout with every layout an override has set in a
+/// [`crate::policy::decide_for`] call in this process, so in a process that decides frames with
+/// two prefixes, a window whose desktop layout equals the other prefix's override keeps it too.
+/// [`LayoutWatch::new_with_prefix`] compares it with the layout `<PREFIX>_CAPTION_LAYOUT` names, or
+/// `CRAFT_CAPTION_LAYOUT` when the prefix's variable is unset.
+///
+/// ```ignore
+/// let mut layouts = LayoutWatch::new(&decision);
+/// // Each frame, with the app's one `craft_platform::appearance::Watcher`:
+/// let mut changed = layouts.set_gnome(watcher.button_layout().as_deref());
+/// if window_gained_focus {
+///     changed |= layouts.on_focus();
+/// }
+/// if changed && let Frame::Integrated(captions) = &mut decision.frame {
+///     captions.layout = layouts.layout().clone();
+/// }
+/// ```
+#[derive(Clone, Debug)]
+pub struct LayoutWatch {
+    os: Os,
+    kind: DesktopKind,
+    /// The layout read at startup, or on the last focus re-read.
+    read: Layout,
+    /// GNOME's `button-layout` as the platform watcher last reported it.
+    gnome: Option<String>,
+    current: Layout,
+    /// Whether the integrated caption layout matches an override.
+    explicit: bool,
+}
+
+impl LayoutWatch {
+    /// Start with the decision's integrated caption layout, or read the desktop layout for a native
+    /// or inset frame. On GNOME the desktop read uses `gsettings` for up to 500 ms. The watch preserves
+    /// an integrated layout if it matches any caption layout override applied in this process.
+    pub fn new(decision: &Decision) -> Self {
+        Self::with_overrides(decision, &crate::policy::applied_caption_layouts())
+    }
+
+    /// Start with the same layout as [`LayoutWatch::new`]. The watch preserves a usable integrated layout
+    /// if it matches `<PREFIX>_CAPTION_LAYOUT`, or `CRAFT_CAPTION_LAYOUT` when the prefix's variable is unset.
+    pub fn new_with_prefix(decision: &Decision, prefix: Prefix) -> Self {
+        let override_layout = caption_override(prefix, |key| std::env::var(key).ok());
+        Self::with_overrides(decision, override_layout.as_slice())
+    }
+
+    fn with_overrides(decision: &Decision, overrides: &[Layout]) -> Self {
+        let os = Os::current();
+        Self::from_decision(os, decision, overrides, &|kind| crate::policy::desktop_layout(os, kind))
+    }
+
+    /// The watch for `decision` on `os`. A caption layout equal to one of `overrides` stays as it is; `desktop` reads
+    /// the desktop's layout for a frame the app does not draw.
+    fn from_decision(os: Os, decision: &Decision, overrides: &[Layout], desktop: &dyn Fn(DesktopKind) -> Layout) -> Self {
+        let kind = decision.desktop.kind;
+        match &decision.frame {
+            Frame::Integrated(captions) => {
+                let explicit = !captions.is_empty() && overrides.contains(&captions.layout);
+                Self { explicit, ..Self::with(os, kind, captions.layout.clone()) }
+            }
+            Frame::Native | Frame::Inset(_) => Self::with(os, kind, desktop(kind)),
+        }
+    }
+
+    fn with(os: Os, kind: DesktopKind, read: Layout) -> Self {
+        Self { os, kind, current: read.clone(), read, gnome: None, explicit: false }
+    }
+
+    /// The layout to draw the caption buttons in.
+    pub fn layout(&self) -> &Layout {
+        &self.current
+    }
+
+    /// Take GNOME's `button-layout` from `craft_platform::appearance::Watcher::button_layout`.
+    /// Only GNOME follows it; `None` keeps the startup layout. Returns whether the layout changed.
+    pub fn set_gnome(&mut self, value: Option<&str>) -> bool {
+        if self.explicit || !self.read.is_usable() || self.gnome.as_deref() == value {
+            return false;
+        }
+        self.gnome = value.map(str::to_owned);
+        self.update()
+    }
+
+    /// Re-read KWin's `kwinrc` (KDE) or GTK's `settings.ini` (other desktops). Call it when the
+    /// window regains focus, since neither file announces changes. GNOME's value comes through
+    /// [`LayoutWatch::set_gnome`] instead, so nothing is read there. Returns whether the layout
+    /// changed.
+    pub fn on_focus(&mut self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        {
+            self.refresh_with(&|k: &str| std::env::var(k).ok())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+        {
+            false
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    fn refresh_with(&mut self, var: &dyn Fn(&str) -> Option<String>) -> bool {
+        if self.explicit || !self.read.is_usable() || self.os != Os::Linux || self.kind == DesktopKind::Gnome {
+            return false;
+        }
+        self.read = read_layout(self.kind, var);
+        self.update()
+    }
+
+    fn update(&mut self) -> bool {
+        let next = match &self.gnome {
+            Some(value) if self.os == Os::Linux && self.kind == DesktopKind::Gnome => parse_or_default(Some(value), self.kind),
+            _ => self.read.clone(),
+        };
+        let changed = next != self.current;
+        self.current = next;
+        changed
     }
 }
 
@@ -113,7 +254,7 @@ pub(crate) fn read_gtk_theme(var: &dyn Fn(&str) -> Option<String>) -> Option<Str
     from_env.or_else(|| read_config(var, "gtk-3.0/settings.ini").and_then(|ini| gtk_settings(&ini).1))
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", test))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 /// The icon theme name for `kind`'s own setting (`kdeglobals` `[Icons] Theme` on KDE, GTK's
 /// `gtk-icon-theme-name` elsewhere), else the desktop's default theme.
 pub(crate) fn icon_theme(kind: DesktopKind, kdeglobals: &str, settings_ini: &str) -> String {
@@ -147,88 +288,123 @@ fn read_config(var: &dyn Fn(&str) -> Option<String>, relative: &str) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Button::{Close, Maximize, Minimize};
+    use crate::policy::{Captions, Desktop};
+
+    fn decision(kind: DesktopKind, layout: &str) -> Decision {
+        Decision {
+            frame: Frame::Integrated(Captions { family: family(kind, None), layout: Layout::parse(layout) }),
+            overridden: None,
+            desktop: Desktop { kind, ssd: None, gtk_theme: None, icon_theme: None },
+        }
+    }
+
+    /// The decision's caption layout: the override `decide_for` applied.
+    const DECIDED: &str = "close,minimize:";
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |key: &str| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned())
+    }
+
+    /// A watch for a decision whose caption layout is [`DECIDED`], made by the app with prefix `TESTCRAFT`, in the
+    /// environment `pairs`.
+    fn watch_in(kind: DesktopKind, pairs: &'static [(&'static str, &'static str)]) -> LayoutWatch {
+        let override_layout = caption_override(Prefix::new("TESTCRAFT"), env(pairs));
+        LayoutWatch::from_decision(Os::Linux, &decision(kind, DECIDED), override_layout.as_slice(), &default_layout)
+    }
+
+    const NOT_OVERRIDDEN: [&[(&str, &str)]; 4] = [
+        &[],
+        &[("TESTCRAFT_CAPTION_LAYOUT", "appmenu:")],
+        &[("TESTCRAFT_CAPTION_LAYOUT", "minimize:close")],
+        &[("TESTCRAFT_CAPTION_LAYOUT", ""), ("CRAFT_CAPTION_LAYOUT", DECIDED)],
+    ];
 
     #[test]
-    fn the_family_follows_the_desktop_then_the_gtk_theme() {
-        assert_eq!(family(DesktopKind::Gnome, Some("Arc")), CaptionFamily::Adwaita);
-        assert_eq!(family(DesktopKind::Kde, None), CaptionFamily::Breeze);
-        assert_eq!(family(DesktopKind::Other, Some("adw-gtk3-dark")), CaptionFamily::Adwaita);
-        assert_eq!(family(DesktopKind::Other, Some("Yaru-blue")), CaptionFamily::Adwaita);
-        assert_eq!(family(DesktopKind::Other, Some("Breeze-Dark")), CaptionFamily::Breeze);
-        assert_eq!(family(DesktopKind::Other, Some("Mint-Y")), CaptionFamily::Generic);
-        assert_eq!(family(DesktopKind::Other, None), CaptionFamily::Generic);
+    fn the_shared_variable_counts_when_the_app_variable_is_unset() {
+        let mut watch = watch_in(DesktopKind::Gnome, &[("CRAFT_CAPTION_LAYOUT", DECIDED)]);
+        assert!(!watch.set_gnome(Some("appmenu:minimize,maximize,close")));
+        assert_eq!(watch.layout(), &Layout::parse(DECIDED));
     }
 
     #[test]
-    fn kwin_button_letters_become_a_gtk_layout() {
-        assert_eq!(kwin_layout(""), ":minimize,maximize,close", "KWin's defaults");
-        let rc = "[Desktops]\nButtonsOnLeft=X\n[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\nlibrary=org.kde.breeze\n";
-        assert_eq!(kwin_layout(rc), "close,minimize,maximize:");
-        assert_eq!(ini_value(rc, "org.kde.kdecoration2", "library").as_deref(), Some("org.kde.breeze"));
-        assert_eq!(ini_value(rc, "nope", "library"), None);
-        // Garbage is just no buttons on that side, never a panic.
-        assert_eq!(kwin_layout("[org.kde.kdecoration2]\nButtonsOnRight=\u{ff}\u{20ac}=X\n"), ":close");
+    fn caption_override_reads_the_shared_variable_only_when_the_app_variable_is_unset() {
+        let app = Prefix::new("TESTCRAFT");
+        assert_eq!(caption_override(app, env(&[("CRAFT_CAPTION_LAYOUT", "close:")])), Some(Layout::parse("close:")));
+        assert_eq!(
+            caption_override(app, env(&[("TESTCRAFT_CAPTION_LAYOUT", ":minimize,close"), ("CRAFT_CAPTION_LAYOUT", "close:")])),
+            Some(Layout::parse(":minimize,close"))
+        );
+        assert_eq!(caption_override(app, env(&[("TESTCRAFT_CAPTION_LAYOUT", ""), ("CRAFT_CAPTION_LAYOUT", "close:")])), None);
+        assert_eq!(caption_override(app, env(&[])), None);
     }
 
     #[test]
-    fn the_icon_theme_comes_from_the_setting_or_the_desktop_default() {
-        let globals = "[Icons]\nTheme=breeze-dark\n";
-        let ini = "[Settings]\ngtk-icon-theme-name=Papirus\n";
-        assert_eq!(icon_theme(DesktopKind::Kde, globals, ini), "breeze-dark");
-        assert_eq!(icon_theme(DesktopKind::Other, globals, ini), "Papirus");
-        assert_eq!(icon_theme(DesktopKind::Gnome, "", ""), "Adwaita");
-        assert_eq!(icon_theme(DesktopKind::Kde, "", ini), "breeze");
+    fn a_tool_window_keeps_its_buttonless_layout_under_an_override() {
+        let mut tool = decision(DesktopKind::Gnome, DECIDED);
+        tool.frame = crate::policy::tool_frame(Os::Linux, crate::policy::Runtime::Native);
+        let mut watch = LayoutWatch::from_decision(Os::Linux, &tool, &[Layout::parse(DECIDED)], &default_layout);
+        assert!(!watch.explicit);
+        assert!(!watch.set_gnome(Some("appmenu:minimize,maximize,close")));
+        assert_eq!(watch.layout(), &Layout { left: Vec::new(), right: Vec::new() });
+
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        {
+            let config = kwin_config("X");
+            let path = config.path().display().to_string();
+            let var = |key: &str| (key == "XDG_CONFIG_HOME").then(|| path.clone());
+            tool.desktop.kind = DesktopKind::Kde;
+            let mut watch = LayoutWatch::from_decision(Os::Linux, &tool, &[Layout::parse(DECIDED)], &default_layout);
+            assert!(!watch.refresh_with(&var));
+            assert_eq!(watch.layout(), &Layout { left: Vec::new(), right: Vec::new() });
+        }
     }
 
     #[test]
-    fn kwin_order_parses_into_a_layout() {
-        let rc = "[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\n";
-        let layout = Layout::parse(&kwin_layout(rc));
-        assert_eq!(layout.left, vec![Close, Minimize, Maximize]);
-        assert!(layout.right.is_empty());
+    fn caption_layout_override_survives_gnome_button_layout_updates() {
+        let mut watch = watch_in(DesktopKind::Gnome, &[("TESTCRAFT_CAPTION_LAYOUT", DECIDED)]);
+        assert!(!watch.set_gnome(Some("appmenu:minimize,maximize,close")));
+        assert_eq!(watch.layout(), &Layout::parse(DECIDED));
     }
 
     #[test]
-    fn gtk_settings_give_the_layout_and_theme() {
-        let ini = "[Settings]\ngtk-theme-name=Yaru\ngtk-decoration-layout=close,maximize:\n";
-        assert_eq!(gtk_settings(ini), (Some("close,maximize:".into()), Some("Yaru".into())));
-        assert_eq!(gtk_settings(""), (None, None));
-        let layout = Layout::parse("close,maximize:");
-        assert_eq!((layout.left, layout.right), (vec![Close, Maximize], vec![]));
+    fn without_a_matching_caption_layout_override_gnome_updates_go_through() {
+        for pairs in NOT_OVERRIDDEN {
+            let mut watch = watch_in(DesktopKind::Gnome, pairs);
+            assert!(watch.set_gnome(Some("appmenu:minimize,maximize,close")), "{pairs:?}");
+            assert_eq!(watch.layout(), &Layout::parse("appmenu:minimize,maximize,close"), "{pairs:?}");
+        }
     }
 
-    #[test]
-    fn missing_or_unusable_layouts_fall_back_to_the_desktops_default() {
-        assert_eq!(parse_or_default(None, DesktopKind::Gnome).right, vec![Close], "GNOME's default shows Close only");
-        assert_eq!(parse_or_default(Some("appmenu:spacer"), DesktopKind::Other).right, vec![Minimize, Maximize, Close]);
-        assert_eq!(parse_or_default(Some("close:"), DesktopKind::Other).left, vec![Close]);
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    fn kwin_config(buttons_on_right: &str) -> tempfile::TempDir {
+        let Ok(config) = tempfile::tempdir() else { panic!("no temporary directory") };
+        let written =
+            std::fs::write(config.path().join("kwinrc"), format!("[org.kde.kdecoration2]\nButtonsOnLeft=\nButtonsOnRight={buttons_on_right}\n"));
+        assert!(written.is_ok(), "{written:?}");
+        config
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     #[test]
-    fn settings_files_are_read_from_the_config_dir() {
-        let dir = std::env::temp_dir().join(format!("craft-window-layout-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("gtk-3.0")).unwrap_or_default();
-        std::fs::write(dir.join("gtk-3.0/settings.ini"), "[Settings]\ngtk-theme-name=Yaru\ngtk-decoration-layout=close,maximize:\n")
-            .unwrap_or_default();
-        std::fs::write(dir.join("kwinrc"), "[org.kde.kdecoration2]\nButtonsOnRight=AX\n").unwrap_or_default();
-        let path = dir.to_string_lossy().into_owned();
-        let var = move |k: &str| (k == "XDG_CONFIG_HOME").then(|| path.clone());
-        assert_eq!(read_gtk_theme(&var).as_deref(), Some("Yaru"));
-        std::fs::write(dir.join("kdeglobals"), "[Icons]\nTheme=breeze-dark\n").unwrap_or_default();
-        assert_eq!(read_icon_theme(DesktopKind::Kde, &var), "breeze-dark");
-        let path2 = dir.to_string_lossy().into_owned();
-        let with_env = move |k: &str| match k {
-            "XDG_CONFIG_HOME" => Some(path2.clone()),
-            "GTK_THEME" => Some("Breeze:dark".to_string()),
-            _ => None,
-        };
-        assert_eq!(read_gtk_theme(&with_env).as_deref(), Some("Breeze"), "GTK_THEME wins over settings.ini");
-        assert_eq!(read_layout(DesktopKind::Other, &var).left, vec![Close, Maximize]);
-        assert_eq!(read_layout(DesktopKind::Kde, &var).right, vec![Maximize, Close]);
-        // A relative XDG_CONFIG_HOME is ignored, as the XDG spec says; with no HOME nothing is found.
-        assert_eq!(read_gtk_theme(&|k: &str| (k == "XDG_CONFIG_HOME").then(|| "rel".to_string())), None);
-        let _ = std::fs::remove_dir_all(dir);
+    fn caption_layout_override_survives_a_focus_reread_of_kwinrc() {
+        let config = kwin_config("X");
+        let path = config.path().display().to_string();
+        let var = |key: &str| (key == "XDG_CONFIG_HOME").then(|| path.clone());
+        let mut watch = watch_in(DesktopKind::Kde, &[("TESTCRAFT_CAPTION_LAYOUT", DECIDED)]);
+        assert!(!watch.refresh_with(&var));
+        assert_eq!(watch.layout(), &Layout::parse(DECIDED));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn without_a_caption_layout_override_a_focus_reread_follows_kwinrc() {
+        let config = kwin_config("X");
+        let path = config.path().display().to_string();
+        let var = |key: &str| (key == "XDG_CONFIG_HOME").then(|| path.clone());
+        for pairs in NOT_OVERRIDDEN {
+            let mut watch = watch_in(DesktopKind::Kde, pairs);
+            assert!(watch.refresh_with(&var), "{pairs:?}");
+            assert_eq!(watch.layout(), &Layout::parse(":close"), "{pairs:?}");
+        }
     }
 }

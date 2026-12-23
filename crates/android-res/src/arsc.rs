@@ -3,7 +3,7 @@
 //! orientation, SDK level…). Simple and complex (bag) entries, sparse and 16-bit offset tables.
 
 use crate::Error;
-use crate::axml::{ResValue, StringPool, chunk};
+use crate::axml::{MAX_RETAINED_VALUE_BYTES, ResValue, StringPool, ValueBudget, chunk, report_partial_string_pool};
 use crate::bytes::Reader;
 use serde::Serialize;
 
@@ -21,13 +21,17 @@ const MAX_BAG: usize = 4096;
 pub struct Limits {
     /// Most entries decoded across all types and configurations.
     pub max_entries: usize,
+    /// Most bytes retained in formatted simple-entry and bag values.
+    pub max_value_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_entries: 2_000_000 }
+        Limits { max_entries: 2_000_000, max_value_bytes: MAX_RETAINED_VALUE_BYTES }
     }
 }
+
+const VALUE_BUDGET_WARNING: &str = "resource value budget reached; remaining values were omitted";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TypeInfo {
@@ -64,9 +68,10 @@ pub struct Entry {
     #[serde(rename = "type")]
     pub type_name: String,
     pub key: String,
-    /// Qualifier string, e.g. `fr`, `es-rMX`, `night-xhdpi`, or `default`.
+    /// Qualifier string, e.g. `fr`, `es-rMX`, `night-xhdpi`, or `default`. A field value Android
+    /// has no name for appears as `field=value`, so such configurations stay distinguishable.
     pub config: String,
-    /// Android locale qualifier, empty for the default locale.
+    /// Android locale as a BCP 47 tag, empty for the default locale.
     pub locale: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -139,6 +144,67 @@ fn locale_qualifier(r: &Reader<'_>, off: usize, size: usize, get8: impl Fn(usize
     locale
 }
 
+/// Locale tag in BCP 47 form, as AOSP's ResTable_config::getBcp47Locale()
+/// produces (e.g. `zh-Hant-TW`, `es-MX`, `zh-TW`, or a numbering extension
+/// `...-u-nu-latn`). Unlike the directory qualifier this never carries the
+/// `b+` prefix or `+` separators, so it can be handed to a locale
+/// canonicaliser or compared against device locale tags.
+fn locale_bcp47(r: &Reader<'_>, off: usize, size: usize, get8: impl Fn(usize) -> Option<u8>) -> String {
+    let lang = if size >= 12 { r.slice(off + 8, 2).map(|b| unpack_code(b, b'a')).unwrap_or_default() } else { String::new() };
+    let region = if size >= 12 { r.slice(off + 10, 2).map(|b| unpack_code(b, b'0')).unwrap_or_default() } else { String::new() };
+    let subtag = |start: usize, len: usize| {
+        if start + len <= size { r.slice(off + start, len).map(ascii2).unwrap_or_default() } else { String::new() }
+    };
+    let script = if get8(52).unwrap_or(0) == 0 { subtag(36, 4) } else { String::new() };
+    let variant = subtag(40, 8);
+    let numbering = subtag(53, 8);
+
+    // Matches ResTable_config::getBcp47Locale: an empty language and country
+    // means the "any" locale, represented by the empty string.
+    if lang.is_empty() && region.is_empty() {
+        return String::new();
+    }
+
+    let mut tag = lang;
+    if !script.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&script);
+    }
+    if !region.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&region);
+    }
+    if !variant.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&variant);
+    }
+    if !numbering.is_empty() && !tag.is_empty() {
+        tag.push_str("-u-nu-");
+        tag.push_str(&numbering);
+    }
+    tag
+}
+
+/// One packed configuration field: the qualifier Android uses for a value it names, and
+/// `field=value` for any other, so configurations from tables that Android's own parser could
+/// not have produced still decode to different qualifiers instead of all reading as "default".
+fn push_axis(q: &mut Vec<String>, field: &str, value: u8, names: &[(u8, &str)]) {
+    match names.iter().find(|(named, _)| *named == value) {
+        Some((_, name)) => q.push((*name).to_owned()),
+        None => {
+            if value != 0 {
+                q.push(format!("{field}={value}"));
+            }
+        }
+    }
+}
+
 /// Qualifier string and locale for a `ResTable_config` at `off`.
 fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
     let size = r.u32_le(off).unwrap_or(0) as usize;
@@ -149,26 +215,18 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(format!("mcc{mcc}"));
     }
     if let Some(mnc) = get16(6).filter(|&v| v != 0) {
-        q.push(format!("mnc{}", if mnc == u16::MAX { 0 } else { mnc }));
+        q.push(format!("mnc{}", mnc));
     }
-    let locale = locale_qualifier(r, off, size, get8);
-    if !locale.is_empty() {
-        q.push(locale.clone());
+    let dir_locale = locale_qualifier(r, off, size, get8);
+    let bcp_locale = locale_bcp47(r, off, size, get8);
+    if !dir_locale.is_empty() {
+        q.push(dir_locale.clone());
     }
-    let axis = |q: &mut Vec<String>, v: Option<u8>, mask, names: &[(u8, &str)]| {
-        if let Some(key) = v.map(|n| n & mask)
-            && let Some((_, name)) = names.iter().find(|(value, _)| *value == key)
-        {
-            q.push((*name).to_owned());
-        }
-    };
-    axis(&mut q, get8(19), 0x03, &[(1, "neuter"), (2, "feminine"), (3, "masculine")]);
+    if let Some(v) = get8(19) {
+        push_axis(&mut q, "grammaticalInflection", v & 0x03, &[(1, "neuter"), (2, "feminine"), (3, "masculine")]);
+    }
     if let Some(sl) = get8(28) {
-        match sl & 0xc0 {
-            0x40 => q.push("ldltr".into()),
-            0x80 => q.push("ldrtl".into()),
-            _ => {}
-        }
+        push_axis(&mut q, "layoutDir", sl & 0xc0, &[(0x40, "ldltr"), (0x80, "ldrtl")]);
     }
     if let Some(sw) = get16(30).filter(|&v| v != 0) {
         q.push(format!("sw{sw}dp"));
@@ -180,43 +238,24 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(format!("h{h}dp"));
     }
     if let Some(sl) = get8(28) {
-        match sl & 0x0f {
-            1 => q.push("small".into()),
-            2 => q.push("normal".into()),
-            3 => q.push("large".into()),
-            4 => q.push("xlarge".into()),
-            _ => {}
-        }
-        match sl & 0x30 {
-            0x10 => q.push("notlong".into()),
-            0x20 => q.push("long".into()),
-            _ => {}
-        }
+        push_axis(&mut q, "screenLayoutSize", sl & 0x0f, &[(1, "small"), (2, "normal"), (3, "large"), (4, "xlarge")]);
+        push_axis(&mut q, "screenLayoutLong", sl & 0x30, &[(0x10, "notlong"), (0x20, "long")]);
     }
-    axis(&mut q, get8(48), 0x03, &[(1, "notround"), (2, "round")]);
-    axis(&mut q, get8(49), 0x03, &[(1, "nowidecg"), (2, "widecg")]);
-    axis(&mut q, get8(49), 0x0c, &[(4, "lowdr"), (8, "highdr")]);
-    match get8(12) {
-        Some(1) => q.push("port".into()),
-        Some(2) => q.push("land".into()),
-        Some(3) => q.push("square".into()),
-        _ => {}
+    if let Some(sl) = get8(48) {
+        push_axis(&mut q, "screenRound", sl & 0x03, &[(1, "notround"), (2, "round")]);
+    }
+    if let Some(cm) = get8(49) {
+        push_axis(&mut q, "wideColorGamut", cm & 0x03, &[(1, "nowidecg"), (2, "widecg")]);
+        push_axis(&mut q, "hdr", cm & 0x0c, &[(4, "lowdr"), (8, "highdr")]);
+    }
+    if let Some(v) = get8(12) {
+        push_axis(&mut q, "orientation", v, &[(1, "port"), (2, "land"), (3, "square")]);
     }
     if let Some(ui) = get8(29) {
-        match ui & 0x0f {
-            2 => q.push("desk".into()),
-            3 => q.push("car".into()),
-            4 => q.push("television".into()),
-            5 => q.push("appliance".into()),
-            6 => q.push("watch".into()),
-            7 => q.push("vrheadset".into()),
-            _ => {}
-        }
-        match ui & 0x30 {
-            0x10 => q.push("notnight".into()),
-            0x20 => q.push("night".into()),
-            _ => {}
-        }
+        // Android's formatter prints this field through the screen-layout size bits, which would
+        // give uiMode 8 and 9 the same qualifier; print this field's own value.
+        push_axis(&mut q, "uiModeType", ui & 0x0f, &[(2, "desk"), (3, "car"), (4, "television"), (5, "appliance"), (6, "watch"), (7, "vrheadset")]);
+        push_axis(&mut q, "uiModeNight", ui & 0x30, &[(0x10, "notnight"), (0x20, "night")]);
     }
     if let Some(d) = get16(14).filter(|&v| v != 0) {
         q.push(match d {
@@ -232,37 +271,40 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
             d => format!("{d}dpi"),
         });
     }
-    match get8(13) {
-        Some(1) => q.push("notouch".into()),
-        Some(3) => q.push("finger".into()),
-        _ => {}
+    if let Some(v) = get8(13) {
+        push_axis(&mut q, "touchscreen", v, &[(1, "notouch"), (2, "stylus"), (3, "finger")]);
     }
-    axis(&mut q, get8(18), 0x03, &[(1, "keysexposed"), (2, "keyshidden"), (3, "keyssoft")]);
-    match get8(16) {
-        Some(1) => q.push("nokeys".into()),
-        Some(2) => q.push("qwerty".into()),
-        Some(3) => q.push("12key".into()),
-        _ => {}
+    if let Some(v) = get8(18) {
+        push_axis(&mut q, "inputFlagsKeysHidden", v & 0x03, &[(1, "keysexposed"), (2, "keyshidden"), (3, "keyssoft")]);
     }
-    axis(&mut q, get8(18), 0x0c, &[(4, "navexposed"), (8, "navhidden")]);
-    match get8(17) {
-        Some(1) => q.push("nonav".into()),
-        Some(2) => q.push("dpad".into()),
-        Some(3) => q.push("trackball".into()),
-        Some(4) => q.push("wheel".into()),
-        _ => {}
+    if let Some(v) = get8(16) {
+        push_axis(&mut q, "keyboard", v, &[(1, "nokeys"), (2, "qwerty"), (3, "12key")]);
+    }
+    if let Some(v) = get8(18) {
+        push_axis(&mut q, "inputFlagsNavHidden", v & 0x0c, &[(4, "navexposed"), (8, "navhidden")]);
+    }
+    if let Some(v) = get8(17) {
+        push_axis(&mut q, "navigation", v, &[(1, "nonav"), (2, "dpad"), (3, "trackball"), (4, "wheel")]);
     }
     if let (Some(w), Some(h)) = (get16(20), get16(22))
-        && w != 0
-        && h != 0
+        && (w != 0 || h != 0)
     {
         q.push(format!("{w}x{h}"));
     }
-    if let Some(v) = get16(24).filter(|&v| v != 0) {
-        q.push(format!("v{v}"));
+    let sdk_version = get16(24).unwrap_or(0);
+    let minor_version = get16(26).unwrap_or(0);
+    // The version qualifier is keyed on the packed version word, not on
+    // sdkVersion alone: AOSP prints "v%d" (sdkVersion) and, when minorVersion
+    // is non-zero, appends ".%d" (minorVersion).
+    if (sdk_version as u32) | ((minor_version as u32) << 16) != 0 {
+        let mut v = format!("v{sdk_version}");
+        if minor_version != 0 {
+            v.push_str(&format!(".{minor_version}"));
+        }
+        q.push(v);
     }
     let s = if q.is_empty() { "default".to_string() } else { q.join("-") };
-    (s, locale)
+    (s, bcp_locale)
 }
 
 /// A type's configuration is part of its header, not the entry offsets or payload.
@@ -300,30 +342,32 @@ pub fn parse(data: &[u8], limits: Limits) -> Result<Table, Error> {
     let r = Reader::new(data);
     let mut table = Table::default();
     let mut global = StringPool::default();
+    let mut value_budget = ValueBudget::new(limits.max_value_bytes);
     let mut pos = h;
     while pos < size {
         let Some((ct, _ch, cs)) = chunk(&r, pos) else {
+            table.truncated = true;
             table.warnings.push(format!("unreadable chunk at offset {pos}"));
             break;
         };
         match ct {
             crate::axml::RES_STRING_POOL => match StringPool::parse(data, pos) {
                 Ok(p) => {
-                    if p.strings.len() < p.declared {
-                        table.truncated = true;
-                        table.warnings.push(format!("global string pool was capped at {} of {} strings", p.strings.len(), p.declared));
-                    }
+                    report_partial_string_pool(&p, "global string pool", &mut table.truncated, &mut table.warnings);
                     table.global_strings = p.declared;
                     global = p;
                 }
-                Err(e) => table.warnings.push(format!("global string pool: {e}")),
+                Err(e) => {
+                    table.truncated = true;
+                    table.warnings.push(format!("global string pool: {e}"));
+                }
             },
             RES_PACKAGE => {
                 if table.packages.len() >= MAX_PACKAGES {
                     table.truncated = true;
                     table.warnings.push("too many packages; the rest were skipped".into());
                 } else {
-                    parse_package(data, pos, cs, &global, &mut table, limits);
+                    parse_package(data, pos, cs, &global, &mut table, limits, &mut value_budget);
                 }
             }
             _ => {}
@@ -336,14 +380,16 @@ pub fn parse(data: &[u8], limits: Limits) -> Result<Table, Error> {
     Ok(table)
 }
 
-fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table: &mut Table, limits: Limits) {
+fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table: &mut Table, limits: Limits, value_budget: &mut ValueBudget) {
     let Some(data) = pos.checked_add(cs).and_then(|end| data.get(..end)) else {
+        table.truncated = true;
         table.warnings.push("package runs past its resource table".into());
         return;
     };
     let r = Reader::new(data);
     let hsize = usize::from(r.u16_le(pos + 2).unwrap_or(0));
     if hsize < 284 {
+        table.truncated = true;
         table.warnings.push(format!("package at offset {pos}: incomplete header"));
         return;
     }
@@ -365,22 +411,17 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
             return StringPool::default();
         }
         let Some(start) = pos.checked_add(offset).filter(|&start| offset >= hsize && start < end) else {
+            table.truncated = true;
             table.warnings.push(format!("package {name}: {label} string pool is outside its payload"));
             return StringPool::default();
         };
         match StringPool::parse(data, start) {
             Ok(pool) => {
-                if pool.strings.len() < pool.declared {
-                    table.truncated = true;
-                    table.warnings.push(format!(
-                        "package {name}: {label} string pool was capped at {} of {} strings",
-                        pool.strings.len(),
-                        pool.declared
-                    ));
-                }
+                report_partial_string_pool(&pool, &format!("package {name}: {label} string pool"), &mut table.truncated, &mut table.warnings);
                 pool
             }
             Err(error) => {
+                table.truncated = true;
                 table.warnings.push(format!("package {name}: {label} string pool: {error}"));
                 StringPool::default()
             }
@@ -393,12 +434,14 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
     let mut c = pos.saturating_add(hsize.max(8));
     while c < end {
         let Some((ct, ch, sz)) = chunk(&r, c) else {
+            table.truncated = true;
             table.warnings.push(format!("package {name}: unreadable chunk at offset {c}"));
             break;
         };
         // Each child was checked against its package; reads within it must also stop before
         // the next sibling, including fixed-width library records and bag headers.
         let Some(child) = data.get(..c.saturating_add(sz)) else {
+            table.truncated = true;
             table.warnings.push(format!("package {name}: child chunk runs past its package"));
             break;
         };
@@ -437,7 +480,7 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
                         }
                     }
                 }
-                parse_type(&r, c, (ch, sz), (cfg, locale), &p, tid, global, table, limits);
+                parse_type(&r, c, (ch, sz), (cfg, locale), &p, tid, global, table, limits, value_budget);
             }
             (RES_TYPE_SPEC | RES_TYPE, None) if ch >= 16 => {
                 table.truncated = true;
@@ -449,6 +492,9 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
                 if n > available {
                     table.warnings.push(format!("package {name}: library records run past their chunk"));
                 }
+                if n > available.min(256) {
+                    table.truncated = true;
+                }
                 for i in 0..n.min(256).min(available) {
                     let e = c + ch + i * 260;
                     if let Some(lid) = r.u32_le(e) {
@@ -457,6 +503,7 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
                 }
             }
             (RES_TYPE_SPEC | RES_TYPE | RES_LIBRARY, _) => {
+                table.truncated = true;
                 table.warnings.push(format!("package {name}: incomplete chunk header at offset {c}"));
             }
             _ => {}
@@ -480,6 +527,7 @@ fn parse_type(
     global: &StringPool,
     table: &mut Table,
     limits: Limits,
+    value_budget: &mut ValueBudget,
 ) {
     let tid = r.u8(c + 8).unwrap_or(0);
     let flags = r.u8(c + 9).unwrap_or(0);
@@ -493,10 +541,12 @@ fn parse_type(
     let mut slots: Vec<(u32, usize)> = Vec::new();
     let table_bytes = if sparse || off16 { count.saturating_mul(if sparse { 4 } else { 2 }) } else { count.saturating_mul(4) };
     if c.saturating_add(ch).saturating_add(table_bytes) > end {
+        table.truncated = true;
         table.warnings.push(format!("{tname} ({cfg}): entry table runs past its chunk"));
         return;
     }
     if count != 0 && (entries_start < ch.saturating_add(table_bytes) || entries_start > sz) {
+        table.truncated = true;
         table.warnings.push(format!("{tname} ({cfg}): invalid entry data start"));
         return;
     }
@@ -517,15 +567,16 @@ fn parse_type(
             }
         }
     }
+    let mut skipped = 0usize;
     for (idx, o) in slots {
         if table.entries.len() >= limits.max_entries {
             table.truncated = true;
-            return;
+            break;
         }
-        let Some(e) = c.checked_add(entries_start).and_then(|x| x.checked_add(o)) else { continue };
-        if e.saturating_add(8) > end {
+        let Some(e) = c.checked_add(entries_start).and_then(|x| x.checked_add(o)).filter(|e| e.saturating_add(8) <= end) else {
+            skipped += 1;
             continue;
-        }
+        };
         let esize = usize::from(r.u16_le(e).unwrap_or(0));
         let eflags = r.u16_le(e + 2).unwrap_or(0);
         let id = (p.id << 24) | (u32::from(type_id) << 16) | (idx & 0xffff);
@@ -546,7 +597,7 @@ fn parse_type(
             // Compact entry: key index in the size field, type in the high byte of flags.
             entry.key = p.keys.get(u32::from(r.u16_le(e).unwrap_or(0))).unwrap_or("").to_string();
             let v = ResValue { data_type: (eflags >> 8) as u8, data: r.u32_le(e + 4).unwrap_or(0) };
-            entry.value = Some(v.format(global));
+            entry.value = value_budget.take(v.format(global), &mut table.truncated, &mut table.warnings, VALUE_BUDGET_WARNING);
             entry.value_type = Some(v.type_name());
             entry.raw = Some(v);
         } else {
@@ -579,20 +630,29 @@ fn parse_type(
                     }
                     let name = r.u32_le(m).unwrap_or(0);
                     let v = ResValue { data_type: r.u8(m + 7).unwrap_or(0), data: r.u32_le(m + 8).unwrap_or(0) };
-                    entry.bag.push(BagItem { name: format!("@{name:#010x}"), value: v.format(global), value_type: v.type_name() });
+                    let value =
+                        value_budget.take(v.format(global), &mut table.truncated, &mut table.warnings, VALUE_BUDGET_WARNING).unwrap_or_default();
+                    entry.bag.push(BagItem { name: format!("@{name:#010x}"), value, value_type: v.type_name() });
                     m += 12;
                 }
             } else {
                 let v_at = e.saturating_add(esize.max(8));
                 if v_at.saturating_add(8) <= end {
                     let v = ResValue { data_type: r.u8(v_at + 3).unwrap_or(0), data: r.u32_le(v_at + 4).unwrap_or(0) };
-                    entry.value = Some(v.format(global));
+                    entry.value = value_budget.take(v.format(global), &mut table.truncated, &mut table.warnings, VALUE_BUDGET_WARNING);
                     entry.value_type = Some(v.type_name());
                     entry.raw = Some(v);
+                } else {
+                    table.truncated = true;
+                    table.warnings.push(format!("{tname} ({cfg}): incomplete value"));
                 }
             }
         }
         table.entries.push(entry);
+    }
+    if skipped > 0 {
+        table.truncated = true;
+        table.warnings.push(format!("{tname} ({cfg}): {skipped} entries run past their chunk"));
     }
 }
 
@@ -643,22 +703,60 @@ mod tests {
     }
 
     #[test]
+    fn skipped_type_chunks_and_entries_mark_the_table_partial() {
+        let bytes = fx::resources_arsc();
+        // The French type chunk: RES_TYPE, an 84-byte header, and "fr" in its configuration.
+        let fr = (0..bytes.len() - 30).find(|&i| bytes[i..i + 4] == [0x01, 0x02, 84, 0] && &bytes[i + 28..i + 30] == b"fr").unwrap();
+        let corrupt = |at: usize, value: u32| {
+            let mut b = bytes.clone();
+            b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            parse(&b, Limits::default()).unwrap()
+        };
+        for (what, t) in [
+            ("entry table past its chunk", corrupt(fr + 12, 1000)),
+            ("invalid entry data start", corrupt(fr + 16, 0xffff)),
+            ("an entry past its chunk", corrupt(fr + 84, 0x1000)),
+            // The second entry's header fits, but its value runs past the chunk.
+            ("a value past its chunk", corrupt(fr + 88, 24)),
+        ] {
+            let french = t.entries.iter().filter(|e| e.locale == "fr" && e.value.is_some()).count();
+            assert!(french < 2, "{what}: the corruption should lose a French value");
+            assert!(t.truncated, "{what}: lost content must mark the table partial");
+            assert!(!t.warnings.is_empty(), "{what}: lost content must be reported");
+        }
+    }
+
+    #[test]
     fn distinct_locale_scripts_and_variants_keep_separate_keys() {
         let mut cfg = [0u8; 64];
         cfg[0] = 64;
         cfg[8..12].copy_from_slice(b"zhTW");
         cfg[36..40].copy_from_slice(b"Hant");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+Hant+TW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-Hant-TW");
         cfg[36..40].copy_from_slice(b"Hans");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+Hans+TW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-Hans-TW");
         cfg[52] = 1; // The inferred script is not part of the requested locale.
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-rTW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW");
         cfg[40..45].copy_from_slice(b"POSIX");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+TW+POSIX");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW-POSIX");
         cfg[53..57].copy_from_slice(b"latn");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+TW+POSIX+u+nu+latn");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW-POSIX-u-nu-latn");
         cfg[0] = 36; // Bytes beyond the declared configuration are unrelated.
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-rTW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW");
+    }
+
+    #[test]
+    fn locale_is_reported_as_a_bcp47_tag() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[8..12].copy_from_slice(b"zhTW");
+        cfg[36..40].copy_from_slice(b"Hant");
+        let (qualifier, locale) = config_qualifiers(&Reader::new(&cfg), 0);
+        // The directory qualifier keeps the b+ / + form.
+        assert_eq!(qualifier, "b+zh+Hant+TW");
+        // Entry.locale (and thus strings_by_locale keys) uses the BCP 47 tag.
+        assert_eq!(locale, "zh-Hant-TW");
+        assert_ne!(locale, qualifier);
     }
 
     #[test]
@@ -672,6 +770,260 @@ mod tests {
         cfg[12] = 2;
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
-        assert_eq!(l, "es-rMX");
+        assert_eq!(l, "es-MX");
+    }
+    #[test]
+    fn version_qualifier_includes_minor_version() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[24..26].copy_from_slice(&21u16.to_le_bytes());
+        cfg[26..28].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "v21.1");
+
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[26..28].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "v0.1");
+    }
+
+    #[test]
+    fn touchscreen_stylus_is_rendered() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[13] = 2;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "stylus");
+        // Neighbours keep their distinct qualifiers.
+        cfg[13] = 1;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "notouch");
+        cfg[13] = 3;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "finger");
+        cfg[13] = 0;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "default");
+    }
+
+    #[test]
+    fn zero_mnc_stored_as_max_is_not_rewritten() {
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[4..6].copy_from_slice(&310u16.to_le_bytes());
+        cfg[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
+        let (q, _) = config_qualifiers(&Reader::new(&cfg), 0);
+        assert!(q.split('-').any(|p| p == "mnc65535"), "got {q}");
+        assert!(!q.split('-').any(|p| p == "mnc0"), "got {q}");
+    }
+
+    #[test]
+    fn screen_size_qualifier_prints_when_only_one_dimension_set() {
+        // AOSP keys the screen-size qualifier off the packed screenSize word, so a
+        // configuration with only one of width/height set is still distinguishable.
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[20..22].copy_from_slice(&480u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "480x0");
+
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[22..24].copy_from_slice(&320u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "0x320");
+
+        // Both zero keeps the qualifier absent ("default").
+        let cfg = vec![0u8; 64];
+        let mut cfg = cfg;
+        cfg[0] = 64;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "default");
+    }
+
+    /// Android's formatter keeps an unrecognised field value (`field=value`) instead of dropping
+    /// it, so tables from other toolchains still decode to distinct configurations.
+    #[test]
+    fn unrecognised_config_field_values_stay_distinguishable() {
+        let qualifier = |offset: usize, value: u8| {
+            let mut cfg = vec![0u8; 64];
+            cfg[0] = 64;
+            cfg[offset] = value;
+            config_qualifiers(&Reader::new(&cfg), 0).0
+        };
+        for (what, offset, value, expected) in [
+            ("layout direction", 28, 0xc0, "layoutDir=192"),
+            ("screen size", 28, 5, "screenLayoutSize=5"),
+            ("screen length", 28, 0x30, "screenLayoutLong=48"),
+            ("keyboard", 16, 4, "keyboard=4"),
+            ("touchscreen", 13, 4, "touchscreen=4"),
+            ("orientation", 12, 4, "orientation=4"),
+            ("navigation", 17, 5, "navigation=5"),
+            ("screen round", 48, 3, "screenRound=3"),
+            ("wide colour gamut", 49, 3, "wideColorGamut=3"),
+            ("hdr", 49, 12, "hdr=12"),
+            ("nav hidden", 18, 12, "inputFlagsNavHidden=12"),
+        ] {
+            assert_eq!(qualifier(offset, value), expected, "{what}: {value:#04x} was dropped");
+        }
+        // Values Android does name keep their qualifier; 2 is stylus, not an unknown touchscreen.
+        assert_eq!(qualifier(16, 2), "qwerty");
+        assert_eq!(qualifier(13, 2), "stylus");
+        // The defect: unnamed values of one field must not all read as the same configuration.
+        for (what, offset) in [("screen size", 28), ("keyboard", 16), ("orientation", 12), ("uiMode type", 29)] {
+            let (eight, nine) = (qualifier(offset, 8), qualifier(offset, 9));
+            assert_ne!(eight, nine, "{what}: values 8 and 9 must stay apart");
+            assert_ne!(eight, "default", "{what}: an unnamed value must not read as default");
+        }
+    }
+
+    fn le_u16(v: &mut Vec<u8>, x: u16) {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+
+    fn le_u32(v: &mut Vec<u8>, x: u32) {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+
+    fn type_spec(id: u8, entries: u32) -> Vec<u8> {
+        let mut c = Vec::new();
+        le_u16(&mut c, 0x0202);
+        le_u16(&mut c, 16);
+        le_u32(&mut c, 16 + 4 * entries);
+        c.push(id);
+        c.push(0);
+        le_u16(&mut c, 0);
+        le_u32(&mut c, entries);
+        for _ in 0..entries {
+            le_u32(&mut c, 0);
+        }
+        c
+    }
+
+    fn type_chunk(id: u8, entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        let header = 20 + cfg.len();
+        let start = header + 4 * entries.len();
+        let mut body = Vec::new();
+        let mut offs = Vec::new();
+        for e in entries {
+            offs.push(body.len() as u32);
+            body.extend_from_slice(e);
+        }
+        let mut c = Vec::new();
+        le_u16(&mut c, 0x0201);
+        le_u16(&mut c, header as u16);
+        le_u32(&mut c, (start + body.len()) as u32);
+        c.push(id);
+        c.push(0);
+        le_u16(&mut c, 0);
+        le_u32(&mut c, entries.len() as u32);
+        le_u32(&mut c, start as u32);
+        c.extend_from_slice(&cfg);
+        for o in offs {
+            le_u32(&mut c, o);
+        }
+        c.extend(body);
+        c
+    }
+
+    fn table_with_entries(pool: &[&str], type_name: &str, keys: &[&str], entries: &[Vec<u8>]) -> Vec<u8> {
+        let global = fx::string_pool(pool, true);
+        let types = fx::string_pool(&[type_name], false);
+        let key_pool = fx::string_pool(keys, false);
+        let mut chunks = type_spec(1, entries.len() as u32);
+        chunks.extend(type_chunk(1, entries));
+        let header = 288usize;
+        let mut pkg = Vec::new();
+        le_u16(&mut pkg, 0x0200);
+        le_u16(&mut pkg, header as u16);
+        le_u32(&mut pkg, (header + types.len() + key_pool.len() + chunks.len()) as u32);
+        le_u32(&mut pkg, 0x7f);
+        pkg.extend(vec![0u8; 256]);
+        le_u32(&mut pkg, header as u32);
+        le_u32(&mut pkg, 1);
+        le_u32(&mut pkg, (header + types.len()) as u32);
+        le_u32(&mut pkg, keys.len() as u32);
+        le_u32(&mut pkg, 0);
+        pkg.extend(types);
+        pkg.extend(key_pool);
+        pkg.extend(chunks);
+        let mut out = Vec::new();
+        le_u16(&mut out, 0x0002);
+        le_u16(&mut out, 12);
+        le_u32(&mut out, (12 + global.len() + pkg.len()) as u32);
+        le_u32(&mut out, 1);
+        out.extend(global);
+        out.extend(pkg);
+        out
+    }
+
+    fn simple_string_entry(key: u32, pool_index: u32) -> Vec<u8> {
+        let mut e = Vec::new();
+        le_u16(&mut e, 8);
+        le_u16(&mut e, 0);
+        le_u32(&mut e, key);
+        le_u16(&mut e, 8);
+        e.push(0);
+        e.push(0x03);
+        le_u32(&mut e, pool_index);
+        e
+    }
+
+    fn compact_string_entry(key: u16, pool_index: u32) -> Vec<u8> {
+        let mut e = Vec::new();
+        le_u16(&mut e, key);
+        le_u16(&mut e, 0x0308);
+        le_u32(&mut e, pool_index);
+        e
+    }
+
+    fn bag_string_entry(key: u32, pool_indices: &[u32]) -> Vec<u8> {
+        let mut e = Vec::new();
+        le_u16(&mut e, 16);
+        le_u16(&mut e, 1);
+        le_u32(&mut e, key);
+        le_u32(&mut e, 0);
+        le_u32(&mut e, pool_indices.len() as u32);
+        for (i, idx) in pool_indices.iter().enumerate() {
+            le_u32(&mut e, 0x0101_0000 + i as u32);
+            le_u16(&mut e, 8);
+            e.push(0);
+            e.push(0x03);
+            le_u32(&mut e, *idx);
+        }
+        e
+    }
+
+    #[test]
+    fn value_budget_omits_long_copies_and_keeps_a_later_short_value() {
+        let long = "x".repeat(16);
+        let tight = Limits { max_value_bytes: 20, ..Limits::default() };
+        let keys = ["a", "b", "c"];
+
+        let simple =
+            table_with_entries(&[&long, "ok"], "string", &keys, &[simple_string_entry(0, 0), simple_string_entry(1, 0), simple_string_entry(2, 1)]);
+        let complete = parse(&simple, Limits::default()).unwrap();
+        assert!(!complete.truncated, "{:?}", complete.warnings);
+        assert_eq!(complete.entries.iter().map(|e| e.value.as_deref()).collect::<Vec<_>>(), [Some(long.as_str()), Some(long.as_str()), Some("ok")]);
+
+        let partial = parse(&simple, tight).unwrap();
+        assert!(partial.truncated);
+        assert!(partial.warnings.iter().any(|w| w.contains("value budget")), "{:?}", partial.warnings);
+        assert_eq!(partial.entries.iter().map(|e| e.value.as_deref()).collect::<Vec<_>>(), [Some(long.as_str()), None, Some("ok")]);
+
+        let compact = table_with_entries(
+            &[&long, "ok"],
+            "string",
+            &keys,
+            &[compact_string_entry(0, 0), compact_string_entry(1, 0), compact_string_entry(2, 1)],
+        );
+        let partial = parse(&compact, tight).unwrap();
+        assert!(partial.truncated);
+        assert!(partial.warnings.iter().any(|w| w.contains("value budget")), "{:?}", partial.warnings);
+        assert_eq!(partial.entries.iter().map(|e| e.value.as_deref()).collect::<Vec<_>>(), [Some(long.as_str()), None, Some("ok")]);
+
+        let bag = table_with_entries(&[&long, "ok"], "style", &["theme"], &[bag_string_entry(0, &[0, 0, 1])]);
+        let complete = parse(&bag, Limits::default()).unwrap();
+        assert!(!complete.truncated, "{:?}", complete.warnings);
+        assert_eq!(complete.entries[0].bag.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), [long.as_str(), long.as_str(), "ok"]);
+
+        let partial = parse(&bag, tight).unwrap();
+        assert!(partial.truncated);
+        assert!(partial.warnings.iter().any(|w| w.contains("value budget")), "{:?}", partial.warnings);
+        assert_eq!(partial.entries[0].bag.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), [long.as_str(), "", "ok"]);
     }
 }
