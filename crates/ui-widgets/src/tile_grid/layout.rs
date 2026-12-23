@@ -574,7 +574,7 @@ enum Kind {
     /// Equal cards in no group, `inset` from every edge.
     Equal { tiles: EqualTiles, inset: f32 },
     /// An arrangement; each card is its picture and `around`.
-    Arranged { arrangement: Arc<TileArrangement>, rows: Arc<[usize]>, starts: Arc<[usize]>, width: f32, around: Around },
+    Arranged { arrangement: Arc<TileArrangement>, rows: Arc<[usize]>, starts: Arc<[usize]>, width: f32, around: Around, nav: NavShape },
 }
 
 impl GridLayout {
@@ -588,9 +588,12 @@ impl GridLayout {
     /// those of the grid's outline: the header of every group stands just before the group's first tile, and the tail
     /// rows follow every tile and header.
     pub fn arranged(arrangement: TileArrangement, width: f32, around: Around) -> Self {
-        let rows = arrangement.outline_rows().into();
+        let rows: Arc<[usize]> = arrangement.outline_rows().into();
+        // Ungrouped tiles one below another are the plain grid's one column: arrows and drops go up and down.
+        let one_column = arrangement.starts.is_empty() && arrangement.tails.is_empty() && rows.len() > 1 && rows.iter().all(|&row| row == 1);
+        let nav = if one_column { NavShape::wrapped_grid(1) } else { NavShape::RaggedGrid };
         let starts = arrangement.starts.as_slice().into();
-        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around } }
+        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around, nav } }
     }
 
     /// The arrangement behind the layout, when it is not a plain equal grid.
@@ -744,7 +747,7 @@ impl ItemLayout for GridLayout {
     fn nav(&self) -> NavShape {
         match &self.kind {
             Kind::Equal { tiles, .. } => tiles.nav(),
-            Kind::Arranged { .. } => NavShape::RaggedGrid,
+            Kind::Arranged { nav, .. } => *nav,
         }
     }
 

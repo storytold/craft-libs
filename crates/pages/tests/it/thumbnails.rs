@@ -265,12 +265,22 @@ fn delete_over_unfocused_thumbnails_uses_the_current_page_when_unpicked() {
 
 #[trial]
 fn strip_drag_inserts_after_the_lower_half_of_a_page() {
+    strip_drag_goes_by_halves(false);
+}
+
+/// One column that fills its width takes a drop by the page's upper and lower halves too.
+#[trial]
+fn a_filled_strip_of_one_column_drags_as_the_strip_does() {
+    strip_drag_goes_by_halves(true);
+}
+
+fn strip_drag_goes_by_halves(fill_width: bool) {
     let events: Rc<RefCell<Vec<ThumbnailEvent>>> = Rc::default();
     let seen = Rc::clone(&events);
     let pages = DemoPages::new(4);
     let mut picked = Selection::default();
     let mut fixture = Fixture::new(move |ui| {
-        let out = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).show(ui);
+        let out = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).fill_width(fill_width).show(ui);
         seen.borrow_mut().extend(out.events);
     });
     fixture.room(vec2(220.0, 800.0));
@@ -521,17 +531,19 @@ fn shapes_of_second_page(
 }
 
 /// How a grid is shown: its zoom, the theme's card thumbnail side when it is not the default (the theme allows up to
-/// 512), and the room it has. The room is wide enough for the zoomed card, which a narrow room would shrink.
+/// 512), the room it has and whether the strip fills it. The room is wide enough for the zoomed card, which a narrow
+/// room would shrink.
 #[derive(Clone, Copy)]
 struct View {
     zoom: f64,
     card: Option<f32>,
     room: egui::Vec2,
+    fill_width: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { zoom: 1.0, card: None, room: vec2(300.0, 800.0) }
+        Self { zoom: 1.0, card: None, room: vec2(300.0, 800.0), fill_width: false }
     }
 }
 
@@ -732,7 +744,7 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
 /// limit, so there the page is 1:50, which the limit still allows.
 #[trial]
 fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
-    let large = View { zoom: 1.0, card: Some(512.0), room: vec2(900.0, 2000.0) };
+    let large = View { zoom: 1.0, card: Some(512.0), room: vec2(900.0, 2000.0), ..View::default() };
     // The tolerance on the frame's short side: the default view keeps the old one. In the large view the picture is
     // snapped to whole pixels over a taller frame, so its short side is off by up to a pixel.
     for (view, long_side, short_side, slack) in [(View::default(), 60000.0, 612.0, 0.25), (large, 60000.0, 1200.0, 1.0)] {
@@ -761,7 +773,7 @@ fn a_very_long_page_keeps_its_tile_at_the_largest_zoom_and_card() {
             &format!("{width} x {height}"),
             pages,
             ThumbnailArrangement::Organize,
-            View { zoom: 3.0, card: Some(512.0), room: vec2(4000.0, 6000.0) },
+            View { zoom: 3.0, card: Some(512.0), room: vec2(4000.0, 6000.0), ..View::default() },
         );
         assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
     }
@@ -774,7 +786,11 @@ fn first_card(first: kurbo::Size, view: View) -> Option<egui::Rect> {
     let mut picked = Selection::default();
     let mut zoom = view.zoom;
     let mut fixture = Fixture::new(move |ui| {
-        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(ThumbnailArrangement::Strip).size(&mut zoom).show(ui);
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER)
+            .arrangement(ThumbnailArrangement::Strip)
+            .size(&mut zoom)
+            .fill_width(view.fill_width)
+            .show(ui);
     });
     let mut root = craft_ui::runtime::env::RootEnv::default();
     if let Some(card) = view.card {
@@ -798,7 +814,7 @@ fn first_card_height(first: kurbo::Size) -> f32 {
 #[trial]
 fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
     for (zoom, width, height) in [(1.5, 1.0, 64.0), (1.5, 1.0, 1000.0), (0.5, 1.0, 1000.0)] {
-        let view = View { zoom, card: Some(512.0), room: vec2(4000.0, 6000.0) };
+        let view = View { zoom, card: Some(512.0), room: vec2(4000.0, 6000.0), ..View::default() };
         let tile = first_card(kurbo::Size::new(width, height), view);
         assert!(
             tile.is_some_and(|tile| tile.height() > tile.width()),
@@ -823,6 +839,17 @@ fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
                 "zoom {zoom}: the card {small:?} is taller for its width than the unzoomed {full:?}"
             );
         }
+    }
+}
+
+/// A strip that fills its width draws a card wider than the zoomed side, nearly twice as wide just before a second
+/// column fits: a very long first page keeps its card there too.
+#[trial]
+fn a_very_long_first_page_keeps_its_card_widened_to_fill_the_strip() {
+    for room in [900.0, 1500.0, 4000.0] {
+        let view = View { zoom: 1.5, card: Some(512.0), room: vec2(room, 6000.0), fill_width: true };
+        let tile = first_card(kurbo::Size::new(1.0, 1000.0), view).unwrap_or_else(|| panic!("a card in a panel {room} wide"));
+        assert!(tile.height() > tile.width() && tile.height() <= craft_ui::contract::MAX_EXTENT, "{room}: {tile:?}");
     }
 }
 
