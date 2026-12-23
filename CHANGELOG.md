@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-media-catalog: recordings and imports can be published to an ExFAT drive on macOS
+
+- `ManagedWave::publish_capture`, `PendingWave::publish` and `PendingWave::publish_batch` give a finished file its name
+  also where the file system has neither a rename that refuses to replace nor hard links, as macOS on ExFAT. They used
+  to fail there with "Operation not supported (os error 45)". A file already at the name is still never replaced, unless
+  it is empty, as an interrupted publication leaves it. Other file systems work as before.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
