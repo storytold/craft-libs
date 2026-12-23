@@ -115,6 +115,9 @@ pub enum SpotOverlaps {
     Keep,
     /// The composited color moves into the process inks through each spot's alternate color.
     ///
+    /// With [`Blending::PageGroup`], a picture also counts the paints that overprinting paints of an
+    /// isolated group hide.
+    ///
     /// An opaque item that lies over the overlap and overprints it is painted over the converted
     /// color as it is. See [`PageRegions::overprints`] for what that can change.
     ToProcess,
@@ -133,7 +136,9 @@ pub enum OverLimit {
     /// Difference or Exclusion, the four process inks count too, and with [`Blending::OnPaper`]
     /// every spot its items name, because these modes can make ink where neither side has any. They
     /// count also where nothing is under the group. A group that becomes a picture whole because it
-    /// has too much art, or art that can't be cut, can count art that doesn't show too.
+    /// has too much art, or art that can't be cut, can count art that doesn't show too. With
+    /// [`Blending::PageGroup`], a picture also counts art that overprinting paints of an isolated
+    /// group hide.
     ///
     /// A picture that converts and whose items name more than
     /// [`MAX_SPOT_INKS`](crate::MAX_SPOT_INKS) spots is painted in process color from the start,
