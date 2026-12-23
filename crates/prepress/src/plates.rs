@@ -95,17 +95,25 @@ impl Default for Options {
 ///
 /// - Hue, Saturation, Color and Luminosity. On plates each process ink blends by itself, and with
 ///   [`Self::OnPaper`] each spot ink too. In vector regions cyan, magenta and yellow blend together
-///   and spot inks as Normal (11.3.5.3).
+///   and spot inks as Normal (ISO 32000-1, 11.3.5.3).
 /// - Art with a blend mode in a group that isn't isolated but has an opacity, a blend mode or a
 ///   soft mask, or is itself an element of a knockout group. On plates it blends only with the art
 ///   of that group, in vector regions also with what is under the group.
-/// - An overprinting paint with a blend mode of its own or of a group around it. Plates leave the
-///   inks it doesn't name as they are; vector regions blend them with themselves.
+/// - An overprinting paint with a blend mode of its own, or in a group that has one and isn't
+///   isolated. Plates leave the inks it doesn't name as they are; vector regions blend them with
+///   themselves.
+/// - With [`Self::OnPaper`], an overprinting paint in an isolated group. Plates leave the inks it
+///   doesn't name as they are under the group; in vector regions it counts there as a paint without
+///   those inks, so a Normal group knocks them out.
+/// - With [`Self::OnPaper`], an isolated group whose blending space is DeviceCMYK. The live page's
+///   plates draw it through a CMYK profile, so its tints shift; the flattened page keeps them.
 /// - With [`Self::OnPaper`], Difference and Exclusion on a spot ink used elsewhere on the page. The
 ///   live page's plates and vector regions get ink of it. A picture has only the spot inks its own
 ///   items name.
 ///
-/// The flattener's pictures are made from plates and are like them but for the last.
+/// The flattener's pictures are made from plates and differ from vector regions mostly as plates do.
+/// With [`Self::PageGroup`], art with a soft mask and images with an opacity or a blend mode count
+/// in them as groups that aren't isolated (see there).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Blending {
