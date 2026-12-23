@@ -27,6 +27,18 @@ let thumb = craft_heif::decode_thumbnail(&bytes, 256, &Default::default())?; // 
 let (exif, xmp) = craft_heif::read_metadata(&bytes)?;  // no picture decoded: for cataloguing
 ```
 
+`read_thumbnail` gives what `probe` and `decode_thumbnail` give without reading the whole file:
+the caller passes the file's length and a `read_at(offset, &mut buf)` reader, and only `ftyp`,
+`meta`, the grid descriptors the selection reads, the chosen thumbnail item and the photo's EXIF
+and XMP items are read (for the 320-pixel thumbnail of a Sony a7 V HIF, about 175 KB of a 10 MB file, most of it the EXIF and XMP). Both run on
+a buffer of the file's length holding only those ranges. Reads and bytes are bounded (64 reads,
+16 MiB); a file that needs more comes back as `Ranged::WholeFile`, to be read whole.
+
+```rust
+let r = craft_heif::read_thumbnail(len, 256, &Default::default(), &mut |off, buf| file.read_exact_at(buf, off))?;
+// r.thumbnail: Ranged::Read { info, thumbnail } or Ranged::WholeFile(why); r.bytes_read, r.reads
+```
+
 Chroma is upsampled like libheif by default.
 `craft_heif::Options { chroma: craft_heif::Chroma::Apple, ..Default::default() }` matches Apple's
 decoder (and so Photoshop on macOS) instead; the two differ only next to sharp colour edges, where
@@ -36,7 +48,7 @@ Errors are `Error::Unsupported` (image sequences, overlays, 4:2:2/4:4:4, …), `
 `Error::Malformed`. It never panics: every call into heic-rs runs under `catch_unwind`, and a panic
 inside it (PhotoCraft's fuzzing found two in 0.1.1) becomes `Error::Malformed`.
 
-Features: `decode` (default) is the decoder above. `metadata` adds `craft_heif::items`, which reads
+Features: `decode` (default) is the decoder above; it turns on `metadata`. `metadata` adds `craft_heif::items`, which reads
 the `Exif` and XMP items from the box structure alone (`pitm`, `iinf`, `iref`, `iloc`, `idat`),
 without heic-rs:
 
