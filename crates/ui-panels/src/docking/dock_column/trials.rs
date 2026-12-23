@@ -10,7 +10,7 @@ use crate::testing::memory::global;
 use crate::testing::{Fixture, trial};
 use craft_behavior::dock::{Column, DockEdge, Group};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// How far a painted edge may lie from the card's and still meet it, in points: the rounding to the pixel grid.
@@ -30,6 +30,9 @@ const SCROLLING_COLUMN_WIDTH: f32 = 200.0;
 
 /// The available width in the card-column drop-region trial.
 const DROP_ROOM_WIDTH: f32 = 400.0;
+
+/// The least width of the panel in the narrow dock trial.
+const PANEL_LEAST_WIDTH: f32 = 200.0;
 
 fn spec(_: &u8) -> PanelSpec {
     PanelSpec::new("Tools")
@@ -181,4 +184,31 @@ fn scrolling_saved_heights_can_be_resized() {
     plan.move_divider(0, 50.0);
     assert!(plan.heights[0] > shortened, "the divider moves back in the other direction");
     assert!((plan.heights.iter().sum::<f32>() - room.height()).abs() < 0.01, "resizing keeps the total height");
+}
+
+/// A drag of the inner edge in a dock narrower than the column's least width leaves the width alone, on either side of
+/// the dock and in both directions.
+#[trial]
+fn an_edge_drag_in_a_dock_too_narrow_for_the_column_asks_for_no_width() {
+    let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(PANEL_LEAST_WIDTH / 2.0, ROOM.y));
+    for edge in [DockEdge::Start, DockEdge::End] {
+        for by in [-20.0, 20.0] {
+            let asked: Rc<Cell<Option<f32>>> = Rc::default();
+            let seen = Rc::clone(&asked);
+            let mut fixture = Fixture::hosted(move |ui| {
+                let spec = |_: &u8| PanelSpec::new("Tools").limits(crate::contract::SizeLimits::at_least(Vec2::new(PANEL_LEAST_WIDTH, 0.0)));
+                let column = Column::new(vec![Group::new(vec![0_u8], 0)]);
+                let shown = DockColumn::new("Panels", global("dock column narrow", 0), &column, &spec).edge(edge).within(narrow);
+                if let Some(width) = shown.show_groups_at(ui, narrow, |_, _, _, _| {}).width {
+                    seen.set(Some(width));
+                }
+                ui.advance_cursor_after_rect(narrow);
+                None
+            });
+            fixture.room(ROOM).settle();
+            let inner = if edge == DockEdge::Start { narrow.right() - 1.0 } else { narrow.left() + 1.0 };
+            fixture.drag_at(Pos2::new(inner, narrow.center().y), Vec2::new(by, 0.0)).settle();
+            assert_eq!(asked.get(), None, "{edge:?} by {by}");
+        }
+    }
 }

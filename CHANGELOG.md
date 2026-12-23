@@ -9,6 +9,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-ui-panels: a side column's edge can be dragged in a very narrow window
+
+- Dragging the inner edge of a docked column (`DockColumn`, `IconicColumn`), or moving it with the keys, no longer
+  panics when the window is too narrow for the column's least width. The column keeps its saved width.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with

@@ -46,8 +46,10 @@ impl Divider {
 
     /// The divider on the inner edge of the column in `rect` on the dock edge `edge`, in reading order: the edge that
     /// faces away from the window edge, which moves between the coordinates of the column's `least` and `most` widths.
-    /// Its bar stays inside `rect`.
+    /// Its bar stays inside `rect`. In a dock too narrow for the column's `least` width, `most` can be the smaller one:
+    /// the edge then has no travel.
     pub(crate) fn column_edge(rect: Rect, edge: DockEdge, (least, most): (f32, f32), reach: f32) -> Self {
+        let most = most.max(least);
         let (at, lo, hi) = match edge {
             DockEdge::End => (rect.left(), rect.right() - most, rect.right() - least),
             _ => (rect.right(), rect.left() + least, rect.left() + most),
