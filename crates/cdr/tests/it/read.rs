@@ -1342,7 +1342,7 @@ fn the_feature_sample_reads_its_styles_container_and_lens() {
             assert!(flagged.nonzero, "{version}");
             assert_eq!(*flags, Flags { hidden: true, locked: false }, "{version}");
             let named = shapes(grouped)[0].outline.as_ref().map(|o| o.color.clone());
-            // A transparency and a named outline color are read from version 13.
+            // The sample lays its transparency and its named outline color out as version 13 does.
             if version >= 1300 {
                 assert_eq!((flagged.opacity, flagged.blend), (0.75, Blend::Multiply), "{version}");
                 assert_eq!(named, Some(Color::Spot { name: "Sky Blue".into(), tint: 1.0, look: Some([1.0, 0.0, 0.0]) }), "{version}");
@@ -1753,6 +1753,9 @@ fn a_uniform_transparency_from_version_13_applies() {
         assert_eq!(read_with(later), ((0.75, Blend::Normal), vec![]), "{version}");
         let opaque = ((1.0, Blend::Normal), vec![Warning::Lenses]);
         assert_eq!(read_with(record(1300, vec![0; 84])), opaque, "{version}: a lens");
+        let mut lens = synth::transparency(25.0, 0).1;
+        lens[8] = 1;
+        assert_eq!(read_with(lens), opaque, "{version}: a lens as long as a transparency");
         for bad in [150.0, -1.0, f64::NAN] {
             assert_eq!(read_with(synth::transparency(bad, 0).1), opaque, "{version} {bad}");
         }
@@ -1765,6 +1768,66 @@ fn a_uniform_transparency_from_version_13_applies() {
         read(&clip_drawing(1200, vec![], vec![clip_rect(V(1200), 10.0, &[synth::transparency(25.0, 0)], [0.0, 0.0])]), Limits::default()).unwrap();
     assert_eq!(shapes(&d.pages[0].layers[0].objects)[0].opacity, 1.0);
     assert_eq!(d.warnings, vec![Warning::Lenses]);
+}
+
+/// The opacity and blend mode of a rectangle with `arg` as its argument 8000, and the warnings, in
+/// a drawing whose fill 1 is uniform, fill 2 of type 9 (a bitmap pattern), fill 4 of type 0 (none)
+/// and fill 5 cut before its type.
+fn see_through(version: u16, arg: Vec<u8>) -> ((f32, Blend), Vec<Warning>) {
+    let v = V(version);
+    // The type follows the id, and from version 13 the tag and length of the record it is in.
+    let at = if version >= 1300 { 12 } else { 4 };
+    let fill = |id: u32, kind: u8| {
+        let mut b = v.fill(id, &synth::color(5, [0, 0, 255, 0]));
+        b[at] = kind;
+        b
+    };
+    let id: &[u8; 4] = if version >= 700 { b"fild" } else { b"fill" };
+    let fills = [fill(1, 1), fill(2, 9), fill(4, 0), fill(5, 1)[..at].to_vec()].map(|b| chunk(id, b));
+    let doc = list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", fills.to_vec())]);
+    let rect = clip_rect(v, 10.0, &[(8000, arg)], [0.0, 0.0]);
+    let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![rect])]);
+    let d = read(&synth::file_of(version, vec![doc, page]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+    let s = shapes(&d.pages[0].layers[0].objects)[0];
+    ((s.opacity, s.blend), d.warnings)
+}
+
+/// Versions 7 to 12 keep a uniform transparency in an argument 8000 of 120 bytes. A lens, which
+/// starts with another number, a cut argument, a value out of range and a merge mode without a
+/// blend mode leave the shape opaque, with the lenses warning, and so does the argument in
+/// version 6, whose layout no source gives.
+#[test]
+fn a_uniform_transparency_before_version_13_applies() {
+    let opaque = ((1.0, Blend::Normal), vec![Warning::Lenses]);
+    for version in [700, 801, 900, 1000, 1100, 1200] {
+        let arg = |percent, merge| synth::transparency_of(V(version), percent, merge, 1).1;
+        assert_eq!(see_through(version, arg(25.0, 0)), ((0.75, Blend::Normal), vec![]), "{version}");
+        assert_eq!(see_through(version, arg(60.0, 9)), ((0.4, Blend::Multiply), vec![]), "{version}");
+        let mut lens = arg(25.0, 0);
+        lens[0] = 1;
+        assert_eq!(see_through(version, lens), opaque, "{version}: a lens");
+        assert_eq!(see_through(version, arg(25.0, 0)[..119].to_vec()), opaque, "{version}: cut");
+        assert_eq!(see_through(version, arg(f64::NAN, 0)), opaque, "{version}: not a number");
+        assert_eq!(see_through(version, arg(25.0, 7)), opaque, "{version}: additive");
+    }
+    assert_eq!(see_through(600, synth::transparency_of(V(1200), 25.0, 0, 1).1), opaque);
+}
+
+/// A transparency made of a fill that is not uniform varies over the object, so it is not applied
+/// as one opacity. One that names no fill (id 0, or a fill of type 0) is, and so is one that names
+/// a fill that is missing or can't be read, with the damage warning.
+#[test]
+fn a_transparency_of_a_pattern_fill_is_not_applied_as_uniform() {
+    for version in [700, 1200, 1300, 1500, 2000] {
+        let of_fill = |fill| see_through(version, synth::transparency_of(V(version), 25.0, 0, fill).1);
+        let uniform = ((0.75, Blend::Normal), vec![]);
+        assert_eq!(of_fill(1), uniform, "{version}");
+        assert_eq!(of_fill(2), ((1.0, Blend::Normal), vec![Warning::Lenses]), "{version}");
+        assert_eq!(of_fill(0), uniform, "{version}: no fill");
+        assert_eq!(of_fill(4), uniform, "{version}: a fill of type 0");
+        assert_eq!(of_fill(5), ((0.75, Blend::Normal), vec![Warning::Damaged]), "{version}: a cut fill");
+        assert_eq!(of_fill(3), ((0.75, Blend::Normal), vec![Warning::Damaged]), "{version}: no such fill");
+    }
 }
 
 /// Bit 0x01 of byte 1 of a layer's, group's or object's flags hides it and bit 0x10 of byte 0

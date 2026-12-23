@@ -855,19 +855,28 @@ impl<'a, 'b> Ctx<'a, 'b> {
         (fill_id, outline_id)
     }
 
-    /// An object's opacity and blend mode. A uniform transparency from version 13 applies (R47); a
-    /// lens, and a transparency of another kind or version, is not applied: the object shows
-    /// opaque.
+    /// An object's opacity and blend mode. A uniform transparency from version 7 applies (R47); a
+    /// lens, a transparency made of another kind of fill (R69), and one of an earlier version, is
+    /// not applied: the object shows opaque.
     fn see_through(&mut self, loda: &Loda) -> (f32, Blend) {
-        match loda.arg(ARG_LENS) {
-            None => (1.0, Blend::Normal),
-            Some(b) => match records::transparency(b).filter(|_| self.p.tagged) {
-                Some(t) => t,
-                None => {
-                    push(self.warn, Warning::Lenses);
-                    (1.0, Blend::Normal)
+        let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal) };
+        let read = records::transparency(b, &self.p);
+        // The type of the fill it is made of; `None` for one that is missing or can't be read.
+        let kind = read.and_then(|t| self.fill_chunks.get(&t.fill)).and_then(|f| records::fill_type(f, &self.p));
+        match read {
+            // A fill of a type past uniform varies over the object.
+            Some(t) if kind.is_none_or(|k| k <= 1) => {
+                // A fill that is missing or can't be read is damage, unless its id is 0; the
+                // transparency reads as uniform.
+                if kind.is_none() && t.fill != 0 {
+                    push(self.warn, Warning::Damaged);
                 }
-            },
+                (t.opacity, t.blend)
+            }
+            _ => {
+                push(self.warn, Warning::Lenses);
+                (1.0, Blend::Normal)
+            }
         }
     }
 
