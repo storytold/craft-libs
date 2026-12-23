@@ -70,6 +70,7 @@ pub(crate) fn paint_marker_on(draw: &Draw<'_>, glyph: egui::Rect, rtl: bool, sty
     Variant::look(Emphasis::Ghost, Tone::Bad),
     OVER_PICTURE,
     Variant::SECONDARY,
+    super::FILLED,
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {

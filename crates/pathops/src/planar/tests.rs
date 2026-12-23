@@ -33,6 +33,18 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64, key: u64) -> Shape {
     Shape::new(shapes::rectangle(Rect::new(x0, y0, x1, y1)), FillRule::NonZero, key)
 }
 
+#[test]
+fn overlapping_thin_trapezoids_stay_within_the_closed_gap_work_limit() {
+    let shapes: Vec<_> = (0_u32..450)
+        .map(|i| {
+            let height = 1.0 + f64::from(i) / 449.0;
+            let outline = poly(&[(100.0, 0.0), (101.0, height), (0.0, height), (0.0, 0.0)], true);
+            Shape::new(PathData::single(outline), FillRule::NonZero, u64::from(i))
+        })
+        .collect();
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(vec![]));
+}
+
 fn area(r: &Region) -> f64 {
     r.path.to_bezpath().area()
 }

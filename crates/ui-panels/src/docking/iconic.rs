@@ -99,6 +99,11 @@ impl IconicSizes {
         StyleCx::with_root(ctx, IconicSizes::style)
     }
 
+    /// The sizes in the style of the scope `ui` is in: what a collapsed column shown in `ui` sizes with.
+    pub fn of_scope(ui: &egui::Ui) -> Self {
+        Self::style(&StyleCx::of_env(ui.ctx(), &crate::runtime::env::Env::of(ui)))
+    }
+
     /// The height of the icons of `column` under its bar: a grip strip per group, a cell per panel and the room between
     /// every two groups.
     pub fn icons_height<P>(&self, column: &Column<P>) -> f32 {

@@ -280,10 +280,23 @@ pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_fallback: bo
     } else {
         Vec2::new(wanted.x.min(available).min(bounds.width()), wanted.y.min(bounds.height()))
     };
-    let across_x = |align: Align| match (align, rtl) {
+    let aligned_x = |align: Align| match (align, rtl) {
         (Align::Start, false) | (Align::End, true) => anchor.left(),
         (Align::Start, true) | (Align::End, false) => anchor.right() - size.x,
         (Align::Center, _) => anchor.center().x - size.x / 2.0,
+    };
+    // Below or above the anchor, an overlay that runs past the bounds from the end it aligns to lines up with the
+    // anchor's other end when it fits there, rather than sliding back over the anchor: a context menu at the pointer
+    // near the window's right edge opens to the pointer's left, so the pointer rests on none of its rows.
+    let inside = |x: f32| x >= bounds.left() && x + size.x <= bounds.right();
+    let across_x = |align: Align| {
+        let x = aligned_x(align);
+        let other = match align {
+            Align::Start => Align::End,
+            Align::End => Align::Start,
+            Align::Center => return x,
+        };
+        if inside(x) || !inside(aligned_x(other)) { x } else { aligned_x(other) }
     };
     // Beside the anchor, an overlay that flips across and runs past the bounds from the edge it aligns to opens the
     // other way when it fits there: a tall submenu of a low row opens upward, its bottom level with the row's.
@@ -333,6 +346,21 @@ mod tests {
         let mid = rect(100.0, 250.0, 200.0, 24.0);
         let neither = place(&PlaceRequest { anchor: mid, ..request }.size(Vec2::new(150.0, 400.0))).rect;
         assert_eq!(neither.bottom(), BOUNDS.bottom(), "fits neither way: slides up to stay inside");
+    }
+
+    /// A menu at a point near the right edge opens to the point's left, its end at the point, so the pointer rests on
+    /// none of its rows; one that fits neither way still slides inside.
+    #[test]
+    fn below_a_point_near_the_end_edge_an_overlay_opens_back_from_the_point() {
+        let point = rect(750.0, 100.0, 0.0, 0.0);
+        let placed = place(&PlaceRequest::new(point, Vec2::new(200.0, 80.0), BOUNDS).side(Side::Below)).rect;
+        assert!(placed.right() <= point.left(), "ends at the point, not past it: {placed:?}");
+        let far = place(&PlaceRequest::new(point, Vec2::new(200.0, 80.0), BOUNDS).side(Side::Below).rtl(true)).rect;
+        assert!(far.right() <= point.right(), "right to left it opens back from the point as it starts: {far:?}");
+        let wide = place(&PlaceRequest::new(rect(100.0, 100.0, 0.0, 0.0), Vec2::new(760.0, 80.0), BOUNDS).side(Side::Below)).rect;
+        assert!(BOUNDS.contains_rect(wide), "fits neither way: slides inside: {wide:?}");
+        let room = place(&PlaceRequest::new(rect(100.0, 100.0, 0.0, 0.0), Vec2::new(200.0, 80.0), BOUNDS).side(Side::Below)).rect;
+        assert_eq!(room.left(), 100.0, "with room it starts at the point: {room:?}");
     }
 
     #[test]

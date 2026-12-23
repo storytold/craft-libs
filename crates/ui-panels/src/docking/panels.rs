@@ -134,12 +134,20 @@ pub trait DockPanels<P> {
 
     /// Shows the host's controls in the header of the group holding `panels`, whose tab `active` is selected,
     /// before its tab strip for [`HeaderPlace::Start`] and after it for [`HeaderPlace::End`] (`header_place`); the
-    /// default shows none. It does not run for a group whose `group_view` took it.
+    /// default shows none. It does not run for a group whose `group_view` took it. Where the shown panel's spec names a
+    /// command scope, the controls are an instance of it, as its body is: the scope's bindings match while one of them
+    /// has key focus, and the commands they fire reach `cx` (`take_command`), not the body's instance.
     fn group_header(&mut self, _panels: &[P], _active: usize, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
     /// The script name the host gives the access node of `source` (a tab, a group bar, a grip, a divider); the default
     /// has none.
     fn source_key(&self, _source: &super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
+    /// The hint the host gives a divider `source` (between docked groups, a column's edge, a split's handle), shown
+    /// as its tooltip and read as its access description; the default has none.
+    fn source_hint(&self, _source: &super::sources::SourceKind<P>) -> Option<crate::runtime::env::Label> {
         None
     }
 
@@ -200,6 +208,13 @@ pub enum HeaderPlace {
     /// Before the tab strip.
     #[default]
     Start,
+    /// Before a titled group's row of titles, reserving room for the tools when the titles need to elide.
+    /// An ordinary tab strip or a centered heading treats this as [`Start`](Self::Start).
+    #[non_exhaustive]
+    StartCapped {
+        /// The share to leave for the items in a crowded header, between 0 and 1.
+        share: f32,
+    },
     /// After the tab strip and before the panel-menu button, at their own widths where the tabs at their ideal widths
     /// leave the room, else in at most `share` of the header's line.
     #[non_exhaustive]
@@ -223,12 +238,19 @@ pub enum HeaderShare {
 }
 
 impl HeaderPlace {
+    /// Places the items before a titled group's titles. The titles keep the same room as with
+    /// [`end_capped`](Self::end_capped), down to their readable least. Other headers use [`Start`](Self::Start).
+    pub const fn start_capped(share: f32) -> Self {
+        Self::StartCapped { share }
+    }
+
     /// Places the host's items after the tabs, within `share` of a crowded header.
     pub const fn end(share: f32) -> Self {
         Self::End { share, when: HeaderShare::WhenNeeded }
     }
 
     /// Places the host's items after the tabs, never in more than `share` of the header's line.
+    /// In a titled header, long titles elide to leave this share for the items, down to their readable least.
     pub const fn end_capped(share: f32) -> Self {
         Self::End { share, when: HeaderShare::Always }
     }
