@@ -519,7 +519,7 @@ impl SnapTargets {
         let (mut before, mut after) = (run(false), run(true));
         // Equal gaps on both sides of `moved` make one run, measured against one length, their mean: each side against
         // its own nearest gap alone would let the run's ends differ by more.
-        let shared = before.first().zip(after.first()).filter(|(b, a)| equal(b, a)).map(|(b, a)| (b.len() + a.len()) / 2.0);
+        let shared = before.first().zip(after.first()).filter(|(b, a)| equal(b, a)).map(|(b, a)| b.len().midpoint(a.len()));
         if let Some(length) = shared {
             for side in [&mut before, &mut after] {
                 let kept = side.iter().take_while(|g| (g.len() - length).abs() < EQUAL_GAP).count();

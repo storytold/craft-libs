@@ -221,7 +221,8 @@ fn a_run_through_the_moved_object_does_not_drift() {
     let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
     let gaps = layers(&[at(0.0), at(39.6), at(120.0), at(160.8)]).equal_gaps(at(79.6));
     assert!(gaps.len() >= 2, "the gaps beside the moved box: {gaps:?}");
-    assert!(gaps.iter().all(|a| gaps.iter().all(|b| (a.len() - b.len()).abs() < 1.0)), "{gaps:?}");
+    let mean = (20.0 + 20.4) / 2.0;
+    assert!(gaps.iter().all(|g| (g.len() - mean).abs() < 0.5), "each gap equals the mean of those two: {gaps:?}");
 }
 
 #[test]
