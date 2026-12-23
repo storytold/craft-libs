@@ -199,7 +199,8 @@ impl LiveRoom {
         let place = memory::peek_copy::<Left>(&ctx, key).filter(|left| left.pass == pass)?.place;
         let RoomEnv(env, style) = memory::peek_clone::<RoomEnv>(&ctx, key.with("env"))?;
         // The content is a layout room of its own, under the reading-width cap and the scroll view around the room. It
-        // reads the shell and the keyboard layout of this pass: a replay of the view keeps the ones of its last run.
+        // reads the shell, the keyboard layout and the caret blink of this pass: a replay of the view keeps the ones of
+        // its last run.
         let root = Env::root_of(&ctx);
         let env = env.derive_local(|scoped| {
             start_content(scoped);
@@ -207,6 +208,7 @@ impl LiveRoom {
                 let inherited = scoped.inherited_mut();
                 inherited.shell = Arc::clone(&root.shell);
                 inherited.keyboard = Arc::clone(&root.keyboard);
+                inherited.motion.caret = root.motion.caret;
             }
         });
         let layout = content_layout(place.layout);
