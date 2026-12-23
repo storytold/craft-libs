@@ -619,6 +619,17 @@ fn source_tiles_before_the_level_table_cannot_consume_its_dimensions() {
 }
 
 #[test]
+fn opt_in_parser_rejects_unverified_perceptual_headers() {
+    for (version, code, bytes) in [(13, 675, 4), (26, 675, 4), (12, 175, 1), (12, 275, 2), (12, 375, 4), (12, 575, 2), (12, 775, 8)] {
+        let mut source = Source::gray(code, bytes, vec![0; bytes]);
+        source.version = version;
+        let file = source.write();
+        let result = Xcf::parse_with_source_precision(&file, GO);
+        assert!(matches!(result, Err(Error::Invalid(message)) if message.contains("unknown precision")), "v{version} code {code}");
+    }
+}
+
+#[test]
 fn undocumented_perceptual_headers_are_not_inferred_from_the_suffix() {
     for code in [175, 275, 375, 575, 775] {
         assert!(Precision::from_header(12, code).is_err(), "unverified code {code}");
