@@ -174,6 +174,10 @@ pub(super) struct PagePictures<'a> {
     // The page store's hold is set where its requests are, in the view's pass, so only the detail hold is a prop.
     #[prop]
     hold_detail: bool,
+    /// Pages sit in gutters: clip and picture stay inside the placed rect (no overscan into the
+    /// gutter, border or shadow), unlike gapless pages whose shared edges need the cover.
+    #[prop]
+    gaps: bool,
     /// The description of the text under the pages.
     #[prop]
     describer: Option<&'a dyn AccessDescriber>,
@@ -181,7 +185,7 @@ pub(super) struct PagePictures<'a> {
 
 impl<'a> PagePictures<'a> {
     pub(super) fn new(source: &'a dyn PageSource, pages: &'a [PlacedPage], owner: Id, paper: DataColor) -> Self {
-        PagePictures { common: Common::new(), source, pages, owner, paper, hold_detail: false, describer: None }
+        PagePictures { common: Common::new(), source, pages, owner, paper, hold_detail: false, gaps: false, describer: None }
     }
 }
 
@@ -218,16 +222,23 @@ impl Component for PagePictures<'_> {
         let (thumbs, details) = page_stores(&ctx, self.owner, picture_options(&ctx));
         details.hold(self.hold_detail);
         let ppp = painter.pixels_per_point();
-        let paint = ThumbPaint::default().paper(self.paper).paper_overscan(true).states(StateLook::Captioned);
+        let paint = ThumbPaint::default().paper(self.paper).paper_overscan(!self.gaps).states(StateLook::Captioned);
         for placed in self.pages {
             let (top, bottom) = placed.band;
-            let band = Rect::from_min_max(pos2(placed.rect.min.x, placed.rect.min.y + top), pos2(placed.rect.max.x, placed.rect.min.y + bottom))
-                .intersect(inside);
+            let eps = 1.0 / ppp;
+            // Untrimmed band sides take the placed rect's snapped edge, not the unsnapped band
+            // offset: with pixel-aligned gapless pages the snapped rect ends up to a device
+            // pixel past the unsnapped band height, and a clip built from the offset would
+            // leave that row painted by neither neighbour.
+            let band_top = if top == 0.0 { placed.rect.min.y } else { placed.rect.min.y + top };
+            let band_bottom = if bottom >= placed.rect.height() - eps { placed.rect.max.y } else { placed.rect.min.y + bottom };
+            let band = Rect::from_min_max(pos2(placed.rect.min.x, band_top), pos2(placed.rect.max.x, band_bottom)).intersect(inside);
             // Whole pixels, so the clip does not feather the picture's pixel-aligned edge back
             // over the paper behind it. Grow past the band only on outer edges: at a seam shared
             // with a neighbouring page (a trimmed band, or a page sharing the edge) the clip
-            // keeps the seam, so this page's overscan cannot overwrite the neighbour.
-            let eps = 1.0 / ppp;
+            // keeps the seam, so this page's overscan cannot overwrite the neighbour. With
+            // gutters the clip stays inside the placed rect, so no overscan crosses the border,
+            // the shadow's near edge or the gutter.
             let shares_y = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
                 self.pages.iter().any(|other| {
                     other.page != placed.page
@@ -250,9 +261,9 @@ impl Component for PagePictures<'_> {
                 !shares_y(placed.rect.min.x, |other| other.rect.max.x),
                 !shares_y(placed.rect.max.x, |other| other.rect.min.x),
             ];
-            let band = pixel_bounds(band, ppp, grow);
+            let band = if self.gaps { band } else { pixel_bounds(band, ppp, grow) };
             painter.painter = base.with_clip_rect(band);
-            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp, true);
+            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp, !self.gaps);
             thumbs.paint(&painter, target, &placed.picture, &paint.fit(fit));
             if let Some(detail) = Detail::of(placed.rect, band, side, ppp) {
                 let state = details.state(&ctx, self.source, &placed.page, &detail.request, Priority::VISIBLE);

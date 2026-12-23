@@ -1177,9 +1177,11 @@ fn run_pass(
         let view = if shown == target { view } else { pixel_aligned(view, ui.ctx().pixels_per_point()) };
         // The space the pasteboard paints through must show this view too: left unset, its page
         // frames keep the previous zoom while the pictures already use the new one, and the
-        // paper shows as a white strip along the trailing edges until the zoom settles.
+        // paper shows as a white strip along the trailing edges until the zoom settles. The
+        // returned view is the space's own on-screen view (set_view pixel-aligns it), so the
+        // frames and the pictures cannot diverge when alignment applies.
         space.set_view(view);
-        (Arc::clone(&geo), frame, view)
+        (Arc::clone(&geo), frame, space.view)
     } else {
         (drawn, drawn_frame, shown)
     };
@@ -1313,12 +1315,18 @@ fn run_pass(
             .zip(&pages)
             .map(|(&p, placed)| {
                 let frame = PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p)));
-                // The picture paints the paper under itself, and its placeholder paints it while
-                // loading or failed, in the same pass and transform as the picture. A fill on the
-                // frame paints through the canvas space instead, which can lag the pictures by a
-                // pass while the view moves, showing as a white strip along the trailing edge.
-                // Only a picture that paints nothing (`Empty`) needs the frame's paper.
-                if matches!(placed.picture, TextureState::Empty) { frame.fill(paper) } else { frame }
+                // A ready picture (or a stand-in) paints the paper under itself in the same pass
+                // and transform as the picture. A fill on the frame paints through the canvas
+                // space instead, which can lag the pictures by a pass while the view moves,
+                // showing as a white strip along the trailing edge. States that paint no
+                // picture (Empty, or a placeholder without a stand-in) keep the frame's paper:
+                // their placeholder covers only its rounded rect, which can fall short of a
+                // fractional placed edge by up to half a pixel a side.
+                let placeholder = matches!(
+                    placed.picture,
+                    TextureState::Empty | TextureState::Missing | TextureState::Failed { .. } | TextureState::Loading { stand_in: None, .. }
+                );
+                if placeholder { frame.fill(paper) } else { frame }
             })
             .collect();
         let border = if state.page_gaps { border } else { PageBorder::None };
@@ -1404,8 +1412,10 @@ fn run_pass(
         let bar_shapes = slot.take_after(&ctx);
 
         // The part in view waits while the view zooms or moves.
-        let pictures =
-            PagePictures::new(source, &pages, cx.id, paper).label(words.text.clone()).hold_detail(pointer_zoom || travel != 0.0 || bar_drag);
+        let pictures = PagePictures::new(source, &pages, cx.id, paper)
+            .label(words.text.clone())
+            .hold_detail(pointer_zoom || travel != 0.0 || bar_drag)
+            .gaps(state.page_gaps);
         match describer {
             Some(describer) => pictures.describer(describer).show_at(ui, cx.rect),
             None => pictures.show_at(ui, cx.rect),
