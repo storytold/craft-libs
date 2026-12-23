@@ -753,6 +753,45 @@ fn a_spot_that_hides_the_art_under_it_in_its_group_is_no_overlap() {
     }
 }
 
+/// Spot 4 under an isolated group that holds `top`, overprinting.
+fn under_isolated(inks: &InkSet, top: Paint, opacity: f32) -> Vec<Item> {
+    let Item::Group(g) = group(opacity, false, vec![fill(square(40.0, 10.0, 90.0, 90.0), top, true)]) else { panic!("not a group") };
+    vec![fill(square(10.0, 10.0, 60.0, 90.0), solid(inks, 4, 1.0), false), Item::Group(GroupItem { isolated: true, ..g })]
+}
+
+#[test]
+fn a_region_under_an_isolated_group_of_overprinting_art_is_no_overlap() {
+    let inks = inks(2);
+    let source = drawn(&inks, &[under_isolated(&inks, solid(&inks, 5, 1.0), 1.0), under_isolated(&inks, solid(&inks, 5, 1.0), 0.5)]);
+    let (out, report) = flattened(&source, overlaps_to_process());
+    let [both, top] = values(&out, 0, &inks, [(50, 50), (80, 50)]);
+    assert_eq!(both, top);
+    assert_eq!(both[5], 255, "the spot that shows alone stays a spot");
+    let converted: Vec<usize> = report.regions.iter().map(|(_, r)| r.spots.regions).collect();
+    assert_eq!(converted, [0, 1], "what is under the group shows only through a faint one");
+}
+
+/// Regions that become a picture, and a region fill that a picture beside it covers.
+#[test]
+fn a_picture_shows_the_art_under_an_isolated_group_of_overprinting_art() {
+    let inks = inks(2);
+    let Item::Group(g) = group(1.0, false, vec![fill(square(45.0, 25.0, 75.0, 55.0), solid(&inks, 5, 1.0), true)]) else { panic!("not a group") };
+    let beside = vec![
+        fill(square(45.0, 25.0, 75.0, 55.0), solid(&inks, 4, 1.0), false),
+        Item::Group(GroupItem { isolated: true, ..g }),
+        group(0.5, false, vec![fill(corner(), gradient(&inks, 0), false)]),
+    ];
+    let source = drawn(&inks, &[under_isolated(&inks, gradient(&inks, 5), 1.0), beside]);
+    for (page, clip_regions, at) in [(0, true, (50, 50)), (0, false, (50, 50)), (1, false, (60, 40))] {
+        let (out, _) = flattened(&source, FlattenSettings { clip_regions, ..limited() });
+        let [live, flat] = [&source, &out].map(|pdf| values(pdf, page, &inks, [at])[0][4]);
+        assert_eq!((live, flat), (255, 255), "page {page}, clipped: {clip_regions}");
+        let (_, report) = flattened(&source, FlattenSettings { clip_regions, ..overlaps_to_process() });
+        let converted = report.regions[page].1.regions.iter().any(|r| r.to_process && matches!(r.kind, RegionKind::Raster(_)));
+        assert!(converted, "page {page}, clipped: {clip_regions}: the picture shows an overlap");
+    }
+}
+
 #[test]
 fn an_overlap_of_process_inks_leaves_the_spot_beside_it_alone() {
     let inks = inks(1);
