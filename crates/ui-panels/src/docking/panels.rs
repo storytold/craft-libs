@@ -207,8 +207,9 @@ pub trait DockPanels<P> {
     /// ([`content`](Self::content)) counts it in the version.
     ///
     /// It stops the command, whatever asks for it: a menu row, a shortcut, or a double click on a titled header that
-    /// floats or docks the panel. It does not stop what runs no command of this panel: close buttons, drags, and the
-    /// commands of the group's other panels, whose Close Tab Group closes this one too. A host that holds a whole group
+    /// floats or docks the panel. It does not stop what runs no command of this panel: close buttons, drags, the menu
+    /// and arrow of a column's own bar, and the commands of the group's other panels, whose Close Tab Group closes this
+    /// one too. A host that holds a whole group
     /// answers `false` for each of its panels, and what the panel may do in the workspace stays its permissions'.
     fn dock_command_enabled(&self, _panel: &P, _command: super::DockCommands) -> bool {
         true
@@ -217,7 +218,8 @@ pub trait DockPanels<P> {
     /// Whether the group that shows `panel` shows its panel menu button though the host gives `panel` no rows
     /// ([`panel_rows`](Self::panel_rows)): its menu then holds the dock's own rows. The default is `false`;
     /// [`DockConfig::panel_menu_always`](super::DockConfig::panel_menu_always) shows the button on every group. A menu
-    /// that would have no rows at all shows no button either way.
+    /// that would have no rows at all shows no button either way. A host that versions its panels
+    /// ([`content`](Self::content)) counts the answer in the version.
     fn panel_menu_button(&self, _panel: &P) -> bool {
         false
     }

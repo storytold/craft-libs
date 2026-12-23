@@ -1998,10 +1998,10 @@ fn menu_states<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPane
 }
 
 /// The Auto-Collapse Iconic Panels row of a tab menu: the dock's own item row, checked from the dock's Auto-Collapse
-/// setting, which its pick reports back as the host's toggle event.
-fn auto_collapse_row(words: &MenuWords, on: bool) -> PanelRow {
+/// setting, which its pick reports back as the host's toggle event. The host's hold greys it (`runs` is `false`).
+fn auto_collapse_row(words: &MenuWords, on: bool, runs: bool) -> PanelRow {
     let name = Label::from(words.panel_auto_collapse.as_str().to_owned());
-    PanelRow::Item(Entry::new(GroupItem::AutoCollapse, name).checked(on))
+    PanelRow::Item(Entry::new(GroupItem::AutoCollapse, name).checked(on).enabled(runs))
 }
 
 /// The rows of the tab menu of a docked group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
@@ -2028,7 +2028,8 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
         rows.push(PanelRow::Separator);
     }
     rows.push(command(DockCommands::CollapseToIcons));
-    rows.push(auto_collapse_row(words, scene.auto_collapse));
+    let runs = panels.dock_command_enabled(panel, DockCommands::AutoCollapse);
+    rows.push(auto_collapse_row(words, scene.auto_collapse, runs));
     rows.extend(panels.tab_rows(panel));
     rows
 }
@@ -2227,19 +2228,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
-    /// Runs a dock row of a panel or column menu that is not a command row. The rows the host's hold greys ask it
-    /// again: a menu or submenu that was open when the hold began still offers its entries.
+    /// Runs a dock row of a panel's menu that is not a command row, unless the host holds its command. The rows the
+    /// hold greys ask it again: a menu or submenu that was open when the hold began still offers its entries.
     fn pick(&mut self, panel: &P, item: GroupItem) {
         let greyed_by = match item {
             GroupItem::MoveTo(_) => Some(DockCommands::MovePanelTo),
             GroupItem::ClosePanel => Some(DockCommands::ClosePanel),
             GroupItem::CloseGroup => Some(DockCommands::CloseGroup),
             GroupItem::Maximize => Some(DockCommands::ToggleMaximize),
-            GroupItem::ShowTab(_) | GroupItem::CollapseToIcons | GroupItem::AutoCollapse => None,
+            GroupItem::CollapseToIcons => Some(DockCommands::CollapseToIcons),
+            GroupItem::AutoCollapse => Some(DockCommands::AutoCollapse),
+            GroupItem::ShowTab(_) => None,
         };
-        if greyed_by.is_some_and(|command| self.held(panel, command)) {
-            return;
+        if !greyed_by.is_some_and(|command| self.held(panel, command)) {
+            self.run_item(panel, item);
         }
+    }
+
+    /// Runs a dock row that is not a command row on `panel`, whatever the host holds.
+    fn run_item(&mut self, panel: &P, item: GroupItem) {
         match item {
             GroupItem::MoveTo(at) => self.move_to(panel, at),
             GroupItem::ShowTab(at) => {
@@ -3466,6 +3473,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let words = Env::of(ui).words::<MenuWords>();
         let panels = self.panels;
         let icon_rows = |panel: &P| icon_menu_rows(scene, &**panels.borrow(), &words, panel);
+        let icon_runs = |panel: &P, command: DockCommands| panels.borrow().dock_command_enabled(panel, command);
         // With the tab menu on, a docked icon's menu ends with the host's tab rows, as the docked tab's menu does.
         let icon_after = |panel: &P| panels.borrow_mut().tab_rows(panel);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
@@ -3483,7 +3491,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window)
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
-                    .icon_menu(&icon_rows);
+                    .icon_menu(&icon_rows)
+                    .icon_command_enabled(&icon_runs);
                 let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
@@ -3657,7 +3666,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.actions.extend(action.into_iter().map(Proposed::from));
         }
         if let Some(item) = work.picked {
-            self.pick(first, item);
+            // The menu of the column's own bar is no panel's: a hold on the first panel does not stop it.
+            self.run_item(first, item);
         }
         if let Some((panel, item)) = work.icon_picked {
             self.pick(&panel, item);

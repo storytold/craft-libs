@@ -674,6 +674,60 @@ fn the_icon_menu_greys_the_close_rows_the_host_holds() {
     assert!(!disabled(&fixture, "Close") && !disabled(&fixture, "Close Tab Group"), "panel 4 may close");
 }
 
+/// A hold greys the column's rows of an icon's menu and of a docked tab's menu: collapse or expand, and Auto-Collapse.
+#[trial]
+fn a_held_panel_greys_the_column_rows_of_its_icon_and_tab_menus() {
+    for on in [false, true] {
+        let hold = Rc::new(std::cell::Cell::new(on));
+        let (mut fixture, _) = collapsed_dock_of(DockConfig::default(), Specs, HoldsAll { held: Rc::clone(&hold) });
+        let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+        right_click(&mut fixture, &icon);
+        for row in ["Expand Panels", "Auto-Collapse Iconic Panels"] {
+            assert_eq!(disabled(&fixture, row), on, "icon menu: {row}, held: {on}");
+        }
+
+        let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0usize, 1], 0)])]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(260.0), dock, Node::tabs(vec![2], 0));
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+        let (specs, mut host) = (Tracked::new(Specs), HoldsAll { held: hold });
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut host, DockConfig::default().tab_context_menu(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let tabs = fixture.by_role(Role::TAB);
+        let tab = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 0")).expect("the shown panel's tab");
+        right_click(&mut fixture, &tab);
+        for row in ["Collapse to Icons", "Auto-Collapse Iconic Panels"] {
+            assert_eq!(disabled(&fixture, row), on, "tab menu: {row}, held: {on}");
+        }
+    }
+}
+
+/// Expand Panels of an icon menu that was open when the host's hold began expands nothing; the menu of the column's own
+/// bar is no panel's, so its row still runs.
+#[trial]
+fn an_open_icon_menu_expands_nothing_once_the_panel_is_held() {
+    for on in [false, true] {
+        let hold = Rc::new(std::cell::Cell::new(false));
+        let (mut fixture, workspace) = collapsed_dock_of(DockConfig::default(), Specs, HoldsAll { held: Rc::clone(&hold) });
+        let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+        right_click(&mut fixture, &icon);
+        let expand = fixture.by_label("Expand Panels").expect("the menu's row");
+        hold.set(on);
+        fixture.click(&expand).idle(3);
+        assert_eq!(collapsed(&workspace), on, "held: {on}");
+        if on {
+            fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+            let bar = fixture.by_label("Move panel column").expect("the column's bar");
+            right_click(&mut fixture, &bar);
+            let rows = fixture.by_role(Role::MENU_ITEM);
+            let expand = rows.into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Expand column")).expect("the bar menu's row");
+            fixture.click(&expand).idle(3);
+            assert!(!collapsed(&workspace), "the bar's own row expands the column");
+        }
+    }
+}
+
 /// Floats panel 2 through the panel menu of the second group.
 fn float_second_group(fixture: &mut Fixture) {
     let buttons: Vec<_> =
