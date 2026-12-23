@@ -125,32 +125,56 @@ impl LocalTone {
 }
 
 impl TonePass {
-    /// The log luminance `u` remapped around the reference `g`, in an image range that starts at `lo`
-    /// and is `span` stops wide. `lift` is [`Self::lift`] of `u`.
-    fn remap(&self, u: &[f32], lift: &[f32], g: f32, lo: f32, span: f32) -> Vec<f32> {
-        let around = (g - lo) / span;
+    /// The remapping of log luminance `x` around the reference `g`, in an image range that
+    /// starts at `lo` and is `span` stops wide.
+    pub fn remap(&self, x: f32, g: f32, lo: f32, span: f32) -> f32 {
+        let k = self.around((g - lo) / span);
         match self.kind {
-            ToneKind::Highlights => {
-                let k = knot(around, &self.knots[0]) * self.amount;
-                u.iter().map(|&x| if x > g { x + k * excess(x - g, self.sigma) } else { x }).collect()
-            }
-            // Without a branch, so the compiler can take several pixels at once.
-            ToneKind::Shadows => {
-                let k = knot(around, &self.knots[1]);
-                let raise = |(&x, lift): (&f32, &f32)| {
-                    let below = ((g - x) / self.sigma).clamp(0.0, 1.0);
-                    x + lift * k * (below * below * (3.0 - 2.0 * below))
-                };
-                u.iter().zip(lift).map(raise).collect()
-            }
+            ToneKind::Highlights => self.pull(x, g, k),
+            ToneKind::Shadows => self.raise(x, g, self.lift_of(x, lo, span), k),
         }
     }
 
-    /// The part of the Shadows remapping that is the same around every reference (empty for Highlights).
+    /// [`Self::remap`] of every value of `u`, with what one reference shares worked out once.
+    /// `lift` is [`Self::lift`] of `u`.
+    fn remap_all(&self, u: &[f32], lift: &[f32], g: f32, lo: f32, span: f32) -> Vec<f32> {
+        let k = self.around((g - lo) / span);
+        match self.kind {
+            ToneKind::Highlights => u.iter().map(|&x| self.pull(x, g, k)).collect(),
+            ToneKind::Shadows => u.iter().zip(lift).map(|(&x, &lift)| self.raise(x, g, lift, k)).collect(),
+        }
+    }
+
+    /// The strength set by the reference's place in the image range.
+    fn around(&self, place: f32) -> f32 {
+        match self.kind {
+            ToneKind::Highlights => knot(place, &self.knots[0]) * self.amount,
+            ToneKind::Shadows => knot(place, &self.knots[1]),
+        }
+    }
+
+    /// The Highlights remapping of `x` around `g`; `k` is [`Self::around`].
+    fn pull(&self, x: f32, g: f32, k: f32) -> f32 {
+        if x > g { x + k * excess(x - g, self.sigma) } else { x }
+    }
+
+    /// The Shadows remapping of `x` around `g`; `lift` is [`Self::lift_of`] `x`, `k` is
+    /// [`Self::around`]. Without a branch, so the compiler can take several pixels at once.
+    fn raise(&self, x: f32, g: f32, lift: f32, k: f32) -> f32 {
+        let below = ((g - x) / self.sigma).clamp(0.0, 1.0);
+        x + lift * k * (below * below * (3.0 - 2.0 * below))
+    }
+
+    /// The part of the Shadows remapping of `x` that is the same around every reference.
+    fn lift_of(&self, x: f32, lo: f32, span: f32) -> f32 {
+        self.amount * knot((x - lo) / span, &self.knots[0])
+    }
+
+    /// [`Self::lift_of`] every value of `u` (empty for Highlights, which has none).
     fn lift(&self, u: &[f32], lo: f32, span: f32) -> Vec<f32> {
         match self.kind {
             ToneKind::Highlights => Vec::new(),
-            ToneKind::Shadows => u.iter().map(|x| self.amount * knot((x - lo) / span, &self.knots[0])).collect(),
+            ToneKind::Shadows => u.iter().map(|&x| self.lift_of(x, lo, span)).collect(),
         }
     }
 
@@ -159,7 +183,7 @@ impl TonePass {
         let (lo, hi) = range(u);
         let span = (hi - lo).max(1.0);
         let lift = self.lift(&u.v, lo, span);
-        let o = llf(u, |g| self.remap(&u.v, &lift, g, lo, span));
+        let o = llf(u, |g| self.remap_all(&u.v, &lift, g, lo, span));
         let shift = quantile(&u.v, self.keep) - quantile(&o.v, self.keep);
         Plane { w: o.w, h: o.h, v: o.v.iter().map(|v| v + shift).collect() }
     }
@@ -333,8 +357,9 @@ fn gaussian(p: Plane, n: usize) -> Vec<Plane> {
     g
 }
 
-/// References whose pyramids are built side by side and held together (up to 14 MB each).
-const BATCH: usize = 8;
+/// References whose pyramids are built side by side and held together (up to 14 MB each). One on
+/// wasm32, where [`par_map`] builds them one after another and holding more would only take memory.
+const BATCH: usize = if cfg!(target_arch = "wasm32") { 1 } else { 8 };
 /// Neighbouring pixels tested together for whether a reference reaches any of them.
 const RUN: usize = 16;
 
@@ -705,6 +730,20 @@ mod tests {
                 for pass in LocalTone::new(shadows, highlights).unwrap().passes {
                     let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
                     assert!(bits(pass.run(&u).v) == bits(run_reference(&pass, &u)), "shadows {shadows}, highlights {highlights}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_value_remaps_as_the_whole_plane_does() {
+        let u = noise_plane(53, 38, 7);
+        let (lo, span) = (-16.0, 20.0);
+        for pass in LocalTone::new(-70.0, 60.0).unwrap().passes {
+            let lift = pass.lift(&u.v, lo, span);
+            for g in [-12.0, -5.0, 1.5] {
+                for (&x, all) in u.v.iter().zip(pass.remap_all(&u.v, &lift, g, lo, span)) {
+                    assert_eq!(pass.remap(x, g, lo, span).to_bits(), all.to_bits(), "{:?}: {x} around {g}", pass.kind);
                 }
             }
         }

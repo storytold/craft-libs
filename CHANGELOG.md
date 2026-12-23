@@ -73,8 +73,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-develop: Shadows and Highlights take about half the time
 
 - `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
-  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run.
-- `TonePass::remap` is no longer public.
+  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run; on wasm32,
+  which builds the copies one after another, they hold one.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
