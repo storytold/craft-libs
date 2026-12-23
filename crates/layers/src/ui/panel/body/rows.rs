@@ -333,10 +333,15 @@ pub(in crate::ui::panel) fn reveal_plan<T: LayerTree>(tree: &T, named: Option<(T
 
 /// The app's selected sub-row, in a pass that has to take the list's lead back to it. A sub-row key is a position, so
 /// once rows move, the lead the list kept names another one. That is after a move of sub-rows, and when the app's
-/// selected sub-rows changed without a pick of the list (its own command, an undo); any other lead stays where it is.
+/// selected sub-rows or the one that leads them changed without a pick of the list (its own command, an undo); any other
+/// lead stays where it is.
 pub(super) fn lead_back<T: LayerTree>(cx: &PanelContext<'_, T>, session: &mut Session<T::Id>) -> Option<LayerRowKey<T::Id>> {
     let selected: Vec<_> = cx.selection.sub_row.iter().chain(&cx.selection.sub_rows).cloned().collect();
-    let changed = selected.len() != session.sub_rows.len() || !selected.iter().all(|row| session.sub_rows.contains(row));
+    // The set alone would miss a lead that went to another of its rows.
+    let changed = cx.selection.sub_row != session.sub_row
+        || selected.len() != session.sub_rows.len()
+        || !selected.iter().all(|row| session.sub_rows.contains(row));
+    session.sub_row.clone_from(&cx.selection.sub_row);
     session.sub_rows = selected;
     let picked = std::mem::take(&mut session.picked);
     let moved = std::mem::take(&mut session.moved);

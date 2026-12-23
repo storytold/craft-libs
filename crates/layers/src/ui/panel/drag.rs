@@ -200,10 +200,18 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     let in_group = |key: &LayerRowKey<K>| key.layer() == owner && key.sub_row().is_some_and(|(of, _)| of == group);
     // The group's first slot: after its header, or at its first item when it has none. The slots are counted among the
     // group's items left once the moved ones are taken out, top first. A copy of every item of a group with no header
-    // leaves none of its rows, so its first slot is the one after its owner's row.
+    // leaves none of its rows, so its first slot is the one after its owner's row and the groups listed before it: Smart
+    // Filters, then effects, then the mask's effects.
     let (first, headed) = match remaining.iter().position(|&key| in_group(key)) {
         Some(first) => (first, matches!(remaining[first].sub_row(), Some((_, None)))),
-        None => (remaining.iter().position(|key| matches!(key, LayerRowKey::Layer(id) if id == owner))? + 1, false),
+        None => {
+            let under = remaining.iter().position(|key| matches!(key, LayerRowKey::Layer(id) if id == owner))? + 1;
+            let listed_before =
+                |of: SubRowGroup| of == SubRowGroup::SmartFilters || (of == SubRowGroup::Effects && group == SubRowGroup::MaskEffects);
+            let before =
+                remaining[under..].iter().take_while(|key| key.layer() == owner && key.sub_row().is_some_and(|(of, _)| listed_before(of))).count();
+            (under + before, false)
+        }
     };
     if to < first + usize::from(headed) {
         return None;

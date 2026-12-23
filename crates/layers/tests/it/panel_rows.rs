@@ -781,8 +781,8 @@ fn a_headless_mask_effects_group_lists_its_items_reorders_top_first_and_renames_
     assert_eq!(deleted, [vec![LayerRowKey::MaskEffects(rust, Some(2))]], "the remove part deletes its own item: {events:?}");
 }
 
-/// A sub-row move: the rows moved, top first, and where the first of them lands.
-type Moved = (Vec<usize>, usize);
+/// A sub-row move: the rows moved, top first, where the first of them lands, and whether they are copied.
+type Moved = (Vec<usize>, usize, bool);
 
 /// A drag: the leading and the other selected items, the row dragged, the row dropped on and how far down it, and the
 /// move it makes.
@@ -794,7 +794,7 @@ type Pick = (SelectionChange<u32>, Option<LayerRowKey<u32>>, bool, bool);
 /// The sub-row moves among `events`.
 fn moved_rows(events: &[LayersEvent<u32>]) -> Vec<Moved> {
     let moved = |event: &LayersEvent<u32>| match event {
-        LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) => Some((mv.rows.clone(), mv.to)),
+        LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) => Some((mv.rows.clone(), mv.to, mv.copy)),
         _ => None,
     };
     events.iter().filter_map(moved).collect()
@@ -815,12 +815,12 @@ fn several(lead: usize, others: &[usize]) -> (FakeLayers, u32) {
 #[trial]
 fn sub_rows_selected_together_drag_as_one_set() {
     let cases: [Case; 6] = [
-        (0, &[2], "Edge Wear", "Noise", 0.8, Some((vec![0, 2], 1))),
-        (0, &[2], "Invert", "Noise", 0.2, Some((vec![0, 2], 0))),
-        (0, &[2], "Edge Wear", "Invert", 0.8, Some((vec![0, 2], 1))),
+        (0, &[2], "Edge Wear", "Noise", 0.8, Some((vec![0, 2], 1, false))),
+        (0, &[2], "Invert", "Noise", 0.2, Some((vec![0, 2], 0, false))),
+        (0, &[2], "Edge Wear", "Invert", 0.8, Some((vec![0, 2], 1, false))),
         (1, &[0], "Noise", "Edge Wear", 0.2, None),
         (1, &[0], "Noise", "Noise", 0.8, None),
-        (0, &[1], "Invert", "Edge Wear", 0.2, Some((vec![2], 0))),
+        (0, &[1], "Invert", "Edge Wear", 0.2, Some((vec![2], 0, false))),
     ];
     for (lead, others, from, onto, down, expected) in cases {
         let (mut fixture, app) = rig(several(lead, others).0);
@@ -831,20 +831,19 @@ fn sub_rows_selected_together_drag_as_one_set() {
         assert_eq!(moved_rows(&take(&app)), Vec::from_iter(expected), "{lead} and {others:?} selected, {from} dropped on {onto}");
     }
 
-    // Alt copies every item of a group with no header row, which leaves none of its rows to mark the group's place.
-    let (mut fixture, app) = rig(several(0, &[1, 2]).0);
-    let (start, target) = (node(&fixture, "Edge Wear").center(), node(&fixture, "Invert").rect);
-    let end = Pos2::new(target.center().x, target.top() + target.height() * 0.8);
-    take(&app);
-    fixture.hold(Modifiers::ALT).drag_hold_at(start, end - start).release_at(end).idle(2);
-    let copies: Vec<_> = take(&app)
-        .iter()
-        .filter_map(|event| match event {
-            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) => Some((mv.rows.clone(), mv.to, mv.copy)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(copies, [(vec![0, 1, 2], 0, true)], "Alt-drag of the whole stack");
+    // Alt copies every item of a group with no header row, which leaves none of its rows to mark the group's place: it
+    // still starts after the layer's effects.
+    let copy = (vec![0, 1, 2], 0, true);
+    for (onto, down, expected) in [("Stroke", 0.2, None), ("Stroke", 0.8, Some(copy.clone())), ("Invert", 0.8, Some(copy))] {
+        let (mut tree, rust) = several(0, &[1, 2]);
+        tree.layer_mut(rust).effects = Some(SubRows::new(SubRow::new("Effects"), vec![sub_row("Stroke")]));
+        let (mut fixture, app) = rig(tree);
+        let (start, target) = (node(&fixture, "Edge Wear").center(), node(&fixture, onto).rect);
+        let end = Pos2::new(target.center().x, target.top() + target.height() * down);
+        take(&app);
+        fixture.hold(Modifiers::ALT).drag_hold_at(start, end - start).release_at(end).idle(2);
+        assert_eq!(moved_rows(&take(&app)), Vec::from_iter(expected), "Alt-drag of the whole stack onto {onto} at {down}");
+    }
 }
 
 /// The rows each Delete among `events` names.
@@ -872,7 +871,7 @@ fn stacking_keys_and_delete_stay_on_the_items_they_moved() {
     fixture.key(Key::ArrowUp, Modifiers::SHIFT).idle(2);
     take(&app);
     fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
-    assert_eq!(moved_rows(&take(&app)), [(vec![0, 1], 1)], "Send Backward moves both items one down");
+    assert_eq!(moved_rows(&take(&app)), [(vec![0, 1], 1, false)], "Send Backward moves both items one down");
     fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
     assert!(moved_rows(&take(&app)).is_empty(), "the set is at the bottom, so nothing moves");
     fixture.key(Key::Delete, Modifiers::NONE).idle(2);
@@ -883,7 +882,7 @@ fn stacking_keys_and_delete_stay_on_the_items_they_moved() {
     app.borrow_mut().stacks = true;
     fixture.click(&node(&fixture, "Edge Wear")).idle(2);
     take(&app);
-    for expected in [(vec![0], 1), (vec![1], 2)] {
+    for expected in [(vec![0], 1, false), (vec![1], 2, false)] {
         fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
         assert_eq!(moved_rows(&take(&app)), [expected], "Send Backward takes the same item further down");
     }
@@ -902,7 +901,7 @@ fn delete_names_the_selected_item_after_another_is_dragged_or_the_app_changes_th
     let end = Pos2::new(target.center().x, target.top() + target.height() * 0.8);
     take(&app);
     fixture.drag_hold_at(start, end - start).release_at(end).idle(2);
-    assert_eq!(moved_rows(&take(&app)), [(vec![0], 1)], "the item that is not selected moves");
+    assert_eq!(moved_rows(&take(&app)), [(vec![0], 1, false)], "the item that is not selected moves");
     fixture.key(Key::Delete, Modifiers::NONE).idle(2);
     assert_eq!(deleted_rows(&take(&app)), [vec![item(2)]], "Delete names the selected item");
 
@@ -910,6 +909,18 @@ fn delete_names_the_selected_item_after_another_is_dragged_or_the_app_changes_th
     fixture.settle();
     fixture.key(Key::Delete, Modifiers::NONE).idle(2);
     assert_eq!(deleted_rows(&take(&app)), [vec![item(0)]], "Delete names the item the app selected");
+
+    // The app then moves the lead to another of its selected items, which stay the same two.
+    app.borrow_mut().tree.selection.sub_rows = vec![item(2)];
+    fixture.settle();
+    app.borrow_mut().tree.selection.sub_row = Some(item(2));
+    app.borrow_mut().tree.selection.sub_rows = vec![item(0)];
+    fixture.settle();
+    take(&app);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(2);
+    let activated: Vec<_> =
+        take(&app).iter().filter_map(|event| if let LayersEvent::Activate { row, .. } = event { Some(row.clone()) } else { None }).collect();
+    assert_eq!(activated, [item(2)], "Enter activates the item that now leads");
 }
 
 /// In a group of which several items may be selected, a pick that extends or toggles, by the pointer or the keys, names
@@ -943,7 +954,7 @@ fn a_pick_that_extends_or_toggles_names_the_item_where_several_may_be_selected()
     app.borrow_mut().tree.selection.sub_rows = vec![item(0)];
     fixture.settle();
     fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
-    assert_eq!(moved_rows(&take(&app)), [(vec![0, 1], 1)], "Send Backward moves both items one down");
+    assert_eq!(moved_rows(&take(&app)), [(vec![0, 1], 1, false)], "Send Backward moves both items one down");
 
     let (tree, rust) = headless();
     let (mut fixture, app) = rig(tree);

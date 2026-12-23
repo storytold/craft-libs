@@ -143,6 +143,8 @@ pub(super) struct Session<Id> {
     no_matches: bool,
     /// The sub-rows the app had selected in the previous rows pass.
     sub_rows: Vec<LayerRowKey<Id>>,
+    /// The one of them that led, if the app named one.
+    sub_row: Option<LayerRowKey<Id>>,
     /// Whether the list picked something in that pass, for the app to apply.
     picked: bool,
     /// Whether that pass reported a move of sub-rows.
@@ -163,6 +165,7 @@ impl<Id> Default for Session<Id> {
             filter: LayerFilter::default(),
             no_matches: false,
             sub_rows: Vec::new(),
+            sub_row: None,
             picked: false,
             moved: false,
             mask_rows: Vec::new(),
