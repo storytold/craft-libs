@@ -2787,14 +2787,17 @@ impl HostedPrint {
     }
 
     /// Sets `field` in [`PrintMode::Settings`], as an edit of the user's, through the row that [owns it](Param::owns_field):
-    /// a row with that key or unit key before one that has it as a companion or picked colour.
+    /// of several, one that [keeps](Param::keeps_value) a value before read-only text, then one that takes input now
+    /// before a hidden or disabled one, then one with that key or unit key before one that has it as a companion or
+    /// picked colour, then the first.
     /// Without one it is refused: as inactive when it names something the mode does not show, else as unknown.
     fn set_settings_row(&mut self, field: &str, value: serde_json::Value) -> Result<(), String> {
-        let row_with = |owns: fn(&Param, &str) -> bool| {
-            let mut lists = rows_of_settings(self.layout, &self.sections, &self.header);
-            lists.find_map(|params| params.iter().find(|param| owns(param, field)).map(|row| (params, row)))
-        };
-        let found = row_with(|param, field| param.key == field || param.unit_key() == Some(field)).or_else(|| row_with(Param::owns_field));
+        let rows = rows_of_settings(self.layout, &self.sections, &self.header).flat_map(|params| params.iter().map(move |row| (params, row)));
+        let found = rows.filter(|(_, row)| row.owns_field(field)).min_by_key(|(_, row)| {
+            let takes_input = row.visible(&self.fields) && row.enabled(&self.fields);
+            let by_key = row.key == field || row.unit_key() == Some(field);
+            (!row.keeps_value(field), !takes_input, !by_key)
+        });
         let Some((params, row)) = found else {
             let missing = if HIDDEN_KEYS.contains(&field) { FieldRefusal::Inactive } else { FieldRefusal::Unknown };
             return Err(missing.message(field));

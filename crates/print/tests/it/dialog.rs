@@ -1070,9 +1070,8 @@ fn automation_leaves_out_what_a_mode_does_not_show() {
     assert!(listed.get("previewView").is_none() && listed.get("copies").is_some(), "the editor's other keys stay: {listed}");
 }
 
-/// The settings alone take every field a row shown there owns, not its key only, and report each to the app as named by
-/// automation, rows with a printer setting's key included. They list what those rows keep, and a row that is gone takes
-/// its values out of the listing.
+/// The row with the key takes the value before a row of another section that has that key as a companion, and read-only
+/// text lists none.
 #[trial]
 fn the_settings_mode_prefers_a_rows_own_key_and_lists_no_value_of_a_text_row() {
     let ctx = egui::Context::default();
@@ -1111,6 +1110,9 @@ fn the_settings_mode_sets_the_row_with_the_key_within_one_list() {
     assert_eq!(listed.get("copies"), Some(&serde_json::json!(7)), "its value stays listed");
 }
 
+/// The settings alone take every field a row shown there owns, not its key only, and report each to the app as named by
+/// automation, rows with a printer setting's key included. They list what those rows keep, and a row that is gone takes
+/// its values out of the listing.
 #[trial]
 fn the_settings_mode_sets_and_lists_what_its_rows_keep() {
     let ctx = egui::Context::default();
@@ -1162,6 +1164,45 @@ fn the_settings_mode_sets_and_lists_what_its_rows_keep() {
         }
         assert_eq!(dialog.fields().text("tone"), Some("other"), "the app's answer keeps the value");
         assert!(dialog.set_json_field(&ctx, "file", serde_json::json!("cool.cube")).is_err());
+    }
+}
+
+/// Of several rows that own a field, the one the user could set it in takes the value, whatever their order and whether
+/// they stand in one list or two.
+#[trial]
+fn the_settings_mode_sets_the_row_that_takes_input() {
+    let ctx = egui::Context::default();
+    let count = || Param::new("file", "Count", ParamKind::int(Some(1), Some(9), 1));
+    let look = || Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]);
+    let never = || FieldValue::Bool(true);
+    // The rows, a value that only the expected row takes and one that it refuses.
+    let (number, name) = (serde_json::json!(3), serde_json::json!("warm.cube"));
+    let cases = [
+        ("read-only text", Param::read_only_text("file", "File", "Three"), look(), &name, None),
+        ("a hidden row with the key", count().visible_when("off", never()), look(), &name, None),
+        ("a disabled row with the key", count().enabled_when("off", never()), look(), &name, None),
+        ("a hidden row before a shown one", count().visible_when("off", never()), count(), &number, Some(&name)),
+        ("a hidden companion", look().visible_when("off", never()), count(), &number, Some(&name)),
+        ("a companion", look(), count(), &number, Some(&name)),
+    ];
+    for (case, one, other, taken, refused) in cases {
+        for swapped in [false, true] {
+            for two_lists in [false, true] {
+                let (first, second) = if swapped { (other.clone(), one.clone()) } else { (one.clone(), other.clone()) };
+                let sections = if two_lists {
+                    vec![PrintSection::new("A", vec![first]), PrintSection::new("B", vec![second])]
+                } else {
+                    vec![PrintSection::new("A", vec![first, second])]
+                };
+                let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).mode(PrintMode::Settings);
+                let place = format!("{case}, swapped {swapped}, two lists {two_lists}");
+                if let Some(refused) = refused {
+                    assert!(dialog.set_json_field(&ctx, "file", refused.clone()).is_err(), "{place}: the other row's value");
+                }
+                dialog.set_json_field(&ctx, "file", taken.clone()).unwrap_or_else(|error| panic!("{place}: {error}"));
+                assert_eq!(dialog.json_fields().expect("a listing").get("file"), Some(taken), "{place}");
+            }
+        }
     }
 }
 
