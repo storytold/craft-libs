@@ -4,7 +4,7 @@ use super::memory;
 use crate::style::rgba_color as color;
 use craft_theme::{ColorTokens, Contrast, Mode, Rgba, contrast_ratio, ensure_contrast, extreme_ink, over, text_contrast_min};
 use egui::epaint::FontColorTransferFunction;
-use egui::{Color32, Context, Theme, Ui};
+use egui::{Color32, Context, RawInput, Theme, ThemePreference, Ui};
 use std::sync::Arc;
 
 /// Turns off egui's own caret blink in `ui`, and hides the caret stroke unless `visible`: the runtime blinks it.
@@ -74,7 +74,9 @@ pub enum EguiStyle {
     App,
     /// egui's style follows the pass's theme (`set_theme_visuals`): egui shows its style of the theme's mode in every
     /// OS mode, with the theme's panel, window and well fills and its text and outline colors, so an app's own egui
-    /// body takes the theme the framework draws in.
+    /// body takes the theme the framework draws in. The framework sets egui's theme preference then: `System` on macOS
+    /// and Windows while the root's mode choice is `System`, where egui's system theme is the mode the theme shows, else
+    /// the theme's mode.
     Theme,
 }
 
@@ -87,7 +89,7 @@ pub(crate) struct ThemeColors {
     window: Color32,
     /// `surface.sunken`: egui's fill behind text edits and other wells.
     field: Color32,
-    /// `text.normal`: labels, and the text and marks of widgets that are not pressed ([`ThemeColors::ink_on`]).
+    /// `text.normal`: labels ([`ThemeColors::label`]), and the text and marks of widgets that are not pressed.
     text: Color32,
     /// `text.muted`: weak text and the hints of text edits.
     weak: Color32,
@@ -103,7 +105,7 @@ pub(crate) struct ThemeColors {
     border: Color32,
     /// `line.button_edge`: the outline of a widget under the pointer.
     hover_edge: Color32,
-    /// The contrast setting the tokens were resolved under: how far `text` has to stand out from a widget's plate.
+    /// The contrast setting the tokens were resolved under: how far text has to stand out from what it is drawn on.
     contrast: Contrast,
 }
 
@@ -126,51 +128,107 @@ impl ThemeColors {
         }
     }
 
-    /// `text` as a widget with the plates of `widget` draws it: moved to the text contrast minimum where it is short of
-    /// it on a plate or on the panel or window, which a checkbox's label and a button without a frame stand on. egui has
-    /// one ink for all of them, so where no lightness of `text` reaches the minimum on each it is white or black, whichever
-    /// has the better worst contrast. Translucent text is measured as it shows on each of them, and one that is short of
-    /// the minimum there turns opaque before it moves.
-    fn ink_on(&self, widget: &egui::style::WidgetVisuals) -> Color32 {
+    /// `ink` where it reaches the text contrast minimum on each of `backgrounds`, else moved to it; `None` where no
+    /// lightness of `ink` reaches it on each. Translucent ink is measured as it shows on each of them, and one that is
+    /// short of the minimum there turns opaque before it moves.
+    fn moved(&self, ink: Color32, backgrounds: &[Rgba]) -> Option<Color32> {
+        let minimum = text_contrast_min(self.contrast);
+        let reads = |ink: Rgba| backgrounds.iter().all(|&background| contrast_ratio(over(ink, background), background) >= minimum);
+        if reads(ink.into()) {
+            return Some(ink);
+        }
+        let opaque = Rgba::from(ink).with_alpha(u8::MAX);
+        let moved = backgrounds.iter().fold(opaque, |ink, &background| ensure_contrast(ink, background, minimum));
+        reads(moved).then(|| color(moved))
+    }
+
+    /// `ink` as it reads on each of `backgrounds` ([`ThemeColors::moved`]). egui has one ink for all of them, so where no
+    /// lightness of `ink` reads on each it is white or black, whichever has the better worst contrast.
+    fn reading(&self, ink: Color32, backgrounds: &[Rgba]) -> Color32 {
+        self.moved(ink, backgrounds).unwrap_or_else(|| color(extreme_ink(backgrounds.iter().copied())))
+    }
+
+    /// `ink` as it reads on each of `backgrounds` and on the fill of a text edit as well. In a theme where no ink reads on
+    /// all of them, the text edit gives way.
+    fn reading_in_fields(&self, ink: Color32, backgrounds: &[Rgba]) -> Color32 {
+        let with_field: Vec<Rgba> = backgrounds.iter().copied().chain([self.field.into()]).collect();
+        self.moved(ink, &with_field).unwrap_or_else(|| self.reading(ink, backgrounds))
+    }
+
+    /// What a widget with the plates of `widget` draws its text on: both plates, and the panel and window, which a
+    /// checkbox's label and a button without a frame stand on.
+    fn behind(&self, widget: &egui::style::WidgetVisuals) -> [Rgba; 6] {
         let (panel, window) = (Rgba::from(self.panel), Rgba::from(self.window));
         let (button, plate) = (Rgba::from(widget.weak_bg_fill), Rgba::from(widget.bg_fill));
         // A translucent plate shows the surface under it.
-        let backgrounds = [panel, window, over(button, panel), over(button, window), over(plate, panel), over(plate, window)];
-        let minimum = text_contrast_min(self.contrast);
-        let reads = |ink: Rgba| backgrounds.into_iter().all(|background| contrast_ratio(over(ink, background), background) >= minimum);
-        let text = Rgba::from(self.text);
-        if reads(text) {
-            return self.text;
-        }
-        let ink = backgrounds.into_iter().fold(text.with_alpha(u8::MAX), |ink, background| ensure_contrast(ink, background, minimum));
-        color(if reads(ink) { ink } else { extreme_ink(backgrounds) })
+        [panel, window, over(button, panel), over(button, window), over(plate, panel), over(plate, window)]
+    }
+
+    /// The color of a plain label, between `weak` and `strong` text. It is `text` where that reads on the panel and the
+    /// window and stands apart from both. In a theme whose text is as good as `strong` (egui's own white or black, which
+    /// nothing is stronger than) it is halfway to `weak`. Where `weak` had to move to read and comes near the text or
+    /// passes it, it is a quarter of the way from `weak` to `strong`.
+    fn label(&self, weak: Color32, strong: Color32) -> Color32 {
+        /// Two inks with less contrast than this between them look the same.
+        const APART: f64 = 1.1;
+        let (panel, window) = (Rgba::from(self.panel), Rgba::from(self.window));
+        let shown = |ink: Color32| over(ink.into(), panel);
+        let loudness = |ink: Color32| contrast_ratio(shown(ink), panel);
+        let text = self.reading(self.text, &[panel, window]);
+        let label = if contrast_ratio(shown(text), shown(strong)) < APART {
+            text.lerp_to_gamma(weak, 0.5)
+        } else if weak != self.weak && loudness(text) < APART * loudness(weak) {
+            weak.lerp_to_gamma(strong, 0.25)
+        } else {
+            return text;
+        };
+        self.reading(label, &[panel, window])
     }
 
     /// Writes the colors into `visuals`. Stroke widths, widget plates and the selection (a fill and the ink on it)
-    /// stay egui's, and so does the pressed widget's ink, which egui also draws strong text in: egui's white or black
-    /// stands out from `text.normal`, except in a theme whose text is that white or black itself.
+    /// stay egui's, and so does the pressed widget's ink, which egui also draws strong text in: egui's white or black.
     ///
-    /// The colors egui draws on the theme's own surfaces are the theme's as they are, also where a standard-contrast
-    /// theme pins one below the text minimum. Only the text of [`ThemeColors::ink_on`] moves, for plates the theme does
-    /// not set.
+    /// Each text color is the theme's where that reaches the text contrast minimum on the panel and the window, and is
+    /// moved to the minimum where a standard-contrast theme pins it lower. Weak text and the text of a widget at rest
+    /// read on the fill of a text edit too, where egui draws the hint and the text in them. A label also keeps apart
+    /// from weak and strong text ([`ThemeColors::label`]).
     fn write(&self, visuals: &mut egui::Visuals) {
+        let (panel, window) = (Rgba::from(self.panel), Rgba::from(self.window));
+        let weak = self.reading_in_fields(self.weak, &[panel, window]);
+        let label = self.label(weak, visuals.strong_text_color());
         visuals.panel_fill = self.panel;
         visuals.window_fill = self.window;
         visuals.extreme_bg_color = self.field;
-        visuals.weak_text_color = Some(self.weak);
-        visuals.hyperlink_color = self.link;
-        visuals.warn_fg_color = self.warn;
-        visuals.error_fg_color = self.error;
+        visuals.weak_text_color = Some(weak);
+        visuals.hyperlink_color = self.reading(self.link, &[panel, window]);
+        visuals.warn_fg_color = self.reading(self.warn, &[panel, window]);
+        visuals.error_fg_color = self.reading(self.error, &[panel, window]);
         visuals.window_stroke.color = self.border;
         let widgets = &mut visuals.widgets;
-        widgets.noninteractive.fg_stroke.color = self.text;
-        for widget in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.open] {
-            widget.fg_stroke.color = self.ink_on(widget);
+        widgets.noninteractive.fg_stroke.color = label;
+        widgets.inactive.fg_stroke.color = self.reading_in_fields(self.text, &self.behind(&widgets.inactive));
+        for widget in [&mut widgets.hovered, &mut widgets.open] {
+            widget.fg_stroke.color = self.reading(self.text, &self.behind(widget));
         }
         widgets.noninteractive.bg_stroke.color = self.divider;
         widgets.hovered.bg_stroke.color = self.hover_edge;
         widgets.open.bg_stroke.color = self.border;
     }
+}
+
+/// egui's theme of `mode`.
+fn egui_theme(mode: Mode) -> Theme {
+    match mode {
+        Mode::Light => Theme::Light,
+        Mode::Dark => Theme::Dark,
+    }
+}
+
+/// Makes the pass that takes `input` show egui's style of `mode` under `ThemePreference::System`. The mode the root
+/// resolved can differ from the one the integration reports, as a theme can have one mode only. An input hook calls it,
+/// as egui reads the value when the pass begins.
+pub(crate) fn show_mode_under_system(input: &mut RawInput, mode: Mode) {
+    input.system_theme = Some(egui_theme(mode));
 }
 
 /// Makes egui's style follow the pass's theme: egui shows its style of `mode`, and that style's fills, text and outlines
@@ -181,18 +239,21 @@ impl ThemeColors {
 /// egui's theme preference is `mode` on every pass, also where egui shows that mode already: a preference left at
 /// `System` would show the other style once the OS changes its mode.
 ///
+/// Where `mode` comes from what the native window reports (`follows_os`) the preference is `System` instead. egui gives
+/// the window the preference as its theme, and a macOS window with a theme of its own no longer reports the OS's mode.
+/// [`show_mode_under_system`] has egui show `mode` under it. A host that reads egui's style before the pass, as eframe's
+/// glow backend does for its clear color, reads the OS's style where a theme with one mode shows the other one.
+///
 /// The colors reach egui's style when they or the mode change, not on every pass: an app that sets egui's visuals of its
 /// own after that keeps them until the theme changes again, so what the app shows is what its window reports as its
 /// background (`windows::hit`).
-pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, colors: ThemeColors) {
-    let theme = match mode {
-        Mode::Light => Theme::Light,
-        Mode::Dark => Theme::Dark,
-    };
+pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, follows_os: bool, colors: ThemeColors) {
+    let theme = egui_theme(mode);
     // `root` was copied from the style egui showed when the pass began.
     let shown = ctx.theme() == theme;
-    if ctx.options(|options| options.theme_preference) != theme.into() {
-        ctx.set_theme(theme);
+    let preference = if follows_os { ThemePreference::System } else { theme.into() };
+    if ctx.options(|options| options.theme_preference) != preference {
+        ctx.set_theme(preference);
     }
     let key = super::memory::unique("craft.theme_visuals");
     let changed = super::memory::peek_copy::<(Theme, ThemeColors)>(ctx, key) != Some((theme, colors));

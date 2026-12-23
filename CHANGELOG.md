@@ -28,10 +28,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
   theme's colors. Only egui's panel, window and field fills followed the theme before, so an app's own egui text could be
   too faint on the theme's panel. Pressed and strong text, widget fills and the selection stay egui's.
-- Where the theme's text is too faint on egui's fill for a widget at rest, hovered or open, that widget's text is lighter
-  or darker than the theme's, by as much as the contrast minimum asks for.
-- egui keeps the theme's mode when the OS changes between light and dark. An app that started in the OS's mode used to
-  switch egui's style with it. Apps that leave `EguiStyle` at `App` see no change.
+- Where a theme's text color is too faint on the theme's panel or window, in a text edit, or on egui's fill for a widget
+  at rest, hovered or open, egui's text is lighter or darker than the theme's, by as much as the contrast minimum asks
+  for.
+- In a theme whose text is white or black, a label is a step quieter than the theme's text, so strong text stands out.
+- With a fixed mode, egui keeps the theme's mode when the OS changes between light and dark. An app that started in the
+  OS's mode used to switch egui's style with it.
+- With `ModeChoice::System`, egui shows the mode the theme does. The window's own theme follows the OS on macOS and
+  Windows, and is the mode the theme shows on Linux.
+- Apps that leave `EguiStyle` at `App` see no change.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

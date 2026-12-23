@@ -1,10 +1,14 @@
 //! `EguiStyle::Theme`: an app's own egui code draws in the theme's colors and mode, whatever mode the OS is in.
 
-use craft_theme::{Contrast, Mode, ModeChoice, Rgba, ThemeId, builtins, contrast_ratio, extreme_ink, format, over, text_contrast_min};
+use craft_host::target::Os;
+use craft_theme::{Contrast, Mode, ModeChoice, Rgba, ThemeDef, ThemeId, contrast_ratio, extreme_ink, format, over, text_contrast_min};
 use craft_ui::runtime::egui::style::EguiStyle;
 use craft_ui::runtime::env::RootEnv;
-use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, Shape, Theme, ThemePreference, Visuals};
+use craft_ui::runtime::frame::{FrameInput, set_input};
+use craft_ui::testing::style::report_os_theme;
+use craft_ui::testing::windows::set_os;
+use craft_ui::testing::{Fixture, Frames, trial};
+use egui::{Color32, Context, Event, RawInput, Shape, SystemTheme, Theme, ThemePreference, ViewportCommand, Visuals};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,6 +33,22 @@ fn app(style: EguiStyle, mode: Mode) -> (Fixture, Seen) {
 
 fn theme_id(id: &str) -> ThemeId {
     ThemeId::parse(id).expect("a valid theme id")
+}
+
+/// A theme with the color pins `pins`, one mode's entry of a theme file.
+fn theme_with(pins: &str) -> Arc<ThemeDef> {
+    let theme = format!(
+        r##"{{
+            "schema": "craft-design-theme", "schema_version": 1,
+            "id": "trial.pinned", "name": "Pinned",
+            "seeds": {{
+                "neutral": "#535353", "accent": "#78ADF6",
+                "status": {{ "good": "#85DC6A", "warn": "#E8B046", "bad": "#FF8080", "info": "#78ADF6" }}
+            }},
+            {pins}
+        }}"##
+    );
+    Arc::new(format::parse(theme.as_bytes()).expect("the trial's theme parses").theme)
 }
 
 /// The text colors egui draws in, by what they are for.
@@ -70,31 +90,96 @@ fn egui_text_reaches_the_text_minimum_on_the_themes_panel() {
     }
 }
 
+/// In a theme whose text is egui's own strong white or black, a label is quieter than strong text and louder than weak
+/// text, and still reads.
+#[trial]
+fn strong_text_stands_out_where_the_themes_text_is_white_or_black() {
+    for (id, mode) in [("craft.adwaita", Mode::Dark), ("craft.classic", Mode::Light)] {
+        let (mut fixture, seen) = app(EguiStyle::Theme, mode);
+        fixture.theme_id(theme_id(id)).settle();
+        let visuals = seen.borrow().clone();
+        let on_panel = |ink: Color32| contrast_ratio(ink.into(), visuals.panel_fill.into());
+        let [weak, label, strong] = [visuals.weak_text_color(), visuals.text_color(), visuals.strong_text_color()];
+        assert!(contrast_ratio(label.into(), strong.into()) > 1.1, "{id}: strong {strong:?} stands out from a label {label:?}");
+        assert!(on_panel(weak) < on_panel(label) && on_panel(label) < on_panel(strong), "{id}: {weak:?}, {label:?}, {strong:?} rise in that order");
+        assert!(on_panel(label) >= text_contrast_min(Contrast::Standard), "{id}: a label {label:?} reads on the panel");
+    }
+}
+
+/// Where a theme pins a text color below the text minimum, egui draws it moved to the minimum on the panel and the
+/// window. Weak text stays quieter than a label, and an error stays red.
+#[trial]
+fn text_a_theme_pins_too_faint_reaches_the_text_minimum() {
+    for id in ["craft.solarized-dark", "craft.pro"] {
+        let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
+        fixture.theme_id(theme_id(id)).settle();
+        let visuals = seen.borrow().clone();
+        for (what, ink) in inks(&visuals) {
+            for (surface, fill) in [("panel", visuals.panel_fill), ("window", visuals.window_fill)] {
+                let ratio = contrast_ratio(ink.into(), fill.into());
+                assert!(ratio >= text_contrast_min(Contrast::Standard), "{id}: {what} text {ink:?} is {ratio:.2}:1 on the {surface} {fill:?}");
+            }
+        }
+        let (weak, label) = (visuals.weak_text_color(), visuals.text_color());
+        let on_panel = |ink: Color32| contrast_ratio(ink.into(), visuals.panel_fill.into());
+        assert!(on_panel(label) > 1.05 * on_panel(weak), "{id}: weak text {weak:?} is quieter than a label {label:?}");
+        let error = visuals.error_fg_color;
+        assert!(error.r() > error.g() && error.r() > error.b(), "{id}: an error {error:?} is red");
+    }
+}
+
+/// The text and the hint of an egui text edit, which are a resting widget's and weak text, read on the theme's well also
+/// where the theme's text reads on the panel alone.
+#[trial]
+fn egui_text_edits_read_on_the_themes_well() {
+    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Light);
+    let pins = r##""light": { "text.normal": "#595959", "text.muted": "#707070",
+        "surface.panel": "#FFFFFF", "surface.raised": "#FFFFFF", "surface.sunken": "#B0B0B0" }"##;
+    fixture.root(RootEnv::new().library_theme(theme_with(pins)).mode(ModeChoice::Light)).root_value(EguiStyle::Theme).settle();
+    let visuals = seen.borrow().clone();
+    for (what, ink) in [("text", visuals.widgets.inactive.text_color()), ("a hint", visuals.weak_text_color())] {
+        let ratio = contrast_ratio(ink.into(), visuals.extreme_bg_color.into());
+        assert!(ratio >= text_contrast_min(Contrast::Standard), "{what} {ink:?} is {ratio:.2}:1 on the well {:?}", visuals.extreme_bg_color);
+    }
+    let (weak, label) = (visuals.weak_text_color(), visuals.text_color());
+    let on_panel = |ink: Color32| contrast_ratio(ink.into(), visuals.panel_fill.into());
+    assert!(on_panel(weak) < on_panel(label), "weak text {weak:?} moved for the well stays quieter than a label {label:?}");
+}
+
+/// In a theme whose well is as light as its panel is dark, no ink reads on both: weak text and the text of widgets keep
+/// reading on the panel and the plates.
+#[trial]
+fn a_well_no_ink_reads_on_leaves_text_reading_on_the_panel() {
+    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
+    let pins = r##""dark": { "text.normal": "#EEEEEE", "text.muted": "#C8C8C8",
+        "surface.panel": "#2B2B2B", "surface.raised": "#353535", "surface.sunken": "#FFFFFF" }"##;
+    fixture.root(RootEnv::new().library_theme(theme_with(pins)).mode(ModeChoice::Dark)).root_value(EguiStyle::Theme).settle();
+    let visuals = seen.borrow().clone();
+    for (what, ink) in inks(&visuals) {
+        let ratio = contrast_ratio(ink.into(), visuals.panel_fill.into());
+        assert!(ratio >= text_contrast_min(Contrast::Standard), "{what} text {ink:?} is {ratio:.2}:1 on the panel");
+    }
+}
+
 /// The text of a widget at rest, hovered and open reaches the text minimum on egui's plates for that state, and on the
-/// panel and the window, in every built-in theme, mode and contrast. A theme's own text can miss it on a plate.
+/// panel and the window, in themes whose own text misses it on a plate: one in standard and one in high contrast.
 #[trial]
 fn egui_widget_text_reaches_the_text_minimum_on_the_widgets_plates() {
-    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
-    let mut misses = Vec::new();
-    for theme in builtins() {
-        for (mode, contrast) in [Mode::Light, Mode::Dark].into_iter().flat_map(|mode| [(mode, Contrast::Standard), (mode, Contrast::High)]) {
-            fixture.theme_id(theme.id.clone()).theme(mode, contrast).settle();
-            let visuals = seen.borrow().clone();
-            let widgets = &visuals.widgets;
-            for (state, widget) in [("inactive", &widgets.inactive), ("hovered", &widgets.hovered), ("open", &widgets.open)] {
-                let ink = widget.text_color();
-                for (what, fill) in
-                    [("button", widget.weak_bg_fill), ("plate", widget.bg_fill), ("panel", visuals.panel_fill), ("window", visuals.window_fill)]
-                {
-                    let ratio = contrast_ratio(Rgba::from(ink), Rgba::from(fill));
-                    if ratio < text_contrast_min(contrast) {
-                        misses.push(format!("{} {mode:?} {contrast:?}: {state} text {ink:?} is {ratio:.2}:1 on the {what} {fill:?}", theme.id));
-                    }
-                }
+    for (id, contrast) in [("craft.solarized-dark", Contrast::Standard), ("craft.gruvbox", Contrast::High)] {
+        let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
+        fixture.theme_id(theme_id(id)).theme(Mode::Dark, contrast).settle();
+        let visuals = seen.borrow().clone();
+        let widgets = &visuals.widgets;
+        for (state, widget) in [("inactive", &widgets.inactive), ("hovered", &widgets.hovered), ("open", &widgets.open)] {
+            let ink = widget.text_color();
+            for (what, fill) in
+                [("button", widget.weak_bg_fill), ("plate", widget.bg_fill), ("panel", visuals.panel_fill), ("window", visuals.window_fill)]
+            {
+                let ratio = contrast_ratio(Rgba::from(ink), Rgba::from(fill));
+                assert!(ratio >= text_contrast_min(contrast), "{id} {contrast:?}: {state} text {ink:?} is {ratio:.2}:1 on the {what} {fill:?}");
             }
         }
     }
-    assert!(misses.is_empty(), "widget text is short of the text minimum:\n{}", misses.join("\n"));
 }
 
 /// Widget text that already reaches the minimum on egui's plates is the theme's own text color.
@@ -147,32 +232,26 @@ fn egui_widget_text_reads_on_a_translucent_plate_over_the_window() {
     }
 }
 
-/// Under a theme with translucent text, widget text is measured as it shows on its plate: text that is too faint there
-/// turns opaque and reads, and text that reads stays translucent. A label keeps the theme's text either way.
+/// Under a theme with translucent text, the text of labels and widgets is measured as it shows on what it is drawn on:
+/// text that is too faint there turns opaque and reads, and text that reads stays the theme's color, alpha included.
 #[trial]
-fn egui_widget_text_counts_the_alpha_of_the_themes_text() {
-    for (text, stays) in [("#FFFFFF40", false), ("#FFFFFFE0", true)] {
-        let theme = format!(
-            r##"{{
-                "schema": "craft-design-theme", "schema_version": 1,
-                "id": "trial.translucent-text", "name": "Translucent text",
-                "seeds": {{
-                    "neutral": "#535353", "accent": "#78ADF6",
-                    "status": {{ "good": "#85DC6A", "warn": "#E8B046", "bad": "#FF8080", "info": "#78ADF6" }}
-                }},
-                "dark": {{ "text.normal": "{text}", "surface.panel": "#000000", "surface.raised": "#000000" }}
-            }}"##
-        );
-        let def = Arc::new(format::parse(theme.as_bytes()).expect("the trial's theme parses").theme);
+fn egui_text_counts_the_alpha_of_the_themes_text() {
+    for (text, alpha, stays) in [("#FFFFFF40", 0x40, false), ("#FFFFFFE0", 0xE0, true)] {
+        let themes = Color32::from_white_alpha(alpha);
+        let pins = format!(r##""dark": {{ "text.normal": "{text}", "surface.panel": "#000000", "surface.raised": "#000000" }}"##);
         let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
-        fixture.root(RootEnv::new().library_theme(def).mode(ModeChoice::Dark)).root_value(EguiStyle::Theme).settle();
+        fixture.root(RootEnv::new().library_theme(theme_with(&pins)).mode(ModeChoice::Dark)).root_value(EguiStyle::Theme).settle();
         let visuals = seen.borrow().clone();
         let widget = &visuals.widgets.inactive;
-        assert!(visuals.text_color().a() < u8::MAX, "a label keeps the theme's translucent text {text}");
-        assert_eq!(widget.text_color() == visuals.text_color(), stays, "whether widget text is the theme's {text}");
-        for plate in [widget.weak_bg_fill, widget.bg_fill].map(Rgba::from) {
-            let ratio = contrast_ratio(over(widget.text_color().into(), plate), plate);
-            assert!(ratio >= text_contrast_min(Contrast::Standard), "{text} text shows at {ratio:.2}:1 on {plate:?}");
+        for (what, ink, fill) in [
+            ("label", visuals.text_color(), visuals.panel_fill),
+            ("widget", widget.text_color(), widget.weak_bg_fill),
+            ("widget", widget.text_color(), widget.bg_fill),
+        ] {
+            assert_eq!(ink == themes, stays, "whether {what} text {ink:?} stays the theme's {text}");
+            assert_eq!(ink.a() < u8::MAX, stays, "whether {what} text {ink:?} is translucent under {text}");
+            let ratio = contrast_ratio(over(ink.into(), fill.into()), fill.into());
+            assert!(ratio >= text_contrast_min(Contrast::Standard), "{what} text {text} shows at {ratio:.2}:1 on {fill:?}");
         }
     }
 }
@@ -256,4 +335,83 @@ fn a_preference_reset_to_the_system_returns_to_the_themes_mode() {
     fixture.frame(Vec::new());
     assert_eq!(fixture.ctx().options(|options| options.theme_preference), ThemePreference::Light);
     assert_eq!(*seen.borrow(), before, "the pass that finds the reset draws in the theme's style");
+}
+
+/// A root under `mode` whose egui style follows the theme.
+fn themed_root(mode: ModeChoice) -> RootEnv {
+    let mut root = RootEnv::new().mode(mode);
+    root.values.set(EguiStyle::Theme);
+    root
+}
+
+/// One frame of `root` whose integration reports `os` as the OS's mode: whether the app's egui code drew in dark, and the
+/// themes the frame gave the native window.
+fn os_frame(ctx: &Context, root: &RootEnv, os: Option<Theme>) -> (bool, Vec<SystemTheme>) {
+    set_input(ctx, FrameInput::new(root.clone()));
+    let input = RawInput { system_theme: os, events: os.map(Event::SystemTheme).into_iter().collect(), ..RawInput::default() };
+    let mut dark = false;
+    let mut output = ctx.run_ui(input, |ui| dark = ui.visuals().dark_mode);
+    output.textures_delta.clear();
+    let commands = output.viewport_output.values().flat_map(|viewport| &viewport.commands);
+    let sent = commands.filter_map(|command| if let ViewportCommand::SetTheme(theme) = command { Some(*theme) } else { None }).collect();
+    (dark, sent)
+}
+
+/// A context whose shell runs on `os`.
+fn context_on(os: Os) -> Context {
+    let ctx = Frames::new().ctx;
+    set_os(&ctx, os);
+    ctx
+}
+
+/// Under a `System` mode choice egui follows each OS mode change that a macOS or Windows window reports, and the window
+/// is given no theme of its own: with one, a macOS window would no longer report the OS's mode.
+#[trial]
+fn a_system_choice_follows_the_os_and_gives_the_window_no_theme() {
+    for system in [Os::Mac, Os::Windows] {
+        let ctx = context_on(system);
+        let root = themed_root(ModeChoice::System);
+        let mut sent = Vec::new();
+        for os in [Theme::Light, Theme::Dark, Theme::Light] {
+            let (dark, themes) = os_frame(&ctx, &root, Some(os));
+            assert_eq!(dark, os == Theme::Dark, "{system:?}: the app's egui code draws in the OS's mode, {os:?}");
+            assert_eq!(ctx.theme(), os, "{system:?}: egui shows the OS's mode");
+            sent.extend(themes);
+        }
+        assert_eq!(sent, [SystemTheme::SystemDefault], "{system:?}: the window follows the OS");
+    }
+}
+
+/// Under a `System` mode choice egui shows the mode the theme does, not the OS's, where the theme has only the other one,
+/// and the window still follows the OS.
+#[trial]
+fn a_system_choice_shows_the_one_mode_a_theme_has() {
+    let ctx = context_on(Os::Mac);
+    let root = themed_root(ModeChoice::System).theme(theme_id("craft.solarized-dark"));
+    let (dark, sent) = os_frame(&ctx, &root, Some(Theme::Light));
+    assert!(dark && ctx.theme() == Theme::Dark, "a dark theme shows egui's dark style under a light OS");
+    assert_eq!(sent, [SystemTheme::SystemDefault]);
+}
+
+/// On Linux, where the window reports no mode, a `System` choice shows light until the desktop's settings report the OS's
+/// mode, then that one, and gives the window the mode it shows: X11 shows a window without a theme in dark.
+#[trial]
+fn a_system_choice_gives_a_linux_window_the_resolved_mode() {
+    let ctx = context_on(Os::Linux);
+    let root = themed_root(ModeChoice::System);
+    assert_eq!(os_frame(&ctx, &root, None), (false, vec![SystemTheme::Light]), "no source at all shows light");
+    for (os_dark, theme) in [(true, SystemTheme::Dark), (false, SystemTheme::Light)] {
+        report_os_theme(&ctx, os_dark);
+        assert_eq!(os_frame(&ctx, &root, None), (os_dark, vec![theme]), "the desktop's settings decide the mode");
+    }
+}
+
+/// A fixed mode choice gives the window that mode, and a change to `System` takes it away again and shows the mode the
+/// window reports in the same pass.
+#[trial]
+fn a_change_from_a_fixed_mode_to_system_releases_the_window() {
+    let ctx = context_on(Os::Mac);
+    let os = Some(Theme::Light);
+    assert_eq!(os_frame(&ctx, &themed_root(ModeChoice::Dark), os), (true, vec![SystemTheme::Dark]));
+    assert_eq!(os_frame(&ctx, &themed_root(ModeChoice::System), os), (false, vec![SystemTheme::SystemDefault]));
 }

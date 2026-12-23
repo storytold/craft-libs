@@ -11,7 +11,7 @@ use craft_behavior::{DocKey, GestureId};
 use craft_host::Host;
 use craft_host::target::Os;
 use craft_keymap::Mods;
-use craft_theme::{AppSizes, Appearance, Contrast, HitSizes, Mode, SUITE_DEFAULT, Size, TextSize, ThemeDef, builtins, resolve_sized};
+use craft_theme::{AppSizes, Appearance, Contrast, HitSizes, Mode, ModeChoice, SUITE_DEFAULT, Size, TextSize, ThemeDef, builtins, resolve_sized};
 use egui::{Context, Id, Ui, ViewportId};
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -971,13 +971,18 @@ pub(crate) fn held_reset_answers(ctx: &Context, viewport: ViewportId) -> Vec<egu
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.reset_answers())
 }
 
-/// The mode the current frame's root theme resolves to on `ctx`.
-fn effective_mode(ctx: &Context) -> Mode {
+/// The current frame's root on `ctx`, the default one before the app gave a frame its input.
+fn frame_root(ctx: &Context) -> RootEnv {
     let root = pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.root.clone()));
-    match root {
-        Some(root) => root.effective_mode(ctx),
-        None => RootEnv::fallback(ctx).effective_mode(ctx),
-    }
+    root.unwrap_or_else(|| RootEnv::fallback(ctx))
+}
+
+/// Whether the root's mode comes from what the native window reports under an egui style that follows the theme: the
+/// window is then given no theme of its own (`style::set_theme_visuals`). On Linux no window reports the OS's mode, which
+/// the desktop's settings give, and X11 shows a window that follows the system with a dark frame, so there the window
+/// takes the mode the root resolved.
+fn egui_follows_os(ctx: &Context, root: &RootEnv) -> bool {
+    root.values.get::<style::EguiStyle>() == style::EguiStyle::Theme && root.mode == ModeChoice::System && windows::os_of(ctx) != Os::Linux
 }
 
 /// The input hook: egui runs it before it pushes the viewport, so every step reads only `RawInput` and
@@ -999,8 +1004,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // H0d: match egui's font coverage transfer function to the pass's resolved theme mode before egui runs
     // `Fonts::begin_pass`, so dark-on-light and light-on-dark text use the right curve even when the app's mode
     // differs from the OS's.
-    let mode = effective_mode(ctx);
+    let root = frame_root(ctx);
+    let mode = root.effective_mode(ctx);
     style::set_text_color_transfer(ctx, mode);
+    if egui_follows_os(ctx, &root) {
+        style::show_mode_under_system(input, mode);
+    }
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
     let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
@@ -1117,7 +1126,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // egui's own style follows the theme only in an app that asks for it: another app keeps the style it set.
     if env.get::<style::EguiStyle>() == style::EguiStyle::Theme {
         let colors = style::ThemeColors::new(&env.tokens.color, env.tokens.contrast());
-        style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), colors);
+        style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), egui_follows_os(&ctx, &input.root), colors);
     }
     Env::set_root(&ctx, viewport, env.clone());
     if viewport == ViewportId::ROOT {
