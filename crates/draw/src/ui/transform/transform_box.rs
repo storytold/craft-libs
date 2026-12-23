@@ -1011,18 +1011,7 @@ impl<'a> TransformBox<'a> {
         };
         let mut dragged = drag(to);
         // Whether a corner at `at` lies on `line`, and the line drawn to it: a layer's edge can end before the corner.
-        let reached = |at: Point, line: &SnapLine| {
-            if !on_snap_line(at, line) {
-                return None;
-            }
-            if line.span.is_none() {
-                return Some(*line);
-            }
-            snap?
-                .aligned_point(at, mods, gesture.kinds(SnapKinds::only(line.kind)))
-                .into_iter()
-                .find(|hit| hit.along == line.along && hit.kind == line.kind && hit.position == line.position)
-        };
+        let reached = |at: Point, line: &SnapLine| snap.filter(|_| on_snap_line(at, line))?.line_to(line, at);
         if let Some((snap, grabbed, anchor)) = linked
             && let Some(free) = handle_point(&dragged, grip.part)
         {
