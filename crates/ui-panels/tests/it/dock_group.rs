@@ -118,7 +118,8 @@ fn the_panel_menu_button_stands_level_with_pill_block_and_underlined_tabs() {
 }
 
 // A titled group shows the shown panel's name as a heading with its count and a close button, not a tab strip: the
-// panel's name is not cut to a tab's width, and the close button closes the shown panel.
+// panel's name is not cut to a tab's width, and the close button closes the shown panel. Each title is a tab (L-224),
+// the shown panel's the group's stop (L-233).
 #[trial]
 fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     let closed = Rc::new(Cell::new(false));
@@ -138,15 +139,42 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     });
     fixture.settle();
     let title = fixture
-        .by_role(craft_ui::contract::Role::LABEL)
+        .by_role(craft_ui::contract::Role::TAB)
         .into_iter()
         .find(|node| fixture.tree().name_of(node.node) == Some("Accessibility Checker"))
         .expect("the title shows whole");
     assert!(title.rect.left() > 10.0, "the title clears the panel edge");
-    assert!(fixture.by_label("Pages").is_none(), "no tab for the other panel");
+    // The other panel's title is a tab after the shown panel's (L-224), not a strip's tab cut to a tab's width.
+    let other = fixture.by_label("Pages").expect("the other panel's title shows");
+    assert!(other.rect.left() >= title.rect.right(), "the other panel's title follows the shown panel's whole title");
     let Some(close) = fixture.by_label("Close Accessibility Checker") else { panic!("a close button shows") };
     fixture.click(&close).settle();
     assert!(closed.get(), "it closes the shown panel");
+}
+
+/// The tab node named `name`: a titled header's panel title, whose pane shares its name.
+fn title_tab(fixture: &Fixture, name: &str) -> Option<craft_ui::testing::Target> {
+    fixture.by_role(craft_ui::contract::Role::TAB).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name))
+}
+
+// A centered heading's title is its group's stop, as a titled header's is (L-251): a group that takes focus puts it on
+// the title, not on the drag band, which only drags.
+#[trial]
+fn a_centered_group_that_takes_focus_puts_it_on_its_title() {
+    let key = PanelKey::new(1);
+    let mut fixture = Fixture::new(move |ui| {
+        let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages")]);
+        DockGroup::new(1usize, panels, key).centered_title().menu(panel_rows).take_focus().show_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+            |ui, _| {
+                Button::new("Body action").show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    let title = title_tab(&fixture, "Pages").expect("the heading's title is a tab");
+    assert_eq!(fixture.tree().focused_key(), title.node, "the group's focus lands on its title");
 }
 
 #[trial]
@@ -173,12 +201,16 @@ fn tab_follows_the_centered_headers_controls_in_reading_order() {
             });
             fixture.direction(direction).settle();
 
+            // The heading's title is the group's stop, and the drag band is none (L-251).
             let order = if menu_at_start {
-                ["Panel Menu", "Filter", "Move tab group", "Close Pages", "Body action"]
+                ["Panel Menu", "Filter", "Pages", "Close Pages", "Body action"]
             } else {
-                ["Filter", "Move tab group", "Panel Menu", "Close Pages", "Body action"]
+                ["Filter", "Pages", "Panel Menu", "Close Pages", "Body action"]
             };
-            let stops = order.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing focus stop {name}")));
+            let stops = order.map(|name| {
+                let found = if name == "Pages" { title_tab(&fixture, name) } else { fixture.by_label(name) };
+                found.unwrap_or_else(|| panic!("missing focus stop {name}"))
+            });
             let reading_x = |rect: Rect| if direction.is_rtl() { -rect.center().x } else { rect.center().x };
             assert!(stops[..4].windows(2).all(|pair| reading_x(pair[0].rect) < reading_x(pair[1].rect)));
             for (name, stop) in order.iter().zip(&stops) {
@@ -253,7 +285,11 @@ fn a_centered_heading_moves_below_controls_when_its_title_alone_would_fit() {
         });
         fixture.settle();
 
-        let label = |name| fixture.by_role(Role::LABEL).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name).rect;
+        // The panel's title is a tab (L-251); the document and the count are labels.
+        let label = |name| {
+            let role = if name == "Pages" { Role::TAB } else { Role::LABEL };
+            fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name).rect
+        };
         let filter = fixture.by_label("Filter").expect("the host control").rect;
         let body = fixture.by_label("Body action").expect("the panel body").rect;
         for name in ["Pages", "Review.pdf", "12"] {
@@ -297,7 +333,8 @@ fn a_centered_header_keeps_its_panel_name_when_host_controls_fill_the_line() {
             fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(TITLE)).expect("the panel has its full name")
         };
         let pane = named(Role::TAB_PANEL).rect;
-        let title = named(Role::LABEL).rect;
+        // The panel's title is a tab (L-251).
+        let title = named(Role::TAB).rect;
         assert!(title.is_positive() && pane.contains_rect(title), "the title has room inside the panel");
         assert!(fixture.texts().iter().any(|run| run.text == TITLE && !run.elided), "the full name is visible on the second line");
         for label in ["Filter", "Move tab group", "Panel Menu", "Close Accessibility Checker"] {
@@ -499,6 +536,54 @@ fn a_click_on_an_app_field_in_the_body_keeps_its_focus() {
     assert_ne!(on_field, group_stop, "the clicks on the field left the group's stop unfocused");
 }
 
+/// A header tool's menu, picked with the pointer, leaves the focus in the panel's body, where the keys after the pick
+/// go; opened and picked by keyboard from the tool, it gives the focus back to the tool.
+#[trial]
+fn a_header_tools_pointer_pick_leaves_the_focus_in_the_panel() {
+    use craft_ui::contract::Trigger;
+    use craft_ui::menu::{Menu, MenuItem};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use egui::{Key, Modifiers};
+    let (picks, ids) = (Rc::new(Cell::new(0)), Rc::new(Cell::new((None, None))));
+    let (picked, shown) = (Rc::clone(&picks), Rc::clone(&ids));
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Notes")];
+    let mut fixture = Fixture::new(move |ui| {
+        let (picked, shown, in_body) = (Rc::clone(&picked), Rc::clone(&shown), Rc::clone(&shown));
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).extra(move |ui, _| {
+            let opener = Button::new("Tools").show(ui);
+            shown.set((Some(opener.id), shown.get().1));
+            Menu::new("Note tools").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                if MenuItem::new("Transpose").show(ui).ran {
+                    picked.set(picked.get() + 1);
+                }
+            });
+        });
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(320.0, 240.0)), move |ui, _| {
+            in_body.set((in_body.get().0, Some(Button::new("Grid").show(ui).id)));
+        });
+    });
+    fixture.settle();
+    let (Some(tools), Some(grid)) = ids.get() else { panic!("the header shows its tool and the body its grid") };
+    let at = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+
+    request(fixture.ctx(), FocusTarget::Id(grid));
+    fixture.settle();
+    let target = at(&fixture, "Tools");
+    fixture.click(&target).settle();
+    let row = at(&fixture, "Transpose");
+    fixture.click(&row).settle();
+    assert_eq!(picks.get(), 1, "the pointer picked the row");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(grid), "the pointer pick leaves the focus on the body's grid");
+
+    request(fixture.ctx(), FocusTarget::Id(tools));
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Transpose").is_some(), "Enter on the tool opens its menu");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(picks.get(), 2, "Enter picked the row");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(tools), "the keyboard pick gives the focus back to the tool");
+}
+
 /// Tabs for `panels`, each keyed by its panel and named by `names`, so a group's members name its tabs.
 fn tabs_of(panels: &[usize], names: &[&str]) -> Vec<PanelTitle> {
     panels.iter().zip(names).map(|(panel, name)| PanelTitle::new(PanelKey::of(panel), name.to_string())).collect()
@@ -602,6 +687,79 @@ fn a_capped_end_placed_header_keeps_to_its_share_with_few_tabs() {
     assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
 }
 
+// The tools may precede a row of titled tabs. Moving them leaves both title targets and the panel menu in reach.
+#[trial]
+fn a_capped_start_keeps_both_title_targets_beside_the_tools() {
+    use craft_ui::docking::HeaderPlace;
+    let placed = |place| {
+        let [first, second] = ["The first long document title", "A second long document title"];
+        let panels = tabs_of(&[1, 2], &[first, second]);
+        let picked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let group =
+                DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().menu(panel_rows).header_place(place).extra(
+                    |ui, _| {
+                        Button::new("Draw").show(ui);
+                    },
+                );
+            let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(480.0, 200.0)), |_, _| ());
+            if out.output.picked == Some(panels[1].key) {
+                seen.set(true);
+            }
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let Some(draw) = fixture.by_label("Draw") else { panic!("the tool shows for {place:?}") };
+        let Some(active) = title_tab(&fixture, first) else { panic!("the active title keeps its name") };
+        let Some(other) = title_tab(&fixture, second) else { panic!("the other title keeps its name") };
+        let Some(menu) = fixture.by_label("Panel Menu") else { panic!("the panel menu shows") };
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
+        assert_eq!(fixture.tree().focused_key(), active.node, "the active title remains the first focus stop");
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
+        assert_eq!(fixture.tree().focused_key(), draw.node, "the tool follows the title for keyboard navigation");
+        fixture.click(&other).settle();
+        assert!(picked.get(), "the other title still picks its panel");
+        (draw.rect, active.rect, other.rect, menu.rect)
+    };
+    let (_, before, behind, _) = placed(HeaderPlace::end_capped(0.6));
+    let (draw, active, other, menu) = placed(HeaderPlace::start_capped(0.6));
+    assert!(draw.is_positive() && draw.right() <= active.left() && active.right() <= other.left() && other.right() <= menu.left());
+    assert!(draw.y_range().contains(active.center().y), "the titles stay beside the tools");
+    assert!(active.width() >= before.width() - 0.5 && other.width() >= behind.width() - 0.5, "both titles keep their room");
+}
+
+// A narrow group whose end items want more than the line: the tabs shrink before any overflows, the items giving up the
+// part of their share the shrunk tabs need, so both tabs show (LoopCraft's tiled column, the playlist's tools after its
+// tabs).
+#[trial]
+fn an_end_placed_header_shrinks_its_tabs_before_they_overflow() {
+    use craft_ui::docking::HeaderPlace;
+    let (names, share) = (["Playlist", "Piano roll"], 0.7);
+    let item = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&item);
+    let panels = tabs_of(&[1, 2], &names);
+    let mut fixture = Fixture::new(move |ui| {
+        let seen = Rc::clone(&seen);
+        let group =
+            DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows).header_place(HeaderPlace::end(share));
+        // The items take all the room they are given, as a row of tools wider than the line does.
+        let group = group.extra(move |ui, _| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::hover());
+            seen.set(rect);
+        });
+        // A line where the tabs at their ideal widths need more than the items' share leaves them.
+        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 300.0)), |_, _| ());
+    });
+    fixture.settle();
+    let tabs: Vec<Rect> = names.iter().filter_map(|name| fixture.by_label(name)).map(|tab| tab.rect).collect();
+    assert_eq!(tabs.len(), names.len(), "both tabs show, shrunk, with none in the overflow menu");
+    let item = item.get();
+    assert!(item.width() > 0.0, "the end items still show: {item:?}");
+    for tab in &tabs {
+        assert!(tab.right() <= item.left() + 0.5, "the tab {tab:?} is before the end items {item:?}");
+    }
+}
+
 // A header whose end items fill their share settles: once it has, each frame runs one pass, as a frame with nothing
 // new does, whether the items are held to their share always or only where the tabs need the room.
 #[trial]
@@ -620,6 +778,65 @@ fn an_end_placed_header_settles() {
         fixture.settle();
         let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
         assert!(passes.iter().all(|passes| *passes == 1), "{place:?}: the settled header's frames each run one pass: {passes:?}");
+    }
+}
+
+// Journey 2: a titled group whose end-placed header tools are wider than the room its title leaves (the piano roll's
+// row in a narrow column, the playlist's tools in a narrowed window) settles, each frame one pass with no discard loop,
+// and wraps them (L-242): every tool lies inside the group, uncut, on more than one line; the title keeps the first
+// line; the header grows by the lines and the body starts below them. The tools go straight into the header or into a
+// wrapping bar, as the playlist's do.
+#[trial]
+fn a_titled_groups_end_tools_wider_than_the_header_wrap_inside_it_and_push_the_body_down() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::docking::HeaderPlace;
+    const TOOLS: [&str; 10] = ["Slide", "Porta", "Pluck", "Scale: Off", "Snap", "Ghosts", "Lock", "Stamp: Off", "View", "Tools"];
+    for (width, copies, in_bar) in [(360.0, 1, false), (1024.0, 3, false), (1024.0, 3, true)] {
+        let tools: Vec<String> = (0..copies).flat_map(|copy| TOOLS.map(|tool| format!("{tool} {copy}"))).collect();
+        let shown_tools = tools.clone();
+        let panels = tabs_of(&[1], &["Piano roll"]);
+        let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 300.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let group =
+                DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().closable().header_place(HeaderPlace::end(0.5));
+            let buttons = |ui: &mut egui::Ui| {
+                for tool in &shown_tools {
+                    Button::new(tool.clone()).show(ui);
+                }
+            };
+            let group = group.extra(move |ui, _| {
+                if in_bar {
+                    let _ = Bar::new("Tools", BarKind::Tool).wrap().show(ui, |ui, _| buttons(ui));
+                } else {
+                    buttons(ui);
+                }
+            });
+            let _ = group.show_at(ui, group_rect, |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let case = format!("{width} wide, {} tools, in a bar: {in_bar}", tools.len());
+        let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        assert!(passes.iter().all(|passes| *passes == 1), "{case}: the settled header's frames each run one pass: {passes:?}");
+        let tree = fixture.tree();
+        let rects: Vec<Rect> = tools
+            .iter()
+            .map(|tool| {
+                let shown = fixture.by_label(tool).unwrap_or_else(|| panic!("{case}: the tool {tool:?} shows"));
+                assert!(group_rect.contains_rect(shown.rect), "{case}: the tool {tool:?} at {:?} lies inside the group", shown.rect);
+                assert!(!tree.clipped(shown.node), "{case}: the tool {tool:?} is not cut");
+                shown.rect
+            })
+            .collect();
+        let first_top = rects.iter().map(|rect| rect.top()).fold(f32::INFINITY, f32::min);
+        let first_bottom = rects.iter().filter(|rect| rect.top() <= first_top + 0.5).map(|rect| rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+        let last_bottom = rects.iter().map(|rect| rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+        assert!(rects.iter().any(|rect| rect.top() >= first_bottom), "{case}: the tools take more than one line");
+        let title = fixture.by_label("Piano roll").expect("the title shows");
+        assert!(title.rect.center().y < first_bottom, "{case}: the title keeps the first line: {:?}", title.rect);
+        let body = fixture.by_label("Body button").expect("the body shows");
+        assert!(body.rect.top() >= last_bottom, "{case}: the body starts below the header's last line: {:?}", body.rect);
     }
 }
 
@@ -970,6 +1187,24 @@ fn an_access_click_on_a_settled_tabs_close_button_closes_it() {
     assert_eq!(closed.get(), Some(key), "the access click closes the tab");
 }
 
+/// Each panel tab and the panel menu button say what a click on them does (L-196): their nodes are hinted, so an agent
+/// reading the tree finds them explained.
+#[trial]
+fn panel_tabs_and_the_panel_menu_are_hinted() {
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Timeline"), PanelTitle::new(PanelKey::new(2), "Project")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |_, _| ());
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let tabs = fixture.by_role(craft_ui::contract::Role::TAB);
+    assert_eq!(tabs.len(), 2, "both panels show a tab");
+    assert!(tabs.iter().all(|tab| tree.hinted(tab.node)), "every panel tab is hinted");
+    let menu = fixture.by_label("Panel Menu").expect("the group shows its panel menu button");
+    assert!(tree.hinted(menu.node), "the panel menu button is hinted");
+}
+
 // A panel that hides its lone tab shows the host's header items and its body without it; with another panel in the group
 // its tab shows, as the two are told apart by it.
 #[trial]
@@ -1067,4 +1302,67 @@ fn adjoining_icon_columns_merge_only_with_shared_height_inside_the_clip() {
     fixture.room(Vec2::new(unit * 10.0, unit * 8.0)).settle();
     let joined = first.union(second);
     assert_eq!(*answers.borrow(), vec![Some(joined), Some(joined), Some(below), Some(across), Some(clip), None, None]);
+}
+
+// L-252: a floating group the app opens from a button the keyboard is on takes the focus onto the first control of its
+// body, and gives it back to the button when it goes, whether the app closes it (a body action, as an Escape the app
+// takes) or its Close action does. One opened by the pointer, or shown from the start with nothing focused, leaves the
+// focus where it is.
+#[trial]
+fn a_floating_group_opened_from_a_keyed_button_takes_the_focus_and_gives_it_back() {
+    use craft_ui::docking::FloatingGroup;
+    use craft_ui::sections::HeaderAction;
+    use egui::{Key, Modifiers};
+    let show = |open_at_start: bool| {
+        let open = Rc::new(Cell::new(open_at_start));
+        let shown = Rc::clone(&open);
+        let fixture = Fixture::new(move |ui| {
+            if Button::new("Open tools").show(ui).clicked() {
+                shown.set(true);
+            }
+            if !shown.get() {
+                return;
+            }
+            let window = FloatingGroup::new("Tools", Rect::from_min_size(Pos2::new(160.0, 60.0), Vec2::new(180.0, 140.0)));
+            let done = Cell::new(false);
+            let out = window.show_group(ui, |ui, _| {
+                done.set(Button::new("Done").show(ui).clicked());
+                Button::new("Reset").show(ui);
+            });
+            if done.get() || out.output.action == Some(HeaderAction::Close) {
+                shown.set(false);
+            }
+        });
+        (fixture, open)
+    };
+    let focused = |fixture: &Fixture| fixture.focused().and_then(|id| fixture.tree().name(id).map(str::to_owned));
+
+    for close_by_action in [false, true] {
+        let (mut fixture, open) = show(false);
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused(&fixture).as_deref(), Some("Open tools"), "Tab reaches the docked button");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(open.get(), "Enter opens the window");
+        assert_eq!(focused(&fixture).as_deref(), Some("Done"), "the window's first control takes the focus");
+        if close_by_action {
+            let Some(close) = fixture.by_label("Close") else { panic!("the window's title row shows Close") };
+            fixture.click(&close).settle();
+        } else {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert!(!open.get(), "the window closed (by its Close action: {close_by_action})");
+        assert_eq!(focused(&fixture).as_deref(), Some("Open tools"), "the focus is back on the button (Close action: {close_by_action})");
+    }
+
+    let (mut fixture, open) = show(false);
+    fixture.settle();
+    let Some(button) = fixture.by_label("Open tools") else { panic!("the docked button shows") };
+    fixture.click(&button).settle();
+    assert!(open.get(), "a click opens the window");
+    assert_ne!(focused(&fixture).as_deref(), Some("Done"), "a window the pointer opened takes no focus");
+
+    let (mut fixture, _) = show(true);
+    fixture.settle();
+    assert_eq!(fixture.focused(), None, "a window shown from the start with nothing focused takes no focus");
 }

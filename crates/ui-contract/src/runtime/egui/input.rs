@@ -899,6 +899,32 @@ fn zoom_wheel_factor(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32, zo
     if factor.is_finite() && factor > 0.0 { factor } else { 1.0 }
 }
 
+/// Ordered turns for a value field that already took a scroll share. Keep each
+/// event's Shift state, including on hosts that send Shift-wheel horizontally.
+pub(crate) fn field_turns(ctx: &Context, page_lines: f32) -> Vec<(f64, bool)> {
+    let (zoom, line) = ctx.options(|o| (o.input_options.zoom_modifier, o.input_options.line_scroll_speed.max(1.0)));
+    ctx.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .filter_map(|event| {
+                let Event::MouseWheel { unit, delta, modifiers, .. } = event else { return None };
+                if modifiers.matches_any(zoom) {
+                    return None;
+                }
+                let d = if modifiers.shift && delta.y == 0.0 { delta.x } else { delta.y };
+                let turns = match unit {
+                    MouseWheelUnit::Line => d,
+                    MouseWheelUnit::Point => d / line,
+                    MouseWheelUnit::Page => d * page_lines,
+                };
+                (turns.is_finite() && turns != 0.0).then_some((f64::from(turns), modifiers.shift))
+            })
+            .collect()
+    })
+}
+
 /// The wheel input of one pass, as [`wheel_read`] reads it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WheelRead {

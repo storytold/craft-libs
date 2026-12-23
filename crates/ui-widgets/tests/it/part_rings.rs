@@ -131,18 +131,25 @@ fn an_app_commands_keys_do_not_ring_a_collection_the_pointer_focused() {
             (Key::V, Modifiers::NONE, vec![text("v")]),
             (Key::V, Modifiers::NONE, vec![text("v"), key_press(Key::Escape, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)]),
         ] {
+            let escaped = events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
             take_output(fixture.ctx());
             fixture.frame(events);
             assert!(!take_output(fixture.ctx()).fired.is_empty(), "{name}: {key:?} runs its command");
             fixture.frame(vec![key_release(key, mods)]).settle();
             assert!(!ringed(&mut fixture, rect), "{name}: the command key {key:?} rings nothing");
+            // L-245: an Escape the collection does not take lets the keyboard go; every other key leaves it there.
+            assert!(escaped || fixture.focused_stop().is_some(), "{name}: {key:?} leaves the focus in the collection");
+            if escaped {
+                fixture.click_at(rect.center()).settle();
+            }
         }
         for (key, mods) in [(Key::Quote, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT), (Key::Escape, Modifiers::NONE)] {
             fixture.key(key, mods).settle();
             assert!(!ringed(&mut fixture, rect), "{name}: {key:?} rings nothing");
         }
 
-        assert!(fixture.focused_stop().is_some(), "{name}: the collection keeps the focus");
+        fixture.click_at(rect.center()).settle();
+        assert!(fixture.focused_stop().is_some(), "{name}: the collection has the focus");
         fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
         assert!(ringed(&mut fixture, rect), "{name}: the arrows ring the collection");
 

@@ -55,20 +55,33 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         // A host's commit (`commit_rename`) ends the rename with the typed name, as Enter does, even when the item is
         // no longer shown: it is taken before the step that would end such a rename without one.
-        if request::take_commit_rename::<C::Key>(&cx.core.ctx, cx.core.id)
-            && let Some(key) = self.renaming.key.take()
-        {
-            let name = self.renaming.original.take();
-            let draft = std::mem::take(&mut self.renaming.draft);
-            if self.renaming.proposed || name.as_deref() != Some(draft.as_str()) {
-                let before = Mixed::Same(Rename { key: key.clone(), name: name.unwrap_or_default() });
-                let after = Rename { key, name: draft };
-                self.events.push(CollectionEvent::Rename(EditEvent::commit(self.renaming.gesture, before, after)));
+        if request::take_commit_rename::<C::Key>(&cx.core.ctx, cx.core.id) {
+            if let Some(key) = &self.renaming.key
+                && (self.renaming.proposed || self.renaming.original.as_deref() != Some(self.renaming.draft.as_str()))
+                && let Some(problem) = comp.rename_problem(key, &self.renaming.draft)
+            {
+                let message = cx.core.env.resolve(&problem);
+                crate::runtime::access::announce(&cx.core.ctx, message.as_str(), crate::contract::Politeness::Polite);
+                self.renaming.proposed = true;
+                self.renaming.focused = false;
+                self.refocus = false;
+                // A start paired with this refused commit must not discard the retained draft.
+                let _ = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id);
+                return;
             }
-            self.renaming = Renaming::default();
-            self.ended_rename = true;
-            // The field that held the focus goes: the focus comes back to the collection, as on a cancel or Enter.
-            self.refocus = true;
+            if let Some(key) = self.renaming.key.take() {
+                let name = self.renaming.original.take();
+                let draft = std::mem::take(&mut self.renaming.draft);
+                if self.renaming.proposed || name.as_deref() != Some(draft.as_str()) {
+                    let before = Mixed::Same(Rename { key: key.clone(), name: name.unwrap_or_default() });
+                    let after = Rename { key, name: draft };
+                    self.events.push(CollectionEvent::Rename(EditEvent::commit(self.renaming.gesture, before, after)));
+                }
+                self.renaming = Renaming::default();
+                self.ended_rename = true;
+                // The field that held the focus goes: the focus comes back to the collection, as on a cancel or Enter.
+                self.refocus = true;
+            }
         }
         let Some(key) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
         // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is.

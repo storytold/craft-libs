@@ -5,12 +5,12 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Outcome,
+    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Name, Outcome,
     PaintUi, Pointer as _, Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{
-    Checker, ContentPainterCx, DataWidth, Draw, FacePaint, IconSpec, MixedMark, PaintShape, StrokeWidth, TextRun, TextureCache, WellFill,
+    Checker, ContentPainterCx, DataWidth, Draw, FacePaint, HAlign, IconSpec, MixedMark, PaintShape, StrokeWidth, TextRun, TextureCache, WellFill,
 };
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
@@ -401,6 +401,10 @@ pub struct Swatch<T: Value + 'static = ()> {
     /// The face the well shows over its checker instead of the colour; ring, mark and mixed look unchanged.
     #[prop]
     face: Option<FacePaint>,
+    /// A short caption centred over the well (above its channel [`bar`](Swatch::bar)) in the caption text role, inked
+    /// by the swatch's contrast pick (a channel's letter, an option's name); the accessible name starts with it.
+    #[prop(into)]
+    caption: Option<crate::runtime::env::Label>,
     /// The color a well of one color draws in place of its own, for a host that previews how the color comes out (its
     /// nearest printable one). A custom [`FacePaint`] takes precedence. The accessible value, color request, and host
     /// data keep the well's own color.
@@ -417,10 +421,6 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
-    /// A short caption near the top of the well in the contrasting ink (a channel's letter); it is not in the
-    /// accessible name, which the label gives.
-    #[prop(into)]
-    caption: Option<crate::runtime::env::Label>,
     /// A bar along the well's bottom in the theme's colour of this channel, so a well of one channel names it apart
     /// from its colour. It is not the [`SwatchShape::Bar`] well.
     #[style_key]
@@ -453,12 +453,12 @@ impl Swatch<()> {
             marks: CellMarks::default(),
             stroke: false,
             face: None,
+            caption: None,
             drawn: None,
             shape: SwatchShape::default(),
             mixed_mark: MixedMark::default(),
             picker: None,
             icon: None,
-            caption: None,
             bar: None,
             toggle: None,
             drag: None,
@@ -502,12 +502,12 @@ impl<T: Value + 'static> Swatch<T> {
             marks: self.marks,
             stroke: self.stroke,
             face: self.face,
+            caption: self.caption,
             drawn: self.drawn,
             shape: self.shape,
             mixed_mark: self.mixed_mark,
             picker: self.picker,
             icon: self.icon,
-            caption: self.caption,
             bar: self.bar,
             toggle: self.toggle,
             drag: self.drag,
@@ -834,6 +834,15 @@ impl<T: Value + 'static> Component for Swatch<T> {
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
+        // The name starts with the caption the well shows; the label follows when it says more.
+        if let Some(caption) = &self.caption {
+            let caption = cx.env.resolve(caption).as_str().to_owned();
+            // A caption that is the label already names the well through it.
+            if !caption.is_empty() && caption != cx.resolved.label {
+                let label = cx.resolved.label;
+                access.name(if label.is_empty() { Name::Text(caption) } else { Name::Joined(vec![caption, label.to_owned()]) });
+            }
+        }
         if self.marks.global || self.marks.spot || self.marks.inverted {
             let kinds = cx.words::<SwatchKindWords>();
             let words = cx.words::<ChoiceWords>();
@@ -881,11 +890,13 @@ impl<T: Value + 'static> Component for Swatch<T> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let caption = self.caption.as_ref().map(|caption| cx.env.resolve(caption));
         let drawn = match self.fill {
             SwatchFill::Color(Mixed::Same(_)) if self.face.is_none() => self.drawn.map(|color| SwatchFill::Color(Mixed::Same(color))),
             _ => None,
         };
         let face = Face {
+            caption: caption.as_ref().map(|caption| caption.as_str()),
             style: cx.style,
             state: cx.state(),
             fill: drawn.as_ref().unwrap_or(&self.fill),
@@ -896,7 +907,6 @@ impl<T: Value + 'static> Component for Swatch<T> {
             glyph: self.icon.as_ref(),
             shape: if self.dot { SwatchShape::Round } else { self.shape },
             mixed_mark: self.mixed_mark,
-            caption: self.caption.as_ref().map(crate::runtime::env::Label::as_str),
             rtl: cx.flow.is_rtl(),
         };
         face.paint(&ui.content_painter(cx), cx.rect);
@@ -925,19 +935,19 @@ impl<T: Value + 'static> Component for Swatch<T> {
 /// What the one swatch face painter paints: the well in `shape` (the empty sunken well under the `glyph` of an icon
 /// cell, the host's face over a checkerboard, a ring of the colour, or `fill`), the channel bar and the `caption`, then
 /// the outline, the cell marks and the selection ring, in `state`. A split well's before half is at the start edge, the
-/// transparent mark's checker half and the corner marks follow the flow, mirrored when `rtl`.
+/// transparent mark's checker half and the corner marks follow the flow, mirrored when `rtl`. The `caption` is centred
+/// in the well above the channel bar, in the caption role set in capitals.
 struct Face<'a> {
     style: &'a SwatchStyle,
     state: &'a StateSet,
     fill: &'a SwatchFill,
     face: Option<&'a FacePaint>,
+    caption: Option<&'a str>,
     stroke: bool,
     marks: CellMarks,
     glyph: Option<&'a IconId>,
     shape: SwatchShape,
     mixed_mark: MixedMark,
-    /// A short text at the top centre of the well.
-    caption: Option<&'a str>,
     rtl: bool,
 }
 
@@ -992,6 +1002,15 @@ impl Face<'_> {
             let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
             draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
+    }
+
+    /// The colours a caption stands on: those the well shows ([`shown_colors`](Self::shown_colors)), and the clear
+    /// well's checker for an empty one.
+    fn caption_colors(&self) -> [Option<Srgba>; 2] {
+        match self.fill {
+            SwatchFill::Empty => [Some(CLEAR); 2],
+            _ => self.shown_colors(),
+        }
     }
 
     /// The rect in `well` whose corners the corner marks sit at: the well itself, or for a round or hexagon well the
@@ -1074,23 +1093,24 @@ impl Face<'_> {
         }
     }
 
-    /// The channel bar along the well's bottom, in the channel's data colour, and the caption at the well's top centre
-    /// in the ink that stands out from the well.
+    /// The channel bar along the well's bottom, in the channel's data colour, and the caption centred in the well
+    /// above it, in the ink that stands out from the well.
     fn paint_channel(&self, draw: &Draw<'_>, well: Rect) {
         let style = self.style;
         let inset = style.channel_bar_inset;
+        let mut room = well;
         if let Some(color) = style.channel_bar_color {
             let bottom = well.max.y - inset;
             let bar = Rect::from_min_max(pos2(well.min.x + inset, bottom - style.channel_bar_height), pos2(well.max.x - inset, bottom));
             if bar.is_positive() {
                 draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), color);
+                room.max.y = bar.min.y;
             }
         }
         if let Some(caption) = self.caption.filter(|caption| !caption.is_empty()) {
-            let ink = style.contrast_ink(&self.shown_colors());
-            let run = TextRun::new(caption).role(TypeRole::Caption).color(StyleColor(ink.0));
-            let layout = draw.layout(&run, (well.width() - 2.0 * inset).max(0.0));
-            draw.galley(pos2(well.center().x - layout.size().x / 2.0, well.min.y + inset), &layout);
+            let ink = style.contrast_ink(&self.caption_colors());
+            let run = TextRun::new(caption).role(TypeRole::SectionCaption).align(HAlign::Center).elide().data_color(ink);
+            draw.text(room, &run);
         }
     }
 
@@ -1292,12 +1312,12 @@ impl SwatchFace {
             state: &state,
             fill: &fill,
             face: None,
+            caption: None,
             stroke: false,
             marks: CellMarks::default(),
             glyph: None,
             shape: SwatchShape::Square,
             mixed_mark: MixedMark::Dash,
-            caption: None,
             rtl: false,
         };
         face.paint(cx, rect);

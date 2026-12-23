@@ -616,7 +616,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                     popup.open(cx);
                 }
             }
-            if cx.part_activated(WELL.at(i)) == Some(FireSource::Key) {
+            if matches!(cx.part_activated(WELL.at(i)), Some(FireSource::Key | FireSource::Access)) {
                 if self.popover {
                     cx.memory::<Opened>().0 = Some(i);
                     let popup = cx.popup("picker");

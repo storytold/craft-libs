@@ -674,10 +674,23 @@ pub(crate) fn enter_run(ctx: &Context, id: Id) {
     let parent = PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
         let parent = shapes.running.last().copied();
         shapes.running.push(id);
+        if let Some(parent) = parent {
+            shapes.this_parents.insert(id, parent);
+        }
         parent
     });
+    // A live run already has the stack and parent map together. Only replay needs to
+    // open the map separately, and the enclosing record inherits the replayed journal.
     if let Some(parent) = parent {
-        note_parent(ctx, (id, parent));
+        crate::runtime::replay::journal_distinct(
+            ctx,
+            || (id, parent),
+            |ctx, &(child, parent)| {
+                PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+                    shapes.this_parents.insert(child, parent);
+                });
+            },
+        );
     }
 }
 
@@ -685,15 +698,6 @@ pub(crate) fn enter_run(ctx: &Context, id: Id) {
 pub(crate) fn leave_run(ctx: &Context) {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
         shapes.running.pop();
-    });
-}
-
-/// Records that the component `child` ran inside `parent` in the running pass. A settled region's replay records its
-/// components' links again, as its run made them.
-fn note_parent(ctx: &Context, (child, parent): (Id, Id)) {
-    crate::runtime::replay::journal_distinct(ctx, || (child, parent), |ctx, link: &(Id, Id)| note_parent(ctx, *link));
-    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
-        shapes.this_parents.insert(child, parent);
     });
 }
 
@@ -1399,6 +1403,24 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
     })
 }
 
+/// The bounds of every component and part in last pass's shape record, keyed as focus stops are, by owner and part
+/// (`None` for the component's own shapes). A move along a declared column uses the full shape of
+/// each member. Other spatial moves measure the union of the shapes clipped to the viewport.
+pub(crate) fn stop_bounds(ctx: &Context, column_move: bool) -> std::collections::HashMap<(Id, Option<PartRef>), Rect> {
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let mut bounds = std::collections::HashMap::new();
+        for root in record.last.values().flat_map(|roots| roots.values()) {
+            for (shape, placed) in root.shapes.iter().zip(&root.placed) {
+                let full = shape.shape.bounds();
+                let rect = if column_move { full } else { full.intersect(placed.clip) };
+                bounds.entry((shape.owner, shape.part)).and_modify(|all: &mut Rect| *all = all.union(rect)).or_insert(rect);
+            }
+        }
+        bounds
+    })
+}
+
 /// The bounds of the part `part` of `owner` (the arena root or a member) as the running pass registered it so far, or,
 /// between passes, as the last pass did: pointer-only parts have no access node, so this record is where their place
 /// is read. A run that reads a part it registered gets this pass's place, so what it shows never depends on an earlier
@@ -1749,6 +1771,11 @@ pub fn hovers(ctx: &Context, id: Id) -> bool {
                 [under.press.click, under.press.drag, under.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == id)
             })
     })
+}
+
+/// Whether a shape of the root or member `id` lies under the running pass's hover point, on top or not.
+pub(crate) fn over(ctx: &Context, id: Id) -> bool {
+    with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.contains(id) || under.owners.contains(&id)))
 }
 
 /// The resolutions of what lies under a point the running viewport's latest pass made.

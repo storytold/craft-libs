@@ -33,6 +33,22 @@ pub use policy::{
     NudgeMods, TabReach,
 };
 
+/// The column a spatial group's vertical arrows stay in, when the host declares columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+pub(crate) struct SpatialColumn(pub(crate) Option<Id>);
+
+/// Keeps Up and Down among the spatial group members in this column, even where an adjacent column has a nearer
+/// control. Left and Right still move across columns and the group remains a single Tab stop.
+pub fn in_spatial_column<R>(ui: &mut egui::Ui, id: Id, show: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    crate::runtime::env::with_values(
+        ui,
+        |values| {
+            values.set(SpatialColumn(Some(id)));
+        },
+        show,
+    )
+}
+
 /// Consumes one keyboard, request or opening arrival at the focused own stop.
 /// Measurement and held, pointer or removal focus do not consume an arrival.
 /// Each pass starts with no event; navigation and requests emit only in the pass that receives them.
@@ -94,6 +110,64 @@ pub(crate) struct ScopeRec {
     /// For a layer's scope: whether this is its first pass since the layer appeared, as the layer's memory says;
     /// none for other scopes, which are new after a gap of a frame.
     pub(crate) entering: Option<bool>,
+    /// For a pane: the windows it holds, one shown at a time (`pane_windows`). A replay of the pane keeps them.
+    pub(crate) windows: Option<Arc<PaneWindows>>,
+}
+
+/// One of the windows a pane holds (`pane_windows`): its owner's key for it, and its name, which the window cycle
+/// announces when it lands there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PaneWindow {
+    /// The owner's key of the window, which `take_brought` gives back.
+    pub key: u64,
+    /// The window's name.
+    pub label: Arc<str>,
+}
+
+impl PaneWindow {
+    /// The window the owner keys `key`, named `label`.
+    pub fn new(key: u64, label: impl Into<Arc<str>>) -> Self {
+        PaneWindow { key, label: label.into() }
+    }
+}
+
+/// The windows a pane holds, in the window cycle's order, and the one it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PaneWindows {
+    pub(crate) owner: Id,
+    pub(crate) windows: Vec<PaneWindow>,
+    pub(crate) shown: u64,
+}
+
+/// Declares the windows the innermost open pane holds, one shown at a time (a dock group's panels, or a floating window's),
+/// with `shown` the key of the one it shows. F6 lands on the pane as before; the window cycle (`window.nextToolWindow`
+/// with no tool window open) visits each of its windows in turn, a covered one included: landing on one asks `owner` to
+/// bring it to the front (`take_brought`), and a window the pane did not show takes focus on the pane's first stop in
+/// the pass that shows it. Call it while the pane's scope is open, in each pass that shows the pane; outside a pane, and
+/// in a measuring run, it does nothing.
+pub fn pane_windows(ctx: &Context, owner: Id, windows: Vec<PaneWindow>, shown: u64) {
+    if !crate::runtime::measure::effect(ctx, "focus::pane_windows") {
+        return;
+    }
+    with(ctx, |state| {
+        let Some((pane, _)) = state.open.last().copied() else { return };
+        if let Some(rec) = state.scopes.get_mut(&pane).filter(|rec| rec.policy.kind == craft_behavior::ScopeKind::Pane) {
+            rec.windows = Some(Arc::new(PaneWindows { owner, windows, shown }));
+        }
+    });
+}
+
+/// The key of the window of `owner`'s panes that the window cycle landed on in this pass (`pane_windows`), taken once:
+/// the owner brings it to the front of the windows it overlaps, and shows it in its pane where another showed there.
+pub fn take_brought(ctx: &Context, owner: Id) -> Option<u64> {
+    with(ctx, |state| match state.brought {
+        Some((asked, key)) if asked == owner => {
+            state.brought = None;
+            Some(key)
+        }
+        _ => None,
+    })
 }
 
 /// What the end hook recorded for the next input hook, which reads only `RawInput` and records.
@@ -231,6 +305,10 @@ pub(crate) struct State {
     pub(super) body_end: FastMap<Id, usize>,
     pub(crate) groups: FastMap<Id, Group>,
     pub(crate) last_groups: FastMap<Id, Group>,
+    /// The member each row of a roving group with `Roving::row_stops` last held the focus at, by (group, row), and a
+    /// group that is one row of a grid (`Roving::grid`) as its own row 0: Tab enters the row there, as
+    /// `Group::selected` names the arrival of a whole group. Dropped for a group no pass registers (`rotate`).
+    pub(super) row_focus: FastMap<(Id, usize), StopKey>,
     pub(crate) row_sets: Vec<RowGroups>,
     pub(crate) last_row_sets: Vec<RowGroups>,
     pub(crate) focused: FastMap<Id, StopKey>,
@@ -246,6 +324,15 @@ pub(crate) struct State {
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
     pub(super) awaited: Option<StopKey>,
+    /// A child of a scroll area that a spatial roving move of the running pass went into before it ran (`lazy::Beside`),
+    /// and the place, in its run's stops, of the member the move goes to: the child runs in this pass, in view or not,
+    /// and that stop takes the focus once it registered (`arrive_in_child`).
+    pub(super) awaited_child: Option<(Id, usize)>,
+    /// The window the window cycle landed on in the running pass, by its pane's owner and key, until the owner takes it.
+    pub(super) brought: Option<(Id, u64)>,
+    /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
+    /// end of the pass, once the window shows.
+    pub(super) enter_pane: Option<Id>,
     pub(super) seen: FastMap<Id, u64>,
     /// A scope moved focus to its initial stop in the running pass.
     pub(super) entered: bool,
@@ -295,6 +382,9 @@ pub(crate) struct State {
     /// The widget that held the keyboard when the release applied: the running pass lets it go at its end, after it has
     /// taken its keys and committed, unless the pass moved the focus elsewhere (a command that focuses its view).
     release_at_end: Option<Id>,
+    /// The widget whose focus a hidden run of the running pass dropped and `HiddenRun` gave back: the pass's end
+    /// takes it again when nothing drew the widget for real.
+    given_back: Option<Id>,
     /// The focused text parts that ended their run holding typed text not yet committed: in the running pass, or in the
     /// last one between passes.
     drafts: Vec<Id>,
@@ -340,6 +430,46 @@ pub(crate) fn apply(ctx: &Context, acts: Vec<Act>) {
     }
 }
 
+/// Keeps key focus over a run that draws hidden to measure (a measuring run, a `measure_slot`), until it is dropped.
+/// egui drops the focus of a widget such a run draws, since its `Ui` is disabled. A component registers no widget in it,
+/// so this is for the app's own widgets. The run sees none of the pass's events, so the focused widget acts on them only
+/// where it shows. `None` with nothing focused, in a measuring run, whose outermost run keeps the focus, and outside the
+/// runtime's pass, whose end takes the focus from a widget only a hidden run drew.
+pub(crate) fn keep_over_hidden_run(ctx: &Context) -> Option<HiddenRun> {
+    if crate::runtime::measure::active(ctx) || !with(ctx, |state| state.in_pass) {
+        return None;
+    }
+    egui_focus::hold_aside(ctx).map(|held| HiddenRun { ctx: ctx.clone(), held: Some(held) })
+}
+
+/// Gives the focus its hidden run dropped back to the widget that held it, under the press rule it had, when the run
+/// ends, by a panic too. A widget the pass then draws disabled loses it as any disabled widget does, and one it draws
+/// nowhere else loses it at the pass's end.
+pub(crate) struct HiddenRun {
+    ctx: Context,
+    held: Option<egui_focus::Held>,
+}
+
+impl Drop for HiddenRun {
+    fn drop(&mut self) {
+        let Some(held) = self.held.take() else { return };
+        let ctx = &self.ctx;
+        let runtimes = |id| with(ctx, |state| state.given == Some(id) || state.held_canvas == Some(id));
+        if let Some(id) = egui_focus::give_back(ctx, held, runtimes) {
+            with(ctx, |state| state.given_back = Some(id));
+        }
+    }
+}
+
+/// Takes the focus `HiddenRun` gave back in the pass from a widget only hidden runs drew: a page that is
+/// measured beside the shown one keeps no focus. A pass that runs again leaves it to the next one.
+fn drop_hidden_focus(ctx: &Context, id: Id) {
+    let hidden = egui_focus::drawn_widget(ctx, id).is_none_or(|widget| !widget.enabled);
+    if hidden && !crate::runtime::frame::will_rerun(ctx) {
+        egui_focus::surrender(ctx, id);
+    }
+}
+
 /// Runs a passive layer without registering focus stops for its content.
 pub(crate) fn without_stops<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
@@ -364,6 +494,10 @@ pub(crate) fn register_stop(ctx: &Context, stop: Stop) {
     }
     take_app_widgets(ctx, Some(stop.root));
     let held = stop.host && egui_focus::has_focus(ctx, stop.root);
+    // A component focused on its own widget whose stop is now held by its text part (a part it declares only while it
+    // holds the focus, as a split number face does after a click): the text part's widget takes the focus, so the
+    // keys reach the text from the next pass on.
+    let handed = (stop.text && stop.part.is_none() && stop.root != stop.id && egui_focus::has_focus(ctx, stop.id)).then(|| nav::focus_act(&stop));
     let acts = with(ctx, |state| {
         if stop.host
             && let Some(rec) = state.stops.iter_mut().find(|rec| rec.stop.host && rec.stop.id == stop.id)
@@ -375,13 +509,18 @@ pub(crate) fn register_stop(ctx: &Context, stop: Stop) {
         }
         state.push_stop(stop)
     });
-    apply(ctx, acts);
+    apply(ctx, acts.into_iter().chain(handed).collect());
 }
 
 impl State {
     /// Appends `stop` to the running pass's stops in the innermost open scope; it takes the focus a request of the pass
     /// awaits for it.
-    fn push_stop(&mut self, stop: Stop) -> Vec<Act> {
+    fn push_stop(&mut self, mut stop: Stop) -> Vec<Act> {
+        // A part group registers before its members, so they meet it here; a body group registers after its members
+        // (`register_group`).
+        if let Some(group) = stop.group.and_then(|id| self.groups.get(&id)) {
+            member_keys(&mut stop, group);
+        }
         let scope = self.open.last().map(|(id, _)| *id);
         self.stop_ids.insert(stop.id);
         self.stop_roots.insert(stop.root);
@@ -632,6 +771,21 @@ impl Transcript {
         self.stops.iter().map(|rec| rec.stop.id)
     }
 
+    /// The keys of the stops, in registration order.
+    pub(crate) fn stop_keys(&self) -> impl Iterator<Item = StopKey> + '_ {
+        self.stops.iter().map(|rec| rec.stop.key())
+    }
+
+    /// Whether the run registered the stop `key`.
+    pub(crate) fn holds(&self, key: StopKey) -> bool {
+        self.stops.iter().any(|rec| rec.stop.key() == key)
+    }
+
+    /// How many stops the run registered.
+    pub(crate) fn stop_count(&self) -> usize {
+        self.stops.len()
+    }
+
     /// The transcript as a replay registers it with `outer` the innermost open scope: a record under the scope that
     /// was open around the run goes under `outer`, a replayed scope is no new scope (`entering` is false), and its
     /// opener is the focus service's, not the run's (`opener`).
@@ -737,7 +891,7 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
         for (id, mut scope) in placed.scopes {
             // A replayed scope keeps the opener the last pass held: an overlay's scope, the one kind that notes an opener,
             // took it in the pass that first showed the layer, which ran.
-            scope.opener = opener(state, id, None, focused);
+            scope.opener = opener(state, id, None, focused, false);
             if scope.entering.is_none() {
                 state.seen.insert(id, frame);
             }
@@ -760,6 +914,28 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
 /// reveal. The focused stop, not the egui widget: the members of an arena share their root widget.
 pub(crate) fn targets(ctx: &Context) -> [Option<Id>; 2] {
     [focused_stop(ctx).map(|key| key.0), with(ctx, |state| state.revealed.map(|key| key.0))]
+}
+
+/// The child of a scroll area a spatial roving move of the running pass went into before it ran: it runs in this pass.
+pub(crate) fn awaited_child(ctx: &Context) -> Option<Id> {
+    with(ctx, |state| state.awaited_child.map(|(child, _)| child))
+}
+
+/// After a real run of the child `child` of a scroll area that registered `ran`: when a spatial roving move awaits the
+/// child, its stop at the place the move named takes the focus (its last stop when the run registered fewer), and the
+/// stop is revealed as any focus move's is.
+pub(crate) fn arrive_in_child(ctx: &Context, child: Id, ran: &Transcript) {
+    let acts = with(ctx, |state| {
+        let (_, at) = state.awaited_child.filter(|(awaited, _)| *awaited == child)?;
+        state.awaited_child = None;
+        let rec = ran.stops.get(at).or(ran.stops.last())?.clone();
+        Some(state.focus_stop(rec))
+    });
+    if let Some(acts) = acts {
+        apply(ctx, acts);
+        // The stop ran before it took the focus: its reveal is asked for in the next pass.
+        crate::runtime::egui::repaint::request(ctx);
+    }
 }
 
 /// Whether the component `id` registered a stop this pass that Tab or a request can reach, its own or one of its
@@ -805,7 +981,8 @@ pub(crate) fn focus_in(ctx: &Context, range: std::ops::Range<usize>) -> bool {
 
 /// Marks the stops registered from here on in the innermost open scope as its body's: they come first in Tab
 /// order, then the footer's, then the header's, and initial focus goes to the first of them, not to the title
-/// row's close action. The first mark of a pass stands; `container` is the container whose body it is.
+/// row's close action. A pane in the page keeps reading order (`nav::order_regions`). The first mark of a pass
+/// stands; `container` is the container whose body it is.
 pub(crate) fn begin_body(ctx: &Context, container: Id) {
     take_app_widgets(ctx, None);
     with(ctx, |state| {
@@ -846,11 +1023,26 @@ pub(crate) fn clear_body_mark(ctx: &Context) {
     });
 }
 
-/// Registers a roving group of the running pass.
+/// Registers a roving group of the running pass. A body group registers after `update`, once its members' stops have
+/// registered (`contract/run.rs`, `update_steps`), so the group's rules for its members apply to those stops here;
+/// a member that registers after the group meets them in `State::push_stop`.
 pub(crate) fn register_group(ctx: &Context, group: Group) {
     with(ctx, |state| {
+        for rec in state.stops.iter_mut().filter(|rec| rec.stop.group == Some(group.id)) {
+            member_keys(&mut rec.stop, &group);
+        }
         state.groups.insert(group.id, group);
     });
+}
+
+/// The keys the member `stop` of `group` keeps: a group that hands Up and Down to its value controls
+/// (`Roving::vertical_members`) takes Left and Right from a member that keeps all four arrows, so the member keeps
+/// `VerticalArrows`. A member that keeps Tab too, or only Left and Right, keeps its keys. Every reader of a stop's
+/// keys (key routing, the egui filter) reads the stop as registered, so this is the one place the rule applies.
+fn member_keys(stop: &mut Stop, group: &Group) {
+    if group.roving.vertical_members && stop.group == Some(group.id) && stop.keys.keep == KeepKeys::BlockArrows {
+        stop.keys.keep = KeepKeys::VerticalArrows;
+    }
 }
 
 /// Names the member Tab arrives at in the roving group `group` registered in the running pass, once its members have
@@ -915,8 +1107,10 @@ pub(crate) fn push_scope_from(
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
-        let opener = opener(state, id, noted, focused);
-        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering });
+        // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
+        let focused = focused.filter(|_| policy.initial != Initial::KeyboardControl || state.visible);
+        let opener = opener(state, id, noted, focused, entering == Some(true));
+        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
         state.scope_order.push(id);
         let first = state.stops.len();
         state.open.push((id, first));
@@ -934,11 +1128,11 @@ pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
 }
 
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
-/// first appears, as the stop `noted` or else the stop of the focused widget `focused`; then kept from the pass before,
-/// with what focus entering it noted there (`note_entry`). It is never taken again from the focus of a later pass,
-/// which may be a stop inside the scope itself.
-fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>) -> Option<StopKey> {
-    match state.last_scopes.get(&id) {
+/// first appears (and again each time its layer appears anew, `entering`), as the stop `noted` or else the stop of the
+/// focused widget `focused`; then kept from the pass before, with what focus entering it noted there (`note_entry`). It
+/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself.
+fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool) -> Option<StopKey> {
+    match state.last_scopes.get(&id).filter(|_| !entering) {
         Some(last) => last.opener,
         None => noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None)))),
     }
@@ -1094,16 +1288,28 @@ pub enum PickedIn {
     Layer(Id),
 }
 
+/// Where a pick leaves the focus (`State::picked_focus`).
+pub(super) enum PickedFocus {
+    /// On this stop: the one that held the focus before the menus or the layer opened, or before a menu bar took it.
+    To(StopRec),
+    /// On none: the root holding it gives it up, as the menu bar the menus opened from took it from no stop.
+    Leave(Id),
+}
+
 /// A pick runs, or another activation closes the menus: in this pass, before the picked command fires, focus
 /// returns from what the pick closes to the stop that held it before the outermost menu or the layer opened, or before
-/// a menu bar took it. The command then reaches that stop, as an Edit command picked from a menu reaches the text
-/// field it edits. Focus in nothing the pick closes stays.
+/// a menu bar took it; a menu bar that took it from no stop gives it up. The command then reaches that stop, as an
+/// Edit command picked from a menu reaches the text field it edits. Focus in nothing the pick closes stays.
 #[doc(hidden)]
 pub fn return_from_pick(ctx: &Context, picked: PickedIn) {
     let focused = egui_focus::focused(ctx);
     let acts = with(ctx, |state| {
         state.focus_now = focused;
-        state.picked_focus(picked).map(|rec| state.focus_stop(rec)).unwrap_or_default()
+        match state.picked_focus(picked) {
+            Some(PickedFocus::To(rec)) => state.focus_stop(rec),
+            Some(PickedFocus::Leave(root)) => vec![Act::Surrender(root)],
+            None => Vec::new(),
+        }
     });
     apply(ctx, acts);
 }
@@ -1277,6 +1483,11 @@ pub(crate) fn press_only_roots(ctx: &Context) -> Vec<Id> {
 /// recorded its opener.
 pub(crate) fn pressed_stop(ctx: &Context) -> Option<StopKey> {
     with(ctx, |state| state.pressed_stop())
+}
+
+/// Whether this pass's press keeps the focus where it is: a press in a `PressKeepsFocus` region, or on the focused stop.
+pub(crate) fn press_keeps(ctx: &Context) -> bool {
+    with(ctx, |state| state.press_keeps())
 }
 
 /// The registration of the stop `key`.
@@ -1587,6 +1798,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
     let (acts, announcements, host_focus) = with(ctx, |state| {
         state.own_arrival = None;
         state.awaited = None;
+        state.awaited_child = None;
         state.last_drafts = std::mem::take(&mut state.drafts);
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
@@ -1690,7 +1902,13 @@ fn settle_given(ctx: &Context, app_widget: impl Fn(Id) -> bool) {
 /// moves it off a stop that was not registered, and records what the next input hook reads.
 pub(crate) fn end(ctx: &Context) {
     let viewport = viewport(ctx);
-    with(ctx, |state| state.in_pass = false);
+    let given_back = with(ctx, |state| {
+        state.in_pass = false;
+        state.given_back.take()
+    });
+    if let Some(id) = given_back {
+        drop_hidden_focus(ctx, id);
+    }
     take_app_widgets(ctx, None);
     report_undrawn_canvases(ctx);
     // A field held a pass for the scope it sits in lets go now, unless that scope is going away with focus in the field:
@@ -1859,11 +2077,16 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
     on_top.then_some(policy)
 }
 
-/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`) and the focus is
-/// somewhere outside it: the layer holds no focus, so the keys are not its.
+/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`, or
+/// `Initial::KeyboardControl`, which takes it only from a keyed opener) and the focus is somewhere outside it: the layer
+/// holds no focus, so the keys are not its.
 pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
     let keeps = with(ctx, |state| {
-        state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer)).is_some_and(|scope| scope.policy.initial == Initial::Keep)
+        state
+            .scopes
+            .get(&layer)
+            .or_else(|| state.last_scopes.get(&layer))
+            .is_some_and(|scope| matches!(scope.policy.initial, Initial::Keep | Initial::KeyboardControl))
     });
     keeps && focus_in_scope(ctx, layer) == Some(false)
 }

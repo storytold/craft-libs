@@ -309,8 +309,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .hover
                         .find(|hit| hit.part.is_some() && hit.sense.takes_press())
                         .is_none()
-                    && let Some(row) = layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row))
+                    && let Some(row) =
+                        layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row) && self.source.menu_on_click(row))
                 {
+                    // Recorded as a context request at the pointer, so a `Trigger::Context` menu on the collection
+                    // opens there as it does for a secondary click.
+                    crate::runtime::keys::request_context(
+                        &ctx,
+                        cx.core.id,
+                        egui::Rect::from_min_size(pos, egui::Vec2::ZERO),
+                        None,
+                        crate::runtime::keys::ContextSource::Pointer,
+                    );
                     let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, pos, local(pos));
                     self.ask_menu(request);
                 }
@@ -383,8 +393,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         // A secondary release on a row asks for its menu (9.2 rule 3); the row joins the selection unless it is in it.
         // Something over the collection, or a part of a row or of the collection, or a component in a row, that takes
-        // the secondary click itself (its own menu: L-198, `pointer::takes_context_clicks`) and is under the pointer,
-        // keeps the request away; a part that picks its item (a thumbnail) is the row's, and the request names it.
+        // the secondary click itself (its own menu: L-198, `pointer::takes_context_clicks`) keeps the request away, also
+        // under a part on top that leaves it the secondary click (a clip's body under its value line): what the
+        // secondary press goes to decides, not what hovers. A part that picks its item (a thumbnail) is the row's, and
+        // the request names it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
         if let Some(start) = released.press.filter(|start| start.button == PointerButton::Secondary) {
@@ -397,21 +409,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let secondary_click =
             if released.release == Some(PointerButton::Secondary) { self.drags.secondary_origin.take().and(released.pos) } else { None };
-        let menu_at = if cx.core.response.hovered()
-            && hover
-                .find(|hit| {
-                    (hit.part.is_some() || hit.owner != cx.core.id)
-                        && hit.sense.contains(Sense::CONTEXT_CLICK)
-                        && !hit.sense.contains(Sense::PICKS_ITEM)
-                        && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
-                })
-                .is_none()
-        {
-            // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
-            secondary_click.filter(|pos| rect.contains(*pos))
-        } else {
-            None
-        };
+        // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
+        let menu_at = secondary_click.filter(|pos| rect.contains(*pos) && cx.core.response.hovered()).filter(|pos| {
+            let targets = crate::runtime::pointer::pass_pointer(&ctx).press_targets;
+            let taker = crate::runtime::pointer::press_winners(&ctx, *pos, targets, PointerButton::Secondary).click;
+            // The row's own shapes are the row's, under its item id: only a component inside it is "in a row".
+            let row = layout.hit(local(*pos), offset).map(|at| super::members::item_id(&ctx, cx.core.id, &self.source.key(at)));
+            !taker.is_some_and(|(hit, _)| {
+                (hit.part.is_some() || (hit.owner != cx.core.id && Some(hit.owner) != row))
+                    && hit.sense.contains(Sense::CONTEXT_CLICK)
+                    && !hit.sense.contains(Sense::PICKS_ITEM)
+                    && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
+            })
+        });
         let menu_row = menu_at.map(|pos| (pos, layout.hit(local(pos), offset)));
         // A secondary release on the empty space asks for the collection's own menu, which no item's menu is.
         if let Some((pos, None)) = menu_row {
@@ -491,7 +501,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.events.push(CollectionEvent::Open(OpenChange { key: key.clone(), open: ask.open, all: ask.all }));
         }
         if let Some(rect) = output.menu_request() {
-            crate::runtime::keys::request_context(ctx, id, rect, None);
+            crate::runtime::keys::request_context(ctx, id, rect, None, crate::runtime::keys::ContextSource::Component);
             self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None, pointer: None });
         }
         if let Some(event) = output.into_event() {

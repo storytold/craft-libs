@@ -22,10 +22,11 @@ use crate::display::Icon;
 use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
-use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
+use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleAlign, TitleRow};
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind, UiTokens};
 use craft_behavior::dock::DockEdge;
 use craft_behavior::{GesturePhase, IconId, Metrics, Proposal, Sense};
@@ -202,6 +203,9 @@ pub struct FloatingGroupOutput {
     /// Whether a double click on the title band asks to minimize the group, or restore it when it is minimized. A
     /// group with a [`WindowColumn`] reports that click in `iconic` instead.
     pub minimized_toggled: bool,
+    /// The title band itself was double-clicked. A host can distinguish this from a click on
+    /// the arrow when a window column reports [`Self::iconic`].
+    pub title_double_pressed: bool,
     /// The user asked to collapse the window's column to icons (`true`) or expand it (`false`): a click on the double
     /// arrow, or a double click on the title band. Only a group with a [`WindowColumn`] reports it.
     pub iconic: Option<bool>,
@@ -266,6 +270,10 @@ impl Outcome for FloatingGroupOutput {
 ///   reported as the user makes them, and in an OS window the app runs them, so the window takes only the size the
 ///   host gives it. A column whose every group is minimized ([`WindowColumn::minimized`]) shows at the rect's place
 ///   and width and its strips' height; its sides resize the width, and the rect keeps its height.
+/// - Focus: a group that appears while a control has the keyboard (a tool window the app opens from a keyed button)
+///   takes the focus onto the first control of its body, and gives it back to that control when it goes; one that
+///   appears with nothing keyed (restored at start-up, opened by the pointer) leaves the focus where it is
+///   (`Initial::KeyboardControl`).
 /// - Docking: with [`window_of`](FloatingGroup::window_of) set, a move by the title starts a window-unit drag
 ///   (`GroupDrag`) for the dock's `DockDropTarget`, which shows the drop mark and docks the window on release.
 /// - Window: with `native` set the group opens in an OS window of that kind, with the layer as the fallback where
@@ -324,6 +332,20 @@ pub struct FloatingGroup<'a> {
     /// edge is drawn again over the body, which covers it along the sides: the window reads as one rounded piece.
     #[prop]
     rounded_body: bool,
+    /// The title row names the window: its title (the group's label) stands centred in emphasised text between the
+    /// double arrow and the actions, for a window whose one panel shows no header of its own (`DockGroup::headless`).
+    #[prop(flag)]
+    titled: bool,
+    /// The window's title, shown by a [`titled`](Self::titled) title row.
+    title: Label,
+    /// The script name of the title row's Menu action, which a dock area asks its host's `menu_key` for; `None` leaves
+    /// it unkeyed.
+    #[prop(optional)]
+    menu_key: Option<std::sync::Arc<str>>,
+    /// The key the window menu's rows are keyed under (`<key>.<row part>`), which a dock area asks its host's
+    /// `menu_rows_key` for; `None` keys them under `menu_key`.
+    #[prop(optional)]
+    menu_rows_key: Option<std::sync::Arc<str>>,
     /// Always open: the caller shows the group while its window exists, and a close comes out as the Close action.
     open: Bind<'a, bool>,
     taken: Option<HeaderAction>,
@@ -382,6 +404,7 @@ type TakeDrop<'a> = Box<dyn for<'b, 'c> FnMut(&'b mut Cx<'c, FloatingGroup<'a>>)
 impl<'a> FloatingGroup<'a> {
     /// A floating group titled `title` at `rect`, with the Close action.
     pub fn new(title: impl Into<Label>, rect: Rect) -> Self {
+        let title: Label = title.into();
         let props = ContainerProps::new()
             .surface(SurfaceKind::Floating)
             .pad(Pad::None)
@@ -408,6 +431,10 @@ impl<'a> FloatingGroup<'a> {
             grip: false,
             compact: false,
             rounded_body: false,
+            titled: false,
+            title: title.clone(),
+            menu_key: None,
+            menu_rows_key: None,
             open: Bind::given(true),
             taken: None,
             menu_opener: None,
@@ -559,7 +586,12 @@ impl<'a> FloatingGroup<'a> {
         });
         let held = self.held_rect().zip(widths);
         let resizable = self.resizable && !self.minimized;
-        let mut overlay = Overlay::floating().movable(true).resizable(resizable).opacity(self.opacity).body_scroll(false);
+        let mut overlay = Overlay::floating()
+            .focus(FocusPolicy::PANE.initial(Initial::KeyboardControl).restore(true))
+            .movable(true)
+            .resizable(resizable)
+            .opacity(self.opacity)
+            .body_scroll(false);
         overlay = if let Some((shown, (least, most))) = held {
             // The sides resize the column's width; its content fixes its height.
             let height = shown.height();
@@ -708,6 +740,7 @@ impl Component for FloatingGroup<'_> {
             placed: self.placed,
             action: self.taken,
             minimized_toggled: self.toggled && self.column.is_none(),
+            title_double_pressed: self.toggled,
             iconic,
             collapsed_width: self.collapsed_width,
             files: self.files,
@@ -744,7 +777,7 @@ impl Container for FloatingGroup<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        // A drag bar with no title: the tabs below name the panels. A collapsed column's title row is its bar alone,
+        // A drag bar with no title, the tabs below naming the panels, unless the bar names the window. A collapsed column's title row is its bar alone,
         // the band and the double arrow; the menu, which a context request on the band opens, keeps its rows.
         let collapsed = self.column.is_some_and(|column| column.collapsed.is_some());
         if self.grip {
@@ -755,16 +788,22 @@ impl Container for FloatingGroup<'_> {
             return;
         }
         let actions = if collapsed { &[][..] } else { &self.actions[..] };
+        let row = if self.titled {
+            TitleRow::new(self.title.clone()).strength(HeaderStrength::TitledBar).align(TitleAlign::Centre)
+        } else {
+            TitleRow::new("").strength(HeaderStrength::Bar)
+        };
         // A compact band with room for the grip mark keeps that room before its actions and shows the mark there.
         let mut grip = self.band_grip.then(|| Icon::new(IconSpec::svg(IconId::new("grip"))).label(cx.words::<DockWords>().move_window.clone()));
         let side = grip.as_mut().map_or(0.0, |grip| grip.measure_in(ui, Proposal::Ideal).x);
-        let shown = TitleRow::new("").strength(HeaderStrength::Bar).actions(actions.iter().copied()).end_room(side).show(ui);
+        let shown = row.actions(actions.iter().copied()).menu_key(self.menu_key.clone()).end_room(side).show(ui);
         if let (Some(grip), Some(room)) = (grip, shown.room) {
             let _ = grip.show_at(ui, Rect::from_center_size(room.center(), Vec2::splat(side.min(room.width()).min(room.height()))));
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone());
+            let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone(), rows_key);
         }
         self.toggled |= cx.band_double_pressed();
     }
