@@ -19,19 +19,26 @@ oracles and fixture generators.
   `transform_8x8_mode`, scaling lists, slice groups parsed), SEI / AUD / filler skipped.
 - Slice header: all fields incl. reference list modification, prediction weight table and
   decoded reference picture marking. POC types 0, 1, 2. `frame_num` gap handling ("non-existing"
-  frames).
-- Entropy coding: CAVLC and CABAC (all syntax elements needed for frame coding, 4:2:0 and 4:2:2).
+  frames, with the order count of 8.2.5.2 for POC types 1 and 2).
+- Entropy coding: CAVLC and CABAC (all syntax elements needed for frame and field pictures, 4:2:0
+  and 4:2:2).
 - Sample formats: 4:2:0 and 4:2:2 at 8 to 10 bits, luma and chroma depths independent (Baseline,
   Main, High, High 10, High 4:2:2 and their intra profiles). For 4:2:2 (ChromaArrayType 2) the
   chroma of a macroblock is 8x16: eight 4x4 AC blocks a component, the 2x4 chroma DC transform
   with qP,DC = QP'C + 3 (8.5.11), CAVLC chroma DC with nC = −2 and up to eight coefficients, CABAC
   chroma DC contexts by NumC8x8, 8x16 intra chroma prediction (plane prediction with yCF = 4),
-  chroma motion vectors at quarter-sample vertical precision, and four horizontal chroma edges a
-  macroblock in deblocking (filtered with the bS of the luma edge at the same row, also with the
-  8x8 transform). Above 8 bits: QpBdOffset in the QP ranges and in QP'Y / QP'C, the chroma QP
-  table below 0, Clip1 to the bit depth, weighted prediction offsets scaled by (bitDepth − 8),
-  deblocking α, β and tC0 scaled by the bit depth, and I_PCM samples of BitDepthY / BitDepthC
-  bits.
+  chroma motion vectors at quarter-sample vertical precision without the field offset of
+  Table 8-10, and four horizontal chroma edges a macroblock in deblocking (filtered with the bS of
+  the luma edge at the same row, also with the 8x8 transform). Above 8 bits: QpBdOffset in the QP
+  ranges and in QP'Y / QP'C, the chroma QP table below 0, Clip1 to the bit depth, weighted
+  prediction offsets scaled by (bitDepth − 8), deblocking α, β and tC0 scaled by the bit depth, and
+  I_PCM samples of BitDepthY / BitDepthC bits.
+- Interlaced streams (`frame_mbs_only_flag = 0`): frame pictures and field pictures, also mixed
+  picture by picture (PAFF). A field is decoded as a half-height picture of its own; field scans,
+  field CABAC contexts, field POC, reference lists of fields (alternating parity), field marking
+  and MMCOs, direct prediction across frame and field structure, the chroma offset between fields
+  of opposite parity and field deblocking follow the specification. A complementary field pair is
+  output as one woven frame; a field without a second field is output with its lines repeated.
 - Macroblocks: I (Intra 4x4 / 8x8 / 16x16, I_PCM), P (all partitions, P_8x8ref0, P_Skip),
   B (all partitions and sub-partitions, B_Skip, B_Direct_16x16, B_Direct_8x8), spatial and temporal
   direct prediction with/without `direct_8x8_inference`, constrained intra prediction.
@@ -39,8 +46,9 @@ oracles and fixture generators.
   DC; flat and custom scaling matrices (SPS and PPS level).
 - Inter prediction: quarter-sample 6-tap luma, eighth-sample chroma, explicit and implicit weighted
   prediction, multiple reference frames, long-term references.
-- DPB: sliding window, all MMCOs (1-6), IDR / `no_output_of_prior_pics`, bumping with DPB size from
-  the level (or VUI `max_dec_frame_buffering`) and `max_num_reorder_frames`.
+- DPB: sliding window, all MMCOs (1-6) on frames and on single fields, IDR /
+  `no_output_of_prior_pics`, bumping with DPB size from the level (or VUI `max_dec_frame_buffering`)
+  and `max_num_reorder_frames`.
 - Deblocking filter: full bS derivation, `disable_deblocking_filter_idc` 0/1/2, slice offsets,
   8x8-transform edges.
 - Output: cropped planar pictures in output order with the caller's `pts`, POC, key flag, VUI
@@ -140,15 +148,32 @@ with ffmpeg + libx264; tests print a message and skip when `/opt/homebrew/bin/ff
 - Synthetic streams (`synth_tests.rs`): hand-built CAVLC and CABAC bitstreams covering what
   libx264 never produces — I_PCM, long-term references, MMCO 1-6, `frame_num` gaps, reference list
   modification (short- and long-term), explicit weighted prediction in P and B slices, B_Skip with
-  explicit bi-prediction. The expected output is known exactly and is also checked against ffmpeg.
+  explicit bi-prediction, and field pictures (top or bottom field first, a field predicted from the
+  other field of its frame, a frame from a field pair, fields from a frame, non-paired fields). The
+  expected output is known exactly and is also checked against ffmpeg, except for non-paired
+  fields, which ffmpeg drops (C.4.5.3 outputs them; the decoder repeats their lines and marks the
+  picture `PictureStructure::TopField` or `BottomField`).
+- Field scans and field CABAC contexts (`synth_tests.rs`): a field pair whose transform blocks
+  carry one coefficient each, at every scan position, is compared with two progressive pictures
+  carrying it at the matching zig-zag position: Intra16x16 DC blocks in CAVLC and CABAC (4x4 field
+  scan, significance contexts 277 and 338) and 8x8 blocks in High profile CABAC (8x8 field scan,
+  Table 9-43 field contexts). The scan and context tables of these tests are transcribed from the
+  specification separately from the decoder's, and ffmpeg checks the field pairs. Inter field
+  macroblocks with residual data, the remaining block categories and larger pictures are covered
+  only by the ITU-T H.264 conformance bitstreams with field pictures. Those are not in the
+  repository; they were decoded outside it and compared with ffmpeg (the fixtures below are
+  progressive libx264 streams).
 - High 4:2:2 and High 10 (`synth_tests.rs`): I_PCM macroblocks of 8, 9 and 10 bits (luma and
   chroma depths equal or not) in 4:2:2 and 4:2:0, alone and between skipped macroblocks, CAVLC
-  and CABAC. Expected output is computed independently and checked against ffmpeg where it has
-  the raw format. The 2x4 chroma DC dequantisation is checked against the matrix form of
-  8-325..8-330 (`transform.rs`).
+  and CABAC; 4:2:2 field pictures, top or bottom field first, skipped from the other field (no
+  chroma offset), from a frame and from fields, and (CAVLC) a field moved by a fractional vector
+  (6-tap luma, chroma at xFracC = yFracC = 4). Expected output is computed independently and
+  checked against ffmpeg where it has the raw format. The 2x4 chroma DC dequantisation is checked
+  against the matrix form of 8-325..8-330 (`transform.rs`).
 - Robustness: avcC input with pts round trip; randomly corrupted, truncated and garbage input never
   panics or deadlocks (single- and multi-threaded), also for 4:2:2 8- and 10-bit seeds (decoded
-  with `decode_pictures`).
+  with `decode_pictures`). libx264 codes no field pictures, so `hostile_field_pictures_never_panic`
+  (`synth_tests.rs`) damages a hand-built stream of them.
 - Conformance (`tests/it/conformance.rs`): every fixture is decoded single-threaded, with 3 threads
   and with every core, and compared byte-for-byte with `ffmpeg -f rawvideo -pix_fmt yuv420p` (the
   4:2:2 and High 10 fixtures through `decode_pictures`, against `yuv422p`, `yuv422p10le` or
@@ -264,7 +289,7 @@ file (any supported format, samples above 8 bits as 16-bit little-endian); `H264
 
 ## Known gaps
 
-- Interlaced coding (field pictures, PAFF, MBAFF): streams with `frame_mbs_only_flag = 0` return
+- MBAFF (`mb_adaptive_frame_field_flag = 1`): frame pictures of such streams return
   `Error::Unsupported`.
 - 4:4:4 (High 4:4:4 Predictive, also `separate_colour_plane_flag`), monochrome (4:0:0), bit
   depths above 10 and lossless (`qpprime_y_zero_transform_bypass`) return `Error::Unsupported`;

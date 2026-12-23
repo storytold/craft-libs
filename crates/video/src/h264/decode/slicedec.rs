@@ -7,10 +7,10 @@ use crate::h264::decode::inter::{McBlock, Weight};
 use crate::h264::decode::intra::{self, Avail};
 use crate::h264::decode::mbtypes::{CBP_ME, MbTypeInfo, Part, SubMbInfo, SubPart, b_mb_type, b_sub_mb_type, intra_mb_type, p_mb_type, p_sub_mb_type};
 use crate::h264::decode::params::{Pps, Sps};
-use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic};
+use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, RefSrc};
 use crate::h264::decode::pixel::{PicFormat, Pixel};
 use crate::h264::decode::slice::{SliceHeader, SliceType};
-use crate::h264::decode::tables::{BLK4_XY, QPC_TABLE, RASTER_TO_BLK4, ZIGZAG4, ZIGZAG8};
+use crate::h264::decode::tables::{BLK4_XY, FIELD_SCAN4, FIELD_SCAN8, QPC_TABLE, RASTER_TO_BLK4, ZIGZAG4, ZIGZAG8};
 use crate::h264::decode::transform::{self, Dequant, LevelScale};
 use craft_media::bitstream::BitReader;
 use std::sync::Arc;
@@ -23,7 +23,9 @@ pub struct SliceInfo {
     pub alpha_offset: i32,
     pub beta_offset: i32,
     /// Unique ids of the pictures in RefPicList0/1.
-    pub ref_ids: [Vec<u32>; 2],
+    pub ref_ids: [Vec<u64>; 2],
+    /// A field picture: its macroblocks are field macroblocks (8.7.2.1).
+    pub field: bool,
 }
 
 /// The picture under construction: private reconstruction buffers plus the shared [`Frame`] that
@@ -153,7 +155,7 @@ impl<T: Pixel> PicState<T> {
             let r = self.rows_published;
             let slices = &self.slices;
             let ids = |st: &MbState, l: usize, ri: i8| {
-                slices.get(st.slice_num as usize).and_then(|s| s.ref_ids[l].get(ri as usize).copied()).unwrap_or(u32::MAX)
+                slices.get(st.slice_num as usize).and_then(|s| s.ref_ids[l].get(ri as usize).copied()).unwrap_or(u64::MAX)
             };
             let row = Frame::make_row(&self.planes, r, &self.mbs, &ids);
             self.frame.publish(r, row);
@@ -272,6 +274,10 @@ pub struct SliceDecoder<'a, T> {
     tdirect: Vec<(i32, bool)>,
     /// CABAC: previous MB in decoding order had a non-zero mb_qp_delta.
     pub prev_qp_delta_nz: bool,
+    /// Inverse scans of the slice (8.5.6, 8.5.7): zig-zag for frame macroblocks, field scan for
+    /// field macroblocks.
+    pub scan4: &'static [u8; 16],
+    pub scan8: &'static [u8; 64],
 }
 
 /// Interpolate a bw x bh luma block at (px, py) with motion vector `mv` from reference `f` into `y`,
@@ -279,7 +285,7 @@ pub struct SliceDecoder<'a, T> {
 /// picture's layout.
 #[inline]
 fn predict_block<T: Pixel>(
-    f: &Frame,
+    f: &RefPic,
     mv: [i16; 2],
     (px, py): (usize, usize),
     (bw, bh): (usize, usize),
@@ -296,10 +302,11 @@ fn predict_block<T: Pixel>(
     let cx = (px / 2) as i32 + (mv[0] as i32 >> 3);
     let fx = (mv[0] & 7) as u32;
     let (cy, fy, cw, ch) = if fmt.c422 {
-        // chroma has the luma height: quarter sample vertical vectors (8-228, 8-230)
+        // chroma has the luma height: quarter sample vertical vectors, no field offset (8-228, 8-230)
         (py as i32 + (mv[1] as i32 >> 2), ((mv[1] & 3) << 1) as u32, bw / 2, bh)
     } else {
-        ((py / 2) as i32 + (mv[1] as i32 >> 3), (mv[1] & 7) as u32, bw / 2, bh / 2)
+        let cmv = mv[1].saturating_add(f.chroma_dy);
+        ((py / 2) as i32 + (cmv as i32 >> 3), (cmv & 7) as u32, bw / 2, bh / 2)
     };
     let blk = McBlock { fx, fy, bw: cw, bh: ch };
     for (comp, out) in c.into_iter().enumerate() {
@@ -314,10 +321,20 @@ fn predict_block<T: Pixel>(
 /// Interpolate chroma block `blk` of component `comp` at integer position `at` of reference `f`
 /// into `out`, through a window of `N` samples (16 a line).
 #[inline(always)]
-fn chroma_block<T: Pixel, const N: usize>(f: &Frame, comp: usize, at: (i32, i32), blk: McBlock, out: &mut [T], os: usize) {
+fn chroma_block<T: Pixel, const N: usize>(f: &RefPic, comp: usize, at: (i32, i32), blk: McBlock, out: &mut [T], os: usize) {
     let mut w = [T::default(); N];
     f.chroma_window(comp, at, blk.bw + 1, blk.bh + 1, &mut w, 16);
     T::mc_chroma_win(&w, 16, blk, out, os);
+}
+
+/// vertMvScale of the co-located block (8.4.1.2.1).
+#[derive(Clone, Copy)]
+enum VertMvScale {
+    OneToOne,
+    /// A field picture with a co-located frame.
+    FrmToFld,
+    /// A frame with a co-located field.
+    FldToFrm,
 }
 
 #[inline(always)]
@@ -342,14 +359,15 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             alpha_offset: sh.slice_alpha_c0_offset_div2 * 2,
             beta_offset: sh.slice_beta_offset_div2 * 2,
             ref_ids: [refs[0].iter().map(|r| r.id()).collect(), refs[1].iter().map(|r| r.id()).collect()],
+            field: sh.field_pic,
         });
         let weights = Self::build_weights(sh, pps, refs, pic.poc, fmt);
         let mut tdirect = Vec::new();
         if sh.slice_type == SliceType::B && !sh.direct_spatial_mv_pred && !refs[1].is_empty() {
             let poc1 = refs[1][0].poc();
             for r0 in refs[0].iter() {
-                let tb = (pic.poc - r0.poc()).clamp(-128, 127);
-                let td = (poc1 - r0.poc()).clamp(-128, 127);
+                let tb = pic.poc.saturating_sub(r0.poc()).clamp(-128, 127);
+                let td = poc1.saturating_sub(r0.poc()).clamp(-128, 127);
                 if td == 0 || r0.long_term {
                     tdirect.push((256, true));
                 } else {
@@ -385,6 +403,8 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             weights,
             tdirect,
             prev_qp_delta_nz: false,
+            scan4: if sh.field_pic { &FIELD_SCAN4 } else { &ZIGZAG4 },
+            scan8: if sh.field_pic { &FIELD_SCAN8 } else { &ZIGZAG8 },
         })
     }
 
@@ -418,8 +438,8 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             w.mode = WpMode::Implicit;
             for r0 in refs[0].iter() {
                 for r1 in refs[1].iter() {
-                    let tb = (cur_poc - r0.poc()).clamp(-128, 127);
-                    let td = (r1.poc() - r0.poc()).clamp(-128, 127);
+                    let tb = cur_poc.saturating_sub(r0.poc()).clamp(-128, 127);
+                    let td = r1.poc().saturating_sub(r0.poc()).clamp(-128, 127);
                     let pair = if td == 0 || r0.long_term || r1.long_term {
                         (32, 32)
                     } else {
@@ -619,26 +639,45 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
     // Direct prediction (8.4.1.2)
     // ------------------------------------------------------------------------------------------
 
-    /// Co-located (mvCol, refIdxCol, referenced picture id) for 4x4 block `raster` of the current MB.
-    fn colocated(&self, raster: usize) -> ([i16; 2], i8, u32) {
-        let Some(col) = self.refs[1].first() else { return ([0, 0], -1, u32::MAX) };
-        let raster = if self.sps.direct_8x8_inference {
-            let (bx, by) = (raster & 3, raster >> 2);
-            (if by >= 2 { 12 } else { 0 }) + if bx >= 2 { 3 } else { 0 }
-        } else {
-            raster
+    /// Co-located motion for 4x4 block `raster` of the current MB (8.4.1.2.1): mvCol (unscaled),
+    /// refIdxCol, the key that RefPicList0 must contain for MapColToList0 (8.4.1.2.3), and
+    /// vertMvScale.
+    fn colocated(&self, raster: usize) -> ([i16; 2], i8, u64, VertMvScale) {
+        const NONE: ([i16; 2], i8, u64, VertMvScale) = ([0, 0], -1, u64::MAX, VertMvScale::OneToOne);
+        let Some(col) = self.refs[1].first() else { return NONE };
+        let (bx, by) = (raster & 3, raster >> 2);
+        // (xCol, yCol): with direct_8x8_inference_flag the corner 4x4 block of each 8x8 quadrant
+        let (x_col, y_col) =
+            if self.sps.direct_8x8_inference { (if bx >= 2 { 12 } else { 0 }, if by >= 2 { 12 } else { 0 }) } else { (bx * 4, by * 4) };
+        // colPic, the macroblock row of mbAddrCol in it, yM and vertMvScale (Tables 8-6, 8-8)
+        let (colf, row, y_m, scale) = match &col.src {
+            RefSrc::Whole(f) => (f, self.mb_y, y_col, VertMvScale::OneToOne),
+            RefSrc::FieldOf(f, _) => (f, 2 * self.mb_y + y_col / 8, (2 * y_col) % 16, VertMvScale::FrmToFld),
+            RefSrc::Pair(t, b) => {
+                let cur = self.pic.poc;
+                let top = (col.field_poc[0].saturating_sub(cur)).unsigned_abs() < (col.field_poc[1].saturating_sub(cur)).unsigned_abs();
+                (if top { t } else { b }, self.mb_y / 2, 8 * (self.mb_y % 2) + 4 * (y_col / 8), VertMvScale::FldToFrm)
+            }
         };
-        if col.frame.mb_w != self.mb_w || self.mb_y >= col.frame.mb_h() {
-            return ([0, 0], -1, u32::MAX);
+        if colf.mb_w != self.mb_w || row >= colf.mb_h() {
+            return NONE;
         }
-        let m = col.frame.row(self.mb_y);
+        let m = colf.row(row);
         let mb = self.mb_x;
         if m.intra[mb] {
-            return ([0, 0], -1, u32::MAX);
+            return NONE;
         }
-        let b8 = mb * 4 + (raster >> 3) * 2 + ((raster & 3) >> 1);
+        let b8 = mb * 4 + (y_m / 8) * 2 + x_col / 8;
         let l = if m.ref_idx[0][b8] >= 0 { 0 } else { 1 };
-        (m.mv[l][mb * 16 + raster], m.ref_idx[l][b8], m.ref_id[l][b8])
+        let key = m.ref_id[l][b8];
+        // refPicCol as the current picture's RefPicList0 holds it: the field of the same parity as
+        // the current field, or the frame or field pair containing the field.
+        let key = match scale {
+            VertMvScale::OneToOne => key,
+            VertMvScale::FrmToFld => (key & !3) | (self.sh.bottom_field as u64 + 1),
+            VertMvScale::FldToFrm => key & !3,
+        };
+        (m.mv[l][mb * 16 + (y_m / 4) * 4 + x_col / 4], m.ref_idx[l][b8], key, scale)
     }
 
     /// Spatial direct: MB-level reference indices, predicted mvs and directZeroPrediction (8.4.1.2.2).
@@ -689,7 +728,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             for sub in (0..4).filter(|s| unit == 1 || *s == 0) {
                 let (x, y) = (x8 + (sub & 1), y8 + (sub >> 1));
                 let raster = y * 4 + x;
-                let (mv_col, ref_col, id_col) = self.colocated(raster);
+                let (mv_col, ref_col, id_col, scale) = self.colocated(raster);
                 let (refs, mvs) = if spatial {
                     let col_zero = col_short_term && ref_col == 0 && (-1..=1).contains(&mv_col[0]) && (-1..=1).contains(&mv_col[1]);
                     let mut mvs = base_mvs;
@@ -707,6 +746,12 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                             Some(i) => i as i8,
                             None => 0,
                         }
+                    };
+                    // (8-193), (8-194)
+                    let mv_col = match scale {
+                        VertMvScale::OneToOne => mv_col,
+                        VertMvScale::FrmToFld => [mv_col[0], mv_col[1] / 2],
+                        VertMvScale::FldToFrm => [mv_col[0], mv_col[1].saturating_mul(2)],
                     };
                     let (dsf, ltr) = self.tdirect.get(ref0 as usize).copied().unwrap_or((256, true));
                     let (mv0, mv1) = if ltr { (mv_col, [0, 0]) } else { Self::temporal_direct_mvs(dsf, mv_col) };
@@ -855,7 +900,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
         if use0 != use1 && wts.iter().all(|w| *w == Weight::Default) {
             // single-list unweighted prediction: interpolate straight into the picture
             let l = if use0 { 0 } else { 1 };
-            let f = &self.refs[l][refs[l] as usize].frame;
+            let f = &self.refs[l][refs[l] as usize];
             let planes = &mut self.pic.planes;
             predict_block(
                 f,
@@ -875,7 +920,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             }
             let Some(rp) = self.refs[l].get(refs[l] as usize) else { continue };
             let [pc0, pc1] = &mut s.pred_c[l];
-            predict_block(&rp.frame, mvs[l], (px, py), (bw, bh), (&mut s.pred[l][..], 16), ([&mut pc0[..], &mut pc1[..]], 8), fmt);
+            predict_block(rp, mvs[l], (px, py), (bw, bh), (&mut s.pred[l][..], 16), ([&mut pc0[..], &mut pc1[..]], 8), fmt);
         }
         T::weighted_store(
             (&mut self.pic.planes.y[py * ys + px..], ys),
@@ -1289,7 +1334,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
     pub fn put_luma_dc(&mut self, levels: &[i32; 16]) {
         let mut c = [0i32; 16];
         for (k, &lv) in levels.iter().enumerate() {
-            c[ZIGZAG4[k] as usize] = lv;
+            c[self.scan4[k] as usize] = lv;
         }
         let qp = self.qp + self.qp_off[0];
         let ls00 = self.ls.ls4[0][(qp % 6) as usize][0];
@@ -1534,6 +1579,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
     fn residual_cavlc(&mut self, r: &mut BitReader, cbp: u8) -> Result<()> {
         let kind = self.mb().kind;
         let t8 = self.mb().transform_8x8;
+        let (scan4, scan8) = (self.scan4, self.scan8);
         if kind == MbKind::I16x16 {
             let nc = self.nc_luma(0);
             let mut lv = [0i32; 16];
@@ -1553,7 +1599,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                     let nc = self.nc_luma(raster);
                     let (blk, ls, dq) = self.luma8_dst(b8);
                     let tc = cavlc::residual_block(r, 0, 15, 16, nc, |k, v| {
-                        let p = ZIGZAG8[4 * k + i4] as usize;
+                        let p = scan8[4 * k + i4] as usize;
                         ac |= p != 0;
                         blk[p] = dq.apply(v, ls[p]);
                     })?;
@@ -1571,13 +1617,13 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                     let mut ac = false;
                     let tc = if kind == MbKind::I16x16 {
                         cavlc::residual_block(r, 0, 14, 15, nc, |k, v| {
-                            let p = ZIGZAG4[k + 1] as usize;
+                            let p = scan4[k + 1] as usize;
                             ac = true;
                             blk[p] = dq.apply(v, ls[p]);
                         })?
                     } else {
                         cavlc::residual_block(r, 0, 15, 16, nc, |k, v| {
-                            let p = ZIGZAG4[k] as usize;
+                            let p = scan4[k] as usize;
                             ac |= p != 0;
                             blk[p] = dq.apply(v, ls[p]);
                         })?
@@ -1605,7 +1651,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                     let nc = self.nc_chroma(c, b);
                     let (blk, ls, dq) = self.chroma_ac_dst(c, b);
                     let tc = cavlc::residual_block(r, 0, 14, 15, nc, |k, v| {
-                        let p = ZIGZAG4[k + 1] as usize;
+                        let p = scan4[k + 1] as usize;
                         blk[p] = dq.apply(v, ls[p]);
                     })?;
                     self.mb_mut().nnz_c[c][b] = tc;
