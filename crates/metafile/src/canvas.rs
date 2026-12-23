@@ -1566,8 +1566,11 @@ impl Canvas {
 
     /// Fills a logical rectangle `[x, y, w, h]` for a source-less raster operation: with the brush,
     /// with black or white, or with the brush's colors as the operation changes them. An operation
-    /// that reads a source draws nothing here.
+    /// that reads a source, or a rectangle without a width or a height, draws nothing here.
     pub fn fill_rop(&mut self, [x, y, w, h]: [f64; 4], rop: u32) {
+        if w == 0.0 || h == 0.0 {
+            return;
+        }
         let rect = [x, y, x + w, y + h];
         match rop::table(rop) {
             PATCOPY => self.fill_brush_rect(rect),
