@@ -9,10 +9,13 @@ use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, 
 use craft_ui::runtime::cursor::PointerExtent;
 use craft_ui::runtime::env::Scale;
 use craft_ui::style::StyleCx;
+use craft_ui::testing::layout::allocate;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::emath::TSTransform;
 use egui::{Key, LayerId, Modifiers, Pos2, Rect, Response, Shape, UiBuilder, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const WINDOW: Vec2 = Vec2::new(600.0, 400.0);
 const BUTTON: Vec2 = Vec2::new(24.0, 24.0);
@@ -92,6 +95,29 @@ fn a_tooltip_with_no_room_under_the_pointer_opens_over_the_control() {
     let end = button_at(Pos2::new(WINDOW.x - BUTTON.x, MIDDLE.y));
     let inside = rest(&mut fixture(end, TooltipAt::Control), end.center());
     assert!(inside.right() <= WINDOW.x && !covered(inside, end.center(), LARGE), "at the window's end edge: {inside:?}");
+}
+
+/// The body of a tooltip under the pointer has the room left there, not the room under the control, so one that grows
+/// is not laid out past the window's end.
+#[trial]
+fn a_tooltip_under_the_pointer_offers_its_body_the_room_left_there() {
+    const BODY: Vec2 = Vec2::new(80.0, 30.0);
+    let button = button_at(Pos2::new(MIDDLE.x, 290.0));
+    let offered = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&offered);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Button::new("S").show_at_with_tip(ui, button, |ui| {
+            seen.set(ui.max_rect());
+            allocate(ui, BODY);
+        });
+    });
+    let extent = PointerExtent::new(LARGE, Vec2::ZERO).expect("a pointer with a size");
+    fixture.window(WINDOW).root_value(extent).settle();
+    fixture.frame(vec![moved(button.center())]).advance(DELAY).settle();
+    let (body, pointer) = (offered.get(), Rect::from_min_size(button.center(), LARGE));
+    assert!((body.top() - pointer.bottom()).abs() < 1.0, "under the pointer: {body:?} {pointer:?}");
+    assert!(body.bottom() <= WINDOW.y + 0.5, "no more room than the window has there: {body:?}");
+    assert!(body.height() >= BODY.y, "room for the body it has: {body:?}");
 }
 
 #[trial]

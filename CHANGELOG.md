@@ -14,6 +14,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `runtime::cursor::PointerExtent` is the room kept for the pointer. The default fits the standard arrow and hand. A
   host that knows the size of the system's pointer sets it in `RootEnv::values` with `PointerExtent::new`.
 - `PlaceRequest::avoid` and `Place::avoiding` name a rect at the anchor an overlay stands off where it would cover it.
+  Its body is offered the room past that rect.
+- `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
+  the avoided rect when the overlay stands off it.
 
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
