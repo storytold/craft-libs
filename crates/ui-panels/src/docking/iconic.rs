@@ -496,6 +496,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         mut view: impl FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<'_>) -> Option<f32> + 'a,
         show: impl FnOnce(Self, &mut Ui) -> IconicColumnOutput<P>,
     ) -> IconicColumnOutput<P> {
+        self = self.with_changes(ui);
         let column_look = self.active_look.or((self.tab_look == PanelTabLook::Block).then_some(ActiveLook::Control));
         let Some(column_look) = column_look else {
             self.view = Some(Box::new(view));

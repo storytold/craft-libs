@@ -9,7 +9,7 @@ use super::title::{Title, TitleCentre};
 use crate::contract::overlay::PopupRegion;
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, EndRegion, Gap, HeaderRegion, NoValue, Outcome, Pad,
-    PartsCx, Role, ShowContainer as _, Sizing, WordSetCx as _,
+    PartsCx, Props as _, Role, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::{Placed, arrange};
 use crate::layout_components::Row;
@@ -252,6 +252,7 @@ impl<'a> TitleBar<'a> {
         mut leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
         trailing: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> TitleBarOutput {
+        self = self.with_changes(ui);
         let native_hidden =
             !self.title_when_native && matches!(self.frame.clone().unwrap_or_else(|| WindowHost::of(ui.ctx()).frame()), Frame::Native);
         self.title = Some(title.clone());
@@ -282,6 +283,7 @@ impl<'a> TitleBar<'a> {
         leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
         mut trailing: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> TitleBarOutput {
+        self = self.with_changes(ui);
         self.props = self.props.end(EndRegion::new().fit(true));
         let below = self.popups_below;
         let mut leading = leading;

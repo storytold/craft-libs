@@ -789,8 +789,8 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         let panels = self.panels.as_slice();
         let env = crate::runtime::env::Env::of(cx.ui);
         let (tabs, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
-        let whole =
-            panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
+        let strip = panel_strip(&env, self.tab_look).with_changes(cx.ui);
+        let whole = strip.ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
         // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
         whole.ceil()
     }
@@ -1241,13 +1241,15 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     {
                         let limit = band.width() * (1.0 - share.clamp(0.0, 1.0));
                         let width = |proposal| {
-                            let shown = tab(panel, 0).elide().measure_in(ui, proposal).x;
-                            let document = heading_document().map_or(0.0, |mut text| gap + text.measure_in(ui, proposal).x);
-                            let count = heading_count().map_or(0.0, |mut text| gap + text.measure_in(ui, Proposal::Ideal).x);
+                            let shown = tab(panel, 0).elide().with_changes(ui).measure_in(ui, proposal).x;
+                            let document = heading_document().map_or(0.0, |text| gap + text.with_changes(ui).measure_in(ui, proposal).x);
+                            let count = heading_count().map_or(0.0, |text| gap + text.with_changes(ui).measure_in(ui, Proposal::Ideal).x);
                             shown
                                 + document
                                 + count
-                                + others().map(|(at, other)| gap + tab(other, at + 1).elide().measure_in(ui, proposal).x).sum::<f32>()
+                                + others()
+                                    .map(|(at, other)| gap + tab(other, at + 1).elide().with_changes(ui).measure_in(ui, proposal).x)
+                                    .sum::<f32>()
                         };
                         let ideal = width(Proposal::Ideal);
                         crowded = ideal > limit;
@@ -1256,7 +1258,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         if matches!(self.place, HeaderPlace::StartCapped { .. }) && band.width().is_finite() {
                             // Mirror the capped title and tool regions, leaving Close at the trailing edge.
                             let close = if self.closable && panel.closable {
-                                gap + Self::close_face(panel, &heading_words).measure_in(ui, Proposal::Ideal).x
+                                gap + Self::close_face(panel, &heading_words).with_changes(ui).measure_in(ui, Proposal::Ideal).x
                             } else {
                                 0.0
                             };
@@ -1382,7 +1384,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // none, and handing that forward made every real run's width a change, a discard pass each frame.
                     (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
-                        let strip = panel_strip(Label::default(), self.tab_look);
+                        let strip = panel_strip(&env, self.tab_look).with_changes(ui);
                         let dressed = || listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env));
                         let tabs_ideal = strip.ideal_width(ui, dressed());
                         let shown_key = shown_tab(self.panels.as_slice(), self.active);
@@ -1416,10 +1418,10 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 {
                     let mut room = Rect::from_x_y_ranges(ui.available_rect_before_wrap().x_range(), first_row.top()..=first_row.top() + line);
                     // The count keeps its full localized width while the two labels may elide.
-                    let count_width = heading_count().map_or(0.0, |mut count| gap + count.measure_in(ui, Proposal::Ideal).x);
+                    let count_width = heading_count().map_or(0.0, |count| gap + count.with_changes(ui).measure_in(ui, Proposal::Ideal).x);
                     let heading_width = |proposal| {
-                        heading_tab(panel).measure_in(ui, proposal).x
-                            + heading_document().map_or(0.0, |mut text| gap + text.measure_in(ui, proposal).x)
+                        heading_tab(panel).with_changes(ui).measure_in(ui, proposal).x
+                            + heading_document().map_or(0.0, |text| gap + text.with_changes(ui).measure_in(ui, proposal).x)
                             + count_width
                     };
                     title_below = room.width() <= 0.0 || room.width() < heading_width(Proposal::Min);
@@ -1676,8 +1678,8 @@ fn shown_tab(panels: &[PanelTitle], active: PanelKey) -> PanelKey {
 
 /// A group's tab strip as its run and its measure (`DockGroup::header`) both take it: panel tabs whether or not they
 /// close, which shrink to their first letters, the closable ones with a close button, in the group's `look`.
-fn panel_strip<'s>(name: Label, look: PanelTabLook) -> TabStrip<'s, PanelKey> {
-    TabStrip::new(name).kind(TabKind::Panel).panel_look(look)
+fn panel_strip<'s>(env: &crate::runtime::env::Env, look: PanelTabLook) -> TabStrip<'s, PanelKey> {
+    TabStrip::new(Label::from(env.words::<DockWords>().panels.as_str().to_owned())).kind(TabKind::Panel).panel_look(look)
 }
 
 /// The tab the strip shows for `key`, whose strip tab is `tab`: its title, close button, count and swatch, the mark of
@@ -1840,7 +1842,6 @@ type TabRowShown = (Id, Vec<(PanelKey, Rect)>, Option<(Rect, Id)>);
 /// one fit, overflow menu and keyboard order. Documents can reorder inside their panel. Only panel tabs can tear off.
 fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mut TabRow<'_, P>, ui: &mut Ui) -> TabRowShown {
     let env = crate::runtime::env::Env::of(ui);
-    let name = Label::from(env.words::<DockWords>().panels.as_str().to_owned());
     let rtl = env.direction.is_rtl();
     let (panels, active, closable) = (row.panels.as_slice(), row.active, row.closable);
     let from = PanelKey::of(&row.anchor);
@@ -1850,7 +1851,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     let tabs = &tabs;
     let documents: Vec<PanelKey> = tabs.iter().filter(|tab| tab.document).map(|tab| tab.key).collect();
     // A press on a panel tab leaves key focus where it is, as in Photoshop: the document's keys keep working.
-    let mut strip = panel_strip(name, row.look)
+    let mut strip = panel_strip(&env, row.look)
         .id(row.id.with("tab strip"))
         .keeps_focus()
         .shown(shown_tab(panels, active))

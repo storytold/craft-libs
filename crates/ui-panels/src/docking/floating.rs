@@ -526,6 +526,7 @@ impl<'a> FloatingGroup<'a> {
 
     /// Shows the group; `body` fills the area under the title row unless the group is minimized.
     pub fn show_group<R>(mut self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<FloatingGroupOutput, R> {
+        self = self.with_changes(ui);
         let env = Env::of(ui);
         // A window in the app window keeps the band over its title row that a layer the user moves keeps for its top
         // grip; an OS window's grips lie over its title row. The rule under the title row takes a band of its own.
@@ -797,7 +798,8 @@ impl Container for FloatingGroup<'_> {
             TitleRow::new("").strength(HeaderStrength::Bar)
         };
         // A compact band with room for the grip mark keeps that room before its actions and shows the mark there.
-        let mut grip = self.band_grip.then(|| Icon::new(IconSpec::svg(IconId::new("grip"))).label(cx.words::<DockWords>().move_window.clone()));
+        let mut grip =
+            self.band_grip.then(|| Icon::new(IconSpec::svg(IconId::new("grip"))).label(cx.words::<DockWords>().move_window.clone()).with_changes(ui));
         let side = grip.as_mut().map_or(0.0, |grip| grip.measure_in(ui, Proposal::Ideal).x);
         let shown = row.actions(actions.iter().copied()).menu_key(self.menu_key.clone()).end_room(side).show(ui);
         if let (Some(grip), Some(room)) = (grip, shown.room) {

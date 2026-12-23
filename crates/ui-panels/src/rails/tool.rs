@@ -876,14 +876,16 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// Shows the rail in the width `ui` has left. `footer` draws under the last slot (colour chips, Quick Mask,
     /// Screen Mode); it stays in view when the room is short, unless it scrolls with the slots
     /// ([`footer_scrolls`](ToolRail::footer_scrolls)).
-    pub fn show_rail(self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+    pub fn show_rail(mut self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+        self = self.with_changes(ui);
         let room = ui.available_width();
         self.show_within(ui, room, footer)
     }
 
     /// Shows the rail one column wide, for a host that lays it at the start of a row (the full-window workspaces'
     /// tool strips): the width `ui` has left belongs to what follows it in the row.
-    pub fn show_column(self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+    pub fn show_column(mut self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+        self = self.with_changes(ui);
         let one = self.grid(ui, 1).width(1);
         self.show_within(ui, one, footer)
     }
@@ -948,6 +950,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// The size of the rail laid out `width` wide, with `footer` under its rows: as many columns as `width` holds,
     /// as tall as its rows and footer (at most the room along the axis it scrolls on).
     pub fn measure_rail(mut self, ui: &Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> Vec2 {
+        self = self.with_changes(ui);
         let mut draw = self.prepare(ui, width, footer);
         self.measure_in(ui, Proposal::Width(width), |ui, _| {
             draw.body(ui, &mut Vec::new());

@@ -2509,8 +2509,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let rect = match at {
             GroupRun::At(GroupAt::Measure(width)) => {
                 let scope = measuring.as_ref().unwrap_or(&*ui);
-                let measured =
-                    make(active, look.minimized).measure_in(scope, Proposal::Width(width), |ui, body| panel_body(scene, panels, shown, ui, body));
+                let measured = make(active, look.minimized)
+                    .with_changes(scope)
+                    .measure_in(scope, Proposal::Width(width), |ui, body| panel_body(scene, panels, shown, ui, body));
                 return Some(measured.y);
             }
             GroupRun::Ideal => {
@@ -2521,6 +2522,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let measured = in_room(scope, open, |ui| {
                     make(active, look.minimized)
                         .sizing(Sizing::Content)
+                        .with_changes(ui)
                         .measure_in(ui, Proposal::Ideal, |ui, body| panel_body(scene, panels, shown, ui, body))
                 });
                 return Some(measured.x);
@@ -2579,7 +2581,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                             let id = group.next_id(ui);
                             let open = Rect::from_min_size(rect.min, Vec2::splat(SizeLimits::BOUND));
                             let least = in_room(ui, open, |ui| {
-                                make(active, false).id(id).sizing(Sizing::Content).measure_in(ui, Proposal::Min, |ui, body| {
+                                make(active, false).id(id).sizing(Sizing::Content).with_changes(ui).measure_in(ui, Proposal::Min, |ui, body| {
                                     panel_body(scene, panels, shown, ui, body);
                                 })
                             });
@@ -2642,7 +2644,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let fitted = |ui: &Ui, panel: &P| {
             let at = members.iter().position(|member| member == panel).unwrap_or(active);
             let room = Vec2::new(rect.width(), scene.space.content_room());
-            let measured = make(at, false).id(output.response.id).measure_in(ui, Proposal::Size(room), |ui, body| {
+            let measured = make(at, false).id(output.response.id).with_changes(ui).measure_in(ui, Proposal::Size(room), |ui, body| {
                 panel_body(scene, panels, &members[at], ui, body);
             });
             Vec2::new(rect.width(), measured.y)
