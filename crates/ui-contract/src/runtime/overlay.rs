@@ -571,7 +571,7 @@ pub fn end_popups(ctx: &Context) {
     }
     crate::contract::overlay::drop_unwritten(ctx, &popups);
     for (id, open) in popups {
-        crate::runtime::motion::end_layer(ctx, id);
+        crate::runtime::motion::close_layer(ctx, id);
         // A popup that fades out is closed already: it takes no close that could meet its next opening.
         if open {
             push_close(ctx, id, CloseReason::Requested, Wait::Ended);

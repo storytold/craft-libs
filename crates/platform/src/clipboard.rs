@@ -37,17 +37,30 @@ mod facade;
 mod memory;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 mod offer;
+#[cfg(any(
+    all(target_os = "macos", any(feature = "clipboard-system", feature = "drag-out-system")),
+    all(test, feature = "clipboard-system", not(target_arch = "wasm32"))
+))]
+mod pasteboard;
+#[cfg(all(feature = "drag-out-system", any(target_os = "macos", all(test, feature = "clipboard-system", not(target_arch = "wasm32")))))]
+mod pasteboard_drag;
+#[cfg(any(all(feature = "clipboard-system", not(target_arch = "wasm32")), all(feature = "drag-out-system", target_os = "macos")))]
+mod plan;
 mod probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod reopen;
 mod types;
 
 pub use backend::*;
+#[cfg(feature = "drag-out")]
+pub(crate) use convert::rgba8_is_whole;
 pub use event::*;
 pub use facade::*;
 pub use memory::MemoryClipboard;
 #[cfg(all(feature = "clipboard-system", windows))]
 pub use offer::ClipboardSession;
+#[cfg(all(feature = "drag-out-system", target_os = "macos"))]
+pub(crate) use pasteboard_drag::PasteboardDrag;
 pub use probe::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reopen::*;

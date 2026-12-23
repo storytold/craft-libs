@@ -10,6 +10,7 @@ pub(crate) mod control_click;
 pub(crate) mod cursor;
 pub(crate) mod derived;
 pub(crate) mod disabled_requests;
+pub(crate) mod egui_style;
 pub(crate) mod elapsed;
 pub(crate) mod env;
 pub(crate) mod fingers;
