@@ -383,6 +383,18 @@ fn a_header_drawing_keeps_its_dash_when_the_text_is_edited() {
 }
 
 #[test]
+fn a_header_keeps_a_style_that_only_its_own_styles_name() {
+    // Another program's file, whose text and header each have a style by a name that a save makes. In the
+    // header only the style of the paragraph names it, for the dots of a tab stop.
+    let red = r##"<style:style style:name="wc2-T" style:family="text"><style:text-properties fo:color="#ff0000"/></style:style>"##;
+    let dotted = r#"<style:style style:name="H" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="99pt" style:leader-text="." style:leader-text-style="wc2-T"/></style:tab-stops></style:paragraph-properties></style:style>"#;
+    let pages = headed(&format!("{dotted}{red}"), r#"<text:p text:style-name="H">Head.<text:tab/>1</text:p>"#);
+    let mut d = open_on(&pages, red, "", r#"<text:p>One <text:span text:style-name="wc2-T">red</text:span> word.</text:p>"#);
+    typed(&mut d, 0);
+    assert!(styles_of(&export(&d).unwrap()).contains(red));
+}
+
+#[test]
 fn a_text_ending_in_columns_stays_on_the_files_pages() {
     // Another program's pages, with names a save makes, before columns that end the text.
     let page = |name: &str, width: u32| {

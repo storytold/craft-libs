@@ -513,15 +513,16 @@ pub(super) fn changed(then: &BTreeMap<String, u64>, now: &BTreeMap<String, u64>)
 /// document whose page setup is as read.
 pub(super) fn with_pages_as_read(styles: &str, defs: &BTreeMap<String, Arc<str>>, order: &[String]) -> String {
     // A flat file has one list of automatic styles, for its pages and its text (`auto:`). One that
-    // an earlier save made for the text, and that no page uses, is written with the text while
-    // that uses it: here they would pile up.
-    let named = defs.iter().filter(|(k, _)| k.starts_with("master:")).flat_map(|(_, d)| names(d)).collect();
-    let of_pages = needed(defs, named, true).map(|(auto, ..)| auto).unwrap_or_default();
-    let of_text = |k: &str| {
-        k.strip_prefix("sauto:")
-            .is_some_and(|name| super::package::numbered(name) && defs.contains_key(&format!("auto:{name}")) && !of_pages.contains_key(name))
+    // an earlier save made for the text, and that nothing in `styles.xml` names, is written with the
+    // text while that uses it: here they would pile up.
+    let in_styles = defs.iter().filter(|(k, _)| ["common", "sauto", "master"].iter().any(|group| k.starts_with(group)));
+    let named: BTreeSet<String> = in_styles.flat_map(|(_, d)| names(d)).collect();
+    let of_text = |k: &str, d: &str| {
+        let name = raw_attr(d, "style:name").map(attr_text).unwrap_or_default();
+        let in_both = k.strip_prefix("sauto:").is_some_and(|k| defs.contains_key(&format!("auto:{k}")));
+        in_both && super::package::numbered(&name) && !named.contains(&*name)
     };
-    let keep_file = |k: &str, d: &str, _: Option<&str>| (!of_text(k)).then(|| d.to_string());
+    let keep_file = |k: &str, d: &str, _: Option<&str>| (!of_text(k, d)).then(|| d.to_string());
     let as_is = |_: &str, d: &str| d.to_string();
     let s = with_as_read(styles, "office:automatic-styles", "sauto", defs, order, &keep_file, &as_is);
     with_as_read(&s, "office:master-styles", "master", defs, order, &keep_file, &as_is)
