@@ -9023,8 +9023,8 @@ fn a_palette_stays_shown_under_a_menu_and_the_submenus_it_opens() {
 }
 
 /// A palette-level document window (a floating document kept above the main window) stays shown while the root window
-/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it stands as an
-/// ordinary window under the modal, which is raised in front of it, and above the main window again once each closed.
+/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it keeps its place
+/// above the main window, which is not raised in front of it, while each is open and once each closed.
 #[trial]
 fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root() {
     let windows = Windows::new();
@@ -9057,13 +9057,13 @@ fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root
     }
     let under_modal: Vec<Out> = (0..4).map(|_| frame(true, false)).collect();
     assert!(!under_modal.iter().any(hidden), "the document window stays shown under the modal");
-    assert_eq!(under_modal.last().and_then(level), Some(egui::WindowLevel::Normal), "under the modal it is an ordinary window");
+    assert!(under_modal.iter().all(|out| level(out) == on_top), "it stands above the main window under the modal");
     assert!(
-        under_modal
+        !under_modal
             .iter()
             .flat_map(|out| &out.commands)
             .any(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))),
-        "the main window, which holds the dialog, is raised above the document window"
+        "the main window is not raised above the document window"
     );
     let after: Vec<Out> = (0..3).map(|_| frame(false, false)).collect();
     assert!(!after.iter().any(hidden), "the document window does not hide as the modal closes");
@@ -9074,7 +9074,8 @@ fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root
 }
 
 /// A palette-level document window opened while the main window's modal is already up, after the modal's window was
-/// raised above the palettes it lowered, gets the modal's window raised above it too, once.
+/// raised above the palettes it lowered, gets the modal's window raised above it too, once. The modal covers its whole
+/// window, so it has no window of its own above the documents.
 #[trial]
 fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_raised_above_it() {
     let windows = Windows::new();
@@ -9091,7 +9092,7 @@ fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_rais
             if second {
                 Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
             }
-            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
             Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
         })
     };
@@ -9205,7 +9206,7 @@ fn a_modal_raise_waits_for_the_app_to_return_to_the_foreground() {
     assert!(resumed > 0, "when the app regains focus the modal still raises above the palettes");
 }
 
-/// Open a second palette-level document under a settled modal and count the raises in the
+/// Open a second palette-level document under a settled modal that covers its window, and count the raises in the
 /// scheduling frame or while the app is away, then after normal painting resumes.
 fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
     let windows = Windows::new();
@@ -9225,7 +9226,7 @@ fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
             if second {
                 Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
             }
-            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
             Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
             if discard.replace(false) {
                 ui.ctx().request_discard("relayout within the same root frame");
