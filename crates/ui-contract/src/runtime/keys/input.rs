@@ -788,7 +788,8 @@ fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
 
 /// Whether a bare Tab press that a chrome command is bound to toggles the window's panels (spec 1.8) instead of
 /// moving focus. `enabled` is `RootEnv.tab_toggles_chrome`; `canvas` is whether the window registered a document
-/// canvas (a stop with `KeyUse::chrome_key`) in its last pass; `layer` is what the layer stack says about the focus
+/// canvas (a stop with `KeyUse::chrome_key`) in its last pass, or for Tab without Shift declared its document area empty
+/// (`focus::host_empty_canvas`); `layer` is what the layer stack says about the focus
 /// and `focused` is the `KeyUse` of the focused component, `None` when nothing is focused.
 ///
 /// `pressed` is whether a pointer press moved focus onto the focused component (`focus::origin`).
@@ -810,13 +811,13 @@ fn tab_toggles_chrome(enabled: bool, canvas: bool, layer: overlay::LayerKeys, fo
     if canvas { focused.is_none() || on_canvas || pressed_control } else { on_canvas }
 }
 
-/// Whether a bare Tab pressed now in the running viewport would toggle its panels rather than move focus, by
-/// [`tab_toggles_chrome`] over the viewport's root env, canvas, layers and focus.
-pub(super) fn tab_toggles_now(ctx: &Context) -> bool {
+/// Whether a bare Tab, or Shift+Tab with `shift`, pressed now in the running viewport would toggle its panels rather than
+/// move focus, by [`tab_toggles_chrome`] over the viewport's root env, canvas, layers and focus.
+pub(super) fn tab_toggles_now(ctx: &Context, shift: bool) -> bool {
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
     let enabled = Env::root_for(ctx, viewport).is_some_and(|env| env.tab_toggles_chrome);
     let focused = focus::focused_rec(ctx);
-    let canvas = focus::canvas_stop(ctx, viewport).is_some();
+    let canvas = focus::canvas_stop(ctx, viewport).is_some() || (!shift && focus::canvas_empty(ctx, viewport));
     let layer = overlay::key_layer(ctx, &focused.as_ref().map(|rec| focus::scope_chain(ctx, rec)).unwrap_or_default(), None);
     let pressed = focused.as_ref().is_some_and(|rec| focus::origin(ctx, rec) == Some(focus::FocusOrigin::Press));
     tab_toggles_chrome(enabled, canvas, layer, focused.as_ref().map(|rec| &rec.stop), pressed)
@@ -1484,10 +1485,10 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
         return nav;
     }
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let gate = tab_toggles_now(ctx);
     let layout = layout_of(ctx);
     let fires = |input: &KeyInput| layout.candidates(input).iter().any(|chord| commands::runs_now(ctx, viewport, chord));
     for press in tabs {
+        let gate = tab_toggles_now(ctx, press.input.mods.shift);
         match gate.then(|| chrome_toggle_of(ctx, &press.input)).flatten() {
             Some(toggle) if !press.repeat => request_chrome_toggle(ctx, viewport, toggle),
             Some(_) => {}

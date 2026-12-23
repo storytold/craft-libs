@@ -2,7 +2,7 @@
 
 use crate::runtime::commands::{AppCatalog, ChromeCommand, CommandInput, CommandSet as _, EditCommands, TypingRule};
 use crate::runtime::env::RootEnv;
-use crate::runtime::focus::{FocusTarget, KeyUse, request};
+use crate::runtime::focus::{FocusTarget, KeyUse, host_empty_canvas, request};
 use crate::runtime::frame::{ChromeToggle, take_output};
 use crate::runtime::keys::{focus_holds, intents_of, take_shortcuts};
 use crate::testing::focus::{Stop, egui_focused, key_release, named_id, press_shape, register_stop, widget};
@@ -180,6 +180,35 @@ fn a_repeated_tab_toggles_nothing_and_moves_no_focus() {
     frames.frame(vec![key_repeat(Key::Tab, Modifiers::NONE)], &mut show);
     assert!(take_output(&frames.ctx).chrome_toggles.is_empty());
     assert_eq!(egui_focused(&frames.ctx), None);
+}
+
+/// A window whose document area shows no document toggles its panels with Tab, though it has no canvas; Shift+Tab, a Tab
+/// from a control the keyboard focused and a window that no longer shows the empty area move the focus.
+#[trial]
+fn tab_in_a_window_with_an_empty_document_area_toggles_the_panels() {
+    let empty = Rc::new(Cell::new(true));
+    let shows = Rc::clone(&empty);
+    let mut show = move |ui: &mut Ui| {
+        without_canvas(ui);
+        if shows.get() {
+            host_empty_canvas(ui.ctx());
+        }
+    };
+    let mut frames = shown(true, &mut show);
+    for _ in 0..2 {
+        assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)], "nothing focused");
+        assert_eq!(egui_focused(&frames.ctx), None, "the press moved no focus");
+    }
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::SHIFT).is_empty(), "Shift+Tab toggles nothing");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("slider")), "Shift+Tab moves the focus to the last control");
+    focus_on(&mut frames, &mut show, "button");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "a control the keyboard focused");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("slider")), "Tab moves the focus on");
+
+    empty.set(false);
+    let mut frames = shown(true, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "no empty document area");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "Tab moves the focus into the window");
 }
 
 #[trial]

@@ -368,6 +368,8 @@ pub(crate) struct State {
     held_canvas: Option<Id>,
     /// The canvases the running pass declared with `host_canvas`, which the end hook looks up among egui's widgets.
     host_canvases: SmallVec<[Id; 1]>,
+    /// Whether the running pass declared its document area empty (`host_empty_canvas`).
+    empty_canvas: bool,
     /// A text widget that gave its Escape on to the enclosing scopes and lets focus go at the end of the pass.
     surrender_after_scopes: Option<Id>,
     /// A text widget in a scope that gives focus back to its opener, held one more pass: the scope the Escape closes is
@@ -695,6 +697,23 @@ pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse) {
         with(ctx, |state| state.host_canvases.push(id));
     }
     register_stop(ctx, Stop::new(id, keys.with_chrome_key(true)).host());
+}
+
+/// Declares that the running pass shows its window's document area with no document in it, so the window has no canvas
+/// to register. With `RootEnv::tab_toggles_chrome` a bare Tab then toggles the window's panels as it does over a canvas:
+/// with nothing focused, or on a control a press focused. It moves the focus from a text field and from a control the
+/// keyboard focused. Shift+Tab moves the focus, as in any window with no canvas. Nothing joins the Tab order.
+///
+/// Call it in each pass that shows the empty area. A pass that shows something else there (a start page) makes no call.
+pub fn host_empty_canvas(ctx: &Context) {
+    if !crate::runtime::measure::active(ctx) {
+        with(ctx, |state| state.empty_canvas = true);
+    }
+}
+
+/// Whether `viewport` declared its document area empty in its last pass (`host_empty_canvas`). Read as [`canvas_stop`].
+pub(crate) fn canvas_empty(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.empty_canvas)
 }
 
 /// The stop of the document canvas `viewport` registered in its last pass (`KeyUse::chrome_key`), framework or the

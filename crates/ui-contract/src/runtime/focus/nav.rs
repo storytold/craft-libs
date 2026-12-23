@@ -289,6 +289,7 @@ impl State {
         self.asked = false;
         self.candidates_seen = 0;
         self.host_canvases.clear();
+        self.empty_canvas = false;
     }
 
     /// The registrations of last pass, which Tab and the arrows move over.
