@@ -8,6 +8,7 @@ use craft_behavior::value::{EditEvent, Mixed};
 use craft_behavior::{Axis, Intent, Monitor, MonitorKey};
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
+use craft_ui::choice::Segmented;
 use craft_ui::contract::Role;
 use craft_ui::contract::{Bind, BodyCx, DropMark, Entry, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
@@ -2623,6 +2624,52 @@ fn a_tooltip_from_a_native_palette_opens_in_a_popup_os_window() {
     let rect = window_rect(&dock, tip);
     assert!(rect.min.y >= at.min.y + arrow.max.y - 0.5, "the tooltip stands below the arrow: {rect:?}, arrow {arrow:?} in {at:?}");
     assert!(rect.width() > at.width() && rect.height() < rect.width(), "the tooltip's text runs on one line, wider than the strip: {rect:?}");
+}
+
+/// The tooltips of the two segments of a [`FillRule`] panel.
+const SEGMENT_TIPS: [&str; 2] = ["Fill the outer region", "Fill the inner region"];
+
+/// A palette panel whose body shows a segmented strip with a tooltip on each segment.
+struct FillRule;
+
+impl DockPanels<u32> for FillRule {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == 1 {
+            let [outer, inner] = SEGMENT_TIPS;
+            let entries = [Entry::new(0_u8, "Outer").description(outer), Entry::new(1, "Inner").description(inner)];
+            let _ = Segmented::new("Fill rule", Bind::given(0_u8), &entries).show(ui);
+        }
+    }
+}
+
+/// The pointer that goes along a segmented strip in a native palette on Windows gets the next segment's tooltip in a
+/// popup window without the delay, while the first one's closes. No frame shows both, and the second stays while the
+/// pointer rests.
+#[trial]
+fn the_tooltips_of_a_native_palettes_segments_follow_the_pointer() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let mut at = FLOAT_AT;
+    let mut run = |events| collapsed_frame(&mut dock, &mut FillRule, &mut at, vec![], events);
+    let tips = |out: &Out| -> Vec<String> {
+        let texts = out.texts.iter().flat_map(|(_, texts)| texts).map(|text| text.text.clone());
+        texts.filter(|text| SEGMENT_TIPS.contains(&text.as_str())).collect()
+    };
+    let out = (0..3).map(|_| run(vec![])).last().expect("frames ran");
+    let segment = |name| {
+        let shown = out.trees.iter().find_map(|(_, tree)| node_rect(tree, name, Role::RADIO_BUTTON));
+        shown.expect("the palette shows the segment").center()
+    };
+    let (outer, inner) = (segment("Outer"), segment("Inner"));
+    run(vec![moved(outer)]);
+    let rest = (craft_ui::contract::tooltip::DELAY * 60.0).ceil() as usize + 2;
+    let rested = (0..rest).map(|_| run(vec![])).last().expect("frames ran");
+    assert_eq!(tips(&rested), [SEGMENT_TIPS[0]], "premise: a rest shows the first segment's tooltip");
+    let swap = [tips(&run(vec![moved(inner)])), tips(&run(vec![]))];
+    assert!(!swap.iter().flatten().any(|text| text == SEGMENT_TIPS[0]), "the first tooltip goes with the pointer: {swap:?}");
+    assert_eq!(swap[1], [SEGMENT_TIPS[1]], "the next segment's tooltip shows once its window measured it");
+    for frame in 0..rest {
+        assert_eq!(tips(&run(vec![])), [SEGMENT_TIPS[1]], "it stays while the pointer rests, frame {frame}");
+    }
 }
 
 /// With Auto-Collapse Iconic Panels on, a press in the main window closes the flyout a collapsed native palette opened

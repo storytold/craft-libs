@@ -854,8 +854,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 );
                 self.press_label(&key, out.name_rect());
                 self.keep_name(comp, &key, out.name_rect());
+                self.slow_click_label(&key, out.label_rect());
                 let label = out.label_rect().unwrap_or(leaf);
-                self.slow_click_label(&key, label);
                 crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(item_hash));
                 // The collection reports a menu request for the row, so its node offers the context menu; the row's
                 // own shapes leave a secondary press to the collection, which selects the row and asks for its menu.
