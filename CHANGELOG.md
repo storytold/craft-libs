@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: the layer style "+" is on unused effects and always adds a ticked one
+
+- In the Layer Style effect list, the rows of effects the layer does not have now show the "+" when the effect allows
+  several. It adds the effect twice: a ticked, selected copy and an unticked one, both with the starting values.
+- "+" on a switched-off effect adds a copy that is switched on. The source stays off.
+
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
 - The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
