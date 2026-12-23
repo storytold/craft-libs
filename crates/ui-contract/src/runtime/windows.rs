@@ -1753,7 +1753,7 @@ impl PalettesYield {
 /// does not touch it. A floating layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so
 /// the palettes stay.
 fn follow_overlays(ctx: &Context) {
-    let (modals, popups) = overlay::modals_and_popups(ctx);
+    let overlay::ModalsAndPopups { modals, popups } = overlay::modals_and_popups(ctx);
     let modal = !modals.is_empty();
     let modals_changed = follow_inline_modals(ctx, ViewportId::ROOT, modals);
     let popups = inline_layer_rects(ctx, popups);
@@ -1775,7 +1775,7 @@ fn follow_overlays(ctx: &Context) {
 
 /// Records the app-modal and popup layers of the Windows document window `owner`, at the end of its pass.
 fn follow_document_layers(ctx: &Context, owner: ViewportId) {
-    let (modals, popups) = overlay::modals_and_popups(ctx);
+    let overlay::ModalsAndPopups { modals, popups } = overlay::modals_and_popups(ctx);
     let modals_changed = follow_inline_modals(ctx, owner, modals);
     let places = inline_layer_rects(ctx, popups).unwrap_or_else(|| vec![Rect::EVERYTHING]);
     let places = Some(places).filter(|places| !places.is_empty());

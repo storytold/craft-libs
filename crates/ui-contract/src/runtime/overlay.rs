@@ -566,13 +566,20 @@ pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
     })
 }
 
-/// The modals and popups the running pass has shown, for the end of the pass: the id and screen rect of each modal, then
-/// of each popup. A modal that can show in no window above the palettes has no rect.
-pub(crate) fn modals_and_popups(ctx: &Context) -> (Vec<(Id, Option<Rect>)>, Vec<(Id, Rect)>) {
+/// The modals and popups a pass has shown, each with its id and screen rect.
+pub(crate) struct ModalsAndPopups {
+    /// A modal that can show in no window above the palettes has no rect.
+    pub modals: Vec<(Id, Option<Rect>)>,
+    pub popups: Vec<(Id, Rect)>,
+}
+
+/// The modals and popups the running pass has shown, for the end of the pass.
+pub(crate) fn modals_and_popups(ctx: &Context) -> ModalsAndPopups {
     with_pass(ctx, |pass| {
         let live = || pass.current.iter().filter(|entry| !entry.exiting);
         let modals = live().filter(|entry| entry.rank.is_modal()).map(|entry| (entry.id, entry.liftable.then_some(entry.rect)));
-        (modals.collect(), live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect)).collect())
+        let popups = live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect));
+        ModalsAndPopups { modals: modals.collect(), popups: popups.collect() }
     })
 }
 
