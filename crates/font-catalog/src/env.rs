@@ -1,7 +1,7 @@
 //! Where fonts are installed: the platform's font folders and the suite's font store, worked out
 //! from a [`FontEnv`] value rather than the process environment, so tests can describe any system.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The platform family whose font folders apply.
@@ -156,6 +156,12 @@ pub fn font_store_dir(env: &FontEnv) -> Option<PathBuf> {
         Os::None => return None,
     };
     Some(base.join(store_name(env.os)))
+}
+
+/// Whether the folder `name` directly inside [`font_store_dir`] holds unfinished installs or
+/// removal backups. Their files can have font extensions, and none of them is installed.
+pub(crate) fn is_store_working_folder(name: &OsStr) -> bool {
+    name == ".removing" || name == ".staging"
 }
 
 /// The platform's font folders, the system's and the user's, without duplicates. Folders that

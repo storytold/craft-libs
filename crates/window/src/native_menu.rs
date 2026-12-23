@@ -141,6 +141,9 @@ pub struct Item {
     pub enabled: bool,
     /// `Some` makes a check item with this state.
     pub checked: Option<bool>,
+    /// The check item shows the mixed mark (a dash on macOS) in place of its check. Part of the item's kind: a change
+    /// changes [`Bar::structure`].
+    pub mixed: bool,
     /// The key equivalent.
     pub shortcut: Option<Shortcut>,
 }
@@ -148,7 +151,7 @@ pub struct Item {
 impl Item {
     /// An enabled plain item.
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Item {
-        Item { id: id.into(), label: label.into(), enabled: true, checked: None, shortcut: None }
+        Item { id: id.into(), label: label.into(), enabled: true, checked: None, mixed: false, shortcut: None }
     }
 
     /// Whether the item can be chosen.
@@ -157,9 +160,17 @@ impl Item {
         self
     }
 
-    /// Make it a check item with this state.
+    /// Make it a check item with this state, not mixed.
     pub fn checked(mut self, checked: Option<bool>) -> Item {
         self.checked = checked;
+        self.mixed = false;
+        self
+    }
+
+    /// Make it a check item in the mixed state: checked, with a dash for a mark.
+    pub fn mixed(mut self) -> Item {
+        self.checked = Some(true);
+        self.mixed = true;
         self
     }
 
