@@ -1430,9 +1430,9 @@ impl<'p> Pass<'p> {
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
                 }
-                // The field and the popup's thumb cover the row, so they carry its tooltip themselves.
+                // The popup is a layer of its own, outside the row's field and its tooltip.
                 if let Some(tip) = line.param.tooltip_text() {
-                    field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
+                    field = field.popup_slider_tooltip(tip.clone());
                 }
                 let field = match option.range_typed_decimals {
                     Some(typed) => field.typing_decimals(typed).commit_typed(true).snap_typed(false),
@@ -1496,6 +1496,10 @@ impl<'p> Pass<'p> {
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
+                }
+                if option.alert_without_unit() {
+                    alert.unit = None;
+                    alert.unit_kind = None;
                 }
                 alert
             });
@@ -1719,7 +1723,8 @@ impl<'p> Pass<'p> {
                 })
                 .collect();
         line.show(ui, |ui| {
-            let mut select = Select::new(line.name.clone(), line.bind(value.clone(), None), &entries);
+            let mut select =
+                Select::new(line.name.clone(), line.bind(value.clone(), None), &entries).enter_submits(line.param.option().choice_submits_on_enter());
             if let Some(label) = unlisted_label {
                 select = select.unlisted_label(label.clone());
             }

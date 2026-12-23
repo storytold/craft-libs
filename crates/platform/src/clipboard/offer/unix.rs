@@ -511,6 +511,41 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
+/// Read a payload and marker from one Wayland offer or one X11 MULTIPLE request.
+pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    #[cfg(target_os = "linux")]
+    {
+        let data_control = wayland && state.data_control != Some(false);
+        let native = if data_control { None } else { state.wayland_clipboard() };
+        if data_control || native.is_some() {
+            state.begin_read();
+            let end = state.read_deadline();
+            let read = if let Some(wl) = native {
+                wl.read_marked(mime, marker, limit, end)
+            } else {
+                craft_wayland::clipboard::read_data_control_marked(mime, marker, limit, end)
+            };
+            state.end_read();
+            // An offer invalidated before receive cannot authorize a data-control read.
+            return match read {
+                Ok(bytes) => Ok(bytes),
+                Err(WaylandReadError::Failed(reason)) if data_control => {
+                    log::debug!("Wayland marked clipboard read unavailable: {reason}");
+                    Ok(None)
+                }
+                Err(error) => Err(wayland_read_error(error, limit)),
+            };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = state;
+    if wayland {
+        return Ok(None);
+    }
+    x11::read_marked(mime, marker, limit, Instant::now() + x11::ANSWER_WAIT)
+}
+
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
 /// passed, as on X11.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
@@ -1107,6 +1142,9 @@ mod x11 {
     pub(super) const PIECES_WAIT: Duration = Duration::from_secs(30);
     /// Most targets looked at: a longer list is cut short, not refused.
     const MAX_TARGETS: u32 = super::MAX_TYPES as u32;
+    // Read the same-offer targets in chunks and bound the total atom scan.
+    const MARKED_TARGET_PAGE: u32 = 4096;
+    const MARKED_TARGET_LIMIT: u32 = 4 * MARKED_TARGET_PAGE;
 
     fn atom<C: Connection>(conn: &C, name: &[u8]) -> Option<Atom> {
         conn.intern_atom(false, name).ok()?.reply().ok().map(|reply| reply.atom)
@@ -1737,6 +1775,65 @@ mod x11 {
             let _ = self.conn.destroy_window(self.window);
             let _ = self.conn.flush();
         }
+    }
+
+    /// Ask one owner for its offered targets and these bytes in a single conversion.
+    /// Use a fresh requestor so an incomplete answer cannot affect any fallback read.
+    pub(super) fn read_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+        let Some(mut reader) = Reader::new(end) else { return Ok(None) };
+        let intern = |name: &[u8]| atom(&reader.conn, name);
+        let (Some(multiple), Some(pair), Some(targets), Some(marker), Some(target), Some(list_property), Some(data_property)) = (
+            intern(b"MULTIPLE"),
+            intern(b"ATOM_PAIR"),
+            intern(b"TARGETS"),
+            intern(marker.as_bytes()),
+            intern(mime.as_bytes()),
+            intern(b"CRAFT_CLIPBOARD_MARKED_TARGETS"),
+            intern(b"CRAFT_CLIPBOARD_MARKED_PAYLOAD"),
+        ) else {
+            return Ok(None);
+        };
+        let expected = [targets, list_property, target, data_property];
+        if reader.conn.change_property32(PropMode::REPLACE, reader.window, reader.property, pair, &expected).is_err() {
+            return Ok(None);
+        }
+        let Some(reply) = reader.convert(multiple, size_of_val(&expected)) else { return Ok(None) };
+        if reply.type_ != pair || reply.bytes_after != 0 || !reply.value32().is_some_and(|pairs| pairs.eq(expected)) {
+            return Ok(None);
+        }
+        let get = |property, offset, units| reader.conn.get_property(false, reader.window, property, AtomEnum::ANY, offset, units).ok()?.reply().ok();
+        let mut offset = 0;
+        loop {
+            if offset >= MARKED_TARGET_LIMIT || Instant::now() >= end {
+                return Ok(None);
+            }
+            let page = MARKED_TARGET_PAGE.min(MARKED_TARGET_LIMIT - offset);
+            let Some(list) = get(list_property, offset, page) else { return Ok(None) };
+            if list.type_ != u32::from(AtomEnum::ATOM) {
+                return Ok(None);
+            }
+            let Some(mut types) = list.value32() else { return Ok(None) };
+            if types.any(|kind| kind == marker) {
+                break;
+            }
+            if list.bytes_after == 0 || list.value_len != page {
+                return Ok(None);
+            }
+            offset += page;
+        }
+        if Instant::now() >= end {
+            return Ok(None);
+        }
+        let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+        let Some(data) = get(data_property, 0, u32::try_from(cap / 4 + 1).unwrap_or(u32::MAX)) else { return Ok(None) };
+        // Incremental transfers use a different property type. Leave them to ordinary reads.
+        if Instant::now() >= end || data.type_ != target || data.format != 8 {
+            return Ok(None);
+        }
+        if !super::complete(data.value.len(), usize::try_from(data.bytes_after).unwrap_or(usize::MAX), cap) {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        Ok(Some(data.value))
     }
 
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at

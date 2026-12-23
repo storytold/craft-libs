@@ -30,16 +30,14 @@ struct Outer {
 const MAX_ROWS: usize = if cfg!(test) { 1 << 12 } else { 8 << 20 };
 
 fn outer(tp: &TracedPath, budget: &mut usize) -> Option<Outer> {
-    let (mut pts, mut subpaths, mut closed) = (vec![], 0, false);
-    kurbo::flatten(tp.path.to_bezpath(), 0.2, |el| match el {
-        PathEl::MoveTo(p) => {
-            subpaths += 1;
-            if subpaths == 1 {
-                pts.push(p);
-            }
-        }
-        PathEl::LineTo(p) if subpaths == 1 => pts.push(p),
-        PathEl::ClosePath if subpaths == 1 => closed = true,
+    // The outer contour is the first nonempty subpath; the others do not hold nested paths.
+    let subpath = tp.path.subpaths.iter().find(|sp| !sp.anchors.is_empty())?;
+    let mut outline = kurbo::BezPath::new();
+    subpath.to_bezpath_into(&mut outline);
+    let (mut pts, mut closed) = (vec![], false);
+    kurbo::flatten(outline, 0.2, |el| match el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => pts.push(p),
+        PathEl::ClosePath => closed = true,
         _ => {}
     });
     let first = *pts.first()?;
@@ -183,7 +181,7 @@ pub(crate) fn parents(paths: &[TracedPath], w: usize, h: usize, stacked: bool) -
         let found = holders.find(|&(p, op)| {
             ox.pts.first().is_some_and(|pt| inside_or_near(*pt, op))
                 && (!stacked || under().iter().all(|&y| !comes_after(&parent, &depth, y, p)))
-                && ox.pts.iter().all(|pt| inside_or_near(*pt, op))
+                && ox.pts.iter().skip(1).all(|pt| inside_or_near(*pt, op))
         });
         if let (Some((p, _)), Some(slot)) = (found, parent.get_mut(x)) {
             *slot = Some(p);
@@ -295,6 +293,25 @@ mod tests {
     fn disc(c: (f64, f64), r: f64, color: u8) -> TracedPath {
         let path = PathData::from_bezpath(&kurbo::Shape::to_path(&kurbo::Circle::new(c, r), 0.01));
         TracedPath { path, color: [color; 3], pixels: 1, stroke: None, shape: None, gradient: None, square_caps: false }
+    }
+
+    #[test]
+    fn grouping_uses_first_nonempty_contour_even_with_a_hole() {
+        let mut ring = disc((50.0, 50.0), 30.0, 0);
+        let mut budget = MAX_ROWS;
+        let plain = outer(&ring, &mut budget).unwrap();
+        let mut empty = ring.path.subpaths[0].clone();
+        empty.anchors.clear();
+        ring.path.subpaths.insert(0, empty);
+        let mut hole = disc((50.0, 50.0), 10.0, 0);
+        hole.path.subpaths[0].reverse();
+        ring.path.subpaths.extend(hole.path.subpaths);
+        let mut budget = MAX_ROWS;
+        let compound = outer(&ring, &mut budget).unwrap();
+        assert_eq!(compound.pts, plain.pts);
+        assert_eq!(compound.bbox, plain.bbox);
+        assert_eq!(compound.holds, plain.holds);
+        assert_eq!(parents(&[ring, disc((50.0, 50.0), 4.0, 100)], 100, 100, false), [None, Some(0)]);
     }
 
     #[test]
