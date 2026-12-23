@@ -97,7 +97,7 @@ const MENU: NSSize = NSSize::new(260.0, 26.0);
 /// set while the panel is configured; macOS 27.2 shows the new name. Where a system keeps the suggested name, the answer's `filter` still names the chosen
 /// type, so the save flow settles the extension (`ExtensionPolicy::picked_type`, or the app's own rule) and asks
 /// before replacing a file the panel did not ask about; a kept name with another extension reports that extension's
-/// type ([`format_menu::answered_type`]). Gives `reply` back, for rfd's panel, only off the main thread or when `parent`'s window isn't found.
+/// type ([`format_menu::Passed::answered_type`]). Gives `reply` back, for rfd's panel, only off the main thread or when `parent`'s window isn't found.
 ///
 /// The menu is the panel's accessory view, set before `beginSheetModalForWindow:completionHandler:` shows the sheet:
 /// an accessory set after the sheet began made macOS dismiss the sheet at once (storytold/vectorcraft#1800). The
@@ -184,9 +184,11 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         let chosen = usize::try_from(popup.indexOfSelectedItem()).ok();
         let whole = chosen.and_then(|at| passed.borrow().completed(&returned, &field, path.exists(), &filters, &entries, at));
         let name = whole.as_deref().unwrap_or(&returned);
-        let filter = chosen.and_then(|at| format_menu::answered_type(name, kept.borrow().as_deref(), opened_with.as_deref(), &filters, &entries, at));
+        let (passed, kept) = (passed.borrow(), kept.borrow());
+        let filter = chosen.and_then(|at| passed.answered_type(name, kept.as_deref(), opened_with.as_deref(), &filters, &entries, at));
+        let respelled = filter.and_then(|at| filters.get(at)).is_some_and(|filter| passed.has_extension_respelled(name, filter));
         // The panel asked about replacing `path`; the save flow asks about the completed name.
-        let settled_portal_path = whole.as_deref().map(|name| path.with_file_name(name));
+        let settled_portal_path = whole.as_deref().map(|name| path.with_file_name(name)).or_else(|| respelled.then(|| path.clone()));
         reply.send(DialogAnswer { answer: Answer::Saved { path, filter }, settled_portal_path });
     });
     panel.beginSheetModalForWindow_completionHandler(&window, &handler);

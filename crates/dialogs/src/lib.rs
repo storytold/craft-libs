@@ -278,6 +278,7 @@ pub(crate) struct DialogAnswer {
     pub(crate) answer: Answer,
     /// The name an unchanged portal stem takes under the picked-type policy, or the name to save under
     /// where a macOS Save sheet changed only the last part of an extension (`backup.gz` for `backup.tar.gz`).
+    /// The answered path itself where the sheet returned the type's extension in another spelling (a decomposed `é`).
     pub(crate) settled_portal_path: Option<PathBuf>,
 }
 

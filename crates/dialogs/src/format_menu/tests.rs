@@ -234,6 +234,43 @@ fn a_name_the_sheet_changed_in_part_is_completed() {
     assert_eq!(after(&with_volume, "scan.nii.gz", false), None, "another type has the whole extension");
 }
 
+/// The panel may return an accented letter of an extension decomposed, one byte longer than the filter has it: the name
+/// still loses the whole extension, keeps one it has, and names its type.
+#[trial]
+fn an_extension_returned_in_another_spelling_is_completed() {
+    let all = [Filter::new("Gzip", &["gz"]), Filter::new("Archive", &["rés.gz"]), Filter::new("Zip", &["zip"])];
+    let listed = entries(&all);
+    for (field, at, returned, expected) in [
+        ("backup.rés.gz", 2, "backup.re\u{301}s.zip", Some("backup.zip")),
+        ("backup.rés.gz", 0, "backup.re\u{301}s.gz", Some("backup.gz")),
+        // The name had the first part of the extension already.
+        ("backup.rés", 1, "backup.re\u{301}s.gz", None),
+    ] {
+        let mut passed = none_passed(&all);
+        passed.add(&choose(field, &all, &listed, at, &passed, |_, _| {}).expect("a position of the menu"));
+        assert_eq!(passed.completed(returned, field, false, &all, &listed, at).as_deref(), expected, "{field} as {at}");
+    }
+
+    // No choice was made, and no type lists `gz` alone.
+    let (without_gzip, returned) = (&all[1..], "backup.re\u{301}s.gz");
+    let completed = none_passed(without_gzip).completed(returned, "backup.rés.gz", false, without_gzip, &entries(without_gzip), 0);
+    assert_eq!(completed, None, "the name has the whole extension");
+
+    let passed = none_passed(&all);
+    assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 1), Some(1));
+    assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 2), Some(1), "typed with Zip chosen");
+    let (kept, opened) = (Some("cafe\u{301}.gz"), Some("café.gz"));
+    assert_eq!(passed.answered_type("café.gz", kept, opened, &all, &listed, 2), Some(2), "the panel kept the opened name");
+    let kept = passed.answered_type(returned, Some("backup.rés.gz"), Some("backup.rés.gz"), &all, &listed, 2);
+    assert_eq!(kept, Some(1), "the save flow does not find the opened extension on the name");
+
+    // The save flow would add the extension again.
+    assert!(passed.has_extension_respelled(returned, &all[1]));
+    for (name, at) in [("backup.rés.gz", 1), ("cafe\u{301}.gz", 0), (returned, 2)] {
+        assert!(!passed.has_extension_respelled(name, &all[at]), "{name}");
+    }
+}
+
 /// Between extensions with the same last part the name passes through another, which has none of the old extension left;
 /// a choice that finds that one in the field builds on the name before it.
 #[trial]

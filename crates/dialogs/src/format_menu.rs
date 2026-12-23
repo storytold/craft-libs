@@ -50,7 +50,7 @@ pub(crate) fn titles(filters: &[Filter], entries: &[usize]) -> Vec<String> {
 /// rename it. A returned name equal to it that still has the extension of the name the panel opened with (`opened_with`)
 /// keeps the chosen type: the save flow gives a name with the opened extension the chosen type's
 /// extension (`with_chosen_type`). Any other extension stays on the name, so the type reported is the one the name has.
-pub(crate) fn answered_type(
+fn answered_type(
     returned: &str,
     kept: Option<&str>,
     opened_with: Option<&str>,
@@ -184,30 +184,69 @@ impl Passed {
         entries: &[usize],
         chosen: usize,
     ) -> Option<String> {
+        let spelled = self.spelled;
+        let name = spelled(returned);
         if let Some(last) = self.last_shown_as(returned) {
             // `backup.tar` given `tar.gz` shows as `backup.tar.gz`, which has the whole extension.
-            let has_whole = last.ext.len() > last.shown_ext.len() && ends_with_extension(returned, &last.ext);
+            let has_whole = last.ext.len() > last.shown_ext.len() && ends_with_extension(&name, &spelled(&last.ext));
             let stays = has_whole || last.shown_ext.eq_ignore_ascii_case(&last.ext);
             return (!stays).then(|| format!("{}.{}", stem(returned, &last.shown_ext), last.ext));
         }
+        let filters = self.spelled_filters(filters);
         let chosen = entries.get(chosen).and_then(|&at| filters.get(at))?;
-        if chosen.extensions.iter().any(|e| ends_with_extension(returned, e) || matches_suffix_pattern(returned, e)) {
+        if chosen.extensions.iter().any(|e| ends_with_extension(&name, e) || matches_suffix_pattern(&name, e)) {
             return None;
         }
+        let extension = |name: &str| extension(name).map(|ext| spelled(&ext));
         let ext = extension(returned)?;
         let is_whole = |whole: &String| last_part(whole) == ext;
         let mut listed = entries.iter().filter_map(|&at| filters.get(at));
         // The type the name has: `ext` alone, one of its own that ends in it (`nii.gz`), or none.
-        let named =
-            listed.clone().flat_map(|f| &f.extensions).filter(|e| ends_with_extension(returned, e)).map(|e| normal(e)).max_by_key(String::len);
+        let named = listed.clone().flat_map(|f| &f.extensions).filter(|e| ends_with_extension(&name, e)).map(|e| normal(e)).max_by_key(String::len);
         if let Some(whole) = compound(chosen).find(is_whole) {
             let added = extension(field).as_ref() != Some(&ext);
-            let shortened = !exists && named.as_ref() == Some(&ext) && self.last.as_ref().is_some_and(|last| last.ext == whole);
+            let shortened = !exists && named.as_ref() == Some(&ext) && self.last.as_ref().is_some_and(|last| spelled(&last.ext) == whole);
             return (added || shortened || named.is_none()).then(|| format!("{}.{whole}", stem(returned, &ext)));
         }
         let allowed_for_another = named.is_none() && listed.any(|filter| compound(filter).any(|whole| is_whole(&whole)));
         let first = chosen.extensions.iter().find_map(|e| supported_suffix(e)).filter(|_| allowed_for_another)?;
         Some(format!("{returned}.{first}"))
+    }
+
+    /// The file type the answer reports ([`answered_type`]), with every name and extension in one spelling: the panel may
+    /// return `é` decomposed where the filters and the name field have it composed. A kept name counts as one only where the
+    /// save flow, which compares extensions as they are, finds the opened extension on it and replaces it: otherwise the
+    /// file would have the chosen type under another type's extension.
+    pub(crate) fn answered_type(
+        &self,
+        returned: &str,
+        kept: Option<&str>,
+        opened_with: Option<&str>,
+        filters: &[Filter],
+        entries: &[usize],
+        chosen: usize,
+    ) -> Option<usize> {
+        let suffix = |name: &str| listed_suffix(name, filters.iter());
+        let kept = kept.filter(|_| opened_with.and_then(suffix) == suffix(returned));
+        let (kept, opened_with) = (kept.map(self.spelled), opened_with.map(self.spelled));
+        let filters = self.spelled_filters(filters);
+        answered_type(&(self.spelled)(returned), kept.as_deref(), opened_with.as_deref(), &filters, entries, chosen)
+    }
+
+    /// Whether `returned` has an extension of `filter`, the type the answer reports, but only in another spelling. The save
+    /// flow compares extensions as they are and would add it again, so the sheet reports the answered path as settled.
+    pub(crate) fn has_extension_respelled(&self, returned: &str, filter: &Filter) -> bool {
+        let has_one = |name: &str, filter: &Filter| filter.extensions.iter().any(|e| ends_with_extension(name, e) || matches_suffix_pattern(name, e));
+        !has_one(returned, filter) && has_one(&(self.spelled)(returned), &self.spelled_filter(filter))
+    }
+
+    /// `filters` with their extensions in the one spelling.
+    fn spelled_filters(&self, filters: &[Filter]) -> Vec<Filter> {
+        filters.iter().map(|filter| self.spelled_filter(filter)).collect()
+    }
+
+    fn spelled_filter(&self, filter: &Filter) -> Filter {
+        Filter { name: filter.name.clone(), extensions: filter.extensions.iter().map(|e| (self.spelled)(e)).collect() }
     }
 
     /// The name `name` was made for, without an extension, if `name` is one of the passing names, as it is or with an
@@ -337,9 +376,10 @@ fn compound(filter: &Filter) -> impl Iterator<Item = String> + '_ {
     filter.extensions.iter().filter_map(|e| supported_suffix(e)).filter(|e| e.contains('.'))
 }
 
-/// `name` without the extension `ext` it ends with and the dot before it.
+/// `name` without the extension `ext` it ends with and the dot before it. Only the dots are counted: `name` may spell
+/// `ext` in another way, with more or fewer bytes.
 fn stem<'a>(name: &'a str, ext: &str) -> &'a str {
-    name.len().checked_sub(ext.len() + 1).and_then(|end| name.get(..end)).unwrap_or(name)
+    name.rsplitn(ext.split('.').count() + 1, '.').last().unwrap_or(name)
 }
 
 /// The part of `ext` after its last dot: all of it without one.
