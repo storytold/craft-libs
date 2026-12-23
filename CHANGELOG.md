@@ -1320,6 +1320,21 @@ Breaking (migrate as shown):
 ### craft-video
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+- AV1: `Decoder::decode_first` decodes a chunk up to its first picture, for stills. `Decoder::reset` forgets the stream and
+  keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
+  frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
+  what a frame counts for.
+
+### craft-image-codecs, craft-heif: grid tiles are decoded once
+
+- A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
+  thousands of times no longer takes thousands of decodes.
+- AVIF decodes only the first picture of each item, and the AV1 frames of an image, hidden ones included, may hold
+  eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). The coded data of an AVIF
+  grid's distinct tiles may add up to four times the file.
+- The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
+  image's already could. `decode_thumbnail` passes over a thumbnail whose data can't be read when the file has a larger
+  one.
 
 ### craft-ui-contract: UTF-16 text insertion budgets
 

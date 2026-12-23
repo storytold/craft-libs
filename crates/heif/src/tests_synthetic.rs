@@ -149,16 +149,149 @@ fn an_alpha_grid_decodes_and_its_tile_references_share_the_visit_budget() {
     let d = decoded(&Spec { alpha: Some(&alpha), alpha_tile_repeats: 2, ..Spec::new(64, 64, &grey) });
     assert!(d.has_alpha);
     assert_eq!((d.data[10 * 4 + 3], d.data[42 * 4 + 3]), (40 * 257, 40 * 257));
-    // 70 × 70 references to that tile: each would be rebuilt and decoded, so it is refused first
+    // 70 × 70 references to that tile are over the visit budget
     let bytes = build(&Spec { alpha: Some(&alpha), alpha_tile_repeats: 70, ..Spec::new(32, 32, &grey) });
     for r in [probe(&bytes).map(|_| ()), decode(&bytes, &Options::default()).map(|_| ())] {
         assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("extent reads")), "{r:?}");
     }
 }
 
-/// A thumbnail grid naming one tile thousands of times is not a candidate (each reference would be
-/// rebuilt and decoded). The candidates share one visit budget, so a valid thumbnail listed before
-/// it still wins; a small repeat count is fine.
+#[test]
+fn a_repeated_tile_is_decoded_once() {
+    use std::sync::Mutex;
+    let decoded = Mutex::new(Vec::new());
+    let decode_one = |id: u32| {
+        decoded.lock().unwrap().push(id);
+        if id == 0 { Err(Error::Malformed("tile 0".into())) } else { Ok(id * 10) }
+    };
+    // Every repeat gets its own tile's picture, in the order of the cells.
+    assert_eq!(crate::each_once(&[7, 3, 7, 9, 3, 7], decode_one).unwrap(), [70, 30, 70, 90, 30, 70]);
+    let mut calls = std::mem::take(&mut *decoded.lock().unwrap());
+    calls.sort_unstable();
+    assert_eq!(calls, [3, 7, 9]);
+    assert_eq!(crate::each_once(&[0, 0, 0], decode_one), Err(Error::Malformed("tile 0".into())));
+    assert_eq!(*decoded.lock().unwrap(), [0]);
+}
+
+/// Where the `iloc` entry of item `id` starts: 16 bytes with its ID, method, data reference, extent
+/// count, offset and length.
+fn iloc_entry(bytes: &[u8], id: u16) -> usize {
+    // After the box's version, field sizes and item count.
+    let entries = bytes.windows(4).position(|w| w == b"iloc").expect("an iloc box") + 4 + 4 + 2 + 2;
+    let entry = entries + (usize::from(id) - 1) * 16;
+    assert_eq!(bytes[entry..entry + 2], id.to_be_bytes());
+    entry
+}
+
+/// Gives each of the `items` the file from the byte its ID counts to the end as its data.
+fn hold_the_whole_file(bytes: &mut [u8], items: std::ops::RangeInclusive<u16>) {
+    let len = bytes.len() as u32;
+    for id in items {
+        let entry = iloc_entry(bytes, id);
+        bytes[entry + 8..entry + 12].copy_from_slice(&u32::from(id).to_be_bytes());
+        bytes[entry + 12..entry + 16].copy_from_slice(&(len - u32::from(id)).to_be_bytes());
+    }
+}
+
+/// Tiles of their own that name one tile's bytes are that tile again: they are decoded once, and
+/// their bytes count once.
+#[test]
+fn alpha_tiles_may_share_one_stored_picture() {
+    let alpha = |x: u32, _: u32| x as u16;
+    let mut bytes = build(&Spec { alpha: Some(&alpha), ..Spec::new(256, 32, &grey) });
+    // Items 1 to 9 are the picture's tiles and its grid, 10 to 17 the alpha's tiles.
+    let share = |bytes: &mut [u8], stored: [u8; 8]| {
+        for id in 10..=17 {
+            let entry = iloc_entry(bytes, id);
+            bytes[entry + 8..entry + 16].copy_from_slice(&stored);
+        }
+    };
+    let entry = iloc_entry(&bytes, 10);
+    let first: [u8; 8] = bytes[entry + 8..entry + 16].try_into().unwrap();
+    share(&mut bytes, first);
+    let d = decode(&bytes, &Options::default()).unwrap();
+    let alpha_at = |x: usize| d.data[x * 4 + 3];
+    assert_eq!((alpha_at(5), alpha_at(32 + 5), alpha_at(7 * 32 + 5)), (5 * 257, 5 * 257, 5 * 257));
+    // The whole file, eight times.
+    let len = (bytes.len() as u32).to_be_bytes();
+    share(&mut bytes, [0, 0, 0, 0, len[0], len[1], len[2], len[3]]);
+    let ctx = heic_rs::context::Context::open(&bytes).unwrap();
+    let tiles: Vec<u32> = (10..=17).collect();
+    assert!(crate::check_coded_bytes(&ctx, &tiles).is_err());
+    let firsts = crate::first_with_coding(&ctx, &tiles).unwrap();
+    assert_eq!(firsts, [10; 8]);
+    assert!(crate::check_coded_bytes(&ctx, &firsts).is_ok());
+    // The picture's tiles have locations of their own.
+    assert_eq!(crate::first_with_coding(&ctx, &[2, 12, 1, 2]).unwrap(), [2, 12, 1, 2]);
+}
+
+/// An alpha image derived without data of its own (as `iden` is) is unsupported, not malformed.
+#[test]
+fn an_alpha_item_without_data_or_a_configuration_is_unsupported() {
+    let alpha = |x: u32, _: u32| (x * 4) as u16;
+    let mut bytes = build(&Spec { alpha: Some(&alpha), ..Spec::new(32, 32, &grey) });
+    assert!(decode(&bytes, &Options::default()).is_ok());
+    // Item 2 is the alpha: its location moves to an unused ID, and its `ipma` entry (properties 4,
+    // 3 and 5: `hvcC`, `ispe` and `auxC`) lists the `ispe` twice.
+    let entry = iloc_entry(&bytes, 2);
+    bytes[entry + 1] = 99;
+    let ipma = bytes.windows(6).position(|w| w == [0, 2, 3, 0x84, 3, 0x85]).expect("the alpha's ipma entry");
+    bytes[ipma + 3] = 0x83;
+    let r = decode(&bytes, &Options::default());
+    assert!(matches!(&r, Err(Error::Unsupported(_))), "{r:?}");
+}
+
+/// Distinct tiles may name the same bytes: an alpha grid whose tiles each hold the whole file is
+/// refused before any of them is decoded.
+#[test]
+fn alpha_tiles_together_hold_no_more_bytes_than_the_file() {
+    let alpha = |x: u32, _: u32| (x * 4) as u16;
+    let mut bytes = build(&Spec { alpha: Some(&alpha), ..Spec::new(64, 64, &grey) });
+    assert!(decode(&bytes, &Options::default()).is_ok());
+    // Items 1 to 5 are the picture's tiles and its grid, 6 to 9 the alpha's tiles.
+    hold_the_whole_file(&mut bytes, 6..=9);
+    let r = decode(&bytes, &Options::default());
+    assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("bytes of the file itself")), "{r:?}");
+}
+
+/// A thumbnail grid whose tiles hold more bytes than the file is passed over for a larger one.
+#[test]
+fn a_thumbnail_grid_over_the_files_bytes_is_not_a_candidate() {
+    let spec = Spec { thumbnail: Some(&grey), thumbnail_tile_repeats: 3, ..Spec::new(128, 128, &grey) };
+    let mut bytes = build(&spec);
+    let edge = |bytes: &[u8]| decode_thumbnail(bytes, 1, &Options::default()).map(|t| t.map(|t| t.width));
+    assert_eq!(edge(&bytes), Ok(Some(64)));
+    // Items 1 to 17 are the picture's tiles and its grid, 18 to 21 the 64 × 64 thumbnail's tiles.
+    hold_the_whole_file(&mut bytes, 18..=21);
+    assert_eq!(edge(&bytes), Ok(Some(96)));
+    // With no other thumbnail it is an error, not a file without thumbnails.
+    let mut bytes = build(&Spec { thumbnail_tile_repeats: 0, ..spec });
+    hold_the_whole_file(&mut bytes, 18..=21);
+    assert!(matches!(edge(&bytes), Err(Error::Limit(_))));
+}
+
+#[test]
+fn a_thumbnail_is_chosen_from_a_few_reads() {
+    use std::cell::RefCell;
+    let read = RefCell::new(Vec::new());
+    let choose = |candidates: &[(u32, u32)], good: &[u32]| {
+        read.borrow_mut().clear();
+        crate::smallest_readable(candidates.to_vec(), |id| {
+            read.borrow_mut().push(id);
+            good.contains(&id)
+        })
+    };
+    assert_eq!(choose(&[(300, 1), (200, 2), (100, 3), (200, 4)], &[1, 2, 4]), Some(2));
+    assert_eq!(*read.borrow(), [3, 2], "the smallest first, and no more than needed");
+    // Item 100 has edge 1, and so on: only the last is readable, and it is never reached.
+    let many: Vec<(u32, u32)> = (1..=100).map(|edge| (edge, 99 + edge)).rev().collect();
+    assert_eq!(choose(&many, &[199]), Some(100));
+    assert_eq!(read.borrow().len(), crate::MAX_THUMBNAIL_READS);
+    assert_eq!(choose(&[], &[]), None);
+}
+
+/// A thumbnail grid naming one tile thousands of times is not a candidate. The candidates share one
+/// visit budget, so a valid thumbnail listed before it still wins; a small repeat count is fine.
 #[test]
 fn a_thumbnail_grid_charges_every_tile_reference() {
     let ok = Spec { thumbnail_tile_repeats: 2, ..Spec::new(64, 64, &grey) };

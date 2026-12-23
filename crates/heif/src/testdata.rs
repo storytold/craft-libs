@@ -52,7 +52,7 @@ pub struct Spec<'a> {
     /// right eye) and a `grpl` box with a `ster` entity group naming the primary image (left) and it.
     pub stereo: bool,
     /// When nonzero, the alpha image is instead a grid of `n` × `n` references to one alpha tile
-    /// (a hostile file: the same stored picture rebuilt for every reference).
+    /// (a hostile file when `n` is large: a few bytes ask for thousands of cells).
     pub alpha_tile_repeats: u8,
     /// When nonzero, a thumbnail that is a grid of `n` × `n` references to one tile, written
     /// after any `thumbnail` item (a hostile file, as with `alpha_tile_repeats`).
