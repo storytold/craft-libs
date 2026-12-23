@@ -204,10 +204,12 @@ fn a_name_the_sheet_changed_in_part_is_completed() {
         &[("1/2.tar.gz", 2, "1:2.tar.zip", "1:2.zip")],
         // The field reads the name given, not the one the sheet shows.
         &[("backup.tar.gz", 2, "backup.tar.zip", "backup.zip"), ("backup.zip", 0, "backup.tar.gz", "backup.gz")],
+        // The field spells the letters another way than the sheet did.
+        &[("café.tar.gz", 2, "café.tar.zip", "café.zip"), ("cafe\u{301}.zip", 0, "café.tar.gz", "café.gz")],
         // The name has the first part of the extension already.
         &[("backup.tar", 1, "backup.tar.gz", "backup.tar.gz")],
     ] {
-        let mut passed = Passed::new(allowed(&all, &listed, 0), |name| name.replace(':', "/"), share_a_type);
+        let mut passed = Passed::new(allowed(&all, &listed, 0), |name| name.replace(':', "/").replace("e\u{301}", "é"), share_a_type);
         for &(field, at, returned, expected) in choices {
             passed.add(&choose(field, &all, &listed, at, &passed, |_, _| {}).expect("a position of the menu"));
             let completed = passed.completed(returned, returned, false, &all, &listed, at);
@@ -224,6 +226,7 @@ fn a_name_the_sheet_changed_in_part_is_completed() {
     };
     assert_eq!(after(&all, "notes.gz", false).as_deref(), Some("notes.tar.gz"));
     assert_eq!(after(&all, "notes.gz", true), None, "a file the panel asked about replacing");
+    assert_eq!(after(&all, "backup.gz", true).as_deref(), Some("backup.tar.gz"), "the name the choice gave");
     assert_eq!(after(&all, "notes.zip", false), None);
     let tgz_first = [all[0].clone(), Filter::new("Archive", &["tgz", "tar.gz"]), all[2].clone()];
     assert_eq!(after(&tgz_first, "notes.gz", false), None, "the choice gave `tgz`, so the user typed `gz`");
@@ -250,6 +253,10 @@ fn a_compound_extension_passes_through_another_name() {
         assert_eq!(choose(&left, 2, &passed).name, "backup.zip", "{left}");
         assert!(passed.stopped_half_way(&left, &left), "{left}");
     }
+    // A later choice shows the same passing name for `backup.tar`.
+    let given = choose("backup.tar", 0, &passed);
+    passed.add(&given);
+    assert_eq!(choose(&format!("backup.tar.{PASSING}"), 2, &passed).name, "backup.tar.zip");
     // The extension is added to a name that then reads as another type's.
     assert_eq!(choose("backup.tar", 0, &none_passed(&all)).passing, Some(format!("backup.tar.{PASSING}")));
 }

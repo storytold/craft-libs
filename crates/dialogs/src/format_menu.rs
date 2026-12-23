@@ -144,7 +144,9 @@ impl Passed {
     /// Keeps the names of a choice.
     pub(crate) fn add(&mut self, given: &Given) {
         let spelled = self.spelled;
-        let shown_ext = given.shown.strip_prefix(&given.bare).and_then(|rest| rest.strip_prefix('.')).unwrap_or(&given.ext);
+        // `shown` may have the letters of the choice before it, in another spelling than `bare`.
+        let mut parts = given.shown.match_indices('.').map(|(dot, _)| (&given.shown[..dot], &given.shown[dot + 1..]));
+        let shown_ext = parts.find(|(before, _)| spelled(before) == spelled(&given.bare)).map_or(given.ext.as_str(), |(_, ext)| ext);
         let (name, ext) = (given.name.clone(), given.ext.clone());
         self.last = Some(Last { name, ext, shown: given.shown.clone(), shown_ext: shown_ext.to_owned() });
         let passing = [&given.passing, &given.passing_shown].into_iter().flatten();
@@ -167,6 +169,7 @@ impl Passed {
     /// a name that stays.
     ///
     /// - What the sheet shows for the name the last choice gave (`backup.tar.zip`) becomes that name (`backup.zip`).
+    ///   That holds for a file that exists too: one picked in the panel reads the same, and the save flow leaves it alone.
     /// - The last part (`gz`) of an extension of the chosen type (`tar.gz`) becomes the whole, if the panel added it or no
     ///   type lists `gz` itself. It does too if the last choice gave the whole one, because the sheet shows the same for
     ///   it as for a `gz` the user types, but not for a file that exists, which the user may have picked in the panel.
@@ -214,7 +217,8 @@ impl Passed {
         let without_added = extension(name).filter(may_be_added).map(|ext| stem(name, &ext));
         [Some(name), without_added].into_iter().flatten().find_map(|name| {
             let spelled = (self.spelled)(name);
-            self.names.iter().find(|(passing, _)| *passing == spelled).map(|(_, bare)| bare.clone())
+            // Two choices may have shown the same passing name, for different names: the later one counts.
+            self.names.iter().rev().find(|(passing, _)| *passing == spelled).map(|(_, bare)| bare.clone())
         })
     }
 
