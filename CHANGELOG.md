@@ -13,6 +13,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the crossed-out eye. Without it the cell keeps its outlined box.
 - `ListRow::no_icon` takes the icon off a row, such as the glyph of the layer's kind.
 
+### craft-layers: more of the Layers panel is the app's choice
+
+Each is off, or as before, unless the app sets it.
+
+- `drag_scope`: a drag carries the selection, the grabbed row, or with the new `DragScope::Siblings` the selected rows of
+  the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well.
+- `drag_copies(false)`: Alt copies nothing.
+
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
 - A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.

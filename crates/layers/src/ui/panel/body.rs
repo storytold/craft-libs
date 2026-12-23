@@ -77,7 +77,8 @@ pub(super) fn show_body<T: LayerTree>(
 
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
     // neighbouring listed layers wherever their groups are.
-    let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
+    let reorder = ReorderRule::new().into_groups();
+    let reorder = if cx.drag_copies { reorder.copy_with(CopyKeys::Alt) } else { reorder };
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
@@ -87,6 +88,7 @@ pub(super) fn show_body<T: LayerTree>(
         .select_all(false)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
+        .drag_scope(cx.drag_scope)
         .rename(true)
         .rename_column(NAME)
         .rename_on_name_only(cx.rename_on == super::RenameOn::Name)
