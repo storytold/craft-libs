@@ -144,17 +144,23 @@ impl<'a> PageSpec<'a> {
         self
     }
 
-    /// Names the settings a custom page draws, so the search lists each one.
+    /// Names the settings a custom page draws, so the search lists each one. The search ignores them on any other page,
+    /// which draws only its rows.
     #[must_use]
     pub fn settings(mut self, settings: Vec<SettingSpec<'a>>) -> Self {
         self.settings = settings;
         self
     }
 
+    /// The settings a custom page draws itself; none for another page, which would not draw them.
+    pub(super) fn own_settings(&self) -> &[SettingSpec<'a>] {
+        if self.custom { &self.settings } else { &[] }
+    }
+
     /// The label of the setting `key`, of a row or of a custom page's own.
     pub(super) fn setting_label(&self, key: &str) -> Option<&'a str> {
         let row = self.groups.iter().flat_map(|group| &group.rows).find(|row| row.key == key).map(|row| row.label);
-        row.or_else(|| self.settings.iter().find(|setting| setting.key == key).map(|setting| setting.label))
+        row.or_else(|| self.own_settings().iter().find(|setting| setting.key == key).map(|setting| setting.label))
     }
 
     /// Whether the page has anything to show: a custom page, or a visible row.

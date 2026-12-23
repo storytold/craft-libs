@@ -220,6 +220,10 @@ impl<'a> PreferencesPage<'a> {
                 // Only a page beside its list draws the highlight. A kept pick would start it once the layout changes.
                 work.located = None;
             }
+            if layout != PreferencesLayout::Classic {
+                // Only the classic layout draws the results panel. A kept one would reopen once that layout returns.
+                work.results = None;
+            }
             let folder = env.folder();
             let mut out = BodyOut { now, ..BodyOut::default() };
             out.rows.describe = descriptions;

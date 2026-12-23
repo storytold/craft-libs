@@ -222,6 +222,23 @@ fn a_pick_the_cards_show_starts_no_highlight_in_a_later_layout() {
 }
 
 #[trial]
+fn the_panel_stays_closed_when_the_classic_layout_returns() {
+    for other in [PreferencesLayout::Paged, PreferencesLayout::Cards, PreferencesLayout::ClassicFooter] {
+        let layout = Rc::new(Cell::new(PreferencesLayout::Classic));
+        let (mut fixture, state, _) = window_in(layout.clone());
+        search(&mut fixture, "grid");
+        key(&mut fixture, Key::Enter);
+        assert!(panel(&fixture, "grid"));
+        layout.set(other);
+        fixture.idle(3);
+        layout.set(PreferencesLayout::Classic);
+        fixture.idle(3);
+        assert_eq!(state.borrow().search, "grid", "the text is still there");
+        assert!(!panel(&fixture, "grid"), "nobody opened the panel again");
+    }
+}
+
+#[trial]
 fn the_panel_opens_on_its_first_result_after_an_earlier_pick() {
     let (mut fixture, state, _) = results("grid");
     key(&mut fixture, Key::End);

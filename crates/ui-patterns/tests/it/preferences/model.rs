@@ -4,8 +4,8 @@ use craft_i18n::matcher::Matcher;
 use craft_i18n::{Folder, Word};
 use craft_theme::Rgba;
 use craft_ui::patterns::preferences::{
-    CustomSettings, PageInfo, PageSetting, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingsDocument, SettingsDraft,
-    StandardPage, list_pages, results, row_shown,
+    CustomSettings, PageInfo, PageSetting, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingSpec,
+    SettingsDocument, SettingsDraft, StandardPage, list_pages, results, row_shown,
 };
 use craft_ui::testing::{Fixture, trial};
 use serde::{Deserialize, Serialize};
@@ -366,6 +366,18 @@ fn search_words_find_a_custom_page_without_creating_rows() {
     assert_eq!(find("stiftdruck")[0].id, "export");
     assert_eq!(find("export")[0].id, "export");
     assert!(find("unrelated").is_empty());
+}
+
+/// A page that draws only its rows would not show such a setting, so the search does not offer it.
+#[trial]
+fn settings_named_on_a_page_that_is_not_custom_are_ignored() {
+    let matcher = Matcher::new(&Folder::new("en"), "outline");
+    let found = |page: PageSpec<'static>| {
+        let pages = [page.settings(vec![SettingSpec::new("outline", "Brush Outline", None)])];
+        (list_pages(&pages, &matcher).len(), results(&pages, &matcher, str::cmp).len())
+    };
+    assert_eq!(found(PageSpec::custom("cursors", "Cursors")), (1, 1));
+    assert_eq!(found(PageSpec::new("cursors", "Cursors", Vec::new())), (0, 0));
 }
 
 /// A custom page's settings reach the search translated, with the app's name filled in; another page's are ignored.
