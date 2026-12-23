@@ -828,18 +828,16 @@ impl<'a> TimelineRuler<'a> {
         }
     }
 
-    /// The keys: a frame (Shift: five) either way, or the start or the end.
+    /// The keys: a frame (Shift: five) either way, or the start or the end. The ruler keeps its axis (`ltr_axis`), so
+    /// Forward is Right Arrow, a later time, in either direction.
     fn step_keys(cx: &mut Cx<'_, Self>, axis: &TimeAxis) {
         let rate = axis.format.rate;
-        let rtl = cx.env.direction().is_rtl();
         while let Some((mv, mods)) = cx.intents().take_move() {
             let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
             let from = rate.frame_at(cx.value().copied().unwrap_or(Tick::ZERO));
             let to = match mv {
-                NavMove::Back | NavMove::Forward => {
-                    let later = (mv == NavMove::Forward) != rtl;
-                    Some(rate.tick_of(if later { from.saturating_add(frames) } else { from.saturating_sub(frames) }))
-                }
+                NavMove::Back => Some(rate.tick_of(from.saturating_sub(frames))),
+                NavMove::Forward => Some(rate.tick_of(from.saturating_add(frames))),
                 NavMove::Start => Some(Tick::ZERO),
                 NavMove::End => Some(axis.end),
                 _ => None,

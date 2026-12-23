@@ -676,7 +676,8 @@ pub struct SubNode {
     /// The whole key the node reports as its author id.
     pub(crate) key: Option<std::sync::Arc<str>>,
     /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
-    /// body is document content (`Collection::body_is_document`).
+    /// body is document content (`Collection::body_is_document`), or a member or a part's face
+    /// that declares `Props::ltr_axis`.
     pub(crate) ltr_axis: bool,
 }
 

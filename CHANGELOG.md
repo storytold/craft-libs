@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
+
+- The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
+  painted: along the control, clear of a label above or beside it. The end of a body under its label now scrolls into
+  view.
+- A body that scrolls along both axes scrolls until the end of its content is beside the bars. The last bar's width and
+  height of the content used to stay under them. The wheel, the thumbs, the scroll actions of assistive technology,
+  `BodyCx::reveal_widget` and `Scroll::anchored_end` all end there. Its content no longer paints under bars with their
+  own lanes or takes their presses. A drag held near an edge scrolls by its distance from the edge of the content that
+  shows, and one held over a bar scrolls on toward it.
+- A body with scroll strips that also scrolls along x (`Scroll::both().strips()`) shows its horizontal bar below them
+  when the body is tall enough for whole strips and the bar.
+- A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
+  whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
+  fits along an axis until the other bar takes its lane gets a bar there too.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
 - In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to
@@ -71,6 +87,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
   as before craft-libs#7965. An app that wants the button turns the setting on.
 
+### craft-timeline, craft-ui-widgets, craft-layers, craft-font-manager: widgets follow their own axis under a right-to-left interface
+
+- Right Arrow on a focused `TimelineRuler` steps the playhead to a later frame under a right-to-left interface too, and
+  Left Arrow to an earlier one. They were swapped, while the ruler itself runs left to right in both.
+- A `NumberField`, `Select` or `FontPicker` that declares `ltr_axis` reads a sideways wheel in that order.
+- The marks a `SplitButton`, `Disclosure`, `TextField`, `ListRow`, `FindingsSummary` or `FontPicker` draws, and the
+  controls inside a `SliderField`, `LinkedFields` or `BlendPair`, follow the widget's `ltr_axis` as its parts do. They
+  used to mirror with the interface, so a `FontPicker`'s warning icon stood away from the part its tooltip hangs on.
+- Under a right-to-left interface a long title of a `ListRow` with `heading` no longer runs under the row's detail.
+
 ### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
 
 - `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
@@ -90,6 +116,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-ui-contract: what a component with a left-to-right axis shows from its paint keeps that order
+
+- The children, labeled children, containers and faces that a component with `ltr_axis` shows from `paint` and
+  `paint_over`, or measures through `MeasureCx`, run left to right under a right-to-left interface, as its own parts
+  do. They used to mirror. Directional icons it draws with `PaintUi::draw` keep that order too. A layer opened from inside still follows the
+  interface.
+- A face or a member of a collection's run (`Collection::MEMBERS`) that declares `ltr_axis` itself keeps its order, and
+  the member's accessibility node, or the face's part's, reports it. The declaration used to have no effect there.
+- A horizontal scrub drag (`Component::scrub`) on a component with `ltr_axis` raises the value to the right under either
+  interface direction.
 
 ### craft-ui-contract: a collection or an edge pane with a left-to-right axis uses one direction
 
@@ -148,6 +185,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FaceIndex` finds the faces those name among a `craft-font-catalog` catalog's fonts. `ResolvedMembers::missing` lists
   the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
   scan.
+
+### craft-ui-canvas, craft-draw: the active artboard's name is semibold
+
+- `Pasteboard` draws the name of the active artboard in the semibold face and the other names in the regular one; the
+  colours stay. The name's click area and its cut follow the wider text, and so does the label area of
+  `ArtboardOverlay`, for every board of its selection.
 
 ### craft-font-catalog: reading parts of a cataloged font file
 
@@ -210,6 +253,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   faces.
 - `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
   the shape.
+
+### craft-layers: the filter bar's switch keeps its place for every type
+
+- `LayerFilterBar` with a `switch` gives a type's controls the room of Kind's five buttons, so the switch stands at the
+  same place whatever the type: the Name field and the Effect, Mode, Attribute and Color dropdowns are that wide, and
+  Selected, Artboard and Group leave the room empty. The Objects type and a bar without a switch are laid out as before.
 
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 

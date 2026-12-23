@@ -333,7 +333,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
             self.offset..self.offset + f64::from(view.height()),
         );
-        pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
+        // The track takes presses only while the bar shows: rows that fit keep their end edge.
+        if self.shows_bar(view) {
+            pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
+        }
     }
 
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {

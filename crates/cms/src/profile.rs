@@ -12,6 +12,8 @@ use crate::{CmsError, Intent};
 mod parse;
 
 pub(crate) use parse::Reader;
+#[cfg(test)]
+pub(crate) use parse::parse_lut;
 use parse::parse_profile;
 
 /// Profile/device class (header bytes 12..16).

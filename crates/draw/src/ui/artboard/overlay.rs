@@ -6,7 +6,7 @@ use crate::geometry::artboard::drawn_rect;
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
 use crate::ui::slice::{Run, handle_point, snapped_move, whole};
-use craft_behavior::geometry::SnapLine;
+use craft_behavior::geometry::{Directions, SnapLine, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
@@ -19,7 +19,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeColor, StrokeWidth, TextRun};
+use craft_ui::primitives::{PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx, TypeRole};
@@ -94,6 +94,32 @@ impl Outcome for ArtboardOverlayOutput {
     }
 }
 
+/// Shift during a label drag: holds the move to the horizontal or the vertical axis, whichever the pointer went further
+/// along. Only a Shift that goes down after the press counts; one held at the press does nothing until it is released.
+#[derive(Clone, Copy, Debug)]
+struct ShiftLock {
+    /// A Shift that goes down from now on locks.
+    armed: bool,
+    /// The last locked offset: its axis holds near the diagonal, as in the Move tool.
+    locked: Option<DocVec>,
+}
+
+impl ShiftLock {
+    /// The move of `rect` for the pointer's offset `by`, in whole pixels: locked while Shift is held, then snapped
+    /// through `snap` along the axes it is free on.
+    fn moved(&mut self, on_label: bool, rect: DocRect, by: DocVec, shift: bool, snap: &dyn Fn(Axis, f64) -> f64) -> DocVec {
+        self.armed |= on_label && !shift;
+        if !(self.armed && shift) {
+            self.locked = None;
+            return whole(snapped_move(rect, by, snap));
+        }
+        let locked = lock_direction(by, self.locked, Directions::Four);
+        self.locked = Some(locked);
+        let snapped = whole(snapped_move(rect, locked, snap));
+        DocVec::new(if locked.x == 0.0 { 0.0 } else { snapped.x }, if locked.y == 0.0 { 0.0 } else { snapped.y })
+    }
+}
+
 /// What a press took, kept from its press to its release.
 #[derive(Clone, Debug, Default)]
 enum Held {
@@ -102,7 +128,16 @@ enum Held {
     Hold,
     /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`, and one on a
     /// selected board's name label reports that board again. `by` is the move shown now.
-    Move { indices: Vec<usize>, copy: bool, narrow: Option<usize>, rect: DocRect, run: Run<DocVec>, start: Point, by: Option<DocVec> },
+    Move {
+        indices: Vec<usize>,
+        copy: bool,
+        narrow: Option<usize>,
+        rect: DocRect,
+        run: Run<DocVec>,
+        start: Point,
+        by: Option<DocVec>,
+        lock: ShiftLock,
+    },
     /// Board `index`, whose rect was `rect` at the press, resized by `handle`.
     Resize { index: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
     /// Shift-press inside board `toggle`: a new board when it drags, else the board toggles in the selection.
@@ -110,6 +145,13 @@ enum Held {
 }
 
 impl Held {
+    /// The press rests before it drags: with Shift up on a label, a Shift that goes down from now on locks the move.
+    fn rests(&mut self, on_label: bool, shift: bool) {
+        if let Self::Move { lock, .. } = self {
+            lock.armed |= on_label && !shift;
+        }
+    }
+
     fn began(&self) -> bool {
         match self {
             Held::Move { run, .. } => run.began(),
@@ -129,7 +171,8 @@ struct LabelPressed(Option<(usize, f64)>);
 /// - A press in a board selects it; a drag moves it with its contents in whole pixels (the canvas's snapping applies
 ///   to the boards' edges); a locked board selects and never moves. Under [`ArtboardRules::move_by_label`] a press on
 ///   a board's name label or on its [`content`](ArtboardItem::content) does the same, and a press inside a board off
-///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). The
+///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). Shift
+///   pressed during a drag of the label keeps the move on the horizontal or the vertical axis. The
 ///   second press of a double click on the label is left to the `Pasteboard`'s name beneath (its rename). A
 ///   click on a selected board's label reports `Select` as well, on its release (a locked board's on the press): an app
 ///   may show a board as selected for a layer inside it, and the click picks the board itself. The active board's eight
@@ -192,6 +235,12 @@ impl<'a> ArtboardOverlay<'a> {
     /// The boards; under `labels_only` none counts as selected.
     fn boards(&self) -> Boards<'a> {
         Boards { items: self.items, selected: if self.labels_only.is_some() { &[] } else { self.selected } }
+    }
+
+    /// Where each board's name shows ([`name_rect`]). Every selected board is taken as one the `Pasteboard` marks
+    /// active (its name semibold), also under `labels_only`, which only empties [`Self::boards`]'s selection.
+    fn name_rects(&self, cx: &PartsCx<'_, Self>, view: &craft_behavior::CanvasView) -> Vec<Option<Rect>> {
+        self.items.iter().enumerate().map(|(index, item)| name_rect(cx, view, item, self.selected.contains(&index))).collect()
     }
 
     /// What a press follows; under `labels_only` no Shift or double click has a meaning of its own.
@@ -260,16 +309,26 @@ impl<'a> ArtboardOverlay<'a> {
                         }
                         let rect = union(self.items, &indices);
                         let run = Run::new(mint(cx), label(&words.move_board), DocVec::ZERO);
-                        held = Held::Move { indices, copy: rules.alt_copies && mods.alt, narrow, rect, run, start: at, by: None };
+                        held = Held::Move {
+                            indices,
+                            copy: rules.alt_copies && mods.alt,
+                            narrow,
+                            rect,
+                            run,
+                            start: at,
+                            by: None,
+                            lock: ShiftLock { armed: part.key == LABEL && !mods.shift, locked: None },
+                        };
                     }
                 }
+                PressPhase::Held { .. } => held.rests(part.key == LABEL, press.mods.shift),
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                     // A drag is no click: the next press on the label starts no double click.
                     *cx.memory::<LabelPressed>() = LabelPressed::default();
                     let to = space.view.to_doc(pos);
                     match &mut held {
-                        Held::Move { indices, copy, rect, run, start, by: shown, .. } => {
-                            let by = whole(snapped_move(*rect, to - *start, &snapping(press.mods)));
+                        Held::Move { indices, copy, rect, run, start, by: shown, lock, .. } => {
+                            let by = lock.moved(part.key == LABEL, *rect, to - *start, press.mods.shift, &snapping(press.mods));
                             self.events.extend(run.follow(by).into_iter().map(|event| ArtboardEvent::Move {
                                 indices: indices.clone(),
                                 event,
@@ -290,9 +349,9 @@ impl<'a> ArtboardOverlay<'a> {
                     let to = space.view.to_doc(pos);
                     let mods = press.mods;
                     match std::mem::take(&mut held) {
-                        Held::Move { indices, copy, narrow, rect, run, start, .. } => {
+                        Held::Move { indices, copy, narrow, rect, run, start, mut lock, .. } => {
                             if run.began() {
-                                let by = whole(snapped_move(rect, to - start, &snapping(mods)));
+                                let by = lock.moved(part.key == LABEL, rect, to - start, mods.shift, &snapping(mods));
                                 self.events.extend(run.commit(by).into_iter().map(|event| ArtboardEvent::Move {
                                     indices: indices.clone(),
                                     event,
@@ -440,9 +499,10 @@ impl<'a> ArtboardOverlay<'a> {
 /// Where the `Pasteboard` shows board `item`'s name: a caption above the board's top-left corner on screen, as wide
 /// as the name (elided to the board's width); `None` while the board is narrower than the name's readable least, when
 /// the `Pasteboard` shows no name.
-fn name_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::CanvasView, item: &ArtboardItem) -> Option<Rect> {
+fn name_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::CanvasView, item: &ArtboardItem, active: bool) -> Option<Rect> {
     let rect = item.rect.abs();
-    let run = TextRun::new(&item.name).role(TypeRole::Caption).elide();
+    let name = Span::new(&item.name);
+    let run = TextRun::spans(vec![if active { name.strong() } else { name }]).role(TypeRole::Caption).elide();
     let quad = view.quad(rect);
     let width = quad.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max) - quad.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
     if item.name.is_empty() || width < cx.least(&run).width {
@@ -529,7 +589,7 @@ impl Component for ArtboardOverlay<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = space.view;
         if let Some(cursor) = &self.labels_only {
-            self.names = self.items.iter().map(|item| name_rect(cx, &view, item)).collect();
+            self.names = self.name_rects(cx, &view);
             for (index, item) in self.items.iter().enumerate() {
                 let Some(name) = self.names[index] else { continue };
                 cx.part(LABEL.at(index as u64), half_open(label_area(&view, item, name), None))
@@ -582,7 +642,7 @@ impl Component for ArtboardOverlay<'_> {
             let after_press = !held || frame.release.is_some();
             let again =
                 cx.recall::<LabelPressed>().0.filter(|&(_, time)| after_press && frame.time - time <= MULTI_CLICK_TIME).map(|(index, _)| index);
-            self.names = self.items.iter().map(|item| name_rect(cx, &view, item)).collect();
+            self.names = self.name_rects(cx, &view);
             for (index, item) in self.items.iter().enumerate() {
                 let area = match self.names[index] {
                     Some(name) => label_area(&view, item, name),
