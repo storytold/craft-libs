@@ -4,6 +4,7 @@
 pub(crate) mod stories;
 
 use super::model::{PageArrangement, PageSpec, PreferencesModel};
+use super::results;
 use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
@@ -72,7 +73,9 @@ impl PreferencesLayout {
 /// - **Pages and search.** The page lists the host's pages that match the search (the empty ones dimmed) and shows
 ///   the picked one, or the first listed when the search hides it. Up, Down and Enter in the search field go to the
 ///   page list. With [`PreferencesLayout::Classic`] a suggestion list opens under the field while it holds text: Up
-///   and Down move its highlight, and Enter or a click on a setting shows that setting's page and keeps the text. With [`PreferencesLayout::Cards`] every listed page shows as a card in one scrolling column instead,
+///   and Down move its highlight, and Enter or a click on a setting shows that setting's page and keeps the text. Its
+///   first row opens a panel of every match with its description; a pick there clears the text, shows the setting's
+///   page and highlights its row for about two seconds. With [`PreferencesLayout::Cards`] every listed page shows as a card in one scrolling column instead,
 ///   the search field shows how many settings match, and a picked page the column has not scrolled to is brought
 ///   into view once.
 /// - **Edits.** Each edit reaches [`PreferencesModel::set`] in the pass it lands in, and Reset Section reaches
@@ -146,6 +149,8 @@ struct BodyOut {
     custom_changed: bool,
     /// Escape reached the suggestion list.
     escaped: bool,
+    /// The row to highlight.
+    mark: Option<results::Mark>,
 }
 
 /// What one run of the page's body did: the state it read and the state it leaves, and what the rows asked for.
@@ -206,7 +211,9 @@ impl<'a> PreferencesPage<'a> {
                 work.search.clear();
                 work.error = None;
                 work.suggestions = SuggestionMemory::default();
+                work.results = None;
             }
+            results::expire(cx, &mut work);
             let folder = env.folder();
             let mut out = BodyOut::default();
             out.rows.describe = descriptions;
@@ -217,7 +224,7 @@ impl<'a> PreferencesPage<'a> {
                     let order = |a: &str, b: &str| collator.compare(a, b);
                     let order: Option<LabelOrder<'_>> = (layout == PreferencesLayout::Classic).then_some(&order);
                     let look = Look { words: &words, units: &units, layout, key };
-                    let snap = show_body(ui, &mut *host, &mut work, &look, search_slot, &mut out, |host, work| {
+                    let snap = show_body(ui, cx, &mut *host, &mut work, &look, search_slot, &mut out, |host, work| {
                         snapshot(host, &Matcher::new(&folder, work.search.trim()), &work.selected, order)
                     });
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
@@ -418,6 +425,7 @@ impl ItemSource<String> for Pages<'_> {}
 /// the page list and the keys the field passes on to them all follow the text the field holds now.
 fn show_body<H: PreferencesModel + ?Sized>(
     ui: &mut Ui,
+    cx: &BodyCx<'_>,
     host: &mut H,
     state: &mut PreferencesState,
     look: &Look<'_>,
@@ -443,9 +451,11 @@ fn show_body<H: PreferencesModel + ?Sized>(
         }
     });
     let snap = build(&*host, state);
+    out.mark = results::mark(ui, cx, &*host, state, snap.shown.as_ref().map(|page| page.id.as_str()), words);
     if let Some(field) = field.as_ref().filter(|_| classic) {
         state.suggestions.follow(&state.search);
         out.escaped |= show_suggestions(ui, field, suggestions_id, &snap, state, words);
+        results::show(ui, field, &*host, state, words);
     }
     let Some(page) = &snap.shown else {
         Notice::new(Tone::Info, words.no_matches.clone()).layout(NoticeLayout::Centred).show(ui);
@@ -518,7 +528,7 @@ fn suggesting(state: &PreferencesState) -> bool {
 
 /// A row of the suggestion list.
 enum Offer {
-    /// The first row: the typed text, to see every result.
+    /// The first row: the typed text, to open the results panel.
     SeeAll,
     /// A setting, by its place in the snapshot's suggestions.
     Setting(usize),
@@ -553,7 +563,8 @@ impl ItemSource<usize> for Offers<'_> {}
 /// the list opens, then the offered settings, or a no-results row. The field keeps the key focus, so typing goes on
 /// there, and drives the list: Up and Down move the highlight, which is the list's selected option. Enter or a click on a setting closes
 /// the list and shows the setting's page with its page-list row selected, keeping the typed text, and announces the
-/// page. Enter on the see-all or the no-results row changes nothing. Tab or a press outside closes the list; Escape,
+/// page. Enter or a click on the see-all row closes the list and opens the results panel ([`results::show`]); on the
+/// no-results row it changes nothing. Tab or a press outside closes the list; Escape,
 /// which the list takes as the top layer, is reported (`true`), so the window cancels as Escape in the field does.
 fn show_suggestions(
     ui: &mut Ui,
@@ -591,7 +602,7 @@ fn show_suggestions(
     let shown = PopupList::new(name.clone(), Bind::bound(&mut open))
         .opened_by(field)
         .overlay(|mut overlay| {
-            // A row closes the list only when it picks a setting.
+            // The no-results row does not close the list.
             overlay.dismiss.on_activate = false;
             overlay.most_width(wide)
         })
@@ -610,7 +621,12 @@ fn show_suggestions(
             }
         });
     state.suggestions.highlight = highlight;
-    if let Some(Offer::Setting(at)) = picked.and_then(|at| offers.get(at))
+    let picked = picked.and_then(|at| offers.get(at));
+    if let Some(Offer::SeeAll) = picked {
+        state.results = Some(typed);
+        open = false;
+    }
+    if let Some(Offer::Setting(at)) = picked
         && let Some((offered, page)) = snap.suggestions.get(*at)
     {
         state.selected.clone_from(&offered.page);
@@ -641,7 +657,11 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
             show_groups(ui, page.arrangement, page.groups.len(), |ui, at| {
                 let group = &page.groups[at];
                 let mut rows = |ui: &mut Ui| {
-                    show_columns(ui, at, &group.rows, |ui, row| show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows));
+                    show_columns(ui, at, &group.rows, |ui, row| {
+                        results::show_marked(ui, out.mark.as_ref(), row, |ui| {
+                            show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows);
+                        });
+                    });
                 };
                 match &group.title {
                     Some(title) if classic => {

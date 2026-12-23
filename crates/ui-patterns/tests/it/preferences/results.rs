@@ -1,0 +1,195 @@
+//! The classic window's results panel: the see-all row opens it with every match and its description, and a pick shows
+//! the setting's page with the search cleared and highlights the setting's row for a moment.
+
+use super::suggestions::{key, listing, search};
+use craft_ui::contract::{Bind, Role};
+use craft_ui::patterns::preferences::{
+    PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
+    SUGGESTIONS_MOST,
+};
+use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Rect, Shape, Ui};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The "grid" settings of the Guides page, more than the suggestion list offers.
+const GRIDS: [&str; 30] = [
+    "Grid 01", "Grid 02", "Grid 03", "Grid 04", "Grid 05", "Grid 06", "Grid 07", "Grid 08", "Grid 09", "Grid 10", "Grid 11", "Grid 12", "Grid 13",
+    "Grid 14", "Grid 15", "Grid 16", "Grid 17", "Grid 18", "Grid 19", "Grid 20", "Grid 21", "Grid 22", "Grid 23", "Grid 24", "Grid 25", "Grid 26",
+    "Grid 27", "Grid 28", "Grid 29", "Grid 30",
+];
+const DESCRIPTION: &str = "Points placed by vector tools land on whole pixels.";
+
+#[derive(Default)]
+struct Model {
+    edits: usize,
+    cancelled: bool,
+}
+
+impl PreferencesModel for Model {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let grids = GRIDS.iter().map(|label| RowSpec::new(label, label, RowKind::Bool(true))).collect();
+        vec![
+            PageSpec::new("general", "General", vec![RowSpec::new("tips", "Show Tips", RowKind::Bool(true))]),
+            PageSpec::new("tools", "Tools", vec![RowSpec::new("snap", "Snap to Pixel Grid", RowKind::Bool(true)).tooltip(DESCRIPTION)]),
+            PageSpec::new("guides", "Guides", grids),
+        ]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {
+        self.edits += 1;
+    }
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Model {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+}
+
+type Rig = (Fixture, Rc<RefCell<PreferencesState>>, Rc<RefCell<Model>>);
+
+/// A classic window on General.
+fn window() -> Rig {
+    let model = Rc::new(RefCell::new(Model::default()));
+    let state = Rc::new(RefCell::new(PreferencesState::default()));
+    state.borrow_mut().selected = "general".to_owned();
+    let (shown, bound) = (model.clone(), state.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = bound.borrow_mut();
+        let _ = PreferencesWindow::new(Bind::bound(&mut *state)).layout(PreferencesLayout::Classic).embedded().show(ui, &mut *shown.borrow_mut());
+    });
+    fixture.settle();
+    (fixture, state, model)
+}
+
+/// The window with the results panel open for `text`.
+fn results(text: &str) -> Rig {
+    let mut rig = window();
+    search(&mut rig.0, text);
+    key(&mut rig.0, Key::Enter);
+    rig
+}
+
+fn panel(fixture: &Fixture, text: &str) -> bool {
+    fixture.by_label(&format!("Results for \"{text}\"")).is_some()
+}
+
+/// Whether the next frame draws a box around the row of the setting `label` alone.
+fn highlighted(fixture: &mut Fixture, label: &str) -> bool {
+    fn around(shape: &Shape, row: Rect) -> bool {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().any(|shape| around(shape, row)),
+            Shape::Rect(drawn) => !drawn.stroke.is_empty() && drawn.rect.contains_rect(row) && drawn.rect.height() < 2.5 * row.height(),
+            _ => false,
+        }
+    }
+    let row = fixture.by_label(label).expect("the setting's row").rect;
+    fixture.frame_shapes().iter().any(|shape| around(shape, row))
+}
+
+#[trial]
+fn enter_on_the_see_all_row_lists_every_match_with_its_description() {
+    let (mut fixture, state, model) = results("grid");
+    assert!(panel(&fixture, "grid"), "the results panel shows");
+    assert!(!listing(&fixture), "the suggestion list closes");
+    assert_eq!(state.borrow().search, "grid", "the typed text stays");
+    // The panel scrolls: End reaches its last match, which lies far past the suggestion list's limit.
+    const { assert!(GRIDS.len() > SUGGESTIONS_MOST) };
+    key(&mut fixture, Key::End);
+    assert!(fixture.by_label("Snap to Pixel Grid").is_some(), "a match inside a label comes last");
+    assert!(fixture.texts().iter().any(|text| text.text.contains("vector tools")), "the setting's description shows under it");
+    assert_eq!(model.borrow().edits, 0);
+}
+
+#[trial]
+fn a_click_on_the_see_all_row_opens_the_panel_too() {
+    let (mut fixture, _, _) = window();
+    search(&mut fixture, "snap");
+    let row = fixture.by_label("snap - see all results").expect("the see-all row");
+    fixture.click(&row).settle();
+    assert!(panel(&fixture, "snap"));
+}
+
+#[trial]
+fn a_click_on_a_result_shows_its_page_and_highlights_its_row_for_a_moment() {
+    let (mut fixture, state, model) = results("snap");
+    // The page behind the panel shows the setting's own row under the same name.
+    let rows = fixture.by_role(Role::LIST_ITEM);
+    let row = rows.into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Snap to Pixel Grid")).expect("the result");
+    let _ = take_output(fixture.ctx());
+    fixture.click(&row);
+    let mut said = take_output(fixture.ctx()).announcements;
+    fixture.idle(3);
+    said.extend(take_output(fixture.ctx()).announcements);
+    assert_eq!(state.borrow().selected, "tools", "the setting's page shows");
+    assert_eq!(state.borrow().search, "", "the search clears");
+    assert!(!panel(&fixture, "snap"), "the panel closes");
+    assert_eq!(model.borrow().edits, 0, "no value changes");
+    let page = fixture.by_label("Tools").expect("the page-list row");
+    assert_eq!(fixture.tree().selected_of(page.node), Some(true), "the page's row in the page list is selected");
+    assert!(said.iter().any(|said| said.contains("Tools")), "the page change is announced: {said:?}");
+    assert!(highlighted(&mut fixture, "Snap to Pixel Grid"), "the setting's row is highlighted");
+    fixture.advance(1.0).idle(2);
+    assert!(highlighted(&mut fixture, "Snap to Pixel Grid"), "the highlight lasts");
+    fixture.advance(2.0).idle(2);
+    assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"), "and goes away by itself");
+}
+
+#[trial]
+fn the_keyboard_moves_through_the_results_and_picks_one() {
+    let (mut fixture, state, model) = results("grid");
+    key(&mut fixture, Key::ArrowDown);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert_eq!(state.borrow().selected, "guides", "Enter picks the result, not the window's OK");
+    assert_eq!(state.borrow().search, "");
+    assert!(highlighted(&mut fixture, "Grid 02"), "the second result, one Down from the first");
+    assert_eq!(model.borrow().edits, 0);
+}
+
+#[trial]
+fn escape_closes_the_panel_and_keeps_the_window() {
+    let (mut fixture, state, model) = results("grid");
+    key(&mut fixture, Key::Escape);
+    assert!(!panel(&fixture, "grid"), "Escape closes the panel");
+    assert!(!model.borrow().cancelled, "the window stays");
+    assert_eq!(state.borrow().search, "grid", "the typed text stays");
+    fixture.type_text("s").settle();
+    assert_eq!(state.borrow().search, "grids", "the focus is back in the search field");
+}
+
+#[trial]
+fn a_highlighted_row_out_of_view_scrolls_into_view() {
+    let (mut fixture, state, _) = window();
+    state.borrow_mut().pick_result("guides", "Grid 30");
+    fixture.idle(60);
+    let row = fixture.by_label("Grid 30").expect("the row");
+    assert!(fixture.visible(&row).is_some(), "the row is in view");
+    assert!(highlighted(&mut fixture, "Grid 30"));
+}
+
+#[trial]
+fn another_page_ends_the_highlight() {
+    let (mut fixture, state, _) = window();
+    state.borrow_mut().pick_result("tools", "snap");
+    fixture.idle(3);
+    assert!(highlighted(&mut fixture, "Snap to Pixel Grid"));
+    let page = fixture.by_label("General").expect("the page-list row");
+    fixture.click(&page).idle(3);
+    let page = fixture.by_label("Tools").expect("the page-list row");
+    fixture.click(&page).idle(3);
+    assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"), "coming back to the page highlights nothing");
+}

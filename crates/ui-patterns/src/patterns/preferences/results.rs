@@ -1,0 +1,182 @@
+//! The search's results panel in the classic layout, and the highlight of the setting picked from it.
+
+use super::model::PreferencesModel;
+use super::rows::ShownRow;
+use super::search;
+use super::window::PreferencesState;
+use super::words::PreferencesWords;
+use crate::contract::overlay::{OverlayFit, ViewportShare};
+use crate::contract::{ActivateOn, Animate as _, Bind, BodyCx, CollectionEvent, Lazy, LeadOnOpen, LeastWidth, Politeness, SelectMode};
+use crate::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce};
+use crate::display::{TargetMark, Text};
+use crate::list::{List, ListRow};
+use crate::popover::Popover;
+use crate::runtime::env::{Env, Label};
+use crate::style::TypeRole;
+use craft_behavior::{DisplayOrder, ItemSource};
+use craft_i18n::matcher::Matcher;
+use egui::{Rect, Response, Ui};
+
+/// How long the picked setting's row stays highlighted, in seconds.
+const HIGHLIGHT_SECONDS: f64 = 2.0;
+
+/// The most of the window the panel covers; more results scroll in it.
+const PANEL_SHARE: ViewportShare = ViewportShare::new(0.5, 0.6);
+
+/// The most lines of a description a result shows.
+const DESCRIPTION_LINES: u8 = 3;
+
+/// The setting picked from the results, whose row is highlighted.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Located {
+    page: String,
+    key: String,
+    /// When the highlight ends, in pass time; `None` until its page first shows.
+    until: Option<f64>,
+}
+
+impl Located {
+    pub(super) fn new(page: &str, key: &str) -> Self {
+        Located { page: page.to_owned(), key: key.to_owned(), until: None }
+    }
+}
+
+/// The row to highlight in this pass.
+pub(super) struct Mark {
+    key: String,
+    /// The first pass of the highlight: the row scrolls into view.
+    reveal: bool,
+}
+
+/// Ends a highlight whose time is over, and asks for the pass that ends a running one.
+pub(super) fn expire(cx: &BodyCx<'_>, state: &mut PreferencesState) {
+    let Some(until) = state.located.as_ref().and_then(|located| located.until) else { return };
+    if cx.now() >= until {
+        state.located = None;
+    } else {
+        cx.wake_at(until);
+    }
+}
+
+/// The row to highlight on the page `shown`, if any. The highlight starts, and the page change is announced, in the
+/// first pass that shows the setting's page; a search or another page ends it.
+pub(super) fn mark<H: PreferencesModel + ?Sized>(
+    ui: &Ui,
+    cx: &BodyCx<'_>,
+    host: &H,
+    state: &mut PreferencesState,
+    shown: Option<&str>,
+    words: &PreferencesWords,
+) -> Option<Mark> {
+    let located = state.located.as_mut()?;
+    if !state.search.trim().is_empty() || shown != Some(located.page.as_str()) {
+        state.located = None;
+        return None;
+    }
+    // A measuring run starts nothing.
+    let reveal = located.until.is_none() && !ui.is_sizing_pass();
+    if reveal {
+        let until = cx.now() + HIGHLIGHT_SECONDS;
+        located.until = Some(until);
+        cx.wake_at(until);
+        let pages = host.pages();
+        if let Some(page) = pages.iter().find(|page| page.id == located.page)
+            && let Some(row) = page.groups.iter().flat_map(|group| &group.rows).find(|row| row.key == located.key)
+        {
+            announce(ui.ctx(), words.page_shown.fill(&[("setting", row.label), ("page", page.title)]), Politeness::Polite);
+        }
+    }
+    Some(Mark { key: located.key.clone(), reveal })
+}
+
+/// Draws `row` through `draw`, with the highlight around all of it when `mark` names it.
+pub(super) fn show_marked(ui: &mut Ui, mark: Option<&Mark>, row: &ShownRow, draw: impl FnOnce(&mut Ui)) {
+    let Some(mark) = mark.filter(|mark| mark.key == row.key) else { return draw(ui) };
+    // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the row's top makes it glide there.
+    Lazy::new(("result", row.key.as_str()), 0.0).reveal(mark.reveal).mark(ui);
+    let top = ui.cursor().min.y;
+    draw(ui);
+    if ui.is_sizing_pass() || !ui.is_visible() {
+        return;
+    }
+    let bottom = ui.min_rect().bottom().max(top);
+    let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom).intersect(ui.clip_rect());
+    if rect.is_positive() {
+        let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+        TargetMark::new(to_global * rect).id_salt("result mark").show_mark(ui);
+    }
+}
+
+/// The results by their labels, keyed by position.
+struct Results<'a>(&'a [search::Suggestion]);
+
+impl DisplayOrder<usize> for Results<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(self.0[at].label.as_str()))
+    }
+}
+
+impl ItemSource<usize> for Results<'_> {}
+
+/// The results panel under the search field `field`, open for the text it was opened with: every matching setting with
+/// its description. The list takes the key focus; Up and Down move through it, and Enter or a click picks a setting
+/// ([`PreferencesState::pick_result`]). Escape or a press outside closes the panel alone, and Escape gives the focus
+/// back to the field. An edit of the text closes it.
+pub(super) fn show<H: PreferencesModel + ?Sized>(ui: &mut Ui, field: &Response, host: &H, state: &mut PreferencesState, words: &PreferencesWords) {
+    let typed = state.search.trim().to_owned();
+    if state.results.as_ref().is_some_and(|text| *text != typed) {
+        state.results = None;
+    }
+    if state.results.is_none() {
+        return;
+    }
+    let env = Env::of(ui);
+    let collator = env.collator();
+    let results = search::results(&host.pages(), &Matcher::new(&env.folder(), &typed), |a, b| collator.compare(a, b));
+    let title = Label::from(words.results_for.fill(&[("text", &typed)]));
+    let wide = LeastWidth::Points(field.rect.width().round().clamp(0.0, f32::from(u16::MAX)) as u16);
+    let mut open = true;
+    let mut picked = None;
+    Popover::new(title.clone(), Bind::bound(&mut open))
+        .collection_body()
+        .opened_by(field)
+        .overlay(|overlay| overlay.most_width(wide).fit(OverlayFit::ContentCapped(PANEL_SHARE)))
+        .header(|ui, _| {
+            Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
+        })
+        .show(ui, |ui, _| {
+            let list = List::<usize>::new(title.clone()).select(SelectMode::Single).activate(ActivateOn::Click).lead_on_open(LeadOnOpen::First);
+            let shown = list.show_items(ui, &Results(&results), &mut |at, _| {
+                let Some(result) = results.get(*at) else { return ListRow::new(Label::Empty) };
+                let row = ListRow::new(result.label.clone());
+                match &result.description {
+                    Some(text) => row.lines(text.clone()).line_limit(DESCRIPTION_LINES),
+                    None => row,
+                }
+            });
+            for event in shown.events {
+                if let CollectionEvent::Activate(at) = event {
+                    picked = Some(at);
+                }
+            }
+        });
+    if !open {
+        state.results = None;
+    }
+    if let Some(result) = picked.and_then(|at| results.get(at)) {
+        state.pick_result(&result.page, &result.key);
+        crate::runtime::frame::request_repaint(ui.ctx());
+    }
+}

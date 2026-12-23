@@ -70,12 +70,22 @@ pub struct Suggestion {
     pub key: String,
     /// The setting's label.
     pub label: String,
+    /// What the setting does: the row's description, else its hover text, else its help line.
+    pub description: Option<String>,
 }
 
 /// The settings the suggestion list offers for the matcher's query, at most [`SUGGESTIONS_MOST`]: the visible rows
 /// whose label matches. Labels that start with the query come first, sorted by `order`; the other matches follow in
 /// page order. An empty query offers none.
 pub fn suggestions(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &str) -> std::cmp::Ordering) -> Vec<Suggestion> {
+    let mut found = results(pages, matcher, order);
+    found.truncate(SUGGESTIONS_MOST);
+    found
+}
+
+/// Every setting the results panel lists for the matcher's query: the rows [`suggestions`] offers, in the same order,
+/// with no limit.
+pub fn results(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &str) -> std::cmp::Ordering) -> Vec<Suggestion> {
     if matcher.is_empty() {
         return Vec::new();
     }
@@ -84,12 +94,16 @@ pub fn suggestions(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&st
     for page in pages {
         for row in page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible && !row.label.is_empty()) {
             let Some(found) = matcher.score(row.label) else { continue };
-            let suggestion = Suggestion { page: page.id.to_owned(), key: row.key.to_owned(), label: row.label.to_owned() };
+            let suggestion = Suggestion {
+                page: page.id.to_owned(),
+                key: row.key.to_owned(),
+                label: row.label.to_owned(),
+                description: row.description.or(row.tooltip).or(row.help).map(str::to_owned),
+            };
             if matches!(found.rank, Rank::Whole | Rank::Prefix) { starts.push(suggestion) } else { inside.push(suggestion) }
         }
     }
     starts.sort_by(|a, b| order(&a.label, &b.label));
     starts.extend(inside);
-    starts.truncate(SUGGESTIONS_MOST);
     starts
 }
