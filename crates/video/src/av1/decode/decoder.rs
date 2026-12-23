@@ -503,6 +503,46 @@ fn picture_bytes(w: usize, h: usize, c: &crate::av1::decode::header::ColorConfig
     w.saturating_mul(h).saturating_add(chroma).saturating_mul(2)
 }
 
+/// One open bitstream unit: its header (5.3.2, 5.3.3) and payload.
+struct Obu<'a> {
+    obu_type: u32,
+    /// Whether the header names layers; without it both IDs are 0.
+    ext: bool,
+    temporal_id: u32,
+    spatial_id: u32,
+    payload: &'a [u8],
+    /// Bytes from the header's start to the payload's end.
+    len: usize,
+}
+
+impl<'a> Obu<'a> {
+    /// The unit that `data` starts with.
+    fn first(data: &'a [u8]) -> Result<Obu<'a>> {
+        let h = *data.first().ok_or(Error::Truncated)?;
+        if h & 0x80 != 0 {
+            return Err(Error::Invalid("obu_forbidden_bit"));
+        }
+        let ext = h & 4 != 0;
+        let mut p = 1;
+        let (mut temporal_id, mut spatial_id) = (0, 0);
+        if ext {
+            let e = *data.get(p).ok_or(Error::Truncated)?;
+            temporal_id = u32::from(e >> 5);
+            spatial_id = u32::from((e >> 3) & 3);
+            p += 1;
+        }
+        let len = if h & 2 != 0 {
+            let (size, n) = leb128(data.get(p..).ok_or(Error::Truncated)?)?;
+            p += n;
+            usize::try_from(size).ok().and_then(|size| p.checked_add(size)).ok_or(Error::Truncated)?
+        } else {
+            data.len()
+        };
+        let payload = data.get(p..len).ok_or(Error::Truncated)?;
+        Ok(Obu { obu_type: u32::from((h >> 3) & 0xf), ext, temporal_id, spatial_id, payload, len })
+    }
+}
+
 /// Add a shown picture to a chunk's outputs, refusing the chunk (and dropping everything it showed)
 /// before the list can grow past [`MAX_SHOWN_PER_CHUNK`] or its pictures past `budget` bytes.
 fn push_shown(out: &mut Vec<(Output, usize, u32)>, shown_bytes: &mut usize, budget: usize, item: (Output, usize, u32)) -> Result<()> {
@@ -671,8 +711,8 @@ impl Decoder {
     /// Decode a chunk of OBUs up to its first picture and return that picture, for a caller that
     /// wants a still: `None` when the chunk shows none. In a stream with an operating point (scalable
     /// layers), the picture is the highest spatial layer of the first temporal unit that shows one.
-    /// The OBUs after it are neither read nor checked, so call [`Decoder::reset`] before decoding
-    /// anything else. Pictures an earlier call left in the decoder are dropped.
+    /// An OBU cut short after a complete layer ends the chunk. The OBUs after the picture are neither
+    /// read nor checked, so call [`Decoder::reset`] before decoding anything else. Pictures an earlier call left in the decoder are dropped.
     pub fn decode_first(&mut self, data: &[u8]) -> Result<Option<Picture>> {
         self.out.clear();
         self.pts = 0;
@@ -791,31 +831,12 @@ impl Decoder {
             if shown_layer.is_some_and(|layer| layer >= self.highest_layer()) {
                 return Ok(());
             }
-            let h = data[pos];
-            if h & 0x80 != 0 {
-                return Err(Error::Invalid("obu_forbidden_bit"));
-            }
-            let obu_type = ((h >> 3) & 0xf) as u32;
-            let ext = h & 4 != 0;
-            let has_size = h & 2 != 0;
-            let mut p = pos + 1;
-            let (mut temporal_id, mut spatial_id) = (0, 0);
-            if ext {
-                let e = *data.get(p).ok_or(Error::Truncated)?;
-                temporal_id = (e >> 5) as u32;
-                spatial_id = ((e >> 3) & 3) as u32;
-                p += 1;
-            }
-            let size = if has_size {
-                let (v, n) = leb128(data.get(p..).ok_or(Error::Truncated)?)?;
-                p += n;
-                usize::try_from(v).map_err(|_| Error::Truncated)?
-            } else {
-                data.len().checked_sub(p).ok_or(Error::Truncated)?
+            let Obu { obu_type, ext, temporal_id, spatial_id, payload, len } = match Obu::first(&data[pos..]) {
+                // An OBU cut short takes nothing from a picture that is complete.
+                Err(Error::Truncated) if shown_layer.is_some() => return Ok(()),
+                obu => obu?,
             };
-            let end = p.checked_add(size).filter(|&e| e <= data.len()).ok_or(Error::Truncated)?;
-            let payload = &data[p..end];
-            pos = end;
+            pos += len;
             if obu_type != OBU_SEQUENCE_HEADER_T
                 && obu_type != OBU_TEMPORAL_DELIMITER_T
                 && ext
@@ -2051,6 +2072,10 @@ mod tests {
         // A temporal unit without its layer 1, with and without a delimiter after it.
         assert_eq!(frames(0x301, &[layer(0), delimiter, layer(1)]), 1);
         assert_eq!(frames(0x301, &[layer(0), layer(0), layer(1)]), 1);
+        // An OBU cut short ends the chunk: a frame, a delimiter and a sequence header.
+        for cut in [&layer(0)[..1], &layer(0)[..3], &[0x12], &[0x0a, 0x0a, 0x00]] {
+            assert_eq!(frames(0x301, &[layer(0), cut.to_vec()]), 1, "{cut:?}");
+        }
         // A sequence header after the picture is not read: a truncated one is no error.
         assert_eq!(frames(0x301, &[layer(0), vec![0x0a, 0x00], layer(1)]), 2);
     }

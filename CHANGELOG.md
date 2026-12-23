@@ -1333,8 +1333,9 @@ Breaking (migrate as shown):
   eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). The coded data of an AVIF
   grid's distinct tiles may add up to four times the file.
 - The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
-  image's already could. `decode_thumbnail` passes over a thumbnail whose data can't be read when the file has a larger
-  one.
+  image's already could. So may the `hvcC` configurations of the distinct tiles of any HEIF grid, not counting 4096
+  bytes of each tile's. `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest
+  that are large enough.
 
 ### craft-ui-contract: UTF-16 text insertion budgets
 

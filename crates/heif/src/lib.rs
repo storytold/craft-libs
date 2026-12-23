@@ -309,9 +309,9 @@ pub fn decode(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
 #[cfg(feature = "decode")]
 /// Decodes the smallest thumbnail image the file carries whose long edge is at least
 /// `min_edge`, if any (iPhones store one of about 320 × 240). One whose coded data can't be read is
-/// passed over for a larger one, and is an error when there is no other. Transforms are applied as for the
-/// primary image; the metadata (and, when the thumbnail has no profile of its own, the ICC
-/// profile) are the primary image's.
+/// passed over for a larger one; when that is so for the eight smallest, the smallest one's error is
+/// returned. Transforms are applied as for the primary image; the metadata (and, when the thumbnail
+/// has no profile of its own, the ICC profile) are the primary image's.
 pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Result<Option<Decoded>, Error> {
     guarded(|| {
         census::cap(bytes)?;
@@ -321,14 +321,18 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
         let mut candidates: Vec<(u32, u32)> = Vec::new();
         let mut listed = std::collections::HashSet::new();
         // A thumbnail whose own reconstruction would cost too much is not a candidate; the visits
-        // of all the candidates share one budget.
+        // of all the candidates share one budget, and so do their configurations.
+        let mut configs = Configurations::within(&ctx);
         let mut candidate_visits = 0_usize;
         for r in ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)) {
+            if configs.is_over() {
+                break;
+            }
             if item_visits(&ctx, r.from, 0, &mut candidate_visits).is_err() {
                 continue;
             }
             let Ok(p) = ctx.props(r.from) else { continue };
-            if check_item_parameter_sets(&p).is_err() {
+            if configs.of_item(&p).is_err() {
                 continue;
             }
             // A grid whose tile would fail the same check must not win and then fail in
@@ -344,7 +348,7 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
                 let mut checked = std::collections::HashSet::new();
                 let tiles_ok = tiles.iter().all(|&t| {
                     item_visits(&ctx, t, 0, &mut candidate_visits).is_ok()
-                        && (!checked.insert(t) || ctx.props(t).is_ok_and(|tp| check_item_parameter_sets(&tp).is_ok()))
+                        && (!checked.insert(t) || ctx.props(t).is_ok_and(|tp| configs.of_item(&tp).is_ok()))
                 });
                 if !tiles_ok {
                     continue;
@@ -563,29 +567,87 @@ fn check_item_parameter_sets(p: &ItemProps<'_>) -> Result<(), Error> {
 #[cfg(feature = "decode")]
 /// What a coded item's picture is decoded from: items with equal codings hold the same picture.
 #[derive(PartialEq, Eq, Hash)]
-struct Coding<'a> {
+struct Coding {
     /// The construction method's number, and what it adds to every offset.
     method: u8,
     base: u64,
     /// Index, offset and length of each run of bytes.
     extents: Vec<(u64, u64, u64)>,
-    /// The `hvcC`'s NAL length size and parameter sets.
-    config: Option<(u8, Vec<&'a [u8]>)>,
+    /// The number [`Configurations`] gives the `hvcC`.
+    config: Option<usize>,
+}
+
+#[cfg(feature = "decode")]
+/// Bytes of an item's `hvcC` that don't count against the file's size ([`Configurations::of_item`]):
+/// tiles share one, and a real one holds a few hundred bytes.
+const CONFIG_ALLOWANCE: usize = 4096;
+
+#[cfg(feature = "decode")]
+/// Numbers `hvcC` configurations (NAL length size and parameter sets): equal ones get one number.
+#[derive(Default)]
+struct Configurations<'a> {
+    /// By the address and length of each set, so that an `hvcC` many items share is checked and its
+    /// bytes hashed once.
+    of_place: std::collections::HashMap<(u8, Vec<(usize, usize)>), usize>,
+    of_content: std::collections::HashMap<(u8, Vec<&'a [u8]>), usize>,
+    /// What the items' `hvcC`s hold so far over [`CONFIG_ALLOWANCE`] each, and the most they may.
+    bytes: usize,
+    limit: usize,
+}
+
+#[cfg(feature = "decode")]
+impl<'a> Configurations<'a> {
+    /// For items that together may hold no more configuration bytes than the file `ctx` reads.
+    fn within(ctx: &Context<'_>) -> Configurations<'a> {
+        Configurations { limit: ctx.file.len(), ..Configurations::default() }
+    }
+
+    /// The number of the item's `hvcC`, if it has one, refused as [`check_parameter_sets`] does.
+    /// heic-rs reads all of it again for every item, so each item's counts against the limit.
+    fn of_item(&mut self, p: &ItemProps<'a>) -> Result<Option<usize>, Error> {
+        let Some(h) = &p.hvcc else { return Ok(None) };
+        // Each NAL unit has a length of two bytes.
+        let len: usize = h.arrays.iter().flat_map(|a| &a.nals).map(|n| n.len() + 2).sum();
+        self.bytes = self.bytes.saturating_add(len.saturating_sub(CONFIG_ALLOWANCE));
+        if self.is_over() {
+            return Err(Error::Limit(format!("the coded pictures' configurations hold over the {} bytes of the file itself", self.limit)));
+        }
+        self.number(h.length_size, h.parameter_sets()).map(Some)
+    }
+
+    fn is_over(&self) -> bool {
+        self.bytes > self.limit
+    }
+
+    fn number(&mut self, length_size: u8, sets: Vec<&'a [u8]>) -> Result<usize, Error> {
+        let place = (length_size, sets.iter().map(|s| (s.as_ptr().addr(), s.len())).collect());
+        if let Some(&n) = self.of_place.get(&place) {
+            return Ok(n);
+        }
+        check_parameter_sets(&sets)?;
+        let next = self.of_content.len();
+        let n = *self.of_content.entry((length_size, sets)).or_insert(next);
+        self.of_place.insert(place, n);
+        Ok(n)
+    }
 }
 
 #[cfg(feature = "decode")]
 /// `ids` with every item replaced by the first one that has the same [`Coding`]: writers may store a
-/// repeated tile once and give each cell of the grid an item of its own.
+/// repeated tile once and give each cell of the grid an item of its own. Refuses items whose
+/// configurations together are over the limit of [`Configurations::within`].
 fn first_with_coding(ctx: &Context<'_>, ids: &[u32]) -> Result<Vec<u32>, Error> {
     use heic_rs::meta::iloc::Construction;
     let mut of_item: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
-    let mut of_coding: std::collections::HashMap<Coding<'_>, u32> = std::collections::HashMap::new();
+    let mut of_coding: std::collections::HashMap<Coding, u32> = std::collections::HashMap::new();
+    let mut configs = Configurations::within(ctx);
     let mut firsts = Vec::with_capacity(ids.len());
     for &id in ids {
         if let Some(&first) = of_item.get(&id) {
             firsts.push(first);
             continue;
         }
+        let config = configs.of_item(&ctx.props(id).map_err(err)?)?;
         let first = match ctx.meta.location(id) {
             Some(loc) => {
                 let coding = Coding {
@@ -596,7 +658,7 @@ fn first_with_coding(ctx: &Context<'_>, ids: &[u32]) -> Result<Vec<u32>, Error> 
                     },
                     base: loc.base_offset,
                     extents: loc.extents.iter().map(|e| (e.index, e.offset, e.length)).collect(),
-                    config: ctx.props(id).map_err(err)?.hvcc.map(|h| (h.length_size, h.parameter_sets())),
+                    config,
                 };
                 *of_coding.entry(coding).or_insert(id)
             }

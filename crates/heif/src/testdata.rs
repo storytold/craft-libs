@@ -57,6 +57,8 @@ pub struct Spec<'a> {
     /// When nonzero, a thumbnail that is a grid of `n` × `n` references to one tile, written
     /// after any `thumbnail` item (a hostile file, as with `alpha_tile_repeats`).
     pub thumbnail_tile_repeats: u8,
+    /// When nonzero, an SEI NAL unit of this many bytes in every `hvcC`, which the decoder skips.
+    pub hvcc_padding: u16,
 }
 
 impl<'a> Spec<'a> {
@@ -74,6 +76,7 @@ impl<'a> Spec<'a> {
             stereo: false,
             alpha_tile_repeats: 0,
             thumbnail_tile_repeats: 0,
+            hvcc_padding: 0,
         }
     }
 }
@@ -403,6 +406,8 @@ struct File {
     refs: Vec<(&'static [u8; 4], u16, Vec<u16>)>,
     /// Entity groups for `grpl`: type, group id, entity ids.
     groups: Vec<(&'static [u8; 4], u32, Vec<u32>)>,
+    /// [`Spec::hvcc_padding`].
+    hvcc_padding: u16,
 }
 
 impl File {
@@ -430,7 +435,14 @@ impl File {
         let mut tiles = Vec::new();
         for r in 0..rows {
             for c in 0..cols {
-                let coded = picture(bit_depth, mono, &|x, y| sample((c * TILE + x).min(w - 1), (r * TILE + y).min(h - 1)));
+                let mut coded = picture(bit_depth, mono, &|x, y| sample((c * TILE + x).min(w - 1), (r * TILE + y).min(h - 1)));
+                if self.hvcc_padding > 0 {
+                    // One more array, after the count at byte 22: a prefix SEI (type 39).
+                    let padding =
+                        [&[0xa7, 0, 1][..], &self.hvcc_padding.to_be_bytes(), &[0x4e, 1], &vec![0; usize::from(self.hvcc_padding) - 2]].concat();
+                    coded.hvcc[22] += 1;
+                    coded.hvcc.splice(23..23, padding);
+                }
                 let hv = *hvcc_prop.get_or_insert_with(|| self.prop(bx(b"hvcC", &coded.hvcc)));
                 tiles.push(self.add(b"hvc1", coded.data, vec![(hv, true), (tile_ispe, false)]));
             }
@@ -518,7 +530,7 @@ impl File {
 
 /// Writes the HEIF file `spec` describes.
 pub fn build(spec: &Spec<'_>) -> Vec<u8> {
-    let mut f = File::default();
+    let mut f = File { hvcc_padding: spec.hvcc_padding, ..File::default() };
     let primary = f.image(spec.width, spec.height, spec.bit_depth, false, spec.sample);
     let mut assoc = Vec::new();
     for p in &spec.props {

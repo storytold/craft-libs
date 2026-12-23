@@ -225,6 +225,39 @@ fn alpha_tiles_may_share_one_stored_picture() {
     assert_eq!(crate::first_with_coding(&ctx, &[2, 12, 1, 2]).unwrap(), [2, 12, 1, 2]);
 }
 
+/// A configuration with too many parameter sets is refused before it is kept or compared, and one
+/// that several tiles share is compared once.
+#[test]
+fn equal_configurations_get_one_number() {
+    let bytes = [0x40, 1, 2, 0x40, 1, 2, 0x40, 1, 3];
+    let mut configs = crate::Configurations::default();
+    let mut number = |size, at: usize| configs.number(size, vec![&bytes[at..at + 3]]);
+    assert_eq!((number(4, 0), number(4, 0)), (Ok(0), Ok(0)));
+    assert_eq!(number(4, 3), Ok(0), "the same sets stored again");
+    assert_eq!((number(4, 6), number(2, 0)), (Ok(1), Ok(2)));
+    assert_eq!((configs.of_place.len(), configs.of_content.len()), (4, 3));
+    let r = configs.number(4, vec![&bytes[..0]; crate::MAX_PARAMETER_SETS + 1]);
+    assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("parameter sets")), "{r:?}");
+    assert_eq!((configs.of_place.len(), configs.of_content.len()), (4, 3));
+}
+
+/// The `hvcC` is read again for every tile: a large one that several tiles share counts for each of
+/// them, whatever NAL units it holds.
+#[test]
+fn configurations_read_for_every_tile_are_held_to_the_files_size() {
+    let decode = |width, hvcc_padding| decode(&build(&Spec { hvcc_padding, ..Spec::new(width, 32, &grey) }), &Options::default());
+    assert!(decode(256, 4000).is_ok(), "eight tiles within the allowance");
+    assert!(decode(32, 60_000).is_ok(), "one picture");
+    let r = decode(256, 60_000).map(|_| ());
+    assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("configurations hold")), "{r:?}");
+    // A thumbnail of four such tiles is not a candidate.
+    let thumbnail = |hvcc_padding| {
+        let bytes = build(&Spec { thumbnail: Some(&grey), hvcc_padding, ..Spec::new(256, 64, &grey) });
+        decode_thumbnail(&bytes, 1, &Options::default()).map(|t| t.map(|t| t.width))
+    };
+    assert_eq!((thumbnail(0), thumbnail(60_000)), (Ok(Some(128)), Ok(None)));
+}
+
 /// An alpha image derived without data of its own (as `iden` is) is unsupported, not malformed.
 #[test]
 fn an_alpha_item_without_data_or_a_configuration_is_unsupported() {

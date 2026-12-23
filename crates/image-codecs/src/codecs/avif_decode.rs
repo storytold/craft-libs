@@ -64,7 +64,7 @@ const FRAME_FLOOR: u64 = 1 << 24;
 /// are decoded once and count once, so the data of a real grid adds up to less than the file.
 const CODED_BUDGET: usize = 4;
 /// Bytes of a tile's AV1 configuration that don't count for [`CODED_BUDGET`]: tiles share one, which
-/// is read for each of them. A real one holds a sequence header and perhaps a few metadata OBUs.
+/// is read for each of them. Only its sequence header is, which takes a few dozen bytes at most.
 const CONFIG_ALLOWANCE: usize = 4096;
 /// The `auxC` types of an alpha plane (AVIF and the older HEVC-in-HEIF spelling).
 const ALPHA_URNS: [&[u8]; 2] = [b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha", b"urn:mpeg:hevc:2015:auxid:1"];
@@ -632,9 +632,10 @@ impl<'c> Stills<'c> {
         Stills { c, limits, dec, configs: HashMap::new(), same_config: HashMap::new() }
     }
 
-    /// The AV1 configuration of the `av1C` at `at` (empty for any other property).
+    /// The AV1 configuration that the decoder is given of the `av1C` at `at`: its sequence header
+    /// (empty for any other property).
     fn config(&self, at: usize) -> &'c [u8] {
-        if let Some(Prop::Av1c(o)) = self.c.props.get(at) { o } else { &[] }
+        if let Some(Prop::Av1c(o)) = self.c.props.get(at) { sequence_header(o) } else { &[] }
     }
 
     /// The coding of the `av01` item `id`, refusing a declared size over the limits.
@@ -675,10 +676,8 @@ impl<'c> Stills<'c> {
             dec.reset();
             // The sequence header normally travels in the item too; the av1C copy covers files
             // where it doesn't.
-            match dec.decode_first(config)? {
-                Some(p) => Ok(Some(p)),
-                None => dec.decode_first(&data),
-            }
+            dec.decode_first(config)?;
+            dec.decode_first(&data)
         }))
         .map_err(|_| bad("the AV1 decoder failed on this file"))?;
         if self.dec.frame_budget().is_none() {
@@ -688,6 +687,24 @@ impl<'c> Stills<'c> {
         self.limits.check(p.width, p.height, ChannelLayout::Rgb, SampleType::U16)?;
         picture(p)
     }
+}
+
+/// The sequence header OBU that `obus` starts with, or nothing. An `av1C` has its sequence header
+/// first, with a size field; a picture coded after it isn't the item's.
+fn sequence_header(obus: &[u8]) -> &[u8] {
+    // Type 1 with a size; the extension flag and the reserved bit may be set.
+    let Some(&h) = obus.first().filter(|&&h| h & !5 == 0x0a) else { return &[] };
+    let digits = 1 + usize::from(h & 4 != 0);
+    let mut size = 0u64;
+    // The size in base 128, low digits first, padded to eight at most.
+    for (i, &b) in obus.iter().skip(digits).take(8).enumerate() {
+        size |= u64::from(b & 0x7f) << (7 * i);
+        if b & 0x80 == 0 {
+            let end = usize::try_from(size).ok().and_then(|size| size.checked_add(digits + i + 1));
+            return end.and_then(|end| obus.get(..end)).unwrap_or(&[]);
+        }
+    }
+    &[]
 }
 
 /// The decoder's picture with its planes checked against its size.
@@ -908,7 +925,8 @@ fn render(
 ) -> Result<(u8, Cicp)> {
     let (c, limits) = (stills.c, stills.limits);
     // A grid's first tile gets the canvas's budget until its size is known.
-    stills.dec.set_frame_budget(frame_budget(canvas.w, canvas.h, 1));
+    let mut budget = frame_budget(canvas.w, canvas.h, 1);
+    stills.dec.set_frame_budget(budget);
     if c.item_type(id) != Some(*b"grid") {
         let p = stills.decode(id)?;
         if (p.w, p.h) != (canvas.w, canvas.h) {
@@ -927,9 +945,11 @@ fn render(
     let first = *tiles.first().ok_or_else(|| bad("grid without tiles"))?;
     if let Some((tw, th)) = c.ispe(first) {
         check_grid_pixels(cols, rows, tw as usize, th as usize, canvas, limits)?;
-        stills.dec.set_frame_budget(frame_budget(tw as usize, th as usize, 1));
+        budget = frame_budget(tw as usize, th as usize, 1);
+        stills.dec.set_frame_budget(budget);
     }
     let first = stills.decode(first)?;
+    let spent = budget.saturating_sub(stills.dec.frame_budget().unwrap_or(0));
     let (tw, th, bits, cicp) = (first.w, first.h, first.bits, first.cicp);
     // The declared size may be missing or differ from the picture's.
     check_grid_pixels(cols, rows, tw, th, canvas, limits)?;
@@ -939,7 +959,7 @@ fn render(
     // The first tile always reaches the canvas, so the first group is its picture's.
     let mut decoded = Some(first);
     let pictures = cells(stills, &tiles, cols, (tw, th), canvas)?;
-    stills.dec.set_frame_budget(frame_budget(tw, th, pictures.len()));
+    stills.dec.set_frame_budget(frame_budget(tw, th, pictures.len()).saturating_sub(spent));
     for picture in pictures {
         let p = match decoded.take() {
             Some(p) => p,
@@ -1359,11 +1379,9 @@ mod tests {
         let (w, h) = item_size(c, c.primary)?;
         let mut canvas = Canvas::new(w, h, ChannelLayout::Rgb, &limits)?;
         render(&mut stills, c.primary, &mut canvas, &mut |cv, p, x, y| cv.put_colour(p, p.cicp, x, y))?;
-        // Each of these small frames counts as 64 × 64 samples. A grid's budget starts again after
-        // its first tile.
+        // Each of these small frames counts as 64 × 64 samples.
         let left = stills.dec.frame_budget().unwrap();
-        let first = u64::from(c.item_type(c.primary) == Some(*b"grid"));
-        Ok((canvas, first + (FRAME_FLOOR * FRAMES_PER_PICTURE - left) / (64 * 64)))
+        Ok((canvas, (FRAME_FLOOR * FRAMES_PER_PICTURE - left) / (64 * 64)))
     }
 
     #[test]
@@ -1394,7 +1412,9 @@ mod tests {
         };
         assert_eq!(frames(&with(&av1c), false), 2, "each item once, however many cells list it");
         assert_eq!(frames(&with(&av1c), true), 1, "two items with the same bytes and configuration");
-        assert_eq!(frames(&with(&bx(b"av1C", &[0x81, 0, 0, 0])), true), 2, "the same bytes under another configuration");
+        // The fixture's configuration is empty; the other one is its sequence header.
+        let other = bx(b"av1C", &[&[0x81, 0, 0, 0][..], sequence_header(&av1)].concat());
+        assert_eq!(frames(&with(&other), true), 2, "the same bytes under another configuration");
     }
 
     #[test]
@@ -1411,18 +1431,44 @@ mod tests {
 
     #[test]
     fn feature_config_a_tile_does_not_inherit_the_previous_tiles_sequence_header() {
-        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
-        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg].concat());
+        let (av1, _) = av1_of(QUAD_GBR_LOSSLESS);
         let grid = [0u8, 0, 0, 1, 0, 66, 0, 17];
         // The second tile's data starts at its frame: the sequence header is only in the `av1C`.
-        assert_eq!(av1[0], 0x0a, "a sequence header OBU with a size");
-        let frame = &av1[2 + usize::from(av1[1])..];
+        let header = sequence_header(&av1);
+        let frame = &av1[header.len()..];
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], header].concat());
         let with = |props: &[u8]| {
             let items: [TestItem; 3] = [(1, b"grid", &grid, &[]), (2, b"av01", &av1, &[1, 2]), (3, b"av01", frame, props)];
             build(&items, &[ispe(33, 17), av1c.clone()], &[(b"dimg", 1, &[2, 3])])
         };
         assert!(crate::decode(&with(&[1, 2])).is_ok());
         assert!(matches!(crate::decode(&with(&[1])), Err(CodecError::Malformed { .. })));
+    }
+
+    #[test]
+    fn feature_config_a_picture_in_the_configuration_is_not_the_items() {
+        let (av1, _) = av1_of(QUAD_GBR_LOSSLESS);
+        let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &av1].concat());
+        let file = |data: &[u8]| build(&[(1, b"av01", data, &[1, 2])], &[ispe(33, 17), av1c.clone()], &[]);
+        // A temporal delimiter alone, then the picture: the one in the `av1C` isn't decoded.
+        assert!(matches!(crate::decode(&file(&[0x12, 0])), Err(CodecError::Malformed { message, .. }) if message.contains("holds no picture")));
+        let file = file(&av1);
+        let (canvas, frames) = render_counting(&parse(&file).unwrap()).unwrap();
+        assert_eq!((canvas.w, canvas.h, frames), (33, 17, 1));
+    }
+
+    #[test]
+    fn feature_config_the_configuration_gives_its_sequence_header_only() {
+        assert_eq!(sequence_header(&[0x0a, 2, 7, 8, 0x32, 1, 9]), [0x0a, 2, 7, 8]);
+        // A size of two digits: 1 + 1 × 128.
+        let long = [&[0x0a, 0x81, 1][..], &[5; 130]].concat();
+        assert_eq!(sequence_header(&long), &long[..3 + 129]);
+        // With an extension, and a padded size.
+        assert_eq!(sequence_header(&[0x0e, 0, 0x81, 0x80, 0x80, 0, 7, 8]), [0x0e, 0, 0x81, 0x80, 0x80, 0, 7]);
+        // Nothing, another OBU, and headers cut short.
+        for none in [&[][..], &[0x32, 1, 9], &[0x0a], &[0x0a, 2, 7], &[0x0a, 0xff, 0xff, 0xff, 1]] {
+            assert!(sequence_header(none).is_empty(), "{none:?}");
+        }
     }
 
     #[test]
@@ -1461,23 +1507,27 @@ mod tests {
 
     #[test]
     fn feature_config_a_configuration_shared_by_many_tiles_has_an_allowance() {
-        let (av1, cfg) = av1_of(QUAD_GBR_LOSSLESS);
-        // Twenty tiles in a row with data of their own and one `av1C`, whose configuration ends in
-        // a padding OBU of `padding` bytes.
+        let (av1, _) = av1_of(QUAD_GBR_LOSSLESS);
+        let header = &sequence_header(&av1)[2..];
+        // Twenty tiles in a row with data of their own and one `av1C`: the sequence header, which
+        // `padding` bytes follow in its OBU, or in one of its own.
         let grid = [0u8, 0, 0, 19, 0x02, 0x94, 0, 17];
         let ids: Vec<u16> = (2..22).collect();
-        let decode = |padding: usize| {
-            let obu = [0x7a, padding as u8 | 0x80, (padding >> 7) as u8];
-            let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &cfg, &obu, &vec![0; padding]].concat());
+        let decode = |padding: usize, in_header: bool| {
+            let obu = |kind: u8, payload: &[u8]| [&[kind, payload.len() as u8 | 0x80, (payload.len() >> 7) as u8], payload].concat();
+            let zeros = vec![0; padding];
+            let config = if in_header { obu(0x0a, &[header, &zeros].concat()) } else { [obu(0x0a, header), obu(0x7a, &zeros)].concat() };
+            let av1c = bx(b"av1C", &[&[0x81, 0, 0, 0][..], &config].concat());
             let mut items: Vec<TestItem> = vec![(1, b"grid", &grid, &[])];
             items.extend(ids.iter().map(|&id| (id, b"av01", &av1[..], &[1u8, 2][..])));
             let file = build(&items, &[ispe(33, 17), av1c], &[(b"dimg", 1, &ids)]);
             (crate::decode(&file).map(|i| (i.width(), i.height())), file.len())
         };
-        let (size, len) = decode(4000);
+        let (size, len) = decode(4000, true);
         assert_eq!(size.unwrap(), (660, 17));
         assert!(20 * 4000 > CODED_BUDGET * len, "the configurations alone would be over the budget");
-        assert!(matches!(decode(12000).0, Err(CodecError::Malformed { message, .. }) if message.contains("times the bytes of the file")));
+        assert_eq!(decode(12000, false).0.unwrap(), (660, 17), "only the sequence header is read");
+        assert!(matches!(decode(12000, true).0, Err(CodecError::Malformed { message, .. }) if message.contains("times the bytes of the file")));
     }
 
     #[test]
