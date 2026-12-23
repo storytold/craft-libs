@@ -165,6 +165,96 @@ fn user_slices_move_and_resize_and_other_slices_only_select() {
     }
 }
 
+/// Shift on a corner handle keeps the slice's proportions with the opposite corner fixed (PhotoCraft #26574); Shift on
+/// an edge handle resizes as without it.
+#[trial]
+fn shift_on_a_corner_handle_keeps_the_ratio() {
+    /// A case name, the handle's document point, the drag in screen points and the committed slice.
+    type Case = (&'static str, (f64, f64), (f32, f32), Rect);
+    // The user slice is (40, 40)-(140, 120), 5 : 4.
+    let cases: [Case; 2] = [
+        ("corner handle with Shift", (140.0, 120.0), (30.0, 40.0), Rect::new(40.0, 40.0, 170.0, 144.0)),
+        ("edge handle with Shift", (140.0, 80.0), (-30.0, 25.0), Rect::new(40.0, 40.0, 110.0, 120.0)),
+    ];
+    for (name, (x, y), (dx, dy), expected) in cases {
+        let mut board = board(Some(1));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, x, y);
+        board.fixture.fixture().hold(Modifiers::SHIFT);
+        board.fixture.drag_from(from, Vec2::new(dx, dy));
+        let events = board.events.borrow().clone();
+        let resized: Vec<Rect> = events
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Resize { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resized, [expected], "{name}: {events:?}");
+    }
+}
+
+/// Shift pressed in the middle of a corner drag changes nothing (not measured in the reference application, so the
+/// drag keeps the plain resize); Shift released in the middle ends with the plain resize too, even when pressed again.
+#[trial]
+fn shift_changed_in_the_middle_of_a_corner_drag_keeps_the_plain_resize() {
+    // The plain drag of the bottom-right handle by (30, 40) gives (40, 40)-(170, 160); Shift from the press gives
+    // (40, 40)-(170, 144).
+    let plain = Rect::new(40.0, 40.0, 170.0, 160.0);
+    let cases = [
+        ("Shift pressed mid-drag", Modifiers::NONE, Modifiers::NONE, Modifiers::SHIFT),
+        ("Shift released mid-drag", Modifiers::SHIFT, Modifiers::SHIFT, Modifiers::NONE),
+        ("Shift released and pressed again mid-drag", Modifiers::SHIFT, Modifiers::NONE, Modifiers::SHIFT),
+    ];
+    for (name, at_press, middle, later) in cases {
+        let mut board = board(Some(1));
+        board.fixture.fixture().settle();
+        let from = at(&mut board.fixture, 140.0, 120.0);
+        board.fixture.fixture().hold(at_press);
+        board.fixture.press_at(from);
+        board.fixture.move_to(from + Vec2::new(10.0, 10.0));
+        board.fixture.fixture().hold(middle);
+        board.fixture.move_to(from + Vec2::new(20.0, 25.0));
+        board.fixture.fixture().hold(later);
+        board.fixture.move_to(from + Vec2::new(30.0, 40.0));
+        board.fixture.release_at(from + Vec2::new(30.0, 40.0));
+        let events = board.events.borrow().clone();
+        let resized: Vec<Rect> = events
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Resize { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resized, [plain], "{name}: {events:?}");
+    }
+}
+
+/// Shift released and pressed again while the corner handle is held, before the pointer starts the drag, has not
+/// stayed held since the press: the drag ends with the plain resize.
+#[trial]
+fn shift_released_and_pressed_again_before_a_corner_drag_starts_keeps_the_plain_resize() {
+    let mut board = board(Some(1));
+    board.fixture.fixture().settle();
+    let from = at(&mut board.fixture, 140.0, 120.0);
+    board.fixture.fixture().hold(Modifiers::SHIFT);
+    board.fixture.press_at(from);
+    board.fixture.fixture().hold(Modifiers::NONE).settle();
+    board.fixture.fixture().hold(Modifiers::SHIFT).settle();
+    board.fixture.move_to(from + Vec2::new(30.0, 40.0));
+    board.fixture.release_at(from + Vec2::new(30.0, 40.0));
+    let events = board.events.borrow().clone();
+    let resized: Vec<Rect> = events
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Resize { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+            _ => None,
+        })
+        .collect();
+    // Shift from the press to the release would give (40, 40)-(170, 144).
+    assert_eq!(resized, [Rect::new(40.0, 40.0, 170.0, 160.0)], "{events:?}");
+}
+
 /// The app's own commands on the deleting keys: Delete Layer on Delete, Clear on Backspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "sliceTrial")]

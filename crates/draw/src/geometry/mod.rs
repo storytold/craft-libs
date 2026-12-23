@@ -15,6 +15,8 @@ pub(crate) mod fillet_tests;
 pub mod presets;
 pub mod shape;
 pub mod slice;
+#[cfg(test)]
+pub(crate) mod slice_tests;
 
 pub use presets::{PRESETS, ShapePreset};
 pub use shape::ShapeGeometry;
