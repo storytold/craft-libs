@@ -42,7 +42,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   leave the title bar in the OS's mode, because the window does not report it.
 - Apps that leave `EguiStyle` at `App` see no change in egui's style or the window's theme.
 - In every app, an input method's composition that ends while a system dialog is open (`FrameInput::external_modal`) ends
-  in the text field too. The field used to stay in the composition after the dialog closed.
+  in the text field too, and the field gets the committed text. The field used to stay in the composition after the
+  dialog closed. Text composed after that, while the dialog is open, still does not reach the field.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

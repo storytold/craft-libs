@@ -1022,7 +1022,7 @@ fn restore_window_theme(ctx: &Context, mode: Option<Mode>, opens: bool, now: f64
     }
     if now < due {
         crate::runtime::egui::repaint::request_after(ctx, viewport, due - now);
-    } else if holds || raw_input::button_down(ctx) || keys::any_held(ctx) || ime::any_composing(ctx) {
+    } else if holds || raw_input::button_down(ctx) || keys::any_held(ctx) || ime::any_composing(ctx, viewport) {
         // The events held for the next frame, the release or the end of the composition bring the next pass. A held event
         // can be a press or the start of a composition.
     } else if drag::running(ctx) {
@@ -1067,15 +1067,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
         pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
         input.hovered_files.clear();
         input.dropped_files.clear();
-        events.retain(|event| raw_input::kept_under_external_modal(&event.event));
+        let left = ime::left_composition(ctx, viewport);
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.keep_under_external_modal(&mut events, left));
+    } else {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.no_external_modal());
     }
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let pass_nr = pass::pass_nr(ctx, viewport);
     let (held_back, restarted, carried_zooms) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
-        if external_modal {
-            record.held.keep_under_external_modal();
-        }
         let carried_zooms = record.held.zooms();
         let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
         (held_back, record.began.is_some_and(|began| pass_nr <= began), carried_zooms)
@@ -1095,10 +1095,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
     keys::note_ime_presses(ctx, viewport, &events);
-    let taken = ime::input_hook(ctx, &mut events, viewport);
+    let taken = ime::input_hook(ctx, &mut events, viewport, waiting);
     let (stripped, mut later, split) = keys::input_hook(ctx, input, &mut events);
     if let Some(split) = split {
-        ime::defer_after(ctx, viewport, split, taken, &mut later);
+        ime::defer_after(ctx, viewport, split, taken, &events, &mut later);
     }
     // H3a: a held key whose release the window never received is released at the start of the next frame's events.
     let lost = windows::lost_key_releases(ctx, viewport, quiet && later.is_empty());
