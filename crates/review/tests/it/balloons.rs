@@ -198,11 +198,19 @@ fn a_floating_card_sits_beside_the_page_when_there_is_room_and_over_its_edge_whe
 #[trial]
 fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
     use PageDisplay::{Columns, Single, TwoUp};
-    // At 313 % the area is wider than the window: the page has left it once its card is whole in view.
-    let views = [(Columns, Fit::None, 2.0), (Single, Fit::None, 2.0), (Single, Fit::Width, 2.0), (TwoUp, Fit::None, 2.0), (Single, Fit::None, 3.13)];
-    for (display, fit, zoom) in views {
+    // At 313 % the area is wider than the window: the page has left it once its card is whole in view. The last view has
+    // no gaps: pages are a whole number of points wide, here rounded up, and the scroll range ends with the area.
+    let views = [
+        (Columns, Fit::None, 2.0, true),
+        (Single, Fit::None, 2.0, true),
+        (Single, Fit::Width, 2.0, true),
+        (TwoUp, Fit::None, 2.0, true),
+        (Single, Fit::None, 3.13, true),
+        (Columns, Fit::None, 0.85, false),
+    ];
+    for (display, fit, zoom, page_gaps) in views {
         let mut start = PageViewState::default();
-        (start.display, start.fit, start.zoom) = (display, fit, zoom);
+        (start.display, start.fit, start.zoom, start.page_gaps) = (display, fit, zoom, page_gaps);
         let view = Rc::new(RefCell::new(start));
         // The room, the page and the comment's card of the last pass.
         let seen = Rc::new(RefCell::new([Rect::NOTHING; 3]));
