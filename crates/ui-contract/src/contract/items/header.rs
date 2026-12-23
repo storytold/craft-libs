@@ -366,7 +366,7 @@ impl Header {
         let text = env.resolve(&spec.header).as_str().to_owned();
         let mut label = HeaderText::new(Label::from(text), self.inset, self.sort_of(&spec.key));
         label.header_icon = spec.header_icon.clone();
-        label.measure_in(ui, Proposal::Ideal).x
+        crate::contract::Props::with_changes(label, ui).measure_in(ui, Proposal::Ideal).x
     }
 
     /// The width the columns take side by side with nothing to share: a fixed column its width, a `Content` column its

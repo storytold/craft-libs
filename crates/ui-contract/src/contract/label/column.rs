@@ -79,7 +79,7 @@ pub(crate) fn caption_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &Sid
 
 /// The natural width of the label `text` with `side`, with the colon the label step draws after it (`leaf::colon`).
 fn natural_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, under: &Under) -> f32 {
-    let mut leaf = LabelLeaf::new(side.kind.shown(text).clone(), 0.0);
+    let mut leaf = crate::contract::changed(LabelLeaf::new(side.kind.shown(text).clone(), 0.0), env);
     leaf.named = !side.content_only(false);
     leaf.colon = colon(env, side, text).filter(|_| leaf.named);
     match &side.kind {

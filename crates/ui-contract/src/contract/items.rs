@@ -41,11 +41,26 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
 }
 
 /// Measures `item` as the item at `at` of a set, under the id and the item facts [`show_item`] shows it with.
+///
+/// The item is measured as it is. One built for this call goes to [`measure_built_item`], which runs an app's
+/// `Change`s on it, as showing it does. One its owner shows afterwards takes them from
+/// [`Props::with_changes`](super::Props::with_changes) before it is measured. An item that took neither is measured
+/// without the changes it is shown with, and a debug build stops there; where no scope changes its type nothing differs.
 pub fn measure_item<C>(ui: &mut Ui, item: &mut C, at: crate::runtime::access::SetPosition, proposal: craft_behavior::Proposal) -> Vec2
 where
     C: super::Component + super::Props + super::Show,
 {
     with_item_facts(ui, at, |ui, id| super::run::measure_under(item, ui, Some(id), proposal, None))
+}
+
+/// [`measure_item`] for an item built for this call: it is measured with the changes the app makes to it (`Change`), as
+/// [`show_item`] shows it.
+pub fn measure_built_item<C>(ui: &mut Ui, item: C, at: crate::runtime::access::SetPosition, proposal: craft_behavior::Proposal) -> Vec2
+where
+    C: super::Component + super::Props + super::Show,
+{
+    let mut item = super::Props::with_changes(item, ui);
+    measure_item(ui, &mut item, at, proposal)
 }
 
 /// Shows `item` in `rect` as the item at `at` of a set, with the item facts a collection installs.
@@ -462,8 +477,9 @@ impl crate::style::StyleCx<'_> {
     /// The size `face` has, measured from the `Ui` the collection hook fills this context from, so a collection's
     /// `item_layout` measures a button's label and icon in the pass it lays out in. Zero in a context no collection
     /// filled, which has nothing to measure in.
-    pub fn face<S: crate::contract::Show>(&self, mut face: S) -> egui::Vec2 {
+    pub fn face<S: crate::contract::Show>(&self, face: S) -> egui::Vec2 {
         let Some(ui) = self.measuring else { return egui::Vec2::ZERO };
+        let mut face = crate::contract::Props::with_changes(face, ui);
         crate::contract::measure_under(&mut face, ui, None, craft_behavior::Proposal::Ideal, None)
     }
 }

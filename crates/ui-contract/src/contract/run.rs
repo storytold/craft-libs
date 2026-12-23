@@ -544,6 +544,8 @@ pub(crate) trait Erased {
     fn facts(&self) -> TypeFacts;
     fn inert(&self) -> bool;
     fn common(&self) -> &Common;
+    /// A measure outside the component's show begins in `env` ([`note_measured`](super::note_measured)).
+    fn note_measured(&mut self, env: &Env);
     /// Moves `Common` out of the component (step 1).
     fn take_common(&mut self) -> Common;
     /// The variant asked for (or the type's default in `env`, or the style's first) and the variant the type accepts
@@ -2360,6 +2362,7 @@ pub(super) fn measure_shape(
 ) -> Vec2 {
     // The one walk of a measure: what follows reads the place from it.
     let place = Env::of(ui);
+    t.note_measured(&place);
     let facts = t.facts();
     let env = match under {
         Some(under) => super::cx::child_env(&place, under),

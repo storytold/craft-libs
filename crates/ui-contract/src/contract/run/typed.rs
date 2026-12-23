@@ -144,6 +144,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().common(Internal::new())
     }
 
+    fn note_measured(&mut self, env: &Env) {
+        crate::contract::note_measured(self.comp.get(), env);
+    }
+
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
         // The sizing and the fill weight stay with the component: the layout hooks after step 1 read them
@@ -611,12 +615,12 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
     typed.output()
 }
 
-/// The slot of a container's show, on the heap: the container's body shows its children while the slot holds it, so a
-/// slot in the show's frame would sit on the stack once per nesting level.
+/// The slot of a container's show, with the changes of `env` run on it, on the heap: the container's body shows its
+/// children while the slot holds it, so a slot in the show's frame would sit on the stack once per nesting level.
 // Kept out of the recursive frame: the container moves through this function's frame, not the show's.
 #[inline(never)]
-pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
-    Box::new(Some(comp))
+pub(crate) fn container_slot<C: Container>(comp: C, env: &Env) -> Box<Option<C>> {
+    Box::new(Some(crate::contract::changed(comp, env)))
 }
 
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
@@ -625,10 +629,9 @@ pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
 pub(crate) fn show_container_taking<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
-    rect: Rect,
+    (rect, place): (Rect, Env),
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
-    let place = Env::of(ui);
     let inert = {
         let comp = held(slot);
         let id = next_id(&*comp, ui);
@@ -727,12 +730,12 @@ fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
 pub(crate) fn show_items<'r, C: Collection>(
     slot: &mut Option<C>,
     ui: &mut Ui,
+    place: Env,
     source: &dyn ItemSource<C::Key>,
     item: &mut ItemFn<'r, C>,
 ) -> C::Output {
     let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
     let mut typed = Typed::owned(slot, &mut hooks);
-    let place = Env::of(ui);
     super::run(&mut typed, ui, ShowAt::Flow, None, place);
     typed.output()
 }

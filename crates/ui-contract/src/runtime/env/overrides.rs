@@ -195,6 +195,8 @@ pub struct Overrides {
     pub theme: Option<ThemeScope>,
     /// The token changes `adjust_tokens` added; they run after those of `theme`.
     token_adjustments: Vec<&'static crate::style::TokenAdjust>,
+    /// The changes `change` added.
+    changes: Vec<&'static dyn super::changes::AnyChange>,
     /// The adjustments `adjust` added.
     adjustments: Vec<&'static dyn crate::style::AnyAdjust>,
     /// The child `Ui`'s id salt, as `ui.push_id` gives it: the ids of what it shows derive from it.
@@ -212,6 +214,13 @@ pub enum WordsOverride {
 }
 
 impl Overrides {
+    /// Changes the options of every component of the change's type in the scope, those composites build inside
+    /// included.
+    pub fn change(&mut self, change: &'static dyn super::changes::AnyChange) -> &mut Self {
+        self.changes.push(change);
+        self
+    }
+
     /// Changes the resolved tokens of the scope with `adjust`, after those of the scopes around this one.
     pub fn adjust_tokens(&mut self, adjust: &'static crate::style::TokenAdjust) -> &mut Self {
         self.token_adjustments.push(adjust);
@@ -264,6 +273,12 @@ impl Overrides {
             None => {}
         }
         scoped.extend_values(&self.values);
+        if !self.changes.is_empty() {
+            let mut values = AppValues::default();
+            values.set(scoped.values.get::<super::changes::Changes>().with(&self.changes));
+            scoped.extend_values(&values);
+            scoped.has_changes = true;
+        }
         if !self.adjustments.is_empty() {
             let mut values = AppValues::default();
             let mut adjustments = scoped.values.get::<crate::style::Adjustments>();

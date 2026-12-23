@@ -733,7 +733,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
-                let mut item = comp.dress(item, &state);
+                let mut item = crate::contract::changed(comp.dress(item, &state), &base_env);
                 let tip = icx.tip.take();
                 let detail = icx.take_detail(layout.is_auto(at));
                 let openers = std::mem::take(&mut icx.openers);

@@ -36,6 +36,7 @@ use std::sync::Arc;
 pub(crate) type Held = Arc<dyn std::any::Any + Send + Sync>;
 
 mod app_values;
+pub(crate) mod changes;
 mod host_words;
 mod overrides;
 mod root;
@@ -255,6 +256,8 @@ pub struct Scoped {
     /// (`MemoKey::follows`): its content version. A body inside measures under it (`EnvFacts`), so a run of the view
     /// with other inputs measures afresh instead of taking a transcript its last inputs left.
     pub(crate) view_version: Option<u128>,
+    /// A scope around changes the options of components (`Overrides::change`).
+    pub(crate) has_changes: bool,
     /// Ambient control size; the root default is `Md`.
     pub size: ControlSize,
     /// How the icon-only buttons of the scope show their glyph; the root default and a layer's is `Control`.
@@ -1099,6 +1102,7 @@ impl Env {
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
                 panel_rect: None,
+                has_changes: false,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,
@@ -1304,8 +1308,17 @@ impl Env {
     pub(crate) fn install_for(ui: &Ui, env: Env) -> Installed {
         let viewport = pass::current_viewport(ui.ctx());
         let node = stack::node_id(ui);
-        let previous = PerViewport::<ViewportEnvs>::with(ui.ctx(), viewport, |envs| envs.entries.insert(node, env));
+        let previous = PerViewport::<ViewportEnvs>::with(ui.ctx(), viewport, |envs| {
+            envs.changing |= env.has_changes;
+            envs.entries.insert(node, env)
+        });
         Installed { viewport, node, previous }
+    }
+
+    /// Whether a scope of the running viewport has changed components (`Overrides::change`): until one has, no
+    /// component's changes are looked up.
+    pub(crate) fn changing(ctx: &Context) -> bool {
+        PerViewport::<ViewportEnvs>::with(ctx, pass::current_viewport(ctx), |envs| envs.changing)
     }
 
     /// Runs `body` in `ui` with `env` installed for it, and puts back what the install replaced, also when `body`
@@ -1340,7 +1353,10 @@ impl Env {
 
     /// Records `env` as the root env of `viewport`, which `Env::of` falls back to for a `Ui` with no entry above it.
     pub(crate) fn set_root(ctx: &Context, viewport: ViewportId, env: Env) {
-        PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.root = Some(env));
+        PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| {
+            envs.changing |= env.has_changes;
+            envs.root = Some(env);
+        });
     }
 }
 
@@ -1362,6 +1378,8 @@ pub fn env_walks() -> u64 {
 pub(crate) struct ViewportEnvs {
     entries: FastMap<Id, Env>,
     root: Option<Env>,
+    /// A scope of the viewport has changed components (`Overrides::change`).
+    changing: bool,
 }
 
 /// What `install_for` replaced.

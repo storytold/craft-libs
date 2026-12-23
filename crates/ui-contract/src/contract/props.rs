@@ -52,6 +52,8 @@ pub struct Common {
     pub(crate) canvas_layer: super::CanvasLayer,
     /// `Props::adjust`.
     pub(crate) adjust: Option<crate::style::Adjustments>,
+    /// The changes of the scopes around it that ran on the component (`Change`).
+    pub(crate) taken: super::Taken,
 }
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
@@ -95,6 +97,7 @@ impl Common {
             fill_weight: None,
             canvas_layer: super::CanvasLayer::Shown,
             adjust: None,
+            taken: super::Taken::NONE,
         }
     }
 }
@@ -183,6 +186,26 @@ pub trait Props: Meta + Sized {
     {
         self.common_mut(Internal::new()).adjust.get_or_insert_default().extend([adjust as &'static dyn crate::style::AnyAdjust]);
         self
+    }
+
+    /// The component with the changes the scopes around `ui` make to it (`Change`), for one that is measured where its
+    /// size is needed before it shows: `Text::new(name).with_changes(ui).measure_in(ui, Proposal::Ideal)`. Each change
+    /// runs once, so a component measured this way, once or several times, and then shown is changed once. Showing a
+    /// component, and measuring one with `MeasureCx::built_child`, does this by itself.
+    fn with_changes(self, ui: &egui::Ui) -> Self
+    where
+        Self: super::Component,
+    {
+        if crate::runtime::env::Env::changing(ui.ctx()) { self.with_changes_of(&crate::runtime::env::Env::of(ui)) } else { self }
+    }
+
+    /// [`with_changes`](Self::with_changes) for a component measured in `env`, with no `Ui`
+    /// (`ShowContainer::measure_with_env`).
+    fn with_changes_of(self, env: &crate::runtime::env::Env) -> Self
+    where
+        Self: super::Component,
+    {
+        super::changed(self, env)
     }
 
     /// The tooltip.

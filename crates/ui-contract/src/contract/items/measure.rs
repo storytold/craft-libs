@@ -280,7 +280,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         crate::runtime::measure::count_row_build(&ctx, item_id);
         let item = (self.item)(&key, &mut icx);
         let detail = icx.detail.is_some();
-        let mut item = Props::id(comp.dress(item, &state), item_id);
+        let mut item = crate::contract::changed(Props::id(comp.dress(item, &state), item_id), installed);
         let fits = rows::fits(&item);
         let facts = ItemFacts {
             item: item_id,

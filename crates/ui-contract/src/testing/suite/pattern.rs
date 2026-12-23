@@ -1,6 +1,7 @@
 //! The pattern rows of the 24.4 table. A pattern has no pipeline, so the suite shows each story of the pattern
 //! and reads what the shown components left in the AccessKit tree: every interactive node has a name and the
-//! runtime's role rules reported nothing.
+//! runtime's role rules reported nothing. The stories show in a scope that changes components (`contract::PROBE`), so
+//! a component a pattern measures before its changes ran fails too.
 
 use crate::testing::access::violations;
 use crate::testing::fixture::Fixture;
@@ -13,7 +14,9 @@ pub(super) fn run(name: &str, stories: &[Story]) -> Result<(), String> {
     }
     let mut failures = Vec::new();
     for story in stories {
-        let mut fixture = Fixture::story(story);
+        let mut fixture = Fixture::story_scoped(story, |scope| {
+            scope.change(&crate::contract::PROBE);
+        });
         fixture.settle();
         failures.extend(violations(fixture.ctx(), fixture.tree()).into_iter().map(|found| format!("{}: {found}", story.name)));
     }

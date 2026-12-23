@@ -1,6 +1,6 @@
 //! `Arrangement` and `arrange`: a custom placement of keyed children measured with `measure_in` and shown once.
 
-use crate::contract::{BodyCx, Outcome, Props, Show, ShowContainer, measure_under};
+use crate::contract::{BodyCx, Outcome, Props, Show, ShowContainer, change_kept, measure_under};
 use crate::runtime::egui::{alloc, response};
 use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
@@ -13,6 +13,9 @@ use std::hash::Hash;
 /// `Show` is not object safe, so each child sits behind this.
 trait Arranged {
     fn measure_in(&mut self, ui: &mut Ui, id: Id, proposal: Proposal) -> Vec2;
+
+    /// The child takes the changes of `env` (`Change`), before it is measured.
+    fn change(&mut self, env: &Env);
 
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response;
 }
@@ -29,6 +32,10 @@ impl<C: Show> Arranged for Child<'_, C> {
             Some(child) => measure_under(child, ui, Some(id), proposal, None),
             None => Vec2::ZERO,
         }
+    }
+
+    fn change(&mut self, env: &Env) {
+        change_kept(&mut self.child, env);
     }
 
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response {
@@ -60,6 +67,10 @@ where
         let Some(container) = self.container.take() else { return Vec2::ZERO };
         let container = self.container.insert(Props::id(container, id));
         container.measure_in(ui, proposal, &mut self.body)
+    }
+
+    fn change(&mut self, env: &Env) {
+        change_kept(&mut self.container, env);
     }
 
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response {
@@ -140,6 +151,7 @@ pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>
     let room = ui.available_rect_before_wrap();
     let base = ui.scope_id();
     let ids: Vec<Id> = children.iter().map(|placed| (placed.id)(base)).collect();
+    children.iter_mut().for_each(|placed| placed.child.change(&env));
     let sizes: Vec<Vec2> = children.iter_mut().zip(&ids).map(|(placed, id)| placed.child.measure_in(ui, *id, Proposal::Ideal)).collect();
     let mut rects = Vec::with_capacity(sizes.len());
     // A child the layout offers less room than it measured is measured again as shown in that room.

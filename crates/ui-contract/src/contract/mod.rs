@@ -2,6 +2,7 @@
 
 pub(crate) mod body;
 mod canvas_layer;
+mod change;
 mod collection;
 mod container;
 mod cx;
@@ -50,6 +51,7 @@ pub use crate::runtime::access::{
     Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
+pub use crate::runtime::env::changes::AnyChange;
 pub use crate::runtime::keys::MenuKey;
 pub use crate::runtime::memory::{Remember, Savable, SaveKey, Slot};
 pub use crate::runtime::motion::{Animate, Interpolate, MotionSpec, Presence, Tween, spec};
@@ -61,6 +63,10 @@ pub use body::grip_band;
 pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
+#[cfg(feature = "testing")]
+pub(crate) use change::PROBE;
+pub use change::{Change, ChangeCx, Changeable};
+pub(crate) use change::{Taken, change_kept, changed, changed_slot, note_measured};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
 pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing};
 #[doc(hidden)]
@@ -104,7 +110,7 @@ pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_ren
 pub use items::{EmptyTextStyle, HeaderTextStyle};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
-pub use items::{measure_item, show_item, show_item_in_flow};
+pub use items::{measure_built_item, measure_item, show_item, show_item_in_flow};
 #[doc(hidden)]
 pub use label::colon_of;
 pub use label::{
@@ -276,6 +282,19 @@ pub trait Meta {
     #[doc(hidden)]
     fn set_sizing(&mut self, sizing: Sizing, _: Internal) {
         self.common_mut(Internal::new()).sizing = Some(sizing);
+    }
+    /// The component after `change`, when that is a `Changeable::Change` of its type; the derive writes it.
+    #[doc(hidden)]
+    fn changed(self, _change: &dyn std::any::Any, _cx: &ChangeCx<'_>) -> Self
+    where
+        Self: Sized,
+    {
+        self
+    }
+    /// Whether `change` is a `Changeable::Change` of the component's type; the derive writes it.
+    #[doc(hidden)]
+    fn takes_change(_change: &dyn std::any::Any) -> bool {
+        false
     }
 }
 
@@ -1008,23 +1027,24 @@ pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
     /// Shows the component at `rect`, with no allocation.
     fn show_at(self, ui: &mut Ui, rect: Rect) -> Self::Output {
         let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), None)
+        run::show_leaf(&mut changed_slot(self, &place), ui, (ShowAt::Rect(rect), place), None)
     }
 
     /// Shows the component with rich tooltip content from the same call.
     fn show_with_tip(self, ui: &mut Ui, tip: impl FnOnce(&mut Ui)) -> Self::Output {
         let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Flow, place), Some(Box::new(tip)))
+        run::show_leaf(&mut changed_slot(self, &place), ui, (ShowAt::Flow, place), Some(Box::new(tip)))
     }
 
     /// Shows the component at `rect` with rich tooltip content.
     fn show_at_with_tip(self, ui: &mut Ui, rect: Rect, tip: impl FnOnce(&mut Ui)) -> Self::Output {
         let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), Some(Box::new(tip)))
+        run::show_leaf(&mut changed_slot(self, &place), ui, (ShowAt::Rect(rect), place), Some(Box::new(tip)))
     }
 
     /// Measures without allocating: steps 1 to 5 under the id `show` would use next. It registers no id, opens no
-    /// memory stage and reads memory through a peek that moves no slot.
+    /// memory stage and reads memory through a peek that moves no slot. In a scope an app may change components in
+    /// (`Change`), measure `with_changes(ui)`: the component as it is shown.
     fn measure_in(&mut self, ui: &Ui, proposal: Proposal) -> Vec2 {
         run::measure_under(self, ui, None, proposal, None)
     }
@@ -1035,30 +1055,33 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container in the flow of `ui`.
     fn show<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, None)
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Flow, place), &mut body, None)
     }
 
     /// Shows the container at `rect`, with no allocation: a frame over a split or a layer the parent places.
     fn show_at<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, None)
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Rect(rect), place), &mut body, None)
     }
 
     /// Shows the container at `rect` and takes that rect's room in the flow of `ui`: what is shown after it lies
     /// past it, as after [`show`](Self::show).
     fn show_at_taking_room<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        run::show_container_taking(&mut run::container_slot(self), ui, rect, &mut body)
+        let place = Env::of(ui);
+        run::show_container_taking(&mut run::container_slot(self, &place), ui, (rect, place), &mut body)
     }
 
     /// Measures the container with `body` without allocating: steps 1 to 5 under the id `show` would use next, with
     /// the body, header, footer and end regions run once in an invisible sizing pass, laid out as `show` lays them
     /// out. The size comes from this pass's content alone; along an axis the body scrolls on it is at most the room.
+    /// In a scope an app may change components in (`Change`), measure `with_changes(ui)`: the container as it is shown.
     fn measure_in<R>(&mut self, ui: &Ui, proposal: Proposal, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Vec2 {
         run::measure_container(self, ui, proposal, &mut body, None, None)
     }
 
     /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
-    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`].
+    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`]. The
+    /// container takes the changes of `env` from `with_changes_of(env)`.
     fn measure_with_env<R>(
         &mut self,
         ctx: &egui::Context,
@@ -1088,7 +1111,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
     }
 
     /// Shows the container at `rect` with rich tooltip content.
@@ -1100,7 +1123,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         tip: impl FnOnce(&mut Ui),
     ) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
     }
 }
 
@@ -1108,7 +1131,8 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
 pub trait ShowCollection: Collection + sealed::ShowCollection {
     /// Shows the visible items of `source`, one `item` call each.
     fn show_items<'r>(self, ui: &mut Ui, source: &dyn ItemSource<Self::Key>, item: &mut ItemFn<'r, Self>) -> Self::Output {
-        run::show_items(&mut Some(self), ui, source, item)
+        let place = Env::of(ui);
+        run::show_items(&mut changed_slot(self, &place), ui, place, source, item)
     }
 }
 
