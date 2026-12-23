@@ -2590,7 +2590,10 @@ pub fn set_color_field(params: &[Param], fields: &mut DialogFields, key: &str, c
 /// The keys of the rows of `params` whose values differ between `before` and `after`: a row's own key, its unit key, a
 /// custom row's companions or a Files row's folder and mode. Every record of the rows an edit changed reads this rule.
 pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &DialogFields) -> Vec<String> {
-    let differs = |key: &str| before.get(key) != after.get(key);
+    let differs = |key: &str| match (before.get(key), after.get(key)) {
+        (Some(before), Some(after)) => !before.same_as(after),
+        (before, after) => before != after,
+    };
     params
         .iter()
         .filter(|param| {

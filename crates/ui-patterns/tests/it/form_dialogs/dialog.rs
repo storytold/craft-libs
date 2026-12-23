@@ -1306,6 +1306,9 @@ fn host_requests_name_a_field_set_to_its_value() {
 
     requests.set_field(&params, &mut fields, "radius", json!(30)).expect("the radius row takes a number");
     assert_eq!(requests.take_edited(), Vec::<String>::new(), "the same value is no edit");
+    fields.set("radius", FieldValue::Int(30));
+    requests.set_field(&params, &mut fields, "radius", json!(30.0)).expect("the radius row takes a number");
+    assert_eq!(requests.take_edited(), Vec::<String>::new(), "a whole number written as a number over the same int is no edit");
     let mut other = HostRequests::new();
     other.set_field(&params, &mut fields, "smooth", json!(true)).expect("the smooth row takes a bool");
     other.request_named(["radius".to_owned()]);
