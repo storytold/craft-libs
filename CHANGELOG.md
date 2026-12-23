@@ -20,7 +20,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
   that part's tooltip at once. The first tooltip used to fade out with the text of the second and at its place, and the
-  second then waited for the whole delay.
+  second then waited for the whole delay. A part that a scroll brings under a resting pointer still waits for the delay.
+- A tooltip inside its window is painted at its own size and place in the frame it opens in. Its first frame used to be
+  empty.
 - A tooltip that shows at once after a neighbor's stays while the pointer rests. It used to hide after 0.3 seconds and
   come back when its own delay ended.
 - On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window

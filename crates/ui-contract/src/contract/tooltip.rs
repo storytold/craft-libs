@@ -60,6 +60,9 @@ struct TipState {
     subject: Option<PartRef>,
     /// A press on the subject hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on it.
     dismissed: bool,
+    /// The subject came under a pointer that did not move, as a scrolled row does: its tooltip waits for the whole
+    /// delay, also in the grace of another one.
+    scrolled_in: bool,
 }
 
 /// When the last tooltip of the context hid.
@@ -451,8 +454,8 @@ fn show_tip(call: TipCall<'_>) {
         TipState::default()
     });
     if state.subject != subject {
-        // A subject that a scroll brings under a resting pointer waits for its own delay.
-        if state.shown && pointer::with_frame(ctx, |frame, _| frame.is_some_and(|frame| frame.delta != Vec2::ZERO)) {
+        let moved = pointer::with_frame(ctx, |frame, _| frame.is_some_and(|frame| frame.delta != Vec2::ZERO));
+        if state.shown && moved {
             note_hidden(ctx, now);
         }
         // The text and the place of the subject the pointer left are gone, so its layer ends without a fade.
@@ -461,7 +464,7 @@ fn show_tip(call: TipCall<'_>) {
             motion::end_layer(ctx, left);
             overlay::forget_layer(ctx, left, owner);
         }
-        state = TipState { subject, ..TipState::default() };
+        state = TipState { subject, scrolled_in: pointer_on && !moved, ..TipState::default() };
     }
     let when_now = spec.is_some_and(|spec| spec.when == TooltipWhen::Now);
     let screen = areas::layer_to_screen(ctx, rect_layer) * rect;
@@ -478,7 +481,7 @@ fn show_tip(call: TipCall<'_>) {
         state.since = None;
     }
     let due = state.since.map(|since| since + if when_now { 0.0 } else { DELAY });
-    let in_grace = pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
+    let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
     // A tooltip the grace showed early stays when the grace ends before its own delay does.
     let show = wants && !suppressed && due.is_some_and(|due| state.shown || now >= due || in_grace);
     if let (Some(due), true, false) = (due, wants, show)

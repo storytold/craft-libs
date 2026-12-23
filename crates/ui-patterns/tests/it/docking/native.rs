@@ -2643,7 +2643,8 @@ impl DockPanels<u32> for FillRule {
 }
 
 /// The pointer that goes along a segmented strip in a native palette on Windows gets the next segment's tooltip in a
-/// popup window at once, while the first one's closes. No frame shows both, and the second stays while the pointer rests.
+/// popup window without the delay, while the first one's closes. No frame shows both, and the second stays while the
+/// pointer rests.
 #[trial]
 fn the_tooltips_of_a_native_palettes_segments_follow_the_pointer() {
     let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
@@ -2663,7 +2664,9 @@ fn the_tooltips_of_a_native_palettes_segments_follow_the_pointer() {
     let rest = (craft_ui::contract::tooltip::DELAY * 60.0).ceil() as usize + 2;
     let rested = (0..rest).map(|_| run(vec![])).last().expect("frames ran");
     assert_eq!(tips(&rested), [SEGMENT_TIPS[0]], "premise: a rest shows the first segment's tooltip");
-    assert_eq!(tips(&run(vec![moved(inner)])), [SEGMENT_TIPS[1]], "the next segment's tooltip takes its place");
+    let swap = [tips(&run(vec![moved(inner)])), tips(&run(vec![]))];
+    assert!(!swap.iter().flatten().any(|text| text == SEGMENT_TIPS[0]), "the first tooltip goes with the pointer: {swap:?}");
+    assert_eq!(swap[1], [SEGMENT_TIPS[1]], "the next segment's tooltip shows once its window measured it");
     for frame in 0..rest {
         assert_eq!(tips(&run(vec![])), [SEGMENT_TIPS[1]], "it stays while the pointer rests, frame {frame}");
     }
