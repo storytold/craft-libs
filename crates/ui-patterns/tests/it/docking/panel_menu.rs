@@ -553,6 +553,35 @@ fn a_window_floated_after_an_undo_takes_a_new_id() {
     }
 }
 
+/// With the group order rows on, a floating window's panel menu offers Minimize as a docked group's does, and the row
+/// minimizes the window's group.
+#[trial]
+fn a_floating_windows_panel_menu_minimizes_it() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0, 1], 0), Node::tabs(vec![2, 3], 0));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let config = DockConfig::default().group_order_items(true);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut *held.borrow_mut()), &specs, &mut Panels, config.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    float_second_group(&mut fixture);
+    let minimized = |workspace: &Rc<RefCell<Arc<Workspace<usize>>>>| {
+        let layout = workspace.borrow().layout().clone();
+        layout.place(&2).and_then(|place| layout.group(&place).map(|group| group.minimized))
+    };
+    assert_eq!(minimized(&workspace), Some(false), "panel 2 floats in an expanded window");
+    let window_menu = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .rfind(|button| fixture.tree().name_of(button.node) == Some("Panel Menu"))
+        .expect("the window's panel menu button");
+    fixture.click(&window_menu).idle(2);
+    let minimize = fixture.by_label("Minimize").expect("the window's menu offers Minimize");
+    fixture.click(&minimize).idle(2);
+    assert_eq!(minimized(&workspace), Some(true), "Minimize minimizes the floating window");
+}
+
 /// A host that names each group's panel-menu button after its panel.
 struct KeyedMenu;
 

@@ -267,6 +267,8 @@ pub struct TransformFields<'a> {
     edit_target: Option<egui::IdSalt>,
     /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
     length_decimals: Option<fn(UnitKind) -> usize>,
+    /// The decimals of X and Y alone, set by [`position_decimals`](Self::position_decimals).
+    position_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -293,6 +295,7 @@ impl<'a> TransformFields<'a> {
             document: None,
             edit_target: None,
             length_decimals: None,
+            position_decimals: None,
         }
     }
 
@@ -400,6 +403,14 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The most decimals X and Y show for their unit, in place of [`length_decimals`](Self::length_decimals) and the
+    /// unit's own; W and H keep theirs. `rule(UnitKind::Pixels)` returning 2 shows a reference point on a half pixel
+    /// as 257.5.
+    pub fn position_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.position_decimals = Some(rule);
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -423,6 +434,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            position_decimals,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -448,6 +460,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            position_decimals,
             out: Out::default(),
         };
         let response = if bar {
@@ -498,6 +511,7 @@ struct Cells<'a> {
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
     length_decimals: Option<fn(UnitKind) -> usize>,
+    position_decimals: Option<fn(UnitKind) -> usize>,
     out: Out,
 }
 
@@ -562,6 +576,7 @@ impl Cells<'_> {
             document: self.document,
             relative,
             length_decimals: self.length_decimals,
+            position_decimals: self.position_decimals,
         };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
         let shown = cx.memory::<ShownTarget>();
@@ -736,9 +751,12 @@ impl Cells<'_> {
             .into_iter()
             .map(|choice| {
                 let label = match choice {
-                    Interpolation::Bicubic => &words.bicubic,
+                    Interpolation::NearestNeighbor => &words.nearest_neighbor,
                     Interpolation::Bilinear => &words.bilinear,
-                    _ => &words.nearest_neighbor,
+                    Interpolation::BicubicSmoother => &words.bicubic_smoother,
+                    Interpolation::BicubicSharper => &words.bicubic_sharper,
+                    Interpolation::BicubicAutomatic => &words.bicubic_automatic,
+                    _ => &words.bicubic,
                 };
                 Entry::new(choice, label.clone()).enabled(!self.unavailable.contains(&choice))
             })

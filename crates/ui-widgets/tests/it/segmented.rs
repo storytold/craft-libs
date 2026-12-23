@@ -2,11 +2,31 @@
 //! further lines, a control high and `space.gap.item` apart, inside the room it is offered; `SegmentedLayout::Fold`
 //! folds into one button whose menu lists the entries. An optional row clears when its picked segment is picked again.
 
-use craft_ui::choice::{ChoiceWords, Segmented, SegmentedLayout};
-use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft_theme::Size;
+use craft_ui::choice::{ChoiceWords, Segmented, SegmentedLayout, SegmentedLook};
+use craft_ui::contract::tooltip::{DELAY, GRACE};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Id, Rect, Vec2};
+use egui::{Id, Pos2, Rect, Vec2};
+
+/// Equal shares can leave square buttons. The painted labels must still distinguish the choices,
+/// even when their accessible names would pass on their own.
+#[trial]
+fn short_labels_fit_square_segments_of_a_filled_row() {
+    let names = ["C", "C#", "D", "D#", "E"];
+    let mut fixture = Fixture::new(move |ui| {
+        let entries: Vec<Entry<u8>> = (0..).zip(names).map(|(at, name)| Entry::new(at, name)).collect();
+        let _ = Segmented::new("Key", Bind::given(0u8), &entries).look(SegmentedLook::Buttons).sizing(Sizing::FillWidth).show(ui);
+    });
+    fixture.density(Size::Compact).room(Vec2::new(154.0, 80.0)).settle();
+    for name in names {
+        let button = fixture.by_label(name).expect("a named segment");
+        assert!(
+            fixture.texts().iter().any(|run| run.text == name && !run.elided && button.rect.contains(run.rect.center())),
+            "{name} should paint whole inside its button"
+        );
+    }
+}
 
 const NAMES: [&str; 5] = ["New", "Add", "Subtract", "Intersect", "Exclude"];
 
@@ -315,6 +335,59 @@ fn text_segments_show_and_announce_their_own_descriptions() {
             assert_eq!(fixture.texts().iter().any(|run| run.text == text), expected == Some(text), "hovering {label}");
         }
     }
+}
+
+/// The texts of the two described segments of `described`.
+const OUTER: &str = "Fill the outer region";
+const INNER: &str = "Fill the inner region";
+
+/// Two segments with a tooltip each, the pointer resting on the first past the delay. Returns the middle of the second.
+fn described() -> (Fixture, Pos2) {
+    let mut fixture = Fixture::new(|ui| {
+        let entries = [Entry::new(0_u8, "Outer").description(OUTER), Entry::new(1, "Inner").description(INNER)];
+        let _ = Segmented::new("Region", Bind::given(0_u8), &entries).show(ui);
+    });
+    fixture.settle();
+    let middle = |fixture: &Fixture, label| fixture.by_label(label).expect("a named segment").rect.center();
+    let (outer, inner) = (middle(&fixture, "Outer"), middle(&fixture, "Inner"));
+    fixture.frame(vec![pointer::moved(outer)]);
+    fixture.advance(DELAY).settle();
+    assert_eq!(tips(&fixture), [OUTER], "premise: a rest shows the first segment's tooltip");
+    (fixture, inner)
+}
+
+/// The tooltips of `described` that show.
+fn tips(fixture: &Fixture) -> Vec<&str> {
+    fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| [OUTER, INNER].contains(text)).collect()
+}
+
+/// The pointer that goes from a segment whose tooltip shows to the next one, straight or past the strip's edge, gets the
+/// next one's tooltip at once. That tooltip stays while the pointer rests, also between the end of the grace and the end
+/// of its own delay.
+#[trial]
+fn a_segments_tooltip_takes_the_place_of_its_neighbors_and_stays() {
+    for past_the_edge in [false, true] {
+        let (mut fixture, inner) = described();
+        if past_the_edge {
+            fixture.frame(vec![pointer::moved(inner + Vec2::new(0.0, 200.0))]);
+            assert!(tips(&fixture).is_empty(), "the tooltip goes with the pointer");
+        }
+        fixture.frame(vec![pointer::moved(inner)]);
+        assert_eq!(tips(&fixture), [INNER], "the next tooltip shows at once, past the edge {past_the_edge}");
+        fixture.advance((GRACE + DELAY) / 2.0).idle(1);
+        assert_eq!(tips(&fixture), [INNER], "it stays when the grace ends, past the edge {past_the_edge}");
+        fixture.advance(DELAY).idle(1);
+        assert_eq!(tips(&fixture), [INNER], "it stays past its own delay, past the edge {past_the_edge}");
+    }
+}
+
+/// A press on the segment the pointer has just reached hides the tooltips: the first segment's does not fade out with
+/// the text of the pressed one.
+#[trial]
+fn a_segments_tooltip_does_not_fade_out_with_its_neighbors_text() {
+    let (mut fixture, inner) = described();
+    fixture.frame(vec![pointer::moved(inner), pointer::press(inner)]);
+    assert!(tips(&fixture).is_empty(), "no tooltip shows with the press: {:?}", tips(&fixture));
 }
 
 /// The accessible name and rect of the "Add" segment of a strip whose "Add" entry is `marked` or not.

@@ -65,6 +65,19 @@ impl DragPreview {
     }
 }
 
+/// The look of the drag badge, an app-wide choice at the root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DragBadgeLook {
+    /// The badge as it is.
+    #[default]
+    Plain,
+    /// The badge's edge shows whether the drag would land: accent edge while a target wins, the popup surface's own
+    /// edge otherwise.
+    Status,
+}
+
 /// Where a drop would land, as geometry in the target's egui layer space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -87,6 +100,9 @@ pub enum DropMark {
         /// Where in it the payload goes in, such as the tab position of a panel joining a group.
         line: Option<[Pos2; 2]>,
     },
+    /// No mark: the target takes the drop but the ghost layer draws nothing and reports no mark node, as a window
+    /// that takes OS files where the app shows no veil (L-92).
+    None,
 }
 
 crate::stays!(Arc<crate::style::UiTokens>, DropOperation, TargetReach);
@@ -139,6 +155,7 @@ impl DropMark {
             DropMark::Line { from, to } => DropMark::Line { from: map(from), to: map(to) },
             DropMark::Into(target) => DropMark::Into(rect(target)),
             DropMark::Region { area, line } => DropMark::Region { area: rect(area), line: line.map(|line| line.map(&map)) },
+            DropMark::None => DropMark::None,
         }
     }
 }
@@ -1231,7 +1248,12 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
 /// caller's stable id; it registers in every pass a drag may reach the zone. The mark paints in the tokens of `ui`, the
 /// `Ui` that draws the zone. While the target's mark shows (it won the pass before and accepts in this one), a
 /// [`DropTarget::mark_node`] of the drop is reported as a read-only access node at the mark's rect, under `ui`.
+/// A sizing run of `ui` registers nothing: only the real run's registration takes the owner's place among its zones,
+/// however many sizing runs draw the zone first.
 pub fn zone_target<P: Send + Sync + 'static, T: DropTarget<P>>(ui: &egui::Ui, owner: Id, zone: DropZone, target: &T) -> Option<T::Drop> {
+    if ui.is_sizing_pass() {
+        return None;
+    }
     let noted = Noted { target: Typed::new(target), seen: std::cell::RefCell::new(None) };
     let ordinal = next_ordinal(ui.ctx(), owner);
     let drop = target_of(ui.ctx(), owner, zone, Env::of(ui).tokens.clone(), TypeId::of::<P>(), &noted);
@@ -1255,6 +1277,7 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
     let rect = match mark {
         DropMark::Line { from, to } => Rect::from_two_pos(from, to),
         DropMark::Into(rect) | DropMark::Region { area: rect, .. } => rect,
+        DropMark::None => return,
     };
     let mut node = SubNode::new(MARK_NODE.at(crate::runtime::memory::key_salt(&key)), Role::GRAPHICS_OBJECT);
     let env = Env::of(ui);

@@ -71,6 +71,11 @@ impl<'a, R> Reader<'a, R> {
     pub(crate) fn new(inner: R, control: Option<&'a Control<'a>>) -> Self {
         Self { inner, control, left: 0 }
     }
+
+    #[cfg(feature = "pcraft-pixels")]
+    pub(crate) fn get_ref(&self) -> &R {
+        &self.inner
+    }
 }
 
 impl<R: Read> Read for Reader<'_, R> {

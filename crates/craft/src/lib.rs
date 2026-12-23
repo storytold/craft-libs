@@ -163,6 +163,8 @@ pub use craft_font_features as font_features;
 pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
+#[cfg(feature = "font-marks")]
+pub use craft_font_marks as font_marks;
 #[cfg(feature = "font-metrics")]
 pub use craft_font_metrics as font_metrics;
 #[cfg(feature = "font-os-fontconfig")]

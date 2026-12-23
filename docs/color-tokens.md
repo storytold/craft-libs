@@ -161,6 +161,9 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 | `data.magenta` | magenta curve and histogram |
 | `data.yellow` | yellow curve and histogram |
 | `data.scope` | histogram plot background |
+| `data.key_white` | white piano keys |
+| `data.key_black` | black piano keys |
+| `data.playhead` | timeline and overview playhead |
 
 ## Window caption
 
