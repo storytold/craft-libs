@@ -1,9 +1,10 @@
-//! The theme styles' `right_to_left` and font coverage transfer function.
+//! The theme styles' `right_to_left`, colors and font coverage transfer function.
 
 use super::memory;
-use craft_theme::Mode;
+use crate::style::rgba_color as color;
+use craft_theme::{ColorTokens, Mode};
 use egui::epaint::FontColorTransferFunction;
-use egui::{Context, Theme, Ui};
+use egui::{Color32, Context, Theme, Ui};
 use std::sync::Arc;
 
 /// Turns off egui's own caret blink in `ui`, and hides the caret stroke unless `visible`: the runtime blinks it.
@@ -71,49 +72,110 @@ pub enum EguiStyle {
     /// egui's style is the app's: the framework leaves its theme preference, visuals and fills as the app set them.
     #[default]
     App,
-    /// egui's style follows the pass's theme (`set_theme_visuals`): egui shows its style of the theme's mode, with
-    /// the theme's panel, window and well fills, so an app's own egui body takes the theme the framework draws in.
+    /// egui's style follows the pass's theme (`set_theme_visuals`): egui shows its style of the theme's mode in every
+    /// OS mode, with the theme's panel, window and well fills and its text and outline colors, so an app's own egui
+    /// body takes the theme the framework draws in.
     Theme,
 }
 
-/// The theme surfaces egui's own style takes ([`set_theme_visuals`]).
+/// The theme colors egui's own style takes ([`set_theme_visuals`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ThemeFills {
+pub(crate) struct ThemeColors {
     /// `surface.panel`: egui's panel fill, which an egui panel and a host's panel background paint.
-    pub panel: egui::Color32,
+    panel: Color32,
     /// `surface.raised`: egui's window fill.
-    pub window: egui::Color32,
+    window: Color32,
     /// `surface.sunken`: egui's fill behind text edits and other wells.
-    pub field: egui::Color32,
+    field: Color32,
+    /// `text.normal`: labels, and the text and marks of widgets that are not pressed.
+    text: Color32,
+    /// `text.muted`: weak text and the hints of text edits.
+    weak: Color32,
+    /// `accent.text`: links.
+    link: Color32,
+    /// `status.warn.text`: warnings.
+    warn: Color32,
+    /// `status.bad.text`: errors.
+    error: Color32,
+    /// `line.divider`: separators and indentation lines.
+    divider: Color32,
+    /// `line.border`: the outline of windows and of an open widget.
+    border: Color32,
+    /// `line.button_edge`: the outline of a widget under the pointer.
+    hover_edge: Color32,
 }
 
-/// Makes egui's style follow the pass's theme: egui shows its style of `mode` (its text and widget colours for that
-/// mode), and that style's panel, window and well fills are the theme's. An app's own egui code and a host's panel
-/// background (`primitives::HostStyle::paint_panel`) then take the theme the framework's parts draw in, not egui's
-/// dark default. `root`, whose style was copied before the begin hook ran, takes the same visuals.
+impl From<&ColorTokens> for ThemeColors {
+    fn from(tokens: &ColorTokens) -> Self {
+        ThemeColors {
+            panel: color(tokens.surface.panel),
+            window: color(tokens.surface.raised),
+            field: color(tokens.surface.sunken),
+            text: color(tokens.text.normal),
+            weak: color(tokens.text.muted),
+            link: color(tokens.accent.text),
+            warn: color(tokens.status.warn.text),
+            error: color(tokens.status.bad.text),
+            divider: color(tokens.line.divider),
+            border: color(tokens.line.border),
+            hover_edge: color(tokens.line.button_edge),
+        }
+    }
+}
+
+impl ThemeColors {
+    /// Writes the colors into `visuals`. Stroke widths, widget plates and the selection (a fill and the ink on it)
+    /// stay egui's, and so does the pressed widget's ink, which egui also draws strong text in: egui's white or black
+    /// stands out from `text.normal`.
+    fn write(&self, visuals: &mut egui::Visuals) {
+        visuals.panel_fill = self.panel;
+        visuals.window_fill = self.window;
+        visuals.extreme_bg_color = self.field;
+        visuals.weak_text_color = Some(self.weak);
+        visuals.hyperlink_color = self.link;
+        visuals.warn_fg_color = self.warn;
+        visuals.error_fg_color = self.error;
+        visuals.window_stroke.color = self.border;
+        let widgets = &mut visuals.widgets;
+        for widget in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.open] {
+            widget.fg_stroke.color = self.text;
+        }
+        widgets.noninteractive.bg_stroke.color = self.divider;
+        widgets.hovered.bg_stroke.color = self.hover_edge;
+        widgets.open.bg_stroke.color = self.border;
+    }
+}
+
+/// Makes egui's style follow the pass's theme: egui shows its style of `mode`, and that style's fills, text and outlines
+/// are the theme's ([`ThemeColors`]). An app's own egui code and a host's panel background
+/// (`primitives::HostStyle::paint_panel`) then take the theme the framework's parts draw in, not egui's dark default.
+/// `root`, whose style was copied before the begin hook ran, takes the same visuals.
 ///
-/// The theme reaches egui's style when it changes (its mode or its surfaces), not on every pass: an app that sets egui's
-/// visuals of its own after that keeps them until the theme changes again, so what the app shows is what its window
-/// reports as its background (`windows::hit`).
-pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, fills: ThemeFills) {
+/// egui's theme preference is `mode` on every pass, also where egui shows that mode already: a preference left at
+/// `System` would show the other style once the OS changes its mode.
+///
+/// The colors reach egui's style when they or the mode change, not on every pass: an app that sets egui's visuals of its
+/// own after that keeps them until the theme changes again, so what the app shows is what its window reports as its
+/// background (`windows::hit`).
+pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, colors: ThemeColors) {
     let theme = match mode {
         Mode::Light => Theme::Light,
         Mode::Dark => Theme::Dark,
     };
-    let key = super::memory::unique("craft.theme_visuals");
-    if super::memory::peek_copy::<(Theme, ThemeFills)>(ctx, key) == Some((theme, fills)) {
-        return;
-    }
-    super::memory::put(ctx, key, (theme, fills));
-    if ctx.theme() != theme {
+    // `root` was copied from the style egui showed when the pass began.
+    let shown = ctx.theme() == theme;
+    if ctx.options(|options| options.theme_preference) != theme.into() {
         ctx.set_theme(theme);
     }
-    ctx.style_mut_of(theme, |style| {
-        style.visuals.panel_fill = fills.panel;
-        style.visuals.window_fill = fills.window;
-        style.visuals.extreme_bg_color = fills.field;
-    });
-    root.style_mut().visuals = ctx.style_of(theme).visuals.clone();
+    let key = super::memory::unique("craft.theme_visuals");
+    let changed = super::memory::peek_copy::<(Theme, ThemeColors)>(ctx, key) != Some((theme, colors));
+    if changed {
+        super::memory::put(ctx, key, (theme, colors));
+        ctx.style_mut_of(theme, |style| colors.write(&mut style.visuals));
+    }
+    if changed || !shown {
+        root.style_mut().visuals = ctx.style_of(theme).visuals.clone();
+    }
 }
 
 /// Sets the spacing between the children `ui` lays out.

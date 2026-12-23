@@ -1116,10 +1116,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     style::set_theme_direction(&ctx, ui, env.direction.is_rtl());
     // egui's own style follows the theme only in an app that asks for it: another app keeps the style it set.
     if env.get::<style::EguiStyle>() == style::EguiStyle::Theme {
-        let surface = &env.tokens.color.surface;
-        let egui_color = |c: craft_theme::Rgba| egui::Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
-        let fills = style::ThemeFills { panel: egui_color(surface.panel), window: egui_color(surface.raised), field: egui_color(surface.sunken) };
-        style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), fills);
+        style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), (&env.tokens.color).into());
     }
     Env::set_root(&ctx, viewport, env.clone());
     if viewport == ViewportId::ROOT {
