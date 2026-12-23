@@ -145,6 +145,64 @@ fn clip(rect: [f32; 4], to: Option<RectF>) -> [f32; 4] {
     if clipped[0] < clipped[2] && clipped[1] < clipped[3] { clipped } else { rect }
 }
 
+/// Both boxes must substantially overlap along each axis for a fragment to be the same ink.
+fn overlaps_fragment(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    (0..2).all(|axis| {
+        let size = (a[axis + 2] - a[axis]).min(b[axis + 2] - b[axis]);
+        let overlap = a[axis + 2].min(b[axis + 2]) - a[axis].max(b[axis]);
+        size > 0.0 && overlap >= size * 0.6
+    })
+}
+
+/// The detector can find the same ink in two different lines. A matching fragment needs both
+/// substantial geometric overlap and a prefix/suffix of the fuller reading.
+fn duplicate_of(word: &Word, len: usize, fuller: &Word, fuller_len: usize) -> bool {
+    if !word.rect.iter().chain(&fuller.rect).all(|v| v.is_finite()) {
+        return false;
+    }
+    if len == fuller_len {
+        crate::merge::iou(&word.rect, &fuller.rect) >= 0.5 && word.text == fuller.text
+    } else {
+        len >= 3
+            && len >= fuller_len.div_ceil(2)
+            && overlaps_fragment(&word.rect, &fuller.rect)
+            && (fuller.text.starts_with(&word.text) || fuller.text.ends_with(&word.text))
+    }
+}
+
+/// Prefer the complete reading, then the line with more context.
+fn remove_duplicate_detections(mut lines: Vec<Line>) -> Vec<Line> {
+    let count = lines.iter().fold(0usize, |n, line| n.saturating_add(line.words.len()));
+    if count.saturating_mul(count) > crate::merge::ROVER_MAX_COMPARISONS {
+        return lines;
+    }
+    let mut candidates: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(li, line)| line.words.iter().enumerate().map(move |(wi, word)| (li, wi, word.text.chars().count())))
+        .collect();
+    candidates.sort_by_key(|&(li, wi, len)| (std::cmp::Reverse(len), std::cmp::Reverse(lines[li].words.len()), li, wi));
+    let mut accepted: Vec<(usize, usize, usize)> = Vec::new();
+    let mut keep: Vec<Vec<bool>> = lines.iter().map(|line| vec![true; line.words.len()]).collect();
+    for (li, wi, len) in candidates {
+        let word = &lines[li].words[wi];
+        if accepted
+            .iter()
+            .any(|&(other_li, other_wi, other_len)| other_li != li && duplicate_of(word, len, &lines[other_li].words[other_wi], other_len))
+        {
+            keep[li][wi] = false;
+        } else {
+            accepted.push((li, wi, len));
+        }
+    }
+    for (line, keep) in lines.iter_mut().zip(keep) {
+        let mut keep = keep.into_iter();
+        line.words.retain(|_| keep.next().unwrap_or(true));
+    }
+    lines.retain(|line| !line.words.is_empty());
+    lines
+}
+
 /// A loaded recogniser. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
     engine: ocrs::OcrEngine,
@@ -224,7 +282,7 @@ impl Ocr {
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
-        Ok(read
+        let lines = read
             .into_iter()
             .zip(before)
             .filter_map(|(line, before)| line.map(|l| (l, before)))
@@ -239,7 +297,8 @@ impl Ocr {
                     .collect(),
             })
             .filter(|l| !l.words.is_empty())
-            .collect())
+            .collect();
+        Ok(remove_duplicate_detections(lines))
     }
 
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least

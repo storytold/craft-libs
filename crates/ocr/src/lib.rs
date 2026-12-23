@@ -138,11 +138,29 @@ impl OcrImage {
     }
 }
 
+/// How a word's baseline runs inside its box: upright (`Across`), or turned a quarter (`Down`
+/// or `Up`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WordDirection {
+    /// Upright, the letters' tops up: left-to-right text reads left to right along the box's
+    /// bottom edge.
+    #[default]
+    Across,
+    /// Turned a quarter clockwise, the letters' tops toward the right: left-to-right text reads
+    /// top to bottom along the box's left edge.
+    Down,
+    /// Turned a quarter counter-clockwise, the letters' tops toward the left: left-to-right
+    /// text reads bottom to top along the box's right edge.
+    Up,
+}
+
 /// A recognised word: its text and its box in image pixels `[left, top, right, bottom]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Word {
     pub text: String,
     pub rect: [f32; 4],
+    /// How the word is turned inside `rect` (upright unless the engine says otherwise).
+    pub direction: WordDirection,
     /// How sure the engine is, 0–100, when it reports a confidence at all (`None`: the ocrs
     /// engine does not).
     pub confidence: Option<f32>,
@@ -153,7 +171,13 @@ pub struct Word {
 
 impl Word {
     pub fn new(text: impl Into<String>, rect: [f32; 4], source: &str) -> Word {
-        Word { text: text.into(), rect, confidence: None, source: source.into() }
+        Word { text: text.into(), rect, direction: WordDirection::Across, confidence: None, source: source.into() }
+    }
+
+    /// Set the reading direction (builder style).
+    pub fn with_direction(mut self, direction: WordDirection) -> Word {
+        self.direction = direction;
+        self
     }
 
     /// Set the confidence (builder style), clamped to the documented 0–100 scale (a negative

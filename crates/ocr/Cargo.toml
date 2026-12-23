@@ -21,6 +21,8 @@ thiserror.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The page image is handed to the external tesseract process as a PNG.
 craft-image-codecs = { workspace = true }
+# Reading direction of a recognised line, from Unicode's bidi classes (tesseract.rs only).
+unicode-bidi = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
