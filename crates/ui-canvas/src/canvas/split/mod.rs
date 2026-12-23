@@ -106,7 +106,8 @@ impl SplitAt {
         let layout = windows.arrangement.filter(|_| windows.docked.len() >= 2)?;
         let flow = Flow::new(full, rtl);
         let laid = lay_out(layout, windows.docked.len(), windows.columns(), self, full);
-        Some(laid.panes.into_iter().map(|rect| flow.to_physical(rect)).collect())
+        // With fewer groups than the layout has cells, the last cells show none.
+        Some(laid.panes.into_iter().take(windows.docked.len()).map(|rect| flow.to_physical(rect)).collect())
     }
 
     /// Closes the panes of `windows` that hold no document and gives their room to the panes left: those of the same

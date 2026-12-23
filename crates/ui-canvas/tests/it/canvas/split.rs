@@ -524,6 +524,8 @@ fn the_panes_left_after_a_close_fill_the_area() {
         (SplitLayout::ThreeUpHorizontal, 3),
         (SplitLayout::ThreeUpStacked, 3),
         (SplitLayout::FourUp, 4),
+        // Fewer documents than cells.
+        (SplitLayout::FourUp, 3),
         (SplitLayout::SixUp, 6),
         (SplitLayout::Tile, 5),
         (SplitLayout::Tile, 6),
@@ -533,6 +535,7 @@ fn the_panes_left_after_a_close_fill_the_area() {
     for (layout, count) in layouts {
         for first in 0..count {
             let (mut at, mut windows) = (SplitAt::default(), arranged(layout, count));
+            assert_eq!(shown(&at, &windows).len(), count, "{layout:?}: a pane per document before a close");
             // One pane after the other, from `first` on, until a single one is left.
             for step in 0..count - 1 {
                 close(&mut at, &mut windows, (first + step) % count);
