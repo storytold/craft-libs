@@ -1535,6 +1535,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     if is_source {
         windows::note_source_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
     }
+    let let_go = windows::take_let_go(ctx, viewport);
     let elsewhere = is_source && held_elsewhere(ctx);
     let foreign_target = is_source && !held && (elsewhere || foreign_winner(ctx, viewport));
     let raw = pointer::frame_raw(ctx);
@@ -1585,7 +1586,9 @@ pub(crate) fn end_pass(ctx: &Context) {
                 session.released = Some(frame);
                 if foreign_target {
                     let released = raw.releases.iter().rev().find(|released| released.button == session.button);
-                    let spot = if released.is_some_and(|released| released.synthesized) {
+                    let spot = if let_go.is_some() {
+                        let_go
+                    } else if released.is_some_and(|released| released.synthesized) {
                         WindowHost::of(ctx).system_spot()
                     } else {
                         released.map(|released| released.pos).or(raw.pos).and_then(|at| WindowHost::of(ctx).spot_of(viewport, at))

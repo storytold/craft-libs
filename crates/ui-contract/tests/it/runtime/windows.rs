@@ -7592,7 +7592,8 @@ fn a_release_over_a_palette_does_not_reach_the_target_hovered_before_it() {
 
 /// A window the app moves by its title row takes the scale of the monitor it reaches while the pointer rests, where only
 /// that window tells the pointer (X11): the pointer stays at its place on the desktop, so the window under it keeps the
-/// drag and takes the drop there.
+/// drag and takes the drop there, though the release repeats the pointer's place in the window from before its last step.
+/// A pointer move in the release's own pass moves the drop.
 #[trial]
 fn a_moved_window_that_changes_its_scale_keeps_the_pointer_where_it_is() {
     let main_px = Rect::from_min_size(Pos2::new(3000.0, 500.0), Vec2::new(800.0, 600.0));
@@ -7600,12 +7601,16 @@ fn a_moved_window_that_changes_its_scale_keeps_the_pointer_where_it_is() {
     let inside = Pos2::new(110.0, 75.0);
     for (source, reached) in [(1.0, 2.0), (2.0, 1.0)] {
         let pointer_px = main_px.min + inside.to_vec2() * reached;
-        let desks = Desks { source, main: reached, main_px, target, pointer_px, reaches: Some(reached), ..Desks::default() };
-        let ForeignDrag { over_main, dropped, released, ended, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
-        assert!(near(over_main, inside), "the hover stays at the pointer: {over_main:?}, {desks:?}");
-        assert!(dropped.len() == 1 && near(dropped.first().copied(), inside), "one drop, at the pointer: {dropped:?}, {desks:?}");
-        let (took, at) = ended.expect("the moved window reads the end");
-        assert!(took && near(Some(at), released), "the end is where the button went up, {released:?}: {at:?}, {desks:?}");
+        for to in [None, Some(Pos2::new(125.0, 80.0))] {
+            let release_px = to.map(|to| main_px.min + to.to_vec2() * reached);
+            let desks = Desks { source, main: reached, main_px, target, pointer_px, release_px, reaches: Some(reached), ..Desks::default() };
+            let ForeignDrag { over_main, dropped, released, ended, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+            assert!(near(over_main, inside), "the hover stays at the pointer: {over_main:?}, {desks:?}");
+            let at = to.unwrap_or(inside);
+            assert!(dropped.len() == 1 && near(dropped.first().copied(), at), "one drop, at the pointer: {dropped:?}, {desks:?}");
+            let (took, at) = ended.expect("the moved window reads the end");
+            assert!(took && near(Some(at), released), "the end is where the button went up, {released:?}: {at:?}, {desks:?}");
+        }
     }
 }
 
@@ -7629,7 +7634,8 @@ struct Desks {
     tool_px: Rect,
     /// Where the drag's pointer goes.
     pointer_px: Pos2,
-    /// Where its button is let go, with no pointer move there before; `None` for where the pointer went.
+    /// Where its button is let go, with no pointer move there before, except one in the release's own pass for a moved
+    /// window; `None` for where the pointer went.
     release_px: Option<Pos2>,
     /// The drag moves its own window by the title row, and once the pointer rests the window reports itself there at
     /// this scale. `None`: the drag starts in the window's body and the window stays.
@@ -7787,7 +7793,8 @@ impl ForeignDrag {
             }
         };
         tell_system(desks.pointer_px);
-        windows.send(source, vec![moved(in_own(desks.pointer_px))]);
+        let last_move = in_own(desks.pointer_px);
+        windows.send(source, vec![moved(last_move)]);
         for _ in 0..3 {
             frame(None);
         }
@@ -7803,7 +7810,13 @@ impl ForeignDrag {
         let release_px = desks.release_px.unwrap_or(desks.pointer_px);
         let released = in_own(release_px);
         tell_system(release_px);
-        windows.send(source, vec![release(released)]);
+        let events = match (desks.reaches, desks.release_px) {
+            // The window moved under the resting pointer, which sent no move since.
+            (Some(_), None) => vec![release(last_move)],
+            (Some(_), Some(_)) => vec![moved(released), release(released)],
+            (None, _) => vec![release(released)],
+        };
+        windows.send(source, events);
         for _ in 0..4 {
             frame(None);
         }

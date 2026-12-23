@@ -886,6 +886,10 @@ impl BodyHooks<'_> {
             }
             if moving.begun {
                 self.reports.push(change(moving.at, ended));
+                // A finger's or pen's release tells its own place.
+                if ended == GesturePhase::Commit && moving.mouse {
+                    windows::note_let_go(&ctx, viewport, last_move(&ctx));
+                }
             }
             windows::note_moved_pointer(&ctx, viewport, None);
             windows::end_tracked_move(&ctx, viewport);
@@ -905,12 +909,7 @@ impl BodyHooks<'_> {
         } else {
             // A platform that tells no system pointer: a pointer move of this pass is relative to where the window was
             // when the system sent it, taken as where the window reports itself now.
-            let moved = pointer::pass_pointer(&ctx)
-                .events
-                .iter()
-                .rev()
-                .find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None });
-            moved.map(|at| facts.inner.min + (at.to_vec2() - moving.grab) - inset)
+            last_move(&ctx).map(|at| facts.inner.min + (at.to_vec2() - moving.grab) - inset)
         };
         let Some(to) = to.filter(|to| *to != moving.at.min) else { return };
         if !moving.begun {
@@ -1123,4 +1122,9 @@ fn move_band(props: &ContainerProps, regions: &Regions, rect: Rect, to_edges: bo
     let line = regions.header.union(regions.body);
     let line = if props.end.is_some() { line.union(regions.end) } else { line };
     line.intersect(rect)
+}
+
+/// The pass's last pointer move, in the window's coordinates.
+fn last_move(ctx: &Context) -> Option<Pos2> {
+    pointer::pass_pointer(ctx).events.iter().rev().find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None })
 }

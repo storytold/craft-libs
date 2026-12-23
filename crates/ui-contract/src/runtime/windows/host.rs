@@ -785,7 +785,7 @@ pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
 /// position: the fallback where the platform tells no system pointer. While the app moves that viewport's window the
 /// move's own pointer counts ([`note_moved_pointer`]). `None` keeps the last position.
 pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Option<Pos2>) {
-    let moved = PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer);
+    let moved = PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer.or(record.let_go));
     if let Some(spot) = moved.or_else(|| WindowHost::of(ctx).spot_of(viewport, local?)) {
         shared(ctx, |shared| shared.source_pointer = Some(spot));
     }
@@ -813,6 +813,21 @@ pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: O
         Spot { desktop, place }
     });
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = spot);
+}
+
+/// Records where the pointer let go of the move the app ran of `viewport`'s window, before the move's own pointer is
+/// forgotten: the system's pointer, else `moved`, the pass's last pointer move in the window's coordinates, else the
+/// move's last step. A release event repeats the place of the last pointer move in the window, and the window moved by a
+/// step since, so mapped by where the window lies it is off by that step, however long the pointer rested.
+pub(crate) fn note_let_go(ctx: &Context, viewport: ViewportId, moved: Option<Pos2>) {
+    let host = WindowHost::of(ctx);
+    let spot = host.system_spot().or_else(|| host.spot_of(viewport, moved?));
+    PerViewport::<Record>::with(ctx, viewport, |record| record.let_go = spot.or(record.moved_pointer));
+}
+
+/// Takes what [`note_let_go`] recorded in this pass of `viewport`.
+pub(crate) fn take_let_go(ctx: &Context, viewport: ViewportId) -> Option<Spot> {
+    PerViewport::<Record>::with(ctx, viewport, |record| record.let_go.take())
 }
 
 /// Ends a tracked OS move of `viewport`'s window ([`Shared::tracked_move`](super::Shared::tracked_move)) when the
