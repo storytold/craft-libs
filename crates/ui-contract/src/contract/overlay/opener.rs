@@ -84,9 +84,14 @@ impl Opener {
         if !anchor.enabled() {
             return None;
         }
-        pointer::with_pass_pointer(&anchor.ctx, |pass| {
-            pass.frame.as_ref().and_then(|frame| last_secondary(frame).and_then(|pos| context_release_at(anchor, pos)))
-        })
+        // Every release advances Press, even when another button comes up later in the pass.
+        // A move alone can leave a memoized bank of context targets at rest.
+        crate::runtime::replay::note_input(&anchor.ctx, crate::runtime::inputs::Input::Press);
+        let pos = pointer::with_frame(&anchor.ctx, |frame, _| frame.and_then(last_secondary))?;
+        let hit = context_release_at(anchor, pos)?;
+        // The next pass must clear the hit even if no more input arrives.
+        crate::runtime::replay::note_unsettled(&anchor.ctx);
+        Some(hit)
     }
 
     /// The rectangle a keyboard or accessibility context request names, in the opener's layer.

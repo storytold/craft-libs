@@ -9,7 +9,7 @@ pull in heavier dependencies.
 | default | Typed dialog outcomes; `PlatformText`; `open` (see below); no backend or toolkit. |
 | always (not wasm) | `dialogs`: reserve waiting workers before eager UI-thread native picker creation; serial requests, failure delivery and completion wakeups. The backend factory belongs to the app. |
 | `appearance` | `From<appearance::Reading> for craft_theme::SystemAppearance`, so a host hands the OS answer to `Base::resolve`. |
-| `appearance` | Linux/BSD XDG desktop preference observation (colour scheme, contrast, reduced motion, GNOME's text scale, button layout, caret blink); reduced motion and caret blink on Windows and macOS; browser contrast and motion media queries; owned cancellable subscriptions, bounded reads/helper capture, legacy compatibility and reconnect. |
+| `appearance` | Linux/BSD XDG desktop preference observation (colour scheme, contrast, reduced motion, GNOME's text scale, button layout, caret blink); light or dark mode, contrast, reduced motion and caret blink on Windows and macOS, and the text size on Windows; browser contrast and motion media queries; owned cancellable subscriptions, bounded reads/helper capture, legacy compatibility and reconnect. |
 | `browser` | Wasm download pacing, link/object URL ownership, cleanup on setup failure or abandonment, and cleanup timer registration before clicking; the file picker and save. |
 | always | `clock::Clock`: monotonic seconds (in a browser, enable `js` or `browser`) for animation, autosave and deadlines, with a manual mode tests set and advance; `monotonic_ms`, `unix_ms`. |
 | `js` | On `wasm32-unknown-unknown`, use the page clock for timers and logs, and the browser locale and time zone through `craft-host/js`. The `browser` feature enables this automatically. Without `js`, these services add no JavaScript bindings. Other features such as `appearance` can still require JavaScript. The real `Clock`, `monotonic_ms` and `unix_ms` stay at zero, so a `WorkSlice` with a positive time budget never expires, so bound the work separately. A manual clock can still advance. |
@@ -57,7 +57,7 @@ discard work: the app runs its normal close policy again afterward.
 the first read. ReadOne/legacy Read, the standard namespace and GNOME fallback are handled together;
 on GNOME the "default" (Light) setting and portal value 0 read as light; elsewhere 0 is no preference.
 Malformed values retain the last valid answer, and explicit no-preference clears it.
-`SystemReader::read()` gives colour scheme, contrast and reduced motion in one call on every target: the watcher on Linux/BSD, the browser's contrast and motion queries on the web, and the colour scheme the host reports from its windowing integration (`report_theme`; the watcher's answer wins where it has one). macOS and Windows have a reduced-motion source and no contrast source. `SystemReader::generation()` rises on each change a source reports (the watcher's theme, contrast or motion, a reported theme), the change notice the craft-ui runtime and apps re-resolve themes on.
+`SystemReader::read()` gives colour scheme, contrast and reduced motion in one call on every target: the watcher on the desktop, the browser's contrast and motion queries on the web, and the colour scheme the host reports from its windowing integration (`report_theme`). On Linux/BSD the watcher's answer wins where it has one. On Windows and macOS a report counts at once (on Windows, one that differs from the report before; the first counts only where the watcher has read no mode) and stands until the watcher's next read, at most a second later: a window fixed to light or dark reports no change of the system's mode, so the watcher reads it from the system (`UISettings`' text color, the user default `AppleInterfaceStyle`). `SystemReader::generation()` rises on each change a source reports (the watcher's theme, contrast or motion, a reported theme), the change notice the craft-ui runtime and apps re-resolve themes on.
 
 `Watcher::wait_first(timeout)` blocks until the first answer, a known absence, or the timeout (about 250 ms in an eframe creator), so the first frame uses the desktop theme. Disconnection
 retains the last valid value until a fresh answer. A later service owner triggers a reread; session
@@ -89,8 +89,8 @@ scheme, contrast, reduced motion) are read beside each other, so `wait_first` re
 and a change runs the same wake callback. `None` means no answer yet or no such key; where the
 portal has none, the desktop's settings files are read (`appearance/files.rs`); the `gsettings`
 fallback doesn't read them.
-On macOS and Windows a worker polls the system's reduced-motion setting once a second
-(`NSWorkspace`, `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
+On macOS and Windows a worker polls the system's contrast and reduced-motion settings once a second
+(`NSWorkspace`; `AccessibilitySettings` and `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
 `prefers-contrast: more` and `prefers-reduced-motion: reduce` media queries on each call, with
 no change notification.
 

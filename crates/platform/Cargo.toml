@@ -14,7 +14,7 @@ workspace = true
 [features]
 default = ["watch-events"]
 # `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion), and both systems'
-# caret blink.
+# mode and caret blink.
 appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:blocking", "dep:web-sys", "dep:windows", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:craft-appkit", "dep:rustix"]
 # `browser`: downloads, and the file picker and save through `rfd`.
 browser = ["js", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
@@ -100,11 +100,11 @@ craft-wayland = { workspace = true, optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions arboard already pulls in. `objc2-app-kit`: the pasteboard's formats, items and RTF, and `appearance`'s reduced-motion
 # setting (`NSWorkspace`, `NSAccessibility`); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`) and copied files' URLs
-# (`NSURL`), and `appearance`'s caret blink periods (`NSUserDefaults`); `objc2`: the list of items a write puts on the pasteboard (`ProtocolObject`),
+# (`NSURL`), and `appearance`'s mode and caret blink periods (`NSUserDefaults`, `NSBundle`); `objc2`: the list of items a write puts on the pasteboard (`ProtocolObject`),
 # and the autorelease pool around each of `appearance`'s reads.
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSAccessibility"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData", "NSURL", "NSUserDefaults"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData", "NSURL", "NSUserDefaults", "NSBundle"], optional = true }
 # The TIFF of a copied or dragged bitmap's pixels, which apps that don't read PNG take from the pasteboard.
 craft-tiff = { workspace = true, optional = true }
 # Apple Events behind a safe API, pinned exactly: review the diff before bumping.
@@ -126,7 +126,7 @@ clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
 # The owner and access list of a file (`owner_only`), the clipboard's enhanced metafile records (`GetEnhMetaFileBits`),
 # and the caret's blink time.
 craft-win32 = { workspace = true }
-# The system's reduced-motion setting (`UISettings`).
+# The system's mode, reduced-motion, contrast and text size settings (`UISettings`, `AccessibilitySettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
 # The volume and file index of an open file for the document watcher.
 winapi-util = "0.1.11"
