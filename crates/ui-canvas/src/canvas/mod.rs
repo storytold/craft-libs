@@ -52,7 +52,9 @@ pub use resized_raster::ResizedRaster;
 pub(crate) mod pasteboard;
 pub(crate) mod split;
 pub use pasteboard::{ArtboardEdge, PageBorder, PageFill, PageFrame, Pasteboard, PasteboardColor, PasteboardOutput, PasteboardStyle};
-pub use split::{PanePress, SplitAt, SplitLayout, SplitPane, SplitPaneAt, SplitStyle, SplitViews, SplitViewsOutput, TabDrop, TabDropTarget};
+pub use split::{
+    ActiveMark, PanePress, SplitAt, SplitLayout, SplitPane, SplitPaneAt, SplitStyle, SplitViews, SplitViewsOutput, TabDrop, TabDropTarget,
+};
 pub use words::SplitWords;
 
 mod app_paint;
@@ -79,8 +81,8 @@ mod zoom_motion;
 
 pub use momentary::{Momentary, MomentaryCommands, MomentaryKeys, MomentaryShift, MomentaryTool};
 pub use navigate::{
-    Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis,
-    WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
+    Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey,
+    TurnAxis, WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
 pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
@@ -288,6 +290,11 @@ pub struct Canvas<'a> {
     /// [`CanvasSpace`] ([`CanvasSpace::precise`]), where the tool and the body's controls read it.
     #[prop]
     precise_cursors: bool,
+    /// Whether a smart line one pixel wide is one opaque pixel wherever it lies, in place of a line centred on the edge
+    /// it marks, half on the pixel on each side. For an app that wants that look on some of its canvases (one whose
+    /// picture is drawn without the GPU); published in the [`CanvasSpace`] ([`CanvasSpace::whole_pixel_smart_lines`]).
+    #[prop]
+    whole_pixel_smart_lines: bool,
     /// Whether the view is fitted: the canvas fits it on this pass's content rect, inside the rulers, before input, as it
     /// fits a view never shown; the pass's input then moves from the fitted view.
     #[prop]
@@ -417,6 +424,7 @@ impl<'a> Canvas<'a> {
             tool_wheel: None,
             pasteboard: PasteboardColor::Default,
             precise_cursors: false,
+            whole_pixel_smart_lines: false,
             fitted: false,
             rulers: None,
             ruler_zero: Point::ZERO,
@@ -455,6 +463,11 @@ impl<'a> Canvas<'a> {
     ///
     /// A canvas with a view is its body's scroll owner: the page keys a control focused in it leaves scroll the view
     /// as the canvas's own do, and focus arriving at a control off the view brings the control into view.
+    ///
+    /// A canvas without a view (a surface that draws its own scene, as a 3D view does) still publishes a
+    /// [`CanvasSpace`]: the identity view of its content rect, whose document units are screen points, with the
+    /// picture slot. Its wheel goes to the tool ([`CanvasTool::wheel`]) and a middle press is a tool press, since there
+    /// is no view to move.
     #[must_use]
     pub fn view(mut self, view: impl Into<Bind<'a, CanvasView>>) -> Self {
         self.view = Some(view.into());
@@ -610,8 +623,8 @@ impl<'a> Canvas<'a> {
 
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
-    /// ease.
-    fn settle(&self, cx: &mut Cx<'_, Self>, given: CanvasView) -> Settled {
+    /// ease. `wheel` is the pass's wheel share the view reads, unless the tool took it (`update`).
+    fn settle(&self, cx: &mut Cx<'_, Self>, given: CanvasView, wheel: Option<Wheel>) -> Settled {
         let ctx = cx.core.ctx.clone();
         let id = cx.core.id;
         let mut motion = ViewMotion::take(&ctx, id);
@@ -643,7 +656,6 @@ impl<'a> Canvas<'a> {
         let mut line_pan = Vec2::ZERO;
         // The screen point a wheel or pinch zoom of this pass kept still, before the clamp below can move the centre.
         let mut zoom_anchor = None;
-        let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
         // A captured overview owns the transform until its gesture ends. Consume the share and
         // cancel any motion still owed so it cannot change the fitted view after the gesture.
@@ -1010,7 +1022,7 @@ impl<'a> Canvas<'a> {
                 // the keys ends it once the button is up.
                 let canvas_left = feel == MiddleAutoscrollFeel::Reader && !run.held() && !cx.is_focused();
                 let unfocused = left || !ctx.input(|i| i.focused) || canvas_left;
-                let off = self.navigation.middle_button != MiddleButton::AutoScroll;
+                let off = !self.middle_autoscrolls(false);
                 if keyed || ended || down || input.press.is_some() || unfocused || input.pos.is_none() || off {
                     // Escape only stops the scroll; any other key also does its own job.
                     if keyed {
@@ -1029,7 +1041,7 @@ impl<'a> Canvas<'a> {
                         _ => {}
                     }
                 }
-            } else if !self.middle_pans(on_region)
+            } else if self.middle_autoscrolls(on_region)
                 && let PressPhase::Down { start, .. } = phase
                 && start.button == PointerButton::Middle
             {
@@ -1098,6 +1110,7 @@ impl<'a> Canvas<'a> {
             .with_pasteboard(self.pasteboard)
             .with_background(background)
             .with_precise(self.precise_cursors != caps_lock)
+            .with_whole_pixel_smart_lines(self.whole_pixel_smart_lines)
             .with_zoom_scheme(scheme)
             .with_wheel(wheel)
             .with_wheel_token(self.settled.and_then(|settled| settled.wheel_token))
@@ -1234,19 +1247,27 @@ impl<'a> Canvas<'a> {
 
     /// Whether a middle drag of a press on the background, or on a tool region when `on_region`, pans the view of a
     /// canvas with a view: under [`MiddleButton::AutoScroll`] a press away from the tool regions belongs to the
-    /// autoscroll instead. Only `settle` asks, which runs for a canvas with a view only, so a canvas without one
-    /// never pans and never starts an autoscroll.
+    /// autoscroll instead, and under [`MiddlePress::Tool`] every middle press is the tool's. Only `settle` asks, which
+    /// runs for a canvas with a view only, so a canvas without one never pans and never starts an autoscroll.
     fn middle_pans(&self, on_region: bool) -> bool {
-        on_region || self.navigation.middle_button != MiddleButton::AutoScroll
+        self.navigation.middle_press == MiddlePress::Canvas && (on_region || self.navigation.middle_button != MiddleButton::AutoScroll)
+    }
+
+    /// Whether a middle press on the background, or on a tool region when `on_region`, starts the autoscroll: under
+    /// [`MiddleButton::AutoScroll`], away from the tool regions, while the middle button is the canvas's.
+    fn middle_autoscrolls(&self, on_region: bool) -> bool {
+        self.navigation.middle_press == MiddlePress::Canvas && !on_region && self.navigation.middle_button == MiddleButton::AutoScroll
     }
 
     /// The tool press on the background part or on the tool region that holds it.
     /// On a canvas with a view a middle press pans the view ([`middle_pans`](Self::middle_pans)),
     /// or belongs to the autoscroll, and is never a tool press. On a canvas without a view there is nothing to pan:
-    /// a middle press is a tool press.
+    /// a middle press is a tool press, and so it is under [`MiddlePress::Tool`].
     fn background_press(&self, cx: &Cx<'_, Self>) -> PressState {
         let (press, _) = self.pressed(cx);
-        let middle = self.view.is_some() && press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
+        let middle = self.view.is_some()
+            && self.navigation.middle_press == MiddlePress::Canvas
+            && press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         if middle { PressState::IDLE } else { press }
     }
 
@@ -1346,7 +1367,8 @@ pub struct CanvasOutput {
     /// press pans the view and is never a tool press, so this is idle while one runs; on a canvas without a view it
     /// is reported as any other press.
     pub press: PressState,
-    /// The view on screen and the interface scale, for a canvas given a view.
+    /// The view on screen and the interface scale: the identity view of the content rect for a canvas without a view.
+    /// `None` in a run that settled no view (a measuring run).
     pub space: Option<CanvasSpace>,
     /// The canvas's view of this pass, when it differs from the view the app gave: this pass's rect, the first fit,
     /// the wheel, a middle-button pan, the view commands and the Overscroll clamp. A zoom that eases reports its
@@ -1391,7 +1413,7 @@ pub struct ToolPass {
     pub rect: Rect,
     /// The press on the background part, as [`CanvasOutput::press`].
     pub press: PressState,
-    /// The view on screen and the interface scale, for a canvas given a view. The host hands it to the tool.
+    /// The view on screen and the interface scale, as [`CanvasOutput::space`]. The host hands it to the tool.
     pub space: Option<CanvasSpace>,
     /// The canvas's view of this pass, when it differs from the view the app gave, as [`CanvasOutput::view`].
     pub view: Option<CanvasView>,
@@ -1557,7 +1579,8 @@ impl Component for Canvas<'_> {
         ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink));
     }
 
-    /// The view of this pass, kept for the body and `finish`.
+    /// The view of this pass, kept for the body and `finish`: the settled view with a view binding, else the identity
+    /// view of the content rect.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // The body hands its controls' snap lines to this pass afresh.
         let _ = space::take_snapped(&cx.response.ctx, cx.response.id);
@@ -1579,7 +1602,15 @@ impl Component for Canvas<'_> {
         self.settled = if self.view.is_some() {
             // A view never shown has no rect: the canvas fits it in the first pass it has area and a document.
             let given = self.given.unwrap_or_else(|| CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0));
-            let settled = self.settle(cx, given);
+            // A wheel turned with Shift, Ctrl or Cmd held is the tool's while it claims it (a brush's size and
+            // hardness); every other share moves the view.
+            let wheel = cx.take_wheel();
+            let tool_takes = wheel.as_ref().is_some_and(|wheel| {
+                !wheel.claimed && (wheel.mods.shift || wheel.mods.ctrl || wheel.mods.cmd) && ToolHost::takes_modified_wheel(&cx.core.ctx, cx.core.id)
+            });
+            let (tool_wheel, view_wheel) = if tool_takes { (wheel, None) } else { (None, wheel) };
+            self.tool_wheel = tool_wheel;
+            let settled = self.settle(cx, given, view_wheel);
             if Some(settled.target) != self.given
                 && let Some(view) = self.view.as_mut()
             {
@@ -1588,6 +1619,11 @@ impl Component for Canvas<'_> {
             }
             Some(settled)
         } else {
+            // Without a view the document units are the canvas's screen points: the identity view of this pass's
+            // content rect, which `space` publishes with the picture slot. It is no view request (`tool_pass` reports
+            // a settled view only).
+            let rect = cx.content_rect;
+            self.given = Some(CanvasView::new(rect, Point::new(f64::from(rect.center().x), f64::from(rect.center().y)), 1.0));
             self.view_commands(cx, None);
             // With a view `settle` takes the wheel; without one it is the tool's, taken once here as `editor_input` is.
             self.tool_wheel = cx.take_wheel();
@@ -1596,8 +1632,8 @@ impl Component for Canvas<'_> {
         self.focus_on_show_step(cx);
     }
 
-    /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view hides an outer canvas's
-    /// space.
+    /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view publishes the identity space
+    /// of its content rect, which hides an outer canvas's space.
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         let pass = self.tool_pass(cx);
         space::publish(values, pass.space);
@@ -1622,13 +1658,21 @@ impl Component for Canvas<'_> {
         if self.tool_regions.is_empty() {
             return;
         }
-        // `parts` runs before `update` settles this pass's view: the regions map through the view given.
-        let Some(view) = self.view.as_mut().and_then(|view| view.reborrow().get()).and_then(|held| held.same().copied()) else { return };
-        if !view.rect.is_positive() {
+        // `parts` runs before `update` settles this pass's view: the regions map through the view given. Without a view
+        // the regions' points are screen points, as the identity space `update` publishes has them.
+        let view = match self.view.as_mut() {
+            Some(view) => match view.reborrow().get().and_then(|held| held.same().copied()) {
+                Some(view) => Some(view),
+                None => return,
+            },
+            None => None,
+        };
+        if !view.map_or(rect, |view| view.rect).is_positive() {
             return;
         }
+        let to_screen = |p: Point| view.map_or_else(|| Pos2::new(p.x as f32, p.y as f32), |view| view.to_screen(p));
         for (i, region) in self.tool_regions.iter().enumerate() {
-            let points: Vec<Pos2> = region.points.iter().map(|&p| view.to_screen(p)).collect();
+            let points: Vec<Pos2> = region.points.iter().map(|&p| to_screen(p)).collect();
             if points.len() < 3 {
                 continue;
             }
@@ -1645,12 +1689,13 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
-        if !measure::active(&cx.response.ctx)
-            && self.effective_momentary_keys(&cx) == MomentaryKeys::PassedOn
-            && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id)
-        {
-            for command in MomentaryCommands::ALL {
-                commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), CommandState::new().enabled(false));
+        if !measure::active(&cx.response.ctx) && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id) {
+            commands::follow_held::<MomentaryCommands>(&cx.response.ctx, cx.core.id, cx.env.command_chain(), None);
+            if self.effective_momentary_keys(&cx) == MomentaryKeys::PassedOn {
+                for command in MomentaryCommands::ALL {
+                    let state = CommandState::new().enabled(false);
+                    commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), state);
+                }
             }
         }
         let children = crate::runtime::pointer::transformed_sublayers(&cx.response.ctx, cx.response.layer_id);

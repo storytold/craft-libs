@@ -252,14 +252,11 @@ pub(crate) fn current_region(ctx: &Context) -> Option<CursorRegion> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.region)
 }
 
-/// How the running viewport's window takes a cursor image, or `None` where it takes none: only the root viewport (the
-/// framework's other windows are egui's immediate viewports, which hand no image to the OS), and only where the shell
-/// shows images at the window's scale. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
+/// How the running viewport's window takes a cursor image, or `None` where the shell cannot show
+/// images at the window's scale. Native immediate viewports deliver images through the same event-loop-aware
+/// output path as the root window. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
 /// so it scales with the interface zoom only; in device pixels elsewhere.
 pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) -> Option<ImageTarget> {
-    if pass::current_viewport(ctx) != ViewportId::ROOT {
-        return None;
-    }
     let shell = windows::base_shell(ctx);
     let zoom = ctx.zoom_factor();
     let pixels_per_point = ctx.pixels_per_point();

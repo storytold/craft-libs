@@ -377,7 +377,7 @@ impl PaintUi<'_> {
             alloc::child(parent, if self.node { access::with_parent(builder, self.id) } else { builder })
         });
         let ctx = kids.ctx().clone();
-        let env = super::cx::child_env(&outer, &super::cx::Under { enabled: self.enabled, size: self.size, inside });
+        let env = super::cx::child_env(&outer, &super::cx::Under { inside, ..super::cx::Under::new(self.enabled, self.size) });
         // A child shown while the owner's fade runs lies under the owner's veil, so a faded child adds none of its own.
         let env = match self.fade {
             Some(_) => {
@@ -386,6 +386,11 @@ impl PaintUi<'_> {
                     scoped.inherited_mut().values.set(super::steps::UnderVeil(Some(layer)));
                 })
             }
+            None => env,
+        };
+        // A composite that hosts row children (`Cx::host_row_children`) shows them in its row group.
+        let env = match self.record.borrow().row_group {
+            Some(group) => env.derive_local(|scoped| scoped.row = Some(group)),
             None => env,
         };
         let installed = Env::install_for(kids, env.clone());
@@ -454,13 +459,18 @@ impl PaintUi<'_> {
             faded: self.fade.is_some(),
             reported: reported && self.node,
         };
-        let (baseline, elided, record) = run::paint_face(self.ui, env, &source, part, face);
+        let (baseline, cut, record) = run::paint_face(self.ui, env, &source, part, face);
         let mut own = self.record.borrow_mut();
         if let Some(baseline) = baseline {
             own.baseline.get_or_insert(baseline);
         }
-        if let Some(elided) = elided {
-            own.cut_faces.push((part, elided));
+        if let Some(cut) = cut {
+            // A face with no node of its own (unreported, or a look with no role) leaves its cut text to the host's
+            // node; the face's part shows the whole text on hover either way.
+            if !source.reported || !matches!(C::ROLE, crate::contract::Role::Node(_)) {
+                own.elided.get_or_insert_with(|| cut.clone());
+            }
+            own.cut_faces.push((part, cut));
         }
         own.faces.extend(record);
     }

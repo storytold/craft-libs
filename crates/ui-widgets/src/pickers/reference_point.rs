@@ -229,7 +229,7 @@ impl Component for ReferencePoint<'_> {
             SurfaceLook::new(Stateful::new(StyleColor(sunken.fill)))
                 .kind(SurfaceKind::Sunken)
                 .radius(sunken.radius)
-                .border(edge, cx.tokens.stroke.thin)
+                .border(cx.kind_edge(SurfaceKind::Sunken, edge), cx.tokens.stroke.thin)
         };
         ReferencePointStyle {
             metrics: Metrics::new(),
@@ -272,8 +272,8 @@ impl Component for ReferencePoint<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let current = Self::position_of(cx.value());
         let words = cx.words::<PickerWords>();
-        let names: Vec<Label> = Anchor9::ALL.iter().map(|point| Self::name_of(*point, &words).clone()).collect();
-        for (at, name) in names.into_iter().enumerate() {
+        for (at, point) in Anchor9::ALL.into_iter().enumerate() {
+            let name = Self::name_of(point, &words).clone();
             let part = cx.part(Self::part(at), Self::cell_rect(rect, at)).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer().tooltip(name);
             if current == Some(at) {
                 part.flags(Flags::CHECKED).selected();

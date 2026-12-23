@@ -13,6 +13,7 @@ pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, wheel_step};
@@ -23,7 +24,7 @@ use craft_host::Section;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Styled as _, WordSetCx as _, step_stop,
+    Pointer as _, Props as _, Remember as _, Role, SaveKey, Styled as _, WordSetCx as _, step_stop,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::fonts::FontRef;
@@ -995,10 +996,12 @@ struct Typing {
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
+    /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
+    popup_floor: Option<egui::Vec2>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
-    expanded: Vec<String>,
-    rested: Vec<String>,
+    expanded: Arc<Vec<String>>,
+    rested: HashSet<String>,
     focused: bool,
     /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
     /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
@@ -1012,6 +1015,8 @@ struct Typing {
     discard_wheel: bool,
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
+    /// The face whose unavailable preview the open list's banner announced last, so it is announced once.
+    unavailable: Option<String>,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
@@ -1115,6 +1120,19 @@ enum Stop {
     Family(String),
 }
 
+/// Settings and filters shared by pickers whose components outlive the call that constructs them, such as table cells.
+/// Reads return snapshots; writes take effect before returning so the next picker sees the change.
+pub trait FontPickerStore {
+    /// The current stars, recents and preview settings.
+    fn settings(&self) -> FontPickerSettings;
+    /// The current filters.
+    fn filters(&self) -> FontFilters;
+    /// Replace the stars, recents and preview settings.
+    fn set_settings(&self, settings: FontPickerSettings);
+    /// Replace the filters.
+    fn set_filters(&self, filters: FontFilters);
+}
+
 /// The font family field. Typing filters the list to the families whose name (in any language) matches, the best
 /// match first, and opens it; in the library picker a click on the name while the list is closed opens it on every
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
@@ -1142,6 +1160,9 @@ pub struct FontPicker<'a> {
     /// The filters, kept by the caller so they survive the list closing; without them the filter row is hidden.
     #[prop]
     filters: Option<Bind<'a, FontFilters>>,
+    /// Shared settings and filters. When supplied, this store takes precedence over both bindings.
+    #[prop]
+    store: Option<&'a dyn FontPickerStore>,
     picked: Option<String>,
     picked_style: Option<String>,
     rested: Option<String>,
@@ -1222,6 +1243,10 @@ pub struct FontPicker<'a> {
     /// width.
     #[style_key]
     width_chars: Option<u16>,
+    /// Lets the user resize the dropdown at its free corners and remembers its size under a host-owned key.
+    /// Give related picker fields the same key to share their menu size, or distinct keys for independent sizes.
+    #[prop(name = "remember_popup_size", must_use)]
+    popup_size: Option<SaveKey>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1251,6 +1276,7 @@ impl<'a> FontPicker<'a> {
             catalog,
             settings: None,
             filters: None,
+            store: None,
             picked: None,
             picked_style: None,
             rested: None,
@@ -1277,6 +1303,7 @@ impl<'a> FontPicker<'a> {
             host_picked: None,
             compact: false,
             width_chars: None,
+            popup_size: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1292,6 +1319,34 @@ impl<'a> FontPicker<'a> {
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
         self
+    }
+
+    fn read_settings(&mut self, cx: &mut impl StageAccess) -> Option<FontPickerSettings> {
+        match self.store {
+            Some(store) => Some(store.settings()),
+            None => read(&mut self.settings, cx),
+        }
+    }
+
+    fn read_filters(&mut self, cx: &mut impl StageAccess) -> Option<FontFilters> {
+        match self.store {
+            Some(store) => Some(store.filters()),
+            None => read(&mut self.filters, cx),
+        }
+    }
+
+    fn write_settings(&mut self, cx: &mut impl StageAccess, settings: FontPickerSettings, label: &str) {
+        match self.store {
+            Some(store) => store.set_settings(settings),
+            None => write(&mut self.settings, cx, settings, label),
+        }
+    }
+
+    fn write_filters(&mut self, cx: &mut impl StageAccess, filters: FontFilters) {
+        match self.store {
+            Some(store) => store.set_filters(filters),
+            None => write(&mut self.filters, cx, filters, "Font filters"),
+        }
     }
 
     /// The adornments at the end of the field: the missing mark when `missing`, then the chevron. The mark is a glyph
@@ -1556,7 +1611,7 @@ pub struct FontPickerStyle {
     warning: Stateful<StyleColor>,
     /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
     /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
-    /// list row holding one.
+    /// list row holding one, at least the caption line that a sample's "Unavailable" note takes.
     pub(crate) samples: [Sample; 6],
     /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
     /// disclosure, the check and the format badge around it.
@@ -1570,6 +1625,8 @@ pub struct FontPickerStyle {
     pub(crate) kept_line: f32,
     /// The gap between the menu's stacked rows: `space.gap.row`.
     pub(crate) row_gap: f32,
+    /// Padding surrounding a remembered dropdown's content.
+    pub(crate) popup_pad: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1627,13 +1684,17 @@ impl Component for FontPicker<'_> {
             let side = large.side * steps;
             Sample { side, row: large.row + (side - large.side) }
         };
+        // A row with a sample is at least the caption line high: the line of the sample's "Unavailable" note
+        // (`FontSample`), which the row would otherwise clip in a theme whose caption line is taller than the row.
+        let note_line = cx.tokens.typography.get(craft_theme::TypeRole::Caption).line_height;
+        let holds_note = |sample: Sample| Sample { row: sample.row.max(note_line), ..sample };
         let samples = [
             sample(ThumbSize::None, 0.0),
-            sample(ThumbSize::Small, thumb.sm),
-            sample(ThumbSize::Medium, thumb.md),
-            large,
-            past_large(EXTRA_LARGE_SAMPLE),
-            past_large(HUGE_SAMPLE),
+            holds_note(sample(ThumbSize::Small, thumb.sm)),
+            holds_note(sample(ThumbSize::Medium, thumb.md)),
+            holds_note(large),
+            holds_note(past_large(EXTRA_LARGE_SAMPLE)),
+            holds_note(past_large(HUGE_SAMPLE)),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
         let control = cx.control();
@@ -1654,6 +1715,7 @@ impl Component for FontPicker<'_> {
             star_column,
             kept_line: control.height,
             row_gap: cx.tokens.space.gap.row,
+            popup_pad: cx.tokens.space.pad.control,
         }
     }
 
@@ -1812,8 +1874,11 @@ impl Component for FontPicker<'_> {
         rows::end_preview(self, cx);
         let typing = cx.memory::<Typing>();
         typing.highlight = None;
-        typing.expanded.clear();
+        if !typing.expanded.is_empty() {
+            typing.expanded = Arc::default();
+        }
         typing.rested.clear();
+        typing.unavailable = None;
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor
         // wheel ticks, so skipping `stops` avoids collating every installed family on every repaint.
         let mut moves: Vec<bool> = Vec::new();
@@ -1829,7 +1894,7 @@ impl Component for FontPicker<'_> {
             if wheel.phase == WheelPhase::End {
                 None
             } else if let StepResult::Set(along) =
-                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.env.direction().is_rtl())
+                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.flow.is_rtl())
                 && along != 0.0
             {
                 Some((wheel.phase, along))
@@ -1900,8 +1965,8 @@ impl Component for FontPicker<'_> {
         if (!moves.is_empty() || wheel_along.is_some() || wheel_ended) && inputs.len() < MAX_QUEUED_INPUTS {
             inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
         }
-        let settings = read(&mut self.settings, cx);
-        let filters = read(&mut self.filters, cx).unwrap_or_default();
+        let settings = self.read_settings(cx);
+        let filters = self.read_filters(cx).unwrap_or_default();
         let Some(all) = self.stops(cx, settings.as_ref(), &filters) else {
             cx.memory::<Typing>().steps = inputs;
             cx.memory::<Typing>().steps_origin = Some(origin);
@@ -1932,7 +1997,7 @@ impl Component for FontPicker<'_> {
         let family = cx.value().cloned().unwrap_or_default();
         let missing = self.missing_face(&family).is_some();
         let trailing = Self::trailing(name.clone(), missing, cx.env.get());
-        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.env.direction().is_rtl());
+        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.flow.is_rtl());
         if let (true, Some(at)) = (missing, placed.trailing.first()) {
             let color = cx.resolve(&cx.style.warning);
             ui.draw().icon(*at, &IconSpec::svg(IconId::new(WARNING_ICON)).color(color));
@@ -1940,21 +2005,20 @@ impl Component for FontPicker<'_> {
         ui.face(CHEVRON, IconButton::new(DisclosureGlyph::dropdown_of(cx.env.get())).label(name));
     }
 
-    fn finish(self, mut cx: Cx<'_, Self>) -> FontPickerOutput {
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> FontPickerOutput {
         let edit = cx.edit_response();
         let committed = edit.events.iter().rev().find_map(|event| match event {
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.clone()),
             _ => None,
         });
-        let host_picked = self.host_picked;
+        let host_picked = self.host_picked.take();
         // A host row is no family: it writes no binding and is not a recent family.
-        let picked = if host_picked.is_some() { None } else { committed.or(self.picked) };
-        let mut bind = self.settings;
+        let picked = if host_picked.is_some() { None } else { committed.or(self.picked.take()) };
         if let Some(family) = &picked
-            && let Some(mut settings) = read(&mut bind, &mut cx)
+            && let Some(mut settings) = self.read_settings(&mut cx)
         {
             settings.note_recent(family);
-            write(&mut bind, &mut cx, settings, "Recent font");
+            self.write_settings(&mut cx, settings, "Recent font");
         }
         FontPickerOutput {
             edit,

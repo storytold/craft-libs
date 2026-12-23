@@ -404,6 +404,14 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
     bar
 }
 
+/// Whether the layouts write `item`'s label themselves: About, Settings and the app's Quit take the layout's text
+/// ("About {app}", "Settings…", "Preferences…", "Quit {app}"). [`crate::apply_state`] runs before the layout, so a
+/// title from the app's state never shows on them, and the in-window rows that ask the state as they are drawn
+/// ([`crate::MenuBarUi::state`]) leave their titles out too.
+pub(crate) fn writes_label(item: &Item) -> bool {
+    matches!(item.role, Some(ItemRole::About | ItemRole::Settings | ItemRole::Quit))
+}
+
 /// The app's menus with only what `target` shows: no items or submenus whose [`Platforms`]
 /// leave it out, and no AppKit items off macOS. Tidied, so a submenu left empty goes.
 fn shown_on(bar: &MenuBar, target: Target) -> MenuBar {
