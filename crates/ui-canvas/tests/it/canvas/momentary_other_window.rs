@@ -306,3 +306,30 @@ fn a_held_zoom_and_a_flick_move_only_the_canvas_they_began_on() {
         assert_eq!(rig.view(at.other()).center, still.center, "{at:?}: the other canvas stays");
     }
 }
+
+/// A Zoom pressed in one window leaves the glide of a flick in the other one running there.
+#[trial]
+fn a_zoom_press_leaves_the_glide_in_the_other_window_alone() {
+    for at in BOTH {
+        let rig = Rig::new();
+        rig.hold(at, Modifiers::NONE);
+        let from = rig.view(at).rect.center();
+        rig.step(at, vec![pointer::press(from)]);
+        for step in 1..=6 {
+            rig.step(at, vec![pointer::moved(from + Vec2::new(15.0 * step as f32, 0.0))]);
+        }
+        rig.step(at, vec![pointer::release(from + Vec2::new(90.0, 0.0))]);
+        rig.step(at, vec![key_release(Key::Space, Modifiers::NONE)]);
+
+        rig.hold(at.other(), egui_mods(Mods::CMD));
+        let zoomed = rig.view(at.other());
+        rig.step(at.other(), vec![pointer::press(zoomed.rect.center())]);
+        let gliding = rig.view(at);
+        for step in 0..10 {
+            rig.step(at, vec![pointer::moved(from + Vec2::splat((step % 2) as f32))]);
+        }
+        assert_ne!(rig.view(at).center, gliding.center, "{at:?}: the glide goes on where it began");
+        let moved = (rig.view(at.other()).center - zoomed.center).hypot();
+        assert!(moved < 1.0, "{at:?}: it does not pan the zoomed canvas, which moved by {moved}");
+    }
+}

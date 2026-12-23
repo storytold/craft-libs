@@ -1647,7 +1647,12 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// set's tools, and only the canvas a tool was pressed on is its own.
     fn advances(&self) -> bool {
         let stand_in = self.state.gesture.map_or(self.lent, |active| active.stand_in);
-        stand_in.is_some() || self.momentary.is_none() || self.set.as_deref().is_none_or(|set| set.runs_on(self.canvas))
+        stand_in.is_some() || self.momentary.is_none_or(|tool| self.owns(tool))
+    }
+
+    /// Whether the drag or glide of the set's `tool` is this canvas's.
+    fn owns(&self, tool: MomentaryTool) -> bool {
+        self.set.as_deref().is_none_or(|set| set.runs_on(tool, self.canvas))
     }
 
     /// The selected tool's pass while a momentary tool stands in for it.
@@ -1740,7 +1745,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
 
     /// Advances the glide of a momentary Hand that is not the tool of this pass.
     fn glide(&mut self, pass: &ToolPass) {
-        if self.momentary == Some(MomentaryTool::Hand) || !self.set.as_deref().is_none_or(|set| set.runs_on(self.canvas)) {
+        if self.momentary == Some(MomentaryTool::Hand) || !self.owns(MomentaryTool::Hand) {
             return;
         }
         let before = self.space.map(|space| (space.view, space.target()));
@@ -1788,10 +1793,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.pending_drag = None;
         self.answered = true;
         if who.is_none()
-            && self.momentary.is_some()
+            && let Some(tool) = self.momentary
             && let Some(set) = self.set.as_deref_mut()
         {
-            set.note_press(self.canvas);
+            set.note_press(tool, self.canvas);
         }
         self.mark_gesture_lines();
         let mut action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
