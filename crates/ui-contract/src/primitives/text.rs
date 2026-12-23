@@ -115,7 +115,7 @@ impl<'a> TextRun<'a> {
     pub fn look(mut self, look: &crate::style::TextLook) -> Self {
         // design: allow[style/text-role](the one place a run takes a look apart)
         self.role = look.role;
-        self.look_scale = look.scale;
+        self.look_scale = look.factor();
         for span in &mut self.spans {
             span.strong |= look.strong;
         }
@@ -1257,6 +1257,17 @@ pub(crate) mod memo_tests {
             assert!(triple > double);
             assert_eq!([before, after, last], [triple; 3]);
         });
+    }
+
+    #[trial]
+    fn a_factor_no_text_can_be_set_at_counts_as_one() {
+        let sizes = tokens().typography;
+        let set = |look: &crate::style::TextLook| (look.line_height(&sizes), TextRun::new("a").look(look).scale(), look.set_in(look).scale);
+        for scale in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            let mut look = body_look();
+            look.scale = scale;
+            assert_eq!(set(&look), set(&body_look()), "{scale}");
+        }
     }
 
     #[trial]

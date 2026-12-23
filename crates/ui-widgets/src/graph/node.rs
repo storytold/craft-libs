@@ -453,7 +453,7 @@ impl<E: 'static> Node<'_, E> {
                             scx.color(pick).egui()
                         });
                         let shadow = run.clone().data_color(DataColor::new(shade));
-                        let reach = title_scale * style.title.scale;
+                        let reach = title_scale * style.title.factor();
                         for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
                             draw.text(title.translate(Vec2::new(x, y) * reach), &shadow);
                         }

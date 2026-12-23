@@ -379,7 +379,7 @@ impl TextOptions {
             role => self.role = role,
         }
         self.strong = look.strong;
-        self.scale = look.scale;
+        self.scale = look.factor();
         self.color = Some(Box::new(look.color.clone()));
         self.placeholder_case = Some(look.letter_case());
         self

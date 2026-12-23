@@ -466,7 +466,7 @@ pub struct TextLook {
     pub case: Option<craft_theme::LetterCase>,
     /// Set in the role's semibold face. A monospace text has one weight and stays as it is.
     pub strong: bool,
-    /// A factor on the role's size.
+    /// A factor on the role's size. One that is not above zero, or not finite, counts as 1.
     pub scale: f32,
 }
 
@@ -499,12 +499,17 @@ impl TextLook {
     /// names none, its weight, and its size on top of this look's. The role and the colour stay this look's.
     #[must_use]
     pub fn set_in(&self, host: &TextLook) -> Self {
-        TextLook { case: self.case.or(host.case), strong: self.strong || host.strong, scale: self.scale * host.scale, ..self.clone() }
+        TextLook { case: self.case.or(host.case), strong: self.strong || host.strong, scale: self.factor() * host.factor(), ..self.clone() }
+    }
+
+    /// The factor the text's size takes: [`scale`](Self::scale), or 1 for one no text can be set at.
+    pub fn factor(&self) -> f32 {
+        if self.scale.is_finite() && self.scale > 0.0 { self.scale } else { 1.0 }
     }
 
     /// The height of a line of the text: the role's line height at the look's size.
     pub fn line_height(&self, sizes: &craft_theme::TypeTokens) -> f32 {
-        sizes.get(self.role).line_height * self.scale
+        sizes.get(self.role).line_height * self.factor()
     }
 
     /// The height of a line of the text where a change made it higher than a line of `own`, the role the component sets the
@@ -515,13 +520,13 @@ impl TextLook {
 
     /// The size of the text in points: the role's at the look's scale.
     pub fn size(&self, sizes: &craft_theme::TypeTokens) -> f32 {
-        sizes.get(self.role).size * self.scale
+        sizes.get(self.role).size * self.factor()
     }
 
     /// What the size of a laid-out text depends on, as the key of a size a component keeps: all of the look but its
     /// colours.
     pub fn layout_key(&self) -> impl std::hash::Hash + Eq + 'static {
-        (self.role, self.case, self.strong, self.scale.to_bits())
+        (self.role, self.case, self.strong, self.factor().to_bits())
     }
 
     /// How the letters are set: the look's own case, or the role's.

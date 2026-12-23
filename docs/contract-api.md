@@ -5795,6 +5795,7 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn in_role_of(&self, other: &TextLook) -> Self`. This look in the role of `other`, a text it stands beside.
   - `pub fn as_written(&self) -> Self`. This look for a value the user edits or copies, whose letters are the value: without the capitals the look sets.
   - `pub fn set_in(&self, host: &TextLook) -> Self`. This look for a text that a component shows among a host's own, set in `host`: the host's case where this look names none, its weight, and its size on top of this look's.
+  - `pub fn factor(&self) -> f32`. The factor the text's size takes: [`scale`], or 1 for one no text can be set at.
   - `pub fn line_height(&self, sizes: &craft_theme::TypeTokens) -> f32`. The height of a line of the text: the role's line height at the look's size.
   - `pub fn grown_line(&self, own: TypeRole, sizes: &craft_theme::TypeTokens) -> f32`. The height of a line of the text where a change made it higher than a line of `own`, the role the component sets the text in, else 0: what a measure that makes no room for the line of `own` takes the largest of ([`grown`](super::grown)).
   - `pub fn size(&self, sizes: &craft_theme::TypeTokens) -> f32`. The size of the text in points: the role's at the look's scale.

@@ -818,10 +818,10 @@ pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, icon_look: &
     if let (Some(text), Some(slot)) = (&text, slots.text)
         && !(spec.loading && !spec.leads())
     {
-        draw.galley(pos2(slot.min.x, text_top(&draw, row, text, spec.text.scale)), text);
+        draw.galley(pos2(slot.min.x, text_top(&draw, row, text, spec.text.factor())), text);
     }
     if let (Some(chord), Some(slot)) = (&chord, slots.chord) {
-        draw.galley(pos2(slot.min.x, text_top(&draw, row, chord, spec.text.scale)), chord);
+        draw.galley(pos2(slot.min.x, text_top(&draw, row, chord, spec.text.factor())), chord);
     }
     if let (Some(trail), Some(slot)) = (spec.trail, slots.trail) {
         draw.icon(icon_at(slot, row, trail_side), &tinted(trail, icon_color));
