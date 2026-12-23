@@ -3,7 +3,7 @@
 use super::BodyHooks;
 use super::placement::overlay_of;
 use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
-use super::scroll::{overflow_inset, past_end_start, scroll_of};
+use super::scroll::{Thickness, overflow_inset, past_end_start, scroll_of, scroll_strip_height};
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
 use crate::layout;
@@ -428,10 +428,12 @@ impl<'b> BodyHooks<'b> {
         } else if let Some(scroll) = scroll_of(props) {
             // The measured body includes its horizontal bar. The extent does not: reserve the lane too before
             // capping growth, or the real view will take that height away from otherwise-fitting content.
-            let extent = Vec2::new(self.last_extent.0, self.last_extent.1);
+            let (width, height) = self.last_extent;
             let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-            let lane = overflow_inset(scroll, extent, measured, scroll_bar_thickness(tokens)).y;
-            content.max(extent.y + lane)
+            // At that height the content fits along y: the vertical bar's lane is gone and causes no overflow along x.
+            let thick = Thickness { strip: scroll_strip_height(tokens), bar: scroll_bar_thickness(tokens) };
+            let lane = overflow_inset(scroll, Vec2::new(width, 0.0), measured, thick).y;
+            content.max(height + lane)
         } else {
             content
         };
