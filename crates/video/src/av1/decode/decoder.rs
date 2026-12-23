@@ -712,7 +712,8 @@ impl Decoder {
     /// wants a still: `None` when the chunk shows none. In a stream with an operating point (scalable
     /// layers), the picture is the highest spatial layer of the first temporal unit that shows one.
     /// An OBU cut short after a complete layer ends the chunk. The OBUs after the picture are neither
-    /// read nor checked, so call [`Decoder::reset`] before decoding anything else. Pictures an earlier call left in the decoder are dropped.
+    /// read nor checked, so call [`Decoder::reset`] before decoding anything else. Pictures an earlier
+    /// call left in the decoder are dropped.
     pub fn decode_first(&mut self, data: &[u8]) -> Result<Option<Picture>> {
         self.out.clear();
         self.pts = 0;

@@ -21,10 +21,11 @@
 //! the grid tiles that reach the canvas can't hold more than four times `max_pixels` together, and
 //! the others aren't decoded; tiles with the same coded data are decoded once, only the first picture
 //! of an item is decoded, and all the AV1 frames of an image, hidden ones included, are held to
-//! eight times the pixels of its pictures (or of 16 megapixels, in a smaller image); the coded data of a grid's distinct tiles can't add up to more than four
-//! times the file; the AV1 decoder's picture store and the pictures one chunk may show
-//! are capped by `max_alloc` too; repeated transforms are refused; and a panic in the decoder is
-//! a malformed-file error. wasm32 builds leave AVIF unreadable: a panic there aborts instead of
+//! eight times the pixels of its pictures (or of 16 megapixels, in a smaller image), counted apart
+//! for the primary image and its alpha plane; the coded data of a grid's distinct tiles can't add up
+//! to more than four times the file; the AV1 decoder's picture store and the pictures one chunk may
+//! show are capped by `max_alloc` too; repeated transforms are refused; and a panic in the decoder
+//! is a malformed-file error. wasm32 builds leave AVIF unreadable: a panic there aborts instead of
 //! unwinding.
 //!
 //! Sources: ISO/IEC 23008-12 (HEIF) and the AV1 Image File Format specification v1.1.0 (box
@@ -54,7 +55,8 @@ const AV1_MEMORY_BUDGET: u64 = 4 << 30;
 /// least two rows and two columns whose canvas is within `max_pixels`.
 const GRID_BUDGET: u64 = 4;
 /// How many frames of its own size may be decoded for each picture, shown or hidden: the four spatial
-/// layers AV1 has at most, with a hidden frame each. A grid's equal tiles are one picture.
+/// layers AV1 has at most, with a hidden frame each. A grid's equal tiles are one picture. The primary
+/// image and its alpha plane each have a budget of their own.
 const FRAMES_PER_PICTURE: u64 = 8;
 /// The fewest pixels the pictures of an image count as for [`FRAMES_PER_PICTURE`], so that a small
 /// image may code larger hidden frames.
@@ -64,7 +66,7 @@ const FRAME_FLOOR: u64 = 1 << 24;
 /// are decoded once and count once, so the data of a real grid adds up to less than the file.
 const CODED_BUDGET: usize = 4;
 /// Bytes of a tile's AV1 configuration that don't count for [`CODED_BUDGET`]: tiles share one, which
-/// is read for each of them. Only its sequence header is, which takes a few dozen bytes at most.
+/// is read for each of them. Only the sequence header is read, a few dozen bytes in a real file.
 const CONFIG_ALLOWANCE: usize = 4096;
 /// The `auxC` types of an alpha plane (AVIF and the older HEVC-in-HEIF spelling).
 const ALPHA_URNS: [&[u8]; 2] = [b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha", b"urn:mpeg:hevc:2015:auxid:1"];

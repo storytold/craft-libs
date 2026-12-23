@@ -241,8 +241,152 @@ fn equal_configurations_get_one_number() {
     assert_eq!((configs.of_place.len(), configs.of_content.len()), (4, 3));
 }
 
-/// The `hvcC` is read again for every tile: a large one that several tiles share counts for each of
-/// them, whatever NAL units it holds.
+/// The parameter sets and the length of every NAL unit count. The contents of an SEI, which the
+/// decoder never reads, don't.
+#[test]
+fn a_configuration_counts_for_what_is_read_of_it() {
+    use heic_rs::props::hvcc::{NAL_VPS, NalArray};
+    let bytes = build(&Spec::new(32, 32, &grey));
+    let ctx = heic_rs::context::Context::open(&bytes).unwrap();
+    let blob = vec![0; 60_000];
+    let counted = |nal_type, nals: Vec<&[u8]>| {
+        let mut p = ctx.props(ctx.meta.primary).unwrap();
+        let mut configs = crate::Configurations { limit: usize::MAX, ..Default::default() };
+        configs.of_item(&p).unwrap();
+        assert_eq!(configs.bytes, 0, "a real configuration is within the allowance");
+        p.hvcc.as_mut().unwrap().arrays.insert(0, NalArray { completeness: false, nal_type, nals });
+        // A refused configuration has been counted too.
+        let _ = configs.of_item(&p);
+        configs.bytes
+    };
+    const PREFIX_SEI: u8 = 39;
+    assert_eq!(counted(PREFIX_SEI, vec![&blob]), 0);
+    assert!(counted(NAL_VPS, vec![&blob]) > 50_000);
+    assert!(counted(PREFIX_SEI, vec![&[]; 60_000]) > 100_000);
+}
+
+/// Each image has the whole limit, and all of them together have a multiple of it.
+#[test]
+fn images_have_a_configuration_limit_of_their_own_and_one_together() {
+    let mut configs = crate::Configurations { limit: 100, ..Default::default() };
+    for _ in 0..crate::MAX_THUMBNAIL_READS {
+        assert!(configs.next_image());
+        assert_eq!(configs.bytes, 0);
+        configs.bytes = 100;
+    }
+    assert!(configs.next_image(), "exactly the limit of them all");
+    configs.bytes = 1;
+    assert!(!configs.next_image());
+}
+
+/// heic-rs parses every `hvcC` an item lists and keeps the last one: the others may only be small.
+#[test]
+fn configurations_that_another_replaces_have_an_allowance() {
+    let props = || vec![FULL_601, Prop::Irot(0), Prop::Imir(0)];
+    // The primary picture lists `hvcC`, `ispe` and those three; `more` of the four become its `hvcC`.
+    let with = |hvcc_padding, more: usize| {
+        let mut bytes = build(&Spec { props: props(), hvcc_padding, ..Spec::new(32, 32, &grey) });
+        let entry = bytes.windows(4).position(|w| w == b"ipma").unwrap() + 4 + 4 + 4;
+        assert_eq!(bytes[entry..entry + 3], [0, 1, 5], "item 1 and its five properties");
+        let hvcc = bytes[entry + 3];
+        bytes[entry + 8 - more..entry + 8].fill(hvcc);
+        bytes
+    };
+    assert!(decode(&with(60_000, 0), &Options::default()).is_ok(), "the only one may be large");
+    assert!(decode(&with(0, 3), &Options::default()).is_ok(), "a few of the size real ones have");
+    let bytes = with(60_000, 1);
+    for r in
+        [probe(&bytes).map(|_| ()), decode(&bytes, &Options::default()).map(|_| ()), decode_thumbnail(&bytes, 1, &Options::default()).map(|_| ())]
+    {
+        assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("hvcC properties")), "{r:?}");
+    }
+}
+
+/// heic-rs reads an auxiliary image's properties for every `auxl` reference to the primary image.
+#[test]
+fn repeated_references_from_an_auxiliary_image_are_held_to_the_files_size() {
+    use heic_rs::meta::iref::RefKind;
+    let alpha = |x: u32, _: u32| (x * 4) as u16;
+    let with = |hvcc_padding, listed: usize, more: usize| {
+        let bytes = build(&Spec { alpha: Some(&alpha), hvcc_padding, ..Spec::new(32, 32, &grey) });
+        let mut ctx = heic_rs::context::Context::open(&bytes).unwrap();
+        let auxl = ctx.meta.refs.iter().find(|r| r.kind == RefKind::Auxl).unwrap().clone();
+        // The `auxC` is the alpha's last property; `listed` more of it.
+        let list = &mut ctx.meta.props.assoc.iter_mut().find(|(id, _)| *id == auxl.from).unwrap().1;
+        let auxc = *list.last().unwrap();
+        list.extend(vec![auxc; listed]);
+        ctx.meta.refs.extend(vec![auxl; more]);
+        crate::check_repeated_properties(&ctx)
+    };
+    assert_eq!(with(60_000, 0, 0), Ok(()));
+    assert_eq!(with(0, 0, 1000), Ok(()), "properties within the allowance");
+    for r in [with(60_000, 0, 3), with(0, 300, 3)] {
+        assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("auxiliary images list")), "{r:?}");
+    }
+}
+
+/// Every tile that a grid names is looked up in the whole list of references.
+#[test]
+fn references_that_take_too_long_to_look_up_are_refused() {
+    use heic_rs::meta::iref::RefKind;
+    let bytes = build(&Spec::new(64, 64, &grey));
+    let with = |cells: usize, others: usize| {
+        let mut ctx = heic_rs::context::Context::open(&bytes).unwrap();
+        let grid = ctx.meta.refs.iter_mut().find(|r| r.kind == RefKind::Dimg).unwrap();
+        grid.to = vec![1; cells];
+        let other = heic_rs::meta::iref::ItemReference { kind: RefKind::Thmb, from: 1, to: vec![2] };
+        ctx.meta.refs.extend(vec![other; others]);
+        crate::check_lookups(&ctx)
+    };
+    assert_eq!(with(60_000, 0), Ok(()), "a large grid");
+    assert_eq!(with(4, 10_000), Ok(()), "many references");
+    let r = with(60_000, 10_000);
+    assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("to look them up")), "{r:?}");
+    // The same in a file: the box of references gets more of its own.
+    let mut bytes = build(&Spec::new(64, 64, &grey));
+    let at = bytes.windows(4).position(|w| w == b"iref").unwrap() - 4;
+    let more = [0, 0, 0, 14, b't', b'h', b'm', b'b', 0, 1, 0, 1, 0, 2].repeat(20_000);
+    for name in [b"meta", b"iref"] {
+        let at = bytes.windows(4).position(|w| w == name).unwrap() - 4;
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) + more.len() as u32;
+        bytes[at..at + 4].copy_from_slice(&size.to_be_bytes());
+    }
+    bytes.splice(at + 12..at + 12, more);
+    for r in [
+        probe(&bytes).map(|_| ()),
+        decode(&bytes, &Options::default()).map(|_| ()),
+        decode_thumbnail(&bytes, 1, &Options::default()).map(|_| ()),
+        crate::read_metadata(&bytes).map(|_| ()),
+    ] {
+        assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("to look them up")), "{r:?}");
+    }
+}
+
+/// An alpha image without `ispe` takes its size from its parameter sets, which are checked first.
+#[test]
+fn an_alpha_images_parameter_sets_are_checked_before_its_size_is_read() {
+    let alpha = |x: u32, _: u32| (x * 4) as u16;
+    let bytes = build(&Spec { alpha: Some(&alpha), ..Spec::new(32, 32, &grey) });
+    let mut ctx = heic_rs::context::Context::open(&bytes).unwrap();
+    let (primary, id) = (ctx.meta.primary, ctx.alpha_item(ctx.meta.primary).unwrap().unwrap());
+    // One more array: more PPSs than an `hvcC` may hold, none of them readable.
+    let count = crate::MAX_PARAMETER_SETS + 1;
+    let props = &mut ctx.meta.props;
+    let at = props.boxes.iter().rposition(|b| b.is(b"hvcC")).unwrap();
+    let mut hvcc = props.boxes[at].payload.to_vec();
+    hvcc[22] += 1;
+    hvcc.extend([0xa2, 0, count as u8]);
+    hvcc.resize(hvcc.len() + 2 * count, 0);
+    props.boxes[at].payload = &hvcc;
+    let (boxes, assoc) = (&props.boxes, &mut props.assoc);
+    let list = &mut assoc.iter_mut().find(|(item, _)| *item == id).unwrap().1;
+    list.retain(|a| !boxes[usize::from(a.index) - 1].is(b"ispe"));
+    let r = crate::decode_item(&ctx, primary, &Options::default(), true).map(|_| ());
+    assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("parameter sets")), "{r:?}");
+}
+
+/// The parameter sets are read again for every tile: large ones that several tiles share count for
+/// each of them.
 #[test]
 fn configurations_read_for_every_tile_are_held_to_the_files_size() {
     let decode = |width, hvcc_padding| decode(&build(&Spec { hvcc_padding, ..Spec::new(width, 32, &grey) }), &Options::default());
@@ -251,11 +395,13 @@ fn configurations_read_for_every_tile_are_held_to_the_files_size() {
     let r = decode(256, 60_000).map(|_| ());
     assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("configurations hold")), "{r:?}");
     // A thumbnail of four such tiles is not a candidate.
-    let thumbnail = |hvcc_padding| {
-        let bytes = build(&Spec { thumbnail: Some(&grey), hvcc_padding, ..Spec::new(256, 64, &grey) });
+    let thumbnail = |hvcc_padding, thumbnail_tile_repeats| {
+        let bytes = build(&Spec { thumbnail: Some(&grey), thumbnail_tile_repeats, hvcc_padding, ..Spec::new(256, 64, &grey) });
         decode_thumbnail(&bytes, 1, &Options::default()).map(|t| t.map(|t| t.width))
     };
-    assert_eq!((thumbnail(0), thumbnail(60_000)), (Ok(Some(128)), Ok(None)));
+    assert_eq!((thumbnail(0, 0), thumbnail(60_000, 0)), (Ok(Some(128)), Ok(None)));
+    // It doesn't hide the one listed after it, which has a single tile.
+    assert_eq!(thumbnail(60_000, 2), Ok(Some(64)));
 }
 
 /// An alpha image derived without data of its own (as `iden` is) is unsupported, not malformed.

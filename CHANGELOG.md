@@ -1330,12 +1330,14 @@ Breaking (migrate as shown):
 - A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
   thousands of times no longer takes thousands of decodes.
 - AVIF decodes only the first picture of each item, and the AV1 frames of an image, hidden ones included, may hold
-  eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). The coded data of an AVIF
-  grid's distinct tiles may add up to four times the file.
+  eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). An alpha plane has a limit
+  of its own. The coded data of an AVIF grid's distinct tiles may add up to four times the file.
 - The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
-  image's already could. So may the `hvcC` configurations of the distinct tiles of any HEIF grid, not counting 4096
-  bytes of each tile's. `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest
-  that are large enough.
+  image's already could. So may the `hvcC` parameter sets of the distinct tiles of any HEIF grid, not counting 4096
+  bytes of each tile's, and the properties that are read for each reference from an auxiliary image to the main one. An
+  item that lists several `hvcC` properties is refused when those before the last hold over 4096 bytes, and a file whose
+  references would take over 268 million steps to look up is refused too.
+  `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest that are large enough.
 
 ### craft-ui-contract: UTF-16 text insertion budgets
 
