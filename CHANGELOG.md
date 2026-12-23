@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-develop: Shadows and Highlights take about half the time
+
+- `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
+  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run.
+- `TonePass::remap` is no longer public.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
