@@ -758,6 +758,14 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The row without the icon it was built with, for a caller that changes a row another component built (the Layers
+    /// panel's `row`). Its leading slot closes up.
+    #[must_use]
+    pub fn no_icon(mut self) -> Self {
+        self.icon = None;
+        self
+    }
+
     /// Makes the row the divider of a group head under `GroupHeads::Rule`.
     #[must_use]
     pub(super) fn rule_head(mut self) -> Self {
