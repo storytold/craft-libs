@@ -1,4 +1,4 @@
-//! The NAL units of the data one H.264 or HEVC `decode` call takes.
+//! The NAL units of the data one H.264 or HEVC `decode` call takes, and what they are to its decoder.
 
 use craft_media::bitstream::{BitError, annexb_nal_units, length_prefixed_nal_units};
 
@@ -23,6 +23,26 @@ pub(crate) fn leading_nal_units(data: &[u8], length_size: Option<usize>) -> impl
     };
     // One iterator type for both framings: the side `data` is not in is empty.
     annexb.into_iter().flatten().chain(prefixed.into_iter().flatten())
+}
+
+/// The parameter sets that an H.264 or HEVC decoder keeps by id, each in place of the one before it.
+pub(crate) trait ParameterSets: Default {
+    /// A NAL unit's header.
+    type Header;
+    type Error;
+
+    /// Keeps the NAL unit `nal` if it is a parameter set, and says what it is otherwise. A unit that is
+    /// refused is an error, and the units after it in its sample are not decoded.
+    fn take(&mut self, nal: &[u8]) -> Result<Unit<Self>, Self::Error>;
+}
+
+/// A NAL unit that a decoder's [`ParameterSets`] took.
+pub(crate) enum Unit<P: ParameterSets> {
+    /// A slice of a picture, not read past its NAL unit header.
+    Slice(P::Header),
+    EndOfSequence,
+    /// A parameter set, kept now, or a unit that decoding skips.
+    Other,
 }
 
 /// The NAL units of an Annex B `stream` as a sample of units behind 4-byte lengths.

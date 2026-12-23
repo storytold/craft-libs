@@ -591,15 +591,17 @@ pub struct Pps {
 impl Pps {
     /// Parse a PPS. Needs the SPS table because the tail depends on chroma_format_idc.
     pub fn parse(rbsp: &[u8], spss: &[Option<Sps>]) -> Result<Pps> {
+        Self::parse_with(rbsp, |sps_id| spss.get(sps_id as usize)?.as_ref())
+    }
+
+    /// [`Pps::parse`] with the SPS that `sps` has for an id below 32.
+    pub(crate) fn parse_with<'a>(rbsp: &[u8], sps: impl FnOnce(u32) -> Option<&'a Sps>) -> Result<Pps> {
         let mut r = BitReader::new(rbsp);
         let id = r.read_ue()?;
         ensure!(id < 256, "pic_parameter_set_id out of range");
         let sps_id = r.read_ue()?;
         ensure!(sps_id < 32, "seq_parameter_set_id out of range");
-        let sps = spss
-            .get(sps_id as usize)
-            .and_then(|s| s.as_ref())
-            .ok_or_else(|| crate::h264::decode::Error::MissingParameterSet(format!("SPS {sps_id} for PPS {id}")))?;
+        let sps = sps(sps_id).ok_or_else(|| crate::h264::decode::Error::MissingParameterSet(format!("SPS {sps_id} for PPS {id}")))?;
         let entropy_coding_mode = r.read_flag()?;
         let bottom_field_pic_order_in_frame_present = r.read_flag()?;
         let num_slice_groups_minus1 = r.read_ue()?;

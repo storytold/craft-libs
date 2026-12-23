@@ -39,6 +39,7 @@ pub mod params;
 mod picture;
 mod pixel;
 pub use picture::set_plane_allocator;
+mod sets;
 pub mod slice;
 mod slicedec;
 #[cfg(test)]

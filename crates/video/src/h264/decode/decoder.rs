@@ -6,12 +6,13 @@
 //! jobs of later pictures block per row on the reference data they need, so several pictures decode
 //! concurrently (frame-level parallelism).
 
-use crate::access_unit::nal_units;
+use crate::access_unit::{ParameterSets, Unit, nal_units};
 use crate::h264::decode::dpb::{Dpb, Output, OutputMeta, RefMark};
 use crate::h264::decode::error::{Error, Result, ensure, invalid, unsupported};
 use crate::h264::decode::params::{Pps, Sps};
 use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, chroma_crop};
 use crate::h264::decode::pixel::{PicFormat, Pixel};
+use crate::h264::decode::sets::Sets;
 use crate::h264::decode::slice::{NalHeader, Poc, PocState, SliceHeader, SliceType, is_new_picture, nal_type};
 use crate::h264::decode::slicedec::{PicState, SliceDecoder};
 use crate::h264::decode::transform::LevelScale;
@@ -93,8 +94,7 @@ struct Shared {
 
 /// H.264 decoder.
 pub struct Decoder {
-    spss: Vec<Option<Arc<Sps>>>,
-    ppss: Vec<Option<Arc<Pps>>>,
+    sets: Sets,
     nal_length_size: Option<usize>,
     dpb: Dpb<FrameRef>,
     poc_state: PocState,
@@ -167,8 +167,7 @@ impl Decoder {
         #[cfg(not(feature = "threads"))]
         let workers = 1;
         Decoder {
-            spss: vec![None; 32],
-            ppss: vec![None; 256],
+            sets: Sets::default(),
             nal_length_size: None,
             dpb: Dpb::new(),
             poc_state: PocState::default(),
@@ -222,8 +221,7 @@ impl Decoder {
         let pool = self.shared.pool.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         let pool_wide = self.shared.pool_wide.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         self.shared = Arc::new(Shared { pool: Mutex::new(pool), pool_wide: Mutex::new(pool_wide), ..Shared::default() });
-        self.spss.fill(None);
-        self.ppss.fill(None);
+        self.sets = Sets::default();
         self.nal_length_size = None;
         self.dpb = Dpb::new();
         self.poc_state = PocState::default();
@@ -355,32 +353,11 @@ impl Decoder {
     }
 
     fn handle_nal(&mut self, nal: &[u8], pts: i64) -> Result<()> {
-        if nal.is_empty() {
-            return Ok(());
+        match self.sets.take(nal)? {
+            Unit::Slice(hdr) => self.handle_slice(nal, hdr, pts),
+            Unit::EndOfSequence => self.submit_pending(),
+            Unit::Other => Ok(()),
         }
-        let hdr = NalHeader::parse(nal[0])?;
-        match hdr.nal_unit_type {
-            nal_type::SPS => {
-                let sps = Sps::parse(&unescape_rbsp(&nal[1..]))?;
-                let id = sps.id as usize;
-                self.spss[id] = Some(Arc::new(sps));
-            }
-            nal_type::PPS => {
-                let rbsp = unescape_rbsp(&nal[1..]);
-                let spss: Vec<Option<Sps>> = self.spss.iter().map(|s| s.as_ref().map(|s| (**s).clone())).collect();
-                let pps = Pps::parse(&rbsp, &spss)?;
-                let id = pps.id as usize;
-                self.ppss[id] = Some(Arc::new(pps));
-            }
-            nal_type::SLICE | nal_type::IDR => self.handle_slice(nal, hdr, pts)?,
-            nal_type::SLICE_DPA | nal_type::SLICE_DPB | nal_type::SLICE_DPC => {
-                return unsupported("data partitioning (Extended profile)");
-            }
-            nal_type::END_SEQ | nal_type::END_STREAM => self.submit_pending()?,
-            // SEI, AUD, filler, SPS extension, prefix NAL, subset SPS, auxiliary and extension slices: skipped.
-            _ => {}
-        }
-        Ok(())
     }
 
     fn level_scale(&mut self, pps: &Arc<Pps>) -> Arc<LevelScale> {
@@ -388,19 +365,16 @@ impl Decoder {
             return ls.clone();
         }
         let ls: Arc<LevelScale> = Arc::from(LevelScale::new(&pps.scaling));
-        self.ls_cache.retain(|(p, _)| self.ppss.iter().flatten().any(|q| Arc::ptr_eq(p, q)));
+        self.ls_cache.retain(|(p, _)| self.sets.ppss.iter().flatten().any(|q| Arc::ptr_eq(p, q)));
         self.ls_cache.push((pps.clone(), ls.clone()));
         ls
     }
 
     fn handle_slice(&mut self, nal: &[u8], hdr: NalHeader, pts: i64) -> Result<()> {
         let rbsp = unescape_rbsp(&nal[1..]);
-        let ppss = &self.ppss;
-        let spss = &self.spss;
         let mut found: Option<(Arc<Pps>, Arc<Sps>)> = None;
         let (sh, _, _) = SliceHeader::parse(&rbsp, hdr, |id| {
-            let pps = ppss[id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("PPS {id}")))?;
-            let sps = spss[pps.sps_id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("SPS {}", pps.sps_id)))?;
+            let (pps, sps) = self.sets.named_by(id)?;
             // Before the header fields that depend on the SPS: they are validated for the streams
             // we decode (a 10-bit slice may have a QP below 0), so a stream we cannot decode must
             // fail as unsupported here, not as invalid there (#626).
