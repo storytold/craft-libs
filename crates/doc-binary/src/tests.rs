@@ -3257,6 +3257,7 @@ fn a_long_hyperlink_over_a_long_result_is_one_linked_run() {
     let f = super::FieldBuild {
         depth: 1,
         instr: format!("HYPERLINK \"http://{target}\""),
+        target: None,
         sep: Some(result),
         anchor: craft_wordmodel::props::CharProps::default(),
     };
@@ -3276,6 +3277,7 @@ fn hyperlink_target_copies_are_charged_to_the_work_budget() {
     let f = super::FieldBuild {
         depth: 1,
         instr: format!("HYPERLINK \"{}\"", "u".repeat(100)),
+        target: None,
         sep: Some(result),
         anchor: craft_wordmodel::props::CharProps::default(),
     };
@@ -3417,7 +3419,7 @@ fn field_results_keep_their_text_and_runs() {
     {
         result.push(c, p);
     }
-    let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), sep: Some(result), anchor: CharProps::default() };
+    let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), target: None, sep: Some(result), anchor: CharProps::default() };
     let mut pb = super::ParaBuild::default();
     super::finish_field(&mut pb, f, &super::Work::new(u64::MAX));
     assert_eq!(pb.text, "a\u{e9}\u{20ac}bc");
@@ -4293,6 +4295,67 @@ fn bookmark_over_text_and_picture_splits_across_a_paragraph_mark_in_a_plain_fiel
     let (p0, p1) = (paras[0], paras[1]);
     assert_eq!(object_tags(p0), [">mix", "#"], "p0 objects: {:?}", p0.objects);
     assert_eq!(object_tags(p1), ["F", "<mix"], "p1 objects: {:?}", p1.objects);
+}
+
+#[test]
+fn retained_bookmark_end_stays_with_the_field_across_a_second_paragraph_mark() {
+    // A plain field whose result is `7 + picture + CR + picture + CR`, with a
+    // bookmark covering the cached `7` and the first picture: the first flush
+    // sends the start out with the first picture and retains the end for the
+    // field object. A second object-bearing flush must not emit that retained
+    // end ahead of the field — the bookmark still encloses the field object
+    // the cached `7` becomes.
+    let text = "\u{13}PAGE\u{14}7\u{1}\r\u{1}\r\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let seven = cp_of("7\u{1}");
+    let pic = cp_of("\u{1}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("mix", seven, pic + 1)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 3, "paras: {:?}", paras.len());
+    assert_eq!(object_tags(paras[0]), [">mix", "#"], "p0 objects: {:?}", paras[0].objects);
+    assert_eq!(object_tags(paras[1]), ["#"], "p1 objects: {:?}", paras[1].objects);
+    assert_eq!(object_tags(paras[2]), ["F", "<mix"], "p2 objects: {:?}", paras[2].objects);
+}
+
+#[test]
+fn bookmark_end_seen_after_the_mark_does_not_wrap_the_field_object() {
+    // A plain field whose result is `x + picture`, then a paragraph mark,
+    // with a bookmark over only the picture whose end is first encountered
+    // after the mark: the start commits with the picture in paragraph one,
+    // and the end belongs before the field object — the bookmark never
+    // covered the cached `x` the field object carries, so closing after the
+    // field anchor would extend it over that text.
+    let text = "\u{13}PAGE\u{14}x\u{1}\r\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let pic = cp_of("\u{1}");
+    let end = cp_of("\u{15}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("obj", pic, end)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2, "paras: {:?}", paras.len());
+    assert_eq!(object_tags(paras[0]), [">obj", "#"], "p0 objects: {:?}", paras[0].objects);
+    assert_eq!(object_tags(paras[1]), ["<obj", "F"], "p1 objects: {:?}", paras[1].objects);
 }
 
 #[test]

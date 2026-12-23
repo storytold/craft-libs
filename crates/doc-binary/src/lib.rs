@@ -950,7 +950,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     Some(f) => {
                         f.depth = f.depth.saturating_add(1);
                     }
-                    None => field = Some(FieldBuild { depth: 1, instr: String::new(), sep: None, anchor: anchor_props(ctx, cp) }),
+                    None => field = Some(FieldBuild { depth: 1, instr: String::new(), target: None, sep: None, anchor: anchor_props(ctx, cp) }),
                 }
                 cp = cp.saturating_add(1);
                 continue;
@@ -961,6 +961,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     && f.sep.is_none()
                 {
                     f.sep = Some(FieldResult::default());
+                    f.target = Some(hyperlink_target(f.instr.trim()));
                 }
                 cp = cp.saturating_add(1);
                 continue;
@@ -1073,6 +1074,10 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
 struct FieldBuild {
     depth: u32,
     instr: String,
+    /// The HYPERLINK target resolved once, when the separator completed the
+    /// instruction (`Some` from that point on); paragraph flushes and field
+    /// completion borrow it instead of reparsing the instruction each time.
+    target: Option<Option<String>>,
     sep: Option<FieldResult>,
     /// The begin character's revision marks, for the field object's anchor.
     anchor: CharProps,
@@ -1098,10 +1103,24 @@ struct FieldResult {
     /// paragraph (the result crossed a paragraph mark before the field ended);
     /// `finish_field` skips these anchors instead of emitting an object for them.
     early: Vec<usize>,
+    /// Byte offsets of the cached text's non-anchor characters, in order:
+    /// appended by `push` as the text grows (object anchors are skipped), so a
+    /// paragraph flush never has to rescan the accumulated text to find them.
+    cached: Vec<usize>,
+    /// Names of bookmark ends held for the field object because their start
+    /// was already emitted with an object the pair also covered: the pair no
+    /// longer appears whole in `marks`, so later classifications consult this
+    /// list to keep holding the end.
+    held_ends: Vec<String>,
+    /// Bookmark starts already emitted into an earlier paragraph, with their
+    /// byte offsets: `finish_field` uses them to place a later-seen end of
+    /// the same bookmark on the correct side of the field anchor.
+    emitted_starts: Vec<(String, usize)>,
 }
 
 impl FieldResult {
     fn push(&mut self, c: char, props: CharProps) {
+        self.cached.push(self.text.len());
         let len = c.len_utf8();
         match self.runs.last_mut() {
             Some((n, last)) if *last == props => *n += len,
@@ -1123,6 +1142,8 @@ impl FieldResult {
     fn push_object(&mut self, obj: InlineObject, props: CharProps) {
         self.objects.push((self.text.len(), props.clone(), obj));
         self.push('\u{FFFC}', props);
+        // The anchor is not cached text: drop the offset `push` just recorded.
+        self.cached.pop();
     }
 }
 
@@ -1154,17 +1175,20 @@ fn flush_rest(pb: &mut ParaBuild, marks: Vec<(usize, InlineObject)>, objects: Ve
 /// objects in encounter order) and stays open; any other result flushes only
 /// its buffered objects, whose cached text must stay whole until the field ends.
 ///
-/// The instruction is complete once the separator was seen, so a result that
-/// exists resolves its hyperlink target here exactly as it will when the
-/// field ends.
+/// The instruction is complete once the separator was seen; the target was
+/// resolved at that point and is only borrowed here, however many paragraph
+/// marks the still-open field crosses.
 fn flush_field_at_paragraph_mark(pb: &mut ParaBuild, field: &mut FieldBuild, work: &Work) {
+    if field.target.is_none() {
+        field.target = Some(hyperlink_target(field.instr.trim()));
+    }
     let Some(result) = field.sep.as_mut() else { return };
-    match hyperlink_target(field.instr.trim()) {
-        Some(target) => {
+    match &field.target {
+        Some(Some(target)) => {
             let buffered = std::mem::take(result);
-            emit_hyperlink_result(pb, buffered, &target, work);
+            emit_hyperlink_result(pb, buffered, target, work);
         }
-        None => flush_early_objects(pb, result),
+        _ => flush_early_objects(pb, result),
     }
 }
 
@@ -1181,7 +1205,13 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     if result.objects.is_empty() {
         return;
     }
-    let cover = marks_cover_cached_text(result);
+    let (cover, split_ends) = if result.marks.is_empty() { (Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
+    for name in split_ends {
+        if !result.held_ends.contains(&name) {
+            result.held_ends.push(name);
+        }
+    }
+    let mut emitted: Vec<(String, usize)> = Vec::new();
     let objects = std::mem::take(&mut result.objects);
     let marks = std::mem::take(&mut result.marks);
     let mut rest = marks.into_iter().enumerate();
@@ -1190,6 +1220,7 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     let take_up_to = |limit: usize,
                       pb: &mut ParaBuild,
                       held: &mut Vec<(usize, InlineObject)>,
+                      emitted: &mut Vec<(String, usize)>,
                       pending: &mut Option<(usize, (usize, InlineObject))>,
                       rest: &mut std::iter::Enumerate<std::vec::IntoIter<(usize, InlineObject)>>| {
         while pending.as_ref().is_some_and(|(_, (moff, _))| *moff <= limit) {
@@ -1197,6 +1228,9 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
             if cover[i] {
                 held.push((moff, mobj));
             } else {
+                if let InlineObject::BookmarkStart { name } = &mobj {
+                    emitted.push((name.clone(), moff));
+                }
                 pb.push_mark(mobj);
             }
             *pending = rest.next();
@@ -1204,10 +1238,11 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     };
     for (off, props, obj) in objects {
         result.early.push(off);
-        take_up_to(off, pb, &mut held, &mut pending, &mut rest);
+        take_up_to(off, pb, &mut held, &mut emitted, &mut pending, &mut rest);
         pb.push_object(obj, props);
-        take_up_to(off + '\u{FFFC}'.len_utf8(), pb, &mut held, &mut pending, &mut rest);
+        take_up_to(off + '\u{FFFC}'.len_utf8(), pb, &mut held, &mut emitted, &mut pending, &mut rest);
     }
+    result.emitted_starts.extend(emitted);
     result.marks = held;
     result.marks.extend(pending.into_iter().chain(rest).map(|(_, m)| m));
 }
@@ -1218,19 +1253,21 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
 /// cached text becomes, so it stays buffered until `finish_field` even when
 /// an object inside the pair is flushed into an earlier paragraph. A pair
 /// over only an object does not enclose cached text and goes with the object.
-fn marks_cover_cached_text(result: &FieldResult) -> Vec<bool> {
-    let mut anchors: Vec<usize> = result.objects.iter().map(|(off, ..)| *off).collect();
-    anchors.extend_from_slice(&result.early);
-    anchors.sort_unstable();
-    let cached: Vec<usize> = result.text.char_indices().map(|(at, _)| at).filter(|at| anchors.binary_search(at).is_err()).collect();
+fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
+    // `cached` is maintained by `push` as the text grows: the non-anchor
+    // offsets, already in order — no rescan of the accumulated text here.
+    let cached = &result.cached;
     let mut cover = vec![false; result.marks.len()];
-    let mut open: Vec<(String, usize, usize)> = Vec::new();
+    // Ends whose pair covers cached text but whose start goes out with a
+    // flushed object: the caller records these so later flushes, which can
+    // no longer pair the end with its emitted start, keep holding it.
+    let mut split_ends: Vec<String> = Vec::new();
+    let mut open: std::collections::HashMap<String, Vec<(usize, usize)>> = std::collections::HashMap::new();
     for (i, (off, obj)) in result.marks.iter().enumerate() {
         match obj {
-            InlineObject::BookmarkStart { name } => open.push((name.clone(), i, *off)),
+            InlineObject::BookmarkStart { name } => open.entry(name.clone()).or_default().push((i, *off)),
             InlineObject::BookmarkEnd { name } => {
-                if let Some(pos) = open.iter().rposition(|(n, _, _)| n == name) {
-                    let (_, start_i, start_off) = open.remove(pos);
+                if let Some((start_i, start_off)) = open.get_mut(name).and_then(Vec::pop) {
                     // `cached` is sorted: the first offset at or after the
                     // pair's start is the only candidate that can lie inside it.
                     let first = cached.partition_point(|&at| at < start_off);
@@ -1240,18 +1277,27 @@ fn marks_cover_cached_text(result: &FieldResult) -> Vec<bool> {
                         // being flushed into this paragraph: then its start
                         // goes with that object (so the object stays inside
                         // the bookmark) and only its end stays buffered.
-                        let covers_object = result.objects.iter().any(|(o, ..)| start_off <= *o && *o < *off);
-                        if !covers_object {
+                        // `objects` is in encounter order, so its offsets are
+                        // sorted too: a lower-bound lookup replaces the scan.
+                        let first_obj = result.objects.partition_point(|(o, ..)| *o < start_off);
+                        let covers_object = result.objects.get(first_obj).is_some_and(|(o, ..)| *o < *off);
+                        if covers_object {
+                            split_ends.push(name.clone());
+                        } else {
                             cover[start_i] = true;
                         }
                         cover[i] = true;
                     }
+                } else if result.held_ends.iter().any(|n| n == name) {
+                    // The start was emitted with an object in an earlier
+                    // flush and this end was recorded as held for the field.
+                    cover[i] = true;
                 }
             }
             _ => {}
         }
     }
-    cover
+    (cover, split_ends)
 }
 
 /// Emit a hyperlink field's result into `pb`: the result text as linked runs,
@@ -1373,7 +1419,7 @@ fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
 fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     let instr = f.instr.trim().to_string();
     let result = f.sep.unwrap_or_default();
-    if let Some(target) = hyperlink_target(&instr) {
+    if let Some(target) = f.target.unwrap_or_else(|| hyperlink_target(&instr)) {
         emit_hyperlink_result(pb, result, &target, work);
         return;
     }
@@ -1403,7 +1449,28 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     // cached character.
     let first_cached = result.text.char_indices().map(|(at, _)| at).find(|at| anchor_offsets.binary_search(at).is_err());
     let bound = first_cached.unwrap_or(usize::MAX);
-    let (before_marks, rest_marks): (Vec<(usize, InlineObject)>, Vec<(usize, InlineObject)>) = marks.into_iter().partition(|(off, _)| *off <= bound);
+    // An end whose start was already emitted into an earlier paragraph has
+    // no pair left in `marks` to classify it: it precedes the field anchor
+    // unless the pair covered cached text (judged from the emitted start's
+    // offset against the maintained cached offsets), in which case it wraps
+    // the field object like a pair that stayed whole.
+    let paired_starts: Vec<String> = marks
+        .iter()
+        .filter_map(|(_, o)| match o {
+            InlineObject::BookmarkStart { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let (before_marks, rest_marks): (Vec<(usize, InlineObject)>, Vec<(usize, InlineObject)>) = marks.into_iter().partition(|(off, obj)| match obj {
+        InlineObject::BookmarkEnd { name } if !paired_starts.contains(name) => match result.emitted_starts.iter().rev().find(|(n, _)| n == name) {
+            Some((_, start_off)) => {
+                let first = result.cached.partition_point(|&at| at < *start_off);
+                !result.cached.get(first).is_some_and(|&at| at < *off)
+            }
+            None => *off <= bound,
+        },
+        _ => *off <= bound,
+    });
     let (before_objects, rest_objects): (Vec<(usize, CharProps, InlineObject)>, Vec<(usize, CharProps, InlineObject)>) =
         objects.into_iter().partition(|(off, ..)| *off < bound);
     flush_rest(pb, before_marks, before_objects);
