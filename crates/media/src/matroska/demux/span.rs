@@ -114,8 +114,9 @@ impl MkvFile {
     /// [`Error::Io`] means a read failed, and can be tried again. Any other error means that the span
     /// can't be trusted to equal the full index, which should then be used for the whole file: the
     /// Cues are wrong (the span does not start at a Cluster, a cue names no frame of its track there, or
-    /// for video no keyframe, or the Clusters do not end where the next span starts), or the data is
-    /// damaged. Damage is not searched for the next Cluster as the full index does.
+    /// for video no keyframe, or the Clusters do not end where the next span starts), the data is
+    /// damaged, or [`MkvFile::extend_index`] has found another timestamp scale since the span was made.
+    /// Damage is not searched for the next Cluster as the full index does.
     ///
     /// Only what lies in the span is checked. What is wrong before it is found by the spans before it:
     /// a cue that points at bytes inside a frame that look like a Cluster holding the cued frame (the
@@ -124,8 +125,13 @@ impl MkvFile {
     /// theirs is indexed too; an error from any span is a reason to drop what the others gave.
     ///
     /// The limit on the number of frames ([`Error::TooLarge`]) is for one call. A caller that keeps
-    /// the tables of many spans has to limit their total itself.
+    /// the tables of many spans has to limit their total itself, and count the tables along with the
+    /// samples: [`SpanIndex::samples`] has one for every track, also for those without samples there.
     pub fn index_span<S: ByteSource + ?Sized>(&self, src: &S, span: &CueSpan) -> Result<SpanIndex> {
+        // `span` may be from before an Info that `extend_index` read
+        if self.scale_changed {
+            return invalid("the timestamp scale changes between Clusters");
+        }
         // without a recovery budget, damage ends the scan instead of starting a search
         let mut cache = Cache { recovery_left: 0, ..Cache::default() };
         let mut io = Io::new(src, &mut cache);
