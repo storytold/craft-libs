@@ -30,6 +30,7 @@ pub(crate) mod layer_style_blend_if_color;
 pub(crate) mod layer_style_blend_list;
 pub(crate) mod layer_style_blend_wheel;
 pub(crate) mod layer_style_channel_names;
+pub(crate) mod layer_style_fx_menu_place;
 pub(crate) mod layer_style_gradient_method;
 pub(crate) mod layer_style_gradient_overlay_reset;
 pub(crate) mod layer_style_gradient_picker;

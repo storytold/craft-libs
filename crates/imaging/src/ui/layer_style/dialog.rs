@@ -589,6 +589,13 @@ impl Work {
                     }
                 }
                 ListAction::Add(kind) => add(&mut self.next, kind),
+                ListAction::AddFromMenu(kind) => {
+                    let selected = self.next.page;
+                    add(&mut self.next, kind);
+                    if let LayerStylePage::Effect(below) = selected {
+                        self.next.place_above(below);
+                    }
+                }
                 ListAction::Copy(id) => {
                     // A copy is one more instance of its kind, so it stops at the spec's `max_instances` too.
                     let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
