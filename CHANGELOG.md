@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-psd: a new Clipping Path Name resource ends in `00 01`
+
+- `path::clipping_path_resource` writes the two bytes `00 01` after the flatness, so its result is two bytes longer.
+  Resources with and without them are read as before.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
