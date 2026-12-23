@@ -54,6 +54,50 @@ fn a_worker_panic_is_kept_and_written_to_the_crash_log() {
     });
 }
 
+// A panic that repeats the reported one is reported once in a minute and once in each day's crash log, and a different
+// one at once; the times are the test's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panic_that_repeats_is_reported_once_a_minute() {
+    alone("a_panic_that_repeats_is_reported_once_a_minute", || {
+        let noon = 86_400 * 100 + 43_200;
+        assert!(report_now("the frame failed", noon));
+        assert!(!report_now("the frame failed", noon));
+        assert!(!report_now("the frame failed", noon + 59));
+        assert!(report_now("the frame failed", noon + 60), "a repeat after a minute is reported");
+        assert!(report_now("the job failed", noon + 60), "a different panic is reported");
+        assert!(report_now("the frame failed", noon + 60), "and so is the first one after it");
+        let midnight = 86_400 * 101;
+        assert!(report_now("the frame failed", midnight - 1));
+        assert!(report_now("the frame failed", midnight), "the next day's crash log has the panic too");
+    });
+}
+
+// The hook writes no second entry for a panic in the minute after its report, and take_last has it all the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_hook_keeps_a_repeat_for_take_last_alone() {
+    alone("the_hook_keeps_a_repeat_for_take_last_alone", || {
+        let dir = std::env::temp_dir().join(format!("craft-crash-repeat-{}", std::process::id()));
+        install("CrashTest", "1.2.3", Some(dir.clone()));
+        let fail = || {
+            assert!(std::panic::catch_unwind(|| panic!("the frame failed")).is_err());
+        };
+        fail();
+        let summary = take_last().expect("the hook kept the panic");
+        let path = log_path().expect("crash log path");
+        let log = std::fs::read_to_string(&path).expect("crash log");
+        assert!(log.contains(&summary), "{log}");
+        // The report is dated now, so the repeat is in its minute however long the report took to write.
+        *lock(&REPORTED) = Some((summary, unix_secs()));
+        std::fs::remove_file(&path).expect("remove the crash log");
+        fail();
+        assert!(take_last().is_some_and(|last| last.starts_with("the frame failed")), "the repeat is kept for take_last");
+        assert!(!path.exists(), "the repeat is not written");
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
 // Text a panic quotes between backticks (std quotes the string it was slicing, which can be the
 // user's writing) reaches neither take_last, the crash log nor the Panicked that catch returns;
 // an unpaired backtick hides the rest, a message without backticks is unchanged, and catch still

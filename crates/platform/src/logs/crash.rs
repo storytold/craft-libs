@@ -32,6 +32,10 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// The most recent panic summary.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
+/// The summary the hook reported last, with the Unix time of the report in seconds.
+static REPORTED: Mutex<Option<(String, u64)>> = Mutex::new(None);
+/// The seconds after a report in which the hook does not report the same panic again.
+const REPEAT_SECS: u64 = 60;
 
 /// A poisoned lock is taken over: the hook runs while panicking and must not panic itself.
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
@@ -42,9 +46,20 @@ fn payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn unix_secs() -> u64 {
     (crate::clock::unix_ms() / 1000.0) as u64
+}
+
+/// Whether the hook reports the panic `summary` at `now`, a Unix time in seconds: not while it repeats the panic of the
+/// last report, except once in [`REPEAT_SECS`] and on a new day, whose crash log has no report of it.
+fn report_now(summary: &str, now: u64) -> bool {
+    let mut reported = lock(&REPORTED);
+    let repeats =
+        reported.as_ref().is_some_and(|(last, at)| last == summary && now / 86_400 == at / 86_400 && now.saturating_sub(*at) < REPEAT_SECS);
+    if !repeats {
+        *reported = Some((summary.to_owned(), now));
+    }
+    !repeats
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -98,9 +113,14 @@ impl Panicked {
 /// `log::error!` when a logger takes errors (the app's logger also prints it to standard error),
 /// otherwise straight to standard error. On the web it logs and then calls the previous hook, so
 /// the panic still reaches the browser console.
+///
+/// A panic that repeats the last reported one within a minute is only kept for [`take_last`]: work an app catches and
+/// runs again in each frame can panic in each frame, and one report and backtrace say all of it. [`install`] called
+/// again reports the next panic whatever it is, so the new directory's log has it.
 pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
     // filmcraft: crates/ui-egui/src/crash.rs:15 with pc: apps/photocraft/src/crash_guard.rs:11 (log::error!)
     *lock(&STATE) = Some(State { app, version, dir });
+    *lock(&REPORTED) = None;
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         #[cfg(target_arch = "wasm32")]
@@ -111,6 +131,9 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
             let summary = format!("{message} (at {at}, thread {thread})");
             *lock(&LAST) = Some(summary.clone());
+            if !report_now(&summary, unix_secs()) {
+                return;
+            }
             let app = lock(&STATE).as_ref().map_or("app", |s| s.app);
             #[cfg(not(target_arch = "wasm32"))]
             {

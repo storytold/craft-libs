@@ -38,6 +38,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A panic in a window of its own (`show_viewport_immediate`) reaches the caller after egui has ended that window's pass,
   so the main window's pass goes on. It used to leave the window on egui's stack of running viewports.
 
+### craft-platform: a panic that repeats is in the crash log once a minute
+
+- The panic hook of `logs::crash` reports a panic with the message, place and thread of the last reported one once a
+  minute, and once in each day's crash log. Work an app catches and runs again in each frame used to add a log line and
+  a backtrace per frame. `crash::take_last` has every panic as before.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
