@@ -665,14 +665,14 @@ impl Sink for Measure<'_, '_, '_> {
     }
 
     fn field(&mut self, slot: Slot, at: Rect, label: &Label, text: &str, lines: usize) -> f32 {
-        let mut field = TextField::new(label.clone(), Bind::given(text.to_owned())).lines(lines);
-        let height = self.cx.child(slot, &mut field, Proposal::Width(at.width())).y;
+        let field = TextField::new(label.clone(), Bind::given(text.to_owned())).lines(lines);
+        let height = self.cx.built_child(slot, field, Proposal::Width(at.width())).y;
         self.fields[usize::from(slot == Slot::ReplyField)] = height;
         height
     }
 
     fn push_size(&mut self, slot: Slot, label: &Label) -> Vec2 {
-        let size = self.cx.child(slot, &mut Button::new(label.clone()), Proposal::Ideal);
+        let size = self.cx.built_child(slot, Button::new(label.clone()), Proposal::Ideal);
         self.buttons[push_index(slot)] = size;
         size
     }
@@ -680,7 +680,7 @@ impl Sink for Measure<'_, '_, '_> {
     fn push(&mut self, _: Slot, _: Rect, _: &Label, _: bool) {}
 
     fn badge_size(&mut self, slot: Slot, label: &str) -> Vec2 {
-        let size = self.cx.child(slot, &mut Badge::new(label.to_owned()), Proposal::Ideal);
+        let size = self.cx.built_child(slot, Badge::new(label.to_owned()), Proposal::Ideal);
         self.badges.push(size);
         size
     }

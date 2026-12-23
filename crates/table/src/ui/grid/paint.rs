@@ -307,13 +307,13 @@ impl CellGrid<'_> {
             }
             let Some(pane) = geometry.range_panes(&CellRange::cell(cell)).first().map(|pane| geometry.mirror_rect(*pane)) else { continue };
             let rect = geometry.mirror_rect(geometry.cell_rect(cell));
-            let size = cx.child(filter_key(cell), &mut filter_button(self.model, filter), Proposal::Ideal);
+            let size = cx.built_child(filter_key(cell), filter_button(self.model, filter), Proposal::Ideal);
             let size = Vec2::new(size.x, size.y.min(rect.height()));
             let x = if rtl { rect.left() + inset } else { rect.right() - inset - size.x };
             chrome.filters.push((at, Rect::from_min_size(Pos2::new(x, rect.center().y - size.y / 2.0), size), pane));
         }
         if let Some(problem) = &self.error_tag {
-            let size = cx.child(TAG_KEY, &mut ErrorTag::new(problem.problem.clone(), problem.fixes), Proposal::Ideal);
+            let size = cx.built_child(TAG_KEY, ErrorTag::new(problem.problem.clone(), problem.fixes), Proposal::Ideal);
             let cell = geometry.cell_rect(problem.cell);
             let before = cell.left() - size.x - inset;
             let left = if before >= geometry.cells().left() { before } else { cell.right() + inset };

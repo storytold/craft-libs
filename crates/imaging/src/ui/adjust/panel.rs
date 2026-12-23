@@ -77,11 +77,11 @@ impl<'a> AdjustmentsPanel<'a> {
         let gap = BUTTON_GAP.points(ui);
         let button = || {
             let one = IconButton::new(AdjustmentKind::Curves.icon());
-            let mut one = match glyphs {
+            let one = match glyphs {
                 Some(role) => one.glyphs(role),
                 None => one,
             };
-            one.measure_in(ui, Proposal::Ideal).x
+            one.with_changes(ui).measure_in(ui, Proposal::Ideal).x
         };
         let columns = ButtonGrid::columns(&StyleCx::of_env(ui.ctx(), &env), ui.available_width(), gap, kinds.len(), button);
         let mut picked = None;

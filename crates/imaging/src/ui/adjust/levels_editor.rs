@@ -793,14 +793,14 @@ impl Component for LevelsEditor<'_> {
         let empty = HistogramData::tone(&[0u32; 256], self.channel);
         let base = cx.value().copied().unwrap_or_else(|| Levels::identity(self.range.clone()));
         let transfer = self.transfer_heights(&base);
-        let mut plot = self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer);
-        let plot = cx.child("plot", &mut plot, Proposal::Width(width)).y;
+        let plot = self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer);
+        let plot = cx.built_child("plot", plot, Proposal::Width(width)).y;
         let mut widths = [0.0f32; 3];
         // An `OnDemand` editor measures its fields closed too, so they open at the size they keep.
         if self.has_field_rows() {
             let placed = self.input_row(&words, cx.value().copied()).rules().placed(&base.input());
             for (i, field) in self.input_fields(&words, &base, placed).into_iter().enumerate() {
-                widths[i] = cx.child(("in-field", i), &mut field.sizing(Sizing::Content), Proposal::Ideal).x;
+                widths[i] = cx.built_child(("in-field", i), field.sizing(Sizing::Content), Proposal::Ideal).x;
             }
         }
         self.field_widths = [widths[0].max(widths[2]), widths[1]];

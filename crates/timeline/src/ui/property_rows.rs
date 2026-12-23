@@ -332,8 +332,8 @@ impl<'a> PropertyRows<'a> {
             .map(|(at, row)| match row.kind {
                 RowKind::Detail => {
                     let mut measure = |part: Cell| {
-                        let mut stack = Stack::new().id_salt(("propertyRows.detail", at, part as u8));
-                        stack.measure_in(ui, Proposal::Ideal, |ui, _| cell(ui, row.key, part)).y
+                        let stack = Stack::new().id_salt(("propertyRows.detail", at, part as u8));
+                        stack.with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| cell(ui, row.key, part)).y
                     };
                     let list = measure(Cell::DetailList);
                     Some(list.max(measure(Cell::DetailLane)).max(sizes.side))
@@ -353,8 +353,8 @@ impl<'a> PropertyRows<'a> {
                     RowKind::Plain => Cell::Content,
                     _ => return 0.0,
                 };
-                let mut stack = Stack::new().id_salt(("propertyRows.value", at));
-                stack.measure_in(ui, Proposal::Min, |ui, _| cell(ui, row.key, part)).x
+                let stack = Stack::new().id_salt(("propertyRows.value", at));
+                stack.with_changes(ui).measure_in(ui, Proposal::Min, |ui, _| cell(ui, row.key, part)).x
             })
             .collect();
 

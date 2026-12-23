@@ -1745,11 +1745,11 @@ impl Component for PianoRoll<'_> {
     /// scroll, so the gutter's height asks for nothing.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.feed_gutter(self.free_rows(cx.style));
-        let gutter = match self.keys.as_mut() {
+        let gutter = match cx.with_changes_in(&mut self.keys) {
             Some(keys) => cx.child("keys", keys, Proposal::Ideal),
             None => Vec2::ZERO,
         };
-        let ruler = match self.ruler.as_mut() {
+        let ruler = match cx.with_changes_in(&mut self.ruler) {
             Some(ruler) => cx.child("ruler", ruler, Proposal::Ideal).y,
             None => 0.0,
         };
@@ -1771,11 +1771,11 @@ impl Component for PianoRoll<'_> {
     /// press over it reaches the note or the grid under it; a note ranks above a ghost and a ghost above the grid.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         self.feed_gutter(self.free_rows(cx.style));
-        self.gutter_width = match self.keys.as_mut() {
+        self.gutter_width = match cx.with_changes_in(&mut self.keys) {
             Some(keys) => cx.child("keys", keys, Proposal::Ideal).x,
             None => 0.0,
         };
-        self.ruler_height = match self.ruler.as_mut() {
+        self.ruler_height = match cx.with_changes_in(&mut self.ruler) {
             Some(ruler) => cx.child("ruler", ruler, Proposal::Ideal).y,
             None => 0.0,
         };

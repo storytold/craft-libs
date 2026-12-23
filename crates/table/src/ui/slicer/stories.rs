@@ -28,7 +28,7 @@ fn slicer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// The card with the six regions' tiles in two columns, as tall as the tiles at the stage's width, as `slicer` shows it.
 fn card(ui: &mut Ui, filtered: bool) -> StoryOutput {
     let items = regions();
-    let mut card = SlicerCard::new("Region".into(), filtered);
+    let mut card = SlicerCard::new("Region".into(), filtered).with_changes(ui);
     let height = card.measure_in(ui, Proposal::Width(stage_width(ui)), |ui, _| tiles(ui, "Region", &items)).y;
     let rect = stage_fitting(ui, |_| height);
     card.show_at(ui, rect, |ui, _| tiles(ui, "Region", &items)).into()

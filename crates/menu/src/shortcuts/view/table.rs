@@ -503,7 +503,7 @@ impl<'r> CommandRow<'r> {
         let gap = cx.style.gap;
         let mut cell = 0.0;
         for (_, chip) in shown_chips(line, kind) {
-            let width = cx.child(("chip", &chip.text), &mut ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
+            let width = cx.built_child(("chip", &chip.text), ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
             self.widths.insert((Shown::Chip, chip.text.clone()), width);
             cell += width + gap;
         }
@@ -587,12 +587,12 @@ impl Component for CommandRow<'_> {
                 let mut cell = self.measure_chips(cx, line, CellKind::Keys);
                 if line.chips.is_empty() {
                     let none = self.env.words.none.as_str().to_owned();
-                    let width = cx.child(("chip", "none"), &mut ChordChip::new(none.clone()), Proposal::Ideal).x;
+                    let width = cx.built_child(("chip", "none"), ChordChip::new(none.clone()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Chip, none), width);
                     cell += width + gap;
                 }
                 for text in line.unparsed.iter().filter(|_| !line.continued()) {
-                    let width = cx.child(("unparsed", text), &mut unparsed_note(text, String::new()), Proposal::Ideal).x;
+                    let width = cx.built_child(("unparsed", text), unparsed_note(text, String::new()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Unparsed, text.clone()), width);
                     cell += width + gap;
                 }

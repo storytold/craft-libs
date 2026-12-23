@@ -283,7 +283,8 @@ impl<'a> CellGrid<'a> {
     }
 
     /// Shows the grid and reports what the user did. The rows are the model's, one item each, drawn by [`GridRow`].
-    pub fn show_sheet(self, ui: &mut egui::Ui) -> GridOutput {
+    pub fn show_sheet(mut self, ui: &mut egui::Ui) -> GridOutput {
+        self = self.with_changes(ui);
         use craft_ui::contract::ShowCollection as _;
         let model: &'a dyn GridModel = self.model;
         let rows = SheetRows(Positions::new(model.rows().count()));

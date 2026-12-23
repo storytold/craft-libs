@@ -397,7 +397,7 @@ pub enum StripWidth {
 impl StripWidth {
     /// Width of a strip in the row, including the divider drawn after the column.
     pub fn points(self, ui: &Ui) -> f32 {
-        self.role().points(&Env::of(ui).tokens) + Divider::vertical().measure_in(ui, Proposal::Ideal).x
+        self.role().points(&Env::of(ui).tokens) + Divider::vertical().with_changes(ui).measure_in(ui, Proposal::Ideal).x
     }
 
     /// Use the narrower column in the bank so the master and the inserts keep their faders level.

@@ -4,7 +4,7 @@
 use craft_behavior::{Input, Metrics, Proposal};
 use craft_pages::ui::PlacedPage;
 use craft_ui::contract::{
-    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Role, SetPosition, Show as _, clicked, measure_item, show_item,
+    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Props as _, Role, SetPosition, Show as _, clicked, measure_item, show_item,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
@@ -233,7 +233,8 @@ impl<'a> CommentBalloons<'a> {
                     Some((placed_page, bottom)) if placed_page == page.page => anchor.y.max(bottom + gap),
                     _ => anchor.y,
                 };
-                let (mut row, thread) = card(item, &words, &*state, now, read_only, reply_to_resolved);
+                let (row, thread) = card(item, &words, &*state, now, read_only, reply_to_resolved);
+                let mut row = row.with_changes(ui);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 while let Some(bottom) = placed
                     .iter()

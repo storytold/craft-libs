@@ -104,8 +104,8 @@ impl<'a> Slicer<'a> {
     /// The slicer's height at `width`: its header over every row of tiles, none scrolled. An app sizes a new slicer
     /// with it.
     pub fn height_for(&self, ui: &Ui, width: f32) -> f32 {
-        let mut card = SlicerCard::new(self.caption.clone(), self.filtered);
-        card.measure_in(ui, Proposal::Width(width), |ui, _| self.tiles(ui)).y
+        let card = SlicerCard::new(self.caption.clone(), self.filtered);
+        card.with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| self.tiles(ui)).y
     }
 
     /// Shows the slicer in `rect` and reports what the user did.

@@ -412,7 +412,7 @@ impl FamilyCard {
         let end: Vec<(End, Vec2)> = self
             .ends()
             .into_iter()
-            .map(|end| (end, with_end!(self, words, end, |child| cx.child(("end", end as u8), &mut { child }, Proposal::Ideal))))
+            .map(|end| (end, with_end!(self, words, end, |child| cx.built_child(("end", end as u8), child, Proposal::Ideal))))
             .collect();
         let inner = (width - 2.0 * style.pad).max(0.0);
         // Half a point of slack: a card shown at its own ideal width keeps the one line it was measured with.
@@ -420,8 +420,7 @@ impl FamilyCard {
         let under = if beside { Vec::new() } else { lines::wrapped(end.iter().map(|(_, size)| size.x), inner, style.gap) };
         let line = name.y.max(style.line).max(style.meta.grown_line(META_ROLE, &cx.tokens.typography));
         let header = line.max(if beside { line_height(&end) } else { 0.0 });
-        let mut sample = self.sample(&words);
-        let sample = cx.child("sample", &mut sample, Proposal::Width(inner));
+        let sample = cx.built_child("sample", self.sample(&words), Proposal::Width(inner));
         Plan { name, end, under, header, sample }
     }
 }

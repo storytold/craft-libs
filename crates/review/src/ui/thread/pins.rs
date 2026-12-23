@@ -334,7 +334,7 @@ impl CommentPins<'_> {
     pub fn show(self, ui: &mut Ui) -> CommentPinsOutput {
         let CommentPins { label, pins, me, open } = self;
         let words = Env::of(ui).words::<ThreadWords>();
-        let side = PinBubble::new(Face::Cluster { count: 1 }, String::new()).measure_in(ui, Proposal::Ideal).y;
+        let side = PinBubble::new(Face::Cluster { count: 1 }, String::new()).with_changes(ui).measure_in(ui, Proposal::Ideal).y;
         let points: Vec<Pos2> = pins.iter().map(|pin| pin.point).collect();
         let mut spots: Vec<PinCluster> = cluster(&points, side)
             .into_iter()
@@ -381,7 +381,7 @@ impl CommentPins<'_> {
                 } else {
                     let name = words.cluster.fill(&[("n", &spot.threads.len().to_string())]);
                     let face = Face::Cluster { count: spot.threads.len() };
-                    let width = PinBubble::new(face.clone(), String::new()).measure_in(ui, Proposal::Ideal).x;
+                    let width = PinBubble::new(face.clone(), String::new()).with_changes(ui).measure_in(ui, Proposal::Ideal).x;
                     let rect = Rect::from_min_max(Pos2::new(spot.at.x, spot.at.y - side), Pos2::new(spot.at.x + width, spot.at.y));
                     let first = spot.threads.first().map_or(0, |thread| thread.0);
                     let bubble = PinBubble::new(face, name.clone()).id_salt(("cluster", first)).show_at(ui, rect);

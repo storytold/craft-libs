@@ -199,6 +199,7 @@ impl<'a> AngleGrid<'a> {
                     Some(key) => button.automation_key(part_key(key, "record")),
                     None => button,
                 }
+                .with_changes(ui)
             });
             let size = button.as_mut().map(|button| button.measure_in(ui, craft_behavior::Proposal::Ideal));
             let mut leaf = AngleCells {

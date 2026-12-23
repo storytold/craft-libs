@@ -186,8 +186,8 @@ impl ChordRecorder {
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.
-    pub(crate) fn width<C: Component>(mut self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
-        cx.child(key, &mut self, Proposal::Ideal).x
+    pub(crate) fn width<C: Component>(self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
+        cx.built_child(key, self, Proposal::Ideal).x
     }
 
     /// Shows the field as a child of a component's paint at `rect`. Idle and recording share `key`, so focus
