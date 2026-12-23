@@ -49,6 +49,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
   as before craft-libs#7965. An app that wants the button turns the setting on.
 
+### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
+
+- `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
+  edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
