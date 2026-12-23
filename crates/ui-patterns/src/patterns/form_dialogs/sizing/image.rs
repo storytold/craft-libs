@@ -276,6 +276,12 @@ impl<'a> ImageSize<'a> {
             values,
             (held, initial_focus),
             |ui, state| {
+                // An unfocused dialog enters the size fields on Tab. Reserve their place before the preview
+                // or options menu registers its own stop, without moving either control on screen.
+                let fields = ui.scope_id().with("image-size-fields");
+                if initial_focus == Initial::Keep {
+                    focus::reserve_slot(ui.ctx(), fields);
+                }
                 let rows = |ui: &mut Ui, state: &mut ImageSizeValues| {
                     if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
                         state.method = first;
@@ -289,12 +295,6 @@ impl<'a> ImageSize<'a> {
                     } else {
                         words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                     };
-                    // An unfocused dialog enters the size fields on Tab. Keep the options menu in the cycle
-                    // after the dimensions without moving its button from the Image Size readout.
-                    let fields = ui.scope_id().with("image-size-fields");
-                    if initial_focus == Initial::Keep {
-                        focus::reserve_slot(ui.ctx(), fields);
-                    }
                     show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
                     // Without resampling the pixel dimensions cannot change, so their line is greyed.
                     kit.readout_enabled(ui, &words.dimensions, kit.dimensions(now), tone, state.size.is_resampling());

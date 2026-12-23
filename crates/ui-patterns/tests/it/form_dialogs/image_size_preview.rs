@@ -3,8 +3,9 @@
 use craft_behavior::PixelSize;
 use craft_ui::dialog::{DialogHost, DialogResult, dialog_id};
 use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, PreviewState, Resample};
+use craft_ui::runtime::focus::Initial;
 use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use egui::{Key, Modifiers, vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -62,4 +63,41 @@ fn image_size_requests_a_bounded_preview_for_the_current_settings() {
     let cancel = fixture.by_label("Cancel").expect("the existing Cancel button");
     fixture.click(&cancel).settle();
     assert!(matches!(host.borrow_mut().take::<HostedImageSize>(), Some(DialogResult::Cancel)));
+}
+
+#[trial]
+fn image_size_preview_keeps_the_width_as_the_first_focus_stop() {
+    for initial in [Initial::Keep, Initial::FirstField] {
+        let mut host = DialogHost::new();
+        host.open(HostedImageSize::new(ImageSizeValues::new(PixelSize::new(400, 300)), move |values| {
+            ImageSize::new(values).initial_focus(initial).preview(|_, _, _| PreviewState::Pending(None))
+        }));
+        let host = Rc::new(RefCell::new(host));
+        let mut fixture = Fixture::new(move |ui| host.borrow_mut().run(ui));
+        fixture.room(vec2(1400.0, 1000.0)).settle();
+
+        if initial == Initial::Keep {
+            assert!(fixture.focused_stop().is_none(), "Keep opens unfocused even with a preview");
+            fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+        }
+        let tree = fixture.tree();
+        assert_eq!(tree.name_of(tree.focused_key()), Some("Width"), "the size fields take focus first");
+
+        // The preview still takes keyboard focus later in the same cycle.
+        let preview = fixture.by_label("Preview").expect("the accessible preview");
+        let width = fixture.by_label("Width").expect("the width field");
+        let mut reached_preview = false;
+        for _ in 0..32 {
+            fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+            let focused = fixture.tree().focused_key();
+            if focused == preview.node {
+                reached_preview = true;
+                break;
+            }
+            if focused == width.node {
+                break;
+            }
+        }
+        assert!(reached_preview, "the preview remains reachable by Tab before cycling back to Width");
+    }
 }
