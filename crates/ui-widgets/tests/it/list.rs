@@ -3731,13 +3731,15 @@ fn renamed(seen: &Events) -> Vec<String> {
 /// typed next, composed text included, replaces the name. The selection is made once, so a caret moved after it stays.
 #[trial]
 fn typing_after_shift_enter_in_a_rename_replaces_the_committed_name() {
+    use craft_ui::testing::input::key_press;
     use egui::{Event, ImeEvent, Key, Modifiers};
     let (mut fixture, seen) = rig(|_| None);
     request_rename(fixture.ctx(), list_id(), &0_usize);
-    fixture.settle();
-    // The frame after the Shift+Enter already holds the next text.
-    fixture.type_text("First").key(Key::Enter, Modifiers::SHIFT);
-    fixture.type_text("Second").key(Key::Enter, Modifiers::SHIFT).settle();
+    fixture.settle().type_text("First");
+    // The next text is in the frame right after the Enter's, the one that selects the name.
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), Event::Text("Second".to_owned())]);
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
     assert_eq!(renamed(&seen), ["First", "Second"], "the text typed after Shift+Enter replaces the name");
 
     fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "Drei".to_owned(), active_range_chars: None })]);
