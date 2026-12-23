@@ -904,6 +904,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         true
     }
 
+    /// Whether the items `a` and `b` share a parent, for [`DragScope::Siblings`]. `None`,
+    /// the default, reads it from the depths of the shown items. A collection that shows items without the groups that
+    /// hold them, as a filtered tree does, answers from its own tree.
+    fn siblings(&self, _a: &Self::Key, _b: &Self::Key) -> Option<bool> {
+        None
+    }
+
     /// What the collection takes from drags that did not start in it, in order: the first kind that takes the drag's
     /// payload at the place under the pointer gets the drop, reported as `CollectionEvent::Dropped`. None by default.
     fn drops(&self) -> &[DropKind<'_, Self::Key>] {

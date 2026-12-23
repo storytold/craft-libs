@@ -98,6 +98,24 @@ impl<K> DragTest<'_, K> {
     }
 }
 
+/// Whether two rows pass together: `List::siblings`.
+pub struct PairTest<'a, K>(Box<PairFn<'a, K>>);
+
+type PairFn<'a, K> = dyn Fn(&K, &K) -> bool + 'a;
+
+impl<'a, K> PairTest<'a, K> {
+    /// The test that runs `test`.
+    pub fn new(test: impl Fn(&K, &K) -> bool + 'a) -> Self {
+        PairTest(Box::new(test))
+    }
+}
+
+impl<K> PairTest<'_, K> {
+    pub(crate) fn passes(&self, a: &K, b: &K) -> bool {
+        (self.0)(a, b)
+    }
+}
+
 /// A validation message for a proposed row name.
 pub struct RowNameCheck<'a, K>(Box<RowNameCheckFn<'a, K>>);
 

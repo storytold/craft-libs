@@ -26,7 +26,8 @@ pub enum DragSelection {
     SelectUnselected,
 }
 
-/// Which rows a drag carries, without changing Delete or stacking targets.
+/// Which rows a drag carries. The stacking keys act on the lead row, with the selection when it is part of it, and only
+/// [`Siblings`](Self::Siblings) narrows them too. Delete takes the rows it takes without a scope.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DragScope {
@@ -35,6 +36,9 @@ pub enum DragScope {
     Selection,
     /// Carries only the grabbed row.
     Grabbed,
+    /// Carries the selected rows that share the grabbed row's parent, for a tree whose moves stay within one group. A
+    /// stacking key moves the same rows of its row's group.
+    Siblings,
 }
 
 /// What a collection lets the user select.
@@ -296,7 +300,7 @@ pub struct CollectionProps {
     pub reorder: Option<ReorderRule>,
     /// Whether an initial row drag selects an unselected grabbed row.
     pub drag_selection: DragSelection,
-    /// Which rows the row drag carries; other selection actions are unaffected.
+    /// Which rows the row drag carries ([`DragScope`]).
     pub drag_scope: DragScope,
     /// An optional host keyboard lead, containing an `Option<Key>`; absent, the collection retains its own lead.
     pub keyboard_lead: Option<Arc<dyn Any + Send + Sync>>,
@@ -526,7 +530,7 @@ impl CollectionProps {
         self
     }
 
-    /// Chooses whether a drag carries the selection or just the grabbed row.
+    /// Chooses which rows a drag carries: the selection, the grabbed row, or the selected siblings of the grabbed row.
     #[must_use]
     pub const fn drag_scope(mut self, scope: DragScope) -> Self {
         self.drag_scope = scope;

@@ -681,10 +681,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Move(EditEvent::update(gesture, pos - origin)));
     }
 
-    fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
+    fn begin_row_drag(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
         let id = cx.core.id;
         let key = self.source.key(at);
-        let places = if props.drag_scope == DragScope::Grabbed { vec![at] } else { self.acted_on(at) };
+        let places = match props.drag_scope {
+            DragScope::Selection => self.acted_on(at),
+            DragScope::Grabbed => vec![at],
+            DragScope::Siblings => self.siblings_acted_on(comp, at),
+        };
         let keys = self.keys_at(&places);
         let count = keys.len() as u64;
         let text = || match props.drag_count {
@@ -1010,7 +1014,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         self.free_move(cx, origin, layer(pos));
                         if !props.drag_payloads.is_empty()
                             && !rect.contains(layer(pos))
-                            && self.begin_row_drag(cx, props, at)
+                            && self.begin_row_drag(comp, cx, props, at)
                             && let Some(gesture) = self.drags.moving.take()
                         {
                             self.drags.moving_row = None;
@@ -1023,7 +1027,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         if props.drag_selection == DragSelection::SelectUnselected && !self.holds(at) {
                             self.pick(comp, at, false, false);
                         }
-                        self.begin_row_drag(cx, props, at);
+                        self.begin_row_drag(comp, cx, props, at);
                     }
                 }
             }
@@ -1113,7 +1117,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let groups = props.reorder.is_some_and(|rule| rule.into_groups);
         let outline = Outline::new(&*self.source);
         let tree = groups.then_some(&outline as &dyn craft_behavior::NavOutline);
-        let mut places = self.acted_on(at);
+        // A tree whose moves stay within one group refuses rows of several, so the key takes what a drag of its row would.
+        let mut places = if props.drag_scope == DragScope::Siblings { self.siblings_acted_on(comp, at) } else { self.acted_on(at) };
         places.sort_unstable();
         // A selected row inside another selected row moves with it.
         if groups {

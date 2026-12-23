@@ -3,13 +3,14 @@
 
 use super::ItemsHooks;
 use super::lead::PickBy;
-use crate::contract::{Collection, Cx, Internal, Meta, SelectMode, Sizing};
+use crate::contract::{Collection, Cx, Internal, Meta, SelectMode, Sizing, reorder};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
 use crate::runtime::{focus, lazy};
 use crate::style::Flags;
 use craft_behavior::{
-    CellAt, CellDirection, CellSpace, Granularity, ItemLayout, MoveMods, NavMove, NavShape, PlacedSelection, RowAt, SelectionChange, SelectionModel,
+    CellAt, CellDirection, CellSpace, Granularity, ItemLayout, MoveMods, NavMove, NavShape, Outline, PlacedSelection, RowAt, SelectionChange,
+    SelectionModel,
 };
 use egui::{Context, Id, Vec2};
 use std::sync::Arc;
@@ -165,6 +166,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let sub = self.source.sub_row(at).is_some();
         self.placed().rows().into_iter().filter(|row| self.source.sub_row(*row).is_some() == sub).collect()
+    }
+
+    /// The rows of [`acted_on`](Self::acted_on) that share row `at`'s parent ([`DragScope::Siblings`](super::DragScope)).
+    pub(super) fn siblings_acted_on(&self, comp: &C, at: usize) -> Vec<usize> {
+        let mut rows = self.acted_on(at);
+        rows.sort_unstable();
+        let key = self.source.key(at);
+        let told: Option<Vec<bool>> = rows.iter().map(|&row| comp.siblings(&key, &self.source.key(row))).collect();
+        match told {
+            Some(told) => rows.into_iter().zip(told).filter_map(|(row, sibling)| (sibling || row == at).then_some(row)).collect(),
+            None => reorder::siblings_among(&Outline::new(&*self.source), at, &rows),
+        }
     }
 
     /// The keys of the rows at `places`.

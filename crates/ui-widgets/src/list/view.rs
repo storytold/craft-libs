@@ -3,7 +3,7 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, PairTest, RowNameCheck, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
@@ -117,6 +117,10 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// otherwise it shows no mark and takes no drop.
     #[prop(func = "Fn(&ListDrag<K>) -> bool")]
     top_level_takes: Option<DragTest<'a, K>>,
+    /// Whether two rows share a parent, for `DragScope::Siblings` over rows shown without the groups that hold them. Unset,
+    /// the list reads it from the rows' depths.
+    #[prop(func = "Fn(&K, &K) -> bool")]
+    siblings: Option<PairTest<'a, K>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
     listbox: bool,
@@ -168,7 +172,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
-    /// Chooses the dragged rows independently of Delete and stacking actions; defaults to the selection.
+    /// Chooses the dragged rows, the selection by default. Only [`DragScope::Siblings`] also applies to the stacking keys.
     pub fn drag_scope(mut self, scope: DragScope) -> Self {
         self.items = self.items.drag_scope(scope);
         self
@@ -197,6 +201,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             accepts: None,
             accepts_move: None,
             top_level_takes: None,
+            siblings: None,
             listbox: false,
             row_menu: false,
             filter: None,
@@ -518,6 +523,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn top_level_takes(&self, drag: &ListDrag<K>) -> bool {
         self.top_level_takes.as_ref().is_none_or(|test| test.passes(drag))
+    }
+
+    fn siblings(&self, a: &K, b: &K) -> Option<bool> {
+        self.siblings.as_ref().map(|test| test.passes(a, b))
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
