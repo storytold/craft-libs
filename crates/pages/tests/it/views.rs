@@ -168,7 +168,7 @@ fn a_page_picture_covers_its_pixels_with_bounded_overscan() {
         let placed_rect = Rc::new(RefCell::new(egui::Rect::NOTHING));
         let captured = Rc::clone(&placed_rect);
         let mut fixture = Fixture::new(move |ui| {
-            PageView::new("Pages", &pages, &mut state, PAPER).show(ui, |_, body| captured.borrow_mut().0 = body.pages[0].rect);
+            PageView::new("Pages", &pages, &mut state, PAPER).show(ui, |_, body| *captured.borrow_mut() = body.pages[0].rect);
         });
         fixture.pixels_per_point(ppp).room(vec2(907.0, 631.0)).idle(4);
         let shapes = fixture.frame_clipped_shapes();
@@ -191,7 +191,7 @@ fn a_page_picture_covers_its_pixels_with_bounded_overscan() {
             .expect("the page picture is painted");
         // Gapped pages clip inside the placed rect: no overscan crosses the border,
         // the shadow's near edge or the gutter.
-        let placed = placed_rect.borrow().0;
+        let placed = *placed_rect.borrow();
         assert!(
             clip.left() * ppp >= placed.left() * ppp - 0.01
                 && clip.top() * ppp >= placed.top() * ppp - 0.01
@@ -209,11 +209,12 @@ fn a_page_picture_covers_its_pixels_with_bounded_overscan() {
             "at {ppp}x the drawn picture {drawn:?} does not cover the placed rect {placed:?}"
         );
         let pixels = drawn.size() * ppp;
-        // The picture covers the placed rect's grown pixel bounds (the target grows even with
-        // gutters on; only the clip stays inside the rect), so the drawn span exceeds the
-        // sampled texel span by at most that bounded rounding overscan instead of equalling
-        // it texel for texel. The 7-pixel slack covers the grown bounds (a pixel a side), the
-        // texture's own rounding below the placed span, and the cover fit's crop.
+        // The picture covers the placed rect with a device pixel of overscan grown at paint
+        // time (quad and UV together, so the mapping is unchanged; only the clip stays inside
+        // the rect), so the drawn span exceeds the sampled texel span by at most that bounded
+        // rounding overscan instead of equalling it texel for texel. The 7-pixel slack covers
+        // the overscan (a pixel a side), the texture's own rounding below the placed span,
+        // and the cover fit's crop.
         assert!(
             pixels.x >= texels.x - 0.01 && pixels.y >= texels.y - 0.01 && pixels.x - texels.x <= 7.0 && pixels.y - texels.y <= 7.0,
             "at {ppp}x the picture's {texels:?} texels are drawn over {pixels:?} pixels"

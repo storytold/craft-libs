@@ -1275,7 +1275,7 @@ fn run_pass(
         thumbs.hold(pointer_zoom);
         let ppp = ctx.pixels_per_point();
         // At the page's exact size in pixels, so `PagePictures` covers it at its own texel size,
-        // grown only to the placed rect's pixel bounds.
+        // on the placed rect's pixel bounds.
         let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::exact(side, ppp), priority);
         // A page as the view places it this pass, with no picture and no partner.
         let place = |page: usize| {

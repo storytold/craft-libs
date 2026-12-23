@@ -222,7 +222,7 @@ impl Component for PagePictures<'_> {
         let (thumbs, details) = page_stores(&ctx, self.owner, picture_options(&ctx));
         details.hold(self.hold_detail);
         let ppp = painter.pixels_per_point();
-        let paint = ThumbPaint::default().paper(self.paper).paper_cell(true).paper_overscan(!self.gaps).states(StateLook::Captioned);
+        let paint = ThumbPaint::default().paper(self.paper).paper_cell(true).paper_overscan(true).states(StateLook::Captioned);
         for placed in self.pages {
             let band = page_clip_band(placed, self.pages, self.gaps, ppp, inside);
             painter.painter = base.with_clip_rect(band);
@@ -333,19 +333,19 @@ fn pixel_bounds(rect: Rect, ppp: f32, grow: [bool; 4]) -> Rect {
 /// Where a `picture` of `rect` shows: covering the whole pixels of `rect`, when the picture is
 /// the same page at another size (its aspect matches `rect`'s within [`ASPECT_TOLERANCE`]) —
 /// a ready picture at this zoom, or a stand-in from another zoom while this one renders.
+/// The target is `rect`'s round-to-nearest pixel bounds whether or not `grow` is set, so the
+/// interior mapping stays the page's own: stretching the quad to bounds grown a pixel a side
+/// would scale content by that growth (up to a device pixel at the edges), shifting it against
+/// a detail region painted at the ungrown mapping when the detail render completes. The
+/// covering pixel past the target is added at paint time instead (`paper_overscan` grows quad
+/// and UV together), and the caller's clip keeps it inside the page.
 /// Showing the picture at its own pixel size from `rect`'s rounded corner instead leaves the
 /// paper behind it showing at the edges the rounding missed (by up to a pixel a side, moving
 /// with the page as it zooms), and a fractional cover edge antialiases over the paper the same
-/// way. Covering the pixel bounds scales the picture by the rounding alone (a fraction of a
-/// percent at page sizes, where resampling by that much does not blur:
-/// storytold/pdfcraft#8820), and for a stand-in it is the same resampling `Contain` already
-/// did, without the letterbox. A picture of another aspect is contained instead (see below).
-/// With `grow` off (a detail region, whose rect is exactly the requested region) the target
-/// stays on the region's pixel bounds instead of growing a pixel past it, so the detail cannot
-/// shift against the base picture at an interior seam. A picture of another aspect with `grow`
-/// on (a stand-in from a differently-shaped layout) is contained into the grown bounds instead
-/// of the rect, so the paper/picture still covers the whole rect at fractional edges; the
-/// caller's clip is what keeps that overscan inside the page.
+/// way. A picture of another aspect is contained instead: into the grown bounds when `grow`
+/// is on (a stand-in from a differently-shaped layout, so the paper-filled cell still covers
+/// the whole rect at fractional edges), or into `rect` itself when it is off (a detail region,
+/// whose rect is exactly the requested region).
 fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, grow: bool) -> (Rect, ThumbFit) {
     let texture = match picture {
         TextureState::Ready(texture) => texture,
@@ -362,7 +362,7 @@ fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, grow: bool) -> (R
         && placed.y > 0.0
         && (texels.x * placed.y - placed.x * texels.y).abs() <= ASPECT_TOLERANCE * (texels.x * placed.y).max(placed.x * texels.y);
     if matches {
-        (pixel_bounds(rect, ppp, [grow; 4]), ThumbFit::Cover)
+        (pixel_bounds(rect, ppp, [false; 4]), ThumbFit::Cover)
     } else if grow {
         (pixel_bounds(rect, ppp, [true; 4]), ThumbFit::Contain)
     } else {
@@ -425,10 +425,12 @@ mod tests {
     }
 
     /// An aspect-matching picture (ready, or a stand-in from another zoom) covers the placed
-    /// rect's pixel bounds, grown a pixel a side, so no paper shows at its edges; a picture of
-    /// another aspect is contained into those grown bounds (or into the rect itself without
-    /// growth), and none keeps the contain fit into the rect. Guards the cover against
-    /// regressing to the texel-sized contain that left paper strips at the edges.
+    /// rect's round-to-nearest pixel bounds at the page's own mapping (the paint-time overscan
+    /// adds the covering pixel past them), grown or not; a picture of another aspect is
+    /// contained into the grown bounds (or into the rect itself without growth), and none keeps
+    /// the contain fit into the rect. Guards the cover against regressing to the texel-sized
+    /// contain that left paper strips at the edges, and against growing the bounds by
+    /// stretching the interior mapping (which shifted content against detail regions).
     #[test]
     fn aspect_matching_picture_covers_the_pixel_bounds() {
         let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
@@ -436,17 +438,16 @@ mod tests {
         let ready = TextureState::Ready(texture(110, 55));
         let (target, fit) = texel_aligned(rect, &ready, ppp, true);
         assert_eq!(fit, ThumbFit::Cover);
-        // Whole device pixels on every edge (within f32 round-trip error, not exactly), grown
-        // a pixel past the fractional rect on every side.
+        // Whole device pixels on every edge (within f32 round-trip error, not exactly), and
+        // round-to-nearest: every edge within half a device pixel of the rect's own edge, so
+        // the interior mapping is the page's own and nothing is stretched by the growth
+        // (the covering pixel past these bounds is the paint-time overscan's job).
         let whole = |v: f32| (v * ppp - (v * ppp).round()).abs() < 0.01;
-        assert!(whole(target.min.x) && whole(target.min.y) && whole(target.max.x) && whole(target.max.y));
-        assert!(target.min.x < rect.min.x && target.min.y < rect.min.y && target.max.x > rect.max.x && target.max.y > rect.max.y);
-        // Without growth (a detail region) the target stays on the rect's round-to-nearest
-        // pixel bounds: every edge within half a device pixel of the rect's own edge.
-        let (exact, fit) = texel_aligned(rect, &ready, ppp, false);
-        assert_eq!(fit, ThumbFit::Cover);
         let near = |a: f32, b: f32| (a * ppp - b * ppp).abs() <= 0.51;
-        assert!(near(exact.min.x, rect.min.x) && near(exact.min.y, rect.min.y) && near(exact.max.x, rect.max.x) && near(exact.max.y, rect.max.y));
+        assert!(whole(target.min.x) && whole(target.min.y) && whole(target.max.x) && whole(target.max.y));
+        assert!(near(target.min.x, rect.min.x) && near(target.min.y, rect.min.y) && near(target.max.x, rect.max.x) && near(target.max.y, rect.max.y));
+        // A detail region (grow off) lands on exactly the base picture's mapping.
+        assert_eq!(texel_aligned(rect, &ready, ppp, false), (target, ThumbFit::Cover));
         let stand_in = TextureState::Loading { stand_in: Some(texture(220, 110)), waited: None };
         assert_eq!(texel_aligned(rect, &stand_in, ppp, true), (target, ThumbFit::Cover));
         let other = TextureState::Ready(texture(110, 110));
