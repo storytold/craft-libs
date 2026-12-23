@@ -75,6 +75,43 @@ fn process_channel_delete_uses_the_clicked_or_dragged_row() {
     assert_eq!(deleted(&events), [GREEN], "the drop deletes the grabbed row, even with the composite targeted");
 }
 
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose Delete Channel would delete that channel (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let (mut fixture, events) = panel(&[RGB, GREEN, BLUE], true);
+    context(&mut fixture, "Green");
+    assert!(fixture.by_label("Delete Channel").is_some(), "the Green row's menu opened");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Delete Channel").is_none(), "Escape closed it");
+
+    let blue = fixture.by_label("Blue").expect("the Blue row").center();
+    let moved = blue + Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(blue)]);
+    fixture.frame(vec![pointer::secondary(blue, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its Delete Channel must not reach the Green row.
+    if let Some(delete) = fixture.by_label("Delete Channel") {
+        fixture.click(&delete).idle(2);
+    }
+    assert!(!deleted(&events).contains(&GREEN), "the row right-clicked before is not deleted");
+}
+
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
+#[trial]
+fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
+    let (mut fixture, events) = panel(&[RGB, GREEN, BLUE], true);
+    // The lower row first: the menu hangs down from the pointer and leaves the upper row free.
+    context(&mut fixture, "Blue");
+    context(&mut fixture, "Green");
+    let delete = fixture.by_label("Delete Channel").expect("the second row's menu opened");
+    fixture.click(&delete).idle(2);
+    assert_eq!(deleted(&events), [GREEN], "the pick acts on the row right-clicked last");
+}
+
 #[trial]
 fn process_channel_delete_from_the_keyboard_and_footer_requires_one_target() {
     let (mut single, events) = panel(&[GREEN], true);
@@ -120,4 +157,45 @@ fn revoking_process_channel_delete_during_a_drag_blocks_the_drop() {
     fixture.frame(vec![Event::PointerButton { pos: trash, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
     fixture.idle(3);
     assert!(deleted(&events).is_empty(), "the current row revokes delete before the drop");
+}
+
+#[trial]
+fn quick_mask_footer_only_switches_save_and_delete_when_the_host_allows_it() {
+    const MASK: u8 = 3;
+    for (opted_in, in_mask) in [(false, true), (true, false), (true, true)] {
+        let mut row = if in_mask {
+            ChannelRow::new(MASK, ChannelKind::QuickMask(Default::default()), "Quick Mask")
+        } else {
+            ChannelRow::new(RGB, ChannelKind::Composite, "RGB")
+        };
+        row.targeted = true;
+        row.quick_mask_footer = opted_in;
+        let events = Events::default();
+        let reported = Rc::clone(&events);
+        let mut fixture = Fixture::new(move |ui| {
+            reported.borrow_mut().extend(ChannelsPanel::new(std::slice::from_ref(&row)).show(ui).events);
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).idle(6);
+        for label in ["Load channel as selection", "Save selection as channel", "Create new channel", "Delete current channel"] {
+            let button = fixture.by_label(label).expect("the Channels footer contains all four buttons");
+            fixture.click(&button).idle(2);
+        }
+        let buttons: Vec<_> = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                ChannelsEvent::Footer { button, .. } => Some(*button),
+                _ => None,
+            })
+            .collect();
+        let tail = if opted_in && in_mask {
+            [ChannelsFooterButton::New, ChannelsFooterButton::Delete]
+        } else {
+            [ChannelsFooterButton::SaveSelection, ChannelsFooterButton::New]
+        };
+        assert_eq!(buttons, [ChannelsFooterButton::LoadSelection, tail[0], tail[1]]);
+        if opted_in && in_mask {
+            assert_eq!(deleted(&events), [MASK]);
+        }
+    }
 }

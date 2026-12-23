@@ -18,6 +18,7 @@ craft-i18n = { workspace = true, features = ["collate"] }
 craft-keymap = { workspace = true, features = ["egui"] }
 craft-quit = { workspace = true, features = ["ui"] }
 craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
 craft-ui = { workspace = true }
 craft-window = { workspace = true, features = ["appkit"] }
 egui = { workspace = true }
@@ -29,6 +30,7 @@ suite = ["screen-testing", "craft-ui/suite"]
 screen-testing = ["craft-ui/testing"]
 
 [dev-dependencies]
+tempfile = "3"
 # The menu integration runner needs the suite runner even when only screen-testing is selected.
 craft-ui = { workspace = true, features = ["suite"] }
 # The native menu tests open tool and document windows.
@@ -45,7 +47,7 @@ required-features = ["screen-testing"]
 # The test reads AppKit's menu bar back and feeds it real events, through safe objc2 calls.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSControl", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSCell", "NSControl", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSGeometry", "NSRunLoop", "NSString"] }
 
 [lints]

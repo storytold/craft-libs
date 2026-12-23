@@ -1,11 +1,11 @@
 //! `Progress`: a horizontal bar, filled by a fraction or moving a segment while the extent is unknown.
 
 use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, Numeric, PaintUi, Role, Styled as _, WordSetCx as _};
-use crate::primitives::{PaintShape, StrokeWidth};
-use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, TrackLook};
+use crate::primitives::PaintShape;
+use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TrackLook};
 use craft_behavior::{Flow, Metrics, Sense};
-use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Stateful, Variant};
+use craft_theme::variant::{Emphasis, Tone, disabled_solid};
+use craft_theme::{Rgba, Stateful, Variant, ensure_contrast, non_text_contrast_min};
 use egui::{CornerRadius, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -25,13 +25,14 @@ const DASH_GAP: f32 = 1.0;
 
 /// The style of a progress bar.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[style(variants = [Variant::PRIMARY, Variant::look(Emphasis::Solid, Tone::Good), Variant::look(Emphasis::Solid, Tone::Warn), Variant::DANGER])]
+#[style(variants = [Variant::look(Emphasis::Solid, Tone::Accent), Variant::look(Emphasis::Solid, Tone::Good), Variant::look(Emphasis::Solid, Tone::Warn), Variant::DANGER])]
 #[non_exhaustive]
 pub struct ProgressStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The groove and its thickness, as every value track has them.
-    track: TrackLook,
+    /// The track: a sunken surface, its edge the control edge on a flat theme.
+    bar: SurfaceLook,
+    thickness: f32,
     /// The filled part: the solid fill of the variant's tone.
     fill: Stateful<StyleColor>,
     radius: CornerRadius,
@@ -93,7 +94,8 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
     spans
 }
 
-/// The track of a bar: a sunken, edged groove two value-track grooves thick.
+/// The groove of a bar: two value-track grooves thick, its unfilled part the sunken colour. The well around it is
+/// [`bar_well`].
 pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
     let colors = &cx.tokens.color;
     let mut track = cx.track();
@@ -101,6 +103,37 @@ pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
     track.unfilled = Stateful::new(sunken);
     track.thickness = cx.tokens.size.groove * THICKNESS_IN_GROOVES;
     track
+}
+
+/// The well of a bar (a progress bar's track, a level meter's well): the sunken surface with `radius` corners, its edge
+/// the control edge on a flat theme and the bevel on a bevelled one.
+pub fn bar_well(cx: &StyleCx<'_>, radius: CornerRadius) -> SurfaceLook {
+    let colors = &cx.tokens.color;
+    let edge = cx.kind_edge(SurfaceKind::Sunken, Stateful::new(cx.color(colors.line.control_edge)));
+    SurfaceLook::new(Stateful::new(cx.color(colors.surface.sunken)))
+        .kind(SurfaceKind::Sunken)
+        .radius(radius)
+        .border(edge, cx.tokens.stroke.thin)
+        .border_replaces_edge()
+}
+
+/// The fill of a bar against [`bar_track`]: the variant's solid fill, or for the accent tone the accent indicator, since
+/// no text sits on it. Each enabled state is pushed to the non-text minimum on the well; disabled, the fill is dimmed as
+/// a disabled solid fill dims, so the bar keeps its reading.
+pub fn bar_fill(cx: &StyleCx<'_>) -> Stateful<StyleColor> {
+    let well = cx.tokens.color.surface.sunken;
+    let minimum = non_text_contrast_min(cx.contrast());
+    let mut fill = cx.variant_look().fill;
+    if matches!(cx.variant, Variant::Look { tone: Tone::Accent, .. }) {
+        let colors = &cx.tokens.color;
+        fill.off = cx.accent_indicator().off;
+        fill.off.disabled = cx.color(disabled_solid(colors.accent.indicator, colors.state.disabled_fill));
+    }
+    let states = &mut fill.off;
+    for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
+        *ink = cx.color(ensure_contrast(Rgba::from(ink.egui()), well, minimum));
+    }
+    fill
 }
 
 impl Component for Progress {
@@ -113,17 +146,19 @@ impl Component for Progress {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: ProgressStyleKey) -> ProgressStyle {
+        let radius = crate::style::UiTokens::corner(cx.tokens.shape.radius.pill);
         ProgressStyle {
             metrics: Metrics::new(),
-            track: bar_track(cx),
-            fill: cx.variant_look().fill,
-            radius: crate::style::UiTokens::corner(cx.tokens.shape.radius.pill),
+            bar: bar_well(cx, radius),
+            thickness: cx.tokens.size.groove * THICKNESS_IN_GROOVES,
+            fill: bar_fill(cx),
+            radius,
             length: cx.tokens.size.length.track,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.length, cx.style.track.thickness)
+        Vec2::new(cx.style.length, cx.style.thickness)
     }
 
     fn sense(&self) -> Sense {
@@ -148,9 +183,11 @@ impl Component for Progress {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let thickness = cx.style.track.thickness;
-        let track = Rect::from_center_size(cx.content_rect.center(), Vec2::new(cx.content_rect.width(), thickness));
-        let width = track.width();
+        let track = Rect::from_center_size(cx.content_rect.center(), Vec2::new(cx.content_rect.width(), cx.style.thickness));
+        let draw = ui.draw();
+        // The fill stays inside the well's edge, so it never covers the bevel or the outline.
+        let inside = draw.surface_look(track, &cx.style.bar, cx.state());
+        let (width, thickness) = (inside.width(), inside.height());
         let spans = match self.fraction() {
             Some(fraction) if fraction > 0.0 => vec![(0.0, fraction.max(thickness / width.max(1.0)).min(1.0))],
             Some(_) => Vec::new(),
@@ -162,12 +199,8 @@ impl Component for Progress {
                 None => dashes(width, thickness),
             },
         };
-        let flow = Flow::new(track, cx.flow.is_rtl());
+        let flow = Flow::new(inside, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.fill);
-        let draw = ui.draw();
-        let outline = PaintShape::Rect(track, cx.style.radius);
-        draw.fill(&outline, cx.resolve(&cx.style.track.unfilled));
-        draw.stroke(&outline, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
         for (from, to) in spans {
             let span = flow.span(from * width, (to - from) * width);
             if span.width() > 0.0 {

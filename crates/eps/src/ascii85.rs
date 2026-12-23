@@ -2,15 +2,21 @@
 //! bytes as `z`, ended by `~>`.
 //!
 //! [`decode`] takes the whole text; [`Decoder`] decodes as the text is read, by the same rules.
+//! [`end_of_data`] finds where the data ends without decoding it.
 
 use std::fmt;
 use std::io::{self, BufRead, Read};
 
-/// Characters a line of encoded data has, about.
+/// The most characters a line of encoded data has, not counting `%` that can't start the next one.
 const LINE: usize = 72;
 
-/// `bytes` in ASCII85 with its `~>` end, in lines of about 72 characters, none starting with `%`
-/// (a DSC reader would take such a line for a comment).
+/// The end of the data.
+const END: &str = "~>";
+
+/// `bytes` in ASCII85 with its `~>` end, in lines of at most 72 characters. No line starts with
+/// `%` (a DSC reader would take it for a comment), so a line goes on past 72 for each `%` that
+/// comes next. `~>` is never split over two lines, for readers that look for its two characters
+/// together: it goes on a line of its own when the last line has no room for both.
 pub fn encode(bytes: &[u8]) -> String {
     let mut raw = String::with_capacity(bytes.len() * 5 / 4 + 8);
     let (chunks, rest) = bytes.as_chunks::<4>();
@@ -29,13 +35,13 @@ pub fn encode(bytes: &[u8]) -> String {
         }
         push85(&mut raw, u32::from_be_bytes(c), rest.len() + 1);
     }
-    raw.push_str("~>");
-    let mut out = String::with_capacity(raw.len() + raw.len() / LINE + 2);
+    let mut out = String::with_capacity(raw.len() + raw.len() / LINE + END.len() + 3);
+    let mut col = 0;
     if raw.starts_with('%') {
         // Whitespace is ignored by readers, and keeps the first line from starting with `%`.
         out.push(' ');
+        col = 1;
     }
-    let mut col = 0;
     for ch in raw.chars() {
         if col >= LINE && ch != '%' {
             out.push('\n');
@@ -44,6 +50,10 @@ pub fn encode(bytes: &[u8]) -> String {
         out.push(ch);
         col += 1;
     }
+    if col + END.len() > LINE {
+        out.push('\n');
+    }
+    out.push_str(END);
     out.push('\n');
     out
 }
@@ -67,6 +77,23 @@ pub fn decode(text: &[u8], max: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity((text.len() / 5 * 4).min(max));
     Decoder::new(text, max).read_to_end(&mut out).ok()?;
     Some(out)
+}
+
+/// The length of the ASCII85 data `text` starts with, its `~>` end included; `None` when it has no
+/// end. Whitespace between the `~` and the `>` is ignored, as [`decode`] ignores it, so an end
+/// split over two lines is found too. `text` starts after a `<~`, if the data has one. The
+/// characters before the end are not checked.
+pub fn end_of_data(text: &[u8]) -> Option<usize> {
+    let mut tilde = false;
+    for (i, &b) in text.iter().enumerate() {
+        match b {
+            b'>' if tilde => return Some(i + 1),
+            b'~' => tilde = true,
+            _ if crate::ai_lex::is_space(b) => {}
+            _ => tilde = false,
+        }
+    }
+    None
 }
 
 /// The value of five base-85 digits; `None` past `u32::MAX`.
@@ -135,7 +162,7 @@ struct State {
 impl State {
     /// Take one character of the text.
     fn step(&mut self, b: u8) -> Result<(), DecodeError> {
-        if b.is_ascii_whitespace() {
+        if crate::ai_lex::is_space(b) {
             return Ok(());
         }
         if self.tilde {
