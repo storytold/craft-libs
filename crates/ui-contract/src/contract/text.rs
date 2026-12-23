@@ -74,6 +74,13 @@ fn state_id(id: egui::Id) -> egui::Id {
     sub(id, "text_state")
 }
 
+/// Sets what an Escape puts back in a text part that restores the value it took the focus with
+/// (`TextOptions::restore_on_escape`) around a scrub that focuses it. While the scrub is `running` that is nothing of
+/// the part's own, so the Escape cancels the scrub; once it ended, the value the part shows in the next pass.
+pub(super) fn scrub_sets_escape_value(core: &mut CxCore<'_>, running: bool) {
+    core.memory.shown::<TextMemory>(state_id(core.id)).text.at_focus = running.then_some(None);
+}
+
 #[cfg(feature = "testing")]
 pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize {
     let state = MemoryStage::open_peek(ctx, id).recall::<TextMemory>(state_id(id)).text;

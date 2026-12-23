@@ -958,6 +958,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// field and selects), with or without the focus, and the pointer over the body is the text cursor. A drag on the
     /// label scrubs as with [`scrub_by_label`](Self::scrub_by_label). Its scrub drops the fraction a fine (Alt) drag
     /// leaves instead of rounding it up, as [`truncate_scrubbed`](Self::truncate_scrubbed) does (photocraft#19750).
+    /// The drag also focuses the field and leaves its whole text selected, wheel notches during it add to it, and
+    /// Escape afterwards keeps the dragged value (photocraft#27194).
     #[must_use]
     pub fn label_scrub_only(mut self) -> Self {
         self.label_scrub_only = true;
@@ -1709,7 +1711,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     }
                     cx.wheel_run(wheel.phase, None);
                 }
-                (false, next) => cx.wheel_run(wheel.phase, next),
+                (false, next) => {
+                    let stepped = next.is_some();
+                    cx.wheel_run(wheel.phase, next);
+                    // A notch during a drag on an options bar's label adds to the drag (photocraft#27194).
+                    if self.label_scrub_only
+                        && stepped
+                        && let Some(at) = self.shown_number(cx.value())
+                    {
+                        cx.rebase_label_scrub(at);
+                    }
+                }
             }
         }
     }
@@ -2258,6 +2270,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 cx.select_all_text();
                 list.open(cx);
             }
+        }
+        if self.label_scrub_only {
+            cx.focus_from_label_scrub();
         }
         let rule = self.rule();
         let fine_shows = !self.whole_steps

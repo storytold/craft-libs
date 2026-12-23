@@ -2,9 +2,10 @@
 
 use super::erased::{ScrubSources, ValueSteps};
 use crate::contract::cx::CxCore;
-use crate::contract::{Component, Cx, ValueOf};
+use crate::contract::{Component, Cx, Edit as _, ValueOf};
 use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
+use crate::runtime::focus::FocusRequest;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer_hold::hold_pointer;
 use craft_behavior::{Axis, CancelReason, Cursor, CursorIcon, CursorPriority, DragSegments, Gesture, GesturePhase, ValueDrag};
@@ -55,6 +56,50 @@ pub(crate) fn scrub_drag_started(scrub: Option<&ScrubSources<'_>>, core: &CxCore
 /// The value a label scrub started from.
 #[derive(Clone, Default)]
 struct ScrubStart(f64);
+
+impl<C: Component> Cx<'_, C> {
+    /// The press of a running or just ended scrub that the side label carries. `None` when the label does not scrub or
+    /// its press belongs to an earlier edit target.
+    fn label_scrub_press(&self) -> Option<craft_behavior::PressState> {
+        let (press, _) = side_label(self.core).filter(|_| scrub_sources(self.core).0)?;
+        (self.gesture().is_some() && !scrub_press_blocked(self.core, press)).then_some(press)
+    }
+
+    /// Focuses the component with a drag on its side label, as an options bar's field does: the drag's start takes the
+    /// focus, so the wheel and the keys reach the field from then on, and its end leaves the whole text selected and
+    /// the dragged value the one an Escape keeps. Called from `update` in every pass; a pass without the start or the
+    /// end of a label scrub changes nothing.
+    pub fn focus_from_label_scrub(&mut self) {
+        match (self.label_scrub_press().map(|press| press.phase), self.gesture()) {
+            (Some(craft_behavior::PressPhase::DragStart { .. }), Some(GesturePhase::Begin | GesturePhase::Update)) => {
+                self.request_focus(FocusRequest::Take);
+                crate::contract::text::scrub_sets_escape_value(self.core, true);
+                self.select_all_text();
+            }
+            (
+                Some(craft_behavior::PressPhase::Release { .. } | craft_behavior::PressPhase::Cancel { .. }),
+                Some(GesturePhase::Commit | GesturePhase::Cancel),
+            ) => {
+                crate::contract::text::scrub_sets_escape_value(self.core, false);
+                self.select_all_text();
+            }
+            _ => {}
+        }
+    }
+
+    /// Goes on with a drag on the side label from `at`, the number a wheel notch gave during it, so the notch adds to
+    /// the drag instead of being lost to its next move or its release. Without a running label drag it does nothing.
+    pub fn rebase_label_scrub(&mut self, at: f64) {
+        if !matches!(self.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            || !self.label_scrub_press().is_some_and(|press| press.phase.is_drag())
+        {
+            return;
+        }
+        let core = &mut *self.core;
+        core.memory.shown::<ScrubStart>(sub(core.id, "scrub_start")).0 = at;
+        core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0.rebase(at);
+    }
+}
 
 /// Presses from the previous edit target that cannot start or continue a scrub.
 #[derive(Clone, Default)]

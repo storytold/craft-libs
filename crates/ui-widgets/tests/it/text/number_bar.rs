@@ -3,9 +3,9 @@
 
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, NumberKeys};
 use egui::{CursorIcon, Key, Modifiers, vec2};
 use std::cell::Cell;
 use std::ops::RangeInclusive;
@@ -40,7 +40,7 @@ fn field(setup: Setup, start: f64) -> (Fixture, Rc<Cell<Option<f64>>>) {
                 field = field.bar_steps();
             }
             if setup.label_scrub_only {
-                field = field.label_scrub_only();
+                field = field.label_scrub_only().keys(NumberKeys::Bar);
             }
             if setup.popup_slider {
                 field = field.popup_slider(range.clone());
@@ -181,4 +181,72 @@ fn only_the_label_scrubs_a_bar_s_field() {
     assert_eq!(fixture.cursor_icon(), CursorIcon::ResizeHorizontal, "the resize cursor over a plain field's body");
     fixture.drag_at(body.center(), vec2(30.0, 0.0)).settle();
     assert!(value.get().is_some_and(|value| value > 50.0), "a drag on a plain field's body scrubs: {:?}", value.get());
+}
+
+/// The centre of the scrubbing caption.
+fn caption(fixture: &Fixture) -> egui::Pos2 {
+    fixture.texts().iter().find(|text| text.text == "Amount").expect("the scrub caption").rect.center()
+}
+
+/// storytold/photocraft#27194: a drag on the label of a bar's field puts the field in edit with all of its text
+/// selected, also where the drag gave it more digits, so the arrows step it and typing replaces it; Escape then keeps
+/// the dragged value and leaves the field. A field that also scrubs from its body takes no focus from its label.
+#[trial]
+fn a_label_drag_leaves_a_bar_s_field_in_edit() {
+    let setup = Setup { label_scrub_only: true, ..OPACITY };
+    let (mut fixture, value) = field(setup, 95.0);
+    let at = caption(&fixture);
+    fixture.drag_at(at, vec2(20.0, 0.0)).settle();
+    assert_eq!(value.get(), Some(100.0));
+    assert!(fixture.focused_stop().is_some(), "the drag focuses the field");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(99.0), "Down steps it");
+
+    fixture.drag_at(at, vec2(-9.0, 0.0)).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(90.0), "Escape keeps the dragged value");
+
+    fixture.drag_at(at, vec2(30.0, 0.0)).settle();
+    fixture.frame(vec![egui::Event::Text("42".into())]).settle();
+    assert_eq!(value.get(), Some(42.0), "typing replaces the whole text");
+
+    let (mut fixture, value) = field(OPACITY, 50.0);
+    let at = caption(&fixture);
+    fixture.drag_at(at, vec2(20.0, 0.0)).settle();
+    assert_eq!(value.get(), Some(70.0));
+    assert!(fixture.focused_stop().is_none(), "a plain field's label takes no focus");
+}
+
+/// storytold/photocraft#27194: wheel notches with the button held on the label add to the drag, and the travel after
+/// them goes on from there, also from past the end of the range. Escape during the drag still puts the start back.
+#[trial]
+fn wheel_notches_add_to_a_label_drag() {
+    let setup = Setup { label_scrub_only: true, ..OPACITY };
+    let start_drag = |start: f64, by: f32| {
+        let (mut fixture, value) = field(setup, start);
+        let at = caption(&fixture);
+        fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+        fixture.frame(vec![moved(at + vec2(by / 2.0, 0.0))]).frame(vec![moved(at + vec2(by, 0.0))]);
+        fixture.settle();
+        (fixture, value, at + vec2(by, 0.0))
+    };
+    let (mut fixture, value, at) = start_drag(20.0, 10.0);
+    assert_eq!(value.get(), Some(30.0));
+    fixture.frame(vec![wheel_lines(1.0)]).frame(vec![wheel_lines(1.0)]).settle();
+    assert_eq!(value.get(), Some(32.0), "two notches with the button held");
+    fixture.frame(vec![moved(at + vec2(3.0, 0.0))]).settle();
+    assert_eq!(value.get(), Some(35.0), "the drag goes on from there");
+    fixture.frame(vec![release(at + vec2(3.0, 0.0))]).settle();
+    assert_eq!(value.get(), Some(35.0), "and the release keeps it");
+
+    let (mut fixture, value, at) = start_drag(95.0, 40.0);
+    fixture.frame(vec![wheel_lines(-1.0)]).settle();
+    fixture.frame(vec![release(at)]).settle();
+    assert_eq!(value.get(), Some(99.0), "a notch down from the end the drag ran past");
+
+    let (mut fixture, value, at) = start_drag(20.0, 10.0);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(20.0), "Escape during the drag puts the start back");
+    fixture.frame(vec![moved(at + vec2(5.0, 0.0))]).frame(vec![release(at + vec2(5.0, 0.0))]).settle();
+    assert_eq!(value.get(), Some(20.0), "and the rest of that drag changes nothing");
 }
