@@ -644,6 +644,7 @@ fn a_value_shows_the_hosts_decimals_and_the_units_own_without() {
         text.format_value(&numbers, 100.0, 0.0).split_once('.').map_or(0, |(_, rest)| rest.chars().take_while(char::is_ascii_digit).count())
     };
     let own = digits(mm);
+    assert_eq!(own, 2, "millimetres show two digits by default");
     assert_eq!(digits(mm.with_value_decimals(own + 2)), own + 2, "the host's finer digits show");
     assert_eq!(digits(mm.with_value_decimals(1)), 1, "the host's one digit shows");
     assert_eq!(digits(mm.with_value_decimals(own)), own, "the same digits as the unit's own read the same");
