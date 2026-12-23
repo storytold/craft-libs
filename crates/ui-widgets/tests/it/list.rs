@@ -3786,20 +3786,20 @@ fn shift_enter_in_a_file_rename_keeps_the_extension() {
 fn a_screen_readers_selection_right_after_shift_enter_stands() {
     use craft_ui::testing::input::key_press;
     use craft_ui::testing::text::{run_node, text_selection_request};
-    use egui::{Key, Modifiers};
+    use egui::{Event, Key, Modifiers};
     let (mut fixture, seen) = rig(|_| None);
     request_rename(fixture.ctx(), list_id(), &0_usize);
     fixture.settle().type_text("First").settle();
     let editor = fixture.focused_stop().map(|(owner, _)| owner).expect("the rename field has the focus");
     let start = (run_node(editor, 0, 0), 0);
-    fixture.frame(vec![key_press(Key::Enter, Modifiers::SHIFT)]);
-    fixture.frame(vec![text_selection_request(editor, start, start)]).settle();
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), text_selection_request(editor, start, start)]).settle();
     fixture.type_text("The ").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(renamed(&seen), ["First", "The First"], "the text goes in at the screen reader's caret");
 }
 
-/// Text already being composed when the name would be selected, begun in the frame of the Shift+Enter, goes on where it
-/// began: the name is not selected under it, and typing goes on after it.
+/// A composition that begins in the frame of the Shift+Enter goes on at the end of the committed name, which is not
+/// selected under it, and what is typed next goes after the composed text.
 #[trial]
 fn a_composition_begun_with_shift_enter_goes_on_in_the_name() {
     use craft_ui::testing::input::key_press;
@@ -3808,10 +3808,11 @@ fn a_composition_begun_with_shift_enter_goes_on_in_the_name() {
     let (mut fixture, seen) = rig(|_| None);
     request_rename(fixture.ctx(), list_id(), &0_usize);
     fixture.settle().type_text("First").settle();
-    fixture.frame(vec![key_press(Key::Enter, Modifiers::SHIFT), ime_preedit("X")]).idle(2);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT), ime_preedit("X")]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
     fixture.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))]).settle();
     fixture.type_text("Y").key(Key::Enter, Modifiers::NONE).settle();
-    assert_eq!(renamed(&seen).last().map(String::as_str), Some("FirstXY"), "the composed and the typed text follow the name");
+    assert_eq!(renamed(&seen), ["First", "FirstXY"], "the composed and the typed text follow the name");
 }
 
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of

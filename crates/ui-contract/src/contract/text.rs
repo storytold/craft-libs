@@ -82,7 +82,8 @@ pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize
 
 /// Has the text part of the component `id`, which keeps the focus, place its caret at the start of its next pass as it
 /// does when focus arrives: with `select_on_focus` its text is selected again. The component has run in this pass.
-/// Without the focus in that pass, or with a composition under way, the caret stays where it is.
+/// The request does nothing when the focus is gone in that pass, a screen reader makes a selection in it, or a
+/// composition is under way.
 pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
     crate::runtime::memory::edit_shown::<TextMemory>(ctx, state_id(id), |memory| memory.text.arrive_again = true);
     crate::runtime::egui::repaint::request(ctx);
@@ -958,7 +959,8 @@ fn prepare(
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
     // Asked for by the host that goes on with the field (`arrive_again`), before this pass's typing and press apply. A
-    // selection a screen reader made in this pass is kept, as for an arriving focus.
+    // selection a screen reader made in this pass is kept, as for an arriving focus, and a composition that began before
+    // the pass goes on where it began.
     let again = std::mem::take(&mut state.arrive_again) && focused && !arrived_before;
     if again && !access_selected && state.preedit.is_none() {
         arrive(&ctx, widget, decl, state, false, select_all);
