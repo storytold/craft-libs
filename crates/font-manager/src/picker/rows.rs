@@ -651,21 +651,22 @@ fn set_menu(ui: &mut egui::Ui, menu: &Label, host: HostSets<'_>, keys: &mut Vec<
         if let Some(color) = set.series.and_then(|index| host.series.iter().cycle().nth(usize::from(index))) {
             entry = entry.swatch(*color);
         }
-        if let Some(hint) = &set.hint {
-            entry = if set.enabled { entry.description(hint.clone()) } else { entry.disabled_reason(hint.clone()) };
+        if let Some(hint) = set.hint.as_ref().filter(|_| !set.enabled) {
+            entry = entry.disabled_reason(hint.clone());
         }
         entries.push(entry);
     }
-    let mut chosen = active(host.sets, keys).into_iter().find(|set| set.menu_name() == Some(menu.as_str())).map(|set| set.key.to_owned());
-    let mut picked = false;
+    let shown = active(host.sets, keys).into_iter().find(|set| set.menu_name() == Some(menu.as_str())).map(|set| set.key.to_owned());
+    let mut picked = None;
     Row::new().show(ui, |ui, _| {
         Text::new(menu.clone()).show(ui);
         // The quiet box fits the pick up to a field's length, so a long name does not widen the menu.
-        let select = Select::new(menu.clone(), Bind::bound(&mut chosen), &entries).look(SelectLook::Quiet);
+        let select = Select::new(menu.clone(), Bind::given(shown.clone()), &entries).look(SelectLook::Quiet);
         let edit = if listed.len() > SEARCHED_SETS { select.searchable() } else { select }.show(ui);
-        picked = edit.events.iter().next().is_some();
+        picked = edit.events.committed().cloned();
     });
-    if picked {
+    // The arrow keys and the wheel only preview an entry; Escape keeps the sets as they were.
+    if let Some(chosen) = picked {
         keys.retain(|key| !listed.iter().any(|set| key == set.key));
         keys.extend(chosen);
     }

@@ -1353,6 +1353,58 @@ fn a_menu_with_several_sets_on_filters_by_the_one_it_shows_until_a_pick() {
     assert_eq!(filters.borrow().sets, keys(&["document"]), "Any also turns a disabled set off");
 }
 
+/// The wheel over a menu's box previews an entry while the list is open: no set changes, and Escape brings the entry
+/// it showed back. A click in the list picks.
+#[trial]
+fn the_wheel_over_an_open_set_menu_changes_no_set_until_a_pick() {
+    let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    let on = keys(&["gone", "display", "body"]);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    filters.borrow_mut().sets = on.clone();
+    fx.settle();
+    let painted = |fx: &Fixture, text: &str| fx.texts().iter().filter(|painted| painted.text == text).count();
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    assert_eq!((painted(&fx, "Display"), painted(&fx, "Body")), (2, 1), "the box shows Display, and the list both");
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.settle();
+    assert_eq!((painted(&fx, "Display"), painted(&fx, "Body")), (1, 2), "the box previews Body");
+    assert_eq!(filters.borrow().sets, on, "a preview changes no set");
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    assert!(painted(&fx, "Body") < 2, "Escape takes Body out of the box");
+    assert_eq!(filters.borrow().sets, on, "Escape leaves every set as it was");
+    pick_from_menu(&mut fx, "Body");
+    assert_eq!(filters.borrow().sets, keys(&["body"]));
+}
+
+/// The reason of a disabled set is no description of an enabled one.
+#[trial]
+fn an_enabled_set_in_a_menu_does_not_show_its_disabled_reason() {
+    let catalog = three_faces();
+    let hack = vec!["Hack".to_owned()];
+    let (mut settings, mut filters, mut family) = (FontPickerSettings::default(), FontFilters::default(), "Inter".to_owned());
+    filters.sets = vec!["on".to_owned()];
+    let mut fx = Fixture::new(move |ui| {
+        let sets = [
+            FamilySet::new("on", "On", &hack).menu("Library").hint("No fonts for On"),
+            FamilySet::new("off", "Off", &[]).menu("Library").enabled(false).hint("No fonts for Off"),
+        ];
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .sets(&sets)
+            .show(ui);
+    });
+    fx.room(Room::Window.size() * 1.5);
+    fx.settle();
+    open(&mut fx);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    let described = |fx: &Fixture, text: &str| fx.tree().keys().into_iter().any(|key| fx.tree().description_of(key) == Some(text));
+    assert!(described(&fx, "No fonts for Off"), "the disabled set gives its reason");
+    assert!(!described(&fx, "No fonts for On"), "the enabled one has none");
+}
+
 /// The menu groups its sets under their section headings, and a disabled set stays listed but cannot be picked.
 #[trial]
 fn a_set_menu_shows_its_sections_and_keeps_disabled_sets_from_being_picked() {
