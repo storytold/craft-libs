@@ -8,7 +8,8 @@ use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::style::UiTokens;
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
 use craft_ui::value_drag::{
-    AngleDial, ControlSkin, DialDrag, DialFace, SkinCx, SkinPainter, Slider, SliderFill, SliderHandle, SliderThumb, SliderTrack,
+    AngleDial, ControlSkin, DialDrag, DialFace, DialFill, SkinCx, SkinPainter, Slider, SliderCapLook, SliderFill, SliderHandle, SliderThumb,
+    SliderTrack,
 };
 use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -338,14 +339,14 @@ fn a_disabled_console_fader_draws_its_cap_flat_as_a_disabled_built_in_cap_does()
     assert!(flat < lit, "the disabled cap drops its shading: {flat} shaded shapes against {lit} enabled");
 }
 
-/// A painter that takes over dials and records the share of the range each face it paints reports.
-struct Shares {
-    seen: Arc<Mutex<Vec<Option<f32>>>>,
+/// A painter that takes over dials and records each face it paints.
+struct Faces {
+    seen: Arc<Mutex<Vec<DialFace>>>,
 }
 
-impl SkinPainter for Shares {
+impl SkinPainter for Faces {
     fn name(&self) -> &str {
-        "shares"
+        "faces"
     }
 
     fn key(&self) -> u64 {
@@ -357,17 +358,66 @@ impl SkinPainter for Shares {
     }
 
     fn paint_dial(&self, _: &SkinCx<'_>, dial: &DialFace) {
-        self.seen.lock().expect("the shares").push(dial.share);
+        self.seen.lock().expect("the faces").push(*dial);
     }
 }
 
-/// The share the last face [`Shares`] painted reported for a dial shown by `show`.
-fn last_share(show: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> Option<f32> {
+/// The last face [`Faces`] painted for a dial shown by `show`.
+fn last_face(show: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> DialFace {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let mut fixture = shown(show, ControlSkin::painted(Shares { seen: Arc::clone(&seen) }));
+    let mut fixture = shown(show, ControlSkin::painted(Faces { seen: Arc::clone(&seen) }));
     fixture.idle(2);
-    let last = seen.lock().expect("the shares").last().copied();
+    let last = seen.lock().expect("the faces").last().copied();
     last.expect("the painter painted the dial")
+}
+
+fn last_share(show: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> Option<f32> {
+    last_face(show).share
+}
+
+/// A volume knob near the top of its range, lit from the range's start.
+fn volume(ui: &mut Ui, data: &mut StoryData, reversed: bool, scale: u8) -> StoryOutput {
+    let dial = AngleDial::new(data.bind("value", 0.9)).label("Volume").range(0.0..=1.0).step(0.1).sweep(135.0);
+    dial.fill(DialFill::FromStart).reverse_sweep(reversed).scale(scale).show(ui).into()
+}
+
+#[trial]
+fn a_painted_face_follows_a_reversed_sweep_from_the_end_its_fill_starts_at() {
+    let forward = last_face(|ui, data| volume(ui, data, false, 0));
+    let reversed = last_face(|ui, data| volume(ui, data, true, 0));
+    for (face, name) in [(forward, "forward"), (reversed, "reversed")] {
+        let (share, start, direction) = (face.share.expect("a share"), face.fill_start.expect("a fill"), face.direction.expect("a needle"));
+        assert_eq!(share > 0.5, direction.x > 0.0, "{name}: the share lies on the needle's side of the sweep");
+        assert!((share - start).abs() > 0.5, "{name}: a value near the top lights most of the sweep");
+    }
+    assert_ne!(forward.fill_start, reversed.fill_start, "a reversed sweep starts at its other end");
+    assert_eq!(last_face(pan).fill_start, None, "a dial that sets no fill reports none");
+}
+
+#[trial]
+fn a_skinned_dial_keeps_its_scale_round_the_painted_face() {
+    let plain = last_face(|ui, data| volume(ui, data, false, 0));
+    let scaled = last_face(|ui, data| volume(ui, data, false, 9));
+    assert_eq!(scaled.radius, plain.radius, "the face keeps its size inside the scale's ring");
+    let shapes = |show: fn(&mut Ui, &mut StoryData) -> StoryOutput| {
+        let mut fixture = shown(show, ControlSkin::painted(Faces { seen: Arc::default() }));
+        fixture.frame_shapes().len()
+    };
+    assert!(shapes(|ui, data| volume(ui, data, false, 9)) > shapes(|ui, data| volume(ui, data, false, 0)), "the dial paints the scale's dots");
+}
+
+#[trial]
+fn a_skin_s_cap_is_the_same_under_a_short_cap_look() {
+    let cap = |look: SliderCapLook| {
+        let cap = Arc::new(Mutex::new(None));
+        let mut fixture = Fixture::story(&Story::new("skins", fader));
+        fixture.root_value(look);
+        fixture.root_value(ControlSkin::painted(Counting { dials: Arc::default(), thumbs: Arc::default(), cap: Arc::clone(&cap) }));
+        fixture.settle();
+        let painted: Option<Rect> = *cap.lock().expect("the cap");
+        painted.expect("the painter painted the cap")
+    };
+    assert_eq!(cap(SliderCapLook::Tab), cap(SliderCapLook::ShortRidged), "the skin alone sizes the cap it paints");
 }
 
 #[trial]

@@ -116,7 +116,8 @@ pub trait SkinPainter: Send + Sync + 'static {
     fn key(&self) -> u64;
 
     /// Whether this painter paints angle dials. When it does, the dial draws no face of its own (no round surface and
-    /// no edge), and [`paint_dial`](Self::paint_dial) paints everything under the focus ring.
+    /// no edge), and [`paint_dial`](Self::paint_dial) paints everything under the focus ring
+    /// but the dots of a dial's scale.
     fn dial(&self) -> bool {
         false
     }
@@ -167,16 +168,20 @@ impl SkinState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DialFace {
-    /// The dial's rect.
+    /// The face's rect: the dial's, less the ring of its scale, whose dots the dial paints itself.
     pub rect: Rect,
     /// The centre of the dial.
     pub center: Pos2,
-    /// Half the dial's shorter side.
+    /// Half the face's shorter side.
     pub radius: f32,
     /// The needle's screen direction (y down), a unit vector; `None` while the value is mixed.
     pub direction: Option<Vec2>,
     /// The value's share of the range, 0 at the start and 1 at the end, with or without a sweep; `None` while mixed.
+    /// On a reversed sweep it counts from the other end, so it is always the needle's place on the sweep.
     pub share: Option<f32>,
+    /// The place on the sweep, counted as [`share`](Self::share) is, that the dial's lit arc starts from: its `fill`
+    /// setting. `None` when the dial sets no fill.
+    pub fill_start: Option<f32>,
     /// The sweep in degrees either side of 12 o'clock, when the dial has one.
     pub sweep: Option<f32>,
     /// The control's state.

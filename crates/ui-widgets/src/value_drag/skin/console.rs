@@ -172,8 +172,10 @@ impl SkinPainter for ConsoleSkin {
         painter.add(Shape::line(arc(-sweep, sweep), Stroke::new(ARC_WIDTH, palette.arc)));
         // The arc lights only along the dial's own sweep; a dial without one points round a full turn.
         if let (Some(share), Some(_)) = (dial.share, dial.sweep) {
-            let at = (2.0 * share - 1.0) * sweep;
-            painter.add(Shape::line(arc(at.min(0.0), at.max(0.0)), Stroke::new(ARC_WIDTH, lit)));
+            // From where the dial's fill starts; a dial that sets none lights from the centre, as a pan knob does.
+            let place = |share: f32| (2.0 * share - 1.0) * sweep;
+            let (from, at) = (place(dial.fill_start.unwrap_or(0.5)), place(share));
+            painter.add(Shape::line(arc(at.min(from), at.max(from)), Stroke::new(ARC_WIDTH, lit)));
         }
         if enabled {
             painter.circle_filled(center + Vec2::new(0.0, KNOB_DROP), knob, palette.shadow.gamma_multiply_u8(KNOB_SHADOW));

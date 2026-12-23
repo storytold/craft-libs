@@ -18,10 +18,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pass that ends it, nor while the wheel steps the value), where a slider track's fill starts (`SliderTrack::start`:
   the flow's start edge across, the bottom up, or the value of a `SliderFill::From`) and whether the slider fills its
   track (`SliderTrack::fill`, off for `SliderFill::None`).
+- A dial's painter is told where its lit arc starts (`DialFace::fill_start`). The dots of a dial's scale stay the dial's.
 - `ConsoleSkin` (`ControlSkin::console()`) is a mixing console's look: a shaded knob with a ring and a pointer inside an
-  arc lit from its centre to the value, and a narrow slot with a tall lit cap on vertical cap sliders, the slot lit from
-  the fill's start to the value when the slider fills its track. Its colours come from theme tokens
-  (`ConsolePalette::from_theme`); `ConsoleSkin::with_palette` takes an app's own.
+  arc lit to the value from where the dial's fill starts (its centre without one), and a narrow slot with a tall lit
+  cap on vertical cap sliders, the slot lit from the fill's start to the value when the slider fills its track. Its
+  colours come from theme tokens (`ConsolePalette::from_theme`); `ConsoleSkin::with_palette` takes an app's own.
 - Stories: AngleDial "Console skin", Slider "Console fader", and Fader and PanKnob "Console" in craft-audio.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
