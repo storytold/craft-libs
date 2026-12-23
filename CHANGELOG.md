@@ -15,21 +15,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
-### craft-draw, craft-ui-patterns: several brushes can be selected in the Brushes panel
-
-- In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
-  brushes from the last one to the one clicked. A plain click still selects one brush and loads it. Select All stays with
-  the app.
-- With `PresetBrowser::view_selection`, the Delete keys, Delete in the row menu of a selected preset and the footer's
-  Delete report one `PresetEvent::Delete` for each selected preset, in display order. The footer still reports
-  `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
-- With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
-  title removed the loaded brush's outline.
-- In the list of a `PresetBrowser` a Ctrl, Cmd or Shift click on a preset's thumbnail selects as it does on the name.
-  `CollectionProps::thumb_modified_picks` turns this on for other lists whose thumbnails have no command of their own;
-  the default leaves a modified click to the thumbnail.
-- `PresetBrowser::select_all(false)` leaves Select All to the commands around a browser that selects several presets.
-
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
@@ -82,6 +67,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
+### craft-draw, craft-ui-patterns: several brushes can be selected in the Brushes panel
+
+- In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
+  brushes from the last one to the one clicked. A plain click still selects one brush and loads it. Select All stays with
+  the app.
+- With `PresetBrowser::view_selection`, the Delete keys, Delete in the row menu of a selected preset and the footer's
+  Delete report one `PresetEvent::Delete` for each selected preset, in display order. The footer still reports
+  `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
+- With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
+  title removed the loaded brush's outline.
+- In the list of a `PresetBrowser` a Ctrl, Cmd or Shift click on a preset's thumbnail selects as it does on the name.
+  `CollectionProps::thumb_modified_picks` turns this on for other lists whose thumbnails have no command of their own;
+  the default leaves a modified click to the thumbnail.
+- `PresetBrowser::select_all(false)` leaves Select All to the commands around a browser that selects several presets.
 
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
