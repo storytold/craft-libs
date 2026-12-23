@@ -462,6 +462,36 @@ fn a_served_family_lists_without_a_sample_and_is_reported_rested_once() {
     assert_eq!(seen.borrow().rested, ["Inter", "Gotham"]);
 }
 
+/// Duplicate served and favorite names keep one row per family, in the same ranking order.
+#[trial]
+fn duplicate_served_names_keep_one_row_and_its_favorite() {
+    let mut settings = FontPickerSettings::default();
+    settings.favorites = vec!["Inter".into(), "Gotham".into(), "Gotham".into()];
+    let served: Vec<_> = ["Inter", "Gotham", "Gotham", "Zulu"].into_iter().map(str::to_owned).collect();
+    for only_favorites in [false, true] {
+        let mut filters = FontFilters::default();
+        filters.favorites = only_favorites;
+        let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), served.clone(), settings.clone(), Some(filters));
+        open(&mut fx);
+        let expected = if only_favorites { &["Gotham", "Inter"][..] } else { &["Gotham", "Inter", "Zulu"][..] };
+        // A row's name is also on nodes inside the row, so only the row nodes count.
+        let rows = fx.by_role(craft_ui::runtime::access::Role::TREE_ITEM);
+        let names: Vec<_> = rows.iter().filter_map(|row| fx.tree().name_of(row.node)).collect();
+        assert_eq!(names, expected, "one row for each shown family, in alphabetical order");
+        assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()), "the rows stand in that order on screen");
+        // Inter is installed as well as served, and its installed row is the one that lists.
+        for (row, name) in rows.iter().zip(expected) {
+            let marked = fx.texts().iter().any(|painted| row.rect.contains_rect(painted.rect) && painted.text == "Not installed");
+            assert_eq!(marked, *name != "Inter", "the served mark in the row of {name}");
+        }
+        for name in expected {
+            let star = fx.by_label(&format!("Favorite {name}")).expect("the row's star");
+            let starred = craft_behavior::Mixed::Same(*name != "Zulu");
+            assert_eq!(fx.tree().toggled_of(star.node), Some(starred), "the star of {name}");
+        }
+    }
+}
+
 #[trial]
 fn similar_fonts_put_the_reference_family_first_and_leave_the_list_alone_without_a_reference() {
     let catalog = catalog_of(&[epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT, INTER_REGULAR]);
@@ -845,6 +875,7 @@ pub(crate) fn classified_face(family: &str, style: &str, weight: u16, panose: [u
 /// [`classified_face`] with the PostScript name `postscript`, which tells apart two faces of one family and style.
 pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
     use write_fonts::FontBuilder;
+    use write_fonts::tables::head::Head;
     use write_fonts::tables::maxp::Maxp;
     use write_fonts::tables::name::{Name, NameRecord};
     use write_fonts::tables::os2::Os2;
@@ -860,6 +891,7 @@ pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u1
     builder.add_table(&Name::new(records)).expect("name");
     builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, panose_10: panose, ..Default::default() }).expect("OS/2");
     builder.add_table(&Maxp::new(1)).expect("maxp");
+    builder.add_table(&Head { units_per_em: 1000, ..Default::default() }).expect("head");
     builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
     builder.build()
 }
@@ -1230,6 +1262,175 @@ fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order
     let disabled = [FamilySet::new("document", "Document", &members).ordered().enabled(false)];
     assert_eq!(listed(&catalog, &on, &disabled), all, "a disabled set's key filters nothing");
     assert_eq!(listed(&catalog, &on, &[]), all, "a key naming no set filters nothing");
+}
+
+/// An open library list over three families, in `layout`, keeping `filters`: a Document set with its own toggle, and
+/// `more` sets after Starred (Ubuntu), Display (Hack), Body (Inter) and the disabled Gone and Empty in the menu
+/// "Library".
+fn set_menu_rig(layout: FilterLayout, filters: &Rc<RefCell<FontFilters>>, more: usize) -> Fixture {
+    let catalog = three_faces();
+    let filters = Rc::clone(filters);
+    let (hack, inter, ubuntu) = (vec!["Hack".to_owned()], vec!["Inter".to_owned()], vec!["Ubuntu".to_owned()]);
+    let numbered: Vec<(String, String)> = (0..more).map(|at| (format!("more-{at}"), format!("Shelf {at}"))).collect();
+    let mut settings = FontPickerSettings::default();
+    let mut family = "Inter".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut sets = vec![
+            FamilySet::new("document", "Document", &hack),
+            FamilySet::new("starred", "Starred", &ubuntu).menu("Library"),
+            FamilySet::new("display", "Display", &hack).menu("Library").section("Collections").series(1),
+            // A name made at run time is the same menu and section.
+            FamilySet::new("body", "Body", &inter).menu("Library".to_owned()).section("Collections".to_owned()).series(200),
+            FamilySet::new("gone", "Gone", &[]).menu("Library").section("Tags").enabled(false).hint("Nothing in it is installed"),
+            FamilySet::new("empty", "Empty", &[]).menu("Library").section("Tags").enabled(false),
+        ];
+        sets.extend(numbered.iter().map(|(key, name)| FamilySet::new(key, name.clone(), &ubuntu).menu("Library").section("Tags")));
+        let mut filters = filters.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .filter_layout(layout)
+            .sets(&sets)
+            .show(ui);
+    });
+    // Tall enough for every row under the filters, so a missing row is a filtered one.
+    fx.room(Room::Window.size() * 1.5);
+    fx.settle();
+    open(&mut fx);
+    fx
+}
+
+/// Opens the menu "Library" of a [`set_menu_rig`] and clicks its entry `entry`.
+fn pick_from_menu(fx: &mut Fixture, entry: &str) {
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    fx.click(&fx.by_label(entry).unwrap_or_else(|| panic!("the menu lists {entry}"))).settle();
+}
+
+/// The families whose rows show.
+fn rows_shown(fx: &Fixture) -> Vec<&'static str> {
+    ["Hack", "Inter", "Ubuntu"].into_iter().filter(|family| fx.by_label(&format!("Favorite {family}")).is_some()).collect()
+}
+
+/// Sets with a menu share one dropdown in both filter layouts: a pick narrows the list to that set and turns the
+/// menu's other sets off, and Any turns them all off. Sets outside the menu keep their state.
+#[trial]
+fn sets_with_a_menu_are_picked_one_at_a_time_from_its_dropdown() {
+    for layout in [FilterLayout::Chips, FilterLayout::Toolbar] {
+        let filters = Rc::new(RefCell::new(FontFilters::default()));
+        let mut fx = set_menu_rig(layout, &filters, 0);
+        assert!(fx.by_label("Display").is_none(), "a set with a menu has no toggle of its own ({layout:?})");
+        assert_eq!(rows_shown(&fx), ["Hack", "Inter", "Ubuntu"]);
+
+        pick_from_menu(&mut fx, "Display");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Hack"], vec!["display".to_owned()]));
+        pick_from_menu(&mut fx, "Body");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Inter"], vec!["body".to_owned()]));
+
+        filters.borrow_mut().sets.insert(0, "document".to_owned());
+        fx.settle();
+        assert!(rows_shown(&fx).is_empty(), "sets that are on narrow together");
+        pick_from_menu(&mut fx, "Any");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Hack"], vec!["document".to_owned()]));
+    }
+}
+
+/// Of a menu's sets that are on, the first enabled one filters, as the dropdown shows. A pick of the entry it shows
+/// turns the others off, and Any does so for a disabled one.
+#[trial]
+fn a_menu_with_several_sets_on_filters_by_the_one_it_shows_until_a_pick() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    filters.borrow_mut().sets = keys(&["gone", "body", "display", "document"]);
+    fx.settle();
+    assert_eq!(rows_shown(&fx), ["Hack"], "Display, the first in the host's order, filters");
+    pick_from_menu(&mut fx, "Display");
+    assert_eq!(filters.borrow().sets, keys(&["document", "display"]));
+
+    filters.borrow_mut().sets = keys(&["gone", "document"]);
+    fx.settle();
+    pick_from_menu(&mut fx, "Any");
+    assert_eq!(filters.borrow().sets, keys(&["document"]), "Any also turns a disabled set off");
+}
+
+/// The wheel over a menu's box previews an entry while the list is open: no set changes, and Escape brings the entry
+/// it showed back. A click in the list picks.
+#[trial]
+fn the_wheel_over_an_open_set_menu_changes_no_set_until_a_pick() {
+    let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    let on = keys(&["gone", "display", "body"]);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    filters.borrow_mut().sets = on.clone();
+    fx.settle();
+    let painted = |fx: &Fixture, text: &str| fx.texts().iter().filter(|painted| painted.text == text).count();
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    assert_eq!((painted(&fx, "Display"), painted(&fx, "Body")), (2, 1), "the box shows Display, and the list both");
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.settle();
+    assert_eq!((painted(&fx, "Display"), painted(&fx, "Body")), (1, 2), "the box previews Body");
+    assert_eq!(filters.borrow().sets, on, "a preview changes no set");
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    assert!(painted(&fx, "Body") < 2, "Escape takes Body out of the box");
+    assert_eq!(filters.borrow().sets, on, "Escape leaves every set as it was");
+    pick_from_menu(&mut fx, "Body");
+    assert_eq!(filters.borrow().sets, keys(&["body"]));
+}
+
+/// The reason of a disabled set is no description of an enabled one.
+#[trial]
+fn an_enabled_set_in_a_menu_does_not_show_its_disabled_reason() {
+    let catalog = three_faces();
+    let hack = vec!["Hack".to_owned()];
+    let (mut settings, mut filters, mut family) = (FontPickerSettings::default(), FontFilters::default(), "Inter".to_owned());
+    filters.sets = vec!["on".to_owned()];
+    let mut fx = Fixture::new(move |ui| {
+        let sets = [
+            FamilySet::new("on", "On", &hack).menu("Library").hint("No fonts for On"),
+            FamilySet::new("off", "Off", &[]).menu("Library").enabled(false).hint("No fonts for Off"),
+        ];
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .sets(&sets)
+            .show(ui);
+    });
+    fx.room(Room::Window.size() * 1.5);
+    fx.settle();
+    open(&mut fx);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    let described = |fx: &Fixture, text: &str| fx.tree().keys().into_iter().any(|key| fx.tree().description_of(key) == Some(text));
+    assert!(described(&fx, "No fonts for Off"), "the disabled set gives its reason");
+    assert!(!described(&fx, "No fonts for On"), "the enabled one has none");
+}
+
+/// The menu groups its sets under their section headings, and a disabled set stays listed but cannot be picked.
+#[trial]
+fn a_set_menu_shows_its_sections_and_keeps_disabled_sets_from_being_picked() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    let top = |text: &str| fx.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect.top());
+    let order: Vec<Option<f32>> = ["Starred", "Collections", "Display", "Body", "Tags", "Gone"].into_iter().map(top).collect();
+    assert!(order.iter().all(Option::is_some), "every entry and heading shows: {order:?}");
+    assert!(order.is_sorted(), "each section's sets follow its heading: {order:?}");
+    for disabled in ["Gone", "Empty"] {
+        fx.click(&fx.by_label(disabled).unwrap_or_else(|| panic!("the disabled set {disabled} is listed"))).settle();
+        assert!(filters.borrow().sets.is_empty(), "the disabled set {disabled} is not picked");
+    }
+}
+
+/// A menu of many sets has a search field, which finds a set by its name.
+#[trial]
+fn a_menu_of_many_sets_is_searched_by_name() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 300);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    fx.type_text("Shelf 287").settle();
+    assert!(fx.by_label("Shelf 12").is_none(), "the search leaves the matches");
+    fx.click(&fx.by_label("Shelf 287").expect("the search lists the set")).settle();
+    assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Ubuntu"], vec!["more-287".to_owned()]));
 }
 
 #[trial]
@@ -2280,6 +2481,88 @@ fn the_missing_font_warning_icon_paints_in_status_warn_solid_and_dims_when_disab
     );
 }
 
+/// Under a right-to-left interface a picker that keeps its axis left to right (`ltr_axis`) paints its warning icon in
+/// the mark its tooltip hangs on, as one that mirrors does.
+#[trial]
+fn the_missing_font_warning_icon_paints_in_its_mark_whichever_axis_the_picker_keeps() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::env::Direction;
+
+    for kept in [false, true] {
+        let catalog = catalog_of(&[INTER_REGULAR]);
+        let seen = Rc::new(Cell::new(None));
+        let held = Rc::clone(&seen);
+        let mut family = "Gotham".to_owned();
+        let mut fx = Fixture::new(move |ui| {
+            let env = craft_ui::runtime::env::Env::of(ui);
+            let color = &env.tokens.tokens().color;
+            let least = craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard);
+            let [r, g, b, a] = craft_theme::ensure_contrast(color.status.warn.solid, color.surface.sunken, least).0;
+            let picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).kind(FontPickerKind::Plain).shown_as("Inter");
+            let out = if kept { picker.ltr_axis() } else { picker }.show(ui);
+            held.set(Some((out.edit.response.id, egui::Color32::from_rgba_unmultiplied(r, g, b, a))));
+        });
+        fx.theme(craft_theme::Mode::Light, craft_theme::Contrast::Standard);
+        fx.direction(Direction::Rtl).in_room(Room::Window);
+        fx.settle();
+        let (picker, warn) = seen.get().expect("the picker");
+        let mark = fx.part_rect(picker, PartKey::new("missing")).expect("the field carries a mark while the family is not installed");
+        let mut tints = Vec::new();
+        mesh_tints(&fx.frame_shapes(), mark, &mut tints);
+        assert!(!tints.is_empty(), "kept: {kept}: an icon paints in the mark {mark:?}");
+        assert!(tints.iter().all(|tint| *tint == warn), "kept: {kept}: the icon in the mark is the warning in {warn:?}, not {tints:?}");
+    }
+}
+
+/// The family a wheel turn of one line to the right steps to, from the middle one of three, over a closed picker that
+/// keeps its axis left to right when `kept`.
+fn wheeled_right(direction: craft_ui::runtime::env::Direction, kept: bool) -> String {
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+
+    let catalog = three_faces();
+    let family = Rc::new(RefCell::new(listed(&catalog, &FontFilters::default(), &[])[1].clone()));
+    let shown = Rc::clone(&family);
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = shown.borrow_mut();
+        let picker = FontPicker::new("Font family", Bind::bound(&mut *family), &catalog);
+        // Value controls take the wheel sideways in this scope.
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Directional),
+            |ui| {
+                let _ = if kept { picker.ltr_axis() } else { picker }.show(ui);
+            },
+        );
+    });
+    fx.direction(direction).in_room(Room::Window);
+    fx.settle();
+    aim_at_field(&mut fx);
+    fx.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(1.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    }]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    family.borrow().clone()
+}
+
+/// A sideways wheel steps a picker that keeps its axis the way it does under a left-to-right interface, and one that
+/// mirrors the other way.
+#[trial]
+fn a_sideways_wheel_follows_the_order_of_the_pickers_axis() {
+    use craft_ui::runtime::env::Direction;
+
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let expected = wheeled_right(Direction::Ltr, false);
+    assert_ne!(expected, all[1], "the wheel steps the family");
+    assert_eq!(wheeled_right(Direction::Rtl, true), expected, "a picker that keeps its axis");
+    let mirrored = wheeled_right(Direction::Rtl, false);
+    assert!(mirrored != expected && mirrored != all[1], "a picker that mirrors steps the other way: {mirrored}");
+}
+
 /// Texture ids of textured meshes whose centre falls inside `rect`.
 fn mesh_textures(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::TextureId>) {
     for shape in shapes {
@@ -2586,6 +2869,24 @@ fn the_sample_text_dropdown_shows_without_bound_filters() {
     assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
 }
 
+#[trial]
+fn explicitly_picking_the_fallback_sample_replaces_an_unavailable_key() {
+    let mut initial = FontPickerSettings::default();
+    initial.sample_text = Some("gone".to_owned());
+    let settings = Rc::new(RefCell::new(initial));
+    let mut fx = sample_texts_rig(Rc::clone(&settings), true);
+    assert!(fx.by_label("Inter: Hello").is_some(), "the first offered sample is shown");
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("gone"), "opening preserves the unavailable choice");
+
+    let dropdown = fx.by_label("Sample Text").expect("sample text dropdown");
+    fx.click(&dropdown).settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("gone"), "opening the dropdown still preserves the choice");
+    let fallback = fx.by_label("Selected Text").expect("first offered sample");
+    fx.click(&fallback).settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("selection"), "an explicit pick replaces the unavailable key");
+    assert!(fx.by_label("Inter: Hello").is_some(), "the preview remains the chosen sample");
+}
+
 /// The repository's Noto Sans CJK SC subset (CFF): its line (hhea 1160/-288) is taller than Inter's.
 const CJK_SUBSET: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
 
@@ -2815,6 +3116,70 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     fx.settle();
     assert_eq!(state.borrow().family, "Inter", "scrolling to the recent group does not make it the keyboard choice");
     assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "Enter picked the current family");
+}
+
+/// A keyboard lead in a fitted resizable popup belongs to the visible, scrollable list.
+#[trial]
+fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
+    use craft_ui::contract::SaveKey;
+
+    for kind in [FontPickerKind::Library, FontPickerKind::Plain] {
+        for resizable in [false, true] {
+            let catalog = catalog_of(&[INTER_REGULAR]);
+            // Use names short enough to paint in the narrow Library row even beside its availability badge.
+            let served: Vec<_> = (0..30).map(|i| format!("Zulu {i:02}")).collect();
+            let mut settings = FontPickerSettings::default();
+            let mut filters = FontFilters::default();
+            let selected = Rc::new(RefCell::new(Seen { family: "Inter".to_owned(), ..Seen::default() }));
+            let shown = Rc::clone(&selected);
+            let mut fx = Fixture::new(move |ui| {
+                ui.add_space(250.0);
+                let mut seen = shown.borrow_mut();
+                let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog)
+                    .kind(kind)
+                    .settings(Bind::bound(&mut settings))
+                    .filters(Bind::bound(&mut filters))
+                    .served(&served);
+                if resizable {
+                    picker = picker.remember_popup_size(SaveKey::new("craft_font_manager_tests.font_picker_keyboard_viewport"));
+                }
+                let out = picker.show(ui);
+                match out.preview {
+                    Preview::Shows(family) => seen.preview = Some(family),
+                    Preview::Ended => seen.preview = None,
+                    _ => {}
+                }
+            });
+            fx.in_room(Room::Window);
+            fx.window(egui::vec2(780.0, 620.0)).settle();
+            open(&mut fx);
+            for _ in 0..12 {
+                fx.key(Key::ArrowDown, Modifiers::NONE).settle();
+            }
+            let active = selected.borrow().preview.clone().expect("the keyboard previews a family beyond the first rows");
+            assert!(active.starts_with("Zulu "), "the keyboard reached the served rows: {active}");
+            // Read both the painted shapes and accessibility bounds from the same frame.
+            let shapes = fx.frame_clipped_shapes();
+            let row = fx.by_label(&active).expect("the active row is accessible").rect;
+            assert!(row.height() > 0.0, "the active row is visible in the list: {kind:?}, resizable={resizable}, {active}, {row:?}");
+            // A row's text is painted with the row's visible part as its clip, so that clip holds the whole row only when no edge is cut off.
+            assert!(
+                shapes.iter().any(|(clip, shape)| {
+                    let egui::Shape::Text(text) = shape else { return false };
+                    let ink = text.visual_bounding_rect();
+                    text.galley.job.text == active && row.expand(0.01).contains_rect(ink) && clip.expand(0.01).contains_rect(row)
+                }),
+                "the whole active row and its text are painted inside the viewport: {kind:?}, resizable={resizable}, {active}, {row:?}, {:?}",
+                shapes
+                    .iter()
+                    .filter_map(|(clip, shape)| match shape {
+                        egui::Shape::Text(text) => Some((text.galley.job.text.as_str(), text.visual_bounding_rect(), clip)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 }
 
 #[trial]

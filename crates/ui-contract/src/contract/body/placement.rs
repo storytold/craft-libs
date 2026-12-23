@@ -182,6 +182,11 @@ fn placement_of(ctx: &Context, id: Id, save: Option<&SaveKey>) -> Placement {
     }
 }
 
+/// The user-chosen size of a remembered layer, before any current room or minimum is applied.
+pub(crate) fn saved_layer_size(ctx: &Context, save: &SaveKey) -> Option<Vec2> {
+    MemoryStage::peek_saved::<Placement>(ctx, save).size.map(Vec2::from)
+}
+
 /// The placement a layer is shown at: the caller's `placed` rect or `placed_at` position, else the saved or session placement, else for a
 /// floating resizable layer with a default size (`Overlay::size`) that size, within the screen less the tokens'
 /// `space.inset.screen` on each side, centred or at the overlay's float position and kept as `Overlay::drag_bounds`
@@ -249,6 +254,7 @@ fn resting_placement(
             let at = if fit_saved { crate::contract::body::keep_inside(rect, region) } else { overlay.drag_bounds.keep(rect, region, tokens) };
             placement.pos = Some(at.min.into());
         }
+        fit_anchored_size(&mut placement, overlay, region);
         return placement;
     }
     let (Some(default), Place::Float(float), true) = (overlay.size, &overlay.place, overlay.fit == OverlayFit::Resizable) else {
@@ -263,6 +269,21 @@ fn resting_placement(
     placement.pos = Some(pos.into());
     placement.size = Some(size.into());
     placement
+}
+
+/// The opt-in fit for a remembered anchored layer keeps its stored size untouched. A newly raised
+/// minimum takes effect before placement, while a user-dropped position stays inside the current room.
+fn fit_anchored_size(placement: &mut Placement, overlay: &crate::contract::Overlay, region: Rect) {
+    if !matches!(overlay.place, Place::Anchored { .. }) || !overlay.fit_saved_layer_size_to_room || overlay.fit != OverlayFit::Resizable {
+        return;
+    }
+    let Some(size) = placement.size else { return };
+    let size = overlay.size_limits.clamp(Vec2::from(size)).min(region.size());
+    placement.size = Some(size.into());
+    if let Some(pos) = placement.pos {
+        let rect = Rect::from_min_size(Pos2::from(pos), size);
+        placement.pos = Some(crate::contract::body::keep_inside(rect, region).min.into());
+    }
 }
 
 /// The overlay a layer-like mount shows its container in.

@@ -109,6 +109,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.bar.options" Num 16.0..=80.0 => s.bar.options;
         "base.size.bar.options_narrow" Num 16.0..=80.0 => s.bar.options_narrow;
         "base.size.bar.column" Num 8.0..=48.0 => s.bar.column;
+        "base.size.bar.overview" Num 8.0..=96.0 => s.bar.overview;
         "base.size.panel_header" Num 16.0..=64.0 => s.panel_header;
         "base.size.popup_min" Num 64.0..=640.0 => s.popup_min;
         "base.size.popover_max" Num 64.0..=1280.0 => s.popover_max;
@@ -135,11 +136,22 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.plot.height" Num 32.0..=480.0 => s.plot.height;
         "base.size.plot.editor" Num 32.0..=480.0 => s.plot.editor;
         "base.size.plot.grown" Num 64.0..=1024.0 => s.plot.grown;
+        "base.size.plot.lane" Num 24.0..=480.0 => s.plot.lane;
+        "base.size.plot.key_row" Num 6.0..=48.0 => s.plot.key_row;
+        "base.size.plot.key_row_least" Num 4.0..=48.0 => s.plot.key_row_least;
+        "base.size.plot.key_row_most" Num 6.0..=96.0 => s.plot.key_row_most;
         "base.size.length.field.sm" Num 64.0..=1024.0 => s.length.field.sm;
         "base.size.length.field.md" Num 64.0..=1024.0 => s.length.field.md;
         "base.size.length.track" Num 48.0..=1024.0 => s.length.track;
         "base.size.length.short" Num 32.0..=512.0 => s.length.short;
         "base.size.length.strip" Num 48.0..=512.0 => s.length.strip;
+        "base.size.length.strip_narrow" Num 24.0..=512.0 => s.length.strip_narrow;
+        "base.size.length.strip_wide" Num 24.0..=512.0 => s.length.strip_wide;
+        "base.size.length.strip_large" Num 24.0..=512.0 => s.length.strip_large;
+        "base.size.length.strip_master_narrow" Num 24.0..=512.0 => s.length.strip_master_narrow;
+        "base.size.length.strip_master_wide" Num 24.0..=512.0 => s.length.strip_master_wide;
+        "base.size.length.strip_master_large" Num 24.0..=512.0 => s.length.strip_master_large;
+        "base.size.length.strip_name" Num 32.0..=512.0 => s.length.strip_name;
         "base.size.length.number.sm" Num 32.0..=512.0 => s.length.number.sm;
         "base.size.length.number.md" Num 32.0..=512.0 => s.length.number.md;
         "base.size.row.text" Num 12.0..=48.0 => s.row.text;
@@ -188,6 +200,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.tag.notch" Num 0.0..=8.0 => s.tag.notch;
         "base.size.tag.pad_start" Num 0.0..=32.0 => s.tag.pad_start;
         "base.size.tag.pad_end" Num 0.0..=32.0 => s.tag.pad_end;
+        "base.size.card.width" Num 160.0..=960.0 => s.card.width;
     }
     let sp = &mut b.space;
     leaves! { out;

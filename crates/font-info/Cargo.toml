@@ -11,6 +11,8 @@ description = "What a font face offers for fine typography: variation axes, name
 workspace = true
 
 [dependencies]
+craft-font-cmap = { workspace = true }
+icu_locale_core = { version = "~2.3", default-features = false, features = ["alloc"] }
 skrifa.workspace = true
 
 [dev-dependencies]

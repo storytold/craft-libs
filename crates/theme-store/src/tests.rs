@@ -479,7 +479,7 @@ fn use_shows_a_theme_and_a_theme_in_use_cant_be_hidden_or_deleted() {
     assert!(!deleted.shown.contains(&id("two")));
 }
 
-fn app(s: &str) -> craft_theme::AppId {
+pub(super) fn app(s: &str) -> craft_theme::AppId {
     craft_theme::AppId::parse(s).unwrap()
 }
 
