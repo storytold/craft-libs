@@ -225,12 +225,12 @@ impl Body<'_> {
     /// the paragraph ends (see [`Self::glue_connectors`]). `None` for a shape with neither.
     fn conn_of(&mut self, a: &Attrs) -> Option<model::Conn> {
         let mut id_of = |name: &str| -> u32 {
-            let next = u32::try_from(self.conn_ids.len()).unwrap_or(u32::MAX).saturating_add(1);
             match self.conn_ids.get(name) {
                 Some(id) => *id,
                 None if self.conn_ids.len() < MAX_CONN_IDS => {
-                    self.conn_ids.insert(name.to_string(), next);
-                    next
+                    self.last_conn_id = self.last_conn_id.saturating_add(1);
+                    self.conn_ids.insert(name.to_string(), self.last_conn_id);
+                    self.last_conn_id
                 }
                 None => 0,
             }

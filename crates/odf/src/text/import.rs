@@ -952,6 +952,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     body.markup = &content;
     body.spaces_left = spaces_left;
     body.repeat_budget = repeat_budget;
+    body.last_conn_id = parts.last_conn_id;
     super::xml::events_at(&content, |ev, at| body.feed_at(ev, at));
     let mut blocks = body.take_blocks();
     // The file's own definitions: what kept paragraphs refer to, and the style definitions
@@ -963,6 +964,10 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     // markup written as read may name it (see `Writer::conn_attrs`).
     let shapes = body.conn_ids.iter().filter(|(_, id)| body.shape_places.contains_key(id));
     kept_defs.extend(shapes.map(|(name, id)| (format!("shape:{id}"), format!("<draw:g xml:id=\"{}\"/>", super::writer::x(name)).into())));
+    // A header's or footer's shape doesn't keep its id, but no new shape gets its drawing id either, as a
+    // connector there may name it: `Document::next_shape_id` goes on from the last one given. (Where that
+    // is a shape's above, this changes nothing.)
+    kept_defs.push((format!("shape:{}", body.last_conn_id), "".into()));
     let hidden_controls = body.take_hidden_controls();
     let (mut named_odt, mut named) = custom_styles(&mut blocks, &styles, Vec::new());
     for b in parts.blocks_mut() {

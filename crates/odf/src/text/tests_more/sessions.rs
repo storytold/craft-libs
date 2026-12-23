@@ -312,6 +312,43 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
 }
 
 #[test]
+fn a_connector_is_on_no_other_shape_when_a_header_has_shapes_too() {
+    // Two shapes, and a connector between them in the next paragraph: in the header and in the text, with
+    // the same ids, as each part of a package has its own.
+    let shape = |id: &str| format!(r#"<draw:rect text:anchor-type="paragraph" xml:id="{id}" draw:id="{id}" svg:width="1in" svg:height="1in"/>"#);
+    let connector =
+        r#"<draw:connector text:anchor-type="paragraph" draw:start-shape="a" draw:start-glue-point="2" draw:end-shape="b" draw:end-glue-point="0"/>"#;
+    let body = format!("<text:p>{}{}Shapes.</text:p><text:p>{connector}Text.</text:p>", shape("a"), shape("b"));
+    // The drawing ids of the shapes in some paragraphs, and those that the connectors there name.
+    let ids = |paras: Vec<&Paragraph>| {
+        let (mut shapes, mut named) = (Vec::new(), Vec::new());
+        for o in paras.into_iter().flat_map(|p| &p.objects) {
+            if let InlineObject::Shape { extra, .. } = o {
+                shapes.push(extra.id);
+                named.extend([extra.start, extra.end].into_iter().flatten().map(|end| end.id));
+            }
+        }
+        (shapes, named)
+    };
+    // The text's second shape is deleted, but not its connector, and the header's is copied there: the
+    // connector isn't on that one.
+    let mut d = open_on(&headed("", &body), "", "", &body);
+    let copy = header(&d)[0].objects[1].clone();
+    para(&mut d, 0).objects[1] = copy;
+    for d in [&import(&export(&d).unwrap()).unwrap(), &d] {
+        let (shapes, named) = ids(paras(d));
+        assert_eq!(named.iter().filter(|id| shapes.contains(id)).count(), 1);
+    }
+    // The header's shapes are deleted, but not their connector, and there are none in the text: the next
+    // one drawn gets no id that the connector names.
+    let mut d = open_on(&headed("", &body), "", "", "<text:p>Text.</text:p>");
+    d.parts.values_mut().for_each(|p| drop(p.blocks.remove(0)));
+    let (shapes, named) = ids(header(&d));
+    assert_eq!((shapes.len(), named.len()), (1, 2));
+    assert!(!named.contains(&d.next_shape_id()));
+}
+
+#[test]
 fn a_new_style_takes_no_name_the_file_has() {
     // Another program's names, the second (`wc2-P2`) with a character reference. A paragraph's style
     // is looked for in the text's own styles first, then in the common ones; and a text style may

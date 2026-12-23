@@ -58,6 +58,8 @@ pub(super) struct Parts {
     even_odd: bool,
     /// The watermark a header holds (the first found).
     pub(super) watermark: Option<craft_wordmodel::Watermark>,
+    /// The last drawing id given in them (see [`Body::last_conn_id`]).
+    pub(super) last_conn_id: u32,
 }
 
 impl Parts {
@@ -135,6 +137,7 @@ pub(super) fn read(
         (reader.entries, reader.manifest) = (objects.0, Some(objects.1));
         reader.spaces_left = *spaces_left;
         reader.repeat_budget = *repeat_budget;
+        reader.last_conn_id = out.last_conn_id;
         reader.markup = xml;
         for (ev, end) in evs {
             reader.tag_end = end;
@@ -142,6 +145,7 @@ pub(super) fn read(
         }
         *spaces_left = reader.spaces_left;
         *repeat_budget = reader.repeat_budget;
+        out.last_conn_id = reader.last_conn_id;
         out.watermark = out.watermark.take().or(reader.watermark.take());
         out.parts.push((if kind.footer() { PartKind::Footer } else { PartKind::Header }, reader.take_blocks()));
         if let Some(sec) = pages.masters.get_mut(&name) {
