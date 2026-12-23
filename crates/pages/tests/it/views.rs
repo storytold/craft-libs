@@ -311,19 +311,20 @@ fn gapless_page_pictures_cover_their_shared_edges() {
                 })
                 .collect();
             assert_eq!(clipped.len(), placed.len(), "at {ppp}x zoom {zoom}, clipped picture count differs from placed pages");
-            let meets = |a: egui::Rect, b: egui::Rect, horizontal: bool| {
-                let (a_end, b_start) = if horizontal { (a.right() * ppp, b.left() * ppp) } else { (a.bottom() * ppp, b.top() * ppp) };
-                (a_end - b_start).abs() <= 0.01
-            };
+            // Each clip edge sits on the snapped seam coordinate itself, not merely on the
+            // other neighbour's clip edge: both clips agreeing on a wrong coordinate would
+            // pass a mutual comparison while still leaving the seam row uncovered.
+            let seam_x = (placed[0].right() * ppp).round();
             assert!(
-                meets(clipped[0], clipped[1], true),
-                "at {ppp}x zoom {zoom}, horizontal neighbours' clips do not meet on the snapped seam: {clipped:?}"
+                (clipped[0].right() * ppp - seam_x).abs() <= 0.01 && (clipped[1].left() * ppp - seam_x).abs() <= 0.01,
+                "at {ppp}x zoom {zoom}, horizontal neighbours' clips are not on the snapped seam x={seam_x}: {clipped:?}"
             );
             if clipped.len() >= 4 {
                 saw_vertical_seam = true;
+                let seam_y = (placed[0].bottom() * ppp).round();
                 assert!(
-                    meets(clipped[0], clipped[2], false),
-                    "at {ppp}x zoom {zoom}, vertical neighbours' clips do not meet on the snapped seam: {clipped:?}"
+                    (clipped[0].bottom() * ppp - seam_y).abs() <= 0.01 && (clipped[2].top() * ppp - seam_y).abs() <= 0.01,
+                    "at {ppp}x zoom {zoom}, vertical neighbours' clips are not on the snapped seam y={seam_y}: {clipped:?}"
                 );
             }
             // The two pages in the first row meet horizontally with no uncovered strip between their painted pictures.
