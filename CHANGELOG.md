@@ -59,6 +59,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   used to mirror with the interface, so a `FontPicker`'s warning icon stood away from the part its tooltip hangs on.
 - Under a right-to-left interface a long title of a `ListRow` with `heading` no longer runs under the row's detail.
 
+### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
+
+- `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
+  edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
@@ -179,6 +184,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LayerFilter::lists` with the Attribute type on Visible or Not Visible looks at the eyes of the groups around a
   layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
   `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
+
+### craft-layers: the Name filter keeps the spaces around its text
+
+- `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
+  Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
 
 ### craft-pathops: a point inside a thin curved wall
 
