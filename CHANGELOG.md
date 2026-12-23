@@ -532,6 +532,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-draw: a drag with a path tool keeps the cursor of its press
+
+- `BezierOverlay` shows the cursor chosen at a press on an anchor, a handle or a segment until the press ends. Pressing
+  or releasing Alt or Ctrl/Cmd during such a drag no longer changes it, as the drag itself does not change; after the
+  release it follows the keys again. The cursor of a press on the empty canvas or a marquee still follows the keys.
+
 ### craft-draw: Pulled String Mode disables the catch-up options
 
 - In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
