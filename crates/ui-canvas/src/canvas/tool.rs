@@ -850,7 +850,8 @@ pub struct ToolClaims {
     /// app's single-key shortcuts leave it. Enter and Escape stay `Submit` and `Cancel`; the deletes are
     /// [`deletes`](Self::deletes). Under a host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary))
     /// Space stays the momentary Hand's between presses; while a momentary tool runs, the tool's other keys stay from the
-    /// app and its drawing stays on screen.
+    /// app and its drawing stays on screen. While the held Hand runs, the keys of its scope (`canvasHand`, Photoshop's
+    /// Space+F) run their commands.
     pub keyboard: bool,
     /// The plain Delete and Backspace arrive as [`ToolKey::Delete`] (a path's selected anchor, an open outline's last
     /// point). With [`keyboard`](Self::keyboard) they are also claimed with Alt held: a polygonal lasso removes its

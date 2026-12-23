@@ -892,6 +892,8 @@ impl<'m> ToolHost<'m> {
                 None
             }
         };
+        // The held Hand makes the keys of its scope work (`MomentaryCommands::Hand`): a key hold with the Hand in effect.
+        let hand_held = momentary_tool == Some(MomentaryTool::Hand) && momentary.as_deref().is_some_and(|set| set.held().is_some());
         let (view_only, takes_primary) = {
             let active = run_as(momentary.as_deref_mut(), momentary_tool, &mut *tool);
             (active.view_only(), active.takes(PointerButton::Primary, input.mods))
@@ -1044,7 +1046,8 @@ impl<'m> ToolHost<'m> {
             }
         };
         // A tool that keeps the keyboard has something open (a lasso's outline). While a momentary tool runs in its place
-        // the outline stays on screen and in the accessibility tree, and its keys stay from the app's shortcuts.
+        // the outline stays on screen and in the accessibility tree, and its keys stay from the app's shortcuts, except
+        // those the held Hand's scope binds.
         let kept = (!disabled && momentary_tool.is_some() && tool.claims().keyboard).then(|| {
             paint_tool(ui, &env, &*tool, context());
             (tool.claims(), tool.access(&context()))
@@ -1101,7 +1104,9 @@ impl<'m> ToolHost<'m> {
         response.urls = requests.urls;
         response.held = down.clone();
         state.kept_claims = kept_claims;
-        hold_keys(&ctx, pass.id, [state.claims, state.kept_claims], runs_momentary, state.gesture.is_some());
+        // The kept tool's keys that the Hand's scope binds stay out of the claims, so they run their commands.
+        let hand_keys = if hand_held && kept_claims != ToolClaims::NONE { hand_scope_chords(&ctx) } else { Vec::new() };
+        hold_keys(&ctx, pass.id, [state.claims, state.kept_claims], runs_momentary, state.gesture.is_some(), &hand_keys);
         state.rect = Some(rect);
         state.space = space;
         state.around = env.view().command_chain().clone();
@@ -1445,14 +1450,40 @@ fn claimed_chords(claims: ToolClaims, keeps_space: bool) -> impl Iterator<Item =
         .chain(claims.keys.iter().copied())
 }
 
+/// The chords the keymap binds in the scope that the held momentary Hand makes work (`holds` of
+/// [`MomentaryCommands::Hand`]), whichever command binds them there. Empty before the window has a keymap.
+fn hand_scope_chords(ctx: &Context) -> Vec<Chord> {
+    let hand = MomentaryCommands::Hand.id();
+    let Some(scope) = MomentaryCommands::holds().into_iter().find_map(|(id, scope)| (id == hand).then(|| scope.name())) else {
+        return Vec::new();
+    };
+    // Reads the keymap, so a change of it runs the canvas's view again.
+    commands::keymap_generation(ctx);
+    let Some(keymap) = commands::keymap(ctx) else { return Vec::new() };
+    let mut chords = Vec::new();
+    for def in keymap.catalog() {
+        for binding in keymap.bindings(&def.command) {
+            let home = binding.scope.as_ref().unwrap_or(&def.scope);
+            if home.as_str() == scope
+                && let Some(chord) = binding.trigger.chord()
+            {
+                chords.push(chord);
+            }
+        }
+    }
+    chords
+}
+
 /// Holds the keys of `claims`, the running tool's and those of the tool a momentary one stands in for, from the app until
-/// the next pass. Between presses a host that runs a momentary set leaves Space to its Hand; `in_gesture` keeps it.
-fn hold_keys(ctx: &Context, canvas: Id, claims: [ToolClaims; 2], runs_momentary: bool, in_gesture: bool) {
+/// the next pass. Between presses a host that runs a momentary set leaves Space to its Hand; `in_gesture` keeps it. The
+/// replaced tool's keys leave out `hand_keys`, the chords of the scope the held Hand makes work: they run their commands.
+fn hold_keys(ctx: &Context, canvas: Id, claims: [ToolClaims; 2], runs_momentary: bool, in_gesture: bool, hand_keys: &[Chord]) {
     let keeps_space = !runs_momentary || in_gesture;
-    for chord in claims.into_iter().flat_map(|claims| claimed_chords(claims, keeps_space)) {
+    let [running, kept] = claims;
+    let kept_chords = claimed_chords(kept, keeps_space).filter(|chord| !hand_keys.contains(chord));
+    for chord in claimed_chords(running, keeps_space).chain(kept_chords) {
         keys::claim(ctx, canvas, chord);
     }
-    let [running, _] = claims;
     if running.alt_tap {
         keys::claim_alt_tap(ctx, canvas);
     }

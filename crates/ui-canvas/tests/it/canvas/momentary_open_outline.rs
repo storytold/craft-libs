@@ -7,9 +7,11 @@ use craft_keymap::Key as ChordKey;
 use craft_ui::canvas::{
     Canvas, CanvasTool, Momentary, NavigationOptions, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
 };
-use craft_ui::contract::ShowContainer as _;
+use craft_ui::contract::{CommandSet, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandInput};
+use craft_ui::runtime::frame;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -121,6 +123,48 @@ fn backspace_in_the_frame_that_lets_go_of_space_is_the_outlines() {
     assert!(seen.borrow().keys.is_empty(), "the Hand is in the outline's place");
     fixture.frame(vec![key_release(Key::Space, Modifiers::NONE), key_press(Key::Backspace, Modifiers::NONE)]).settle();
     assert_eq!(seen.borrow().keys, [ChordKey::Backspace]);
+}
+
+/// The trial's command of the `canvasHand` scope, bound to F.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "outlineHand", scope = "canvasHand")]
+enum OutlineHandKeys {
+    #[command(label = "Screen Mode")]
+    Screen,
+}
+
+/// The ids of the app commands that fired since the last call.
+fn fired(fixture: &Fixture) -> Vec<String> {
+    frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect()
+}
+
+/// A key the `canvasHand` scope binds runs its command while Space holds the Hand over an open outline; with Space up
+/// the outline has the key, and a key the scope leaves unbound stays held from the app.
+#[trial]
+fn a_key_of_the_hands_scope_runs_over_an_open_outline() {
+    let (mut fixture, _, seen) = outline_canvas();
+    let keys = vec![Binding::parse("F").expect("the trial's key parses")];
+    let catalog = AppCatalog::new(Vec::new(), 1).expect("the catalog is valid").replace_defaults(OutlineHandKeys::Screen.id(), keys);
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    let tap = |fixture: &mut Fixture, key| {
+        fired(fixture);
+        fixture.frame(vec![key_press(key, Modifiers::NONE)]);
+        let ids = fired(fixture);
+        fixture.frame(vec![key_release(key, Modifiers::NONE)]).settle();
+        ids
+    };
+
+    assert!(tap(&mut fixture, Key::F).is_empty(), "with Space up, F is the outline's");
+    assert_eq!(seen.borrow().keys, [ChordKey::F]);
+    seen.borrow_mut().keys.clear();
+
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(tap(&mut fixture, Key::F), [OutlineHandKeys::Screen.id()], "F runs while Space holds the Hand");
+    assert!(tap(&mut fixture, Key::B).is_empty(), "a letter the scope leaves unbound runs nothing");
+    assert!(seen.borrow().keys.is_empty(), "the outline is offered no key while the Hand runs");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
 }
 
 #[trial]
