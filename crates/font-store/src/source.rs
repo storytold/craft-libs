@@ -177,9 +177,10 @@ pub(crate) fn slug(s: &str) -> String {
     if out.is_empty() { crate::verify::sha256_hex(s.as_bytes()).chars().take(16).collect() } else { out }
 }
 
-/// A user source's folder name: its ID's slug and a hash of the whole ID, since IDs that differ
-/// only in punctuation, case or past the slug's length share a slug.
-fn user_slug(id: &str) -> String {
+/// A folder name of its own for a user source's ID, or the name of a family an app made: the
+/// slug and a hash of the whole text, since texts that differ only in punctuation, case or past
+/// the slug's length share a slug.
+pub(crate) fn hashed_slug(id: &str) -> String {
     let hash: String = crate::verify::sha256_hex(id.as_bytes()).chars().take(8).collect();
     let mut s = slug(id);
     s.truncate(MAX_SEGMENT - hash.len() - 1);
@@ -419,7 +420,7 @@ fn check(raw: Raw, origin: Origin<'_>) -> Result<Index, IndexError> {
     for s in &raw.scripts {
         check_str("script", &s.id)?;
     }
-    let slug = if outside.is_some() { user_slug(&id) } else { slug(&id) };
+    let slug = if outside.is_some() { hashed_slug(&id) } else { slug(&id) };
     let host = matches!(origin, Origin::Host { .. });
     let ctx = Ctx {
         declared: &declared,
