@@ -116,14 +116,11 @@ pub struct HitSink {
     /// The window shows a layer of another window above the palettes: a press leaves the keyboard with that window, and
     /// the window stays transparent.
     lifted: bool,
-    /// The window is cut to a drop mark, which the pointer goes through to the window below. The window style that lets
-    /// the pointer through on Windows also makes a layered window, which does not appear if it was made one while hidden.
-    through: bool,
 }
 
 impl HitSink {
-    pub(super) fn linked(ctx: &Context, viewport: ViewportId, lifted: bool, through: bool) -> Self {
-        HitSink { wake: Some((ctx.clone(), viewport)), lifted, through, ..HitSink::default() }
+    pub(super) fn linked(ctx: &Context, viewport: ViewportId, lifted: bool) -> Self {
+        HitSink { wake: Some((ctx.clone(), viewport)), lifted, ..HitSink::default() }
     }
 
     /// What lies at `pixel`, in physical pixels from the top left of the window's client area: the hit test's screen
@@ -154,9 +151,6 @@ impl HitSink {
 
 impl Hits for HitSink {
     fn zone_at(&self, pixel: [f32; 2]) -> Option<Zone> {
-        if self.through {
-            return Some(Zone::Through);
-        }
         Some(match self.answer(Pos2::new(pixel[0], pixel[1]))? {
             WindowHit::Move => Zone::Move,
             WindowHit::Resize(edge) => Zone::Edge(edge_of(edge)),

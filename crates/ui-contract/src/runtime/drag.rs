@@ -1026,6 +1026,11 @@ pub fn moves(ctx: &Context, viewport: ViewportId) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.moving.viewport == Some(viewport)))
 }
 
+/// The window the running drag moves, if it moves one.
+pub(crate) fn moving_window(ctx: &Context) -> Option<ViewportId> {
+    board(ctx, |board| board.session.as_ref().and_then(|session| session.moving.viewport))
+}
+
 /// While the running drag moves the window `moving`: the root frame the drag began in, and the other window, if any,
 /// whose target marks where a drop would land. `None` once the drag is over, its release included.
 pub(crate) fn marked_window(ctx: &Context, moving: ViewportId) -> Option<(u64, Option<ViewportId>)> {

@@ -1,10 +1,12 @@
 use craft_window::native::{CaptionEvent, Hits, NativeWindow, Zone, set_draws_through_opengl};
+use craft_window::system::{FilledRect, SystemWindows, WindowSystem as _};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+use std::time::{Duration, Instant};
 use winsafe::{
     self as w, co, gui,
     prelude::{GuiEventsParent, GuiWindow},
@@ -124,70 +126,90 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     assert_eq!((second, registered_during_destroy), (1, false), "both observers ran once and registration stopped during destruction");
 }
 
-/// Hits of a window whose every point is `Zone::Through` once `on`, and its own content before.
-struct ThroughHits(AtomicBool);
+const HALO: [u8; 4] = [0x20, 0x30, 0x40, 0xff];
+const BAND: [u8; 4] = [0xf0, 0x60, 0x10, 0xff];
+/// The colour of the window below, which stands in for the dragged panel's.
+const BELOW: [u8; 4] = [0x00, 0xaa, 0x00, 0xff];
+/// The window below: its top left corner on the screen and its size.
+const BELOW_AT: ([i32; 2], [u32; 2]) = ([40, 30], [400, 300]);
 
-impl Hits for ThroughHits {
-    fn zone_at(&self, _: [f32; 2]) -> Option<Zone> {
-        self.0.load(Ordering::Relaxed).then_some(Zone::Through)
-    }
-
-    fn caption(&self, _: CaptionEvent) {}
+/// Where the point `at` of the window below is on the screen.
+fn on_screen(at: [i32; 2]) -> w::POINT {
+    w::POINT::with(BELOW_AT.0[0] + at[0], BELOW_AT.0[1] + at[1])
 }
 
-/// Where a point `client` of the window's client area lies on the screen, and whether the system finds the window there.
-fn found_at(window: &w::HWND, client: [i32; 2]) -> bool {
-    let at = window.ClientToScreen(w::POINT::with(client[0], client[1])).expect("a client point has a place on the screen");
-    w::HWND::WindowFromPoint(at).is_some_and(|found| found == *window)
-}
-
-/// A window with a frame is cut to rects of its client area: the system has the window only inside them, takes no rects as
-/// a window that is nowhere, and passes over a window whose hits are `Zone::Through`.
-#[test]
-fn a_shaped_window_is_only_inside_its_shape_and_lets_the_pointer_through() {
-    const TITLE: &str = "craft-window shape test";
-    const INSIDE: [[i32; 2]; 2] = [[60, 21], [21, 60]];
-    const OUTSIDE: [[i32; 2]; 3] = [[60, 60], [19, 60], [60, 24]];
-    let shape = [[20, 20, 120, 24], [20, 20, 24, 90]];
-    let style = gui::WindowMainOpts::default().style & !co::WS::VISIBLE;
-    let window = gui::WindowMain::new(gui::WindowMainOpts { title: TITLE, style, size: (200, 150), ..Default::default() });
-    let checked = Rc::new(Cell::new(false));
-
-    window.on().wm_create({
-        let window = window.clone();
-        let checked = checked.clone();
-        move |_| {
-            let hwnd = window.hwnd();
-            let native = NativeWindow::titled(TITLE, None).expect("the window is found by its title");
-            let hits = Arc::new(ThroughHits(AtomicBool::new(false)));
-            assert!(native.route_hits(hits.clone()), "the hit test is routed");
-            let top = w::HwndPlace::Place(co::HWND_PLACE::TOPMOST);
-            hwnd.SetWindowPos(top, w::POINT::new(), w::SIZE::new(), co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOACTIVATE)?;
-            hwnd.ShowWindow(co::SW::SHOWNOACTIVATE);
-            assert!(found_at(hwnd, OUTSIDE[0]), "a window without a shape is found all over");
-
-            assert!(native.set_shape(&shape), "the system takes the shape");
-            let (frame, client) = (hwnd.GetWindowRect()?, hwnd.ClientToScreen(w::POINT::with(0, 0))?);
-            let region = w::HRGN::CreateRectRgn(w::RECT::default())?;
-            hwnd.GetWindowRgn(&region)?;
-            let has = |[x, y]: [i32; 2]| region.PtInRegion(x + client.x - frame.left, y + client.y - frame.top);
-            assert!(INSIDE.into_iter().all(has) && !OUTSIDE.into_iter().any(has), "the region is the shape, from the client area's corner");
-            assert!(INSIDE.into_iter().all(|at| found_at(hwnd, at)) && !OUTSIDE.into_iter().any(|at| found_at(hwnd, at)));
-            assert!(native.set_shape(&shape), "a shape the window has already is no failure");
-
-            hits.0.store(true, Ordering::Relaxed);
-            assert!(!INSIDE.into_iter().any(|at| found_at(hwnd, at)), "the pointer goes through the shape");
-            hits.0.store(false, Ordering::Relaxed);
-
-            assert!(native.set_shape(&[]), "the system takes an empty shape");
-            assert!(!INSIDE.into_iter().chain(OUTSIDE).any(|at| found_at(hwnd, at)), "nothing of the window is left");
-            assert!(native.set_shape(&shape) && found_at(hwnd, INSIDE[0]), "a new shape brings the window back");
-            checked.set(true);
-            window.close();
-            Ok(0)
+/// Waits until the screen shows `colors` at points of the window below, and says what else it shows if it does not.
+fn shows(what: &str, colors: &[([i32; 2], [u8; 4])]) {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let seen = |at: [i32; 2]| craft_win32::screen_color(on_screen(at));
+        let wrong: Vec<_> = colors.iter().filter(|(at, color)| seen(*at).as_ref().map(<[u8; 3]>::as_slice) != Some(&color[..3])).collect();
+        if wrong.is_empty() {
+            return;
         }
-    });
+        assert!(Instant::now() < end, "{what}: the screen shows {:x?}, not {wrong:x?}", wrong.iter().map(|(at, _)| seen(*at)).collect::<Vec<_>>());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
-    window.run_main(Some(co::SW::HIDE)).expect("run the test window");
-    assert!(checked.get(), "every check ran");
+fn windows_of_this_thread() -> usize {
+    let mut count = 0;
+    let _ = w::EnumThreadWindows(w::GetCurrentThreadId(), |_| {
+        count += 1;
+        true
+    });
+    count
+}
+
+/// The rects show over a topmost window in their colours and leave the rest of it alone, also after they change, move with
+/// the window, or the window below was raised over them. The pointer finds the window under both, and no window is
+/// activated. Nothing is left once they hide or the window closes.
+#[test]
+fn a_rects_window_shows_its_rects_alone_and_lets_the_pointer_through() {
+    // The points of the screen are then its pixels at any scale.
+    let _ = w::SetProcessDPIAware();
+    let (origin, size) = BELOW_AT;
+    let line = |top: i32| [FilledRect { rect: [20, top, 200, top + 6], color: HALO }, FilledRect { rect: [21, top + 1, 199, top + 5], color: BAND }];
+    let first = |own| [([100, 50], if own { HALO } else { BELOW }), ([100, 52], if own { BAND } else { BELOW })];
+    let outside = [([100, 49], BELOW), ([100, 56], BELOW), ([19, 52], BELOW), ([200, 52], BELOW), ([300, 200], BELOW)];
+    let (found, active) = (w::HWND::WindowFromPoint(on_screen([100, 52])), w::HWND::GetForegroundWindow());
+    let untouched = || w::HWND::WindowFromPoint(on_screen([100, 52])) == found && w::HWND::GetForegroundWindow() == active;
+
+    let mut below = SystemWindows.open_rects().expect("the system gives a window");
+    let mut fill = || below.show(origin, size, &[FilledRect { rect: [0, 0, 400, 300], color: BELOW }]);
+    assert!(fill());
+    shows("before", &outside);
+    let others = windows_of_this_thread();
+    let mut rects = SystemWindows.open_rects().expect("the system gives another window");
+    shows("open", &first(false));
+    assert!(rects.show(origin, size, &line(50)));
+    shows("a line", &first(true));
+    shows("beside the line", &outside);
+    assert!(untouched(), "the pointer goes through the line, and no window is activated");
+
+    assert!(fill());
+    shows("covered", &first(false));
+    assert!(rects.show(origin, size, &line(50)));
+    shows("in front again", &first(true));
+
+    assert!(rects.show(origin, size, &line(120)));
+    shows("another line", &[([100, 120], HALO), ([100, 122], BAND), ([100, 125], HALO), ([100, 50], BELOW), ([100, 52], BELOW)]);
+    // Elsewhere and smaller: the rects end at the window's edge.
+    assert!(rects.show([origin[0] + 30, origin[1] + 10], [100, 124], &line(120)));
+    shows("moved", &[([100, 130], HALO), ([100, 132], BAND), ([100, 134], BELOW), ([131, 132], BELOW), ([100, 125], BELOW), ([40, 132], BELOW)]);
+
+    assert!(rects.hide() && rects.hide());
+    shows("hidden", &[([100, 130], BELOW), ([100, 132], BELOW)]);
+    assert!(rects.show(origin, size, &line(50)));
+    shows("back", &first(true));
+    assert!(rects.show(origin, size, &[]), "no rects");
+    shows("no rects", &first(false));
+    assert!(rects.show([i32::MIN, i32::MAX], [0, u32::MAX], &[FilledRect { rect: [i32::MIN, 5, i32::MAX, 9], color: BAND }]), "off the desktop");
+    assert!(rects.show(origin, size, &line(50)));
+    shows("back from there", &first(true));
+    assert!(untouched());
+
+    drop(rects);
+    shows("closed", &first(false));
+    assert_eq!(windows_of_this_thread(), others, "and no window is left");
 }

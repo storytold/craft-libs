@@ -6403,7 +6403,6 @@ The wheel service from a trial's side: registering takers and reading their shar
 
 The window host's fixtures: install inputs that open no OS windows, and the scripted system.
 
-- `craft_ui::testing::windows::answer_shapes`: `pub fn answer_shapes(ctx: &egui::Context, taken: bool)`. Has the window system take every shape a window is cut to from now on, or refuse it when `taken` is false. Without this a window that is to be cut stays hidden in a trial, since the trial has no such window.
 - `craft_ui::testing::windows::applied_actions`: `pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::runtime::windows::WindowAction)>`. The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.
 - `craft_ui::testing::windows::begin_window_drag`: `pub fn begin_window_drag(ctx: &egui::Context, source: egui::Id)`. Starts the drag of the window container `source` (what the title row of a dock window does), with the pointer released by the caller's events as in a real drag.
 - `craft_ui::testing::windows::first_route_while_hidden`: `pub fn first_route_while_hidden(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<bool>`. Whether the first hit-test routing attempt happened before the viewport revealed, if routing was attempted.
@@ -6413,7 +6412,6 @@ The window host's fixtures: install inputs that open no OS windows, and the scri
 - `craft_ui::testing::windows::moved_by_app`: `pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool`. Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window host knows it in the running pass.
 - `craft_ui::testing::windows::set_os`: `pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os)`. Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome, the capabilities of a native build and egui's own OS all follow it.
 - `craft_ui::testing::windows::show_drop_mark`: `pub fn show_drop_mark(ctx: &egui::Context, over: Option<egui::Rect>)`. Shows (or removes) the mark of a drop target in another window over the running drag.
-- `craft_ui::testing::windows::window_shapes`: `pub fn window_shapes(ctx: &egui::Context) -> Vec<(egui::ViewportId, Vec<[i32; 4]>)>`. The shapes the window system took since the last call: each window with the rects it was cut to, as left, top, right and bottom in physical pixels from the top left of its content.
 - `craft_ui::testing::windows::DesktopPointer`: re-export of `craft_window::system::DesktopPointer` (outside these crates).
 - `craft_ui::testing::windows::FakeSystem`: re-export of `craft_window::system::FakeSystem` (outside these crates).
 - `craft_ui::testing::windows::FullOutput`: re-export of `craft_ui::runtime::egui::fixture::FullOutput` (defined outside these crates).

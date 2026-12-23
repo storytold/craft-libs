@@ -256,19 +256,6 @@ pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWin
     found
 }
 
-/// Cuts the OS window of `viewport` to `parts` ([`NativeWindow::set_shape`]). Returns whether the OS took the shape, or
-/// `None` while the OS window is not found.
-pub(super) fn set_shape(ctx: &Context, viewport: ViewportId, parts: &[[i32; 4]]) -> Option<bool> {
-    #[cfg(feature = "testing")]
-    if let Some(taken) = shared(ctx, |shared| shared.shape_answer) {
-        if taken {
-            shared(ctx, |shared| shared.shapes.push((viewport, parts.to_vec())));
-        }
-        return Some(taken);
-    }
-    native_of(ctx, viewport).map(|native| native.set_shape(parts))
-}
-
 /// Routes the Windows hit test of `viewport`'s window to its hit sink, once, when the OS window exists and the app
 /// draws its frame. A platform without the routing leaves the sink uninstalled, so the app moves and resizes the
 /// window itself.
@@ -281,8 +268,7 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
         record.first_route_while_hidden.get_or_insert(record.awaiting_first_paint);
     });
     let Some(native) = native_of(ctx, viewport) else { return };
-    let (lifted, cut) = PerViewport::<Record>::with(ctx, viewport, |record| (record.lifted, record.cut.is_some()));
-    let sink = HitSink::linked(ctx, viewport, lifted, cut);
+    let sink = HitSink::linked(ctx, viewport, PerViewport::<Record>::with(ctx, viewport, |record| record.lifted));
     if native.route_hits(Arc::new(sink.clone())) {
         PerViewport::<Record>::with(ctx, viewport, |record| record.sink = Some(sink));
     }

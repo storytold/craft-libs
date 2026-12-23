@@ -4,26 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract, craft-window: the drop mark under a dragged floating panel stays in place
+### craft-ui-contract, craft-window, craft-win32: the drop mark under a dragged floating panel stays in place
 
 - While a floating panel in a window of its own is dragged over a drop target, the target's mark shows in a click-through
   window above the panel, which stays over the target's window however the panel moves. Before, the panel painted a copy
   of the mark, which slid along with the panel between its frames.
-- On macOS that window is transparent and shows the whole mark. On Windows and X11 (XWayland included) it shows the mark's
-  opaque lines, and the target's window paints the whole mark, a region's wash included, under the panel. On Windows it is
-  cut to the lines; on X11 the X server paints them in a window outside egui. If the system does not cut or give the
-  window, only the target's window shows the mark. On Wayland a floating panel is part of the main window, so no window
-  opens.
+- On macOS that window is transparent and shows the whole mark. On Windows and X11 (XWayland included) the window system
+  fills a window outside egui with the mark's opaque lines, and the target's window paints the whole mark, a region's wash
+  included, under the panel. If the system does not give the window, only the target's window shows the mark. On Wayland a
+  floating panel is part of the main window, so no window opens.
 - The window opens with the first mark and closes when the drag ends. It shows nothing while the drag is over no target. A
-  drag over targets in several windows opens one for each on macOS and Windows, and moves the one on X11.
+  drag over targets in several windows opens one for each on macOS, and moves the one on Windows and X11.
 - `craft_window::system::WindowSystem::open_rects` opens a `RectsWindow`, a window of filled rects above the others, on
-  X11. An implementation of the trait that leaves it out shows such marks only in the target's window. `FakeSystem` tells
-  what its windows show.
-- `craft_window::native::NativeWindow::set_shape` cuts a window to rects on Windows, and `Zone::Through` in a window's hit
-  test lets the pointer through to the app's window below it.
-- `craft_ui_test_kit::windows::Windows::child_info_of` gives one child window facts of its own, and `builder` reads a
-  child's builder. `craft_ui::testing::windows::answer_shapes` and `window_shapes` stand in for the system where a window
-  is cut to a shape.
+  Windows and X11. An implementation of the trait that leaves it out gets the running platform's window, so one for tests
+  overrides it. `FakeSystem` tells what its windows show, and `NoWindows` opens none.
+- `craft_win32::picture_window` opens the Windows window, and `screen_color` reads a pixel of the screen for its test.
+- `craft_ui_test_kit::windows::Windows::child_info_of` gives one child window facts of its own.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 

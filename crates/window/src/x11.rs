@@ -1,7 +1,7 @@
 //! The X11 side of craft-window: the process's connection to the X server, and the window of
 //! [`RectsWindow`](crate::system::RectsWindow).
 
-use crate::system::{FilledRect, RectsWindow};
+use crate::system::{FilledRect, RectsWindow, ShownRects};
 use std::sync::OnceLock;
 use x11rb::connection::Connection as _;
 use x11rb::errors::ConnectionError;
@@ -20,14 +20,6 @@ pub(crate) fn connection() -> Option<(&'static RustConnection, usize)> {
     CONNECTION.get_or_init(|| x11rb::connect(None).ok()).as_ref().map(|(connection, screen)| (connection, *screen))
 }
 
-/// What the window shows.
-#[derive(Clone, Debug, PartialEq)]
-struct Shown {
-    origin: [i32; 2],
-    size: [u32; 2],
-    rects: Vec<FilledRect>,
-}
-
 /// A window the X server itself paints, with no graphics surface.
 ///
 /// The X server and most compositors cut it to its rects by its bounding shape. The compositors that show XWayland windows
@@ -43,7 +35,7 @@ pub(crate) struct Rects {
     colormap: u32,
     gc: u32,
     /// `None` while the window is not mapped.
-    shown: Option<Shown>,
+    shown: Option<ShownRects>,
 }
 
 impl Rects {
@@ -100,7 +92,7 @@ impl Rects {
     }
 
     /// Puts the window at `place` and cuts it to its rects. Nothing outside them keeps a pixel of what it showed before.
-    fn put(&self, place: &Shown) -> Result<(), ConnectionError> {
+    fn put(&self, place: &ShownRects) -> Result<(), ConnectionError> {
         let Rects { connection, window, .. } = *self;
         if self.shown.is_some() {
             // The server paints only inside the shape, so this comes before the new one.
@@ -131,7 +123,7 @@ impl RectsWindow for Rects {
         if !self.served() {
             return false;
         }
-        let next = Shown { origin, size, rects: rects.to_vec() };
+        let next = ShownRects { origin, size, rects: rects.to_vec() };
         let changed = self.shown.as_ref() != Some(&next);
         let send = || -> Result<(), ConnectionError> {
             if changed {

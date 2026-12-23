@@ -1,6 +1,6 @@
 //! `NativeWindow`: the operating system's window behind an app window, for what egui has no command for: the
 //! Windows hit test of an app-drawn frame (snap layouts, native move and resize), keeping an app-drawn frame's window
-//! borderless on Windows, and a window's opacity and shape.
+//! borderless on Windows, and a window's opacity.
 //!
 //! The hit test is answered by [`Hits`], which the app side implements from the exclusive parts of its last pass.
 //! The pure part (which zone is which `WM_NCHITTEST` value) is here and runs everywhere; the Win32 calls are in
@@ -41,8 +41,6 @@ pub enum Zone {
     Edge(Edge),
     /// A caption button.
     Button(crate::Button),
-    /// Nothing the pointer reaches: the hit test goes on to the app's window below this one.
-    Through,
 }
 
 /// What the pointer does at a caption button the operating system owns the pointer over (the maximize button, whose
@@ -92,7 +90,7 @@ pub trait Hits: Send + Sync {
 /// The `WM_NCHITTEST` result for `zone`, or `None` for the default hit test. Only the maximize button is the
 /// operating system's (snap layouts show over it); the other buttons are answered in the client area.
 #[cfg(windows)]
-pub(crate) fn hit_code(zone: Option<Zone>) -> Option<isize> {
+pub(crate) fn hit_code(zone: Option<Zone>) -> Option<u16> {
     Some(match zone? {
         Zone::Move => 2,
         Zone::Edge(Edge::Left) => 10,
@@ -105,7 +103,6 @@ pub(crate) fn hit_code(zone: Option<Zone>) -> Option<isize> {
         Zone::Edge(Edge::BottomRight) => 17,
         Zone::Button(crate::Button::Maximize) => 9,
         Zone::Button(_) => return None,
-        Zone::Through => -1,
     })
 }
 
@@ -208,22 +205,6 @@ impl NativeWindow {
         #[cfg(not(windows))]
         {
             crate::mac::set_opacity(&self.title, opacity)
-        }
-    }
-
-    /// Cuts the window to `rects`, each its left, top, right and bottom in physical pixels from the top left of the
-    /// client area: outside them the window shows nothing and takes no pointer. No rects leave nothing of the window. A
-    /// window that has this shape already is left alone. Returns whether the window has the shape: `SetWindowRgn` gives
-    /// it on Windows, and no other platform does. A window that refuses a shape keeps the one it had.
-    pub fn set_shape(&self, rects: &[[i32; 4]]) -> bool {
-        #[cfg(windows)]
-        {
-            crate::win32::set_shape(self.hwnd, rects)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = rects;
-            false
         }
     }
 

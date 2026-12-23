@@ -549,11 +549,6 @@ impl Windows {
         facts_of(viewport)
     }
 
-    /// The builder of the open child `viewport` as its window has it.
-    pub fn builder(&self, viewport: ViewportId) -> Option<ViewportBuilder> {
-        BUILDERS.with(|kept| kept.borrow().iter().find(|(held, _)| *held == viewport).map(|(_, builder)| builder.clone()))
-    }
-
     /// Whether `window`, one that stands above the ordinary windows, came to the front of those after `other` did. Two
     /// that came in one pass's output have no order, so neither is in front.
     pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {

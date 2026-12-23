@@ -29,18 +29,6 @@ pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::run
     crate::runtime::windows::take_sent(ctx)
 }
 
-/// Has the window system take every shape a window is cut to from now on, or refuse it when `taken` is false. Without this
-/// a window that is to be cut stays hidden in a trial, since the trial has no such window.
-pub fn answer_shapes(ctx: &egui::Context, taken: bool) {
-    crate::runtime::windows::answer_shapes(ctx, taken);
-}
-
-/// The shapes the window system took since the last call: each window with the rects it was cut to, as left, top, right and
-/// bottom in physical pixels from the top left of its content.
-pub fn window_shapes(ctx: &egui::Context) -> Vec<(egui::ViewportId, Vec<[i32; 4]>)> {
-    crate::runtime::windows::take_shapes(ctx)
-}
-
 /// Whether any lifted-layer state belongs to `owner`.
 pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
     crate::runtime::windows::has_lift_state(ctx, owner)

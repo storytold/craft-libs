@@ -7,7 +7,7 @@
 use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
 use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextRun, outline};
 use crate::runtime::drag::{self, DragBadgeLook, DragPreview, DropMark};
-use crate::runtime::egui::{areas, pass};
+use crate::runtime::egui::areas;
 use crate::runtime::env::{Env, EnvValue, EnvView, Label};
 use crate::runtime::{cursor, pointer, windows};
 use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look, surface_style};
@@ -23,11 +23,6 @@ use std::cell::RefCell;
 pub fn paint(ctx: &Context) {
     let root = Env::of_root(ctx);
     let painter = painter(ctx);
-    if windows::is_cut(ctx, pass::current_viewport(ctx)) {
-        let mark = drag::ghost(ctx).and_then(|session| session.mark);
-        paint_cut_mark(ctx, &root.tokens, &painter, mark.as_ref().map(|(marked, tokens)| (marked.mark, &**tokens)));
-        return;
-    }
     paint_pointer(ctx, &root, &painter);
     if let Some(session) = drag::ghost(ctx) {
         paint_drag(ctx, session.env.as_ref().unwrap_or(&root), &painter, &session);
@@ -500,16 +495,6 @@ fn mark_reach(tokens: &UiTokens, ppp: f32) -> (f32, f32) {
 fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     let (width, halo) = mark_reach(tokens, ppp);
     width / 2.0 + halo
-}
-
-/// The drop mark `mark` with its target's tokens, `None` while no target would take the drop, in a window cut to the mark's
-/// opaque lines. The window's shape and its paint can reach the screen a frame apart, so the lines' colour (from the `root`
-/// tokens without a mark) fills the window first.
-fn paint_cut_mark(ctx: &Context, root: &UiTokens, painter: &egui::Painter, mark: Option<(DropMark, &UiTokens)>) {
-    let tokens = mark.map_or(root, |(_, tokens)| tokens);
-    painter.rect_filled(ctx.viewport_rect(), CornerRadius::ZERO, rule_look(tokens, RuleKind::DropMark).color);
-    let rects = mark.map(|(mark, _)| paint_mark(painter, tokens, mark)).unwrap_or_default();
-    windows::cut_to(ctx, rects.halos.iter().map(|(halo, _)| *halo));
 }
 
 /// The filled rects of a drop mark, on whole physical pixels, in the order they paint in.

@@ -129,14 +129,30 @@ pub trait WindowSystem: Send + Sync {
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
 
-    /// Opens a [`RectsWindow`], which shows nothing yet, for an app whose windows are X11 windows. `None` where the
-    /// platform has none or the window system gives none.
+    /// Opens a [`RectsWindow`], which shows nothing yet: the running platform's, unless the system says otherwise. Windows
+    /// has one, and Linux and the BSDs on X11 (XWayland included), for an app whose windows are X11 windows. `None` where
+    /// the platform has none or the window system gives none. A system for tests overrides this, so that no window opens.
     fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
-        None
+        platform_rects()
     }
 }
 
-/// A platform with none of the services: the pointer is unknown and no monitors are listed.
+#[cfg(windows)]
+fn platform_rects() -> Option<Box<dyn RectsWindow>> {
+    Some(Box::new(crate::win32::Rects::open()?))
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+fn platform_rects() -> Option<Box<dyn RectsWindow>> {
+    Some(Box::new(crate::x11::Rects::open()?))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+fn platform_rects() -> Option<Box<dyn RectsWindow>> {
+    None
+}
+
+/// A platform with none of the services: the pointer is unknown, no monitors are listed and no window opens.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoWindows;
 
@@ -160,11 +176,15 @@ impl WindowSystem for NoWindows {
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
+
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        None
+    }
 }
 
 /// The running platform's services. AppKit tells the pointer, the primary button, Cmd and whether the app is active on
 /// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
-/// none is told. It lists no monitors. Linux and the BSDs have a [`RectsWindow`] on X11, XWayland included.
+/// none is told. It lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -292,11 +312,6 @@ impl WindowSystem for SystemWindows {
 
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
-        Some(Box::new(crate::x11::Rects::open()?))
     }
 }
 
@@ -508,10 +523,6 @@ impl WindowSystem for ListingWindows {
 
     fn app_active(&self) -> Option<bool> {
         SystemWindows.app_active()
-    }
-
-    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
-        SystemWindows.open_rects()
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -772,7 +783,7 @@ struct FakeState {
     rects: Arc<Mutex<FakeRectsState>>,
 }
 
-/// What a [`RectsWindow`] of a [`FakeSystem`] shows.
+/// What a [`RectsWindow`] shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownRects {
     /// The window's top left corner on the desktop, in physical pixels.

@@ -1,12 +1,13 @@
-//! The drop mark above a window a drag moves, on X11: a window the X server paints ([`RectsWindow`]) shows the mark's opaque
-//! rects over the target's window. [`super::lift`] decides which mark shows, as on the other platforms, where the mark is
-//! in a window of egui's.
+//! The drop mark above a window a drag moves, on Windows and X11: a window the window system fills itself ([`RectsWindow`])
+//! shows the mark's opaque rects over the target's window. [`super::lift`] decides which mark shows, as on macOS, where the
+//! mark is in a window of egui's.
 //!
-//! An egui window is no choice there. Whether it is see-through depends on the graphics driver, and the compositors that
-//! show XWayland windows whole ignore the shape it could be cut to.
+//! An egui window is no choice there. On Windows it is opaque where it paints nothing. On X11 whether it is see-through
+//! depends on the graphics driver. Cut to a shape, it shows a new mark's shape a frame or more before its paint on Windows, and
+//! the compositors that show XWayland windows whole ignore the shape.
 
 use super::host::WindowHost;
-use super::lift::{lifted_mark, mark_place, pixels_of};
+use super::lift::{lifted_mark, mark_place};
 use super::shared;
 use super::shell::{SeeThrough, base_shell, see_through};
 use crate::runtime::drag;
@@ -28,7 +29,7 @@ pub(super) struct MarkWindow {
 
 /// Whether this window shows the drop marks of the platform.
 pub(super) fn is_used(ctx: &Context) -> bool {
-    see_through(ctx) == SeeThrough::WithCompositor && base_shell(ctx).window_positions()
+    see_through(ctx) != SeeThrough::Always && base_shell(ctx).window_positions()
 }
 
 /// The window `window` showed in this frame, and a drag may be moving it.
@@ -38,6 +39,11 @@ pub(super) fn note_moving(ctx: &Context, window: ViewportId) {
     }
     let frame = pass::root_frame_nr(ctx);
     shared(ctx, |shared| shared.mark_window.moving = Some((window, frame)));
+}
+
+/// The left, top, right and bottom of `rect`, in points, on whole physical pixels.
+fn pixels_of(rect: Rect, pixels_per_point: f32) -> [i32; 4] {
+    [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|at| (at * pixels_per_point).round() as i32)
 }
 
 /// The running window painted the mark of its drop target: `rects` are the opaque ones, in points, each over the ones before
@@ -52,8 +58,9 @@ pub(crate) fn note_mark(ctx: &Context, rects: impl Iterator<Item = (Rect, Color3
 }
 
 /// Shows the mark of this frame, or none, and closes the window once no drag moves a window. It runs as the root's pass
-/// ends: the main window, which may hold the target, has painted its mark then, and a moved window that is gone since ends
-/// the mark as well.
+/// ends. Every other window's pass runs inside the root's, also one that paints in the move loop of Windows, so each frame
+/// comes here. The main window, which may hold the target, has painted its mark then, and a moved window that is gone since
+/// ends the mark as well.
 pub(super) fn settle(ctx: &Context) {
     if !is_used(ctx) || crate::runtime::measure::active(ctx) {
         return;

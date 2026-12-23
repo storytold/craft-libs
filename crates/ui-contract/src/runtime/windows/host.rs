@@ -595,8 +595,8 @@ impl WindowHost {
     /// reads, and a press on them starts no app move.
     pub fn install_hit_sink(&self, viewport: ViewportId) -> HitSink {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| {
-            let (lifted, cut) = (record.lifted, record.cut.is_some());
-            record.sink.get_or_insert_with(|| HitSink::linked(&self.ctx, viewport, lifted, cut)).clone()
+            let lifted = record.lifted;
+            record.sink.get_or_insert_with(|| HitSink::linked(&self.ctx, viewport, lifted)).clone()
         })
     }
 
