@@ -378,7 +378,7 @@ pub struct SystemPaste {
 }
 
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+#[cfg(any(feature = "drag-out", all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
 
 /// The number of the process's last successful write to the system clipboard, by any `SystemClipboard`. A write holds

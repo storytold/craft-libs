@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
+
+- `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
+  PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
@@ -16,6 +21,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   its window had taken the focus.
 - Where the system does not say whether the app is active, switching to another app within that half second closes the
   layer when the half second is over. After it, the layer closes at once, as before.
+
+### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
+
+- In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
+  whole collection: Enter or Escape left a focus ring around it. A rename started with the pointer now ends without
+  the ring, and the next arrow key shows it. A rename started from the keyboard still ends with the ring. Shift+Enter,
+  Tab to the next item, `commit_rename` and `cancel_rename` follow the same rule.
+- `commit_rename` with `request_rename` in one pass opens the field of the second rename. The field used to close in the
+  pass that opened it. When both name the same item, the field opens in the next pass, over the name the app then gives.
+- An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
+  The next field on that item used to close as it opened.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
@@ -31,6 +47,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
+### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
+
+- The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
+  that part's tooltip at once. The first tooltip used to fade out with the text of the second and at its place, and the
+  second then waited for the whole delay. A part that a scroll brings under a resting pointer still waits for the delay.
+- A tooltip inside its window is painted at its own size and place in the frame it opens in. Its first frame used to be
+  empty.
+- A tooltip that shows at once after a neighbor's stays while the pointer rests. It used to hide after 0.3 seconds and
+  come back when its own delay ended.
+- On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
+  does not blend with the desktop there, so the fade showed it as a black box.
 
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
@@ -79,6 +107,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
 
+### craft-ui-contract: a slow second click on a tile without a caption opens no rename field
+
+- In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
+  rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
+  field over a tile without a caption.
+
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
 - The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
@@ -103,6 +137,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
   font files itself calls it in place of opening `FaceInfo::path`.
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
+
+### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
+
+- Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
+  theme's colors. Only egui's panel, window and field fills followed the theme before, so an app's own egui text could be
+  too faint on the theme's panel. Pressed and strong text, widget fills and the selection stay egui's.
+- Where a theme's text color is too faint on the theme's panel or window, in a text edit, or on egui's fill for a widget
+  at rest, hovered or open, egui's text is lighter or darker than the theme's, by as much as the contrast minimum asks
+  for.
+- In a theme whose text is white or black, a label is a step quieter than the theme's text, so strong text stands out.
+- With a fixed mode, egui keeps the theme's mode when the OS changes between light and dark. An app that started in the
+  OS's mode used to switch egui's style with it.
+- With `ModeChoice::System`, egui shows the mode the theme does. The window's own theme follows the OS on macOS, and on
+  Windows under a theme with both modes. Otherwise it is the mode the theme shows.
+- On Windows, under a theme with one mode or a fixed mode, a window that reports a change of the OS's mode gets the
+  theme's mode for its title bar again, shortly after the report and after any press, drag, held key or input method's
+  composition. A window whose title bar the app draws is left alone. Another change of the Windows settings can still
+  leave the title bar in the OS's mode, because the window does not report it.
+- Apps that leave `EguiStyle` at `App` see no change in egui's style or the window's theme.
+- In every app, an input method's composition that ends while a system dialog is open (`FrameInput::external_modal`) ends
+  in the text field too, and the field gets the committed text. The field used to stay in the composition after the
+  dialog closed. Text composed after that, while the dialog is open, still does not reach the field.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
