@@ -108,9 +108,11 @@ pub trait LayerTree: PlainData {
     }
 
     /// Whether a drag of rows may drop here. A drop the app refuses shows no marker and takes
-    /// nothing (PhotoCraft: nothing goes below the Background; a multi-selection is not copied
-    /// onto one of its own rows; DesignCraft: a locked or hidden layer takes drops only with
-    /// Cmd/Ctrl, read from `mods`). Accepts every drop by default.
+    /// nothing (PhotoCraft: a multi-selection is not copied onto one of its own rows;
+    /// DesignCraft: a locked or hidden layer takes drops only with Cmd/Ctrl, read from `mods`).
+    /// `mv` counts positions among the displayed rows, which include the layers of open groups
+    /// and effects rows: a rule about which layer a drop lands beside belongs in
+    /// [`accepts_layer_move`](Self::accepts_layer_move). Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
         true
@@ -121,6 +123,12 @@ pub trait LayerTree: PlainData {
     /// expanded effect and filter rows have been resolved. The panel applies it consistently to
     /// the hover marker, preview, reported drop and stacking commands. Accepts every layer move by
     /// default.
+    ///
+    /// PhotoCraft keeps nothing below the Background by refusing a move `After` it. The gap
+    /// below a layer whose effects or Smart Filter rows show is reported as `After` that layer;
+    /// otherwise the same gap is `Before` the layer under it (see [`LayerMove`] for the
+    /// encoding). A rule that refuses only `Before` one layer therefore stops working when the
+    /// layer above it shows its effects.
     fn accepts_layer_move(&self, movement: &LayerMove<Self::Id>) -> bool {
         let _ = movement;
         true
