@@ -43,7 +43,7 @@
   "apps": {
     "photocraft": {
       "light": {
-        "line.focus": "#004fab",
+        "line.focus": "#1351a2",
         "overlay.cursor": "#ffffff",
         "surface.background": "#a3a3a3",
         "surface.canvas": "#6c6c6c",
