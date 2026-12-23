@@ -142,6 +142,17 @@ impl Passed {
     }
 }
 
+/// The name the file is to have with menu position `selected` chosen and `name` in the panel's name field: the name as
+/// [`renamed`] gives it, or, for one of the `passed` names, that name with the chosen type's extension in place of
+/// [`PASSING`]. `None` for a position the menu doesn't have.
+pub(crate) fn chosen_name(name: &str, filters: &[Filter], entries: &[usize], selected: usize, passed: &Passed) -> Option<String> {
+    let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
+    Some(match (passed.taken_back(name), first_extension(chosen)) {
+        (Some(stem), Some(first)) => format!("{stem}.{first}"),
+        _ => renamed(name, chosen, filters),
+    })
+}
+
 /// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the names
 /// given, or `None` for a position the menu doesn't have. `name` is the text of the panel's name field; one of the
 /// `passed` names, which an earlier choice left there, gets the chosen type's extension in place of [`PASSING`].
@@ -158,11 +169,7 @@ pub(crate) fn choose(
     passed: &Passed,
     mut set: impl FnMut(&[String], &str),
 ) -> Option<Given> {
-    let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
-    let new_name = match (passed.taken_back(name), first_extension(chosen)) {
-        (Some(stem), Some(first)) => format!("{stem}.{first}"),
-        _ => renamed(name, chosen, filters),
-    };
+    let new_name = chosen_name(name, filters, entries, selected, passed)?;
     let listed = extension(name).filter(|ext| filters.iter().any(|f| lists(f, ext)));
     let another_type = listed.zip(extension(&new_name)).is_some_and(|(old, new)| !(passed.share_a_type)(&old, &new));
     let passing = (new_name != name && !another_type).then(|| Path::new(&new_name).with_extension(PASSING).to_string_lossy().into_owned());

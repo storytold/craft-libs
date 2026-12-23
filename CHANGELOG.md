@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
+
+- `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
+  BSDs. Elsewhere, and in the in-app chooser after a dialog that did open, it is the new text
+  `fileService.unavailableNoInstall`.
+- The in-app chooser that replaces a refused Save panel starts with the name, the folder and the file type the user gave
+  that panel. It started with the request's own before.
+- A Save in the in-app chooser starts on the file type of the suggested name, as in a system panel, instead of the first.
+- The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`, so saving over it asks to replace it.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It

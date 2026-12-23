@@ -276,11 +276,15 @@ pub(crate) struct DialogAnswer {
     pub(crate) answer: Answer,
     /// The name an unchanged portal stem takes under the picked-type policy.
     pub(crate) settled_portal_path: Option<PathBuf>,
+    /// The path and the file type (an index into the filters) the user gave a Save panel that opened and then answered
+    /// [`Answer::Unavailable`], for the in-app chooser to start from. The type is the one the panel started on when it
+    /// did not tell the one picked.
+    pub(crate) given: Option<(PathBuf, Option<usize>)>,
 }
 
 impl From<Answer> for DialogAnswer {
     fn from(answer: Answer) -> Self {
-        Self { answer, settled_portal_path: None }
+        Self { answer, settled_portal_path: None, given: None }
     }
 }
 

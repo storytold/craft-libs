@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use self::accept::{Accept, accept, needs_home, typed_path};
 use super::UnavailableWords;
 use crate::Answer;
+use crate::service::{ends_with_extension, suggested_type};
 
 /// At most this many entries of a folder are read, so a huge folder cannot stall the listing job.
 // ui-egui: crates/ui-egui/src/file_browser.rs:22 (`MAX_SCANNED`).
@@ -187,6 +188,8 @@ struct Seen {
 pub struct FileChooser {
     request: PickRequest,
     cause: Option<String>,
+    /// Whether the native dialog opened before it gave `cause`: installing one would not help then.
+    dialog_opened: bool,
     folders: FolderCache,
     /// The shown folder; `None` until the home folder is known.
     folder: Option<PathBuf>,
@@ -214,20 +217,24 @@ pub struct FileChooser {
 
 impl FileChooser {
     /// A chooser for `request`. `cause` is the text of the `Picked::Unavailable` that opened it;
-    /// `folders` is the caller's folder source.
+    /// `folders` is the caller's folder source. A Save starts on the file type whose extension its suggested name has,
+    /// as a native panel does, else on the first.
     pub fn new(request: PickRequest, cause: Option<String>, folders: FolderCache) -> Self {
         // PLAN(platform-w4): start folder resolved in pump_with
         let folder = request.directory.clone();
         let name = if request.kind == PickKind::Save { request.file_name.clone().unwrap_or_default() } else { String::new() };
         let location = folder.as_deref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        // The name is empty except for a Save, and no type lists an empty name.
+        let filter = suggested_type(request.filters.iter().map(|filter| filter.extensions.as_slice()), &name).unwrap_or(0);
         Self {
             request,
             cause,
+            dialog_opened: false,
             folders,
             folder,
             location,
             name,
-            filter: 0,
+            filter,
             selection: Selection::default(),
             chosen: None,
             pending: None,
@@ -236,6 +243,21 @@ impl FileChooser {
             asks: 0,
             child: None,
         }
+    }
+
+    /// Starts on `file_type`, an index into the request's filters, when it names one of them.
+    pub(crate) fn file_type(mut self, file_type: Option<usize>) -> Self {
+        if let Some(at) = file_type.filter(|&at| at < self.request.filters.len()) {
+            self.filter = at;
+        }
+        self
+    }
+
+    /// Says whether the native dialog opened before it could not be used, so the cause comes without the packages to
+    /// install.
+    pub(crate) fn dialog_opened(mut self, opened: bool) -> Self {
+        self.dialog_opened = opened;
+        self
     }
 
     /// The home folder: `None` until the roots are listed, then the Home root if there is one.
@@ -414,12 +436,13 @@ impl FileChooser {
         let buttons = [FooterButton::new(ok, DialogRole::Accept).stays_open(true), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
 
         let selection_shown = self.selection.clone();
-        let FileChooser { cause, location, name, filter, note, .. } = self;
+        let FileChooser { cause, dialog_opened, location, name, filter, note, .. } = self;
         let entries = &rows;
         let shown = Dialog::new(title).resizable(true).buttons(buttons).show(ui, |ui, _| {
             let mut seen = Seen::default();
             if let Some(cause) = cause.as_deref() {
-                Text::new(unavailable.sentence(cause)).show(ui);
+                let sentence = if *dialog_opened { unavailable.sentence_for(cause, false) } else { unavailable.sentence(cause) };
+                Text::new(sentence).show(ui);
             }
             // Not a `PathField`: its Browse button picks through `host.files()`, which from inside the fallback
             // chooser would open another pick. The folder row is a text field alone, Enter navigating.
@@ -553,8 +576,8 @@ fn shows(kind: PickKind, filter: Option<&FileFilter>, entry: &Entry) -> bool {
         return false;
     }
     let Some(filter) = filter else { return true };
-    let extension = Path::new(&entry.name).extension().and_then(|e| e.to_str());
-    filter.extensions.iter().any(|wanted| wanted == "*" || extension.is_some_and(|ext| ext.eq_ignore_ascii_case(wanted)))
+    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`, so saving over it asks.
+    filter.extensions.iter().any(|wanted| wanted == "*" || ends_with_extension(&entry.name, wanted))
 }
 
 impl StackDialog for FileChooser {

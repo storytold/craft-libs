@@ -224,6 +224,24 @@ fn a_name_the_menu_passed_through_is_refused() {
     assert!(again.passing.is_none() && passed.stopped_half_way(&passing, "art.svgz"));
 }
 
+/// The name a refused Save goes on with is the one the user gave, with the chosen type's extension: never a passing name.
+#[trial]
+fn a_refused_name_becomes_the_one_the_file_was_to_have() {
+    let all = [Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    let (choice, passed) = after(&[("art.svg", 1)]);
+    let passing = choice.passing.expect("a name passed through");
+    for (field, expected) in [
+        ("art.svgz", "art.svgz".to_owned()),
+        (passing.as_str(), "art.svgz".to_owned()),
+        (&format!("{passing}.svgz"), "art.svgz".to_owned()),
+        ("logo", "logo.svgz".to_owned()),
+        (&format!("logo.{PASSING}"), format!("logo.{PASSING}.svgz")),
+    ] {
+        assert_eq!(chosen_name(field, &all, &entries(&all), 1, &passed), Some(expected), "{field}");
+    }
+    assert_eq!(chosen_name("logo", &all, &entries(&all), 2, &passed), None, "a position the menu doesn't have");
+}
+
 /// `/` in the field is `:` on disk, and either name may have its accented letters decomposed.
 #[trial]
 fn a_passing_name_is_refused_in_another_spelling() {

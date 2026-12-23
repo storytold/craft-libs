@@ -32,7 +32,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{Answer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
+use crate::{Answer, DialogAnswer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
 
 const NOT_MAIN: &str = "dialogs show from the main thread only";
 const NOT_RUNNING: &str = "the app isn't running yet, so the dialog can't be shown";
@@ -178,12 +178,20 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         let Some(path) = answered.URL().and_then(|url| url.to_file_path()) else { return reply.send(Answer::Cancelled) };
         let returned = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let field = answered.nameFieldStringValue().to_string();
+        let chosen = usize::try_from(popup.indexOfSelectedItem()).ok();
         if passed.borrow().stopped_half_way(&returned, &field) {
-            return reply.send(Answer::Unavailable("the Save panel did not take the name of the chosen format".into()));
+            // The name the panel should have returned. `/` in the field is `:` on disk.
+            let name =
+                chosen.and_then(|at| format_menu::chosen_name(&field, &filters, &entries, at, &passed.borrow())).filter(|name| !name.is_empty());
+            let filter = chosen.and_then(|at| entries.get(at).copied());
+            return reply.send(DialogAnswer {
+                answer: Answer::Unavailable("the Save panel did not take the name of the chosen format".into()),
+                settled_portal_path: None,
+                given: name.map(|name| (path.with_file_name(name.replace('/', ":")), filter)),
+            });
         }
-        let filter = usize::try_from(popup.indexOfSelectedItem())
-            .ok()
-            .and_then(|at| format_menu::answered_type(&returned, kept.borrow().as_deref(), opened_with.as_deref(), &filters, &entries, at));
+        let filter =
+            chosen.and_then(|at| format_menu::answered_type(&returned, kept.borrow().as_deref(), opened_with.as_deref(), &filters, &entries, at));
         reply.send(Answer::Saved { path, filter });
     });
     panel.beginSheetModalForWindow_completionHandler(&window, &handler);

@@ -25,7 +25,7 @@ fn fields(host: &RefCell<DialogHost>) -> Value {
     host.borrow().open_dialogs().into_iter().find_map(|open| open.fields.filter(|fields| fields.get("listed").is_some())).unwrap_or(Value::Null)
 }
 
-/// `/d` with two folders and three files, one of them named with a leading space, and a home folder with a letter.
+/// `/d` with two folders and four files, one of them named with a leading space, and a home folder with a letter.
 fn tree() -> FakeDirectories {
     FakeDirectories::new()
         .standard_folder(StandardFolder::Home, "/home/u")
@@ -35,6 +35,7 @@ fn tree() -> FakeDirectories {
         .file("/d/drafts/old.docx")
         .file("/d/ report.docx")
         .file("/d/report.docx")
+        .file("/d/backup.tar.gz")
 }
 
 /// A chooser on a dialog host over [`tree`], its jobs run at the start of every frame. Each click's frames run two
@@ -48,11 +49,16 @@ struct Chooser {
 
 impl Chooser {
     fn open(request: PickRequest) -> Self {
+        Self::open_as(request, None, |chooser| chooser)
+    }
+
+    /// A chooser opened for `cause`, set up further by `set`.
+    fn open_as(request: PickRequest, cause: Option<&str>, set: impl FnOnce(FileChooser) -> FileChooser) -> Self {
         let fake = Arc::new(tree());
         let jobs = Arc::new(ManualJobs::new());
         let cache = FolderCache::new(fake.clone(), jobs.clone(), Wake::none());
         let host = Rc::new(RefCell::new(DialogHost::new()));
-        host.borrow_mut().open(FileChooser::new(request, None, cache));
+        host.borrow_mut().open(set(FileChooser::new(request, cause.map(str::to_owned), cache)));
         let twice = Rc::new(Cell::new(false));
         let (shown, rerun) = (host.clone(), twice.clone());
         let mut fixture = Fixture::new(move |ui| {
@@ -128,6 +134,37 @@ fn a_typed_folder_is_entered_and_a_new_name_is_saved_as_typed() {
     assert_eq!(save.answer(), saved("/d/drafts/chapter"), "a new name is saved to as typed");
 }
 
+/// The file type a Save starts on: the one given, else the one of the suggested name, else the first.
+#[trial]
+fn a_save_starts_on_the_type_of_its_name_or_the_one_given() {
+    let request = |name: &str| {
+        let types = PickRequest::save("export").filter("SVG", &["svg"]).filter("SVG Compressed", &["svgz"]).filter("Icon", &["svg"]);
+        types.file_name(name).directory("/d")
+    };
+    // A type the request doesn't have (9) is left out.
+    for (name, given, expected) in [("art.svgz", None, 1), ("art.svg", Some(2), 2), ("art", None, 0), ("art.svgz", Some(9), 1)] {
+        let mut save = Chooser::open_as(request(name), None, |chooser| chooser.file_type(given));
+        save.click("Save");
+        let answer = Answer::Saved { path: Path::new("/d").join(name), filter: Some(expected) };
+        assert_eq!(save.answer(), Some(DialogResult::Ok(answer)), "{name} with {given:?}");
+    }
+}
+
+/// Only a system whose dialogs come from packages is told to install them, and only when no dialog opened.
+#[trial]
+fn the_packages_to_install_are_named_only_where_they_help() {
+    let words = UnavailableWords::default();
+    let names_packages = |sentence: &str| ["xdg-desktop-portal", "libdbus", "zenity"].iter().any(|package| sentence.contains(package));
+    assert_eq!(names_packages(&words.sentence("no window")), cfg!(all(unix, not(target_vendor = "apple"))), "this system's sentence");
+    let opened = words.sentence_for("no window", false);
+    assert!(opened.contains("no window") && !names_packages(&opened), "{opened}");
+
+    for (dialog_opened, sentence) in [(true, opened), (false, words.sentence("no window"))] {
+        let save = Chooser::open_as(PickRequest::save("export").directory("/d"), Some("no window"), |chooser| chooser.dialog_opened(dialog_opened));
+        assert!(save.fixture.by_label(&sentence).is_some(), "`{sentence}` is shown when the dialog opened is {dialog_opened}");
+    }
+}
+
 #[trial]
 fn a_listed_file_is_replaced_only_after_the_question() {
     // A listed file is replaced only after the question, asked once.
@@ -137,6 +174,12 @@ fn a_listed_file_is_replaced_only_after_the_question() {
     assert_eq!(replace.answer(), None, "the chooser asks before replacing");
     replace.click("Replace");
     assert_eq!(replace.answer(), saved("/d/drafts/old.docx"));
+
+    // An extension with a dot in it is matched whole, so the file is listed under its type.
+    let request = PickRequest::save("backup").filter("Zip", &["zip"]).filter("Tarball", &["tar.gz"]).file_name("backup.tar.gz").directory("/d");
+    let mut compound = Chooser::open(request);
+    compound.click("Save");
+    assert_eq!(compound.answer(), None, "the chooser asks before replacing the archive");
 }
 
 #[trial]
