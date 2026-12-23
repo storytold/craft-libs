@@ -1,6 +1,6 @@
-//! The command table: command and shortcut columns, and a Hold column while hold shortcuts are on, over the lines
-//! `rows` builds, group headers that open and close, and rows whose chips, add buttons and restore button are
-//! children of the row.
+//! The command table: command and shortcut columns, a Menu column with `Options::sortable_columns`, and a Hold column
+//! while hold shortcuts are on, over the lines `rows` builds, group headers that open and close, and rows whose chips,
+//! add buttons and restore button are children of the row.
 //!
 //! A group header is a section row of the collection, which takes its press, keys and AccessKit node; the table paints
 //! its look, a heading row with the disclosure triangle, over the row.
@@ -14,9 +14,9 @@ use craft_keymap::chord::Chord;
 use craft_keymap::keymap::Binding;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnSpec, Common, Component, ContainerProps, Cx,
-    Focus as _, ItemOutput, MeasureCx, Meta as _, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState, SelectMode,
-    ShowCollection as _, Sizing, Styled as _, clicked,
+    Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnSort, ColumnSpec, Common, Component,
+    ContainerProps, Cx, Focus as _, ItemOutput, MeasureCx, Meta as _, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState,
+    SelectMode, ShowCollection as _, Sizing, Styled as _, clicked,
 };
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::display::{Elide, Icon, Kbd, Shade, Text};
@@ -30,11 +30,14 @@ use egui::{Pos2, Rect, Response, Ui, Vec2};
 use craft_ui::runtime::pointer::RecordedClick;
 
 use crate::shortcuts::recorder::{ChordRecorder, RecorderOutput};
-use crate::shortcuts::rows::{self, AreaId, Chip, FixedLine, Line, Row};
+use crate::shortcuts::rows::{self, AreaId, Chip, FixedLine, Line, PATH_SEPARATOR, Row, RowSort, SortBy};
 use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::{area_key, recording_text};
 
 const COMMAND: ColumnKey = ColumnKey::new("command");
+const MENU: ColumnKey = ColumnKey::new("menu");
+/// The most of the table the Menu column takes; it is as wide as its longest menu path.
+const MENU_MOST: f32 = 0.3;
 const SHORTCUT: ColumnKey = ColumnKey::new("shortcut");
 const HOLD: ColumnKey = ColumnKey::new("hold");
 /// The most of the table the shortcut column takes; it is as wide as its widest row of chips with the add and restore
@@ -53,7 +56,6 @@ enum CellKind {
     Hold,
     Clicks,
 }
-const PATH_SEPARATOR: &str = " \u{203a} ";
 /// The look of a group header, over its section row; the index is the header's line.
 const HEADER: PartKey = PartKey::new("group_header");
 /// The disclosure triangle in a group header's disclosure column; the index is the header's line.
@@ -506,6 +508,20 @@ fn unparsed_note(text: &str, name: String) -> Text {
     Text::new(text.to_owned()).shade(Shade::Faint).elide(Elide::End).label(name)
 }
 
+/// A line's text in the Menu column; `None` without the column, and on a line below its command's own.
+fn menu_of(line: &Line) -> Option<&str> {
+    match line {
+        Line::Row(row) if !row.continued() => row.menu.as_deref(),
+        Line::Fixed(fixed) => fixed.menu.as_deref(),
+        _ => None,
+    }
+}
+
+/// The Menu column's text, dimmed as the path before a command's name is without the column.
+fn menu_note(menu: &str) -> Text {
+    Text::new(menu.to_owned()).shade(Shade::Muted).elide(Elide::End)
+}
+
 /// The part of `row` that starts `at` from its leading edge and runs `length`, over the row's full height.
 fn band(flow: &Flow, row: Rect, at: f32, length: f32) -> Rect {
     let span = flow.span(at, length);
@@ -534,6 +550,10 @@ impl Component for CommandRow<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.widths.clear();
         let (gap, height) = (cx.style.gap, cx.style.height);
+        if let Some(menu) = menu_of(self.line) {
+            let width = cx.child("menu", &mut menu_note(menu), Proposal::Ideal).x;
+            cx.cell_width(&MENU, width + 2.0 * cx.style.pad);
+        }
         match self.line {
             Line::Row(line) => {
                 let mut cell = self.measure_chips(cx, line, CellKind::Keys);
@@ -577,6 +597,9 @@ impl Component for CommandRow<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rtl = cx.env.direction().is_rtl();
         let command = Flow::new(self.cell(COMMAND), rtl).inset(Insets::horizontal(cx.style.pad));
+        if let Some(menu) = menu_of(self.line) {
+            ui.child("menu", Flow::new(self.cell(MENU), rtl).inset(Insets::horizontal(cx.style.pad)), menu_note(menu));
+        }
         match self.line {
             Line::Row(line) => {
                 // In a tree the command sits past its menu's disclosure column, one step per level; a later
@@ -904,6 +927,13 @@ pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state
         ColumnSpec::new(COMMAND, command_heading(env, state), ColumnWidth::fill(1.0)),
         ColumnSpec::new(SHORTCUT, words.shortcut.clone(), ColumnWidth::Content).at_most(SHORTCUT_MOST),
     ];
+    let sorts = env.options.sorts_columns();
+    if sorts {
+        // The Menu column stays while the rows are grouped: a header that left the table when pressed would take key
+        // focus with it.
+        columns.insert(1, ColumnSpec::new(MENU, words.menu_column.clone(), ColumnWidth::Content).at_most(MENU_MOST));
+        columns = columns.into_iter().map(ColumnSpec::sortable).collect();
+    }
     if holds {
         columns.push(ColumnSpec::new(HOLD, words.hold_column.clone(), ColumnWidth::Content).at_most(HOLD_MOST));
     }
@@ -927,6 +957,9 @@ pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state
     if let Some(at) = reveal {
         table = table.reveal(at);
     }
+    if sorts {
+        table.items = table.items.sort(state.sort.map(column_sort));
+    }
     // The rows a header opens or closes move the lines after it and start the lead over: it stays on the header.
     let toggled = state.toggled.take().and_then(|key| built.lines.iter().position(|line| matches!(line, Line::Header { key: k, .. } if *k == key)));
     if toggled.is_some() {
@@ -942,6 +975,20 @@ fn command_heading(env: &Env<'_>, state: &DialogState) -> Label {
         Some(heading) => Label::from(env.text.segment(heading).into_owned()),
         None => env.text.words().command.clone(),
     }
+}
+
+/// The sorted column and its direction for the table's header. The menus' order has none: its headings show it.
+fn column_sort(sort: RowSort) -> ColumnSort {
+    let key = match sort.by {
+        SortBy::Command => COMMAND,
+        SortBy::Shortcut => SHORTCUT,
+    };
+    ColumnSort::new(key, sort.descending)
+}
+
+/// The order a press on the header of column `key` asks for: the menus' for the Menu column, whichever way.
+fn sort_of(key: &ColumnKey, descending: bool) -> Option<RowSort> {
+    [(COMMAND, SortBy::Command), (SHORTCUT, SortBy::Shortcut)].into_iter().find(|(column, _)| column == key).map(|(_, by)| RowSort { by, descending })
 }
 
 /// Applies what the table reported, in the order it happened.
@@ -976,6 +1023,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                     state.toggle_group(key, *starts_closed);
                 }
             }
+            CollectionEvent::Column(ColumnEvent::Sort { key, descending, .. }) => state.set_sort(sort_of(&key, descending)),
             CollectionEvent::Delete(keys) if env.options.editable => {
                 for key in keys {
                     let Some(Line::Row(row)) = lines.get(key) else { continue };

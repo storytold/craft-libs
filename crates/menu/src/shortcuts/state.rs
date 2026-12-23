@@ -15,7 +15,7 @@ use craft_ui::runtime::pointer::RecordedClick;
 use super::keyboard::KeyboardState;
 use super::page::{BindingEdit, ShortcutEdit};
 use super::pages::TabSet;
-use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
+use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, RowSort, SortBy, View};
 use super::words::{Say, around_chord};
 use super::{CellEdit, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
 
@@ -361,12 +361,18 @@ pub struct DialogState {
     pub(crate) selected: Option<CommandRef>,
     /// Scroll the selected row into view on the next frame.
     pub(crate) reveal: bool,
+    /// A new order of the rows, or an edit under one, moved the selected row: the frame after this one reveals it.
+    pub(crate) follow: bool,
     pub(crate) areas: Vec<AreaEntry>,
     pub(crate) area: AreaId,
     pub(crate) filter: Filter,
     pub(crate) query: String,
     /// Match Case is ticked ([`Options::match_case`]).
     pub(crate) match_case: bool,
+    /// The order a column header gave the rows ([`Options::sortable_columns`]); `None` is the menus' order.
+    pub(crate) sort: Option<RowSort>,
+    /// Whether the column headers sort the rows ([`Options::sorts_columns`]), as of the last frame.
+    pub(crate) sorts: bool,
     /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
     pub(crate) query_by_key: bool,
     pub(crate) collapsed: BTreeSet<String>,
@@ -441,11 +447,14 @@ impl DialogState {
             recorder: Recorder::new(),
             selected: None,
             reveal: false,
+            follow: false,
             areas: Vec::new(),
             area: AreaId::All,
             filter: Filter::All,
             query: String::new(),
             match_case: false,
+            sort: None,
+            sorts: false,
             query_by_key: false,
             collapsed: BTreeSet::new(),
             tree_open: BTreeSet::new(),
@@ -495,6 +504,7 @@ impl DialogState {
 
     /// Reports `to` for `command` in report mode.
     fn report_edit(&mut self, command: &CommandRef, to: BindingEdit) {
+        self.follow_edit();
         self.reported.push(ShortcutEdit { command: command.clone(), to });
     }
 
@@ -517,10 +527,12 @@ impl DialogState {
         self.phase != Phase::New
     }
 
-    /// Records the active set's name and whether the hold setting is shown, for [`DialogState::snapshot`].
+    /// Records the active set's name, whether the hold setting is shown and whether the columns sort, for
+    /// [`DialogState::snapshot`].
     pub(crate) fn sync_set(&mut self, env: &Env) {
         self.set = env.sets.as_ref().map(|(p, b)| p.active_name(b).to_string());
         self.holds_shown = env.holds.is_some();
+        self.sorts = env.options.sorts_columns();
     }
 
     /// Shows an app tab (`None`: Keyboard Shortcuts); a chord being recorded is dropped.
@@ -624,6 +636,7 @@ impl DialogState {
             filter: self.filter,
             collapsed: &self.collapsed,
             opened: &self.tree_open,
+            sort: self.sort.filter(|_| env.options.sorts_columns()),
         };
         self.rows.get(env.keymap, env.options, env.text, &view)
     }
@@ -658,6 +671,26 @@ impl DialogState {
 
     pub(crate) fn set_match_case(&mut self, on: bool) {
         self.match_case = on;
+    }
+
+    /// Orders the rows by a column, or by menu with `None`. The selected row stays in view.
+    pub(crate) fn set_sort(&mut self, sort: Option<RowSort>) {
+        if self.sort != sort {
+            self.sort = sort;
+            self.follow = true;
+        }
+    }
+
+    /// An edit moves its row while the rows are sorted by shortcut: the selected row stays in view.
+    fn follow_edit(&mut self) {
+        self.follow |= self.sort.is_some_and(|sort| sort.by == SortBy::Shortcut);
+    }
+
+    /// Ends the frame's request to scroll to the selected row, and makes the next frame's when the row moved in this
+    /// one: whether there is one.
+    pub(crate) fn next_reveal(&mut self) -> bool {
+        self.reveal = std::mem::take(&mut self.follow);
+        self.reveal
     }
 
     /// Opens or closes a group header by its key: one that starts closed (a tree's menu while no search is typed) in
@@ -1350,6 +1383,7 @@ impl DialogState {
     /// After any edit: drop the conflict bar, refresh the field's holders, report Changed.
     fn edited(&mut self, env: &Env) {
         self.changed = true;
+        self.follow_edit();
         // Another edit puts a cell with a pending chord back to its key.
         self.pending = None;
         self.last_change = Some(Toggle::Undo);

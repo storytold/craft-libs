@@ -1,10 +1,11 @@
 //! The table's model: areas (Show), filters, search, group headers, sorting and the cached list of
 //! lines the table draws.
 
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use craft_i18n::Folder;
-use craft_keymap::chord::{Platform, Trigger};
+use craft_i18n::{Collator, Folder};
+use craft_keymap::chord::{Button, Key as KeyName, Mods, Platform, PressKind, Trigger};
 use craft_keymap::command::CommandRef;
 use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
@@ -80,6 +81,41 @@ impl Filter {
     }
 }
 
+/// The column the rows are sorted by, with [`Options::sortable_columns`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SortBy {
+    Command,
+    Shortcut,
+}
+
+/// The order a column header gave the rows: one flat list with no group headers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowSort {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+impl RowSort {
+    /// Every order with its name in the dialog's `sort` field; the menus' order, which is no sort, is "menu".
+    const NAMES: [(Option<RowSort>, &'static str); 5] = [
+        (None, "menu"),
+        (Some(RowSort { by: SortBy::Command, descending: false }), "command"),
+        (Some(RowSort { by: SortBy::Command, descending: true }), "commandDescending"),
+        (Some(RowSort { by: SortBy::Shortcut, descending: false }), "shortcut"),
+        (Some(RowSort { by: SortBy::Shortcut, descending: true }), "shortcutDescending"),
+    ];
+
+    /// The name of `sort` in the dialog's `sort` field.
+    pub(crate) fn name(sort: Option<RowSort>) -> &'static str {
+        Self::NAMES.iter().find(|(named, _)| *named == sort).map_or("menu", |(_, name)| name)
+    }
+
+    /// The order `name` stands for in the dialog's `sort` field; `None` for a name it does not know.
+    pub(crate) fn named(name: &str) -> Option<Option<RowSort>> {
+        Self::NAMES.iter().find(|(_, named)| *named == name).map(|(sort, _)| *sort)
+    }
+}
+
 /// A binding as a row shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Chip {
@@ -105,6 +141,9 @@ pub(crate) struct Row {
     pub order: Option<usize>,
     /// Translated path parts between the group header and the label, shown dim before it.
     pub prefix: Vec<String>,
+    /// The Menu column's text ([`Options::sortable_columns`]): the menus over the command, which `prefix` then leaves
+    /// out, else the group it is listed under. `None` without the column.
+    pub menu: Option<String>,
     /// The shortcut column's bindings: single and double presses.
     pub chips: Vec<Chip>,
     /// The Hold column's bindings; empty while the keymap leaves holds out.
@@ -152,6 +191,8 @@ impl Row {
 pub(crate) struct FixedLine {
     pub label: String,
     pub keys: String,
+    /// The Menu column's text ([`Options::sortable_columns`]): the row's group. `None` without the column.
+    pub menu: Option<String>,
     /// The label of a catalog command now bound to the row's chord: drawn struck through.
     pub now_used_by: Option<String>,
 }
@@ -212,6 +253,8 @@ pub(crate) struct View<'a> {
     pub collapsed: &'a BTreeSet<String>,
     /// The menus of a tree ([`Area::tree`]) opened while no search is typed; they start closed.
     pub opened: &'a BTreeSet<String>,
+    /// The order a column header gave the rows; `None` lists them by menu, or as the area orders them.
+    pub sort: Option<RowSort>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +274,9 @@ struct Key {
     presentation: Vec<Presentation>,
     /// The dialog's layout: a tree and the shortcut lines are the table's only.
     layout: Layout,
+    sort: Option<RowSort>,
+    /// The table has the Menu column ([`Options::sorts_columns`]).
+    menus: bool,
 }
 
 /// How an area lists its rows, for [`Key::presentation`]: function addresses tell one order or rank function from
@@ -285,6 +331,8 @@ impl RowCache {
                 && k.holds == keymap.holds()
                 && k.presentation == presentation(options)
                 && k.layout == options.layout
+                && k.sort == view.sort
+                && k.menus == options.sorts_columns()
         });
         if !fresh {
             let revision = self.built.revision.wrapping_add(1);
@@ -303,6 +351,8 @@ impl RowCache {
                 holds: keymap.holds(),
                 presentation: presentation(options),
                 layout: options.layout,
+                sort: view.sort,
+                menus: options.sorts_columns(),
             });
         }
         &self.built
@@ -459,6 +509,73 @@ pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say, s
     }
 }
 
+/// Between the parts of a menu path, where a row names it.
+pub(crate) const PATH_SEPARATOR: &str = " \u{203a} ";
+
+/// The Menu column's text for `b`: the menus over it, from the top; for a command in no menu the group `area` lists it
+/// under, else the one All Commands does (Tools, its panel, Other).
+fn menu_of(area: &AreaId, b: &CommandDef, text: &Say, scopes: &craft_keymap::Scopes) -> String {
+    let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
+    match path.split_last() {
+        Some((_, menus)) if !menus.is_empty() => menus.iter().map(|menu| text.segment(menu)).collect::<Vec<_>>().join(PATH_SEPARATOR),
+        _ => group(area, b, false, text, scopes).1.or_else(|| group(&AreaId::All, b, false, text, scopes).1).unwrap_or_default(),
+    }
+}
+
+/// Where a shortcut stands in the shortcut column's order: by its key, so the shortcuts of one key come together, then
+/// the ones with fewer modifiers first. Mouse shortcuts come after the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Key(KeyName, usize, Reverse<Mods>, PressKind),
+    Click(Button, Option<KeyName>, usize, Reverse<Mods>),
+}
+
+impl Place {
+    fn of(trigger: Trigger, platform: Platform) -> Place {
+        let held = |mods: Mods| [mods.cmd, mods.ctrl, mods.alt, mods.shift].into_iter().filter(|held| *held).count();
+        match trigger.effective(platform) {
+            Trigger::Keys { chord, press } => Place::Key(chord.key, held(chord.mods), Reverse(chord.mods), press),
+            Trigger::Click(click) => Place::Click(click.button, click.key, held(click.mods), Reverse(click.mods)),
+        }
+    }
+}
+
+/// `order`, turned round when the rows sort descending.
+fn turned(order: Ordering, sort: RowSort) -> Ordering {
+    if sort.descending { order.reverse() } else { order }
+}
+
+/// Sorts `rows` by the column `sort` names. By shortcut a row stands where its first shortcut does, and the rows with
+/// no shortcut come last in both directions, by name.
+fn sort_rows(rows: &mut [Row], sort: RowSort, platform: Platform, names: &Collator) {
+    let by_name = |a: &Row, b: &Row| names.compare(&a.label, &b.label).then(a.index.cmp(&b.index));
+    let place = |row: &Row| row.chips.first().map(|chip| Place::of(chip.binding.trigger, platform));
+    rows.sort_by(|a, b| match sort.by {
+        SortBy::Command => turned(by_name(a, b), sort),
+        SortBy::Shortcut => match (place(a), place(b)) {
+            (Some(a_at), Some(b_at)) => turned(a_at.cmp(&b_at), sort).then_with(|| by_name(a, b)),
+            (a_at, b_at) => a_at.is_none().cmp(&b_at.is_none()).then_with(|| by_name(a, b)),
+        },
+    });
+}
+
+/// Sorts the Fixed Keys rows, each with its chord if it has one, by the column `sort` names: by shortcut the rows with a
+/// chord as [`sort_rows`] orders commands, then the ones whose keys are only a text (a wheel, a range of digits), by it.
+fn sort_fixed(rows: &mut [(Option<Trigger>, FixedLine)], sort: RowSort, platform: Platform, names: &Collator) {
+    let place = |chord: Option<Trigger>| chord.map(|chord| Place::of(chord, platform));
+    rows.sort_by(|(a_chord, a), (b_chord, b)| {
+        let by_name = || names.compare(&a.label, &b.label);
+        match sort.by {
+            SortBy::Command => turned(by_name(), sort),
+            SortBy::Shortcut => match (place(*a_chord), place(*b_chord)) {
+                (Some(a_at), Some(b_at)) => turned(a_at.cmp(&b_at), sort).then_with(by_name),
+                (None, None) => turned(names.compare(&a.keys, &b.keys), sort).then_with(by_name),
+                (a_at, b_at) => a_at.is_none().cmp(&b_at.is_none()),
+            },
+        }
+    });
+}
+
 /// What a query asks for: the text folded by the env's `Folder`, and the trigger it spells, if any. With Match
 /// Case, the text as typed, which only names match.
 struct Query {
@@ -572,6 +689,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     // per command, with no header to open.
     let own = app_area(options, view.area).filter(|_| options.layout == Layout::Table);
     let key_rows = own.is_some_and(|area| area.key_rows);
+    let menus = options.sorts_columns();
+    // Sorted by a column header, the rows are one list, whatever groups, tree or order the area gives them.
+    let mut flat: Vec<Row> = Vec::new();
     // An entry listed as a tree gathers its rows with their menus and its rank first, and places them once sorted.
     let mut tree_rows: Option<Vec<(usize, Vec<String>, Row)>> = own.is_some_and(|area| area.tree).then(Vec::new);
     let submenus = match view.area {
@@ -604,7 +724,12 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             header = None;
         }
         let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
-        let prefix = path.get(depth..path.len().saturating_sub(1)).unwrap_or_default().iter().map(|s| text.segment(s).into_owned()).collect();
+        let menu = menus.then(|| menu_of(view.area, b, text, keymap.scopes()));
+        let prefix = if menus {
+            Vec::new()
+        } else {
+            path.get(depth..path.len().saturating_sub(1)).unwrap_or_default().iter().map(|s| text.segment(s).into_owned()).collect()
+        };
         let defaults = &b.defaults;
         let chip = |x: &Binding| {
             let mut t = text.trigger(&x.trigger, platform);
@@ -636,6 +761,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             icon: if show_icons { b.icon.as_deref().map(str::to_owned) } else { None },
             order,
             prefix,
+            menu,
             chips,
             hold_chips,
             click_chips,
@@ -647,6 +773,10 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             depth: 0,
             shown: None,
         };
+        if view.sort.is_some() {
+            flat.push(row);
+            continue;
+        }
         if let Some(tree_rows) = tree_rows.as_mut() {
             let rank = own.and_then(|area| area.tree_rank).map_or(0, |rank| rank(b));
             let menus = path.get(..path.len().saturating_sub(1)).unwrap_or_default().to_vec();
@@ -658,6 +788,14 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             Some((_, _, rows)) => rows.push(row),
             None => groups.push((rank, header, vec![row])),
         }
+    }
+    if let Some(sort) = view.sort {
+        sort_rows(&mut flat, sort, platform, text.collator());
+        built.matches = flat.len();
+        for row in flat {
+            push_row(&mut built.lines, row, key_rows);
+        }
+        return built;
     }
     if let Some(mut tree_rows) = tree_rows {
         // A stable sort: commands of one rank keep catalog order.
@@ -797,6 +935,8 @@ fn build_fixed(keymap: &Keymap, options: &Options, text: &Say, view: &View, quer
         return;
     }
     let platform = keymap.platform();
+    let menus = options.sorts_columns();
+    let mut flat: Vec<(Option<Trigger>, FixedLine)> = Vec::new();
     let mut groups: Vec<(&str, Vec<FixedLine>)> = Vec::new();
     for f in &options.fixed {
         if !query.is_empty()
@@ -813,11 +953,21 @@ fn build_fixed(keymap: &Keymap, options: &Options, text: &Say, view: &View, quer
             let c = c.effective(platform);
             keymap.catalog().iter().find(|b| keymap.bindings(&b.command).iter().any(|x| x.trigger.effective(platform) == c)).map(|b| text.command(b))
         });
-        let line = FixedLine { label: f.label.clone(), keys: f.keys.clone(), now_used_by };
+        let line = FixedLine { label: f.label.clone(), keys: f.keys.clone(), menu: menus.then(|| f.group.clone()), now_used_by };
+        if view.sort.is_some() {
+            flat.push((f.chord, line));
+            continue;
+        }
         match groups.iter_mut().find(|(g, _)| *g == f.group) {
             Some((_, lines)) => lines.push(line),
             None => groups.push((&f.group, vec![line])),
         }
+    }
+    if let Some(sort) = view.sort {
+        sort_fixed(&mut flat, sort, platform, text.collator());
+        built.matches = flat.len();
+        built.lines.extend(flat.into_iter().map(|(_, line)| Line::Fixed(line)));
+        return;
     }
     for (name, lines) in groups {
         built.matches += lines.len();

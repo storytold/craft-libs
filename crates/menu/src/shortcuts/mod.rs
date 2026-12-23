@@ -76,8 +76,9 @@
 //! rule for which keys a command may get, a `visible` rule for which catalog entries the table
 //! lists (hidden entries keep their keys and still count in conflicts), and whether the footer
 //! offers Undo and Redo over the dialog's history or one button that steps the last change
-//! ([`UndoButtons`]), and whether a chord pressed into a row's shortcut cell is committed at once
-//! or waits there for Accept ([`CellEdit`]).
+//! ([`UndoButtons`]), whether a chord pressed into a row's shortcut cell is committed at once
+//! or waits there for Accept ([`CellEdit`]), and whether the column headers sort the rows
+//! ([`Options::sortable_columns`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -506,6 +507,12 @@ pub struct Options {
     pub enter_is_ok: bool,
     /// false: rows sort by translated label instead of catalog order.
     pub sort_by_label: bool,
+    /// false: the rows stand by menu, or in their area's own order. true, with [`Layout::Table`]: the column headers
+    /// sort them. By Command or Shortcut the table is one list without menu headings, and pressing the header again
+    /// turns it round; a command stands at its first shortcut, and commands without one come last. A Menu column says
+    /// where each command is, in place of the path before its name, and its header brings back the order the option
+    /// off gives.
+    pub sortable_columns: bool,
     /// false: Show as tabs instead of a dropdown.
     pub area_tabs: bool,
     /// The label of the Show dropdown, or of the tab strip of [`area_tabs`](Self::area_tabs), already translated.
@@ -600,6 +607,7 @@ impl Default for Options {
             backspace_clears: false,
             enter_is_ok: false,
             sort_by_label: false,
+            sortable_columns: false,
             area_tabs: false,
             area_label: None,
             areas: Vec::new(),
@@ -637,6 +645,11 @@ impl Options {
     /// own limit.
     pub(crate) fn binding_cap(&self) -> usize {
         self.bindings_per_command.min(craft_keymap::keymap::MAX_BINDINGS)
+    }
+
+    /// The table's column headers sort its rows: [`Options::sortable_columns`], in the layout with a table.
+    pub(crate) fn sorts_columns(&self) -> bool {
+        self.sortable_columns && self.layout == Layout::Table
     }
 
     /// `self` with `f` applied, for options built in one expression:
@@ -734,6 +747,8 @@ impl<'a> ShortcutsDialog<'a> {
     }
 
     /// Sets a dialog field for automation, as the user editing `search`, `area`, `command` or `pressed` would.
+    /// `sort` orders the rows as the column headers do with [`Options::sortable_columns`], and takes the names
+    /// [`DialogSnapshot::sort`] reports; without the option it is refused.
     /// `assign` true presses Assign.
     /// `remove` takes one of the selected command's keys as reported by [`DialogSnapshot::keys`]. `replace` takes
     /// an object with `old` in the same form and `new` as [`Trigger`] text. It preserves the old scope and keeps
@@ -759,6 +774,12 @@ impl<'a> ShortcutsDialog<'a> {
                     let key = value.as_str().ok_or_else(rejects)?;
                     let area = state.areas.iter().find(|area| view::area_key(&area.id) == key).map(|area| area.id.clone()).ok_or_else(rejects)?;
                     state.set_area(area);
+                }
+                "sort" => {
+                    if !env.options.sorts_columns() {
+                        return Err(inactive());
+                    }
+                    state.set_sort(value.as_str().and_then(rows::RowSort::named).ok_or_else(rejects)?);
                 }
                 "command" => {
                     let command = value.as_str().and_then(CommandRef::parse_key).filter(|command| env.keymap.bindable(command).is_some());

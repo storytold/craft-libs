@@ -63,9 +63,10 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     // The dialog's body itself gives a filling child all the room left below it.
     let lists = env.options.layout == Layout::CommandLists;
     Stack::new().fill().show(ui, |ui, cx| column(ui, cx, now, env, state));
-    if !lists {
-        // The request outlives every run of the table's body in this frame; the frame's last line spends it.
-        state.reveal = false;
+    // The request outlives every run of the table's body in this frame; the frame's last line spends it. A run that only
+    // measures the dialog scrolls nothing, so it leaves the request to the run that shows it.
+    if !lists && !ui.is_sizing_pass() && state.next_reveal() {
+        cx.wake_at(now);
     }
 }
 

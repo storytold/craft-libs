@@ -177,3 +177,16 @@ fn a_recorded_chord_is_reported_once_and_runs_no_command() {
     assert_eq!(rig.edits().len(), 1, "ending the recording reports nothing");
     assert_eq!(rig.overrides(), overrides);
 }
+
+/// The page's headers sort its table as the dialog's do ([`Options::sortable_columns`]), and a sort is no edit.
+#[trial]
+fn the_pages_headers_sort_its_table() {
+    let mut rig = PageRig::new(fixture::keymap(Platform::Windows));
+    rig.shared.borrow_mut().options.sortable_columns = true;
+    rig.fixture.settle();
+    let top = |rig: &PageRig, name: &str| rig.fixture.by_label(name).expect("a row").rect.top();
+    assert!(top(&rig, "Save") < top(&rig, "Bold"), "by menu");
+    rig.click("Command");
+    assert!(top(&rig, "Bold") < top(&rig, "Save"), "by name");
+    assert!(rig.shared.borrow().passes.iter().all(|(_, edits)| edits.is_empty()));
+}

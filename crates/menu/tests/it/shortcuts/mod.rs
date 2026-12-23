@@ -12,6 +12,7 @@ pub(crate) mod recorder;
 pub(crate) mod review;
 pub(crate) mod rows;
 pub(crate) mod sets;
+pub(crate) mod sort;
 pub(crate) mod tabs;
 pub(crate) mod tool_presentation;
 pub(crate) mod tree;

@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: the Keyboard Shortcuts table can be sorted by its column headers
+
+- New `shortcuts::Options::sortable_columns`, off by default; without it the table keeps its order. With it, in
+  `Layout::Table` and on `ShortcutsPage`, a press or Enter on the Command or Shortcut header lists the rows as one list
+  without menu headings, and a second one turns the list round. By shortcut, the commands on one key stand together,
+  fewer modifiers first, and commands without a shortcut come last in both directions.
+- A Menu column says where each command is, in place of the dimmed path before its name. Its header brings back the
+  grouped list, the tree or the area's own order.
+- The selected command stays in view when its row moves. Search, Show and Filter keep the order.
+- With the option or without it, a request to show the selected row is no longer lost in a frame that also measures the
+  dialog.
+- For automation, the `sort` field of `ShortcutsDialog::set_json_field` sets the order and `DialogSnapshot::sort` reads
+  it: `menu`, `command`, `commandDescending`, `shortcut` or `shortcutDescending`.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
