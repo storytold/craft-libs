@@ -203,6 +203,46 @@ fn dock_panel_returns_a_floated_panel_to_its_own_split() {
     assert!(workspace.layout().floating.is_empty(), "its window closes");
 }
 
+/// A busy host can deliver the last pointer movements and button-up together. The split ends
+/// where the button went up, even if the pointer already travelled on to another part.
+#[trial]
+fn a_split_drag_uses_the_release_position_when_the_last_moves_share_its_frame() {
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::testing::pointer;
+
+    for (axis, direction, delta) in
+        [(Axis::Y, Direction::Ltr, vec2(0.0, 84.0)), (Axis::X, Direction::Ltr, vec2(84.0, 0.0)), (Axis::X, Direction::Rtl, vec2(-84.0, 0.0))]
+    {
+        let size = Rc::new(Cell::new(SplitSize::Ratio(0.5)));
+        let mut fixture = Fixture::new({
+            let size = size.clone();
+            move |ui| {
+                let limits = |_: &usize| SizeLimits::default();
+                let pair = SplitArea::pair("Pair", axis, (0, 1), size.get(), FrameRules::new(&limits), 0).show(ui, |_, _| ());
+                for event in pair.output.pair_size() {
+                    if let Some(next) = event.value() {
+                        size.set(*next);
+                    }
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 500.0)).direction(direction).settle();
+        let handle = |f: &Fixture| f.by_role(Role::SPLITTER).first().expect("the pair has a divider").center();
+        let from = handle(&fixture);
+        let start = size.get();
+        fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]).release_at(from + delta.normalized()).settle();
+        assert_eq!(size.get(), start, "a click within slop cannot resize the panes");
+        fixture.advance(1.0).frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+        let middle = from + delta * 0.5;
+        fixture.frame(vec![pointer::moved(middle)]).settle();
+        assert!(handle(&fixture).distance(middle) <= 1.0, "a drag is in progress");
+        let to = from + delta;
+        fixture.frame(vec![pointer::moved(from + delta * 0.75), pointer::moved(to), pointer::release(to), pointer::moved(to + delta)]).settle();
+        let landed = handle(&fixture);
+        assert!(landed.distance(to) <= 1.0, "{axis:?}: expected the release {to:?}, got {landed:?}");
+    }
+}
+
 /// A pair sized in points: a drag past a pane's limit stops at it, keeps the unit, and a double click on the divider
 /// asks for a reset without moving it.
 #[trial]

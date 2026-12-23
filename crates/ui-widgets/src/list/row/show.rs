@@ -6,7 +6,7 @@ use super::paint::draw_clip_arrow;
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
-use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
+use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
@@ -76,7 +76,7 @@ impl Component for ListRow<'_> {
         let form = RowForm::of(key.option, key.command);
         // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
         let card = key.progress_layout == ProgressLayout::Card;
-        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
+        let fill = fill_of(cx, FillKey { striped: key.striped || card, surface: key.row_surface, layer: key.layer, form });
         // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
         let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
         // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
@@ -94,11 +94,26 @@ impl Component for ListRow<'_> {
             surface = surface.border(edge, tokens.stroke.thin);
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
+        // A status tone reads in its status ink on the neutral surface; any other tone in its own colour.
+        let toned = |tone: Tone| {
+            let status = &colors.status;
+            match tone {
+                Tone::Good => ink(status.good.on_neutral),
+                Tone::Warn => ink(status.warn.on_neutral),
+                Tone::Bad => ink(status.bad.on_neutral),
+                Tone::Info => ink(status.info.on_neutral),
+                tone => row_ink_of(cx, cx.tone(tone), form),
+            }
+        };
         // The label and text cells of a toned row take its tone's ink; a `Neutral` tone reads `text.normal` below.
-        let toned = key.ink == RowInk::Tone && key.tone != Tone::Neutral;
+        let row_toned = key.ink == RowInk::Tone && key.tone != Tone::Neutral;
+        let text_ink = |base: Rgba| if row_toned { row_ink_of(cx, cx.tone(key.tone), form) } else { ink(base) };
         let base = key.ink.color(text);
-        let label = if key.ink == RowInk::Accent { colors.accent.text } else { base };
-        let text_ink = |base: Rgba| if toned { row_ink_of(cx, cx.tone(key.tone), form) } else { ink(base) };
+        let label = match key.label_tone {
+            Tone::Neutral if key.ink == RowInk::Accent => ink(colors.accent.text),
+            Tone::Neutral => text_ink(base),
+            tone => toned(tone),
+        };
         // A side menu's row names its place in the large body role, as the menu's buttons do.
         let role = key.role.unwrap_or(match () {
             _ if key.strong => TypeRole::BodyStrong,
@@ -116,7 +131,7 @@ impl Component for ListRow<'_> {
             // A separator is as high as its rule and the room around it.
             metrics: Metrics::new().min_size(Vec2::new(0.0, if key.separator { 0.0 } else { sizes.row })).gap(sizes.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(role, text_ink(label)),
+            text: TextLook::new(role, label),
             icon: IconLook::new(
                 sizes.icon,
                 match key.tone {
@@ -139,11 +154,7 @@ impl Component for ListRow<'_> {
                 TypeRole::Caption,
                 match key.detail_tone {
                     Tone::Neutral => ink(text.faint),
-                    Tone::Good => ink(colors.status.good.on_neutral),
-                    Tone::Warn => ink(colors.status.warn.on_neutral),
-                    Tone::Bad => ink(colors.status.bad.on_neutral),
-                    Tone::Info => ink(colors.status.info.on_neutral),
-                    tone => row_ink_of(cx, cx.tone(tone), form),
+                    tone => toned(tone),
                 },
             ),
             cell: TextLook::new(role, text_ink(base)),
@@ -152,6 +163,8 @@ impl Component for ListRow<'_> {
             accent_text: c(colors.accent.text),
             toggle_box: c(colors.line.control_edge),
             toggle_box_fill: c(colors.surface.sunken),
+            lamp_mark: crate::display::lamp::lamp_mark(cx, colors.surface.sunken),
+            time: c(colors.accent.text),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
             card_fill,
@@ -252,7 +265,12 @@ impl Component for ListRow<'_> {
             (None, Some(detail)) => label + sizes.gap + cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x,
             (None, None) => label,
         };
-        let label = label.max(self.below_width(sizes)).max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
+        // A component beside the bar leaves the bar a label's least width.
+        let beside_bar = self.progress.map_or(0.0, |_| self.progress_field_width(sizes));
+        let label = label
+            .max(self.below_width(sizes))
+            .max(if beside_bar > 0.0 { beside_bar + sizes.min_label } else { 0.0 })
+            .max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
         // A label laid out whole can be wider than any component may measure (a name of thousands of characters), and
         // a row measured past `MAX_EXTENT` shows nothing; the label is cut to the row's room anyway, so the row asks for
         // no more than that.
@@ -298,7 +316,9 @@ impl Component for ListRow<'_> {
                 let run = text.run().role(cx.style.detail.role).wrap(self.lines_wrap());
                 sizes.gap + cx.layout_at(&run, self.text_block(placed.label, sizes, 0.0).0.width()).size().y
             });
-            cx.part(PROGRESS, self.progress_band(placed.label, sizes, wrapped + self.below_height(sizes)));
+            let lines = wrapped + self.below_height(sizes);
+            cx.part(PROGRESS, self.progress_band(placed.label, sizes, lines, cx.flow.is_rtl()));
+            self.progress_field_at = self.progress_field_rect(placed.label, sizes, lines, cx.flow.is_rtl());
         }
         // Clamped lines that the clamp cuts show whole in a tooltip of their own, which a cut label's tooltip on the
         // row does not hide.
@@ -542,6 +562,17 @@ impl Component for ListRow<'_> {
         if !described.is_empty() {
             access.description(described.join(", "));
         }
+        // A row of read-outs tells its cells as its value, so a reader of the row alone hears what each line says.
+        let mut cells: Vec<(usize, &str)> = self
+            .texts
+            .iter()
+            .filter_map(|text| Some((self.cells.iter().position(|(column, _)| *column == text.column)?, text.text.as_str())))
+            .collect();
+        if !cells.is_empty() && !self.caption_head {
+            cells.sort_by_key(|(position, _)| *position);
+            let joined = cells.iter().map(|(_, text)| *text).collect::<Vec<_>>().join(", ");
+            access.value(WordTemplate::new(words.cells_value.as_str()).fill(&[("row", label), ("cells", &joined)]));
+        }
         if self.depth.is_some() {
             access.role(Role::TREE_ITEM);
         } else if self.option {
@@ -632,7 +663,7 @@ impl Component for ListRow<'_> {
             node.name = Name::Text(status.text.as_str().to_owned());
             node.description = status.tip.as_ref().map(|tip| tip.as_str().to_owned());
         }
-        self.trailing_nodes(access, cx, &words, label, selected);
+        self.trailing_nodes(access, cx, &words, label);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -706,8 +737,18 @@ impl Component for ListRow<'_> {
             if let Some(slot) = placed.marker {
                 draw_clip_arrow(&draw, slot, rtl, ink);
             }
-            if let (Some(slot), Some(true)) = (placed.check, self.check) {
-                draw.stroke(&glyph::check(Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon))), StrokeWidth::Medium, ink);
+            if let (Some(slot), Some(on)) = (placed.check, self.check) {
+                let square = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
+                // A radio list (`ChosenOption::Radio`) marks every option, the chosen one's ring filled, as a menu's
+                // radio rows do; else the chosen option alone shows the check.
+                if cx.env.get::<super::ChosenOption>() == super::ChosenOption::Radio {
+                    if on {
+                        draw.fill(&glyph::ring(square.center(), sizes.icon), ink);
+                    }
+                    draw.stroke(&glyph::ring(square.center(), sizes.icon), StrokeWidth::Thin, ink);
+                } else if on {
+                    draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink);
+                }
             }
             if let Some(slot) = placed.icon
                 && let Some(icon) = self.icon.as_mut()
@@ -741,6 +782,11 @@ impl Component for ListRow<'_> {
             let face = progress.amount.map_or_else(Progress::indeterminate, Progress::new);
             let face = if progress.tone == Tone::Neutral { face } else { face.variant(Variant::look(Emphasis::Solid, progress.tone)) };
             ui.face(PROGRESS, face);
+        }
+        if let (Some(field), Some(at)) = (&mut self.progress_field, self.progress_field_at)
+            && let Some(item) = field.item.take()
+        {
+            item.show(ui, progress_key(), at);
         }
         self.paint_cells(ui, cx, &placed);
         self.paint_statuses(ui, cx, &placed);
@@ -984,6 +1030,14 @@ impl ListRow<'_> {
                 }
             }
         }
+        if let Some(field) = &mut self.progress_field
+            && field.size.is_none()
+            && let Some(item) = field.item.as_mut()
+        {
+            let ideal = item.measure(cx, progress_key(), Proposal::Ideal);
+            let least = item.measure(cx, progress_key(), Proposal::Min).x;
+            field.size = Some(HostedSize { ideal, least });
+        }
         if let Some(field) = &mut self.label_field
             && field.size.is_none()
             && let Some(item) = field.item.as_mut()
@@ -1058,9 +1112,9 @@ impl ListRow<'_> {
         self.thumb_keys.iter().find(|(at, _)| target_at(*at) == target).map(|(_, key)| key.clone())
     }
 
-    /// The nodes of the trailing icons and of the trailing parts shown (a drag handle has none: it is part of the
-    /// row's description), each with the whole key the host gave its place.
-    fn trailing_nodes(&self, access: &mut Access, cx: &Cx<'_, Self>, words: &ListWords, label: &str, selected: bool) {
+    /// The nodes of the trailing icons and of the trailing parts, shown or revealed (a drag handle has none: it is part
+    /// of the row's description), each with the whole key the host gave its place.
+    fn trailing_nodes(&self, access: &mut Access, cx: &Cx<'_, Self>, words: &ListWords, label: &str) {
         let trailing_key = |at: usize| self.trailing_keys.iter().find(|(held, _)| *held == at).map(|(_, key)| key.clone());
         for (at, trailing) in self.trailing.iter().enumerate() {
             match &trailing.item {
@@ -1080,16 +1134,12 @@ impl ListRow<'_> {
                         node.full_key(key);
                     }
                 }
-                TrailingItem::Part { part, face, revealed, .. }
-                    if !Self::part_shown(
-                        cx,
-                        part.part(),
-                        *revealed,
-                        matches!(face, TrailingFace::Toggle { on: true, .. }),
-                        selected,
-                        self.menu_open,
-                    ) => {}
                 TrailingItem::Part { part, face, name, enabled, .. } => {
+                    // A row's menu remains accessible before hover. A heading never registered
+                    // that button, so it must never offer a reader a command it cannot perform.
+                    if cx.part_if_declared(part.part()).is_none() {
+                        continue;
+                    }
                     let name = self.part_name(*part, name, words, label);
                     let role = if matches!(face, TrailingFace::Toggle { .. }) { Role::SWITCH } else { Role::BUTTON };
                     let node = access.node(part.part(), role);
@@ -1215,15 +1265,16 @@ impl ListRow<'_> {
             };
             let key = self.toggle_keys.iter().find(|(column, _)| *column == toggle.column).map(|(_, chord)| *chord);
             let tip = match (&toggle.tooltip, key) {
-                (Some(tip), None) => Some(tip.clone()),
+                (Some(tip), None) => tip.clone(),
                 (tip, Some(chord)) => {
                     let base = match tip {
                         Some(tip) => cx.env.resolve(tip).as_str().to_owned(),
                         None => named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label),
                     };
-                    Some(Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx()))))
+                    Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx())))
                 }
-                (None, None) => None,
+                // Without the host's words the cell says what it switches, its name (L-196: every cell is hinted).
+                (None, None) => Label::from(named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label)),
             };
             let held = match &self.pressed {
                 Some(RowPressed::Cell(column)) => *column == toggle.column,
@@ -1231,10 +1282,7 @@ impl ListRow<'_> {
                 _ => false,
             };
             let part = cx.part(TOGGLE.at(*at as u64), shape).flags(flags).held(held).inactive(self.toggle_closed(toggle));
-            let _ = match tip {
-                Some(tip) => part.tooltip(tip),
-                None => part,
-            };
+            let _ = part.tooltip(tip);
         }
     }
 }
