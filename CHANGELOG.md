@@ -17,6 +17,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `StopRules::min` of 0, removing the last colour stop by key, by tear-off or with the Delete button of the fields
   moves the focus to the stop bar, and Insert adds a stop. Before, only a click on the bar added one.
 - `stops::remove` no longer underflows when it removes a row's only stop.
+- Escape while a row's last stop is held off the bar no longer panics in a debug build.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

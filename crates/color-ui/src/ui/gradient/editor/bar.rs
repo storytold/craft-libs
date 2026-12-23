@@ -546,7 +546,8 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
     /// The press, drag and release of the marker `marker`.
     fn pointer(&mut self, cx: &mut Cx<'_, Self>, geo: &Geometry, stops: &GradientStops, marker: StopRef) {
         let part = part_of(marker);
-        let press = cx.part(part).press;
+        // In the pass that cancels a tear-off the stops are back, but `parts` has not declared all of their markers yet.
+        let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { return };
         match press.phase {
             PressPhase::Down { .. } => {
                 cx.memory::<Held>().before = self.selected_marker;

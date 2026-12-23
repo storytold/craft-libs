@@ -396,6 +396,23 @@ fn a_stop_dragged_off_the_bar_comes_off_unless_it_returns_or_is_one_of_the_last_
     assert_eq!(*rig.stops.borrow(), before, "the last two stops of a row cannot be torn off");
 }
 
+/// Escape while a row's last stop is held off the bar puts the stop back, with the midpoint before it.
+#[trial]
+fn escape_puts_back_a_last_stop_held_off_the_bar() {
+    const ABOVE: f32 = 500.0;
+    let mut rig = rig_below(three(), StopRules::new(StopRows::Combined), false, ABOVE);
+    let from = rig.marker("Color stop 3 of 3").center();
+    let by = vec2(0.0, rig.marker("Gradient").rect.height() * 4.0);
+    rig.fixture.drag_hold_at(from, by);
+    assert_eq!(rig.tags(), [1, 2], "the held stop is off");
+    rig.fixture.key(Key::Escape, Modifiers::NONE);
+    rig.fixture.release_at(from + by);
+    rig.fixture.idle(2);
+    assert_eq!(rig.tags(), [1, 2, 3], "Escape puts the stop back");
+    assert!(rig.seen.borrow().events.contains(&"cancel"), "{:?}", rig.seen.borrow().events);
+    assert!(rig.fixture.by_label("Midpoint 2").is_some(), "its midpoint is back");
+}
+
 /// Four colour stops, the middle two at the same location: tags 1 at 0, 2 and 3 at 0.5, 4 at 1.
 fn tied_in_the_middle() -> GradientStops {
     GradientStops::new(vec![
