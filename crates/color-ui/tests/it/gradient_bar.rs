@@ -705,5 +705,5 @@ fn a_drop_on_an_opacity_only_bar_reports_a_location_over_a_hidden_colour_stop() 
     let from = fixture.by_label("Source").expect("the drag source").center();
     let to = fixture.by_label("Opacity stop 2 of 3").expect("over the hidden colour stop at 50 %").center();
     fixture.drag_at(from, to - from).settle();
-    assert!(matches!(dropped.borrow().as_slice(), [StopDrop::At(_)]), "{:?}", dropped.borrow());
+    assert!(matches!(dropped.borrow().as_slice(), [StopDrop::At(at)] if (at - 0.5).abs() < 0.01), "{:?}", dropped.borrow());
 }
