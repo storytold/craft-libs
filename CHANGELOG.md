@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a wide sheet on label stock listed wide prints upright on Windows
+
+- A Windows job asks for Landscape only when its sheet's shape differs from the paper as the
+  driver lists it. Label stock listed wider than tall (50 × 30 mm, 3 × 1 in) took a page of its
+  own shape as Landscape, and the driver turned it a quarter, rotated and clipped. Papers listed
+  portrait behave as before.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
