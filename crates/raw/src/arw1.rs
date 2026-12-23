@@ -55,7 +55,9 @@ fn read_mri(bytes: &[u8]) -> Result<Sensor> {
 
 fn read_samples(src: &[u8], width: usize, height: usize, samples: usize) -> Result<Vec<u16>> {
     let mut bits = crate::huffman::Bits::new(src);
-    let mut data = vec![0; samples];
+    let mut data = Vec::new();
+    data.try_reserve_exact(samples).map_err(|_| RawError::Limit("A100 sensor buffer allocation"))?;
+    data.resize(samples, 0);
     let mut value = 0i32;
     for x in (0..width).rev() {
         for parity in 0..2 {

@@ -93,7 +93,7 @@ impl<'a> Bits<'a> {
     /// Whether more bits were handed out than the source holds (the zeros read past its end are lookahead padding,
     /// not data; using them would fabricate samples).
     pub fn overrun(&self) -> bool {
-        self.consumed_bits() > self.src.len() * 8
+        self.pos - (self.n / 8) as usize > self.src.len()
     }
 }
 
