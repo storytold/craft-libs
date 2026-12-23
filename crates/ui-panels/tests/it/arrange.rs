@@ -188,19 +188,22 @@ fn n_up_keeps_panes_when_counts_match_and_merges_into_the_active_pane() {
     assert_eq!(two.arrangement, Some(Arrangement::TwoUpHorizontal));
 }
 
-/// 3-up Horizontal and 3-up Stacked were not measured from split panes, so they keep joining and cutting the documents
-/// into even runs there, with the host's opt-in too.
+/// 3-up Horizontal and 3-up Stacked from split panes keep them as 3-up Vertical does (storytold/photocraft#28394).
 #[trial]
-fn three_up_horizontal_and_stacked_from_split_panes_keep_the_even_runs() {
+fn three_up_horizontal_and_stacked_keep_split_panes() {
     for command in [ArrangeCommands::ThreeUpHorizontal, ArrangeCommands::ThreeUpStacked] {
-        let mut split = DocumentWindows::default();
-        split.docked = (1..=6).map(|doc| DocumentGroup::new(u64::from(doc), vec![doc])).collect();
-        split.arrangement = Some(Arrangement::TileAllVertically);
-        let mut legacy = split.clone();
-        let space = ArrangeSpace::new(AREA, Vec2::new(400.0, 300.0), 24.0, Some(4));
-        arrange(&mut legacy, command, &space);
-        n_up(&mut split, command, 4);
-        assert_eq!(split, legacy, "{command:?} from six panes");
+        let mut two = DocumentWindows::default();
+        two.docked = vec![DocumentGroup::new(0, vec![1, 3, 4, 5, 6]), DocumentGroup::new(1, vec![2])];
+        two.arrangement = Some(Arrangement::TwoUpVertical);
+        n_up(&mut two, command, 1);
+        assert_eq!(document_groups(&two), [&[1, 3, 4, 5][..], &[2], &[6]], "{command:?} from two panes");
+
+        let mut six = DocumentWindows::default();
+        six.docked = (1..=6).map(|doc| DocumentGroup::new(u64::from(doc), vec![doc])).collect();
+        six.arrangement = Some(Arrangement::TileAllVertically);
+        n_up(&mut six, command, 4);
+        assert_eq!(document_groups(&six), [&[4, 3, 5, 6][..], &[1], &[2]], "{command:?} from six panes");
+        assert_eq!(six.docked[0].shown, Some(4), "{command:?} shows the active document");
     }
 }
 
