@@ -104,6 +104,13 @@ pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
     current(ctx, |stage| input::press_repeat_at(&stage.events, place))
 }
 
+/// Whether the only Enter and Space presses of this pass are auto-repeats of a held key, and no accessibility request came
+/// with them: a button activated by this pass's keys was then not pressed again. Desktop windows send no repeat flag, so
+/// this reads the keys that were down, as the routing does.
+pub fn only_repeats_activate(ctx: &Context) -> bool {
+    current(ctx, |stage| stage.only_repeats_activate)
+}
+
 /// Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or
 /// its typed key when the platform reports no physical key.
 pub fn key_down(ctx: &Context, key: Key) -> bool {
@@ -499,6 +506,8 @@ pub(crate) struct Stage {
     /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.
     scalar_rows: Vec<scalar::ScalarRow>,
     activated: IdMap<Id>,
+    /// See `only_repeats_activate`.
+    only_repeats_activate: bool,
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).

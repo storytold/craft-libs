@@ -391,6 +391,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
         stage.claimed = claimed;
         stage.activated = activated;
+        let mut activating = batch.presses.iter().filter(|press| matches!(press.key, Key::Enter | Key::Space)).peekable();
+        stage.only_repeats_activate = batch.access.is_empty() && activating.peek().is_some() && activating.all(|press| press.repeat);
         stage.menu = batch.menu;
         if std::mem::take(&mut stage.fired_menu) {
             stage.menu.push(MenuKey::Focus);
