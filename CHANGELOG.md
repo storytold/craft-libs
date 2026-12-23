@@ -164,6 +164,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
   `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
 
+### craft-layers: the Name filter keeps the spaces around its text
+
+- `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
+  Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
