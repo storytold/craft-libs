@@ -12,6 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An app-modal layer that such a window overlaps also shows in a window above it, as menus do. Where that window cannot
   open, the document makes way for the dialog as before, or hides where its owner keeps it in front.
 - `WindowSpec::owned` applies to a document window at the palette level too.
+- A native dialog (`craft-dialogs`) blocks the other windows of its parent on Windows while it is open. Before, a click on
+  a window beside it brought that window in front of the dialog.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 

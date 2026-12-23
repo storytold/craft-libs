@@ -28,7 +28,7 @@ use crate::{Answer, DialogAnswer, FileDialog, Kind, Message, MessageButtons, Mes
 type Pending<T = Answer> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// What [`crate::Dialogs`] keeps while a dialog is on screen: on macOS, the free-standing panel to
-/// raise; on Linux and the BSDs, the cancel of a portal Save in flight.
+/// raise; on Linux and the BSDs, the cancel of a portal Save in flight; on Windows, the windows it blocks.
 #[derive(Default)]
 pub(crate) struct Shown {
     /// The free-standing Open or Folder panel.
@@ -37,9 +37,19 @@ pub(crate) struct Shown {
     /// Stops the portal Save this dialog is.
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     pub(crate) cancel: Option<crate::portal::Cancel>,
+    /// The windows beside the parent that take no input meanwhile.
+    #[cfg(windows)]
+    _blocked: crate::blocked::Blocked,
 }
 
 impl Shown {
+    /// Keeps `blocked` until the dialog closes.
+    #[cfg(windows)]
+    fn blocking(mut self, blocked: crate::blocked::Blocked) -> Self {
+        self._blocked = blocked;
+        self
+    }
+
     /// Closes the portal Save this dialog is; other dialogs cannot be closed from outside.
     pub(crate) fn cancel_save(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
@@ -52,13 +62,18 @@ impl Shown {
 pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
     // rfd quietly drops a parent whose handles it can't get; the checks below need to know.
     let parent = parent.filter(|w| w.window_handle().is_ok() && w.display_handle().is_ok());
-    match request {
+    #[cfg(windows)]
+    let blocked = parent.map(crate::blocked::Blocked::beside).unwrap_or_default();
+    let shown = match request {
         Request::File(dialog) => show_file(dialog, hint, parent, reply),
         Request::Message(message) => {
             show_message(message, parent, reply);
             Shown::default()
         }
-    }
+    };
+    #[cfg(windows)]
+    let shown = shown.blocking(blocked);
+    shown
 }
 
 /// Shows `d`; only the portal's Save dialog reads `hint`.
