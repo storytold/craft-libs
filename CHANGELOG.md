@@ -25,6 +25,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
 - With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
   title removed the loaded brush's outline.
+- In the list of a `PresetBrowser` a Ctrl, Cmd or Shift click on a preset's thumbnail selects as it does on the name.
+  `CollectionProps::thumb_modified_picks` turns this on for other lists whose thumbnails have no command of their own;
+  the default leaves a modified click to the thumbnail.
 - `PresetBrowser::select_all(false)` leaves Select All to the commands around a browser that selects several presets.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it

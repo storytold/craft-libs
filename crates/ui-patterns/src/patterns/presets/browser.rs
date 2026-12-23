@@ -1720,6 +1720,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .selection(Bind::given(shown_selection))
             .rename(true)
             .label_double_click_rename(label_double_click_rename)
+            // A preset's thumbnail has no command of its own.
+            .thumb_modified_picks(true)
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)

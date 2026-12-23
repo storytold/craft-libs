@@ -207,6 +207,31 @@ fn loads_a_brush(picks: &RefCell<Vec<BrushPick<u32>>>) -> bool {
     picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_)))
 }
 
+/// A brush's stroke takes much of its row in the list, so a modified click on it selects as one on the name does.
+#[trial]
+fn modified_clicks_on_a_stroke_in_the_brushes_panels_list_select_several_brushes() {
+    for modifiers in [Modifiers::COMMAND, Modifiers::SHIFT] {
+        let mut state = PresetState::new();
+        state.view = PresetView::List;
+        let mut diameter = 12.0;
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let seen_picks = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(BrushCardParts::default(), PresetFns::new(two_rows));
+            let out = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+            seen_picks.borrow_mut().extend(out.picks);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        let row = fixture.by_label("Soft Round, 45 px").expect("the row shows").rect;
+        fixture.hold(modifiers).click_at(Pos2::new(row.left() + 50.0, row.center().y)).settle();
+        fixture.hold(Modifiers::NONE).settle();
+        for name in ["Soft Round, 45 px", "Hard Round, 12 px"] {
+            assert!(brush_is_outlined(&fixture, name), "{modifiers:?}: {name} is selected");
+        }
+        assert!(!loads_a_brush(&picks), "{modifiers:?}: no brush is loaded");
+    }
+}
+
 /// The outline marks the loaded brush until a pick moves it. A primary click on a group's title picks no brush and
 /// leaves it there.
 #[trial]

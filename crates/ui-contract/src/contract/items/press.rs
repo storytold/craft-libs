@@ -284,7 +284,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && in_rows(start.origin)
             && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
         {
-            // A modified click is a command on the thumbnail (load as selection, and so on), not a pick.
+            // A modified click is a command on the thumbnail (load as selection, and so on), not a pick, unless the
+            // collection takes it as one.
             let mods = click_mods;
             if !(mods.shift || mods.cmd || mods.alt) {
                 if !self.keeps_pick(at, start.clicks) {
@@ -292,6 +293,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             } else if props.command_click && mods.cmd {
                 self.events.push(CollectionEvent::CommandClick { key: self.source.key(at), mods });
+            } else if props.thumb_modified_picks {
+                self.click_pick(comp, at, mods.shift, mods.cmd, mods);
             }
         }
         match cx.core.press.phase {
