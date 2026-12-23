@@ -210,6 +210,18 @@ pub enum EyeAlt {
     Host,
 }
 
+/// Which menu a right-click on a row's eye or lock opens ([`LayersPanel::cell_menu`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CellMenu {
+    /// The panel's own: the eye's menu with the visibility commands and the label colours, and none on the lock.
+    #[default]
+    Shared,
+    /// The row's menu, as a right-click on the name opens it: the app's [`LayersPanel::row_menu`], on object and effect
+    /// rows too. Without one no menu opens.
+    Row,
+}
+
 /// Which click on a row opens its name for editing ([`LayersPanel::rename_on`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -292,6 +304,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     drag_scope: DragScope,
     drag_copies: bool,
     primary_picks: bool,
+    cell_menu: CellMenu,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -398,6 +411,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drag_scope: DragScope::default(),
             drag_copies: true,
             primary_picks: false,
+            cell_menu: CellMenu::default(),
             label_colors: None,
             reveal: None,
             rename: None,
@@ -629,6 +643,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Which menu a right-click on an eye or a lock opens: the panel's own, the default, or the row's.
+    pub fn cell_menu(mut self, menu: CellMenu) -> Self {
+        self.cell_menu = menu;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -753,6 +773,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drag_scope,
             drag_copies,
             primary_picks,
+            cell_menu,
             label_colors,
             reveal,
             rename,
@@ -796,6 +817,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drag_scope,
             drag_copies,
             primary_picks,
+            cell_menu,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
