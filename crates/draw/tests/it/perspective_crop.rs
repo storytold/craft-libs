@@ -187,14 +187,17 @@ fn rectangle((a, b): (Point, Point)) -> [(f64, f64); 4] {
     [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 }
 
+/// A quad shared with the canvas that shows it.
+type SharedQuad = Rc<RefCell<Option<[Point; 4]>>>;
+
 /// The quad alone on a canvas, kept inside [`BOUNDS`], starting at `start`; and its value.
-fn bounded(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>) {
+fn bounded(start: [Point; 4]) -> (Fixture, SharedQuad) {
     let (fixture, quad, _) = bounded_counting(start);
     (fixture, quad)
 }
 
 /// [`bounded`] and the count of its edit events.
-fn bounded_counting(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>, Rc<Cell<usize>>) {
+fn bounded_counting(start: [Point; 4]) -> (Fixture, SharedQuad, Rc<Cell<usize>>) {
     let edits = Rc::new(Cell::new(0));
     let count = Rc::clone(&edits);
     let quad = Rc::new(RefCell::new(Some(start)));
@@ -336,7 +339,7 @@ fn perspective_box_and_corner_modifiers_and_clicks() {
 fn a_bounded_quad_stays_inside_its_bounds_whatever_moves_it() {
     let upright = [(100.0, 80.0), (300.0, 80.0), (300.0, 220.0), (100.0, 220.0)].map(|(x, y)| Point::new(x, y));
     let (mut fixture, quad) = bounded(upright);
-    let value = |quad: &Rc<RefCell<Option<[Point; 4]>>>| quad.borrow().expect("a quad");
+    let value = |quad: &SharedQuad| quad.borrow().expect("a quad");
 
     // An Alt corner drag past the bounds' corner: the corner and its moved neighbours stop at the edges.
     drag_on(&mut fixture, (300.0, 220.0), (370.0, 270.0), ALT, ALT);

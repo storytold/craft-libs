@@ -127,8 +127,7 @@ fn a_long_hold_drags(control: Control) {
         fixture.advance(1.0).drag_slowly_at(at, Vec2::ZERO).settle();
         assert_eq!(edits.get(), 0, "a click edits nothing, a slow one included");
         fixture.advance(1.0).drag_slowly_at(at, by).settle();
-        let moved = *value.borrow() - 50.0;
-        moved
+        *value.borrow() - 50.0
     };
     let (one, other) = (moved(Vec2::new(0.25, 0.5)), moved(Vec2::new(0.6, 0.7)));
     assert!(one != 0.0 && (one - other).abs() < 0.02, "it moves by the drag alone: {one} and {other}");
