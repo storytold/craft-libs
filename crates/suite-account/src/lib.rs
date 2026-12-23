@@ -389,7 +389,8 @@ impl<S: TokenStore> Store<S> {
     /// Updates this account's row in place. It never changes which account is active, overall or
     /// at its service. A refresh runs in the background for whichever account needs one, including
     /// one the person did not select. It must never steal the selection away from the account they
-    /// actually picked.
+    /// actually picked. `now` becomes the row's `last_used` only when the account is the one its
+    /// service uses.
     ///
     /// `expected_generation` is the generation the caller last read the account at. A sign-in or a
     /// removal bumps the generation (see [`Account::generation`]); a refresh that was already in
@@ -444,7 +445,11 @@ impl<S: TokenStore> Store<S> {
                 accounts::Located::Active(account) if account.generation == expected_generation => {
                     let mut updated = account.clone();
                     updated.generation = updated.generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.to_owned()))?;
-                    updated.last_used = now;
+                    // A refresh of an account that is not in use is not a use of it. Its time would
+                    // otherwise decide which account a later sign-out moves to.
+                    if list.current_for_service(&account.service).is_some_and(|in_use| in_use.id == id) {
+                        updated.last_used = now;
+                    }
                     // The write and the commit are one atomic step from here on, with respect to
                     // every other mutator. sign_in and discard both take this same lock for
                     // their own keychain and list changes. Nothing can land between this put and

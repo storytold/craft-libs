@@ -42,7 +42,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
   current account when that is at the service, and its most recently used account otherwise.
 - The account a service uses comes before the service's other accounts on the list, and its `last_used` is never earlier
-  than theirs. `touch` or `update_token` on another account there can raise it to the same time.
+  than theirs. `touch` on another account there can raise it to the same time.
+- `update_token` sets `last_used` only on the account its service uses. A token refreshed in the background no longer
+  counts as a use of another account.
 - `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
 
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list

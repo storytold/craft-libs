@@ -193,7 +193,7 @@ fn a_refresh_or_a_touch_never_changes_the_account_a_service_uses() {
     // An earlier build drops the choices before the refresh, and again after it.
     earlier_build(suite.dir.path(), |_| {});
     let refreshed = suite.store.update_token(&pat.id, pat.generation, &token("pictures-pat-2"), NOW + 30).unwrap();
-    assert_eq!(refreshed.last_used, NOW + 30);
+    assert_eq!(refreshed.last_used, pat.last_used, "a refresh in the background is not a use");
     assert_eq!(suite.store.accounts().unwrap().get(&pat.id), Some(&refreshed), "the refresh answers with the row it wrote");
     assert_eq!(at_service(&suite.store, PICTURES), session("kim", "pictures-kim"));
     earlier_build(suite.dir.path(), |_| {});
@@ -206,8 +206,21 @@ fn a_refresh_or_a_touch_never_changes_the_account_a_service_uses() {
 }
 
 #[test]
-fn a_touch_records_the_time_for_the_account_a_service_uses() {
+fn a_token_refreshed_in_the_background_does_not_decide_the_account_a_sign_out_moves_to() {
+    let (suite, _) = suite_with_storage();
+    let pat = suite.store.sign_in_for_service(&person(PICTURES, "pat"), &token("pictures-pat"), NOW + 10).unwrap();
+    suite.store.sign_in_for_service(&person(PICTURES, "kim"), &token("pictures-kim"), NOW + 20).unwrap();
+    let lee = suite.store.sign_in_for_service(&person(PICTURES, "lee"), &token("pictures-lee"), NOW + 30).unwrap();
+    suite.store.update_token(&pat.id, pat.generation, &token("pictures-pat-2"), NOW + 40).unwrap();
+    suite.store.discard(&lee.id).unwrap();
+    assert_eq!(at_service(&suite.store, PICTURES), session("kim", "pictures-kim"));
+}
+
+#[test]
+fn a_touch_or_a_refresh_records_the_time_for_the_account_a_service_uses() {
     let (suite, storage) = suite_with_storage();
+    let refreshed = suite.store.update_token(&storage.id, storage.generation, &token("storage-sam-2"), NOW + 30).unwrap();
+    assert_eq!(refreshed.last_used, NOW + 30);
     suite.store.touch(&storage.id, NOW + 40).unwrap();
     assert_eq!(suite.store.accounts().unwrap().get(&storage.id).unwrap().last_used, NOW + 40);
     assert_eq!(suite.store.touch("nobody", NOW + 50).unwrap_err(), Error::Unknown("nobody".to_owned()));
