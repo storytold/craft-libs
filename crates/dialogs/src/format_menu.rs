@@ -131,10 +131,10 @@ impl Passed {
 
     /// Whether the panel took a passing name and not the one after it, so no file may be written under `returned`, the
     /// name it returned: that has [`PASSING`] among its extensions once more than the user typed it. `field` is the text
-    /// of the panel's name field. The user typed what it reads, unless it is a passing name ([`Self::taken_back`]): one
-    /// the user typed letter for letter is refused too, because nothing tells it from one the menu left there. Only the
-    /// extensions are compared, because the panel may spell the rest differently in the two (`/` in the field is `:` on
-    /// disk) and may add an extension to either name.
+    /// of the panel's name field. The user typed what it reads, unless it is a passing name, alone or with an allowed
+    /// extension after it ([`Self::taken_back`]): one the user typed letter for letter is refused too, because nothing
+    /// tells it from one the menu and the panel left there. Only the extensions are compared, because the panel may spell
+    /// the rest differently in the two (`/` in the field is `:` on disk) and may add an extension to either name.
     pub(crate) fn stopped_half_way(&self, returned: &str, field: &str) -> bool {
         let times = |name: &str| name.split('.').skip(1).filter(|ext| ext.eq_ignore_ascii_case(PASSING)).count();
         let typed = times(self.taken_back(field).as_deref().unwrap_or(field));

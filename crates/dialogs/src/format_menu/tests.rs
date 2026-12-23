@@ -208,7 +208,7 @@ fn a_name_the_menu_passed_through_is_refused() {
         // The field shows the passing name.
         (passing.clone(), passing.as_str()),
         (format!("{passing}.svgz"), &passing),
-        // The field shows it with an extension the panel added.
+        // The field shows it with an extension the panel added; the same name typed by the user is refused too.
         (format!("{passing}.svgz"), &format!("{passing}.svgz")),
         // The user typed a name without an extension.
         (format!("logo.{PASSING}"), "logo"),
@@ -231,6 +231,10 @@ fn a_passing_name_is_refused_in_another_spelling() {
     let returned = format!("cafe\u{301} 1:2.{PASSING}");
     assert!(passed.stopped_half_way(&returned, "café 1/2.svgz"));
     assert!(passed.stopped_half_way(&returned, &format!("cafe\u{301} 1/2.{PASSING}")), "the field's own spelling changed");
+    // The name had its letters decomposed when the choice was made.
+    let (_, passed) = after(&[("cafe\u{301}.svg", 1)]);
+    let composed = format!("café.{PASSING}");
+    assert!(passed.stopped_half_way(&composed, &composed));
 }
 
 /// The panel may add the system's extension for a type (`jpeg`) where the app lists another one of it (`jpg`).
