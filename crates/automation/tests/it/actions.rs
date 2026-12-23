@@ -348,6 +348,47 @@ fn a_rows_menu_selects_the_row_and_reports_its_rows_for_it() {
     assert_eq!(menu_ran(&mut fixture, &shared, "First", "Play"), [], "Play is off while an action plays");
 }
 
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose items would act on that action or set (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    for (before, item) in [("First", "Duplicate"), ("Alpha", "Duplicate Set")] {
+        let (mut fixture, shared) = rig(app(two_sets()));
+        let first = node(&fixture, before).center();
+        right_click(&mut fixture, first);
+        assert!(fixture.by_label(item).is_some(), "the menu of {before} opened");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_label(item).is_none(), "Escape closed it");
+        take(&shared);
+
+        let second = node(&fixture, "Second").center();
+        let moved = second + Vec2::new(12.0, 0.0);
+        fixture.frame(vec![pointer::moved(second)]);
+        fixture.frame(vec![pointer::secondary(second, true)]);
+        fixture.frame(vec![pointer::moved(moved)]);
+        fixture.frame(vec![pointer::secondary(moved, false)]);
+        fixture.idle(3);
+        // Whatever menu the release opened, its Duplicate must not reach the row right-clicked before.
+        if let Some(duplicate) = fixture.by_label(item) {
+            fixture.click(&duplicate).idle(2);
+        }
+        let copied = duplicates(&take(&shared));
+        assert!(copied.iter().all(|row| *row == ActionSelection::Action(2)), "{before} is not duplicated: {copied:?}");
+    }
+}
+
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
+#[trial]
+fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
+    let (mut fixture, shared) = rig(app(two_sets()));
+    // A lower row's menu first, and a set's: it is short, so it hangs down from the pointer and leaves the upper row free.
+    let beta = node(&fixture, "Beta").center();
+    right_click(&mut fixture, beta);
+    assert!(fixture.by_label("Delete Set").is_some(), "the menu of Beta opened");
+    assert_eq!(menu_ran(&mut fixture, &shared, "First", "Duplicate"), [ActionsEvent::Duplicate(ActionSelection::Action(1))]);
+}
+
 /// The Delete events among `events`.
 fn deletes(events: &[ActionsEvent]) -> Vec<ActionsEvent> {
     events.iter().filter(|event| matches!(event, ActionsEvent::Delete(_) | ActionsEvent::DeleteSets(_))).cloned().collect()

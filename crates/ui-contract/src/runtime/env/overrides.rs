@@ -270,6 +270,16 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
     })
 }
 
+/// Runs `body` in `ui` itself with `set`'s app values over the inherited ones. No child `Ui` is made, so what `body`
+/// shows takes its place in `ui`'s own flow as it would without them: for values that change no layout
+/// (`PressKeepsFocus` around a header's items). A change of size, direction or enablement goes through [`with_env`].
+pub fn with_values<R>(ui: &mut Ui, set: impl FnOnce(&mut AppValues), body: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut values = AppValues::default();
+    set(&mut values);
+    let inner = Env::of(ui).derive(|scoped| scoped.extend_values(&values));
+    Env::run_in(ui, inner, body)
+}
+
 /// Runs `body` in a child `Ui` held to `rect` and clipped to it, as a layout room of its own: the flow grid, content
 /// column and fill sharing of the body around it do not reach in, so a child that fills takes `rect`, whatever else
 /// that body holds. A split pane's body and a dock group's view show here.

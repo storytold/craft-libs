@@ -631,6 +631,9 @@ pub struct SubNode {
     pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
+    /// Whether the part is selected (a picked key of a line), written as a component node's selected state is; `None`
+    /// says nothing.
+    pub selected: Option<bool>,
     /// The place in a closed set.
     pub position: Option<SetPosition>,
     /// The indexes of a cell.
@@ -661,7 +664,8 @@ pub struct SubNode {
     /// The whole key the node reports as its author id.
     pub(crate) key: Option<std::sync::Arc<str>>,
     /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
-    /// body is document content (`Collection::body_is_document`).
+    /// body is document content (`Collection::body_is_document`), or a member or a part's face
+    /// that declares `Props::ltr_axis`.
     pub(crate) ltr_axis: bool,
 }
 
@@ -682,6 +686,7 @@ impl SubNode {
             color: None,
             orientation: None,
             expanded: None,
+            selected: None,
             position: None,
             grid: GridPlace::default(),
             level: None,

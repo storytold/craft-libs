@@ -29,6 +29,11 @@ pub enum Initial {
     /// on a panel focuses its first control, so the app's shortcuts keep working, and a button in the header of the
     /// group it shows does not take the focus.
     Control,
+    /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
+    /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
+    /// restored with nothing focused, leaves it. Only a stop that had the keyboard is the scope's opener, which a
+    /// restoring scope gives the focus back to.
+    KeyboardControl,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.
@@ -247,6 +252,10 @@ pub enum KeepKeys {
     InlineArrows,
     /// All four arrows.
     BlockArrows,
+    /// Plain Tab and all four arrows.
+    TabAndBlockArrows,
+    /// Up and Down; a surrounding roving group still takes Left and Right.
+    VerticalArrows,
 }
 
 impl KeepKeys {
@@ -255,10 +264,29 @@ impl KeepKeys {
     pub(crate) fn keeps_arrow(self, mv: craft_behavior::NavMove) -> bool {
         use craft_behavior::NavMove;
         match self {
-            KeepKeys::BlockArrows => matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward),
+            KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows => {
+                matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward)
+            }
+            KeepKeys::VerticalArrows => matches!(mv, NavMove::Up | NavMove::Down),
             KeepKeys::InlineArrows => matches!(mv, NavMove::Back | NavMove::Forward),
             KeepKeys::None | KeepKeys::Tab => false,
         }
+    }
+
+    /// Whether a focused component with these keys keeps plain Tab from the focus order.
+    pub(crate) fn keeps_tab(self) -> bool {
+        matches!(self, KeepKeys::Tab | KeepKeys::TabAndBlockArrows)
+    }
+
+    /// Whether a focused component with these keys keeps all four arrows.
+    pub(crate) fn keeps_block_arrows(self) -> bool {
+        matches!(self, KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows)
+    }
+
+    /// Whether a focused component with these keys keeps Up and Down: every keep of all four arrows, and
+    /// `VerticalArrows`.
+    pub(crate) fn keeps_vertical_arrows(self) -> bool {
+        self.keeps_block_arrows() || self == KeepKeys::VerticalArrows
     }
 }
 
@@ -404,6 +432,9 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+    /// A bare Tab moves the focus off the component however it got the focus, as from a text field, in a window whose
+    /// Tab otherwise hides the panels from a control a press focused (`RootEnv::tab_toggles_chrome`).
+    pub tab_moves_on: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -456,6 +487,7 @@ impl KeyUse {
         quiet_alt: false,
         command_keys: false,
         shift_tab_leaves: false,
+        tab_moves_on: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -503,12 +535,19 @@ impl KeyUse {
             quiet_alt: false,
             command_keys: false,
             shift_tab_leaves: false,
+            tab_moves_on: false,
         }
     }
 
     /// The same use letting Shift+Tab move the focus out while it keeps plain Tab (`shift_tab_leaves`).
     pub const fn with_shift_tab_leaves(mut self) -> Self {
         self.shift_tab_leaves = true;
+        self
+    }
+
+    /// The same use letting a bare Tab move the focus on also after a press gave it (`tab_moves_on`).
+    pub const fn with_tab_moves_on(mut self) -> Self {
+        self.tab_moves_on = true;
         self
     }
 
