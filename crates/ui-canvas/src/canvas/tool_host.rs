@@ -989,6 +989,7 @@ impl<'m> ToolHost<'m> {
         if run.state.gesture.is_some() {
             run.response.past_edge = run.drag_past_edge.or(run.response.past_edge);
         }
+        let runs_here = run.runs_here();
         let Run {
             mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, drag_saw_view, ..
         } = run;
@@ -1066,7 +1067,7 @@ impl<'m> ToolHost<'m> {
                 None => cx,
             }
         };
-        paint_tool(ui, &env, effective, context());
+        paint_tool(ui, &env, effective, context(), runs_here);
         // The tip stands while the pointer rests on the background with no gesture running; each hover answers anew.
         let resting = matches!(phase, PressPhase::Hover) && state.gesture.is_none() && !disabled;
         if hovered {
@@ -1365,8 +1366,12 @@ fn sub_decl(owner: Id, node: &SubNode, (rect, clip): (Rect, Rect), parent: Id) -
     }
 }
 
-/// Paints the tool over the canvas, under the clip of the body it runs in: the canvas's view.
-fn paint_tool(ui: &Ui, env: &Env, tool: &dyn CanvasTool, cx: ToolContext<'_>) {
+/// Paints the tool over the canvas, under the clip of the body it runs in: the canvas's view. A shared momentary tool whose
+/// drag is another canvas's (`runs_here` is false) paints nothing here.
+fn paint_tool(ui: &Ui, env: &Env, tool: &dyn CanvasTool, cx: ToolContext<'_>, runs_here: bool) {
+    if !runs_here {
+        return;
+    }
     let painter = ui.painter().clone();
     let record = RefCell::new(PaintRecord::default());
     let draw = Draw::new(
@@ -1643,10 +1648,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// The pass of the tool of the moment, which advances its drag or glide. The canvases of an app share the momentary
     /// set's tools, and only the canvas a tool was pressed on is its own.
     fn each_pass_own(&mut self, pointer: Option<ToolPointer>) {
-        let stand_in = self.state.gesture.map_or(self.lent, |active| active.stand_in);
-        if stand_in.is_some() || self.momentary.is_none_or(|tool| self.owns(tool)) {
+        if self.runs_here() {
             self.call(pointer, |tool, cx| tool.each_pass(cx));
         }
+    }
+
+    /// Whether the drag or glide of the tool of the moment is this canvas's: only then does it advance and paint here.
+    fn runs_here(&self) -> bool {
+        let stand_in = self.state.gesture.map_or(self.lent, |active| active.stand_in);
+        stand_in.is_some() || self.momentary.is_none_or(|tool| self.owns(tool))
     }
 
     /// Whether the drag or glide of the set's `tool` is this canvas's.

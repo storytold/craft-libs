@@ -6,8 +6,8 @@ use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, Cursor, PaintedCursor};
 use craft_keymap::{Chord, Mods, Platform};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, Momentary, MomentaryCommands, MomentaryTool, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
-    tool_pass,
+    Canvas, CanvasTool, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPath,
+    ToolPointer, tool_pass,
 };
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::primitives::Draw;
@@ -73,6 +73,8 @@ struct Rig {
     /// The calls the selected tool got.
     strokes: Cell<usize>,
     open: Cell<bool>,
+    /// How many shapes each window painted in the last frame.
+    painted: RefCell<Vec<(ViewportId, usize)>>,
 }
 
 impl Rig {
@@ -84,6 +86,7 @@ impl Rig {
             tools: Default::default(),
             strokes: Cell::new(0),
             open: Cell::new(true),
+            painted: RefCell::default(),
         };
         craft_ui::testing::windows::set_os(&rig.windows.ctx, Platform::Windows);
         rig.step(At::Main, vec![]);
@@ -116,12 +119,18 @@ impl Rig {
             At::Main => root = events,
             At::Floating => self.windows.send(floating(), events),
         }
-        self.windows.frame(root, vec![], |ui| {
+        let out = self.windows.frame(root, vec![], |ui| {
             self.canvas(ui, At::Main);
             if self.open.get() {
                 ui.ctx().show_viewport_immediate(floating(), ViewportBuilder::default(), |ui, _| self.canvas(ui, At::Floating));
             }
         });
+        *self.painted.borrow_mut() = out.shapes.iter().map(|(id, shapes)| (*id, shapes.len())).collect();
+    }
+
+    fn painted(&self, at: At) -> usize {
+        let window = if at == At::Main { ViewportId::ROOT } else { floating() };
+        self.painted.borrow().iter().find(|(id, _)| *id == window).expect("the window ran").1
     }
 
     fn quiet(&self, frames: usize) {
@@ -331,5 +340,30 @@ fn a_zoom_press_leaves_the_glide_in_the_other_window_alone() {
         assert_ne!(rig.view(at).center, gliding.center, "{at:?}: the glide goes on where it began");
         let moved = (rig.view(at.other()).center - zoomed.center).hypot();
         assert!(moved < 1.0, "{at:?}: it does not pan the zoomed canvas, which moved by {moved}");
+    }
+}
+
+/// Shift added to a held Hand is Rotate View in every window, and the drag's compass shows only on the canvas it turns.
+#[trial]
+fn shift_turns_the_hand_in_every_window_and_only_the_turned_canvas_shows_the_compass() {
+    for at in BOTH {
+        let rig = Rig::new();
+        *rig.set.borrow_mut() = Momentary::new(NavigationOptions::default()).shift(MomentaryShift::RotateView);
+        rig.hold(at, Modifiers::NONE);
+        rig.modifiers(at, Modifiers::SHIFT);
+        rig.quiet(2);
+        rig.step(at.other(), vec![pointer::moved(rig.view(at.other()).rect.center())]);
+        rig.quiet(1);
+        assert_eq!(rig.tool(at), Some(MomentaryTool::RotateView), "{at:?}: Shift gives Rotate View");
+        assert_eq!(rig.tool(at.other()), Some(MomentaryTool::RotateView), "{at:?}: the other canvas shows the same tool");
+
+        let before = (rig.painted(at), rig.painted(at.other()));
+        let from = rig.view(at).rect.center() + Vec2::new(80.0, 0.0);
+        rig.step(at, vec![pointer::moved(from)]);
+        rig.step(at, vec![pointer::press(from)]);
+        rig.step(at, vec![pointer::moved(from + Vec2::new(0.0, 60.0))]);
+        rig.quiet(1);
+        assert!(rig.painted(at) > before.0, "{at:?}: the turned canvas shows the compass");
+        assert_eq!(rig.painted(at.other()), before.1, "{at:?}: the other canvas shows none");
     }
 }
