@@ -59,6 +59,12 @@ pub enum GlyphRole {
     PrimaryTransport,
 }
 
+/// The opacity of the host's ink in the hover fill of a ghost button on a fill of its host (`StyleCx::on_fill`), as a
+/// side menu's rows tint under the pointer.
+const ON_FILL_HOVER_ALPHA: u8 = 26;
+/// The opacity of the host's ink in that button's pressed fill.
+const ON_FILL_PRESSED_ALPHA: u8 = 46;
+
 /// What `fn style` gets. Tokens are read here and nowhere else.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
@@ -87,6 +93,8 @@ pub struct StyleCx<'a> {
     host: Option<&'a Stateful<StyleColor>>,
     /// The muted text colour of the host part, when the host has one.
     host_muted: Option<&'a Stateful<StyleColor>>,
+    /// Whether this component is a face on a fill of its host that `host` reads on (`PaintUi::face_on_fill`).
+    on_fill: bool,
     /// The line height per point of text of the interface face, as the scope's frame began.
     line_ratio: f32,
     ctx: &'a Context,
@@ -196,6 +204,7 @@ impl<'a> StyleCx<'a> {
             glyphs: GlyphRole::Control,
             host: None,
             host_muted: None,
+            on_fill: false,
             line_ratio,
             ctx,
             values,
@@ -307,6 +316,20 @@ impl<'a> StyleCx<'a> {
         StyleCx { host: Some(ink), host_muted: muted, key, ..*self }
     }
 
+    /// The same context for a face on a fill of its host, `ink` being the ink the host pairs with that fill
+    /// (`PaintUi::face_on_fill`). The key tells it from a face `hosted` in the same ink.
+    pub(crate) fn hosted_on_fill(&self, ink: &'a Stateful<StyleColor>) -> StyleCx<'a> {
+        let hosted = self.hosted(ink, Some(ink));
+        StyleCx { on_fill: true, key: hosted.key.folded(1), ..hosted }
+    }
+
+    /// Whether this component is shown as a face on a fill of its host, such as a button on a selected row
+    /// (`PaintUi::face_on_fill`). The neutral ghost look and `quiet_ink` read in the host's ink there; a style that sets
+    /// a panel ink of its own leaves it out.
+    pub fn on_fill(&self) -> bool {
+        self.on_fill
+    }
+
     /// An app value set by a scope. Its hash is part of the style cache key.
     pub fn env<T: StyleValue>(&self) -> T {
         debug_assert!(
@@ -382,7 +405,11 @@ impl<'a> StyleCx<'a> {
 
     /// The ink of a glyph that acts on a click without a face of its own (a disclosure, a list row's toggle cell):
     /// `text.muted` at rest, `text.normal` under the pointer and while pressed, `text.disabled` when disabled, on or off.
+    /// On a fill of its host ([`on_fill`](Self::on_fill)) it is the host's ink.
     pub fn quiet_ink(&self) -> Stateful<StyleColor> {
+        if let Some(ink) = self.host.filter(|_| self.on_fill) {
+            return ink.clone();
+        }
         let text = &self.tokens.color.text;
         let (muted, normal, off) = (self.color(text.muted), self.color(text.normal), self.color(text.disabled));
         Stateful::new(muted).off(States::new(muted, normal, normal, off))
@@ -696,7 +723,9 @@ impl<'a> StyleCx<'a> {
         reset_mark_look(self.tokens)
     }
 
-    /// The look of the instance's variant as style parts.
+    /// The look of the instance's variant as style parts. On a fill of its host ([`on_fill`](Self::on_fill)) the
+    /// neutral ghost look takes the host's ink, and its hover and pressed fills are translucent tints of that ink, so the
+    /// host's fill shows through them.
     pub fn variant_look(&self) -> VariantParts {
         let mut look: VariantLook = self.variant.resolve(self.tokens);
         if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid | craft_theme::variant::Emphasis::Primary, .. } =
@@ -720,13 +749,21 @@ impl<'a> StyleCx<'a> {
             RadiusStep::Full => craft_theme::Radius::Full.px(),
             _ => radius.control,
         };
-        VariantParts {
+        let mut parts = VariantParts {
             fill: states(look.fill),
             text: states(look.text),
             muted: states(look.muted),
             edge: look.edge.map(states),
             radius: UiTokens::corner(px),
+        };
+        if let Some(ink) = self.host.filter(|_| self.on_fill && self.variant == Variant::GHOST) {
+            let tint = |alpha: u8| self.color(Rgba::from(ink.off.rest.egui()).with_alpha(alpha));
+            let clear = self.color(Rgba::TRANSPARENT);
+            parts.fill = Stateful::new(clear).off(States::new(clear, tint(ON_FILL_HOVER_ALPHA), tint(ON_FILL_PRESSED_ALPHA), clear));
+            parts.text = ink.clone();
+            parts.muted = ink.clone();
         }
+        parts
     }
 
     /// The token group `G` for this token set: derived from the tokens with the theme's values under `G::PATH` laid

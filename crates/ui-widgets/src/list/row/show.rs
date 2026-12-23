@@ -4,7 +4,7 @@ use super::ListRowStyleKey;
 use super::output::{RowEvent, RowOutput};
 use super::paint::draw_clip_arrow;
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
-use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
+use super::style::{FillKey, ListRowStyle, RowForm, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
@@ -147,6 +147,7 @@ impl Component for ListRow<'_> {
                 },
             ),
             part_text: Stateful::new(None).off(States::new(None, None, None, Some(cx.color(text.disabled)))),
+            fill_ink: fill_ink_of(cx, form),
             // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),

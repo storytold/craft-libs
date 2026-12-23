@@ -31,6 +31,9 @@ pub struct ListRowStyle {
     /// The ink of a strong trailing text part by the part's own state (`part_enabled`): none of its own while enabled,
     /// so the part reads in the row's muted ink, and `text.disabled` while disabled.
     pub(super) part_text: Stateful<Option<StyleColor>>,
+    /// The ink of the fill that replaces the panel under the row (`fill_ink_of`): the selection's, or the accent's on a
+    /// command highlight. `None` on a row that sits on the panel or under a hover tint.
+    pub(super) fill_ink: Stateful<Option<StyleColor>>,
     /// The glyph of a toggle cell that is on and of a link between thumbnails that links: `text.muted` at rest, the
     /// normal ink under the pointer.
     #[style(icon)]
@@ -417,9 +420,20 @@ pub(super) fn hued_ink(cx: &StyleCx<'_>, hue: crate::style::Hue, surface: Rgba, 
 
 /// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`.
 pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> Stateful<StyleColor> {
-    let on_selected = cx.color(cx.tokens.color.text.on_selected);
-    let on_fill = cx.color(cx.tokens.color.text.on_accent_fill);
-    let disabled = cx.color(cx.tokens.color.text.disabled);
+    paired_ink(cx, form, base, cx.color(cx.tokens.color.text.disabled), |ink| ink)
+}
+
+/// The ink the row's flags pair with a fill that replaces the panel under it, and `None` where the row keeps its base
+/// ink: at rest, under a hover tint and while disabled.
+pub(super) fn fill_ink_of(cx: &StyleCx<'_>, form: RowForm) -> Stateful<Option<StyleColor>> {
+    paired_ink(cx, form, None, None, Some)
+}
+
+/// `base` on the panel and under a hover tint, `disabled` on a disabled row, and the paired ink of the selection's and
+/// the accent's fills as `on_fill` gives it.
+fn paired_ink<T: Copy>(cx: &StyleCx<'_>, form: RowForm, base: T, disabled: T, on_fill: impl Fn(StyleColor) -> T) -> Stateful<T> {
+    let on_selected = on_fill(cx.color(cx.tokens.color.text.on_selected));
+    let on_accent = on_fill(cx.color(cx.tokens.color.text.on_accent_fill));
     let chosen = cx.env::<ChosenOption>();
     // A radio list's chosen option sits on the rest fill, so it keeps the base ink.
     let on = if form == RowForm::Option && chosen == ChosenOption::Radio { base } else { on_selected };
@@ -430,7 +444,7 @@ pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> S
             match rule.ink {
                 RuleInk::Base => base,
                 RuleInk::OnSelected => on_selected,
-                RuleInk::OnAccentFill => on_fill,
+                RuleInk::OnAccentFill => on_accent,
             },
         );
     }

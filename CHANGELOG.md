@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets, craft-pages: the buttons at the end of a selected row blend with its fill
+
+- The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
+  press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
+  panel's own hover fill, which showed as a gray box on a colored selection. The row's trailing disclosure takes the ink
+  too, and so do the parts of the highlighted row of a command list. The plate of a toggle that is on is unchanged.
+- `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
+  component is such a face.
+- `PageList::show_open_locks(true)` shows the open lock on every unlocked row. It is off by default: the open lock then
+  shows on a hovered, selected or focused row, as before.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with

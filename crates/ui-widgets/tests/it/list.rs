@@ -2595,6 +2595,137 @@ fn a_selected_rows_trailing_text_uses_the_selection_ink() {
     check(&fixture.frame_shapes());
 }
 
+/// The fill of the plate `shapes` paint in `part` (none when it is clear) and the colours of the glyph there.
+fn part_look(shapes: &[egui::Shape], part: egui::Rect) -> (Option<egui::Color32>, Vec<egui::Color32>) {
+    let (mut plate, mut glyph) = (None, Vec::new());
+    for shape in shapes {
+        match shape {
+            egui::Shape::Rect(rect) if part.expand(0.5).contains_rect(rect.rect) && rect.fill.a() > 0 => plate = Some(rect.fill),
+            egui::Shape::Mesh(mesh) if part.contains(mesh.calc_bounds().center()) => {
+                glyph.extend(mesh.vertices.iter().map(|vertex| vertex.color).filter(|color| color.a() > 0));
+            }
+            egui::Shape::Path(path) if part.contains(path.visual_bounding_rect().center()) && path.fill.a() > 0 => glyph.push(path.fill),
+            _ => {}
+        }
+    }
+    glyph.dedup();
+    (plate, glyph)
+}
+
+/// The buttons at the end of a selected row (vectorcraft#14243): under the pointer and while pressed their plate is a
+/// translucent tint, so the selection's fill shows through it, and their glyph reads in the selection's ink, at rest
+/// too. A disabled one keeps the disabled ink and shows no plate.
+#[trial]
+fn a_selected_rows_part_buttons_tint_the_selection_and_read_in_its_ink() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use craft_ui::testing::pointer;
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut fixture = Fixture::new(|ui| {
+            let row = ListRow::new("Layer")
+                .selected(true)
+                .trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Options")
+                .trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), false), "Solo")
+                .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Effects")
+                .trailing_part(TrailingPart::new(3), TrailingFace::Icon(part_icon()), "Bake")
+                .part_enabled(TrailingPart::new(3), false);
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.theme(mode, Contrast::Standard).settle();
+        let rest = fixture.frame_shapes();
+        let ink = ink_of(&rest, "Layer");
+        for name in ["Options", "Solo", "Effects"] {
+            let part = fixture.by_label(name).expect("the part shows").rect;
+            assert_eq!(part_look(&rest, part), (None, vec![ink]), "{name} rests in the selection's ink with no plate in {mode:?}");
+            fixture.frame(vec![pointer::moved(part.center())]).settle();
+            let (hover, glyph) = part_look(&fixture.frame_shapes(), part);
+            assert_eq!(glyph, [ink], "{name} keeps the selection's ink under the pointer in {mode:?}");
+            if name == "Effects" {
+                assert_eq!(hover, None, "a disclosure has no plate in {mode:?}");
+                continue;
+            }
+            let hover = hover.expect("a button shows its plate under the pointer");
+            assert!(hover.a() < u8::MAX, "the selection's fill shows through the plate of {name} in {mode:?}: {hover:?}");
+            fixture.frame(vec![pointer::press(part.center())]).settle();
+            let (pressed, glyph) = part_look(&fixture.frame_shapes(), part);
+            fixture.frame(vec![pointer::release(part.center())]).settle();
+            assert_eq!(glyph, [ink], "{name} keeps the selection's ink while pressed in {mode:?}");
+            let pressed = pressed.expect("a button shows its plate while pressed");
+            assert!(pressed.a() > hover.a() && pressed.a() < u8::MAX, "the press tints {name} more than the pointer in {mode:?}: {pressed:?}");
+        }
+        let off = fixture.by_label("Bake").expect("the disabled part shows").rect;
+        fixture.frame(vec![pointer::moved(off.center())]).settle();
+        let (plate, glyph) = part_look(&fixture.frame_shapes(), off);
+        assert_eq!(plate, None, "a disabled part shows no plate in {mode:?}");
+        assert!(!glyph.is_empty() && !glyph.contains(&ink), "a disabled part reads in the disabled ink in {mode:?}: {glyph:?}");
+    }
+}
+
+/// A status tone fills its row over the selection, so a part's button there looks as it does on the same row while it
+/// is not selected.
+#[trial]
+fn a_status_row_keeps_its_part_buttons_look_when_it_is_selected() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let look = |selected: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Brush").status_tone(craft_theme::Tone::Bad).selected(selected);
+            let row = row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Options");
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.settle();
+        let part = fixture.by_label("Options").expect("the part shows").rect;
+        fixture.frame(vec![craft_ui::testing::pointer::moved(part.center())]).settle();
+        part_look(&fixture.frame_shapes(), part)
+    };
+    let selected = look(true);
+    assert!(selected.0.is_some() && !selected.1.is_empty(), "CONTROL: the button shows its plate and glyph: {selected:?}");
+    assert_eq!(selected, look(false), "the selection under the tone does not change the button");
+}
+
+/// The look of the part of the option row under the pointer, with the pointer on the part, and the row's label ink:
+/// the row is the chosen one when `chosen`, and it runs a command when `command`.
+fn option_part_look(chosen: bool, command: bool, look: craft_ui::list::ChosenOption) -> (Option<egui::Color32>, Vec<egui::Color32>, egui::Color32) {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| {
+                let keys = [0_usize, 1];
+                let source = keyed(&keys, |key: &usize| *key);
+                let picked = craft_behavior::Selection::single(usize::from(!chosen));
+                let list = List::options("Commands").selection(craft_ui::contract::Bind::given(picked));
+                let _ = list.show_items(ui, &source, &mut |key, _| {
+                    let row = ListRow::new(NAMES[*key]).option();
+                    let row = if command { row.command_row() } else { row };
+                    row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), format!("Pin {key}"))
+                });
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let part = fixture.by_label("Pin 0").expect("the part shows").rect;
+    fixture.frame(vec![craft_ui::testing::pointer::moved(part.center())]).settle();
+    let shapes = fixture.frame_shapes();
+    let (plate, glyph) = part_look(&shapes, part);
+    (plate, glyph, ink_of(&shapes, NAMES[0]))
+}
+
+/// A part's button on the highlighted row of a command list tints the highlight and reads in its ink. On the chosen row
+/// of a radio list, which has no fill of its own, it looks as on a row that is not chosen.
+#[trial]
+fn a_part_button_follows_the_fill_of_an_option_row() {
+    use craft_ui::list::ChosenOption;
+    let (plate, glyph, ink) = option_part_look(false, true, ChosenOption::default());
+    assert!(plate.is_some_and(|plate| plate.a() < u8::MAX), "the highlight shows through the plate: {plate:?}");
+    assert_eq!(glyph, [ink], "the glyph reads in the highlight's ink");
+    let radio = |chosen: bool| option_part_look(chosen, false, ChosenOption::Radio);
+    assert!(radio(true).0.is_some(), "CONTROL: the button shows its plate");
+    assert_eq!(radio(true), radio(false), "a radio list's chosen row keeps the panel's look");
+}
+
 /// A disabled row's text takes the disabled ink, in a list row and an option row alike.
 #[trial]
 fn a_disabled_row_paints_its_text_in_the_disabled_ink() {
