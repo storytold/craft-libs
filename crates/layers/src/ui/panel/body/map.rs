@@ -155,16 +155,28 @@ pub(super) fn map_events<T: LayerTree>(
             },
             CollectionEvent::Delete(keys) => events.push(LayersEvent::Delete(keys)),
             CollectionEvent::Toggle(edit) => toggle_events(edit, session.sweeps_for(cx.look, cx.eye_alt), &mut toggle_label, events),
+            CollectionEvent::Rename(EditEvent::Begin { before: Mixed::Same(opened), .. }) => session.rename_opened = Some(opened.name),
+            CollectionEvent::Rename(EditEvent::Cancel { .. }) => session.rename_opened = None,
             CollectionEvent::Rename(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+                // The tree may have changed the name or the draft since the field opened.
+                let opened = session.rename_opened.clone();
+                // The name a typed one must differ from, and whether the row may go without one.
                 let current = match &after.key {
-                    LayerRowKey::Layer(id) => Some(tree.info(id).name),
-                    sub => sub_row_of(tree, sub).map(|row| row.label),
+                    LayerRowKey::Layer(id) => {
+                        let info = tree.info(id);
+                        Some((opened.clone().filter(|_| info.rename_draft.is_some()).unwrap_or(info.name), info.name_optional))
+                    }
+                    sub => sub_row_of(tree, sub).map(|row| (row.label, false)),
                 };
                 let text = after.name.trim();
-                if let Some(current) = current
-                    && !text.is_empty()
+                // The typed name loses its outer spaces; one left as it was is no rename, whatever spaces it has.
+                if let Some((current, optional)) = current
+                    && (optional || !text.is_empty())
+                    && opened.is_none_or(|opened| after.name != opened)
                     && text != current
                 {
+                    // After Shift+Enter the field stays open, and the next name is compared with this one.
+                    session.rename_opened = Some(text.to_owned());
                     events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });
                 }
             }

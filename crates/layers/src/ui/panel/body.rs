@@ -100,6 +100,7 @@ pub(super) fn show_body<T: LayerTree>(
             LayerRowKey::Layer(id) => tree.info(id).renamable,
             sub => sub_row_of(tree, sub).is_some_and(|row| row.renamable),
         })
+        .rename_draft(|key| key.is_layer().then(|| tree.info(key.layer()).rename_draft).flatten())
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| accepts_gap(drag, rows, order, (over, insert)))
         .accepts_move(|mv| accepts_drop(tree, mv, order, relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx)))
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))

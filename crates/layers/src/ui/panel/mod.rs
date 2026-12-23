@@ -137,6 +137,8 @@ pub(super) struct Session<Id> {
     kept: Option<Vec<Id>>,
     /// Whether the app's answer to that pick has yet to show: it does in the next pass of the rows.
     asked: bool,
+    /// The text the open rename field started with.
+    rename_opened: Option<String>,
     /// The menu the last context request chose.
     menu: Option<OpenMenu<Id>>,
     /// The eye or lock sweep in progress, with the look and the eye's Alt rule its claims were made for.
@@ -158,6 +160,7 @@ impl<Id> Default for Session<Id> {
             produced: Vec::new(),
             kept: None,
             asked: false,
+            rename_opened: None,
             menu: None,
             sweeps: None,
             filter: LayerFilter::default(),

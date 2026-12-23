@@ -372,3 +372,99 @@ fn a_slow_click_renames_an_effect_selected_beside_its_layer() {
         assert_eq!(field_open(&fixture), opens, "{row}");
     }
 }
+
+fn renames(events: &Events) -> Vec<String> {
+    let events = std::mem::take(&mut *events.borrow_mut());
+    events.into_iter().filter_map(|event| if let LayersEvent::Rename { text, .. } = event { Some(text) } else { None }).collect()
+}
+
+/// An unnamed layer's rename opens with its draft: left as it is it renames nothing. A cleared field takes the name off
+/// a layer that may go without one, and renames nothing on any other.
+#[trial]
+fn a_rename_opens_with_the_draft_and_clears_only_an_optional_name() {
+    for (optional, typed, reported) in
+        [(true, None, vec![]), (true, Some(""), vec![""]), (false, Some(""), vec![]), (false, Some("Box"), vec!["Box"])]
+    {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("<rectangle>", LayerKind::Object);
+        info.rename_draft = Some(String::from("rectangle"));
+        info.name_optional = optional;
+        let id = tree.add(None, info, false);
+        select(&mut tree, &[id]);
+        let (mut fixture, events) = rig(tree, |panel| panel.rename_on(RenameOn::Column));
+        let at = name(&fixture, "<rectangle>");
+        fixture.click_at(at).click_at(at).settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "rectangle"), "the field opens with the draft");
+        if let Some(typed) = typed {
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE);
+            if !typed.is_empty() {
+                fixture.type_text(typed);
+            }
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(renames(&events), reported, "optional {optional}, typed {typed:?}");
+    }
+}
+
+/// After Shift+Enter the field stays open, and the next name is a rename where it differs from the last one reported, or
+/// from the text the field opened with when none was.
+#[trial]
+fn a_second_name_in_a_field_that_stayed_open_is_compared_with_the_first() {
+    let mut tree = FakeLayers::default();
+    let mut info = LayerInfo::new("<rectangle>", LayerKind::Object);
+    info.rename_draft = Some(String::from("rectangle"));
+    let id = tree.add(None, info, false);
+    select(&mut tree, &[id]);
+    let (mut fixture, events) = rig(tree, |panel| panel.rename_on(RenameOn::Column));
+    let at = name(&fixture, "<rectangle>");
+    fixture.click_at(at).click_at(at).settle();
+    for (typed, reported) in [(" ", None), ("rectangle", None), ("Box ", Some("Box")), ("Box", None), ("<rectangle>", Some("<rectangle>"))] {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::SHIFT).idle(2);
+        assert!(field_open(&fixture));
+        assert_eq!(renames(&events), Vec::from_iter(reported), "typed {typed:?}");
+    }
+}
+
+/// Enter in a field nobody typed in renames nothing, also where the app changed the layer's draft while it was open.
+#[trial]
+fn an_untouched_rename_field_renames_nothing_when_the_draft_changed_under_it() {
+    let mut tree = FakeLayers::default();
+    let mut info = LayerInfo::new("<rectangle>", LayerKind::Object);
+    info.rename_draft = Some(String::from("rectangle"));
+    let id = tree.add(None, info, false);
+    select(&mut tree, &[id]);
+    let (tree, events) = (Rc::new(RefCell::new(Tracked::new(tree))), Events::default());
+    let (shown, sink) = (Rc::clone(&tree), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LayersPanel::new(&shown.borrow()).rename_on(RenameOn::Column).show(ui);
+        sink.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(420.0, 560.0)).settle();
+    let at = name(&fixture, "<rectangle>");
+    fixture.click_at(at).click_at(at).settle();
+    assert!(field_open(&fixture));
+    tree.borrow_mut().layer_mut(id).info.rename_draft = Some(String::from("ellipse"));
+    fixture.idle(2).key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renames(&events), Vec::<String>::new());
+}
+
+/// Enter on a draft nobody edited renames nothing, also when it has spaces around it; taking those spaces off is a rename.
+#[trial]
+fn an_unedited_draft_with_outer_spaces_renames_nothing() {
+    for (typed, renamed) in [(None, vec![]), (Some("Box"), vec!["Box"])] {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Box", LayerKind::Object);
+        info.rename_draft = Some(String::from("  Box "));
+        let id = tree.add(None, info, false);
+        select(&mut tree, &[id]);
+        let (mut fixture, events) = rig(tree, |panel| panel);
+        let at = name(&fixture, "Box");
+        fixture.click_at(at).click_at(at).settle();
+        assert!(field_open(&fixture));
+        if let Some(typed) = typed {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(renames(&events), renamed, "typed {typed:?}");
+    }
+}
