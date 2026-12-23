@@ -587,7 +587,8 @@ impl TipStyle {
 
     /// Paints `text` on a tooltip card below the pointer at `at`: a tip that follows a gesture (a drag's offset or
     /// level), which shows at once and through the press, where a hover tooltip would wait and hide. The card stays
-    /// inside the clip in force: past the bottom it stands above the pointer, past an edge it moves back in.
+    /// inside the clip in force: past the bottom it stands above the pointer, past an edge it moves back in. With no
+    /// room for it whole above or below the pointer's picture, it stands by the pointer's hot spot alone.
     pub fn paint(&self, ui: &mut super::PaintUi<'_>, text: &str, at: egui::Pos2) {
         if text.is_empty() || !at.is_finite() {
             return;
@@ -599,9 +600,12 @@ impl TipStyle {
         // The pointer keeps its size on the screen, whatever the scale of the layer the card is painted in.
         let to_screen = areas::layer_to_screen(ui.ui.ctx(), ui.ui.layer_id());
         let pointer = to_screen.inverse() * ui.env.get::<PointerExtent>().rect_at(ui.ui.ctx(), to_screen * at);
-        let mut top = pointer.bottom().max(at.y + self.below);
-        if top + size.y > clip.bottom() {
-            top = pointer.top().min(at.y - self.below) - size.y;
+        let stand = |over: f32, under: f32| if under + size.y > clip.bottom() { over - size.y } else { under };
+        let (over, under) = (at.y - self.below, at.y + self.below);
+        let mut top = stand(over.min(pointer.top()), under.max(pointer.bottom()));
+        if top < clip.top() && clip.top() + size.y > pointer.top() {
+            // Whole on neither side of the picture: it stands by the hot spot alone.
+            top = stand(over, under);
         }
         let left = at.x.min(clip.right() - size.x).max(clip.left());
         let top = top.min(clip.bottom() - size.y).max(clip.top());

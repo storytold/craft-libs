@@ -212,19 +212,34 @@ fn a_card_painted_at_the_pointer_stands_clear_of_its_picture() {
     const ROUNDING: f32 = 0.5;
     // A pinch or a zoomed body scales the layer a gesture paints in; the pointer keeps its size on the screen.
     for scale in [1.0, 0.5, 2.0] {
-        let under = painted_card(MIDDLE, Vec2::ZERO, scale);
+        let under = painted_card(MIDDLE, LARGE, Vec2::ZERO, scale);
         assert!(under.top() >= MIDDLE.y + LARGE.y - ROUNDING, "under the pointer at {scale}: {under:?}");
 
         // A pointer drawn round its hot spot reaches over it too.
         let low = Pos2::new(MIDDLE.x, WINDOW.y - LARGE.y / 2.0);
-        let over = painted_card(low, LARGE / 2.0, scale);
+        let over = painted_card(low, LARGE, LARGE / 2.0, scale);
         assert!(over.bottom() <= low.y - LARGE.y / 2.0 + ROUNDING, "over the pointer near the bottom at {scale}: {over:?}");
     }
 }
 
+#[trial]
+fn a_card_with_no_room_past_a_pointers_picture_stands_by_its_hot_spot() {
+    let tall = Vec2::new(LARGE.x, WINDOW.y - 10.0);
+    let card = painted_card(MIDDLE, tall, tall / 2.0, 1.0);
+    let by_hot_spot = painted_card(MIDDLE, Vec2::ONE, Vec2::ZERO, 1.0);
+    assert!(by_hot_spot.top() > MIDDLE.y, "a pointer of one pixel leaves the card under its hot spot: {by_hot_spot:?}");
+    assert_eq!(card, by_hot_spot, "whole on neither side of the picture");
+
+    // Room above for the card, not for its whole distance to the pointer.
+    let high = Pos2::new(MIDDLE.x, card.height() + 2.0);
+    let above = painted_card(high, tall, Vec2::ZERO, 1.0);
+    assert!(above.bottom() <= high.y, "over the picture, nearer than usual: {above:?}");
+}
+
 /// Where the card of a [`Readout`] at `at` stands, both on the screen, painted in a layer of `scale` that fills the
-/// window: the card's surface, the smallest one behind the whole text.
-fn painted_card(at: Pos2, hotspot: Vec2, scale: f32) -> Rect {
+/// window under a pointer of `size` with its hot spot at `hotspot`: the card's surface, the smallest one behind the
+/// whole text.
+fn painted_card(at: Pos2, size: Vec2, hotspot: Vec2, scale: f32) -> Rect {
     let mut fixture = Fixture::new(move |ui| {
         let layer = LayerId::new(ui.layer_id().order, ui.scope_id().with("scaled layer"));
         ui.ctx().set_transform_layer(layer, TSTransform::from_scaling(scale));
@@ -233,7 +248,7 @@ fn painted_card(at: Pos2, hotspot: Vec2, scale: f32) -> Rect {
         scaled.set_clip_rect(room);
         Readout { common: Common::new(), at: at / scale }.show_at(&mut scaled, room);
     });
-    let extent = PointerExtent::new(LARGE, hotspot).expect("a pointer with a size");
+    let extent = PointerExtent::new(size, hotspot).expect("a pointer with a size");
     fixture.window(WINDOW).root_value(extent).settle();
     let text = fixture.texts().iter().find(|run| run.text == TIP).map(|run| run.rect).expect("the card shows its text");
     let surfaces = fixture.frame_shapes().into_iter().filter_map(|shape| match shape {
