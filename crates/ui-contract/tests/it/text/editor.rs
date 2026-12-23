@@ -625,6 +625,33 @@ fn an_interrupted_composition_asks_the_system_to_discard_its_marked_text_once() 
     assert_eq!(system.discards(), 1, "idle frames and the end hook's re-ask add none");
 }
 
+/// A Windows window that is due its theme's title bar again gets it once the focused editor's composition ends: the
+/// window loses the focus for a moment when it is given a theme, which would interrupt the composition.
+#[trial]
+fn a_windows_title_bar_waits_for_the_end_of_a_composition() {
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Windows);
+    let mut root = craft_ui::runtime::env::RootEnv::new().mode(craft_theme::ModeChoice::Dark);
+    root.values.set(craft_ui::runtime::egui::style::EguiStyle::Theme);
+    frames.root(root);
+    let (log, given) = (RefCell::new(Vec::new()), Cell::new(false));
+    let mut show = |ui: &mut egui::Ui| {
+        let sent = |command: &egui::ViewportCommand| matches!(command, egui::ViewportCommand::SetTheme(_));
+        given.set(ui.ctx().viewport(|viewport| viewport.commands.iter().any(sent)));
+        Probe::new(&log, true).label("Source").id_salt("code").show_at(ui, AT);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, AT.center(), &mut show);
+    frames.frame(vec![Event::SystemTheme(egui::Theme::Light)], &mut show);
+    frames.advance(5.0);
+    frames.frame(vec![preedit("k")], &mut show);
+    assert!(!given.get(), "a composition starts in the frame the theme is due in");
+    frames.frame(Vec::new(), &mut show);
+    assert!(!given.get(), "the composition runs");
+    frames.frame(vec![commit("か")], &mut show);
+    assert!(given.get(), "the composition ended");
+}
+
 fn commit(text: &str) -> Event {
     Event::Ime(ImeEvent::Commit(text.to_owned()))
 }

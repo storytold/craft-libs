@@ -703,6 +703,19 @@ pub(crate) fn composing(ctx: &Context, owner: Id) -> bool {
     })
 }
 
+/// Whether an editor of the running viewport is composing, the framework's or the app's own, once it has read the IME
+/// events of this pass.
+pub(crate) fn any_composing(ctx: &Context) -> bool {
+    current(ctx, |engine| {
+        let arriving = engine.queue.iter().rev().find_map(|(raw, _)| match raw {
+            os::Raw::Preedit { text, .. } => Some(!text.is_empty()),
+            os::Raw::Commit(_) => Some(false),
+            _ => None,
+        });
+        arriving.unwrap_or(engine.composing) || engine.host.is_some_and(|host| host.composing)
+    })
+}
+
 /// Records the caret rect for the OS candidate window. A replay of the run that recorded it records it again, so the
 /// pass writes the IME output and the OS keeps the IME open for a focused field that replays.
 pub(crate) fn note_caret(ctx: &Context, owner: Id, field: Rect, caret: Rect, password: bool) {

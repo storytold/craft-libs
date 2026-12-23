@@ -1,18 +1,20 @@
 //! `EguiStyle::Theme`: an app's own egui code draws in the theme's colors and mode, whatever mode the OS is in.
 
-use craft_host::target::Os;
+use craft_host::target::{Os, WindowChrome};
 use craft_theme::{Contrast, Mode, ModeChoice, Rgba, ThemeDef, ThemeId, contrast_ratio, extreme_ink, format, over, text_contrast_min};
 use craft_ui::runtime::egui::style::EguiStyle;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::{FrameInput, set_input};
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::style::report_os_theme;
 use craft_ui::testing::windows::set_os;
 use craft_ui::testing::{Fixture, Frames, trial};
 use egui::{
-    Color32, Context, Event, HoveredFile, Modifiers, PointerButton, Pos2, RawInput, Shape, SystemTheme, Theme, ThemePreference, ViewportBuilder,
-    ViewportCommand, ViewportId, Visuals,
+    Color32, Context, Event, HoveredFile, ImeEvent, Key, Modifiers, PointerButton, Pos2, RawInput, Shape, SystemTheme, Theme, ThemePreference, Ui,
+    ViewportBuilder, ViewportCommand, ViewportId, Visuals,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,6 +150,22 @@ fn egui_text_edits_read_on_the_themes_well() {
     let (weak, label) = (visuals.weak_text_color(), visuals.text_color());
     let on_panel = |ink: Color32| contrast_ratio(ink.into(), visuals.panel_fill.into());
     assert!(on_panel(weak) < on_panel(label), "weak text {weak:?} moved for the well stays quieter than a label {label:?}");
+}
+
+/// Black weak text reads on a mid-gray panel but not on a dark well, and no gray between black and white reads on both.
+/// White does, so a hint is white there.
+#[trial]
+fn a_hint_reads_on_a_well_only_the_other_extreme_reads_on() {
+    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
+    let pins = r##""dark": { "text.normal": "#FFFFFF", "text.muted": "#000000",
+        "surface.panel": "#757575", "surface.raised": "#757575", "surface.sunken": "#282828" }"##;
+    fixture.root(RootEnv::new().library_theme(theme_with(pins)).mode(ModeChoice::Dark)).root_value(EguiStyle::Theme).settle();
+    let visuals = seen.borrow().clone();
+    let hint = visuals.weak_text_color();
+    for (surface, fill) in [("panel", visuals.panel_fill), ("window", visuals.window_fill), ("well", visuals.extreme_bg_color)] {
+        let ratio = contrast_ratio(hint.into(), fill.into());
+        assert!(ratio >= text_contrast_min(Contrast::Standard), "a hint {hint:?} is {ratio:.2}:1 on the {surface} {fill:?}");
+    }
 }
 
 /// In a theme whose well is as light as its panel is dark, no ink reads on both: weak text and the text of widgets keep
@@ -394,8 +412,13 @@ fn at(time: f64, os: Option<Theme>) -> RawInput {
 
 /// The themes a frame of `root` with `input` gave the native window, and the wait until the next frame it asked for.
 fn given(ctx: &Context, root: &RootEnv, input: RawInput) -> (Vec<SystemTheme>, Duration) {
-    set_input(ctx, FrameInput::new(root.clone()));
-    let mut output = ctx.run_ui(input, |_| {});
+    given_showing(ctx, FrameInput::new(root.clone()), input, |_| {})
+}
+
+/// [`given`], for a frame of `frame` that shows `ui`.
+fn given_showing(ctx: &Context, frame: FrameInput, input: RawInput, ui: impl FnMut(&mut Ui)) -> (Vec<SystemTheme>, Duration) {
+    set_input(ctx, frame);
+    let mut output = ctx.run_ui(input, ui);
     output.textures_delta.clear();
     let window = &output.viewport_output[&ViewportId::ROOT];
     let themes = window.commands.iter().filter_map(|command| if let ViewportCommand::SetTheme(theme) = command { Some(*theme) } else { None });
@@ -455,6 +478,94 @@ fn a_windows_window_gets_the_themes_mode_again_after_a_press_or_a_drag() {
     assert_eq!(given(&ctx, &root, at(40.0, None)).0, [SystemTheme::Dark], "the files left");
 }
 
+/// A window that loses the focus drops its held keys and modifiers, so the theme waits for their release too.
+#[trial]
+fn a_windows_window_gets_the_themes_mode_again_after_a_held_key_or_modifier() {
+    let root = themed_root(ModeChoice::Dark);
+    let key = |time, pressed| {
+        let event = if pressed { key_press(Key::Space, Modifiers::NONE) } else { key_release(Key::Space, Modifiers::NONE) };
+        RawInput { time: Some(time), events: vec![event], ..RawInput::default() }
+    };
+    let ctx = context_on(Os::Windows);
+    given(&ctx, &root, at(0.0, None));
+    given(&ctx, &root, key(10.0, true));
+    given(&ctx, &root, at(20.0, Some(Theme::Light)));
+    assert_eq!(given(&ctx, &root, at(30.0, None)).0, [], "the key is held");
+    assert_eq!(given(&ctx, &root, key(40.0, false)).0, [SystemTheme::Dark], "the key went up");
+
+    let hold = |time, modifiers| RawInput { time: Some(time), events: vec![Event::ModifiersChanged(modifiers)], ..RawInput::default() };
+    let ctx = context_on(Os::Windows);
+    given(&ctx, &root, at(0.0, None));
+    given(&ctx, &root, hold(10.0, Modifiers::ALT));
+    given(&ctx, &root, at(20.0, Some(Theme::Light)));
+    assert_eq!(given(&ctx, &root, at(30.0, None)).0, [], "the modifier is held");
+    assert_eq!(given(&ctx, &root, hold(40.0, Modifiers::NONE)).0, [SystemTheme::Dark], "the modifier went up");
+}
+
+/// The theme waits for the end of an input method's composition in an egui text edit of the app, also where the
+/// composition starts in the frame the theme is due in.
+#[trial]
+fn a_windows_window_gets_the_themes_mode_again_after_a_composition() {
+    let ctx = context_on(Os::Windows);
+    let root = themed_root(ModeChoice::Dark);
+    let mut text = String::new();
+    let dialog = Cell::new(false);
+    let mut frame = |time: f64, os: Option<Theme>, ime: Option<ImeEvent>| {
+        let mut input = at(time, os);
+        input.events.extend(ime.map(Event::Ime));
+        let frame_input = FrameInput::new(root.clone()).external_modal(dialog.get());
+        given_showing(&ctx, frame_input, input, |ui| ui.text_edit_singleline(&mut text).request_focus()).0
+    };
+    let preedit = |text: &str| Some(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None });
+    for time in [0.0, 5.0] {
+        frame(time, None, None);
+    }
+    frame(20.0, Some(Theme::Light), None);
+    assert_eq!(frame(30.0, None, preedit("k")), [], "a composition starts");
+    assert_eq!(frame(40.0, None, None), [], "the composition runs");
+    assert_eq!(frame(50.0, None, Some(ImeEvent::Commit("か".to_owned()))), [SystemTheme::Dark], "the composition ended");
+
+    frame(60.0, None, preedit("k"));
+    dialog.set(true);
+    frame(70.0, None, preedit(""));
+    dialog.set(false);
+    frame(80.0, Some(Theme::Light), None);
+    assert_eq!(frame(90.0, None, None), [SystemTheme::Dark], "a system dialog ended the composition");
+}
+
+/// The theme waits where the due frame holds events back for the next one, as they can press a key: an Escape after the
+/// release of a button in one frame is read a frame later.
+#[trial]
+fn a_windows_window_gets_the_themes_mode_again_after_held_back_events() {
+    let ctx = context_on(Os::Windows);
+    let root = themed_root(ModeChoice::Dark);
+    let button = |pressed| Event::PointerButton { pos: Pos2::new(5.0, 5.0), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let with = |time, events| RawInput { time: Some(time), events, ..RawInput::default() };
+    given(&ctx, &root, at(0.0, None));
+    given(&ctx, &root, with(10.0, vec![button(true)]));
+    given(&ctx, &root, at(20.0, Some(Theme::Light)));
+    let escape = vec![button(false), key_press(Key::Escape, Modifiers::NONE)];
+    assert_eq!(given(&ctx, &root, with(30.0, escape)).0, [], "the Escape waits for the next frame");
+    assert_eq!(given(&ctx, &root, at(40.0, None)).0, [], "the Escape is held");
+    let release = with(50.0, vec![key_release(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(given(&ctx, &root, release).0, [SystemTheme::Dark], "nothing is held");
+}
+
+/// A window whose title bar the app draws is not given the theme's mode again, which would only take the focus from it.
+/// It gets it once the system draws its title bar.
+#[trial]
+fn a_windows_window_that_draws_its_own_title_bar_keeps_the_focus() {
+    let (mut fixture, _) = app(EguiStyle::Theme, Mode::Dark);
+    fixture.os(Os::Windows).chrome(WindowChrome::Integrated);
+    let ctx = fixture.ctx().clone();
+    let root = themed_root(ModeChoice::Dark);
+    given(&ctx, &root, at(0.0, None));
+    given(&ctx, &root, at(10.0, Some(Theme::Light)));
+    assert_eq!(given(&ctx, &root, at(20.0, None)).0, [], "the app draws the title bar");
+    fixture.chrome(WindowChrome::Native);
+    assert_eq!(given(&ctx, &root, at(30.0, None)).0, [SystemTheme::Dark], "the system draws the title bar");
+}
+
 /// An app that shows a light theme under a light OS and a dark one under a dark OS changes the theme a frame after the
 /// report: the window gets the new theme's mode, and not the old one's before it.
 #[trial]
@@ -477,6 +588,30 @@ fn a_theme_change_under_a_system_choice_changes_what_a_windows_window_is_given()
     assert_eq!(os_frame(&ctx, &both, Some(Theme::Dark)), (true, vec![SystemTheme::SystemDefault]));
     assert_eq!(os_frame(&ctx, &one_mode, Some(Theme::Light)), (true, vec![SystemTheme::Dark]), "one mode, as the OS turns light");
     assert_eq!(os_frame(&ctx, &both, None), (false, vec![SystemTheme::SystemDefault]), "both modes again, under the light OS");
+}
+
+/// Where the theme changes as the OS's mode does, the window can still paint its title bar in the OS's mode after egui
+/// gave it the new theme's mode: it gets that mode again once the OS's change is over. A theme change after that is sent
+/// once.
+#[trial]
+fn a_theme_change_with_an_os_mode_change_gives_a_windows_window_the_new_mode_twice() {
+    let both = themed_root(ModeChoice::System);
+    let one_mode = themed_root(ModeChoice::System).theme(theme_id("craft.solarized-dark"));
+    let dark = [SystemTheme::Dark];
+    for (what, reported_under, later) in [("in the frame of the report", &one_mode, 10.0), ("a frame after it", &both, 10.1)] {
+        let ctx = context_on(Os::Windows);
+        given(&ctx, &both, at(0.0, Some(Theme::Dark)));
+        let first = given(&ctx, reported_under, at(10.0, Some(Theme::Light))).0;
+        let second = given(&ctx, &one_mode, at(later, None)).0;
+        assert_eq!([first, second].concat(), dark, "{what}: egui sends the new theme's mode");
+        assert_eq!(given(&ctx, &one_mode, at(20.0, None)).0, dark, "{what}: the window gets it again");
+        assert_eq!(given(&ctx, &one_mode, at(30.0, None)).0, [], "{what}: once");
+    }
+    let ctx = context_on(Os::Windows);
+    given(&ctx, &both, at(0.0, Some(Theme::Dark)));
+    given(&ctx, &both, at(10.0, Some(Theme::Light)));
+    assert_eq!(given(&ctx, &one_mode, at(20.0, None)).0, dark, "the OS's change is over");
+    assert_eq!(given(&ctx, &one_mode, at(30.0, None)).0, [], "nothing is due for it");
 }
 
 /// A preference the app set to `System` between frames does not keep a Windows window from getting the theme's mode again.
@@ -522,7 +657,7 @@ fn a_second_windows_window_gets_the_themes_mode_again_itself() {
     assert_eq!(frame(follow, second, 0.0, Some(Theme::Dark)), (none(), os()), "the second window starts with the OS's mode");
     assert_eq!(frame(fixed, first, 10.0, None), (dark(), none()), "the first window takes the fixed mode");
     assert_eq!(frame(fixed, second, 10.0, Some(Theme::Light)), (none(), dark()), "the second takes it as the OS turns light");
-    assert_eq!(frame(fixed, second, 20.0, None), (none(), none()), "nothing is due after that");
+    assert_eq!(frame(fixed, second, 20.0, None), (none(), dark()), "and again once the OS's change is over");
     assert_eq!(frame(fixed, second, 30.0, Some(Theme::Light)), (none(), none()), "the second window alone reports the OS's mode");
     assert_eq!(frame(fixed, first, 40.0, None), (none(), none()), "nothing is due for the first");
     assert_eq!(frame(fixed, second, 40.0, None), (none(), dark()), "the second gets the fixed mode again");

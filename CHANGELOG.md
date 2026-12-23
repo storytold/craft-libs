@@ -37,9 +37,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `ModeChoice::System`, egui shows the mode the theme does. The window's own theme follows the OS on macOS, and on
   Windows under a theme with both modes. Otherwise it is the mode the theme shows.
 - On Windows, under a theme with one mode or a fixed mode, a window that reports a change of the OS's mode gets the
-  theme's mode for its title bar again, shortly after the report and after any press or drag. Another change of the
-  Windows settings can still leave the title bar in the OS's mode, because the window does not report it.
-- Apps that leave `EguiStyle` at `App` see no change.
+  theme's mode for its title bar again, shortly after the report and after any press, drag, held key or input method's
+  composition. A window whose title bar the app draws is left alone. Another change of the Windows settings can still
+  leave the title bar in the OS's mode, because the window does not report it.
+- Apps that leave `EguiStyle` at `App` see no change in egui's style or the window's theme.
+- In every app, an input method's composition that ends while a system dialog is open (`FrameInput::external_modal`) ends
+  in the text field too. The field used to stay in the composition after the dialog closed.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

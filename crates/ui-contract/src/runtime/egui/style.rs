@@ -128,9 +128,10 @@ impl ThemeColors {
         }
     }
 
-    /// `ink` where it reaches the text contrast minimum on each of `backgrounds`, else moved to it; `None` where no
-    /// lightness of `ink` reaches it on each. Translucent ink is measured as it shows on each of them, and one that is
-    /// short of the minimum there turns opaque before it moves.
+    /// `ink` where it reaches the text contrast minimum on each of `backgrounds`, else moved to it. Where the move for one
+    /// background takes it below the minimum on another, it is white or black if that reaches the minimum on each, and
+    /// `None` if neither does. Translucent ink is measured as it shows on each of them, and one that is short of the
+    /// minimum there turns opaque before it moves.
     fn moved(&self, ink: Color32, backgrounds: &[Rgba]) -> Option<Color32> {
         let minimum = text_contrast_min(self.contrast);
         let reads = |ink: Rgba| backgrounds.iter().all(|&background| contrast_ratio(over(ink, background), background) >= minimum);
@@ -139,11 +140,11 @@ impl ThemeColors {
         }
         let opaque = Rgba::from(ink).with_alpha(u8::MAX);
         let moved = backgrounds.iter().fold(opaque, |ink, &background| ensure_contrast(ink, background, minimum));
-        reads(moved).then(|| color(moved))
+        [moved, extreme_ink(backgrounds.iter().copied())].into_iter().find(|&ink| reads(ink)).map(color)
     }
 
-    /// `ink` as it reads on each of `backgrounds` ([`ThemeColors::moved`]). egui has one ink for all of them, so where no
-    /// lightness of `ink` reads on each it is white or black, whichever has the better worst contrast.
+    /// `ink` as it reads on each of `backgrounds` ([`ThemeColors::moved`]). egui has one ink for all of them, so where
+    /// none reads on each it is white or black, whichever has the better worst contrast.
     fn reading(&self, ink: Color32, backgrounds: &[Rgba]) -> Color32 {
         self.moved(ink, backgrounds).unwrap_or_else(|| color(extreme_ink(backgrounds.iter().copied())))
     }
@@ -249,8 +250,8 @@ pub(crate) struct WindowTheme {
     given: Option<Mode>,
     /// The OS's mode the running frame's input reported last.
     reported: Option<Theme>,
-    /// When the window gets its theme again.
-    restore_at: Option<f64>,
+    /// The mode the window may have painted its title bar in, and when the last paint of that change is over.
+    painted: Option<(Theme, f64)>,
 }
 
 impl WindowTheme {
@@ -263,25 +264,25 @@ impl WindowTheme {
     /// The step of the pass at `now` that gives the window `mode` as its theme (`None`: no theme of its own), `opens`
     /// where it is the viewport's first one. Returns when the window is due its theme again.
     ///
-    /// Nothing is due where egui sends the theme itself at the end of the pass: in a viewport's first pass, and in one
-    /// that changes the window's theme.
+    /// egui sends the window a theme that changed itself, at the end of the pass. That is enough in a viewport's first
+    /// pass, and where the OS's change is over. Shortly after a report the window can still paint its title bar in the
+    /// OS's mode over that theme, so the theme is due again then too.
     pub(crate) fn advance(&mut self, mode: Option<Mode>, opens: bool, now: f64) -> Option<f64> {
-        let reported = self.reported.take();
-        let given = std::mem::replace(&mut self.given, mode);
-        match mode.filter(|_| given == mode && !opens) {
-            None => self.restore_at = None,
-            Some(mode) => {
-                if let Some(os) = reported {
-                    self.restore_at = (os != egui_theme(mode)).then_some(now + RESTORE_SECS);
-                }
-            }
+        let changed = std::mem::replace(&mut self.given, mode) != mode;
+        if let Some(os) = self.reported.take().filter(|_| !opens) {
+            self.painted = Some((os, now + RESTORE_SECS));
         }
-        self.restore_at
+        let (os, over_at) = self.painted?;
+        let wrong = mode.is_some_and(|mode| egui_theme(mode) != os);
+        if now >= over_at && (changed || !wrong) {
+            self.painted = None;
+        }
+        (wrong && self.painted.is_some()).then_some(over_at)
     }
 
     /// The window got its theme again.
     pub(crate) fn restored(&mut self) {
-        self.restore_at = None;
+        self.painted = None;
     }
 }
 

@@ -180,8 +180,12 @@ impl HeldInput {
     }
 }
 
-/// A system modal consumes interactions. Position updates and releases keep the old input state from getting stuck.
+/// A system modal consumes interactions. Position updates, releases and the end of an input method's composition keep the
+/// old input state from getting stuck.
 pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
+    if let Event::Ime(egui::ImeEvent::Preedit { text, .. }) = event {
+        return text.is_empty();
+    }
     matches!(
         event,
         Event::PointerMoved(_)

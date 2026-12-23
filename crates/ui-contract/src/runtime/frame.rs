@@ -9,7 +9,7 @@ use crate::runtime::pass_state;
 use crate::runtime::{access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, toast, wheel, windows};
 use craft_behavior::{DocKey, GestureId};
 use craft_host::Host;
-use craft_host::target::Os;
+use craft_host::target::{Os, WindowChrome};
 use craft_keymap::Mods;
 use craft_theme::{AppSizes, Appearance, Contrast, HitSizes, Mode, ModeChoice, SUITE_DEFAULT, Size, TextSize, ThemeDef, builtins, resolve_sized};
 use egui::{Context, Id, Ui, ViewportId};
@@ -1005,17 +1005,23 @@ fn egui_follows_os(ctx: &Context, root: &RootEnv) -> bool {
 /// it (`style::WindowTheme`). `mode` is what the pass gives the window as a theme of its own, `opens` whether the pass is
 /// the viewport's first, `now` the pass's time.
 ///
-/// It waits while a button or a drag is held: a focused Windows window loses the focus and gets it back each time it is
-/// given a theme, which ends both.
+/// A focused Windows window loses the focus and gets it back each time it is given a theme. That ends a press, a drag, a
+/// held key and an input method's composition, so the theme waits for the end of each. A window whose title bar the app
+/// draws (`WindowChrome::Integrated`) has none to restore and is left alone until it has one.
 fn restore_window_theme(ctx: &Context, mode: Option<Mode>, opens: bool, now: f64) {
     let viewport = ctx.viewport_id();
     let mode = mode.filter(|_| windows::os_of(ctx) == Os::Windows);
-    let due = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.window_theme.advance(mode, opens, now));
+    let (due, holds) =
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| (record.window_theme.advance(mode, opens, now), record.held.holds()));
     let Some((mode, due)) = mode.zip(due) else { return };
+    if windows::shell_of(ctx, viewport).window.chrome == WindowChrome::Integrated {
+        return;
+    }
     if now < due {
         crate::runtime::egui::repaint::request_after(ctx, viewport, due - now);
-    } else if raw_input::button_down(ctx) {
-        // The release brings the next pass.
+    } else if holds || raw_input::button_down(ctx) || keys::any_held(ctx) || ime::any_composing(ctx) {
+        // The events held for the next frame, the release or the end of the composition bring the next pass. A held event
+        // can be a press or the start of a composition.
     } else if drag::running(ctx) {
         raw_input::request_repaint_of(ctx, viewport);
     } else {
