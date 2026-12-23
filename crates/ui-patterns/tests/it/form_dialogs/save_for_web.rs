@@ -70,7 +70,7 @@ fn image_size_can_unlink_and_preserves_exact_pixels() {
     field(&mut fixture, "Width", "22501");
     assert_eq!(current(&host).percent, 45.0);
 
-    let link = fixture.by_label("Constrain proportions").expect("the proportions check box");
+    let link = fixture.by_label("Constrain proportions").expect("the link toggle");
     fixture.click(&link).idle(2);
     field(&mut fixture, "Height", "37");
     assert_eq!(current(&host).size, Some(PixelSize::new(22_501, 37)));
@@ -1357,7 +1357,7 @@ fn four_up_gives_the_comparison_the_width_the_settings_leave() {
     let preset = fixture.by_label("Preset").expect("the Preset picker").rect;
     let new = fixture.by_label("New…").expect("the New… button").rect;
     assert!(new.left() >= preset.right() && preset.y_range().contains(new.center().y), "New… {new:?} follows the picker {preset:?} on its line");
-    for label in ["New…", "Width", "Unit", "Resample method"] {
+    for label in ["New…", "Width", "Unit", "Quality"] {
         let row = fixture.by_label(label).expect("a settings row").rect;
         assert!(
             row.left() > comparison.right() && row.right() <= dialog.right(),
