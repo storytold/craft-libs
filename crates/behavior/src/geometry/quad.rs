@@ -83,10 +83,11 @@ pub enum TransformMode {
     Rotate,
     /// A corner moves alone along one of its edges; an edge slides along itself. No rotating.
     Skew,
-    /// A corner moves alone; an edge moves with its two corners; the outside does nothing.
+    /// A corner moves alone; an edge moves with its two corners, where the content skews and the box is not distorted
+    /// yet; the outside does nothing.
     Distort,
     /// A corner moves along one axis and its partner on that side the opposite way; an edge slides
-    /// along itself.
+    /// along itself, where the content skews and the box is not distorted yet.
     Perspective,
 }
 
@@ -486,6 +487,8 @@ struct Gesture {
 /// (editable type), so a Skew corner slides its whole edge.
 fn apply_mode_drag(g: &Gesture, p: Point, rules: &BoxRules, mut mods: Mods) -> BoxState {
     let (mode, parallel) = (rules.effective_mode(), !rules.allow.distort);
+    // Distort and Perspective move a side as a skew only over content that skews, on a box not distorted yet.
+    let plain_side = matches!(g.part, BoxPart::Edge(_)) && !(rules.allow.skew && BoxState::new(g.quad0, g.pivot0).is_parallelogram());
     match (resolve_kind(mode, g.part, mods), g.part) {
         // A corner moves alone along one of its two edges, whichever the drag mostly follows; ⌥
         // moves the opposite corner the other way.
@@ -518,6 +521,9 @@ fn apply_mode_drag(g: &Gesture, p: Point, rules: &BoxRules, mut mods: Mods) -> B
             mods.shift = true;
             apply_drag(g, p, mods, rules)
         }
+        // Otherwise a Distort side does nothing and a Perspective side acts on the keys held alone.
+        (_, BoxPart::Edge(_)) if plain_side && mode == TransformMode::Distort => BoxState { quad: g.quad0, pivot: g.pivot0 },
+        _ if plain_side => apply_drag(g, p, mods, rules),
         _ => apply_drag(g, p, mode_mods(mode, g.part, mods), rules),
     }
 }
