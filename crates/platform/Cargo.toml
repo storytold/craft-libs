@@ -78,7 +78,7 @@ async-process = { version = "2", optional = true }
 # The version async-process already pulls in: reads the settings files off the worker that hears the portal.
 blocking = { version = "1", optional = true }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
-x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
+x11rb = { version = "0.13", default-features = false, features = ["image", "randr", "xfixes"], optional = true }
 getrandom = { version = "0.3", optional = true }
 libc = { version = "0.2", optional = true }
 
@@ -138,6 +138,11 @@ wasm-bindgen-futures = { version = "0.4", optional = true }
 craft-testkit = { workspace = true }
 # Reads back the TIFF a macOS copy puts on the pasteboard, in the tests of every platform.
 craft-tiff = { workspace = true }
+
+# The clipboard offer tests run an in-process compositor.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32.7", features = ["server", "staging"] }
 
 # A settings portal at the other end of a socket, for the tests of `appearance`: no session bus is needed.
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dev-dependencies]

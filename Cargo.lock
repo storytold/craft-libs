@@ -4256,6 +4256,8 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "wayland-protocols",
+ "wayland-server",
  "web-sys",
  "winapi-util",
  "windows",
