@@ -166,8 +166,10 @@ parameter sets of an H.264, HEVC or AV1 track, with the decoders' own parsing:
 - `from_picture` reads the samples from where decoding starts up to a picture, for a track that
   keeps its parameter sets there. A key frame's sample is enough for its own colour.
 
-Both return the `ColorTags` a decoded picture has, `ColorTags::UNSPECIFIED` when the parameter set
-states no colour, and `None` when there is no parameter set to read. `from_picture` also returns
-`None` for an AV1 frame shown again that can't be told from others of another colour, which no
-conforming stream has. Each codec needs its decoder feature. The caller limits how much of a file it
-reads for this, and decides between the stream and the container.
+For a stream that follows its standard, `from_picture` returns the `ColorTags` of the decoded picture.
+In a damaged one it follows the decoder through parameter sets and framing, but not through slices or
+frames that the decoder refuses. Both return `ColorTags::UNSPECIFIED` when the parameter set states no
+colour, and `None` when there is none to read or the decoder refuses the configuration.
+`from_picture` also returns `None` for an AV1 frame shown again that can't be told from others of
+another colour, which no conforming stream has. Each codec needs its decoder feature. The caller
+limits how much of a file it reads for this, and decides between the stream and the container.
