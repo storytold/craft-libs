@@ -13,7 +13,7 @@ use craft_ui::runtime::commands::{ClipContent, Commands as _};
 use craft_ui::runtime::pending::Pending;
 use egui::{Pos2, Rect};
 
-use super::editor::{EditState, Mode, of_input_method};
+use super::editor::{EditState, Mode};
 use super::paint::{BORDER, COLUMN, COLUMN_EDGE, CORNER, FILL, ROW, ROW_EDGE};
 use super::{
     CellAdvance, CellAt, CellDirection, CellEdit, CellGrid, CellGridWords, CellRange, CellSelection, CellSpace, GridEdit, GridMenuTarget, Positions,
@@ -176,6 +176,10 @@ impl ClaimedKeys {
             || self.ready.row_key
             || typed
     }
+
+    fn any(&self) -> bool {
+        self.ends_end_mode(false) || self.end || !self.arrows.is_empty()
+    }
 }
 
 impl CellGrid<'_> {
@@ -303,11 +307,13 @@ impl CellGrid<'_> {
         let mut inputs: VecDeque<EditorInput> = cx.editor_input().collect();
         // Any key other than an arrow or End, and any press, ends the mode.
         let other_key = keys.ends_end_mode(!inputs.is_empty());
-        let ClaimedKeys { escape, advance, f2, arrows, home, end, ready } = keys;
-        // The end of the composition belongs to the open cell, whatever else of the pass closes it or reads its text.
-        if state.mode != Mode::Ready {
+        let left = state.mode != Mode::Ready && lead.is_some_and(|lead| Some(lead) != state.cell);
+        // The keys, which run before the inputs, and the app's move to another cell close the open one or read its text: the
+        // end of the composition belongs to it. Without them the inputs run in their order.
+        if state.mode != Mode::Ready && (left || keys.any()) {
             state.draft.apply_composition(&mut inputs);
         }
+        let ClaimedKeys { escape, advance, f2, arrows, home, end, ready } = keys;
         // End mode (Excel): a bare End toggles it in Ready mode and while pointing at a reference. The key stage hands
         // the bare End to a grid that declares `EndKey::EndMode` as a claimed chord; in an edit it moves the caret.
         let end_mode_allowed = state.mode == Mode::Ready || state.pointing();
@@ -329,7 +335,7 @@ impl CellGrid<'_> {
                 }
                 state.close();
             };
-            if state.mode != Mode::Ready && lead.is_some_and(|lead| Some(lead) != state.cell) {
+            if left {
                 commit(&mut state, &mut committed);
             }
             if state.mode != Mode::Ready && escape {
@@ -374,7 +380,9 @@ impl CellGrid<'_> {
                 self.ready_keys(&mut selection, &space, &mut edits, ready, frozen.1);
             }
             while let Some(next) = inputs.front() {
-                if state.mode != Mode::Ready && !of_input_method(next) {
+                // Both end the composition with its text kept. A typed text takes that text's place, and what the input
+                // method sent behind it is a composition of its own.
+                if state.mode != Mode::Ready && matches!(next, EditorInput::Move(..) | EditorInput::Select { .. }) {
                     state.draft.apply_composition(&mut inputs);
                 }
                 let Some(input) = inputs.pop_front() else { break };

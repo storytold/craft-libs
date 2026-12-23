@@ -22,7 +22,7 @@ pub(super) enum Mode {
 }
 
 /// Whether `input` belongs to a composition; the text of a commit follows its `ImeCommit`.
-pub(super) fn of_input_method(input: &EditorInput) -> bool {
+fn of_input_method(input: &EditorInput) -> bool {
     matches!(input, EditorInput::Preedit { .. } | EditorInput::DeleteSurrounding { .. } | EditorInput::EndComposition | EditorInput::ImeCommit)
 }
 
@@ -156,6 +156,7 @@ impl Draft {
     /// Applies an editor input to the draft; false when the input does nothing to a single line.
     pub(super) fn apply(&mut self, input: EditorInput) {
         match input {
+            // It takes the marked text's place: the web can send a composition's own text as typed text.
             EditorInput::Text(text) => {
                 self.preedit = None;
                 self.insert(&text);
@@ -195,14 +196,16 @@ impl Draft {
     }
 
     /// Takes what the input method sent for the composition in progress out of `inputs`, up to its end and wherever it
-    /// stands among them, and applies it: anything else would end the composition and leave its commit to be inserted a
-    /// second time. The selections still in `inputs` are of the text as shown before, and stay on their characters.
-    /// Nothing is taken when no composition is in progress.
+    /// stands among them, and applies it. For a caller about to do what ends the composition with its text kept: the
+    /// commit would insert that text a second time. The selections still in `inputs` are of the text as shown before, and
+    /// stay on their characters. Nothing is taken when no composition is in progress.
     pub(super) fn apply_composition(&mut self, inputs: &mut VecDeque<EditorInput>) {
         if !self.composing() {
             return;
         }
         let (from, to, before) = (self.caret, self.caret_shown(), self.shown());
+        // The text in front of and behind the marked text, which the input method can delete from.
+        let (mut head, tail) = (from, self.text.len() - from);
         while let Some(at) = inputs.iter().position(of_input_method) {
             // Behind an empty preedit most platforms send the commit.
             let commits = matches!(inputs[at], EditorInput::ImeCommit);
@@ -212,23 +215,27 @@ impl Draft {
             let text = usize::from(commits && matches!(inputs.get(at + 1), Some(EditorInput::Text(_))));
             for input in inputs.drain(at..=at + text) {
                 self.apply(input);
+                head = head.min(self.caret);
             }
             if commits {
                 break;
             }
         }
-        let (now, after) = (self.caret_shown(), self.shown());
-        if after == before {
+        if self.shown() == before {
             return;
         }
+        let now = self.caret_shown();
+        let deleted_behind = tail.saturating_sub(self.text.len() - self.caret);
         for input in inputs {
             if let EditorInput::Select { anchor, focus, .. } = input {
                 for end in [anchor, focus] {
-                    if end.byte >= to {
-                        end.byte = (after.len() + end.byte).saturating_sub(before.len());
+                    end.byte = if end.byte >= to {
+                        now + (end.byte - to).saturating_sub(deleted_behind)
                     } else if end.byte > from {
-                        end.byte = now;
-                    }
+                        now
+                    } else {
+                        end.byte.min(head)
+                    };
                 }
             }
         }

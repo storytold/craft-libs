@@ -404,11 +404,14 @@ fn a_caret_move_or_a_selection_while_composing_in_the_open_cell_keeps_its_text_o
     let key = |key, modifiers| move |_: &Rig| vec![key_press(key, modifiers)];
     let select = |anchor, focus| move |rig: &Rig| vec![rig.request_selection(anchor, focus)];
     let copy_and_left = |_: &Rig| vec![Event::Copy, key_press(Key::ArrowLeft, Modifiers::NONE)];
+    let typed = |text: &'static str| move |_: &Rig| vec![Event::Text(text.to_owned())];
+    let copy_and_type = |_: &Rig| vec![Event::Copy, Event::Text("a".to_owned())];
+    let select_and_type = |rig: &Rig| vec![rig.request_selection(1, 0), Event::Text("a".to_owned())];
     let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
     // What is composed behind the "55" of the cell, the move or selection, what the input method sends behind it in the same
     // frame, and in the next, and what the cell holds once "9" is typed.
     type Row<'a> = (&'a str, &'a dyn Fn(&Rig) -> Vec<Event>, Vec<Event>, Vec<Event>, &'a str);
-    let rows: [Row; 12] = [
+    let rows: [Row; 18] = [
         ("x", &key(Key::ArrowLeft, shift), vec![], vec![], "559"),
         ("x", &key(Key::ArrowLeft, none), vec![], vec![], "559x"),
         ("x", &key(Key::ArrowLeft, none), vec![preedit(""), commit("x")], vec![], "559x"),
@@ -421,6 +424,14 @@ fn a_caret_move_or_a_selection_while_composing_in_the_open_cell_keeps_its_text_o
         ("ka", &select(4, 4), vec![preedit(""), commit("か")], vec![], "55か9"),
         ("ka", &select(3, 3), vec![preedit(""), commit("か")], vec![], "55か9"),
         ("ka", &select(3, 1), vec![], vec![], "59a"),
+        // A typed text takes the composing text's place, as the web sends the end of a composition. What comes behind it is
+        // the next composition, unless something in front of it has ended this one.
+        ("x", &typed("x"), vec![], vec![commit("")], "55x9"),
+        ("x", &typed("a"), vec![preedit("xy")], vec![preedit(""), commit("xy")], "55axy9"),
+        ("x", &typed("a"), vec![preedit(""), commit("xy")], vec![], "55axy9"),
+        ("x", &copy_and_type, vec![preedit("xy")], vec![preedit(""), commit("xy")], "55axy9"),
+        ("x", &select_and_type, vec![preedit(""), commit("x")], vec![], "a95x"),
+        ("x", &select_and_type, vec![preedit("xy")], vec![preedit(""), commit("xy")], "a95xy"),
     ];
     for (row, (composed, acts, beside, behind, written)) in rows.into_iter().enumerate() {
         let mut rig = rig(None, CellSelection::cell(cell), 1.0);
@@ -436,6 +447,39 @@ fn a_caret_move_or_a_selection_while_composing_in_the_open_cell_keeps_its_text_o
         let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
         rig.fixture.click_at(other).idle(2);
         assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "row {row}");
+    }
+}
+
+/// A selection stays on its characters when the input method deletes text around the composing text in the same frame.
+#[trial]
+fn a_selection_beside_a_deletion_around_the_composing_text_stays_on_its_characters() {
+    let cell = CellAt::new(5, 5);
+    // "か" is composed between the two 5s of the cell and committed as "kana". The selection in the text as shown, how much
+    // is deleted before and after it, and what the cell holds once "9" is typed.
+    let rows = [
+        ((1, 0), (0, 0), "9kana5"),
+        ((1, 0), (1, 0), "9kana5"),
+        ((1, 1), (1, 0), "9kana5"),
+        ((0, 1), (0, 1), "9kana"),
+        ((2, 2), (0, 1), "5kana9"),
+        ((3, 2), (0, 1), "5kana9"),
+        ((3, 2), (1, 0), "kana9"),
+        ((3, 0), (1, 1), "9"),
+    ];
+    for ((anchor, focus), (before_chars, after_chars), written) in rows {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::NONE);
+        rig.fixture.frame(vec![preedit("か")]);
+        rig.fixture.idle(2);
+        let select = rig.request_selection(anchor, focus);
+        let delete = Event::Ime(ImeEvent::DeleteSurrounding { before_chars, after_chars });
+        rig.fixture.frame(vec![select, delete, preedit(""), commit("kana")]);
+        rig.fixture.idle(2);
+        rig.fixture.type_text("9").idle(2);
+        let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
+        rig.fixture.click_at(other).idle(2);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "{anchor}..{focus}, {before_chars} and {after_chars} deleted");
     }
 }
 
