@@ -96,7 +96,8 @@ impl WindowLevel {
 /// Whether the builder starts naming the opener as its owner. A dialog always names its opener. A tool window at the
 /// palette level without a taskbar entry names its opener when `spec` requests ownership ([`WindowSpec::owned`]) and
 /// `opener_has_window` is true. Once a mount qualifies, its builder names the current opener until the mount closes or
-/// becomes a document. A document has no OS owner. Windows keeps an owned window above its owner and minimizes it with it.
+/// becomes a document. A popup window's builder names its opener only while the popup qualifies. A document has no OS
+/// owner. Windows keeps an owned window above its owner and minimizes it with it.
 pub(super) fn owned_by_opener(spec: &WindowSpec, level: WindowLevel, opener_has_window: bool) -> bool {
     spec.kind == WindowKind::Dialog
         || (opener_has_window && spec.owned && spec.kind == WindowKind::Tool && level == WindowLevel::Palette && !spec.taskbar)
@@ -161,9 +162,13 @@ impl WindowSpec {
     /// A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own. It
     /// has no frame, no taskbar entry and a palette level, and appears once its first pass ran, at the size and place
     /// its layer took in that pass. The window is transparent outside the layer's frame, so its rounded corners show
-    /// the windows behind. It has no OS owner and follows the rules for [`WindowLevel::Palette`], including lowering
-    /// to an ordinary window when a modal blocks it in the active app. On Windows a popup without a modal of its own
-    /// hides when its opener is minimized or hidden by minimization. A modal in the opener can keep the opener visible.
+    /// the windows behind. It follows the rules for [`WindowLevel::Palette`], including lowering to an ordinary window
+    /// when a modal blocks it in the active app, and once the app loses or gets back the focus it takes its new level
+    /// one frame after its opener's window, so it comes in front of that window as the focus returns. It has no OS owner
+    /// unless the caller asks for one ([`owned`](Self::owned)). The layer host asks for one for a layer that takes the
+    /// pointer and stays open while the app is inactive, when the opener has an OS owner too. On Windows a popup without
+    /// a modal of its own hides when its opener is minimized or hidden by minimization. A modal in the opener can keep
+    /// the opener visible.
     pub fn popup() -> Self {
         WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, transparent: true, owned: false, ..Self::tool() }
     }
