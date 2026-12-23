@@ -898,8 +898,7 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 let keys = follow_held_keys(&ctx, pass.id, env.view().command_chain(), momentary, (&holds, &down), input.mods, in_gesture);
-                // This window's modifiers say nothing about a key held in another one.
-                let mods = if momentary.held_elsewhere(viewport).is_some() { Mods::NONE } else { input.mods };
+                let mods = momentary.mods_in(viewport, input.mods);
                 gesture_tool.unwrap_or_else(|| momentary.tool_holding(keys, navigates, mods, false))
             }
             None => {
@@ -963,9 +962,7 @@ impl<'m> ToolHost<'m> {
             gesture_lines: None,
         };
         run.each_pass_lent();
-        if run.advances() {
-            run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
-        }
+        run.each_pass_own(hover_pointer(&input, pass.press));
         run.lend(hover_pointer(&input, pass.press), takes_primary);
         run.glide(pass);
         if disabled {
@@ -1643,11 +1640,13 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
-    /// Whether the tool of the moment may advance its drag or glide here. The canvases of an app share the momentary
+    /// The pass of the tool of the moment, which advances its drag or glide. The canvases of an app share the momentary
     /// set's tools, and only the canvas a tool was pressed on is its own.
-    fn advances(&self) -> bool {
+    fn each_pass_own(&mut self, pointer: Option<ToolPointer>) {
         let stand_in = self.state.gesture.map_or(self.lent, |active| active.stand_in);
-        stand_in.is_some() || self.momentary.is_none_or(|tool| self.owns(tool))
+        if stand_in.is_some() || self.momentary.is_none_or(|tool| self.owns(tool)) {
+            self.call(pointer, |tool, cx| tool.each_pass(cx));
+        }
     }
 
     /// Whether the drag or glide of the set's `tool` is this canvas's.

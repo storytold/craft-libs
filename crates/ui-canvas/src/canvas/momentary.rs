@@ -280,6 +280,12 @@ impl Momentary {
         self.held_place.as_ref().filter(|place| self.key_held().is_some() && place.viewport != viewport)
     }
 
+    /// What a canvas in `viewport` reads of its window's modifiers `mods` for the held tool: none for a key held in another
+    /// window, about which they say nothing.
+    pub(crate) fn mods_in(&self, viewport: ViewportId, mods: Mods) -> Mods {
+        if self.held_elsewhere(viewport).is_some() { Mods::NONE } else { mods }
+    }
+
     /// The press that started the current key hold, if the board named it.
     pub(crate) fn held_start(&self) -> Option<&HeldDown> {
         self.held_start.as_ref().filter(|_| self.key_held().is_some())
