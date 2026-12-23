@@ -46,11 +46,14 @@ pub fn polygon_covers_rect(path: &BezPath, r: Rect, tol: f64) -> bool {
     if (turning.abs() - std::f64::consts::TAU).abs() > 1e-6 {
         return false;
     }
+    if sign == 0.0 {
+        return false;
+    }
     let inner = r.inflate(-tol, -tol);
-    sign != 0.0
-        && [Point::new(inner.x0, inner.y0), Point::new(inner.x1, inner.y0), Point::new(inner.x1, inner.y1), Point::new(inner.x0, inner.y1)]
-            .into_iter()
-            .all(|c| fill_contains(path, FillRule::NonZero, c))
+    let path = closed(path);
+    [Point::new(inner.x0, inner.y0), Point::new(inner.x1, inner.y0), Point::new(inner.x1, inner.y1), Point::new(inner.x0, inner.y1)]
+        .into_iter()
+        .all(|c| path.winding(c) != 0)
 }
 
 /// Is `p` inside the filled area of `path` under `rule`? Open subpaths are implicitly closed (as when filled).
@@ -160,8 +163,9 @@ pub fn intersects_rect(path: &PathData, r: Rect) -> bool {
     // whose control box lies wholly apart from the rect misses it without measuring its segments.
     // The test is strict: a control box that only touches the rect, or has no area, goes on to the
     // exact checks below.
-    let (Some(c), n) = (path.control_bounds(), r.abs()) else { return false };
-    if c.x1 < n.x0 || n.x1 < c.x0 || c.y1 < n.y0 || n.y1 < c.y0 {
+    let Some(c) = path.control_bounds() else { return false };
+    let r = r.abs();
+    if c.x1 < r.x0 || r.x1 < c.x0 || c.y1 < r.y0 || r.y1 < c.y0 {
         return false;
     }
     let Some(b) = path.bounds() else { return false };
@@ -180,7 +184,7 @@ pub fn intersects_rect(path: &PathData, r: Rect) -> bool {
         kurbo::Line::new((r.x1, r.y1), (r.x0, r.y1)),
         kurbo::Line::new((r.x0, r.y1), (r.x0, r.y0)),
     ];
-    path.to_bezpath().segments().any(|seg| edges.iter().any(|e| !seg.intersect_line(*e).is_empty()))
+    path.path_segments().any(|seg| edges.iter().any(|e| !seg.intersect_line(*e).is_empty()))
 }
 
 #[cfg(test)]
@@ -201,6 +205,9 @@ mod tests {
             b
         };
         assert!(polygon_covers_rect(&poly(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]), page, 0.01));
+        let mut open = poly(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]);
+        assert_eq!(open.pop(), Some(PathEl::ClosePath));
+        assert!(polygon_covers_rect(&open, page, 0.01), "an open polygon covers the same area as its implicitly closed fill");
         assert!(polygon_covers_rect(&poly(&[(50.0, -60.0), (160.0, 50.0), (50.0, 160.0), (-60.0, 50.0)]), page, 0.01), "turned, around it");
         // The page's bounding box, but its corners are cut away.
         assert!(!polygon_covers_rect(&poly(&[(50.0, 0.0), (100.0, 50.0), (50.0, 100.0), (0.0, 50.0)]), page, 0.01));
@@ -323,11 +330,30 @@ mod tests {
     }
 
     #[test]
+    fn marquee_hit_is_independent_of_corner_order() {
+        let crossing = shapes::line(Point::new(-2.0, 2.0), Point::new(12.0, 8.0));
+        let inside = shapes::rectangle(Rect::new(2.0, 2.0, 8.0, 8.0));
+        let outside = shapes::rectangle(Rect::new(12.0, 2.0, 14.0, 8.0));
+        let touching = shapes::line(Point::new(-2.0, 5.0), Point::new(0.0, 5.0));
+        let edge_only = shapes::rectangle(Rect::new(-4.0, 2.0, 0.0, 8.0));
+        for r in [Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(10.0, 0.0, 0.0, 10.0), Rect::new(0.0, 10.0, 10.0, 0.0), Rect::new(10.0, 10.0, 0.0, 0.0)]
+        {
+            assert!(intersects_rect(&crossing, r), "crossing: {r:?}");
+            assert!(intersects_rect(&inside, r), "inside: {r:?}");
+            assert!(!intersects_rect(&outside, r), "outside: {r:?}");
+            assert!(intersects_rect(&touching, r), "line endpoint on edge: {r:?}");
+            assert!(!intersects_rect(&edge_only, r), "nondegenerate bounds only share an edge: {r:?}");
+        }
+    }
+
+    #[test]
     fn marquee_degenerate_rect() {
         let p = shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0));
         // zero-height / zero-width marquee crossing the shape
-        assert!(intersects_rect(&p, Rect::new(-5.0, 5.0, 15.0, 5.0)));
-        assert!(intersects_rect(&p, Rect::new(5.0, -5.0, 5.0, 15.0)));
+        for r in [Rect::new(-5.0, 5.0, 15.0, 5.0), Rect::new(15.0, 5.0, -5.0, 5.0), Rect::new(5.0, -5.0, 5.0, 15.0), Rect::new(5.0, 15.0, 5.0, -5.0)]
+        {
+            assert!(intersects_rect(&p, r), "crossing: {r:?}");
+        }
         // zero-height marquee missing it
         assert!(!intersects_rect(&p, Rect::new(20.0, 5.0, 30.0, 5.0)));
     }

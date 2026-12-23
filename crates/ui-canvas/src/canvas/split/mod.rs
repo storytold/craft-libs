@@ -34,8 +34,8 @@ const DIVIDER: PartKey = PartKey::new("divider");
 const PANE: PartKey = PartKey::new("pane");
 
 /// How the canvas area divides: the Window › Arrange arrangements. The n-up and tile arrangements divide it into panes
-/// in the reading order [`arrange_rects`] gives (pane 0 at the top start corner); any other entry, or fewer than two
-/// panes, shows one pane over the whole area.
+/// in the order [`arrange_rects`] gives (pane 0 at the top start corner; reading order, except Tile's column by
+/// column); any other entry, or fewer than two panes, shows one pane over the whole area.
 pub use craft_behavior::dock::Arrangement as SplitLayout;
 
 /// How a pointer press in an inactive pane activates it.
@@ -47,6 +47,18 @@ pub enum PanePress {
     Select,
     /// The press selects the pane and also reaches its contents.
     Interact,
+}
+
+/// How split views show which pane is active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActiveMark {
+    /// A thin edge in the focus colour around the active pane.
+    #[default]
+    Edge,
+    /// No mark: the dividers alone part the panes, and the active pane shows through what its view draws (a 3D view
+    /// beside its UV view, where the tool's cursor and overlays say which one takes the input).
+    None,
 }
 
 /// Where the dividers lie, as fractions of the area counted from its start edge and its top: one entry per column line
@@ -382,6 +394,9 @@ pub struct SplitViews<'a, D: Clone + Send + Sync + 'static = ()> {
     /// How a press in an inactive pane selects it.
     #[prop]
     pane_press: PanePress,
+    /// How the active pane is marked: an edge by default.
+    #[prop]
+    active_mark: ActiveMark,
     /// The documents a tile arrangement shows, one pane each (0 by default); the n-up arrangements show their own
     /// number of panes. [`show_panes`](Self::show_panes) gives each of them a body.
     #[prop]
@@ -404,6 +419,7 @@ impl<'a> SplitViews<'a> {
             at,
             active: 0,
             pane_press: PanePress::default(),
+            active_mark: ActiveMark::default(),
             count: 0,
             activated: None,
             accepts: None,
@@ -416,8 +432,8 @@ impl<'a> SplitViews<'a> {
     /// each whole pane, each only when `accepts` returns true.
     #[must_use]
     pub fn takes_tabs<D: Clone + Send + Sync + 'static>(self, accepts: impl Fn(&[D], TabDropTarget) -> bool + 'a) -> SplitViews<'a, D> {
-        let SplitViews { common, props, layout, at, active, pane_press, count, activated, accepts: _, tab_drop: _ } = self;
-        SplitViews { common, props, layout, at, active, pane_press, count, activated, accepts: Some(Box::new(accepts)), tab_drop: None }
+        let SplitViews { common, props, layout, at, active, pane_press, active_mark, count, activated, accepts: _, tab_drop: _ } = self;
+        SplitViews { common, props, layout, at, active, pane_press, active_mark, count, activated, accepts: Some(Box::new(accepts)), tab_drop: None }
     }
 
     /// Copies the main view's centre and zoom into the linked panes, each keeping its own rect and rotation.
@@ -529,8 +545,14 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             return;
         }
         let sizes = cx.style.sizes;
+        // A divider lies over the panes' bodies (a canvas whose tool takes any press): it takes the whole press on its
+        // bar, click and secondary press included, or a press below a drag-only shape would go to the body under it (a
+        // right press would ask that canvas for its menu). Neither does anything, so the divider declares no
+        // accessible Click.
         for (index, divider) in dividers(&laid, rect, &sizes).iter().enumerate() {
-            divider::declare(cx, rect, DIVIDER, index as u64, divider);
+            divider::declare(cx, rect, DIVIDER, index as u64, divider)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)
+                .access_click(false);
         }
     }
 
@@ -596,6 +618,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             }
         }
         if laid.panes.len() > 1
+            && self.active_mark == ActiveMark::Edge
             && let Some(rect) = laid.panes.get(self.active_pane())
         {
             let rect = Flow::new(cx.rect, cx.flow.is_rtl()).to_physical(*rect);

@@ -198,7 +198,9 @@ impl<R: Read + Seek> SeekableArchive<R> {
         Ok(Some(name.into_owned()))
     }
 
-    /// Whether the entry at `index` is a directory according to ZIP filename conventions.
+    /// Whether the entry at `index` is a directory: a name ending in `/` or `\`, a Unix directory
+    /// mode from a Unix or macOS host, or the MS-DOS directory bit from an MS-DOS, NTFS or VFAT
+    /// host. For any other host only the name counts.
     pub fn entry_is_dir(&mut self, index: usize) -> Result<Option<bool>, Error> {
         if index >= self.zip.len() {
             return Ok(None);
@@ -207,7 +209,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
         if has_traversal_component_bytes(file.name_raw()) {
             return Ok(None);
         }
-        Ok(Some(file.is_dir()))
+        Ok(Some(crate::entry::zip_file_is_dir(&file)))
     }
 
     /// Declared decoded and compressed sizes at `index`, without name lookup.
@@ -578,5 +580,15 @@ mod tests {
 
         // Safe entry reads normally
         assert_eq!(archive.read("valid.txt", 100).unwrap().as_deref(), Some(b"valid content".as_slice()));
+    }
+
+    #[test]
+    fn entry_is_dir_reads_directory_attributes_without_a_trailing_slash() {
+        let limits = SeekableLimits { max_entries: 1, max_metadata_bytes: 4096, max_total_bytes: 1 };
+        for (host, attributes, directory) in [(19, 0o040755 << 16, true), (10, 0x10, true), (14, 0x10, true), (14, 0x20, false), (42, 0x10, false)] {
+            let bytes = crate::entry::single_entry_with_attributes("x.wasm", host, attributes);
+            let mut archive = SeekableArchive::open(Cursor::new(bytes), limits).unwrap();
+            assert_eq!(archive.entry_is_dir(0).unwrap(), Some(directory), "host {host}, attributes {attributes:#x}");
+        }
     }
 }

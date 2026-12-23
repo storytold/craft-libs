@@ -73,6 +73,8 @@ pub struct Sheen {
 pub enum TextureInput {
     /// Base color in RGB; from glTF, alpha in A.
     BaseColor,
+    /// Base color from a one-channel image: the first channel multiplies each RGB factor.
+    BaseColorFirst,
     /// glTF's packed texture: roughness in G and metallic in B.
     MetallicRoughness,
     /// Metallic in the first channel.
@@ -85,6 +87,8 @@ pub enum TextureInput {
     Occlusion,
     /// Emission color in RGB.
     Emissive,
+    /// Emission from a one-channel image: the first channel multiplies each RGB factor.
+    EmissiveFirst,
     /// Opacity: alpha in the first channel.
     Opacity,
     /// A colored opacity in RGB, such as Standard Surface's `opacity`; the alpha is its Rec.709
@@ -98,6 +102,8 @@ pub enum TextureInput {
     ClearcoatRoughnessFirst,
     /// Sheen color in RGB.
     SheenColor,
+    /// Sheen color from a one-channel image: the first channel multiplies each RGB factor.
+    SheenColorFirst,
     /// glTF's sheen roughness texture: roughness in A.
     SheenRoughness,
     /// Sheen roughness in the first channel.

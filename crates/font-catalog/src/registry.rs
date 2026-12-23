@@ -27,9 +27,9 @@ pub(crate) fn registered_font_files() -> Vec<PathBuf> {
             .into_iter()
             .filter_map(|root| root.open(KEY).ok())
             .flat_map(|key| key.values().map(|vs| vs.filter_map(|(_, v)| String::try_from(v).ok()).collect::<Vec<_>>()).unwrap_or_default())
-            .take(MAX_REGISTERED)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
+            .take(MAX_REGISTERED)
             .collect();
         files.sort();
         files.dedup();

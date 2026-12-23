@@ -25,6 +25,9 @@ pub(crate) enum Raw {
     ResetCompleted(egui::ImeResetId),
     /// The integration dropped the reset request with this id; no completion follows.
     ResetRetired(egui::ImeResetId),
+    /// The window lost the focus, which ends a composition. The event stays in egui's input; the engine queues this at
+    /// its place.
+    WindowLeft,
 }
 
 /// Removes the IME events `take` names from `events`, and the other events `drop` names, and returns the IME events
