@@ -106,4 +106,10 @@ fn of_two_enters_in_a_frame_the_last_that_submits_counts() {
     assert_eq!(submits, [Mods::NONE], "a single line submits once, with the last Enter's modifiers");
     let (_, submits) = give_frame(3, SubmitKey::CommandEnter, two(Modifiers::COMMAND));
     assert_eq!(submits, [Mods::CMD], "Cmd+Enter submits with a plain Enter after it");
+    // Under the Enter key a Shift+Enter breaks the line and the plain Enter submits, whichever comes first. A
+    // Shift+Enter that comes second leaves Shift down at the end of the frame.
+    for (first, last) in [(Modifiers::SHIFT, Modifiers::NONE), (Modifiers::NONE, Modifiers::SHIFT)] {
+        let events = vec![key_press(Key::Enter, first), Event::ModifiersChanged(last), key_press(Key::Enter, last)];
+        assert_eq!(give_frame(3, SubmitKey::Enter, events), ("Hi\n".to_owned(), vec![Mods::NONE]), "an Enter with {first:?}, then one with {last:?}");
+    }
 }
