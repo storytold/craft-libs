@@ -810,6 +810,7 @@ fn apply_steps(
                 // runtime::ime::Engine::deliver pairs ImeCommit with Text; an empty Text cancels an open composition.
                 ending = edits.session.preedit.clone();
             }
+            EditorInput::EndComposition => edits.end_composition(),
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
             EditorInput::Newline { keypad: true, .. } if keypad_enter_commits && mode == EditorMode::Canvas => {
                 edits.command(TextEditorCommand::Commit, &mut character_panel);

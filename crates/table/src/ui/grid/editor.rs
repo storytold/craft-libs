@@ -1,6 +1,7 @@
 //! The in-cell editor of the grid: the draft, its modes and formula point mode.
 
 use craft_behavior::{EditorInput, Granularity, MoveMods, NavMove, TextPos};
+use std::iter::Peekable;
 use std::ops::Range;
 
 use super::{CellAt, CellRange, absolute_range_reference};
@@ -87,22 +88,25 @@ impl Draft {
         self.anchor.filter(|&anchor| anchor != self.caret).map(|anchor| anchor.min(self.caret)..anchor.max(self.caret))
     }
 
+    /// Deletes the selected text; false when none is selected.
+    fn delete_selected(&mut self) -> bool {
+        let Some(range) = self.selected() else { return false };
+        self.text.replace_range(range.clone(), "");
+        self.caret = range.start;
+        self.anchor = None;
+        true
+    }
+
     fn insert(&mut self, text: &str) {
         let text = text.replace(['\n', '\r'], "");
-        if let Some(range) = self.selected() {
-            self.text.replace_range(range.clone(), "");
-            self.caret = range.start;
-        }
+        self.delete_selected();
         self.anchor = None;
         self.text.insert_str(self.caret, &text);
         self.caret += text.len();
     }
 
     fn delete(&mut self, forward: bool, by: Granularity) {
-        if let Some(range) = self.selected() {
-            self.text.replace_range(range.clone(), "");
-            self.caret = range.start;
-            self.anchor = None;
+        if self.delete_selected() {
             return;
         }
         let (from, to) = match (forward, by) {
@@ -166,19 +170,52 @@ impl Draft {
                 self.anchor = Some(anchor.byte.min(self.text.len()));
                 self.caret = focus.byte.min(self.text.len());
             }
-            EditorInput::Preedit { text, .. } => self.preedit = Some(text.to_string()).filter(|text| !text.is_empty()),
+            EditorInput::Preedit { text, .. } => {
+                // Marked text takes the selection's place; cancelling the composition does not bring the text back.
+                if !text.is_empty() {
+                    self.delete_selected();
+                }
+                self.preedit = Some(text.to_string()).filter(|text| !text.is_empty());
+            }
             EditorInput::ImeCommit => self.preedit = None,
+            EditorInput::EndComposition => self.settle_composition(),
             EditorInput::Cancel => self.anchor = None,
             _ => {}
+        }
+    }
+
+    /// Takes from the front of `inputs` what the input method sent for the composition in progress, up to its end, and
+    /// applies it. Nothing is taken when none is in progress.
+    pub(super) fn apply_composition(&mut self, inputs: &mut Peekable<impl Iterator<Item = EditorInput>>) {
+        if !self.composing() {
+            return;
+        }
+        while self.composing()
+            && let Some(input) = inputs
+                .next_if(|input| matches!(input, EditorInput::Preedit { .. } | EditorInput::DeleteSurrounding { .. } | EditorInput::EndComposition))
+        {
+            self.apply(input);
+        }
+        // The commit, which most platforms send behind an empty preedit.
+        if let Some(end) = inputs.next_if(|input| matches!(input, EditorInput::ImeCommit)) {
+            self.apply(end);
+            if let Some(text) = inputs.next_if(|input| matches!(input, EditorInput::Text(_))) {
+                self.apply(text);
+            }
+        }
+    }
+
+    /// Ends a composition in progress, its marked text kept as typed.
+    pub(super) fn settle_composition(&mut self) {
+        if let Some(preedit) = self.preedit.take() {
+            self.insert(&preedit);
         }
     }
 
     /// Replaces the text from `from` (the caret when `None`) to the end with `reference` (point mode) and returns
     /// where the reference starts. A composition in progress ends first, its marked text kept as typed.
     pub(super) fn point_at(&mut self, from: Option<usize>, reference: &str) -> usize {
-        if let Some(preedit) = self.preedit.take() {
-            self.insert(&preedit);
-        }
+        self.settle_composition();
         let from = from.unwrap_or(self.caret).min(self.text.len());
         self.text.truncate(from);
         self.text.push_str(reference);

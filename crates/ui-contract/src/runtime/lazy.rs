@@ -1047,7 +1047,8 @@ pub(crate) struct Replay {
 /// - no press that is held started on it, outside such a rect, or on an overlay layer it shows, none of its widgets is
 ///   dragged, and none of that held in its last run;
 /// - the focus is where its run left it (`replay::Held`: the same stop and egui widget of it, or none), and while the
-///   focus is in it no key, text, IME, clipboard or AccessKit event came (`Input::Sent`, which such a run reads);
+///   focus is in it no key, text, IME, clipboard or AccessKit event came and the window kept the focus (`Input::Sent`,
+///   which such a run reads);
 /// - none of its stops is the target of a focus request, now or in its last run;
 /// - no intent of this pass is routed to a component in it (an AccessKit request on one of its nodes), and no scroll
 ///   move waits for a component in it (`moving`, the targets the contract's scroll owners queued);

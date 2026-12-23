@@ -297,9 +297,9 @@ impl CellGrid<'_> {
         let mut preview = Preview::default();
 
         let keys = ClaimedKeys::take(cx);
-        let inputs: Vec<EditorInput> = cx.editor_input().collect();
+        let mut inputs = cx.editor_input().collect::<Vec<_>>().into_iter().peekable();
         // Any key other than an arrow or End, and any press, ends the mode.
-        let other_key = keys.ends_end_mode(!inputs.is_empty());
+        let other_key = keys.ends_end_mode(inputs.peek().is_some());
         let ClaimedKeys { escape, advance, f2, arrows, home, end, ready } = keys;
         // End mode (Excel): a bare End toggles it in Ready mode and while pointing at a reference. The key stage hands
         // the bare End to a grid that declares `EndKey::EndMode` as a claimed chord; in an edit it moves the caret.
@@ -317,10 +317,15 @@ impl CellGrid<'_> {
             let model = self.model;
             let commit = |state: &mut EditState, committed: &mut Option<CellEdit>| {
                 if let Some(cell) = state.cell {
+                    state.draft.settle_composition();
                     *committed = Some(CellEdit::new(cell, state.draft.text()));
                 }
                 state.close();
             };
+            // The end of the composition belongs to the open cell, whatever else of the pass closes it.
+            if state.mode != Mode::Ready {
+                state.draft.apply_composition(&mut inputs);
+            }
             if state.mode != Mode::Ready && lead.is_some_and(|lead| Some(lead) != state.cell) {
                 commit(&mut state, &mut committed);
             }
@@ -395,6 +400,7 @@ impl CellGrid<'_> {
                     }
                     (Mode::Ready, _) | (_, EditorInput::Newline { .. } | EditorInput::Tab | EditorInput::Cancel) => {}
                     (_, EditorInput::Move(..)) if state.pointing() => {}
+                    (_, input @ EditorInput::EndComposition) => state.draft.apply(input),
                     (_, input) => {
                         state.point = None;
                         state.draft.apply(input);
@@ -418,6 +424,12 @@ impl CellGrid<'_> {
         let (pointer_edits, swapped) = self.run_pointer(cx, &mut selection, &mut grab, &mut preview, &order, &hidden_rows, &hidden_columns, escape);
         self.pass.edits.extend(pointer_edits);
         self.pass.fill_swapped |= swapped;
+        // A press on the grid, or a claimed key that moves to another cell, ends the composition in its own pass, as a press
+        // ends one in a text field: the editor's report has the input method drop it, so nothing it still sends goes into
+        // any cell. After a plain arrow or a move by the app, the next pass ends it as it commits the cell.
+        if matches!(cx.press().phase, PressPhase::Down { .. }) || selection.active() != before.active() {
+            state.draft.settle_composition();
+        }
         self.claim_keys(cx, &state, grab.is_some());
         if state.mode != Mode::Ready {
             self.pass.draft = Some(state.draft.text().to_owned());

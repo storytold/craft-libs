@@ -4,6 +4,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
+
+- Text composed over a selection is shown in the selection's place from its first character on, in every text and number
+  field and in an open `CellGrid` cell. The selected text used to stay beside it until the commit, and leaving the field
+  while composing kept both: 7 composed over a selected 10 gave 710.
+- A cancelled composition leaves the selected text deleted, as in egui's `TextEdit`. The app's value changes once, when
+  the composition ends, unless the input method deletes text around it before that.
+- The composed text is kept as typed when a composition ends without a commit: by a press in the field or elsewhere, by
+  Select All, Cut, Paste or Delete, and by the window losing the focus. A press on another cell commits the text composed
+  in the open one, which used to be lost, and a commit the input method still sends no longer opens that other cell.
+- `EditorInput::EndComposition` is new: the window lost the focus, so an editor keeps the marked text it shows as typed
+  text, and does nothing when it shows none. The text editor of craft-text and the open cell do so; Wayland used to delete
+  the composed text there. An editor of your own that reads `EditorInput` handles it too, or the composed text is lost: no
+  commit follows, also for an editor that never shows composing text. A platform that clears the composing text before it
+  reports the lost focus still cancels the composition.
+- A number field with a text of its own for rest (`NumberField::format`) puts text composed as the focus leaves into its
+  number. It used to go into the text for rest, which is no number, and was lost.
+- A `MemoView` with the focus in it runs in the pass in which the window loses the focus.
+- Composing text is no undo step; a composition that rested for a second used to leave one. The text typed just before
+  it is a step of its own. Undo while text is composed in a text or number field takes back that composition alone, and
+  Redo does nothing; neither runs the app's own command.
+- A field that turns read-only while text is composed in it shows its value again, without the composing text.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast

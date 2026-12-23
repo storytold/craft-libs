@@ -13,8 +13,9 @@ use craft_ui::contract::PaintUi;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Rect, Vec2};
+use egui::{Event, ImeEvent, Key, Modifiers, Rect, Vec2};
 
 /// The default line sizes of the test sheet, points at 100 %.
 const ROW: f32 = 20.0;
@@ -194,6 +195,161 @@ fn point_mode_inserts_an_absolute_reference() {
     assert!(rig.take_edits().iter().any(|edit| matches!(edit, GridEdit::BeginEdit { .. })));
     let written = rig.committed.borrow().last().cloned();
     assert_eq!(written, Some(CellEdit::new(CellAt::new(5, 5), "=$F$5")), "the arrow pointed at the cell above and Enter committed the formula");
+}
+
+/// Text composed in the open cell stands in the place of the selected text from its first character on, and cancelling
+/// the composition does not bring the selected text back.
+#[trial]
+fn composed_text_replaces_the_selection_in_the_open_cell() {
+    let cell = CellAt::new(5, 5);
+    for (ends_with, written) in [("x", "5x"), ("", "5")] {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        // The cell holds "55".
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        let ime = |rig: &mut Rig, events: Vec<ImeEvent>| {
+            rig.fixture.frame(events.into_iter().map(Event::Ime).collect());
+            rig.fixture.idle(2);
+        };
+        let preedit = |text: &str| ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None };
+        ime(&mut rig, vec![preedit("x")]);
+        let shown: Vec<_> = rig.fixture.texts().iter().map(|painted| painted.text.clone()).filter(|text| text.contains('x')).collect();
+        assert_eq!(shown, ["5x"], "the cell while composing");
+        ime(&mut rig, vec![preedit(""), ImeEvent::Commit(ends_with.to_owned())]);
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(rig.committed.borrow().last(), Some(&CellEdit::new(cell, written)), "ended with {ends_with:?}");
+    }
+}
+
+/// Leaves the open cell with text composed over its last character by each of `endings`, the events of one frame for a
+/// press at a point in another cell, and checks that the composed text is kept as typed, in the selection's place, and
+/// goes into no other cell.
+fn check_leaving_a_composition(endings: [(&str, fn(egui::Pos2) -> Vec<Event>); 2]) {
+    let cell = CellAt::new(5, 5);
+    for (how, ending) in endings {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        // The cell holds "55".
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
+        rig.fixture.frame(vec![pointer::moved(other)]);
+        rig.fixture.frame(vec![preedit("x")]);
+        rig.fixture.idle(2);
+        rig.fixture.frame(ending(other));
+        rig.fixture.frame(vec![pointer::release(other), Event::WindowFocused(true)]);
+        rig.fixture.idle(2);
+        assert_eq!(rig.committed.borrow().is_empty(), how == "the window", "only the window being left keeps the cell open: {how}");
+        // A second press elsewhere commits what is still open.
+        rig.fixture.click_at(other + egui::vec2(COLUMN, 0.0)).idle(2);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, "5x")], "left by {how}");
+    }
+}
+
+#[trial]
+fn text_composed_in_the_open_cell_is_kept_when_the_cell_or_the_window_is_left() {
+    check_leaving_a_composition([
+        ("a press", |at| vec![pointer::press(at)]),
+        ("the window", |_| vec![Event::WindowFocused(false), Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None })]),
+    ]);
+}
+
+#[trial]
+fn text_composed_in_the_open_cell_is_kept_when_the_cell_and_the_window_are_left_in_one_frame() {
+    check_leaving_a_composition([
+        ("a press, then the window", |at| vec![pointer::press(at), Event::WindowFocused(false)]),
+        ("the window, then a press", |at| vec![Event::WindowFocused(false), pointer::press(at)]),
+    ]);
+}
+
+fn preedit(text: &str) -> Event {
+    Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })
+}
+
+fn commit(text: &str) -> Event {
+    Event::Ime(ImeEvent::Commit(text.to_owned()))
+}
+
+/// Sends each row's frames to the open cell, whose last character is selected: `frames` gives them for a point in the
+/// open cell and one in another cell. Then checks that nothing opened a cell, and what is committed once a press
+/// elsewhere closed what is still open.
+fn check_ends_once(rows: &[(fn(egui::Pos2, egui::Pos2) -> Vec<Vec<Event>>, &[&str])]) {
+    let cell = CellAt::new(5, 5);
+    for (frames, committed) in rows {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        // The cell holds "55".
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        let centre = |at| rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(at).center();
+        let other = centre(CellAt::new(2, 2));
+        let frames = frames(centre(cell), other);
+        rig.take_edits();
+        for events in &frames {
+            rig.fixture.frame(events.clone());
+            rig.fixture.idle(1);
+        }
+        for event in frames.iter().flatten() {
+            if let Event::PointerButton { pos, .. } = event {
+                rig.fixture.frame(vec![pointer::release(*pos)]);
+            }
+        }
+        rig.fixture.idle(2);
+        let opened = rig.take_edits().into_iter().filter(|edit| matches!(edit, GridEdit::BeginEdit { .. })).count();
+        assert_eq!(opened, 0, "a cell opened: {frames:?}");
+        rig.fixture.click_at(other + egui::vec2(COLUMN, 0.0)).idle(2);
+        let expected: Vec<_> = committed.iter().map(|text| CellEdit::new(cell, *text)).collect();
+        assert_eq!(*rig.committed.borrow(), expected, "{frames:?}");
+    }
+}
+
+/// A press ends the composition with its text kept: what the input method still sends for it goes into no cell.
+#[trial]
+fn a_late_commit_behind_a_press_goes_into_no_cell() {
+    check_ends_once(&[
+        (|_, other| vec![vec![preedit("x")], vec![pointer::moved(other), pointer::press(other), preedit(""), commit("x")]], &["5x"]),
+        (|_, other| vec![vec![preedit("x")], vec![pointer::moved(other), pointer::press(other)], vec![preedit("")], vec![commit("x")]], &["5x"]),
+    ]);
+}
+
+/// The same for a composition that starts in the press's own frame, on another cell and inside the open one.
+#[trial]
+fn a_late_commit_of_a_composition_started_beside_a_press_goes_into_no_cell() {
+    check_ends_once(&[
+        (|_, other| vec![vec![pointer::moved(other)], vec![preedit("x"), pointer::press(other)], vec![preedit(""), commit("x")]], &["5x"]),
+        (|open, _| vec![vec![pointer::moved(open)], vec![preedit("x"), pointer::press(open)], vec![preedit(""), commit("x")]], &["5x"]),
+    ]);
+}
+
+/// A commit in the frame of the key that closes the cell goes into that cell and opens none.
+#[trial]
+fn a_commit_beside_the_key_that_closes_the_cell_goes_into_that_cell() {
+    check_ends_once(&[
+        (|_, _| vec![vec![preedit("x")], vec![preedit(""), commit("x"), key_press(Key::Tab, Modifiers::NONE)]], &["5x"]),
+        (|_, other| vec![vec![pointer::moved(other)], vec![preedit("x")], vec![preedit(""), commit("x"), pointer::press(other)]], &["5x"]),
+    ]);
+}
+
+/// A press on another cell ends the composition for the input method too: text composed next goes into that cell, once.
+#[trial]
+fn text_composed_after_a_press_ended_a_composition_goes_into_the_pressed_cell() {
+    let (cell, pressed) = (CellAt::new(5, 5), CellAt::new(2, 2));
+    let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+    // The cell holds "55".
+    rig.press(Key::F2, Modifiers::NONE);
+    rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+    let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(pressed).center();
+    rig.fixture.frame(vec![pointer::moved(other)]);
+    let mut reset = None;
+    for events in [vec![preedit("x")], vec![pointer::press(other)], vec![pointer::release(other)], Vec::new()] {
+        reset = rig.fixture.frame(events).ime().and_then(|ime| ime.reset).or(reset);
+    }
+    let request_id = reset.expect("the input method is asked to drop its composition");
+    for events in [vec![Event::ImeResetCompleted { request_id }], vec![preedit("n")], vec![preedit(""), commit("n")]] {
+        rig.fixture.frame(events);
+    }
+    // An Enter right behind a commit is taken for the key that confirmed it.
+    rig.fixture.idle(2);
+    rig.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, "5x"), CellEdit::new(pressed, "n")]);
 }
 
 /// The column resizes among `edits`, as the column and the kind of event, in order.

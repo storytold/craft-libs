@@ -255,8 +255,24 @@ impl Engine {
                     self.edits.push((EditorInput::ImeCommit, place));
                     self.edits.push((EditorInput::Text(text.into()), place));
                 }
+                // The composition ends with its text kept as typed, as when the focus leaves the editor. What becomes of
+                // it is the platform's choice otherwise: Wayland clears the preedit after the focus, X11 sends nothing.
+                // The editor inserts the text, not the engine: an input the engine does not see (a paste, an AccessKit
+                // request, a press) may have ended the composition there earlier in the frame.
+                os::Raw::WindowLeft => {
+                    let Some(owner) = self.owner.filter(|_| self.composing) else { continue };
+                    self.edits.push((EditorInput::EndComposition, place));
+                    self.interrupt(owner);
+                }
             }
         }
+    }
+
+    /// Adds `raw` to the events queued from `start` on, behind those that arrived before the event at `place`.
+    fn queue_at(&mut self, start: usize, place: usize, raw: os::Raw) {
+        let start = start.min(self.queue.len());
+        let at = start + self.queue[start..].partition_point(|(_, queued)| *queued <= place);
+        self.queue.insert(at, (raw, place));
     }
 
     /// Ends the composition of `owner` here and has the end hook interrupt the OS composition; its late events are
@@ -307,9 +323,7 @@ impl Engine {
             self.reset = None;
             self.stale = false;
         } else {
-            let start = start.min(self.queue.len());
-            let at = start + self.queue[start..].partition_point(|(_, queued)| *queued <= place);
-            self.queue.insert(at, (os::Raw::ResetCompleted(reset), place));
+            self.queue_at(start, place, os::Raw::ResetCompleted(reset));
         }
     }
 
@@ -346,7 +360,8 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
 /// The input hook: takes the IME events out of raw input while a framework editor owns the IME or holds the focus the
 /// begin hook gives it the IME for (`Engine::next`), or while the reset
 /// the engine asked for is pending (the late events of the interrupted composition, and the OS's answer), and removes
-/// the keys that would end the composition. With no framework editor, the events after the reset's completion are
+/// the keys that would end the composition. The window losing the focus is queued among them (`os::Raw::WindowLeft`).
+/// With no framework editor, the events after the reset's completion are
 /// the app's own editor's again, and the hook follows that editor's composition (`Engine::watch_host`). The answers to
 /// the app's own reset requests always stay in egui's input for it; when the fence waits for one of them, its
 /// completion ends the fence too.
@@ -391,6 +406,9 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
         engine.guarded_commits = 0;
         for (place, arrived) in events.iter().chain(after.iter().flatten()).enumerate() {
             engine.host_answered(&arrived.event, start, place);
+            if take && matches!(arrived.event, Event::WindowFocused(false)) {
+                engine.queue_at(start, place, os::Raw::WindowLeft);
+            }
         }
         if engine.owner.is_none() {
             match &mut after {
@@ -421,7 +439,8 @@ pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: InputSplit
     with(ctx, viewport, |engine| {
         let mut held = Vec::new();
         engine.queue.retain(|(raw, place)| {
-            let keep = *place <= last_ime_place;
+            // The focus event is one of the raw events: it is queued again in the pass it is held for.
+            let keep = if matches!(raw, os::Raw::WindowLeft) { *place < first_held } else { *place <= last_ime_place };
             if let (false, os::Raw::ResetCompleted(id)) = (keep, raw) {
                 held.push(*id);
             }
@@ -511,20 +530,24 @@ pub(crate) fn take(ctx: &Context, owner: Id, read_only: bool) -> Vec<EditorInput
     take_placed(ctx, owner, read_only).into_iter().map(|(edit, _)| edit).collect()
 }
 
-/// Whether any edit is queued from before `place` among the frame's events.
+/// Whether any edit is queued from before `place` among the frame's events. The window being left is none: it keeps
+/// the text the editor shows.
 pub(crate) fn queued_before(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
-    with(ctx, viewport, |engine| engine.queue.iter().any(|(_, at)| *at <= place))
+    with(ctx, viewport, |engine| engine.queue.iter().any(|(event, at)| *at <= place && !matches!(event, os::Raw::WindowLeft)))
 }
 
 /// Whether a text edit arrived after the raw event at `place`.
 pub(crate) fn queued_edits_after(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
     with(ctx, viewport, |engine| {
-        engine.queue.iter().any(|(event, at)| *at > place && !matches!(event, os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_)))
+        engine
+            .queue
+            .iter()
+            .any(|(event, at)| *at > place && !matches!(event, os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_) | os::Raw::WindowLeft))
     })
 }
 
 /// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.
-/// A later composition update, and an empty commit that ends the dropped composition, are dropped; later committed
+/// A later composition update, and an end or an empty commit of the dropped composition, are dropped; later committed
 /// text stays queued.
 pub(crate) fn take_before_replacement(ctx: &Context, owner: Id, place: usize) -> Vec<EditorInput> {
     current(ctx, |engine| {
@@ -545,7 +568,7 @@ pub(crate) fn take_before_replacement(ctx: &Context, owner: Id, place: usize) ->
         let mut later = later.into_iter().peekable();
         while let Some((edit, at)) = later.next() {
             match edit {
-                EditorInput::Preedit { .. } => {}
+                EditorInput::Preedit { .. } | EditorInput::EndComposition => {}
                 EditorInput::ImeCommit if later.peek().is_some_and(|(next, _)| matches!(next, EditorInput::Text(text) if text.is_empty())) => {
                     later.next();
                     engine.guarded_commits = engine.guarded_commits.saturating_sub(1);
@@ -689,6 +712,17 @@ pub(crate) fn take_leaving(ctx: &Context, owner: Id) -> Option<String> {
     current(ctx, |engine| match &engine.leaving {
         Some((old, _)) if *old == owner => engine.leaving.take().map(|(_, text)| text),
         _ => None,
+    })
+}
+
+/// Whether the input method's edits, or the preedit it had when it lost focus, wait for `owner`'s run of this pass.
+pub(crate) fn waits_for(ctx: &Context, owner: Id) -> bool {
+    current(ctx, |engine| {
+        if engine.owner != Some(owner) {
+            return engine.leaving.as_ref().is_some_and(|(old, _)| *old == owner);
+        }
+        engine.deliver();
+        !engine.edits.is_empty()
     })
 }
 
