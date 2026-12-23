@@ -187,3 +187,35 @@ fn a_shift_range_starts_where_the_last_pick_did_until_the_app_selects_something_
         assert_eq!(picked, layers[from..=to], "{case}");
     }
 }
+
+/// A row's description names the targeted part where there is one to tell apart: a picture the row shows, or a mask.
+#[trial]
+fn a_row_without_a_picture_or_a_mask_names_no_target() {
+    for (kind, size, thumbnail, mask, named) in [
+        (LayerKind::Pixel, ThumbSize::Medium, true, false, true),
+        (LayerKind::Pixel, ThumbSize::None, true, false, false),
+        (LayerKind::Pixel, ThumbSize::Medium, false, false, false),
+        (LayerKind::Pixel, ThumbSize::None, true, true, true),
+        (LayerKind::Frame, ThumbSize::None, true, false, true),
+    ] {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Art", kind);
+        info.thumbnail = thumbnail;
+        if mask {
+            info.masks.push(MaskInfo::new(LayerPart::LayerMask, true, true));
+        }
+        let id = tree.add(None, info, false);
+        select(&mut tree, &[id]);
+        let mut options = LayersOptions::default();
+        options.thumbnail_size = size;
+        let mut settings = LayersSettings::default();
+        settings.options = options;
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| drop(LayersPanel::new(&tree).settings(&settings).show(ui)));
+        fixture.room(Vec2::new(420.0, 560.0));
+        fixture.settle();
+        let node = fixture.by_label("Art").expect("the row has a node").node;
+        let said = fixture.tree().description_of(node).unwrap_or_default().to_owned();
+        assert_eq!(said.contains("targeted"), named, "{kind:?}, {size:?}, thumbnail {thumbnail}, mask {mask}: {said}");
+    }
+}

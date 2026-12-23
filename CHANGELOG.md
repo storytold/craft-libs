@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
+### craft-layers, craft-ui-contract: three fixes for apps with rules of their own in the Layers panel
 
 - A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
   `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
@@ -12,6 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A Shift range keeps its start when the app answers a pick at once with only part of it, such as its top-level
   layers. The next Shift click used to start from the active layer, and still does once the app selects something itself
   or the layer the range started at is hidden.
+- The description of an active layer no longer says "pixels targeted" where its row shows no picture and the layer has no
+  mask and no Smart Filters.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 

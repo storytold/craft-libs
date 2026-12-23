@@ -492,6 +492,13 @@ fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bo
     row
 }
 
+/// Whether the active row says which part of its layer is targeted: where the row shows no `pictures` and the layer has
+/// nothing else to target, there is no target to tell apart. A frame always has its shape and its content.
+fn names_target(info: &LayerInfo, target: LayerPart, pictures: bool) -> bool {
+    let one_part = info.kind != LayerKind::Frame && info.masks.is_empty() && !info.has_smart_filters;
+    pictures || !one_part || target != LayerPart::Pixels
+}
+
 fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
     let info = cx.tree.info(id);
     let words = cx.words;
@@ -655,7 +662,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
-    let description = row_description(words, &info, active.then_some(cx.selection.target));
+    let target = active.then_some(cx.selection.target).filter(|target| names_target(&info, *target, tiled && !glyph_only));
+    let description = row_description(words, &info, target);
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info, cx.trailing_fit);
     }
