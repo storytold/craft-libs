@@ -433,24 +433,36 @@ pub(in crate::clipboard) struct WaylandOffer {
 #[cfg(target_os = "linux")]
 impl WaylandOffer {
     pub(in crate::clipboard) fn read_files(&self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        let end = Instant::now() + x11::PIECES_WAIT;
-        self.read_files_until(limit, end)
+        self.read_current(|end| self.read_files_until(limit, end))
     }
 
     pub(in crate::clipboard) fn read_paste(&self, text_limit: u64, file_limit: usize) -> Result<SystemPaste, ClipboardError> {
-        let end = Instant::now() + x11::PIECES_WAIT;
-        let mut text = None;
-        for mime in TEXT_ALIASES {
-            if let Some(bytes) = self.read(mime, text_limit, end)?
-                && let Some(decoded) = decode_clipboard_text(bytes, false, text_limit)?
-            {
-                text = Some(decoded);
-                break;
+        self.read_current(|end| {
+            let mut text = None;
+            for mime in TEXT_ALIASES {
+                if let Some(bytes) = self.read(mime, text_limit, end)?
+                    && let Some(decoded) = decode_clipboard_text(bytes, false, text_limit)?
+                {
+                    text = Some(decoded);
+                    break;
+                }
             }
+            let svg = self.read(SVG, text_limit, end)?;
+            let files = if svg.is_none() { self.read_files_until(file_limit, end)? } else { None };
+            Ok(SystemPaste { svg, text, files })
+        })
+    }
+
+    /// Runs `read` with one deadline for all its transfers, then checks the receipt again: the selection can change
+    /// during the last transfer or the file checks after it.
+    fn read_current<T>(&self, read: impl FnOnce(Instant) -> Result<T, ClipboardError>) -> Result<T, ClipboardError> {
+        let result = read(Instant::now() + x11::PIECES_WAIT);
+        // The read may have used up its own deadline.
+        match self.client.validate_offer(&self.receipt, Instant::now() + x11::SYNC_PIECES_WAIT) {
+            Ok(true) => result,
+            Ok(false) => Err(ClipboardError::Changed),
+            Err(error) => result.and(Err(wayland_read_error(error, 0))),
         }
-        let svg = self.read(SVG, text_limit, end)?;
-        let files = if svg.is_none() { self.read_files_until(file_limit, end)? } else { None };
-        Ok(SystemPaste { svg, text, files })
     }
 
     fn read(&self, mime: &str, cap: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
@@ -468,12 +480,7 @@ impl WaylandOffer {
             |_| self.read(GNOME_COPIED_FILES, FILE_LIST_BYTES, end),
             |_| {
                 let key = self.read(PORTAL_FILE_TRANSFER, MAX_PORTAL_KEY_BYTES, end)?.as_deref().and_then(parse_portal_key);
-                let Some(key) = key else { return Ok(None) };
-                let paths = portal_retrieve_files(&key, limit);
-                if !self.client.validate_offer(&self.receipt, end).map_err(|error| wayland_read_error(error, MAX_PORTAL_KEY_BYTES))? {
-                    return Err(ClipboardError::Changed);
-                }
-                paths.map(Some)
+                key.map(|key| portal_retrieve_files(&key, limit)).transpose()
             },
         )?;
         bounded_files(files, limit)
@@ -507,28 +514,50 @@ pub(in crate::clipboard) fn read_x11_paste(
                 break;
             }
         }
+        let text = found_in_time(state, text)?;
         let svg = x11_target(&formats, cut, SVG).map(|target| state.read_content(target, text_limit)).transpose()?.flatten();
+        let svg = found_in_time(state, svg)?;
         let files = if svg.is_none() { x11_files(state, file_limit)? } else { None };
         Ok(SystemPaste { svg, text, files })
     })
 }
 
 fn with_x11_offer<T>(state: &mut State, offer: &X11Offer, read: impl FnOnce(&mut State) -> Result<T, ClipboardError>) -> Result<T, ClipboardError> {
-    let end = Instant::now() + x11::PIECES_WAIT;
     #[cfg(target_os = "linux")]
     if state.on_wayland {
         return Err(ClipboardError::Changed);
     }
-    if !offer.client.validate(&offer.receipt, end) {
+    read_x11_until(state, Instant::now() + x11::PIECES_WAIT, |end| offer.client.validate(&offer.receipt, end), read)
+}
+
+/// Runs `read` with the deadline `end` between two checks that the offer is still `current`, each given the time it
+/// must answer by.
+fn read_x11_until<T>(
+    state: &mut State,
+    end: Instant,
+    current: impl Fn(Instant) -> bool,
+    read: impl FnOnce(&mut State) -> Result<T, ClipboardError>,
+) -> Result<T, ClipboardError> {
+    if !current(end) {
         return Err(ClipboardError::Changed);
     }
     let previous = state.read_end.replace(end);
     let result = read(state);
     state.read_end = previous;
-    if !offer.client.validate(&offer.receipt, end) {
+    // The read may have used up `end`, and a check given no time fails for an unchanged offer too.
+    if !current(Instant::now() + x11::SYNC_PIECES_WAIT) {
         return Err(ClipboardError::Changed);
     }
     result
+}
+
+/// `found`, or [`ClipboardError::TimedOut`] when nothing was found and the read's deadline has passed: X11 reads give
+/// `None` for a format they had no time for, and the paste would use another format of the offer instead.
+fn found_in_time<T>(state: &State, found: Option<T>) -> Result<Option<T>, ClipboardError> {
+    if found.is_none() && Instant::now() >= state.read_deadline() {
+        return Err(ClipboardError::TimedOut);
+    }
+    Ok(found)
 }
 
 fn x11_files(state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
@@ -540,7 +569,7 @@ fn x11_files(state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, Cl
         }
     };
     let files = unix_copied_files(state, limit, |state| read(state, URI_LIST), |state| read(state, GNOME_COPIED_FILES), |_| Ok(None))?;
-    bounded_files(files, limit)
+    bounded_files(found_in_time(state, files)?, limit)
 }
 
 fn bounded_files(files: Option<Vec<PathBuf>>, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {

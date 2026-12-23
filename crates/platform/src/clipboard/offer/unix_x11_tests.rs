@@ -1876,6 +1876,47 @@ fn an_expired_ordered_read_does_not_open_a_content_connection() {
 }
 
 #[test]
+fn a_captured_read_that_uses_up_its_deadline_is_not_a_changed_offer() {
+    let mut state = super::State::new();
+    let end = Instant::now();
+    let read = Cell::new(false);
+    // As the receipt tracker does, the check after the read refuses a deadline that has passed.
+    let current = |bound: Instant| !read.get() || bound > end;
+    let result = super::read_x11_until(&mut state, end, current, |state| {
+        read.set(true);
+        assert_eq!(state.read_end, Some(end));
+        Ok(7)
+    });
+    assert_eq!(result, Ok(7));
+    assert!(state.read_end.is_none());
+}
+
+#[test]
+fn a_captured_read_fails_when_the_offer_changes_during_it() {
+    let mut state = super::State::new();
+    let read = Cell::new(false);
+    let result = super::read_x11_until(
+        &mut state,
+        Instant::now(),
+        |_| !read.get(),
+        |_| {
+            read.set(true);
+            Ok(7)
+        },
+    );
+    assert_eq!(result, Err(crate::clipboard::ClipboardError::Changed));
+}
+
+#[test]
+fn a_captured_read_without_time_for_its_files_times_out() {
+    let mut state = super::State::new();
+    let files = super::read_x11_until(&mut state, Instant::now(), |_| true, |state| super::x11_files(state, 1));
+    assert_eq!(files, Err(crate::clipboard::ClipboardError::TimedOut));
+    state.read_end = Some(Instant::now());
+    assert_eq!(super::found_in_time(&state, Some(7)), Ok(Some(7)), "content that arrived is kept");
+}
+
+#[test]
 fn target_discovery_respects_the_remaining_ordered_read_budget() {
     let (shared, probe) = probe();
     let start = shared.clock.get();

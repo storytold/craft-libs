@@ -6,7 +6,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::ExtDataControlDeviceV1,
@@ -21,14 +21,44 @@ use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalD
 
 use super::State;
 use crate::clipboard::backend::SystemClipboard;
-use crate::clipboard::types::{SVG, TEXT};
+use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG, TEXT, URI_LIST};
 
 const CHILD: &str = "CRAFT_DATA_CONTROL_OFFER_CHILD";
 const SVG_BYTES: &[u8] = b"<svg/>";
 const TEXT_BYTES: &[u8] = b"data control";
 
+/// The URI and GNOME lists name `/`, which is always there, so neither read goes on to the file transfer portal.
+const URI_LIST_BYTES: &[u8] = b"file:///\r\n";
+const GNOME_LIST_BYTES: &[u8] = b"copy\nfile:///";
+
 /// A compositor whose clipboard only data control can read.
-struct Compositor;
+struct Compositor {
+    formats: Vec<&'static str>,
+    /// Whether another copy replaces the selection during each transfer.
+    replaces: bool,
+    device: Option<ExtDataControlDeviceV1>,
+}
+
+impl Compositor {
+    fn new(session: Session) -> Self {
+        let (formats, replaces) = match session {
+            Session::Replaced(format) => (vec![format], true),
+            _ => (vec![SVG, TEXT], false),
+        };
+        Self { formats, replaces, device: None }
+    }
+
+    /// Makes a new offer the selection.
+    fn select(&self, client: &Client, display: &DisplayHandle) {
+        let device = self.device.as_ref().unwrap();
+        let offer = client.create_resource::<ExtDataControlOfferV1, _, Self>(display, 1, ()).unwrap();
+        device.data_offer(&offer);
+        for format in &self.formats {
+            offer.offer((*format).to_owned());
+        }
+        device.selection(Some(&offer));
+    }
+}
 
 macro_rules! bind_globals {
     ($($global:ty),*) => {$(
@@ -69,7 +99,7 @@ impl Dispatch<WlDataDeviceManager, ()> for Compositor {
 
 impl Dispatch<ExtDataControlManagerV1, ()> for Compositor {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         client: &Client,
         _: &ExtDataControlManagerV1,
         request: manager::Request,
@@ -78,20 +108,32 @@ impl Dispatch<ExtDataControlManagerV1, ()> for Compositor {
         init: &mut DataInit<'_, Self>,
     ) {
         if let manager::Request::GetDataDevice { id, .. } = request {
-            let device = init.init(id, ());
-            let offer = client.create_resource::<ExtDataControlOfferV1, _, Self>(display, 1, ()).unwrap();
-            device.data_offer(&offer);
-            offer.offer(SVG.to_owned());
-            offer.offer(TEXT.to_owned());
-            device.selection(Some(&offer));
+            state.device = Some(init.init(id, ()));
+            state.select(client, display);
         }
     }
 }
 
 impl Dispatch<ExtDataControlOfferV1, ()> for Compositor {
-    fn request(_: &mut Self, _: &Client, _: &ExtDataControlOfferV1, request: offer::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        _: &ExtDataControlOfferV1,
+        request: offer::Request,
+        _: &(),
+        display: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
         if let offer::Request::Receive { mime_type, fd } = request {
-            let bytes = if mime_type == SVG { SVG_BYTES } else { TEXT_BYTES };
+            if state.replaces {
+                state.select(client, display);
+            }
+            let bytes = match mime_type.as_str() {
+                SVG => SVG_BYTES,
+                URI_LIST => URI_LIST_BYTES,
+                GNOME_COPIED_FILES => GNOME_LIST_BYTES,
+                _ => TEXT_BYTES,
+            };
             std::fs::File::from(fd).write_all(bytes).unwrap();
         }
     }
@@ -113,13 +155,21 @@ enum Session {
     DataControl,
     /// Every connection closes before an answer.
     Closes,
+    /// Every connection stays open without an answer until the client gives up and closes it.
+    Silent,
     /// [`Session::Both`], where the process also inherited a `WAYLAND_SOCKET`.
     Inherited,
+    /// [`Session::Both`] offering this format alone, where another copy replaces the selection during each transfer.
+    Replaced(&'static str),
 }
 
 /// Serves one client until it disconnects.
-fn serve(stream: UnixStream, session: Session) {
+fn serve(mut stream: UnixStream, session: Session) {
     if session == Session::Closes {
+        return;
+    }
+    if session == Session::Silent {
+        std::io::copy(&mut stream, &mut std::io::sink()).unwrap();
         return;
     }
     let mut display = Display::<Compositor>::new().unwrap();
@@ -133,9 +183,10 @@ fn serve(stream: UnixStream, session: Session) {
     let data: Arc<dyn ClientData> = connected.clone();
     handle.insert_client(stream, data).unwrap();
     let requests = async_io::Async::new_nonblocking(display.as_fd().try_clone_to_owned().unwrap()).unwrap();
+    let mut compositor = Compositor::new(session);
     while connected.0.load(Ordering::SeqCst) {
         async_io::block_on(requests.readable()).unwrap();
-        display.dispatch_clients(&mut Compositor).unwrap();
+        display.dispatch_clients(&mut compositor).unwrap();
         display.flush_clients().unwrap();
     }
 }
@@ -143,7 +194,9 @@ fn serve(stream: UnixStream, session: Session) {
 /// Runs the test named `name` again in a child process whose Wayland session is the in-process compositor. The child
 /// has a `DISPLAY` too, as under XWayland, but no X server answers on it.
 fn run_in_session(name: &str, session: Session) {
-    let socket = std::env::temp_dir().join(format!("craft-offer-{}-{session:?}", std::process::id()));
+    // Tests of one process run at the same time, so each session has a socket of its own.
+    static SESSIONS: AtomicUsize = AtomicUsize::new(0);
+    let socket = std::env::temp_dir().join(format!("craft-offer-{}-{}", std::process::id(), SESSIONS.fetch_add(1, Ordering::Relaxed)));
     let listener = UnixListener::bind(&socket).unwrap();
     // It accepts until this process ends: the clipboard opens as many connections as it needs.
     std::thread::spawn(move || {
@@ -187,6 +240,40 @@ fn an_unattached_clipboard_captures_the_data_control_offer() {
     assert_eq!(paste.text.as_deref().map(str::as_bytes), Some(TEXT_BYTES));
 }
 
+/// Runs the test named `name` in one [`Session::Replaced`] for each of `formats`. `true` in the child process, which
+/// does the reads.
+fn in_replaced_session(name: &str, formats: &[&'static str]) -> bool {
+    let child = std::env::var_os(CHILD).is_some();
+    if !child {
+        for &format in formats {
+            run_in_session(name, Session::Replaced(format));
+        }
+    }
+    child
+}
+
+#[test]
+fn a_paste_fails_when_the_offer_is_replaced_during_its_last_transfer() {
+    if !in_replaced_session("a_paste_fails_when_the_offer_is_replaced_during_its_last_transfer", &[SVG, URI_LIST, GNOME_COPIED_FILES]) {
+        return;
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.track_offers();
+    let offer = clipboard.capture_offer().expect("the data-control offer");
+    assert_eq!(clipboard.read_paste_from(&offer, 1024, 1).err(), Some(ClipboardError::Changed));
+}
+
+#[test]
+fn a_file_read_fails_when_the_offer_is_replaced_during_its_last_transfer() {
+    if !in_replaced_session("a_file_read_fails_when_the_offer_is_replaced_during_its_last_transfer", &[URI_LIST, GNOME_COPIED_FILES]) {
+        return;
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.track_offers();
+    let offer = clipboard.capture_offer().expect("the data-control offer");
+    assert_eq!(clipboard.read_files_from(&offer, 1), Err(ClipboardError::Changed));
+}
+
 #[test]
 fn offers_are_not_tracked_while_a_read_would_take_an_inherited_socket() {
     if std::env::var_os(CHILD).is_none() {
@@ -201,7 +288,10 @@ fn offers_are_not_tracked_while_a_read_would_take_an_inherited_socket() {
 #[test]
 fn x11_offers_are_not_tracked_when_the_compositor_gives_no_answer() {
     if std::env::var_os(CHILD).is_none() {
-        return run_in_session("x11_offers_are_not_tracked_when_the_compositor_gives_no_answer", Session::Closes);
+        for session in [Session::Closes, Session::Silent] {
+            run_in_session("x11_offers_are_not_tracked_when_the_compositor_gives_no_answer", session);
+        }
+        return;
     }
     let mut state = State::new();
     state.track_offers();
