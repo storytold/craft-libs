@@ -147,7 +147,10 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
 
     // The name the field kept when the last choice could not rename it.
     let kept: Rc<RefCell<Option<String>>> = Rc::default();
-    let (filters, listed, weak, kept_by_choice) = (d.filters.clone(), entries.clone(), Weak::new(&*panel), kept.clone());
+    // The last name a choice passed the field through on the way to another.
+    let passed: Rc<RefCell<Option<String>>> = Rc::default();
+    let (filters, listed, weak) = (d.filters.clone(), entries.clone(), Weak::new(&*panel));
+    let (kept_by_choice, passed_by_choice) = (kept.clone(), passed.clone());
     let choice = craft_appkit::save_panel::on_choose(mtm, &popup, move |at| {
         let Some(panel) = weak.load() else { return };
         let name = panel.nameFieldStringValue().to_string();
@@ -156,9 +159,12 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
             panel.setNameFieldStringValue(&NSString::from_str(name));
         };
         let share = craft_appkit::save_panel::share_a_file_type;
-        let Some(new_name) = format_menu::choose(&name, &filters, &listed, at, share, set) else { return };
+        let Some(given) = format_menu::choose(&name, &filters, &listed, at, share, set) else { return };
         let shown = panel.nameFieldStringValue().to_string();
-        *kept_by_choice.borrow_mut() = (shown != new_name).then_some(shown);
+        *kept_by_choice.borrow_mut() = (shown != given.name).then_some(shown);
+        if given.passing.is_some() {
+            *passed_by_choice.borrow_mut() = given.passing;
+        }
     });
     let reply = Cell::new(Some(reply));
     let answered = panel.clone();
@@ -172,7 +178,7 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         }
         let Some(path) = answered.URL().and_then(|url| url.to_file_path()) else { return reply.send(Answer::Cancelled) };
         let returned = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if format_menu::is_passing(&returned) {
+        if format_menu::is_passing(&returned, passed.borrow().as_deref()) {
             return reply.send(Answer::Unavailable("the Save panel did not take the name of the chosen format".into()));
         }
         let filter = usize::try_from(popup.indexOfSelectedItem())

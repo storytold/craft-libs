@@ -126,6 +126,7 @@ impl Sheet {
                 self.file = ext;
             }
         })
+        .map(|given| given.name)
     }
 }
 
@@ -158,7 +159,9 @@ fn a_name_passes_through_another_only_within_a_system_type() {
     let all = [Filter::new("Drawing", &["ai"]), Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
     let given = |name: &str, at: usize| {
         let mut given = Vec::new();
-        let _ = choose(name, &all, &entries(&all), at, share_a_type, |_, name| given.push(name.to_owned()));
+        let answer = choose(name, &all, &entries(&all), at, share_a_type, |_, name| given.push(name.to_owned()));
+        let answered: Vec<String> = answer.into_iter().flat_map(|answer| answer.passing.into_iter().chain([answer.name])).collect();
+        assert_eq!(answered, given, "the answer has the names the panel was given");
         given
     };
     assert_eq!(given("art.svg", 1), ["art.svg"], "kept");
@@ -166,14 +169,21 @@ fn a_name_passes_through_another_only_within_a_system_type() {
     assert_eq!(given("art.svg", 0), ["art.ai"], "another system type");
     assert!(given("art.svg", 9).is_empty());
     let through = given("art.svg", 2);
-    assert_eq!(through.len(), 2);
-    assert!(is_passing(&through[0]) && !is_passing(&through[1]), "{through:?}");
-    // A panel that took the first name and not the second: the next choice drops the extension, and a name returned
-    // with it, or with an allowed extension the panel added, is not one to write.
-    assert_eq!(given(&through[0], 0).last().map(String::as_str), Some("art.ai"));
-    assert_eq!(given(&through[0], 2).last().map(String::as_str), Some("art.svgz"));
-    assert!(is_passing(&format!("{}.svgz", through[0])));
-    assert!(!is_passing("craft-format"), "a name without an extension");
+    assert_eq!((through.len(), through[1].as_str()), (2, "art.svgz"));
+}
+
+/// Only the name a choice passed this panel through is refused, as it is or with an extension the panel added: a name
+/// the user typed with the same extension is saved, and a choice keeps that extension in it.
+#[trial]
+fn only_a_name_the_menu_passed_through_is_refused() {
+    let all = [Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    let given = |name: &str, at: usize| choose(name, &all, &entries(&all), at, share_a_type, |_, _| {}).expect("a position of the menu");
+    let passing = given("art.svg", 1).passing.expect("a name passed through");
+    let returned = |name: &str| is_passing(name, Some(&passing));
+    assert!(returned(&passing) && returned(&format!("{passing}.svgz")));
+    assert!(!returned("art.svgz") && !returned(&format!("other-{passing}")) && !returned(&format!("{passing}s.svgz")));
+    assert!(!is_passing(&format!("{passing}.svg"), None), "typed, with no choice made");
+    assert_eq!(given(&passing, 0).name, format!("{passing}.svg"));
 }
 
 /// The chosen type's extension comes first, so AppKit adds it to a bare name; the others stay allowed.

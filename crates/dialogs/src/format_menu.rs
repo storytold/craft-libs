@@ -90,8 +90,16 @@ pub(crate) fn renamed(name: &str, chosen: &Filter, filters: &[Filter]) -> String
 /// The extension a name has for a moment while [`choose`] renames it: no system type and no app's file type has it.
 const PASSING: &str = "craft-format";
 
-/// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the name
-/// given last, the one [`renamed`] makes of `name`, or `None` for a position the menu doesn't have.
+/// The names a choice gave the panel.
+pub(crate) struct Given {
+    /// The one [`renamed`] makes, given last.
+    pub(crate) name: String,
+    /// The one given before it, with [`PASSING`] as its extension.
+    pub(crate) passing: Option<String>,
+}
+
+/// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the names
+/// given, or `None` for a position the menu doesn't have.
 ///
 /// A sheet on screen takes a new name only when the name's system type changes. `share_a_type` says whether two
 /// extensions have one system type: `svg` and `svgz` are both `public.svg-image`, so `art.svg` stayed `art.svg` with
@@ -104,25 +112,24 @@ pub(crate) fn choose(
     selected: usize,
     share_a_type: impl Fn(&str, &str) -> bool,
     mut set: impl FnMut(&[String], &str),
-) -> Option<String> {
+) -> Option<Given> {
     let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
-    // The passing extension of a name whose last rename stopped half way is not part of the name.
-    let name = name.strip_suffix(PASSING).and_then(|stem| stem.strip_suffix('.')).unwrap_or(name);
     let new_name = renamed(name, chosen, filters);
     let listed = extension(name).filter(|ext| filters.iter().any(|f| lists(f, ext)));
     let another_type = listed.zip(extension(&new_name)).is_some_and(|(old, new)| !share_a_type(&old, &new));
-    if new_name != name && !another_type {
-        set(&[PASSING.to_owned()], &Path::new(&new_name).with_extension(PASSING).to_string_lossy());
+    let passing = (new_name != name && !another_type).then(|| Path::new(&new_name).with_extension(PASSING).to_string_lossy().into_owned());
+    if let Some(passing) = &passing {
+        set(&[PASSING.to_owned()], passing);
     }
     set(&allowed(filters, entries, selected), &new_name);
-    Some(new_name)
+    Some(Given { name: new_name, passing })
 }
 
-/// Whether `name`, a name the panel returned, still has the extension [`choose`] passes names through: the panel took
-/// that name and not the one after it, and no file may be written under it. The panel may have added an allowed
-/// extension after it.
-pub(crate) fn is_passing(name: &str) -> bool {
-    name.split('.').skip(1).any(|part| part == PASSING)
+/// Whether `returned`, the name the panel returned, is `passing`, the last one [`choose`] gave this panel on the way to
+/// another: the panel did not take the name after it, and no file may be written under it. The panel may have added an
+/// allowed extension. A name the user typed with the same extension is one to write.
+pub(crate) fn is_passing(returned: &str, passing: Option<&str>) -> bool {
+    passing.and_then(|passing| returned.strip_prefix(passing)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// The extensions the panel allows with menu position `selected` chosen: that type's first, so that AppKit adds it
