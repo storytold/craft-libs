@@ -554,7 +554,8 @@ pub(super) fn names(xml: &str) -> BTreeSet<String> {
 /// The number after each `mark` in the names and ids `xml` gives or refers to (the values of its
 /// attributes), added to `out`: 0 where none follows.
 pub(super) fn numbers_after(mark: &str, xml: &str, out: &mut BTreeSet<u64>) {
-    if !xml.contains(mark) {
+    // (A name may be spelled with character references.)
+    if !xml.contains(mark) && !xml.contains("&#") {
         return;
     }
     super::xml::events(xml.as_bytes(), |ev| {

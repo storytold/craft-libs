@@ -324,9 +324,9 @@ impl DrawDefs {
     pub(super) fn next_to(kept: &std::collections::BTreeMap<String, Arc<str>>) -> Self {
         let mut out = DrawDefs::default();
         for def in kept.iter().filter(|(key, _)| key.starts_with("common:")).map(|(_, def)| def) {
-            if let Some(name) = def.split("draw:name=\"").nth(1).and_then(|rest| rest.split('"').next()) {
+            if let Some(name) = super::kept::raw_attr(def, "draw:name") {
                 out.names.insert(def.replacen(&format!("draw:name=\"{name}\""), "draw:name=\"\"", 1), name.to_string());
-                out.taken.insert(name.to_string());
+                out.taken.insert(super::kept::attr_text(name).into_owned());
             }
         }
         out

@@ -306,14 +306,15 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
 
 #[test]
 fn a_new_style_takes_no_name_the_file_has() {
-    // Another program's names. A paragraph's style is looked for in the text's own styles first,
-    // then in the common ones; and a text style may have a paragraph style's name (§16.2).
+    // Another program's names, the second (`wc2-P2`) with a character reference. A paragraph's style
+    // is looked for in the text's own styles first, then in the common ones; and a text style may
+    // have a paragraph style's name (§16.2).
     let common = r#"<style:style style:name="wcP1" style:family="paragraph"><style:text-properties fo:font-style="italic"/></style:style>"#;
-    let auto = r#"<style:style style:name="wcP2" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>"#;
-    let body = r#"<text:p text:style-name="wcP1">One <text:span text:style-name="wcP2">word</text:span>.</text:p><text:p>Two.</text:p><text:p>Three.</text:p>"#;
+    let auto = r#"<style:style style:name="w&#99;2-P2" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>"#;
+    let body = r#"<text:p text:style-name="wcP1">One.</text:p><text:p>A <text:span text:style-name="w&#99;2-P2">word</text:span>.</text:p><text:p>Two.</text:p><text:p>Three.</text:p>"#;
     let align = |d: &mut Document| {
-        para(d, 1).props.align = Some(Align::Center);
-        para(d, 2).props.align = Some(Align::Right);
+        para(d, 2).props.align = Some(Align::Center);
+        para(d, 3).props.align = Some(Align::Right);
     };
     let look = |d: &Document| {
         let runs = |p: &Paragraph| {
@@ -350,11 +351,12 @@ fn a_new_list_takes_no_id_the_file_has() {
 
 #[test]
 fn a_header_drawing_keeps_its_dash_when_the_text_is_edited() {
-    // Another program's file, whose header's second dash has the name a save gives to its first.
-    let names = ["Short", "WordCraft_20_Dash_20_wcM1"];
+    // Another program's file, whose header's second dash has the name a save gives to its first
+    // (`WordCraft_20_Dash_20_wcM1`), spelled its own way.
+    let names = ["Short", "WordCraft_20_Dash_20_w&#99;M1"];
     let dash = |(k, name): (usize, &str)| {
         format!(
-            r#"<draw:stroke-dash draw:name="{name}" draw:display-name="{k}" draw:style="rect" draw:dots1="1" draw:dots1-length="{}00%" draw:distance="300%"/>"#,
+            r#"<draw:stroke-dash draw:name='{name}' draw:display-name="{k}" draw:style="rect" draw:dots1="1" draw:dots1-length="{}00%" draw:distance="300%"/>"#,
             k + 1
         )
     };
