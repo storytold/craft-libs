@@ -4,12 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: a fired command says whether a hold binding fired it
+### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
-- `Fired::from_hold` is `true` when a hold binding of the key (`Hold L`) fired the command, whether the key's wait ended
-  at its deadline, at its release, at another key's press or at a modifier change. The release of a momentary or tool
-  command carries what its press did. `Fired::place` does not tell a hold from a tap: either binding can fire with or
-  without a place.
+- The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
+  press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
+  panel's own hover fill, which showed as a gray box on a colored selection. The row's disclosures, a group
+  row's own and a trailing one, take the ink too, and so do the parts of the highlighted row of a command list. A
+  toggle there that is on, and that would show it in the accent, shows a plate in the ink with a black or white glyph,
+  because the accent can be the selection's own color.
+- `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
+  component is such a face.
 
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
@@ -20,6 +24,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: a fired command says whether a hold binding fired it
+
+- `Fired::from_hold` is `true` when a hold binding of the key (`Hold L`) fired the command, whether the key's wait ended
+  at its deadline, at its release, at another key's press or at a modifier change. The release of a momentary or tool
+  command carries what its press did. `Fired::place` does not tell a hold from a tap: either binding can fire with or
+  without a place.
 
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
