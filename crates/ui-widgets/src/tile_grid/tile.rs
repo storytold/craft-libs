@@ -15,6 +15,7 @@ use crate::contract::{
     Access, Bind, Common, Component, Cx, DisabledLook, Focus as _, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Role, Styled as _, WordSetCx as _,
 };
+use crate::display::lamp::lamp_face;
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
 use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
@@ -421,7 +422,7 @@ pub struct TileStyle {
     #[style(icon)]
     plate_icon: IconLook,
     /// The glyph ink of a glyph badge in each tone of `Tone::ALL`, in its order: a badge in a tone other than the
-    /// neutral one draws its glyph in that tone's ink ([`TileBadge::tone`]).
+    /// neutral one draws its glyph in that tone's ink ([`TileBadge::tone`]); a lamp lights in its tone's.
     tone_glyphs: [StyleColor; 6],
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
     placeholder: StyleColor,
@@ -593,6 +594,10 @@ pub struct Tile<'a> {
     /// join it.
     #[prop(into)]
     accessible_name: Option<String>,
+    /// A lit lamp in this tone at the start of a wide text face (`GlyphLayout::Wide`), which the tile widens for so the
+    /// text stays clear of it: a picker's mark of what kind of item a cell adds.
+    #[prop(into, vis = "pub(crate)")]
+    lamp: Option<Tone>,
     /// The stars, 0 to 5; a tile without a rating has no stars.
     #[prop]
     rating: Option<u8>,
@@ -712,6 +717,7 @@ impl<'a> Tile<'a> {
             detail: None,
             summary_action: None,
             accessible_name: None,
+            lamp: None,
             rating: None,
             flag: None,
             large_icon: false,
@@ -1010,15 +1016,14 @@ impl<'a> Tile<'a> {
                 BadgeSlot::StartBottom => (true, false),
                 _ => (false, false),
             };
-            let members: Vec<usize> = (0..self.pills.len()).filter(|&at| self.pills[at].slot == slot).collect();
-            let dimensions: Vec<Vec2> = members.iter().map(|&at| pill_sizes[at]).collect();
+            let members = self.pills.iter().enumerate().filter(|(_, pill)| pill.slot == slot).map(|(at, _)| (at, pill_sizes[at]));
             let plate = match (is_start, top, self.action_place) {
                 (_, false, TileActionPlace::Band) | (false, _, TileActionPlace::Corner) => action_plate,
                 (true, _, _) => check.map(|(_, plate)| plate),
                 _ => None,
             };
-            let rects = badge_rects(Flow::new(corners, rtl), &dimensions, sizes, plate, (is_start, top), self.badge_look);
-            for (at, rect) in members.into_iter().zip(rects) {
+            let rects = badge_rects(Flow::new(corners, rtl), members, sizes, plate, (is_start, top), self.badge_look);
+            for (at, rect) in rects {
                 // A badge that would touch one of an earlier corner on a small picture is left out.
                 let clear = !pills.iter().any(|placed| placed.is_positive() && placed.intersects(rect));
                 pills[at] = if clear { rect } else { Rect::NOTHING };
@@ -1041,35 +1046,40 @@ impl<'a> Tile<'a> {
     }
 }
 
-/// The rects of the badges of one corner, inward from it, `tight` apart: stacked toward the middle of the picture
+/// The indexed rects of the badges of one corner, inward from it, `tight` apart: stacked toward the middle of the picture
 /// (`BadgeLook::Pill`) or side by side along its edge (`BadgeLook::Plate`). One that would touch the plate of the check
 /// box or the corner button moves past it, away from the corner; one that would then leave the picture is left out
 /// (`Rect::NOTHING`), so no badge covers the tile's edge or its caption.
-fn badge_rects(flow: Flow, dimensions: &[Vec2], sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool), look: BadgeLook) -> Vec<Rect> {
+fn badge_rects(
+    flow: Flow,
+    members: impl Iterator<Item = (usize, Vec2)>,
+    sizes: &Sizes,
+    plate: Option<Rect>,
+    corner: (bool, bool),
+    look: BadgeLook,
+) -> impl Iterator<Item = (usize, Rect)> {
     let (is_start, top) = corner;
     let area = flow.rect();
+    let max_width = area.shrink(sizes.inset).width().max(0.0);
     let along = look == BadgeLook::Plate;
     let mut edge = if top { area.top() + sizes.inset } else { area.bottom() - sizes.inset };
     let mut lead = sizes.inset;
-    dimensions
-        .iter()
-        .map(|&Vec2 { x: width, y: height }| {
-            let width = width.min(area.shrink(sizes.inset).width().max(0.0));
-            let y = if top { edge } else { edge - height };
-            let across = if is_start { flow.span(lead, width) } else { flow.span((area.width() - lead - width).max(0.0), width) };
-            let mut rect = Rect::from_min_size(Pos2::new(across.min.x, y), Vec2::new(width, height));
-            if let Some(plate) = plate.filter(|plate| rect.intersects(*plate)) {
-                let moved = if top { plate.bottom() + sizes.tight } else { plate.top() - sizes.tight - height };
-                rect = rect.translate(Vec2::new(0.0, moved - rect.top()));
-            }
-            if along {
-                lead += width + sizes.tight;
-            } else {
-                edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
-            }
-            if area.contains_rect(rect) { rect } else { Rect::NOTHING }
-        })
-        .collect()
+    members.map(move |(at, Vec2 { x: width, y: height })| {
+        let width = width.min(max_width);
+        let y = if top { edge } else { edge - height };
+        let across = if is_start { flow.span(lead, width) } else { flow.span((area.width() - lead - width).max(0.0), width) };
+        let mut rect = Rect::from_min_size(Pos2::new(across.min.x, y), Vec2::new(width, height));
+        if let Some(plate) = plate.filter(|plate| rect.intersects(*plate)) {
+            let moved = if top { plate.bottom() + sizes.tight } else { plate.top() - sizes.tight - height };
+            rect = rect.translate(Vec2::new(0.0, moved - rect.top()));
+        }
+        if along {
+            lead += width + sizes.tight;
+        } else {
+            edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
+        }
+        (at, if area.contains_rect(rect) { rect } else { Rect::NOTHING })
+    })
 }
 
 /// Returns `zoom` sanitized if it is finite and positive, or `1.0` if non-finite or `<= 0.0`.
@@ -1276,7 +1286,7 @@ impl Component for Tile<'_> {
             && let Some(glyph) = &self.glyph
         {
             let text = cx.layout_at(&Self::glyph_run(glyph, self.glyph_layout).role(cx.style.glyph.role), f32::INFINITY).size();
-            let natural = Vec2::splat(side).max(text);
+            let natural = Vec2::splat(side).max(text + Vec2::new(self.lamp_room(sizes), 0.0));
             let width = cx.room.map_or(natural.x + column, |room| room.min(natural.x + column));
             return Vec2::new(width, natural.y + caption);
         }
@@ -1466,13 +1476,7 @@ impl Component for Tile<'_> {
         let Some(placed) = self.placed.take() else { return };
         let style = cx.style;
         let picture = placed.picture;
-        // Painted after the surface's fill and before the pipeline's focus ring, so the fill meets the divider and the
-        // ring stays whole. A band tile's selection outline is drawn with the surface, under this paint; it stands in for
-        // the divider while it shows.
-        let outlined = self.action_place == TileActionPlace::Band && cx.resolved.selected == Some(true);
-        if self.ruled_row && !outlined {
-            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
-        }
+        self.paint_row_divider(ui, cx);
         if let Some(action) = self.summary_action.clone() {
             self.paint_summary_card(ui, cx, &placed, action.as_str());
             return;
@@ -1534,7 +1538,16 @@ impl Component for Tile<'_> {
         {
             let draw = ui.draw();
             if let Some(glyph) = &self.glyph {
-                Self::paint_glyph(&draw, cx, picture, glyph, self.glyph_layout);
+                let area = match (self.lamp_place(&style.sizes, picture, cx.flow.is_rtl()), self.lamp) {
+                    (Some((lamp, rest)), Some(tone)) => {
+                        let color = Tone::ALL.iter().position(|each| *each == tone).map_or(face_ink, |at| style.tone_glyphs[at]);
+                        let state = cx.state();
+                        lamp_face(&draw, lamp, 1.0, color, state.t.hover, state.t.press);
+                        rest
+                    }
+                    _ => picture,
+                };
+                Self::paint_glyph(&draw, cx, area, glyph, self.glyph_layout);
             } else if let Some(face) = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder")))) {
                 let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
@@ -1609,6 +1622,16 @@ fn stroke_frame(ui: &mut PaintUi<'_>, page: Option<Rect>, round: CornerRadius, s
 }
 
 impl Tile<'_> {
+    fn paint_row_divider(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        // Painted after the surface's fill and before the pipeline's focus ring, so the fill meets the divider and the
+        // ring stays whole. A band tile's selection outline is drawn with the surface, under this paint; it stands in for
+        // the divider while it shows.
+        let outlined = self.action_place == TileActionPlace::Band && cx.resolved.selected == Some(true);
+        if self.ruled_row && !outlined {
+            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        }
+    }
+
     /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's
     /// whole picture. `None` when that rect has no area (or is not finite), so nothing is framed.
     #[doc(hidden)]
@@ -1646,6 +1669,28 @@ impl Tile<'_> {
         } else {
             None
         }
+    }
+
+    /// The width a lamp takes at the start of a wide text face: the lamp and a tight gap before the text. 0 for a tile
+    /// with no lamp or no wide text face, which shows no lamp.
+    fn lamp_room(&self, sizes: &Sizes) -> f32 {
+        match (self.lamp, self.glyph_layout, &self.glyph) {
+            (Some(_), GlyphLayout::Wide, Some(_)) => sizes.dot + sizes.tight,
+            _ => 0.0,
+        }
+    }
+
+    /// The lamp's rect at the start of `picture`, centred across it, and the rest of `picture` the text centres in:
+    /// the lamp starts at the reading start, so it sits at the right under a right-to-left interface even though the
+    /// text sample keeps its own direction. `None` when the tile shows no lamp.
+    fn lamp_place(&self, sizes: &Sizes, picture: Rect, rtl: bool) -> Option<(Rect, Rect)> {
+        let room = self.lamp_room(sizes);
+        if room <= 0.0 {
+            return None;
+        }
+        let (taken, rest) = Flow::new(picture, rtl).take_start(room);
+        let column = Flow::new(taken, rtl).take_start(sizes.dot).0;
+        Some((Rect::from_center_size(column.center(), Vec2::splat(sizes.dot)), rest.rect()))
     }
 
     /// A wide face is a text sample: it reads in its own direction, not the interface's, so a right-to-left

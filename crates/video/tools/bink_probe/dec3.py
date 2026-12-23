@@ -143,7 +143,7 @@ def decode_frame(pk, w, h, prev=None, order='YVU', widths=None):
         pos = (end + 31) // 32 * 32
     return out, pos
 if __name__ == '__main__':
-    f = probe.parse(sys.argv[1]); n = int(sys.argv[2]); w, h = f['w'], f['h']
+    f = probe.parse(probe.local_path(sys.argv[1])); n = int(sys.argv[2]); w, h = f['w'], f['h']
     pks = [probe.video_packet(f, i) for i in range(n)]
     ref, _ = probe.decode(probe.build(f['sig'], w, h, pks)); prev = None
     cw, ch = (w + 1) // 2, (h + 1) // 2

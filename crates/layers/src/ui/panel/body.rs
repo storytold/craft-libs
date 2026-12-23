@@ -75,10 +75,13 @@ pub(super) fn show_body<T: LayerTree>(
     let list_id = cx.list;
     let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, filtered, at);
 
+    // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
+    // neighbouring listed layers wherever their groups are.
+    let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
-        .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
+        .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
         // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
         .select_all(false)

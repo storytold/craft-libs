@@ -110,6 +110,11 @@ impl ValueDrag {
         self
     }
 
+    /// The axis along which pointer travel changes the value.
+    pub const fn travel_axis(&self) -> Axis {
+        self.axis
+    }
+
     /// The factor Alt (Option) applies to travel.
     pub const fn fine(mut self, factor: f64) -> Self {
         self.fine = factor;

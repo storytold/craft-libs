@@ -10,8 +10,10 @@ The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-
 |---|---|---|---|
 | Google Fonts | `google/fonts` | yes | [google/fonts](https://github.com/google/fonts) at the commit the index records |
 | Noto | `notofonts` | yes | [notofonts](https://github.com/notofonts) repositories at the commits and release tags the index records (the full CJK fonts from noto-cjk, and script families, widths and UI variants Google Fonts lacks) |
+| Craft Fonts | `artcraft-fonts` | yes | the font files' own repositories and release archives, as listed by [craft-font-mirror](https://github.com/storytold/craft-font-mirror) at the commit the index records; its URL templates try the Craft Fonts file service (`fonts.artcraft.build`, by sha256) first, then jsDelivr, then raw GitHub |
 | An index the user adds | `user:<host>/<id>` | never | wherever its URL templates point (https only) |
 | An index the build's host gives | `host:<id>` | never | wherever its URL templates point (https only) |
+| A family an app makes | `own:<app>` | not in an index | bytes the app gives (see Fonts an app makes) |
 
 The built-in sources are the indexes `sources.json` lists. `PINNED_INDEX` names a commit of the index repository and the sha256 of its `sources.json`; each index must have the size and sha256 `sources.json` gives it.
 
@@ -55,7 +57,7 @@ A file's URLs come from URL templates, best first: the file's own `file_urls`, e
 
 | Call | What it does |
 |---|---|
-| `Index::bundled()` (feature `bundled-index`) | The pinned built-in indexes compiled in: about 620 KB gzipped, no request. |
+| `Index::bundled()` (feature `bundled-index`) | The pinned built-in indexes compiled in: about 2 MB gzipped, no request. |
 | `FontStore::offline_indexes()` (feature `bundled-index`) | The bundled indexes and the user's sources as last fetched. |
 | `FontStore::cached_indexes(&PINNED_INDEX)` | The indexes the last `fetch_indexes` saved, when its `sources.json` is the pin's and every built-in index matches it, with the user's sources. |
 | `FontStore::fetch_indexes(&PINNED_INDEX, &cancel)` | Downloads `sources.json`, every gzipped index it lists and every user source, checks them and saves them. An index that fails is reported in `Index::problems()`; the others load. Needs the network on. |
@@ -75,6 +77,30 @@ Reading checks every entry: the version (a major version other than 1 is refused
 | `index.samples()`, `index.sample(script)` | Format 1.2: the default preview text of each script. When sources have one for the same script, the first source's wins. |
 | `index.sample_text(family, file)` | The file's preview text: its own `sample_text`, else the sample of its `sample_script`, else of the family's `sample_script`. |
 
+## Signed index records
+
+The index repository publishes a signed record for each change: `index-pin.json` names a commit and the sha256 of its `sources.json`, with `issued` (Unix seconds at signing) as its serial and `reader`, the index format a client needs. Its signature envelope `index-pin.json.sig` holds raw SLH-DSA-SHA2-128s (FIPS 205) signatures over the exact bytes, verified with RustCrypto `slh-dsa`. Formats: `docs/signing.md` in storytold/craft-font-index.
+
+| Call | What it does |
+|---|---|
+| `Trust::compiled()` | The compiled-in public keys (`assets/`): the CI key that signs routine records and the root key, held offline by the maintainers, that signs key lists and emergency records. |
+| `trust.verify_record(bytes, sig, keys, now)` | Checks the signature, then the record: this repository, 40-hex commit, 64-hex sha256, a `reader` with major 1 and minor at most `READER_MINOR`, and `issued` at most `MAX_AHEAD` (1 day) ahead of `now`. |
+| `trust.verify_key_list(bytes, sig)` | Checks a root-signed `index-keys.json`: its `serial`, `pin_floor` and the CI signers that replace the compiled-in ones. |
+| `SignedIndex::accept_record`, `accept_key_list` | The rollback rules: a record needs an `issued` above the floor (the bundled record's, the key list's `pin_floor` and the accepted record's); a key list needs a higher `serial`, and drops an accepted record its signers no longer cover. |
+| `FontStore::signed_index(&trust)`, `save_record`, `save_key_list` | The accepted record and key list in `indexes/`, each saved with its signature in one file (`index-pin.json.saved`, `index-keys.json.saved`) so a crash leaves the old pair or the new one, and verified again on every read; a saved file that can't be read is reported. Only a newer file replaces a saved one, under the store lock, so every app on the store folder shares them. |
+
+A signer is a set of keys; a file is signed by it when every one of its keys has a valid signature. The required keys come from the compiled-in keys or the accepted key list, never from the envelope, so taking a signature out can't weaken the check; signatures by an unknown algorithm or key are ignored. Every failure is a `SignedError` with a reason. `SignedIndex` and `Trust` fetch nothing: the records are passed in. The store fetches them as below.
+
+### Following the latest record
+
+| Call | Does |
+|---|---|
+| `store.current_indexes(&trust)` | The built-in font list without a request: the accepted record's indexes from the cache, else the bundled ones (feature `bundled-index`), with the user's sources as last fetched. `Index::issued()` is the record's date. |
+| `store.refresh_indexes(&trust, &cancel)` | The user's Refresh: asks now, and fetches the user's sources. |
+| `store.update_indexes(&trust, &cancel)` | The same, but only when the last successful check is `CHECK_INTERVAL` (24 h) old; else `current_indexes`. |
+
+Both need downloads on (`Error::NetworkOff`) and ask nothing otherwise. They ask the preview service (`<service>/v1/index-pin.json` and `.sig`, and `index-keys.json`) first, then the index repository's latest GitHub release; a record and signature that don't match are fetched once more. The first record that verifies and is newer than the one in use wins; its `sources.json` and indexes are downloaded at its commit only when the cache lacks them, checked down the sha chain, and the record is saved last. Nothing is replaced unless everything checks out. Each failure is a `SourceProblem` in `Index::problems()` with a `ProblemKind` a host words in its own language: `Unreachable` (the list in use is dated `Index::issued()`), `NotVerified`, `Rollback`, `NeedsNewerApp`, `Incomplete`. `fetch_indexes(&IndexPin)` stays for a service that mirrors one pinned commit.
+
 ## Exact matches only
 
 | Call | Matches |
@@ -84,6 +110,12 @@ Reading checks every entry: the version (a major version other than 1 is refused
 | `index.find_postscript(name)` | The PostScript name, case included. A name that families of different names share is `Unavailable::Ambiguous`; look it up in the document's family with `Family::face_by_postscript`. |
 
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
+
+## Listing collection faces
+
+`list_collection_faces(bytes)` lists the physical faces of a TTC or OTC in file order. Each entry gives its zero-based face index, readable family and style names with typographic names preferred, a flag for incomplete names, and the indicated TrueType or OpenType CFF outline format when present. The result describes the file's faces without installing them or expanding named variable instances.
+
+The reader rejects malformed face directories and collections beyond its byte, face-count or record-work limits. Apps can use the returned index to open a selected face. The listing does not perform a structural preflight of every glyph.
 
 ## Installing
 
@@ -109,6 +141,35 @@ The licence file (`OFL.txt`, `LICENSE`) is checked against its size and sha256, 
 
 When every file has passed, the store takes `.lock`, moves the files into the family's folder and writes `manifest.json` (written atomically through `craft-atomic`). If a move or the manifest fails, the files moved so far are taken back out and replaced files are restored. A failed or cancelled install leaves nothing behind. Files already installed with the same sha256 aren't downloaded again.
 
+## Fonts an app makes
+
+```rust
+use craft_font_store::own_source;
+
+let family = store.install_own_family("my-app", &[&regular, &bold])?; // the bytes of each TTF or OTF
+store.install_own_family("my-app", &[&regular_v2, &bold])?;           // the next build replaces it
+store.remove_family(&own_source("my-app")?, &family.family)?;
+```
+
+`install_own_family(app, files)` puts a family the app made in the store, for every Craft app, and replaces the build of it that the app installed before. It uses no network, so the network setting doesn't matter. `app` is 1 to 32 lowercase ASCII letters, digits and hyphens; the family's source is `own:<app>`, which `own_source(app)` gives.
+
+`files` are the whole family: a style they leave out goes. The family name is the one in the fonts, so a family the user renamed is a new family, and the app removes the old one. A name that differs only in case is the same family. Nothing changes, and the error is `OwnInstallError::Refused` with an `OwnFontError` the app can show, when:
+
+- a file fails `preflight_font`, or is a collection, a WOFF or a WOFF2;
+- a file is over `MAX_FILE_BYTES`, or the family is over `MAX_OWN_FILES` files (256) or `MAX_OWN_FAMILY_BYTES` (512 MiB);
+- the files have no family name or two different ones, or two of them have the same PostScript name (a font without one goes by its style name);
+- a family of that name, ignoring case, is installed from another source, another app's included. The check goes by the names in `manifest.json`. An index install doesn't make this check: it adds its family beside the app's;
+- a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes;
+- a link is in the place of the family's folder. Removing the family takes only the link out, and removing one of its styles fails.
+
+The store holds the family's folder open while it installs or removes files. When another program puts a link or another folder in its place meanwhile, nothing there is written, moved or deleted, and an install is refused. When a file or a folder takes the place of a link that a removal is taking out, the removal fails and puts it back, or leaves it under `.removing/` and names the path in the error.
+
+The files go in `own-<app>-<family>-<hash of both>/` (shortened to 64 characters), each named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`. The face is the PostScript name or, if absent, the style name, cut to 64 ASCII letters, digits, hyphens and underscores (`font` when none is left). An update moves the new files in, writes `manifest.json`, then takes out the older files. The manifest lists the old build or the new one, and every file it lists is in place throughout (a damaged one is out of place for a moment while it is repaired). A font scan that runs between the first step and the last can find files of both builds; `craft-font-catalog` prefers the ones the manifest lists.
+
+A crash between the steps, or a file that another program keeps Windows from moving, leaves a file the manifest doesn't list. The next `install_own_family` of the family (with the same build too), the removal of the family, or the removal of a newer build of that style, deletes it. Only files the app's last build listed, and files whose name holds the start of their own sha256, are deleted; any other file in the folder stays. Removing the family fails, and keeps it whole with its copies in the OS user font folder, while one of these files can't be moved or read.
+
+The user's update also replaces copies in the OS user font folder. If those copies can't be updated, or an agent (`for_agent`) installs the build, the store keeps the new build, the earlier copies stay (those of a style the new build leaves out too), and `pending_files` lists the new files. The user's call then returns `OwnInstallError::Copies` with the cause; the same call again, or `make_available`, retries the copies.
+
 ## Verifying a fetched file
 
 `verify_font(file, bytes)` checks a file against its entry: its size, its sha256, then that every face in it parses and has outlines. A file with the index's sha256 is the file the index lists, so it can only be the wrong font if the index itself is wrong.
@@ -129,7 +190,7 @@ These are our own readings of the raw `OS/2` and `head` fields, not `skrifa`'s `
 
 A file that names itself another family is refused even when its PostScript name is listed, because a build registers a face by the file's own names: accepting it would add the other family's face, never the entry's. A few google/fonts files do this.
 
-`Size`, `Family`, `Style` and `Axis` errors say what they expected and what they found. A file that fails a check is refused and nothing in it is used; the rest of its index is unaffected. The store's installs check with `verify_font` only: the store folder is native only and holds the fonts of built-in sources and those the user added, whom the user chose to trust. `FontStore::install_family` and `install_face` refuse a family of a host's index (`host:`) with `Error::HostFamily`, before anything is read or downloaded.
+`Size`, `Family`, `Style` and `Axis` errors say what they expected and what they found. A file that fails a check is refused and nothing in it is used; the rest of its index is unaffected. The store's installs from an index check with `verify_font` only: the store folder is native only, and the indexes it installs from are the built-in ones and those the user added, whom the user chose to trust. `FontStore::install_family` and `install_face` refuse a family of a host's index (`host:`) with `Error::HostFamily`, before anything is read or downloaded.
 
 ## The store folder
 
@@ -143,17 +204,18 @@ previews/            preview subsets (WOFF2) the preview pool caches, at most 50
 language-packs/      installed Language packs, one folder per locale
 language-packs.json  which Language packs are installed
 .staging/            downloads being installed
+.removing/           files on their way out, and what a failed removal couldn't put back
 .lock                held while the store changes
 ```
 
-A Google Fonts family's folder is google/fonts' own folder name (`lato/`); another source's is `<source>/<family>` (`notofonts/noto-sans-cjk-jp/`, `user-fonts-example-org-myfonts-bfeb06e2/some-family/`).
+A Google Fonts family's folder is google/fonts' own folder name (`lato/`); another source's is `<source>/<family>` (`notofonts/noto-sans-cjk-jp/`, `user-fonts-example-org-myfonts-bfeb06e2/some-family/`), and a family an app makes is in `own-<app>-<family>-<hash>` (see Fonts an app makes).
 
-`manifest.json` lists each installed family: its name, source, folder, licence and licence file, per file its name, path in its repository, size, sha256, the index commit it came from, and its PostScript names, and `available_to_all`: the user's choice to copy the family into the OS user font folder (`true`) or keep it in Craft apps only (`false`), absent when none is recorded. `set_available_to_all_choice(source, name, on)` records it (user only); it doesn't copy or withdraw. An entry is one family of one source, so the same name from two sources is two entries. A manifest that can't be read is moved aside to `manifest.json.bad` and counts as empty.
+`manifest.json` lists each installed family: its name, source, folder, licence and licence file, per file its name, path in its repository, size, sha256, the index commit it came from, and its PostScript names, and `available_to_all`: the user's choice to copy the family into the OS user font folder (`true`) or keep it in Craft apps only (`false`), absent when none is recorded. A new family an agent installs starts with `false`. A family an app makes has no licence or commit, and its files' paths are their names. `set_available_to_all_choice(source, name, on)` records it (user only); it doesn't copy or withdraw. An entry is one family of one source, so the same name from two sources is two entries. A manifest that can't be read is moved aside to `manifest.json.bad` and counts as empty.
 
 | Call | What it does |
 |---|---|
 | `installed()`, `installed_family(source, name)`, `is_installed(family, file)` | Read the manifest. |
-| `remove_family(source, name)` | Withdraws the family's copies from the OS user font folder (user only when it has some), moves the family folder out at once, updates the manifest, then deletes the files and the licence. `remove_files` withdraws the copies of the files it removes. |
+| `remove_family(source, name)` | Moves the family folder out at once (for a family an app makes, the store's files in it), updates the manifest, withdraws the family's copies from the OS user font folder (user only when it has some), then deletes the files and the licence. When a step fails, the family goes back; files that can't go back stay under `.removing/`, which the error names. After a crash before the copies were withdrawn, the call withdraws them. `remove_files` withdraws the copies of the files it removes; when one can't be moved out, the others go back. |
 | `verify()` | Reads every installed file and reports the missing, damaged and unparseable ones. |
 | `user_sources()`, `add_user_source(url)`, `remove_user_source(url)` | The sources the user added. Removing one leaves its installed families installed. |
 
@@ -220,6 +282,8 @@ Fonts in the store are for the Craft apps only. A family can also be copied into
 | `copies_out_of_reach(source, name)` | The family's listed copies when this build can't change the OS folder (a Flatpak whose access to it was revoked). Removing the family leaves them. |
 | `pending_files(source, name)` | Files of an available family not available yet: styles installed since by an agent, or whose copy is older than the store's file. |
 
+An update deletes the earlier copies only after every new one is in place, registered where the system needs that, and listed in the ledger. When a step before that fails, the call takes the new copies out, and the earlier ones stay, registered and loaded. A withdrawal moves the copies aside, marks them in the ledger, deletes them, then takes them out of the ledger; when they can't be marked, they go back.
+
 `make_available`, `withdraw`, the installs and removals block (hashing, copying, a catalog rescan): call them off the UI thread.
 
 ### Who may change the OS folder
@@ -230,7 +294,7 @@ Only the user. An agent (`for_agent`) never changes what is in the OS font folde
 - Its install into an available family stays in the store; the new files show in `pending_files`, and the interface offers to copy them. The user's install copies them at once.
 - Its `remove_family` of a family with copies, and its `remove_files` of files with copies, give `Error::NotAllowed` before anything changes.
 
-The user's `remove_family` and `remove_files` withdraw the copies first, so the ledger never lists copies of fonts the store no longer has. Where this build can't change the OS folder (a Flatpak whose `xdg-data/fonts` access was revoked, a Snap build) but the ledger lists copies, removing the family removes its store files and leaves the copies, still listed in the ledger: a build that has the folder withdraws them, and a reinstall finds them the store's. `copies_out_of_reach` names them beforehand.
+The user's `remove_family` and `remove_files` withdraw the copies once the manifest no longer lists the fonts. When a copy can't be withdrawn, the call fails and the fonts go back in the store. After a crash between the two, the same call withdraws the copies. Where this build can't change the OS folder (a Flatpak whose `xdg-data/fonts` access was revoked, a Snap build) but the ledger lists copies, removing the family removes its store files and leaves the copies, still listed in the ledger: a build that has the folder withdraws them, and a reinstall finds them the store's. `copies_out_of_reach` names them beforehand.
 
 ### Folders
 
@@ -239,7 +303,7 @@ The user's `remove_family` and `remove_files` withdraw the copies first, so the 
 | macOS | `~/Library/Fonts` | `Craft-<family folder>-<file>`, side by side. macOS activates them for every app of the user. |
 | Linux and the BSDs | `$XDG_DATA_HOME/fonts/Craft` (`~/.local/share/fonts/Craft`) | `<store family folder>/<file>`. fontconfig reads the folder with its subfolders; `fc-cache` refreshes the cache afterwards when it is on `PATH`, off the calling thread. |
 | Flatpak | the host's `$HOST_XDG_DATA_HOME/fonts/Craft`, else `~/.local/share/fonts/Craft` | Only when `/.flatpak-info` grants write access to that folder (`--filesystem=xdg-data/fonts:create`; its entries apply in order, `!name` revokes and `:ro` grants no write). No `fc-cache`: it would refresh the sandbox's cache. |
-| Windows 10 1809 and later | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\Craft` | `<store family folder>/<file>`, each listed as `<full name> (TrueType)` (or `(OpenType)` for CFF outlines) under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts`, loaded into the running session with `AddFontResourceW`, then `WM_FONTCHANGE` is broadcast off the calling thread. A registry value that already names another file is a conflict. Withdrawing unloads the font, deletes the value, then deletes the file; a file another program still holds can't be deleted, so the withdrawal fails and the ledger keeps the copy for the next try. The Win32 calls are in `craft-font-os-windows`. |
+| Windows 10 1809 and later | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\Craft` | `<store family folder>/<file>`, each listed as `<full name> (TrueType)` (or `(OpenType)` for CFF outlines) under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts`, loaded into the running session with `AddFontResourceW`, then `WM_FONTCHANGE` is broadcast off the calling thread. A registry value that already names another file is a conflict. Withdrawing unloads the font, deletes the value, then deletes the file; a file another program still holds can't be deleted, so the withdrawal fails, and the copies it was taking out go back, listed and loaded again, for the next try. The Win32 calls are in `craft-font-os-windows`. |
 | Snap, a sandboxed macOS build (Mac App Store), a packaged (MSIX) Windows build, older Windows, Haiku, the web | none | `Error::Unsupported`. |
 
 `FontStore::new` has no folder; `with_os_fonts(OsFontFolder::at(dir, layout))` sets one, for tests and setups the rules above don't cover.
@@ -269,6 +333,7 @@ A crash leaves nothing the store loses track of:
 - A copy is listed as `adding` before it is made, written to `.craft-<name>.part` (a dot-file, which fontconfig and macOS skip), checked against its sha256, and renamed into place; then the ledger lists it as `active`.
 - The next change settles every `adding` entry: the temporary file goes, a file with the new sha256 (or, while replacing a copy, the old one) stays listed as `active`, and any other is dropped from the ledger and left alone.
 - A copy being deleted is renamed to `.craft-<name>.removing`, checked there and then deleted, or renamed back if it changed. One a crash leaves aside goes back at the next change.
+- A copy being replaced in place is kept as `.craft-<name>.removing` until the update is through. After an update that stopped, it goes back at the next change, unless another program changed the file in its place since: that file stays, and the earlier copy is deleted. When the earlier copy can't be deleted, the ledger keeps its sha256 in `replacing`, and each change tries again.
 - A withdrawal deletes the files first and rewrites the ledger after, so a crash in between leaves entries whose files are gone, which the next withdrawal drops.
 
 ### Limits
@@ -279,8 +344,8 @@ A crash leaves nothing the store loses track of:
 
 ## Web
 
-The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face` and `IndexPin` build for `wasm32-unknown-unknown`. The store folder and the HTTP client are native only; the web keeps fonts elsewhere.
+The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face`, `IndexPin` and the signed record checks build for `wasm32-unknown-unknown`. The store folder and the HTTP client are native only; the web keeps fonts elsewhere.
 
 ## Tests
 
-`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. One ignored test fetches the pinned indexes and installs a Noto family over the network: `cargo test -p craft-font-store --all-features -- --ignored`.
+`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. The follow tests (`src/store/follow/tests.rs`) serve signed fixture records (`tests/it/signed/follow/`) from that server. The signed-record tests (`tests/it/signed.rs`) verify signatures OpenSSL made: fixtures from `tests/it/signed/make-fixtures.sh` (signing in a debug build takes seconds per signature) and the cross-verification vector of storytold/craft-font-index in `tests/it/vectors/`. Two tests are ignored. `real_hungarian_archive_preserves_upstream_bytes_and_install_contract` reads a verified pack build that `CRAFT_TEST_HU_ARTIFACTS` and `CRAFT_TEST_HU_ORIGINAL` name. The one in `src/store/own/tests/windows.rs`, on Windows, installs, updates and removes a family in the user's own font folder and font registry key. It fails before changing anything unless `CRAFT_FONT_STORE_REAL_INSTALL=1` and `GITHUB_ACTIONS=true` are set; the Workspace workflow's `Windows font install` job sets the first on a runner of its own.

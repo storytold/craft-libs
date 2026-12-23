@@ -114,6 +114,14 @@ pub enum ScreenPickGesture {
     },
 }
 
+impl ScreenPickGesture {
+    /// A press of the host's own (a canvas tool's), let go at `at`, in the points of the window it was made in, for
+    /// [`ScreenPick::hold`](super::ScreenPick::hold): outside the window the color on the screen there is picked.
+    pub fn released(at: Pos2) -> Self {
+        Self::Released { at }
+    }
+}
+
 /// The space the Compact picker's channel rows show and edit in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]

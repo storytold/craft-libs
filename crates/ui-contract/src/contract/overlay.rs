@@ -5,7 +5,7 @@
 
 /// An egui layer, as an inspected region's record names the layer its rects are in.
 pub use crate::runtime::egui::areas::LayerKey;
-pub use crate::runtime::egui::areas::layer_above_background_at;
+pub use crate::runtime::egui::areas::{FloatingWindow, floating_front_to_back, layer_above_background_at, note_floating_dialog, note_floating_group};
 pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups, family, is_open, request_close, top};
 
 pub(crate) mod container_open;
@@ -23,7 +23,7 @@ pub use crate::runtime::env::PopupRegion;
 pub use container_open::{Popup, opened_from};
 pub(crate) use container_open::{opener_open, set_opener_open};
 pub use host::paint_frame_layers;
-pub(crate) use host::{Layer, forget_layer, host, host_window};
+pub(crate) use host::{Layer, forget_layer, host, host_window, layer_motion};
 pub(crate) use opener::{LayerFloor, anchor_floor};
 pub use opener::{Opener, Trigger, offer_context_menu};
 pub use place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};

@@ -246,7 +246,8 @@ pub struct LayerInfo {
     pub smart: Option<SmartSource>,
     /// The layer's masks, pixel mask first, then the vector mask; at most one of each.
     pub masks: Vec<MaskInfo>,
-    /// The layer has effects: the `fx` indicator and the effects triangle.
+    /// The layer has effects: the `fx` indicator and the effects triangle, unless the panel leaves them out
+    /// ([`LayersPanel::effects_parts`](crate::ui::panel::LayersPanel::effects_parts)), and the Effects filter.
     pub has_effects: bool,
     /// The layer is a smart object with Smart Filters: their badge.
     pub has_smart_filters: bool,

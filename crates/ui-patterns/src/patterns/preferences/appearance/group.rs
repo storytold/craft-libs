@@ -128,8 +128,8 @@ impl Outcome for AppearanceGroupOutput {
     }
 }
 
-/// The Appearance group of every app's Preferences over the suite's shared selection: the same rows in every app,
-/// with no options.
+/// The Appearance group of every app's Preferences over the suite's shared selection: the same rows in every app. An
+/// app that shows UI Font Size in a group of its own leaves that row out with [`text_size`](Self::text_size).
 ///
 /// Rows, top to bottom: Apply to ("{App}" or All Apps) with the status line of what this app follows and Use the Same
 /// as All Apps; Mode (Sync with system, Light, Dark; "Dark now" or "Light now" under Sync, from the OS); Theme, a list
@@ -156,17 +156,20 @@ impl Outcome for AppearanceGroupOutput {
 pub struct AppearanceGroup<'a> {
     suite: &'a SuiteView,
     draft: Bind<'a, AppearanceDraft>,
+    /// Shows the UI Font Size row (on by default).
+    #[prop]
+    text_size: bool,
 }
 
 impl<'a> AppearanceGroup<'a> {
     /// The group over the app's view `suite` (from `SuiteFollow::view` or [`SuiteClient::app_view`]), editing `draft`.
     pub fn new(suite: &'a SuiteView, draft: Bind<'a, AppearanceDraft>) -> Self {
-        AppearanceGroup { suite, draft }
+        AppearanceGroup { suite, draft, text_size: true }
     }
 
     /// Shows the group.
     pub fn show(self, ui: &mut Ui) -> AppearanceGroupOutput {
-        let AppearanceGroup { suite, draft } = self;
+        let AppearanceGroup { suite, draft, text_size } = self;
         let words = Env::of(ui).words::<AppearanceWords>();
         let system_dark = system_appearance(ui.ctx()).appearance.mode == Some(Mode::Dark);
         let app = suite.app.display_name();
@@ -210,15 +213,17 @@ impl<'a> AppearanceGroup<'a> {
             if let Some(size) = pick(ui, &words.size, "size", edited.size.unwrap_or_default(), &sizes, None, only(|own| own.size.is_some())) {
                 now.change.size = Some(size);
             }
-            let steps = [
-                Entry::new(TextSize::Tiny, words.text_tiny.clone()),
-                Entry::new(TextSize::Small, words.text_small.clone()),
-                Entry::new(TextSize::Medium, words.text_medium.clone()),
-                Entry::new(TextSize::Large, words.text_large.clone()),
-            ];
-            let text_only = only(|own| own.text_size.is_some());
-            if let Some(step) = pick(ui, &words.text_size, "text_size", edited.text_size.unwrap_or_default(), &steps, None, text_only) {
-                now.change.text_size = Some(step);
+            if text_size {
+                let steps = [
+                    Entry::new(TextSize::Tiny, words.text_tiny.clone()),
+                    Entry::new(TextSize::Small, words.text_small.clone()),
+                    Entry::new(TextSize::Medium, words.text_medium.clone()),
+                    Entry::new(TextSize::Large, words.text_large.clone()),
+                ];
+                let text_only = only(|own| own.text_size.is_some());
+                if let Some(step) = pick(ui, &words.text_size, "text_size", edited.text_size.unwrap_or_default(), &steps, None, text_only) {
+                    now.change.text_size = Some(step);
+                }
             }
             let contrasts = [
                 Entry::new(ContrastChoice::System, words.contrast_system.clone()),

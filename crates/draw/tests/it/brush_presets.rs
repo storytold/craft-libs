@@ -403,6 +403,44 @@ fn a_picker_with_a_centered_size_hangs_centred_under_its_field_at_that_size() {
     assert!(resized.height() > rect.height() + 40.0, "the grip resizes the opening size: {rect:?} -> {resized:?}");
 }
 
+/// Opened at a size narrower than its content wants, the popover lays its content out at that size: the Size and
+/// Hardness rows end inside its padding on the right as the tip starts inside it on the left, and the search row's
+/// gear shows (photocraft#26230). The body used to run in the room the field leaves, and the popover clipped it.
+#[trial]
+fn a_picker_opened_narrower_than_its_content_fits_its_content_inside() {
+    let host = Rc::new(RefCell::new(Host { current: Some(HARD), state: BrushPickerState::new(), picks: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { current, state, .. } = &mut *host;
+        ui.horizontal(|ui| {
+            ui.add_space(300.0);
+            let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
+            let values = BrushPickerValues::new(12.0, Some(1.0)).with_tip(TipAngle::new(0.0, 1.0));
+            let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values)
+                .resizable(SaveKey::new("craft_draw_tests.brush_picker_narrow"))
+                .centered_size(Vec2::new(280.0, 360.0))
+                .show(ui);
+        });
+    });
+    fixture.room(Vec2::new(900.0, 720.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let rect = popover(&fixture);
+    let sliders = fixture.by_role(Role::SLIDER);
+    let left = sliders.iter().map(|target| target.rect.min.x).fold(f32::INFINITY, f32::min) - rect.min.x;
+    for label in ["Size", "Hardness"] {
+        let slider = sliders.iter().find(|target| name(fixture.tree(), target.node) == Some(label)).expect("the slider shows");
+        let right = rect.max.x - slider.rect.max.x;
+        assert!(left > 0.0 && right >= left - 0.5, "{label} ends inside the padding as the tip starts inside it: {:?} in {rect:?}", slider.rect);
+    }
+    let buttons = fixture.by_role(Role::BUTTON);
+    let gear = buttons.iter().find(|target| name(fixture.tree(), target.node) == Some("Brush Preset Options")).expect("the gear shows");
+    assert!(rect.contains_rect(gear.rect) && gear.rect.width() > 1.0, "the gear is inside the popover: {:?} in {rect:?}", gear.rect);
+}
+
 /// A resized popover keeps only its size: each opening places it from its field or point at that size. Its grips
 /// stand only on the edges its anchor leaves free.
 #[trial]

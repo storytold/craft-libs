@@ -223,7 +223,7 @@ impl Component for BlendPair {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
         let rect = cx.rect;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let gap = cx.style.gap;
         let [select, field] = self.sizes;
         let field_width = field.x.min(rect.width());

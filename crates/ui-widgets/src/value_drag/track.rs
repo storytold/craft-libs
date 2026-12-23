@@ -36,7 +36,7 @@ pub(crate) fn tab_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
     if axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
 }
 
-/// The size of a fader's cap on a value track along `axis`: the tab's look in every theme, but a mixing desk's cap,
+/// The size of a mixing desk's cap on a value track along `axis`,
 /// the control's icon side across the track and the control's height along it, so a hand finds it on a long track.
 pub(crate) fn cap_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
     let control = cx.control();
@@ -67,6 +67,47 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
     };
     let disabled = knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(edge).egui());
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
+}
+
+/// The three grip lines across a ridged fader cap.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CapGrip {
+    pub ink: Stateful<StyleColor>,
+    gap: f32,
+}
+
+impl CapGrip {
+    /// The middle line marks the level. Keep all three ridges inside a compact cap.
+    pub fn paint(&self, draw: &Draw<'_>, along: Along, centre: Pos2, ink: StyleColor) {
+        let at = along.coord(centre);
+        let offset = self.gap.min(along.thumb / 4.0);
+        let length = (along.across - 2.0 * offset).max(0.0);
+        for mark in [at - offset, at, at + offset] {
+            cross_line(draw, along, mark, length, ink);
+        }
+    }
+}
+
+/// A solid cap carries its own contrast against the panel. Only the grip lines need
+/// contrasting ink on the cap, leaving the edges quiet in a bank of faders.
+pub(crate) fn ridged_cap(cx: &StyleCx<'_>, accent: bool) -> (Stateful<SurfaceStyle>, CapGrip) {
+    let colors = &cx.tokens.color;
+    let minimum = craft_theme::non_text_contrast_min(cx.contrast());
+    let face = |fill| SurfaceStyle {
+        fill: cx.color(fill).egui(),
+        edge: SurfaceEdge::None,
+        radius: UiTokens::corner(cx.tokens.shape.radius.sm),
+        shadow: None,
+    };
+    let raised = |fill| craft_theme::ensure_contrast(fill, colors.surface.panel, minimum);
+    let ink = |fill| cx.color(craft_theme::ensure_contrast(colors.surface.sunken, fill, minimum));
+    let rest = raised(if accent { colors.accent.indicator } else { colors.surface.knob });
+    let hover = raised(if accent { colors.line.focus } else { colors.line.mark });
+    let pressed = raised(colors.accent.indicator);
+    let cap = Stateful::new(face(rest)).off(States::new(face(rest), face(hover), face(pressed), face(colors.state.disabled_fill)));
+    let line = ink(rest);
+    let ink = Stateful::new(line).off(States::new(line, ink(hover), ink(pressed), cx.color(colors.text.disabled)));
+    (cap, CapGrip { ink, gap: cx.tokens.space.gap.item })
 }
 
 /// A slider's thumb over a picture: a round dot in the picture's ink (`text.on_picture`) with no edge or shadow. Disabled
@@ -309,10 +350,13 @@ impl Marks {
     /// The least width that holds the labels in the range on one line with the label gap between each two: the width
     /// at which [`paint_marks`] keeps them all apart; none without labels.
     pub fn least_width(&self, scale: &Scale) -> f32 {
-        let widths: Vec<f32> =
-            self.shaped.iter().filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value)).map(|(_, _, size, _)| size.x).collect();
-        let gaps = widths.len().saturating_sub(1) as f32 * self.space.label_gap;
-        widths.iter().sum::<f32>() + gaps
+        let (count, width) = self
+            .shaped
+            .iter()
+            .filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value))
+            .fold((0usize, -0.0_f32), |(count, width), (_, _, size, _)| (count + 1, width + size.x));
+        let gaps = count.saturating_sub(1) as f32 * self.space.label_gap;
+        width + gaps
     }
 
     /// The part of `rect` the track and thumbs use: all of it, less the room of the labels.

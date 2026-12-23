@@ -19,6 +19,8 @@ pub(crate) mod hand_pan_limit;
 
 pub(crate) mod list_reveal;
 
+pub(crate) mod memo_reads;
+
 pub(crate) mod modal_wheel;
 
 pub(crate) mod momentary_modifiers;
@@ -50,6 +52,9 @@ pub(crate) mod pan_limit_rotated;
 pub(crate) mod press_focus;
 
 pub(crate) mod pasteboard;
+
+#[path = "../../../src/canvas/pasteboard/selected_name_bold_tests.rs"]
+pub(crate) mod selected_name_bold_tests;
 
 pub(crate) mod raster;
 

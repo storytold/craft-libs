@@ -50,6 +50,8 @@ pub struct PageSpec<'a> {
     pub icon: Option<IconId>,
     /// How the page lays out its groups.
     pub arrangement: PageArrangement,
+    /// The translated hint the page's tab or list entry shows under the pointer ("Audio settings"); none by default.
+    pub hint: Option<&'a str>,
 }
 
 /// How a page lays out its groups.
@@ -88,6 +90,13 @@ impl<'a> PageSpec<'a> {
         self
     }
 
+    /// Sets the hint the page's tab or list entry shows under the pointer.
+    #[must_use]
+    pub fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
         Self {
@@ -100,6 +109,7 @@ impl<'a> PageSpec<'a> {
             resettable: true,
             icon: None,
             arrangement: PageArrangement::Stacked,
+            hint: None,
         }
     }
 
@@ -116,6 +126,7 @@ impl<'a> PageSpec<'a> {
             resettable: true,
             icon: None,
             arrangement: PageArrangement::Stacked,
+            hint: None,
         }
     }
 
