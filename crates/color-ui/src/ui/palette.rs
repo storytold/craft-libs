@@ -1,9 +1,10 @@
 //! `SwatchPalette`: a wrapping grid of colour cells that chooses one colour. Its table of cells is
 //! `craft_ui::choice::SwatchTable`.
 
+use crate::palette::SwatchKind;
 use craft_behavior::{EditEvent, IconId, Mixed, Selection};
 use craft_theme::Srgba;
-use craft_ui::choice::{SwatchSpacing, SwatchTable, SwatchTableOutput};
+use craft_ui::choice::{CellMarks, SwatchRoom, SwatchSpacing, SwatchTable, SwatchTableOutput};
 use craft_ui::contract::{ActivateOn, Bind, Held, LeadOnOpen, ListDrag, NoValue, Outcome, Pattern, Show as _, ShowContainer as _, SpaceAction};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
@@ -19,6 +20,9 @@ pub(crate) mod stories;
 
 /// The table's drag mapper, type-erased so the palette needs no payload parameter.
 type TableMap = Arc<dyn for<'t> Fn(SwatchTable<'t>) -> SwatchTable<'t>>;
+
+/// The color a cell draws in place of its own (`SwatchPalette::drawn`).
+type DrawnFn<'a> = Box<dyn Fn(PaletteCell) -> Option<Srgba> + 'a>;
 
 /// What a [`SwatchPalette`] reports.
 #[derive(Debug)]
@@ -81,15 +85,27 @@ pub struct SwatchPalette<'a> {
     label: Label,
     color: PaletteColor<'a>,
     swatches: &'a [(Label, Srgba)],
+    swatch_kinds: Option<&'a [SwatchKind]>,
     selected_swatch: Option<usize>,
     /// Whether the bound color selects a swatch when `selected_swatch` selects none.
     select_by_color: bool,
     spacing: SwatchSpacing,
+    /// Whether the cells are wells at the control height, or small swatch cells.
+    wells: bool,
+    /// Whether the tables wrap to the width the host's other content sets instead of asking for every cell in a row.
+    follow_width: bool,
+    /// The number of cells the grid keeps height for.
+    room_for: usize,
     drag: Option<TableMap>,
     /// The Other… cell: the key of its colour request and its name.
     other: Option<(String, Label)>,
     /// The recent row: its caption and colours.
     recent: Option<(Label, &'a [Srgba])>,
+    /// A fixed number of cells to a row, passed on to its `SwatchTable`.
+    per_row: Option<usize>,
+    /// The prefix of the swatches' automation keys, passed on to its `SwatchTable` as `cell_keys`.
+    cell_keys: Option<Arc<str>>,
+    drawn: Option<DrawnFn<'a>>,
 }
 
 /// What a palette binds: a colour, or a colour that may be none.
@@ -154,12 +170,19 @@ impl<'a> SwatchPalette<'a> {
             label: label.into(),
             color: PaletteColor::Color(Held::new(color)),
             swatches,
+            swatch_kinds: None,
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
+            wells: true,
+            follow_width: false,
+            room_for: 0,
             drag: None,
             other: None,
             recent: None,
+            per_row: None,
+            cell_keys: None,
+            drawn: None,
         }
     }
 
@@ -171,13 +194,34 @@ impl<'a> SwatchPalette<'a> {
             label: label.into(),
             color: PaletteColor::Optional(color),
             swatches,
+            swatch_kinds: None,
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
+            wells: true,
+            follow_width: false,
+            room_for: 0,
             drag: None,
             other: None,
             recent: None,
+            per_row: None,
+            cell_keys: None,
+            drawn: None,
         }
+    }
+
+    /// Keys each swatch for automation as `prefix` followed by its index (`menu.color5`), passed on to its
+    /// `SwatchTable` as `cell_keys`.
+    pub fn cell_keys(mut self, prefix: impl Into<Arc<str>>) -> Self {
+        self.cell_keys = Some(prefix.into());
+        self
+    }
+
+    /// Supplies the kind of each swatch by its index in the palette. Entries without a kind use
+    /// `SwatchKind::Process`.
+    pub fn swatch_kinds(mut self, kinds: &'a [SwatchKind]) -> Self {
+        self.swatch_kinds = Some(kinds);
+        self
     }
 
     /// Selects the entry at `index` when the host knows the swatch's identity. The palette uses the
@@ -199,6 +243,35 @@ impl<'a> SwatchPalette<'a> {
     /// The gap between the cells, passed on to its `SwatchTable`.
     pub fn spacing(mut self, spacing: SwatchSpacing) -> Self {
         self.spacing = spacing;
+        self
+    }
+
+    /// Whether the cells, the recent row's included, are wells at the control height (on by default) or small swatch
+    /// cells, passed on to its `SwatchTable`s.
+    pub fn wells(mut self, on: bool) -> Self {
+        self.wells = on;
+        self
+    }
+
+    /// Whether the grid and the recent row ask for the width of one cell where they take their width from their
+    /// content (off by default), passed on to its `SwatchTable`s as `follow_width`: in a host sized by its content the
+    /// host's other content sets the width and the cells wrap to it.
+    pub fn follow_width(mut self, on: bool) -> Self {
+        self.follow_width = on;
+        self
+    }
+
+    /// The grid holds `columns` cells per row, passed on to its `SwatchTable` as `per_row`.
+    pub fn per_row(mut self, columns: usize) -> Self {
+        self.per_row = Some(columns);
+        self
+    }
+
+    /// The number of cells the grid keeps height for (none by default), passed on to its `SwatchTable` as `room_for`:
+    /// a list that fills up, from an empty one, does not make the palette taller until it holds more. The recent row
+    /// keeps none.
+    pub fn room_for(mut self, cells: usize) -> Self {
+        self.room_for = cells;
         self
     }
 
@@ -225,14 +298,42 @@ impl<'a> SwatchPalette<'a> {
         self
     }
 
+    /// The color each cell draws, the recent row's included, in place of its own: a host previews how a color comes out
+    /// (its nearest printable one). `None` draws the cell's own color. Display only: a pick, the selection, the names
+    /// and the accessible values keep the host's colors.
+    pub fn drawn(mut self, drawn: impl Fn(PaletteCell) -> Option<Srgba> + 'a) -> Self {
+        self.drawn = Some(Box::new(drawn));
+        self
+    }
+
     /// Shows the palette.
     pub fn show(self, ui: &mut Ui) -> SwatchPaletteOutput {
-        let SwatchPalette { label, mut color, swatches, selected_swatch, select_by_color, spacing, drag, other, recent } = self;
+        let SwatchPalette {
+            label,
+            mut color,
+            swatches,
+            swatch_kinds,
+            selected_swatch,
+            select_by_color,
+            spacing,
+            wells,
+            follow_width,
+            room_for,
+            drag,
+            other,
+            recent,
+            per_row,
+            cell_keys,
+            drawn,
+        } = self;
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
             recent.iter().flat_map(|(_, colors)| colors.iter()).map(|color| (Label::from(color.to_hex()), *color)).collect();
         let name = label.clone();
-        let mut shown = Stack::new().show(ui, |ui, cx| {
+        // Tables that follow the width take the width of the palette, so the palette takes its column's: sized by its
+        // content it would stay one cell wide in a host that measures its content first, with a row for every cell.
+        let stack = if follow_width { Stack::new().fill_width() } else { Stack::new() };
+        let mut shown = stack.show(ui, |ui, cx| {
             let before = color.read(cx)?;
             let bound = before.same().copied().flatten();
             let preferred = selected_swatch.filter(|&index| index < swatches.len());
@@ -244,11 +345,33 @@ impl<'a> SwatchPalette<'a> {
                 // Every click activates, so a click on the swatch already selected, which changes no selection, still picks.
                 let mut table = SwatchTable::new(label.clone(), swatches)
                     .tips(true)
-                    .wells(true)
+                    .wells(wells)
+                    .follow_width(follow_width)
+                    .room_for(room_for)
                     .spacing(spacing)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
+                    .primary_picks(false)
                     .selection(Bind::bound(&mut current));
+                if let Some(prefix) = &cell_keys {
+                    table = table.cell_keys(Arc::clone(prefix));
+                }
+                if let Some(columns) = per_row {
+                    table = table.per_row(columns);
+                }
+                if let Some(kinds) = swatch_kinds {
+                    table = table.marks(move |&at| {
+                        let marks = CellMarks::default();
+                        match kinds.get(at).filter(|_| at < swatches.len()) {
+                            Some(SwatchKind::Global) => marks.global(true),
+                            Some(SwatchKind::Spot) => marks.spot(true),
+                            _ => marks,
+                        }
+                    });
+                }
+                if let Some(drawn) = &drawn {
+                    table = table.drawn(move |&at| drawn(PaletteCell::Swatch(at)));
+                }
                 if let Some(index) = preferred {
                     table = table.rows_stamp(index as u64).lead_on_open(LeadOnOpen::Selected);
                 }
@@ -265,17 +388,24 @@ impl<'a> SwatchPalette<'a> {
                     Some((_, picked)) => Some(Pick::Color(*picked, PaletteCell::Swatch(at))),
                     None => (other.is_some() && table.open == Some(at) && at == swatches.len()).then_some(Pick::Other),
                 });
+            } else if room_for > 0 {
+                let _ = SwatchRoom::new(room_for).wells(wells).spacing(spacing).show(ui);
             }
             if let Some((caption, _)) = &recent {
                 Text::new(caption.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                 let mut current = cell_of(&recent_cells, bound);
-                let row = SwatchTable::new(caption.clone(), &recent_cells)
+                let mut row = SwatchTable::new(caption.clone(), &recent_cells)
                     .tips(true)
-                    .wells(true)
+                    .wells(wells)
+                    .follow_width(follow_width)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
-                    .selection(Bind::bound(&mut current))
-                    .show_all(ui);
+                    .primary_picks(false)
+                    .selection(Bind::bound(&mut current));
+                if let Some(drawn) = &drawn {
+                    row = row.drawn(move |&at| drawn(PaletteCell::Recent(at)));
+                }
+                let row = row.show_all(ui);
                 if let Some((at, (_, picked))) = picked_cell(&row, ui).and_then(|at| recent_cells.get(at).map(|cell| (at, cell))) {
                     pick = Some(Pick::Color(*picked, PaletteCell::Recent(at)));
                 }

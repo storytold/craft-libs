@@ -5,6 +5,7 @@
 //! reads them. A dialog's own container binds its open state to the dialog's entry in the host.
 
 use std::any::{Any, TypeId};
+use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
@@ -15,6 +16,9 @@ use super::held::HeldOk;
 use super::stack::{DialogId, DialogStack};
 use crate::contract::{Pattern, PatternKind, PatternProbe};
 use crate::runtime::requests::ColorRequest;
+
+/// The color a color row draws in place of a color ([`StackDialog::drawn_colors`]).
+pub type DrawnColors = std::sync::Arc<dyn Fn(craft_theme::Srgba) -> craft_theme::Srgba + Send + Sync>;
 
 /// How a dialog on the [`DialogHost`] finished. `T` is the dialog's own answer type: a struct of
 /// values for a form, an enum for a prompt with three buttons.
@@ -67,6 +71,13 @@ pub trait StackDialog: Any + Send {
         None
     }
 
+    /// The key [`DialogHost::key_env`] gives the dialog its app values by: the [`key`](StackDialog::key) by default. A
+    /// dialog that answers no command but whose look an app may set apart (the Data Recovery question) names one here,
+    /// and keeps `key` `None`, so the control channel lists it with no key and its result is kept unkeyed.
+    fn look_key(&self) -> Option<&str> {
+        self.key()
+    }
+
     /// Which of several dialogs of this type this is, when the app keeps more than one open
     /// (`ParamDialog::instance`). The host replaces an open dialog
     /// only by one of the same type and instance; `None` (the default) is one dialog per type.
@@ -84,11 +95,23 @@ pub trait StackDialog: Any + Send {
     /// Answers OK as a click on the default button would, without drawing: runs what OK runs
     /// (storing remembered values) and returns the answer. `None` when OK is disabled, the answer
     /// is one the dialog offers no enabled button for (a prompt's choice), or the dialog has no
-    /// programmatic OK (the default). A dialog that holds its OK files the answer as its button
-    /// does and returns `None` ([`held_state`](StackDialog::held_state) is then `Waiting`); once the app
-    /// accepted the held OK, it returns the held answer. Used by [`DialogHost::confirm`].
+    /// programmatic OK (the default). A dialog that holds its OK files the answer as its button does and returns
+    /// `None` ([`held_state`](StackDialog::held_state) is then `Waiting`). If [`confirms_accepted`](Self::confirms_accepted)
+    /// is true, confirm returns the held answer once the app accepts it. [`DialogHost::confirm`] calls this method.
     fn confirm(&mut self, _ctx: &Context) -> Option<Self::Result> {
         None
+    }
+
+    /// Confirms from the host's UI scope, with [`DialogHost::key_env`] values for this dialog's
+    /// [`look_key`](Self::look_key), when the host finishes a hidden dialog with an accepted answer.
+    fn confirm_in(&mut self, ui: &Ui) -> Option<Self::Result> {
+        self.confirm(ui.ctx())
+    }
+
+    /// Whether [`confirm_in`](Self::confirm_in) can finish the accepted answer without showing the dialog.
+    /// The default leaves accepted answers for [`show`](Self::show).
+    fn confirms_accepted(&self) -> bool {
+        false
     }
 
     /// Where the dialog's held OK stands; `None` (the default) for a dialog whose OK holds nothing now.
@@ -141,6 +164,14 @@ pub trait StackDialog: Any + Send {
     /// Hosted dialogs with colour rows override it; does nothing by default.
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
         let _ = (key, color);
+    }
+
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
+    /// nearest printable one); `None` draws each row's own color. Display only: the values, the color requests and the
+    /// accessible values keep the rows' own colors. The hosted parameter and properties dialogs override it; every
+    /// other dialog, one with a color choice of its own included, ignores it by default.
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        let _ = drawn;
     }
 
     /// A colour row's button press, once; the picked colour is written into row `key` next pass
@@ -264,8 +295,11 @@ trait AnyStackDialog: Send {
     fn modeless(&self) -> bool;
     fn result_type(&self) -> TypeId;
     fn key(&self) -> Option<String>;
+    fn look_key(&self) -> Option<String>;
     fn instance(&self) -> Option<DialogId>;
     fn confirm_erased(&mut self, ctx: &Context) -> Option<Box<dyn Any + Send>>;
+    fn confirm_in_erased(&mut self, ui: &Ui) -> Option<Box<dyn Any + Send>>;
+    fn confirms_accepted(&self) -> bool;
     fn held_state(&self) -> Option<HeldOk>;
     fn canvas(&self) -> Option<egui::Id>;
     fn json_fields(&self) -> Option<Value>;
@@ -280,6 +314,8 @@ trait AnyStackDialog: Send {
     /// [`StackDialog::take_actions`].
     fn take_actions(&mut self) -> Vec<Value>;
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>);
+    /// [`StackDialog::drawn_colors`].
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>);
     fn take_color_request(&mut self) -> Option<ColorRequest>;
     fn answer_color(&mut self, key: &str, color: craft_theme::Srgba);
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String>;
@@ -306,12 +342,24 @@ impl<D: StackDialog> AnyStackDialog for D {
         StackDialog::key(self).map(str::to_owned)
     }
 
+    fn look_key(&self) -> Option<String> {
+        StackDialog::look_key(self).map(str::to_owned)
+    }
+
     fn instance(&self) -> Option<DialogId> {
         StackDialog::instance(self)
     }
 
     fn confirm_erased(&mut self, ctx: &Context) -> Option<Box<dyn Any + Send>> {
         self.confirm(ctx).map(|result| Box::new(DialogResult::Ok(result)) as Box<dyn Any + Send>)
+    }
+
+    fn confirm_in_erased(&mut self, ui: &Ui) -> Option<Box<dyn Any + Send>> {
+        self.confirm_in(ui).map(|result| Box::new(DialogResult::Ok(result)) as Box<dyn Any + Send>)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        StackDialog::confirms_accepted(self)
     }
 
     fn held_state(&self) -> Option<HeldOk> {
@@ -352,6 +400,10 @@ impl<D: StackDialog> AnyStackDialog for D {
 
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
         StackDialog::preview_color(self, key, color);
+    }
+
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        StackDialog::drawn_colors(self, drawn);
     }
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
@@ -399,8 +451,8 @@ impl<D: StackDialog> AnyStackDialog for D {
 /// - One modal at a time: the newest open dialog's layer takes the input ([`DialogStack`] names it). A child opened with [`open_child`](DialogHost::open_child) sits over its
 ///   parent and closes with it.
 /// - Startup modals [`enqueue`](DialogHost::enqueue) in [`StartupStage`] order and open one at a
-///   time, each when the stack is empty, so the GPU warning and the update prompt never overlap
-///   (gap 75).
+///   time, each when no modal dialog is open, so the GPU warning and the update prompt never overlap
+///   (gap 75). A modeless dialog does not hold them back.
 /// - A result stays until [`take`](DialogHost::take)n or until a dialog of the same type and
 ///   instance is opened again. One open dialog per type and instance: [`open`](DialogHost::open)
 ///   of a second `ParamDialog` while one with the same [`instance`](StackDialog::instance) is
@@ -427,13 +479,14 @@ pub struct DialogHost {
     queued: Vec<(StartupStage, Box<dyn AnyStackDialog>)>,
     results: Vec<StoredResult>,
     /// Dialogs another of their type replaced, waiting for the pass's `run` to run their
-    /// [`StackDialog::cancelled`] (`open` has no `Context`).
-    replaced: Vec<OpenedDialog>,
+    /// [`StackDialog::cancelled`] (`open` has no `Context`), each with whether its layers end with it
+    /// ([`remove_at`](DialogHost::remove_at)).
+    replaced: Vec<(OpenedDialog, bool)>,
     /// The number the last open got ([`open_serial`](DialogHost::open_serial)).
     opens: u64,
     /// Dialogs [`close_by_id`](DialogHost::close_by_id) asked to close, closed by the next `run`
     /// (which has the `Context` a close needs).
-    closing: Vec<DialogId>,
+    closing: Vec<u64>,
     /// Actions of dialogs that closed before the app took them, by dialog id, in the order raised.
     kept_actions: Vec<(DialogId, Vec<Value>)>,
     /// The layer the dialogs opened now are opened from ([`opened_from`](DialogHost::opened_from)).
@@ -448,6 +501,22 @@ struct OpenedDialog {
     serial: u64,
     /// The layer whose body was running when the dialog was opened.
     opener: Option<egui::Id>,
+    /// The dialog it was opened from ([`open_child`](DialogHost::open_child)), and the serial of that dialog's
+    /// opening, `None` until it opens: the dialog closes when that opening does, whichever other dialogs share either
+    /// id.
+    parent: Option<(DialogId, Option<u64>)>,
+}
+
+impl OpenedDialog {
+    /// The dialog it was opened from, for a child.
+    fn parent_id(&self) -> Option<DialogId> {
+        self.parent.map(|(parent, _)| parent)
+    }
+
+    /// Whether it was opened from an opening that is not among `open` (serials of the open dialogs).
+    fn orphaned(&self, open: &[u64]) -> bool {
+        self.parent.and_then(|(_, serial)| serial).is_some_and(|serial| !open.contains(&serial))
+    }
 }
 
 impl Deref for OpenedDialog {
@@ -478,6 +547,25 @@ pub struct OpenDialog {
     pub fields: Option<Value>,
 }
 
+/// One open dialog's opening, without its fields ([`DialogHost::openings`]): tells apart dialogs that share an id.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Opening {
+    /// The id the `_by_id` calls take.
+    pub id: DialogId,
+    /// The number of this opening, distinct for every open on the host ([`open_serial`](DialogHost::open_serial) gives
+    /// it for the newest opening of an id).
+    pub serial: u64,
+    /// The serial of the opening it was opened from; `None` for a dialog that is not a child, or whose parent has not
+    /// opened yet.
+    pub parent_serial: Option<u64>,
+    /// [`StackDialog::held_state`] of this opening.
+    pub held: Option<HeldOk>,
+    /// Whether this opening has an accepted answer and the next host pass can finish it.
+    /// The host shows the first opening of an id and uses confirm for hidden openings that support it.
+    pub finishes_accepted: bool,
+}
+
 /// A finished dialog's answer, with the key the dialog had.
 struct StoredResult {
     type_id: TypeId,
@@ -506,9 +594,10 @@ impl DialogHost {
         Self::default()
     }
 
-    /// Shows every dialog keyed `key` ([`StackDialog::key`]) with `set`'s app values over the app's own, its frame,
-    /// title and footer too: the dialogs whose look stands apart from the app's other dialogs (an end-edge footer where
-    /// the root's stands at the start). A later call for the same key adds to its values.
+    /// Shows every dialog keyed `key` ([`StackDialog::look_key`], its `key` unless it names another) with `set`'s app
+    /// values over the app's own, its frame, title and footer too: the dialogs whose look stands apart from the app's
+    /// other dialogs (an end-edge footer where the root's stands at the start). A later call for the same key adds to
+    /// its values.
     pub fn key_env(&mut self, key: impl Into<String>, set: impl FnOnce(&mut crate::runtime::env::AppValues)) {
         let key = key.into();
         match self.key_values.iter_mut().find(|(at, _)| *at == key) {
@@ -545,19 +634,30 @@ impl DialogHost {
     /// `Context`, and the dialog shows from the next pass, after the components beneath have read the key.
     pub fn open_unless_open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> Result<DialogId, D> {
         let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
+        let modal = !dialog.modeless();
         let opened = self.opened_from(from, |host| host.open_unless_open(dialog));
         if opened.is_ok() {
             crate::runtime::overlay::take_keys_for_new_dialog(ctx);
+            if modal {
+                crate::runtime::overlay::hold_for_new_modal(ctx);
+            }
         }
         opened
     }
 
     /// [`open`](Self::open) from inside a pass: a popup the dialog shows (a popover) is a child of the layer whose body
     /// is running now, as a popup opened in that body is. A flyout that closes on a press outside or on focus leaving
-    /// stays open while the user works in a popover one of its panels opened.
+    /// stays open while the user works in a popover one of its panels opened. A modal dialog holds the window from this
+    /// pass: the Escape and the AccessKit requests that arrived in it reach nothing beneath it, before its first show.
     pub fn open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> DialogId {
         let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
-        self.opened_from(from, |host| host.open(dialog))
+        let modal = !dialog.modeless();
+        let id = self.opened_from(from, |host| host.open(dialog));
+        if modal {
+            crate::runtime::overlay::take_keys_for_new_dialog(ctx);
+            crate::runtime::overlay::hold_for_new_modal(ctx);
+        }
+        id
     }
 
     /// Runs `f`, with `layer` as the layer that the dialogs `f` opens without a parent dialog are opened from: a popup
@@ -576,7 +676,7 @@ impl DialogHost {
         self.open_with_parent(Box::new(dialog), Some(parent))
     }
 
-    /// Queues a startup modal. It opens when the stack is empty and no earlier stage waits;
+    /// Queues a startup modal. It opens when no modal dialog is open and no earlier stage waits;
     /// two of one stage open in `enqueue` order.
     pub fn enqueue<D: StackDialog>(&mut self, stage: StartupStage, dialog: D) {
         let at = self.queued.partition_point(|(queued, _)| *queued <= stage);
@@ -584,7 +684,7 @@ impl DialogHost {
     }
 
     /// Runs every open dialog of the host for this pass in stack order, each at its place on the stack; removes the
-    /// ones that finished and stores their results; opens the next queued startup modal when the stack is empty.
+    /// ones that finished and stores their results; opens the next queued startup modal when no modal dialog is open.
     /// Call once per pass, after the app's own UI. Each pass of a frame shows every dialog again and applies only its
     /// own input. A dialog opened during the run shows from the next pass. A dialog the host removes, here or by a
     /// confirm, cancel or replacing open, ends its shown life at once, so its next open is a first pass. Each dialog's
@@ -593,23 +693,30 @@ impl DialogHost {
     pub fn run(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.release_replaced(&ctx);
-        for id in std::mem::take(&mut self.closing) {
-            self.cancel_by_id(&ctx, id);
+        for serial in std::mem::take(&mut self.closing) {
+            if let Some(at) = self.open.iter().position(|dialog| dialog.serial == serial) {
+                self.cancel_at(&ctx, at);
+            }
         }
         self.open_next_queued();
+        self.finish_hidden_accepted(ui);
         let ids: Vec<DialogId> = self.stack.ids().collect();
-        for (place, &id) in ids.iter().enumerate() {
-            // A dialog that finished earlier in the run took the dialogs over it off the stack.
-            if !self.stack.contains(id) {
-                continue;
-            }
+        // The ids still to show, bottom first, and the ids shown so far, in the order they took their places. A dialog
+        // that closes during the run can move an id above the ones after it (the next open dialog of an id whose first
+        // dialog closed), so the ids still to show then take the stack's new order and the places of the pass follow
+        // it.
+        let mut pending: VecDeque<DialogId> = ids.iter().copied().collect();
+        let mut shown_ids: Vec<DialogId> = Vec::with_capacity(ids.len());
+        while let Some(id) = pending.pop_front() {
+            let place = shown_ids.len();
+            shown_ids.push(id);
             let Some(at) = self.position_by_id(id) else { continue };
             // The dialog's own ids: by its id, and by how many dialogs of the same id are under it.
-            let scope = id.with(ids[..place].iter().filter(|&&under| under == id).count());
+            let scope = id.with(shown_ids[..place].iter().filter(|&&under| under == id).count());
             let stack = &self.stack;
             let dialog = &mut self.open[at];
             let opener = dialog.opener;
-            let values = dialog.key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
+            let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
             let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| match values {
                 Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.show_erased(ui, stack)),
                 None => dialog.show_erased(ui, stack),
@@ -621,24 +728,95 @@ impl DialogHost {
                 if let Some(child) = child {
                     // The child is not on this run's `ids`, so it shows from the next pass, as any open during the run.
                     self.open_with_parent(child, Some(id));
+                    // A child that replaces an open dialog of its type can move that dialog's id up the stack.
+                    pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
                 }
                 continue;
             };
-            self.remove_tree(id);
-            let mut dialog = self.open.remove(at);
-            crate::runtime::overlay::end_stack_dialog(&ctx, id);
+            let (mut dialog, shown) = self.remove_at(at);
+            if shown {
+                crate::runtime::overlay::end_stack_dialog(&ctx, id);
+            }
             self.store_result(&mut dialog, result);
             self.cancel_orphans(Some(&ctx));
+            // The dialogs that closed are off the stack, and the ids still to show take its order.
+            pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
         }
         if self.open_next_queued() {
             crate::runtime::frame::request_repaint(&ctx);
         }
     }
 
-    /// Takes `id` and the dialogs opened over it off the stack; [`cancel_orphans`](DialogHost::cancel_orphans) then
-    /// closes the ones over it.
-    fn remove_tree(&mut self, id: DialogId) {
-        self.stack.remove_tree(id);
+    /// Takes the open dialog at `at` off the host and the stack; [`cancel_orphans`](DialogHost::cancel_orphans) then
+    /// closes the dialogs opened from it. The stack holds one entry per id, so while another open dialog has the same
+    /// id, the entry stays for that dialog. The flag is `true` when the dialog was the first open dialog of its id,
+    /// the one [`run`](DialogHost::run) shows: the layers shown under the id are its own and end with it.
+    fn remove_at(&mut self, at: usize) -> (OpenedDialog, bool) {
+        let shown = self.position_by_id(self.open[at].id()) == Some(at);
+        let dialog = self.open.remove(at);
+        self.sync_stack();
+        (dialog, shown)
+    }
+
+    /// Closes hidden dialogs with their accepted answers. [`run`](DialogHost::run) shows only the first dialog of an
+    /// id. A hidden dialog waits for an ancestor that can finish its accepted answer to close and cancel it.
+    /// Confirmation inherits the same keyed values as showing the dialog. If a dialog returns no answer, the host
+    /// leaves it open and tries the other openings.
+    fn finish_hidden_accepted(&mut self, ui: &mut Ui) {
+        let mut unfinished = Vec::new();
+        while let Some(at) = (0..self.open.len()).find(|&at| {
+            let dialog = &self.open[at];
+            self.finishes_accepted(at)
+                && !unfinished.contains(&dialog.serial)
+                && self.position_by_id(dialog.id()) != Some(at)
+                && !self.finishing_ancestor(at)
+        }) {
+            let dialog = &mut self.open[at];
+            let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
+            let result = match values {
+                Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.confirm_in_erased(ui)),
+                None => dialog.confirm_in_erased(ui),
+            };
+            let Some(result) = result else {
+                unfinished.push(self.open[at].serial);
+                continue;
+            };
+            // A hidden dialog shows no layers of its own to end.
+            let (mut dialog, _) = self.remove_at(at);
+            self.store_result(&mut dialog, result);
+            self.cancel_orphans(Some(ui.ctx()));
+        }
+    }
+
+    fn finishes_accepted(&self, at: usize) -> bool {
+        let dialog = &self.open[at];
+        dialog.held_state() == Some(HeldOk::Accepted) && (dialog.confirms_accepted() || self.position_by_id(dialog.id()) == Some(at))
+    }
+
+    /// Whether an ancestor can finish its accepted answer. The walk checks at most one step per open dialog.
+    fn finishing_ancestor(&self, at: usize) -> bool {
+        let parent = |at: usize| {
+            let (_, serial) = self.open[at].parent?;
+            let serial = serial?;
+            self.open.iter().position(|dialog| dialog.serial == serial)
+        };
+        std::iter::successors(parent(at), |&at| parent(at)).take(self.open.len()).any(|at| self.finishes_accepted(at))
+    }
+
+    /// Builds the stack in opening order. Each id has one entry with the parent of its first open dialog.
+    fn sync_stack(&mut self) {
+        // Each id with the parent of its first open dialog, the one `run` shows.
+        let mut order: Vec<(DialogId, Option<DialogId>)> = Vec::new();
+        for dialog in &self.open {
+            if !order.iter().any(|(id, _)| *id == dialog.id()) {
+                order.push((dialog.id(), dialog.parent_id().filter(|parent| *parent != dialog.id())));
+            }
+        }
+        let mut stack = DialogStack::default();
+        for (id, parent) in order {
+            stack.push(id, parent);
+        }
+        self.stack = stack;
     }
 
     /// The result of the last `D` that finished or was cancelled, once. `None` when no result
@@ -731,9 +909,10 @@ impl DialogHost {
         }
         let Some(result) = self.open[at].confirm_erased(ctx) else { return false };
         let id = self.open[at].id();
-        self.remove_tree(id);
-        let mut dialog = self.open.remove(at);
-        crate::runtime::overlay::end_stack_dialog(ctx, id);
+        let (mut dialog, shown) = self.remove_at(at);
+        if shown {
+            crate::runtime::overlay::end_stack_dialog(ctx, id);
+        }
         self.store_result(&mut dialog, result);
         self.cancel_orphans(Some(ctx));
         true
@@ -756,6 +935,15 @@ impl DialogHost {
         }
     }
 
+    /// Gives the open dialog with this `id` the color its color rows draw ([`StackDialog::drawn_colors`]); does nothing
+    /// when no dialog has that id or the dialog does not override it. When several openings share the id, the first
+    /// one takes it, as with [`confirm_by_id`](DialogHost::confirm_by_id).
+    pub fn drawn_colors(&mut self, id: DialogId, drawn: Option<DrawnColors>) {
+        if let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) {
+            dialog.drawn_colors(drawn);
+        }
+    }
+
     /// [`cancel`](DialogHost::cancel) for the open dialog `id` names, whatever its type.
     pub fn cancel_by_id(&mut self, ctx: &Context, id: DialogId) -> bool {
         match self.position_by_id(id) {
@@ -767,18 +955,21 @@ impl DialogHost {
     /// Asks for the open dialog `id` names to close as a cancel, for a caller with no `Context`
     /// (a service that drops the request the dialog answers). The close lands at the next
     /// [`run`](DialogHost::run); asking again before then, or for a dialog that is not open, does
-    /// nothing more.
+    /// nothing more. A later opening with the same id keeps its own lifetime.
     pub fn close_by_id(&mut self, id: DialogId) {
-        if self.position_by_id(id).is_some() && !self.closing.contains(&id) {
-            self.closing.push(id);
+        if let Some(serial) = self.position_by_id(id).map(|at| self.open[at].serial)
+            && !self.closing.contains(&serial)
+        {
+            self.closing.push(serial);
         }
     }
 
     fn cancel_at(&mut self, ctx: &Context, at: usize) -> bool {
         let id = self.open[at].id();
-        self.remove_tree(id);
-        let mut dialog = self.open.remove(at);
-        crate::runtime::overlay::end_stack_dialog(ctx, id);
+        let (mut dialog, shown) = self.remove_at(at);
+        if shown {
+            crate::runtime::overlay::end_stack_dialog(ctx, id);
+        }
         dialog.release(ctx);
         let result = dialog.cancelled();
         self.store_result(&mut dialog, result);
@@ -790,7 +981,23 @@ impl DialogHost {
     pub fn open_dialogs(&self) -> Vec<OpenDialog> {
         self.open
             .iter()
-            .map(|dialog| OpenDialog { id: dialog.id(), parent: self.stack.parent(dialog.id()), key: dialog.key(), fields: dialog.json_fields() })
+            .map(|dialog| OpenDialog { id: dialog.id(), parent: dialog.parent_id(), key: dialog.key(), fields: dialog.json_fields() })
+            .collect()
+    }
+
+    /// The open dialogs' openings in opening order (the top one last), each with its serial, the serial of the opening
+    /// it was opened from, its held OK state, and whether it can finish its accepted answer on the next pass.
+    pub fn openings(&self) -> Vec<Opening> {
+        self.open
+            .iter()
+            .enumerate()
+            .map(|(at, dialog)| Opening {
+                id: dialog.id(),
+                serial: dialog.serial,
+                parent_serial: dialog.parent.and_then(|(_, serial)| serial),
+                held: dialog.held_state(),
+                finishes_accepted: self.finishes_accepted(at),
+            })
             .collect()
     }
 
@@ -957,52 +1164,78 @@ impl DialogHost {
         let (type_id, instance) = (dialog.result_type(), dialog.instance());
         self.results.retain(|stored| stored.type_id != type_id || stored.instance != instance);
         if let Some(at) = self.open.iter().position(|open| open.result_type() == type_id && open.instance() == instance) {
-            self.remove_tree(self.open[at].id());
-            let mut old = self.open.remove(at);
+            let (mut old, shown) = self.remove_at(at);
             let result = old.cancelled();
             self.store_result(&mut old, result);
-            self.replaced.push(old);
+            self.replaced.push((old, shown));
             self.cancel_orphans(None);
         }
         let id = dialog.id();
         self.opens += 1;
-        self.stack.push(id, parent);
+        // The child belongs to the opening of `parent` that the by-id calls reach, the one `run` shows.
+        let parent = parent.map(|parent| (parent, self.position_by_id(parent).map(|at| self.open[at].serial)));
         let opener = if parent.is_none() { self.opening_from } else { None };
-        self.open.push(OpenedDialog { dialog, serial: self.opens, opener });
+        // A child opened before its parent was belongs to the parent's first opening.
+        for child in &mut self.open {
+            if child.parent == Some((id, None)) {
+                child.parent = Some((id, Some(self.opens)));
+            }
+        }
+        self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent });
+        self.sync_stack();
         id
     }
 
-    /// Closes the open dialogs the stack no longer holds (children of a dialog that closed), with
-    /// `Cancel`. Without a `Context` their [`StackDialog::cancelled`] waits for the next `run`.
+    /// Closes, with `Cancel`, the open dialogs whose parent closed, and the dialogs opened from those: each goes with
+    /// the opening it was opened from, whichever other dialogs share its id or its parent's. Only the first open
+    /// dialog of an id ends the layers shown under the id ([`remove_at`](DialogHost::remove_at)). Without a `Context`
+    /// their [`StackDialog::cancelled`] waits for the next `run`.
     fn cancel_orphans(&mut self, ctx: Option<&Context>) {
-        let (kept, orphans): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open).into_iter().partition(|dialog| self.stack.contains(dialog.id()));
-        self.open = kept;
-        for mut dialog in orphans {
+        let firsts: Vec<u64> = self.stack.ids().filter_map(|id| self.position_by_id(id)).map(|at| self.open[at].serial).collect();
+        let mut orphans = Vec::new();
+        loop {
+            let open: Vec<u64> = self.open.iter().map(|dialog| dialog.serial).collect();
+            let Some(at) = self.open.iter().position(|dialog| dialog.orphaned(&open)) else { break };
+            let dialog = self.open.remove(at);
+            let shown = firsts.contains(&dialog.serial);
+            orphans.push((dialog, shown));
+        }
+        if orphans.is_empty() {
+            return;
+        }
+        orphans.sort_by_key(|(dialog, _)| dialog.serial);
+        self.sync_stack();
+        for (mut dialog, shown) in orphans {
             let result = dialog.cancelled();
             self.store_result(&mut dialog, result);
             match ctx {
                 Some(ctx) => {
-                    crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+                    if shown {
+                        crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+                    }
                     dialog.release(ctx);
                     self.keep_actions(&mut *dialog);
                 }
-                None => self.replaced.push(dialog),
+                None => self.replaced.push((dialog, shown)),
             }
         }
     }
 
     /// Runs [`StackDialog::cancelled`] on the dialogs `open` closed without a `Context`.
     fn release_replaced(&mut self, ctx: &Context) {
-        for mut dialog in std::mem::take(&mut self.replaced) {
-            crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+        for (mut dialog, shown) in std::mem::take(&mut self.replaced) {
+            if shown {
+                crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+            }
             dialog.release(ctx);
             self.keep_actions(&mut *dialog);
         }
     }
 
-    /// Opens the first queued startup modal if nothing else is open.
+    /// Opens the first queued startup modal if no modal dialog is open. Modeless dialogs (a tool window) stay open
+    /// beside it.
     fn open_next_queued(&mut self) -> bool {
-        if !self.stack.is_empty() || !self.open.is_empty() || self.queued.is_empty() {
+        if self.shows_modal() || self.queued.is_empty() {
             return false;
         }
         let (_, dialog) = self.queued.remove(0);

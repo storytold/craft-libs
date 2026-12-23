@@ -7,13 +7,15 @@ use std::sync::Arc;
 
 pub use crate::runtime::egui::fixture::{FullOutput, RawInput, dragged_id, record_input_hooks};
 
-pub use craft_window::system::{FakeSystem, HeldButtons, NoWindows};
+pub use craft_window::system::{DesktopPointer, FakeSystem, HeldButtons, NoWindows};
 
 /// An install spec for the running build's shell and a system with no OS services, with the stories' command sets.
 /// Background work runs inline, so what a pass asks for lands in the next pass on every machine and a settled frame
 /// is the same on every run.
 pub fn install_spec() -> InstallSpec {
-    InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories().jobs(Arc::new(InlineJobs))
+    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories().jobs(Arc::new(InlineJobs));
+    spec.machine_shell = true;
+    spec
 }
 
 /// Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome,
@@ -25,6 +27,21 @@ pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os) {
 /// The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.
 pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::runtime::windows::WindowAction)> {
     crate::runtime::windows::take_sent(ctx)
+}
+
+/// Whether any lifted-layer state belongs to `owner`.
+pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
+    crate::runtime::windows::has_lift_state(ctx, owner)
+}
+
+/// Whether `viewport` was opened to show a lifted layer of its opener.
+pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    crate::runtime::windows::is_lifted(ctx, viewport)
+}
+
+/// Whether the first hit-test routing attempt happened before the viewport revealed, if routing was attempted.
+pub fn first_route_while_hidden(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<bool> {
+    crate::runtime::windows::first_route_while_hidden(ctx, viewport)
 }
 
 /// Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window
@@ -56,6 +73,24 @@ fn a_dialog_opens_on_its_owners_monitor() {
     assert_eq!(place(None), Some(pos2(-1300.0, 190.0)));
     assert_eq!(place(Some(pos2(200.0, 120.0))), place(None));
     assert_eq!(place(Some(pos2(-1500.0, 90.0))), Some(pos2(-1500.0, 90.0)));
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_saved_dialog_that_reopens_past_its_display_edge_moves_back_onto_it() {
+    use egui::{Rect, pos2, vec2};
+
+    let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
+    let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
+    let place = |size, saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), Some(saved));
+    // Saved near the bottom-right corner, the dialog now runs 80 points past the bottom edge: it moves up by that much.
+    assert_eq!(place(vec2(600.0, 480.0), pos2(-700.0, 500.0)), Some(pos2(-700.0, 420.0)));
+    // With its middle below the display, it still keeps its horizontal place.
+    assert_eq!(place(vec2(600.0, 480.0), pos2(-700.0, 700.0)), Some(pos2(-700.0, 420.0)));
+    // A dialog larger than the display keeps its top-left corner on the display.
+    assert_eq!(place(vec2(1800.0, 1000.0), pos2(-1000.0, 100.0)), Some(pos2(-1600.0, 0.0)));
+    // A dialog that only touches the display's edge opens over its owner.
+    assert_eq!(place(vec2(600.0, 480.0), pos2(0.0, 120.0)), Some(pos2(-1300.0, 190.0)));
 }
 
 #[cfg(feature = "suite")]

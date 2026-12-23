@@ -82,7 +82,8 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     #[prop]
     tree: bool,
     /// The header menu lists the column choices and Reset Columns only, without the column commands (Resize Column,
-    /// Move Column Left and Right): a table whose columns the pointer arranges.
+    /// Move Column Left and Right): a table whose columns the pointer arranges. With nothing to arrange (no column
+    /// hideable, resizable, movable or removable, no bound `column_layout` and no `header_commands`) no menu opens.
     #[prop]
     plain_header_menu: bool,
     /// Which rows may be renamed; a rename request on another row does nothing.
@@ -187,6 +188,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     /// The header menu: the item step's header asks for it after `update`, so it opens here.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup(HEADER_MENU);
+        let arranges = |spec: &ColumnSpec| spec.hideable || spec.resizable || spec.movable || spec.remove.is_some();
+        // A plain menu would hold only a Reset Columns with nothing to reset.
+        if self.plain_header_menu && self.header_commands.is_empty() && self.column_layout.is_none() && !self.items.columns.iter().any(arranges) {
+            return;
+        }
         let Some((_, asked)) = cx.header_menu() else { return };
         if asked {
             popup.open(cx);
@@ -194,12 +200,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
         let Some((menu, _)) = cx.header_menu() else { return };
         let (at, for_column) = (menu.at, menu.column.is_some());
         let hidden = cx.hidden_columns().to_vec();
-        let hideable: Vec<_> = self.items.columns.iter().filter(|spec| spec.hideable).map(|spec| (spec.key.clone(), spec.header.clone())).collect();
-        let commands: Vec<(ColumnCommands, bool)> = if for_column && !self.plain_header_menu {
-            ColumnCommands::ALL.into_iter().map(|command| (command, cx.column_command_enabled(command))).collect()
-        } else {
-            Vec::new()
-        };
+        let columns = &self.items.columns;
+        let has_hideable = columns.iter().any(|spec| spec.hideable);
+        let commands =
+            (for_column && !self.plain_header_menu).then(|| ColumnCommands::ALL.map(|command| (command, cx.column_command_enabled(command))));
         let ctx = cx.core.ctx.clone();
         let words = cx.words::<TableWords>();
         let mut picks = Vec::new();
@@ -212,12 +216,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
                     }
                     Divider::horizontal().show(ui);
                 }
-                if !hideable.is_empty() {
+                if has_hideable {
                     MenuItem::new(words.columns.clone()).enabled(false).show(ui);
-                    for (key, header) in &hideable {
-                        let shown = !hidden.contains(key);
-                        if MenuItem::new(header.clone()).check(shown).keep_open(true).show(ui).ran {
-                            picks.push(ColumnRequest::Shown(key.clone(), !shown));
+                    for spec in columns.iter().filter(|spec| spec.hideable) {
+                        let shown = !hidden.contains(&spec.key);
+                        if MenuItem::new(spec.header.clone()).check(shown).keep_open(true).show(ui).ran {
+                            picks.push(ColumnRequest::Shown(spec.key.clone(), !shown));
                         }
                     }
                     Divider::horizontal().show(ui);
@@ -225,10 +229,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
                 if MenuItem::new(words.reset_columns.clone()).show(ui).ran {
                     picks.push(ColumnRequest::Reset);
                 }
-                if !commands.is_empty() {
+                if commands.is_some() {
                     Divider::horizontal().show(ui);
                 }
-                for (command, enabled) in &commands {
+                for (command, enabled) in commands.iter().flatten() {
                     let label = crate::runtime::commands::resolve(&ctx, *command).label.clone();
                     if MenuItem::new(label.to_string()).enabled(*enabled).show(ui).ran {
                         picks.push(ColumnRequest::Command(*command));
@@ -255,10 +259,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
 
     fn items(&self) -> &CollectionProps {
         &self.items
-    }
-
-    fn shows_row_focus(&self) -> bool {
-        true
     }
 
     fn selection(&mut self) -> Option<BindMut<'_, Selection<K>>> {
@@ -318,7 +318,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 
     fn hosts_header(&self, column: &ColumnKey) -> bool {
