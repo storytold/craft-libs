@@ -153,7 +153,9 @@ impl Accounts {
     /// the service. Otherwise it answers with its most recently used account, the first on the
     /// list among equals. That is the case after a build from before the field has written the
     /// file. When that build itself used or refreshed another account at a service `active` is
-    /// not at, that account is the most recently used one.
+    /// not at, with a later time than the others there, that account is the most recently used
+    /// one. A switch such a build made is known only while `active` names the account: a second
+    /// switch, to another service, loses it unless this build wrote the file in between.
     pub fn current_for_service(&self, service: &str) -> Option<&Account> {
         let service = base(service);
         let here = |account: &&Account| base(&account.service) == service;

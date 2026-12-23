@@ -317,10 +317,10 @@ impl<S: TokenStore> Store<S> {
     /// Records a sign-in for one service only: [`Store::sign_in`], with every other service left
     /// on its account.
     ///
-    /// [`Store::shared`] answers with the new account only when it already answered with one at the
-    /// same service, or when its last answer was this account before a [`Store::discard`].
-    /// Otherwise, when nobody was signed in, [`Store::shared`] goes on saying so, and
-    /// [`Store::shared_for_service`] has the new account.
+    /// [`Store::shared`] answers with the new account only when the current account is on the list
+    /// at the same service, also after [`Store::forget`] cleared its token, or when the current
+    /// account was this one before a [`Store::discard`]. Otherwise, when nobody was signed in,
+    /// [`Store::shared`] goes on saying so, and [`Store::shared_for_service`] has the new account.
     ///
     /// Refuses a service address no token may be sent to, and an empty user, with
     /// [`Error::InvalidAccount`].
