@@ -1168,7 +1168,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     if let Some(paint_frame_layers) = painter {
         paint_frame_layers(&ctx);
     }
-    windows::keep_lifted_ghost(&ctx);
+    windows::keep_lifted_paint(&ctx);
     // The layers are ordered for the pass now, a dialog that first showed in it included.
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     crate::runtime::sampler::end_pass(&ctx);
