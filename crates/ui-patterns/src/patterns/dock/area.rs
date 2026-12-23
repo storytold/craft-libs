@@ -2123,6 +2123,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         !self.panels.borrow().dock_command_enabled(panel, command)
     }
 
+    /// Runs the `commands` of the floating window whose active panel is `active`, `body` the size below its title row.
+    fn run_window(&mut self, active: &P, commands: Vec<DockCommands>, body: Vec2) {
+        for command in commands {
+            if !self.held(active, command) {
+                self.run(active, command, Some(body));
+            }
+        }
+    }
+
     /// Runs the `commands` of the group that shows `shown` open, `source` its size. The Float rows of an open flyout's
     /// menu float the panel as it shows, not its column's icons.
     fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Vec2) {
@@ -3860,12 +3869,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // The window's commands run from its body, below the title row.
             let body = opening.rect.size() - Vec2::new(0.0, chrome);
-            for command in commands {
-                if self.held(&active, command) {
-                    continue;
-                }
-                self.run(&active, command, Some(body));
-            }
+            self.run_window(&active, commands, body);
             // The title row is the column's bar: its double arrow collapses or expands the column.
             if let Some(iconic) = output.iconic {
                 let action = self.arrow(&window.column, &anchor, iconic);
