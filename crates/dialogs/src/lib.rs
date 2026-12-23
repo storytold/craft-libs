@@ -107,9 +107,13 @@ pub(crate) struct SaveHint {
     /// The dialog shows `file_name` with its extension instead of the stem: the document portal
     /// grants only the exact name the dialog answers.
     pub keeps_extension: bool,
-    /// The filter the dialog starts on, the one picked in the panel before, instead of the first
-    /// that lists the name's extension.
+    /// The index of the filter the dialog starts on. When no valid index is given, `picked_type`
+    /// starts on the filter with the longest matching suffix, with the first filter winning ties.
+    /// Without `picked_type`, the first matching filter is used. If none match, the dialog starts
+    /// on the first offered filter.
     pub filter: Option<usize>,
+    /// The recipient can settle an offered suffix removed from the portal's suggested name.
+    pub picked_type: bool,
 }
 
 /// The English label of the macOS Save panel's file type menu.
@@ -264,6 +268,21 @@ pub enum Answer {
     Unavailable(String),
 }
 
+/// A native result with optional name information for the file service. The public answer still
+/// carries the exact path the panel returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DialogAnswer {
+    pub(crate) answer: Answer,
+    /// The name an unchanged portal stem takes under the picked-type policy.
+    pub(crate) settled_portal_path: Option<PathBuf>,
+}
+
+impl From<Answer> for DialogAnswer {
+    fn from(answer: Answer) -> Self {
+        Self { answer, settled_portal_path: None }
+    }
+}
+
 /// The answer of a dialog whose worker ended without answering (it panicked, or couldn't start).
 pub(crate) const STOPPED: &str = "the dialog stopped without an answer";
 
@@ -271,15 +290,15 @@ pub(crate) const STOPPED: &str = "the dialog stopped without an answer";
 /// without an answer (a worker that panicked or never started), it still wakes the app, which then
 /// answers [`Answer::Unavailable`], so a dialog never stays open for good.
 pub(crate) struct Reply {
-    tx: Option<Sender<Answer>>,
+    tx: Option<Sender<DialogAnswer>>,
     wake: Wake,
 }
 
 impl Reply {
-    pub(crate) fn send(mut self, answer: Answer) {
+    pub(crate) fn send(mut self, answer: impl Into<DialogAnswer>) {
         if let Some(tx) = self.tx.take() {
             // The app gone meanwhile has no use for the answer.
-            let _ = tx.send(answer);
+            let _ = tx.send(answer.into());
         }
     }
 }
@@ -304,8 +323,11 @@ enum Show {
 /// The dialog on screen.
 struct Open<T> {
     then: T,
-    answer: Receiver<Answer>,
+    answer: Receiver<DialogAnswer>,
     shown: native::Shown,
+    /// An Open or Folder dialog, which [`Dialogs::cancel_open_if`] sets aside when nobody waits
+    /// for it, since it cannot be closed from outside.
+    may_set_aside: bool,
 }
 
 /// The app's dialogs: a queue of requests, the one on screen, and the answers not yet taken.
@@ -315,7 +337,10 @@ pub struct Dialogs<T> {
     wake: Wake,
     queue: VecDeque<(Request, SaveHint, T)>,
     open: Option<Open<T>>,
-    answers: Vec<(T, Answer)>,
+    /// Open or Folder dialogs still on screen that nobody waits for any more; their late answers
+    /// still come back from [`Self::take_answers`], for the caller to drop.
+    set_aside: Vec<Open<T>>,
+    answers: Vec<(T, DialogAnswer)>,
     show: Show,
     hook: Option<ShowHook>,
     /// Tests: the hint of each request shown, in order.
@@ -330,6 +355,7 @@ impl<T> Dialogs<T> {
             wake,
             queue: VecDeque::new(),
             open: None,
+            set_aside: Vec::new(),
             answers: Vec::new(),
             show: Show::Native,
             hook: None,
@@ -376,6 +402,7 @@ impl<T> Dialogs<T> {
             let Some((request, hint, then)) = self.queue.pop_front() else { return };
             #[cfg(test)]
             self.hints_shown.push(hint);
+            let may_set_aside = matches!(&request, Request::File(d) if matches!(d.kind, Kind::Open { .. } | Kind::Folder));
             let (tx, answer) = mpsc::channel();
             let reply = Reply { tx: Some(tx), wake: self.wake.clone() };
             // A panic while showing (rfd's own checks) must not unwind into winit's handler.
@@ -403,17 +430,22 @@ impl<T> Dialogs<T> {
                 Ok(shown) => shown,
                 Err(panic) => {
                     let why = panic_text(panic.as_ref()).unwrap_or(STOPPED);
-                    self.answers.push((then, Answer::Unavailable(format!("the dialog couldn't be shown: {why}"))));
+                    self.answers.push((then, Answer::Unavailable(format!("the dialog couldn't be shown: {why}")).into()));
                     continue;
                 }
             };
-            self.open = Some(Open { then, answer, shown });
+            self.open = Some(Open { then, answer, shown, may_set_aside });
             self.poll();
         }
     }
 
     /// The answers that came in since the last call, in the order the dialogs were asked.
     pub fn take_answers(&mut self) -> Vec<(T, Answer)> {
+        self.take_panel_answers().into_iter().map(|(then, answer)| (then, answer.answer)).collect()
+    }
+
+    /// Collects the answers together with native name information used by the file service.
+    pub(crate) fn take_panel_answers(&mut self) -> Vec<(T, DialogAnswer)> {
         self.poll();
         std::mem::take(&mut self.answers)
     }
@@ -446,14 +478,23 @@ impl<T> Dialogs<T> {
     }
 
     /// Stops the open dialog when `gone` says nobody waits for its answer any more (its pick was
-    /// forgotten): a portal Save closes. Other dialogs cannot be closed from outside; their answer
-    /// comes as usual and the caller drops it.
-    pub(crate) fn cancel_open_if(&mut self, gone: impl FnOnce(&T) -> bool) {
+    /// forgotten): a portal Save closes. An Open or Folder dialog cannot be closed from outside, so
+    /// it is set aside and the next request shows beside it; its answer still comes as usual and
+    /// the caller drops it. Other dialogs stay open until they answer. Says whether the dialog was
+    /// set aside.
+    pub(crate) fn cancel_open_if(&mut self, gone: impl FnOnce(&T) -> bool) -> bool {
         if let Some(open) = &mut self.open
             && gone(&open.then)
         {
             open.shown.cancel_save();
+            if open.may_set_aside
+                && let Some(open) = self.open.take()
+            {
+                self.set_aside.push(open);
+                return true;
+            }
         }
+        false
     }
 
     /// Tests: show requests through `show` instead of a native dialog.
@@ -462,13 +503,20 @@ impl<T> Dialogs<T> {
         self.show = Show::Custom(Box::new(show));
     }
 
-    /// Moves the open dialog's answer, once it is in, to the answers.
+    /// Moves the open dialog's answer, and those of the dialogs set aside, once in, to the answers.
     fn poll(&mut self) {
+        for open in std::mem::take(&mut self.set_aside) {
+            match open.answer.try_recv() {
+                Ok(answer) => self.answers.push((open.then, answer)),
+                Err(TryRecvError::Empty) => self.set_aside.push(open),
+                Err(TryRecvError::Disconnected) => self.answers.push((open.then, Answer::Unavailable(STOPPED.into()).into())),
+            }
+        }
         let Some(open) = &self.open else { return };
         let answer = match open.answer.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Answer::Unavailable(STOPPED.into()),
+            Err(TryRecvError::Disconnected) => Answer::Unavailable(STOPPED.into()).into(),
         };
         if let Some(open) = self.open.take() {
             self.answers.push((open.then, answer));

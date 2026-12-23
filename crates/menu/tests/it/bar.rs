@@ -5,6 +5,30 @@ use craft_menu::{Item, Menu, MenuBar, MenuBarUi, Node};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Fixture, trial};
 
+#[trial]
+fn compact_commands_and_submenus_share_the_same_row_height() {
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "File",
+        vec![
+            Item::new("file.open", "Open").into(),
+            Node::submenu("Export", vec![Item::new("export.pdf", "PDF").into()]),
+            Node::submenu("Recent", vec![]),
+            Item::new(craft_menu::Builtin::Quit.command(), "Quit").into(),
+        ],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).compact(true).icons(false).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let file = fixture.by_label("File").expect("File title");
+    fixture.click(&file).settle();
+    let ordinary = fixture.by_label("Open").expect("Open").rect.height();
+    for label in ["Export", "Recent", "Quit"] {
+        let height = fixture.by_label(label).expect("menu row").rect.height();
+        assert!((height - ordinary).abs() < 1.0, "{label} is {height} high, Open is {ordinary}");
+    }
+}
+
 /// A display-only submenu can remain reachable without making any of its children runnable.
 #[trial]
 fn a_submenu_can_show_disabled_children_without_running_them() {
@@ -90,6 +114,37 @@ fn a_disabled_submenu_is_greyed_and_does_not_open() {
     assert!(fixture.by_label("PDF").is_some(), "the enabled one opens");
 }
 
+/// A model item marked `mixed` reaches the row as the mixed toggle state: the bar's row builder maps
+/// `ItemKind::Mixed` to a checked row showing the mixed dash, so a screen reader hears "mixed" where a
+/// plain checked item is heard as "checked".
+#[trial]
+fn a_mixed_item_in_the_bar_reports_the_mixed_state() {
+    use craft_behavior::Mixed;
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![
+            Item::new("edit.snap", "Snap").mixed().into(),
+            Item::new("edit.rulers", "Rulers").check(true).into(),
+            Item::new("edit.grid", "Show Grid").into(),
+        ],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    // The in-window bar's rows; the same row builder runs for a context menu.
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let Some(edit) = fixture.by_label("Edit") else { panic!("the bar shows Edit") };
+    fixture.click(&edit).settle();
+    let tree = fixture.tree();
+    let mixed = fixture.by_label("Snap").expect("Edit shows the mixed item").node;
+    let checked = fixture.by_label("Rulers").expect("Edit shows the checked item").node;
+    let plain = fixture.by_label("Show Grid").expect("Edit shows the plain item").node;
+    assert_eq!(tree.toggled_of(mixed), Some(Mixed::Mixed), "the mixed item reports the mixed state");
+    assert_eq!(tree.toggled_of(checked), Some(Mixed::Same(true)), "a checked item reports checked");
+    assert_eq!(tree.toggled_of(plain), None, "a plain item reports no toggle state");
+}
+
 #[trial]
 fn hovering_another_title_switches_the_open_menu() {
     let bar = Tracked::new(MenuBar::new(vec![
@@ -109,4 +164,112 @@ fn hovering_another_title_switches_the_open_menu() {
     fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();
     assert!(fixture.by_label("Open file").is_none());
     assert!(fixture.by_label("Copy item").is_some());
+}
+
+/// `alt_keys` reaches the bar's view when it changes: on, a lone Alt focuses the bar and Alt+F opens File; turned off,
+/// neither does, and F10 followed by F still opens File.
+#[trial]
+fn alt_keys_off_leaves_alt_to_the_app_and_keeps_f10() {
+    use craft_ui::contract::Show as _;
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let bar = Tracked::new(MenuBar::new(vec![
+        Menu::new("File", vec![Item::new("file.open", "Open file").into()]),
+        Menu::new("Edit", vec![Item::new("edit.copy", "Copy item").into()]),
+    ]));
+    let (alt_keys, button) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(None)));
+    let (shown, seen) = (Rc::clone(&alt_keys), Rc::clone(&button));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).alt_keys(shown.get()).show(ui);
+        seen.set(Some(craft_ui::buttons::Button::new("Layer").show(ui).response.id));
+    });
+    fixture.os(Os::Windows).settle();
+    let layer = button.get().expect("the button ran");
+    for on in [true, false] {
+        alt_keys.set(on);
+        craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(layer));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "alt_keys {on}: the button has the keyboard");
+        fixture.hold(Modifiers::ALT).settle();
+        fixture.hold(Modifiers::NONE).settle();
+        let on_bar = fixture.focused_stop().is_some_and(|(id, _)| id != layer);
+        assert_eq!(on_bar, on, "alt_keys {on}: a lone Alt focuses the bar only where Alt reaches it");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        assert_eq!(fixture.by_label("Open file").is_some(), on, "alt_keys {on}: Alt+F opens File only where Alt reaches the bar");
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    fixture.key(Key::F, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Open file").is_some(), "with alt_keys off, F10 then F opens File");
+}
+
+/// A `keep_open` row runs its command and leaves the menu open (Show All Menu Items); an ordinary row closes it.
+#[trial]
+fn a_keep_open_row_runs_and_leaves_the_menu_open() {
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![Item::new("edit.copy", "Copy").into(), Item::new("edit.show_all", "Show All Menu Items").keep_open(true).into()],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let edit = fixture.by_label("Edit").expect("Edit title");
+    fixture.click(&edit).settle();
+    craft_ui::runtime::frame::take_output(fixture.ctx());
+    let show_all = fixture.by_label("Show All Menu Items").expect("the kept-open row");
+    fixture.click(&show_all).settle();
+    let fired = craft_ui::runtime::frame::take_output(fixture.ctx()).fired;
+    assert!(fired.iter().any(|f| f.command.id == "edit.show_all"), "the row runs its command: {fired:?}");
+    assert!(fixture.by_label("Copy").is_some(), "the menu stays open");
+    let copy = fixture.by_label("Copy").expect("Copy row");
+    fixture.click(&copy).settle();
+    assert!(fixture.by_label("Copy").is_none(), "an ordinary row closes the menu");
+}
+
+/// The app answers a kept-open row by changing the menu under it (Show All Menu Items shows the hidden rows and goes
+/// away): the menu stays open with the new rows.
+#[trial]
+fn a_menu_stays_open_when_its_kept_open_row_changes_it() {
+    let edit = |rows: Vec<Node>| Tracked::new(MenuBar::new(vec![Menu::new("Edit", rows)]));
+    let bar = std::rc::Rc::new(std::cell::RefCell::new(edit(vec![
+        Item::new("edit.copy", "Copy").into(),
+        Item::new("edit.show_all", "Show All Menu Items").keep_open(true).into(),
+    ])));
+    let shown = std::rc::Rc::clone(&bar);
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&shown.borrow()).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let title = fixture.by_label("Edit").expect("Edit title");
+    fixture.click(&title).settle();
+    let show_all = fixture.by_label("Show All Menu Items").expect("the kept-open row");
+    fixture.click(&show_all).settle();
+    *bar.borrow_mut() = edit(vec![Item::new("edit.copy", "Copy").into(), Item::new("edit.fade", "Fade").into()]);
+    fixture.settle();
+    assert!(fixture.by_label("Fade").is_some(), "the menu stays open and shows the row that was hidden");
+    assert!(fixture.by_label("Show All Menu Items").is_none(), "the row that ran is gone");
+}
+
+/// A row's detail is a second line under its label, which makes the row taller, and its accessible description.
+#[trial]
+fn a_rows_detail_is_a_line_under_the_label_and_its_description() {
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "File",
+        vec![Item::new("file.recent.0", "notes.txt").into(), Item::new("file.recent.1", "gone.txt").detail("Missing").into()],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let file = fixture.by_label("File").expect("File title");
+    fixture.click(&file).settle();
+    let plain = fixture.by_label("notes.txt").expect("the plain row");
+    let missing = fixture.by_label("gone.txt").expect("the row with a detail");
+    assert!(missing.rect.height() > plain.rect.height(), "the detail adds a line");
+    assert_eq!(fixture.tree().description_of(missing.node), Some("Missing"), "the detail is the row's description");
+    assert_ne!(fixture.tree().description_of(plain.node), Some("Missing"));
 }

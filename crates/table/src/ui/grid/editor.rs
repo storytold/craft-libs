@@ -1,6 +1,7 @@
 //! The in-cell editor of the grid: the draft, its modes and formula point mode.
 
 use craft_behavior::{EditorInput, Granularity, MoveMods, NavMove, TextPos};
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use super::{CellAt, CellRange, absolute_range_reference};
@@ -18,6 +19,11 @@ pub(super) enum Mode {
     Enter,
     /// F2 or a double click: the arrows move the caret.
     Edit,
+}
+
+/// Whether `input` belongs to a composition; the text of a commit follows its `ImeCommit`.
+fn of_input_method(input: &EditorInput) -> bool {
+    matches!(input, EditorInput::Preedit { .. } | EditorInput::DeleteSurrounding { .. } | EditorInput::EndComposition | EditorInput::ImeCommit)
 }
 
 /// A single-line draft with a caret, a selection anchor and the composition in progress.
@@ -87,22 +93,25 @@ impl Draft {
         self.anchor.filter(|&anchor| anchor != self.caret).map(|anchor| anchor.min(self.caret)..anchor.max(self.caret))
     }
 
+    /// Deletes the selected text; false when none is selected.
+    fn delete_selected(&mut self) -> bool {
+        let Some(range) = self.selected() else { return false };
+        self.text.replace_range(range.clone(), "");
+        self.caret = range.start;
+        self.anchor = None;
+        true
+    }
+
     fn insert(&mut self, text: &str) {
         let text = text.replace(['\n', '\r'], "");
-        if let Some(range) = self.selected() {
-            self.text.replace_range(range.clone(), "");
-            self.caret = range.start;
-        }
+        self.delete_selected();
         self.anchor = None;
         self.text.insert_str(self.caret, &text);
         self.caret += text.len();
     }
 
     fn delete(&mut self, forward: bool, by: Granularity) {
-        if let Some(range) = self.selected() {
-            self.text.replace_range(range.clone(), "");
-            self.caret = range.start;
-            self.anchor = None;
+        if self.delete_selected() {
             return;
         }
         let (from, to) = match (forward, by) {
@@ -118,6 +127,8 @@ impl Draft {
             self.text.replace_range(from..to, "");
             self.caret = from;
         }
+        // Shift+arrows can end where they began; that anchor selects nothing and must not outlive the edit.
+        self.anchor = None;
     }
 
     fn move_by(&mut self, step: NavMove, mods: MoveMods) {
@@ -147,6 +158,7 @@ impl Draft {
     /// Applies an editor input to the draft; false when the input does nothing to a single line.
     pub(super) fn apply(&mut self, input: EditorInput) {
         match input {
+            // It takes the marked text's place: the web can send a composition's own text as typed text.
             EditorInput::Text(text) => {
                 self.preedit = None;
                 self.insert(&text);
@@ -161,24 +173,87 @@ impl Draft {
                     self.delete(true, Granularity::Unit);
                 }
             }
-            EditorInput::Move(step, mods) => self.move_by(step, mods),
-            EditorInput::Select { anchor, focus, .. } => {
-                self.anchor = Some(anchor.byte.min(self.text.len()));
-                self.caret = focus.byte.min(self.text.len());
+            // Both act on the text as shown, so a composition ends first.
+            EditorInput::Move(step, mods) => {
+                self.settle_composition();
+                self.move_by(step, mods);
             }
-            EditorInput::Preedit { text, .. } => self.preedit = Some(text.to_string()).filter(|text| !text.is_empty()),
+            EditorInput::Select { anchor, focus, .. } => {
+                self.settle_composition();
+                self.anchor = Some(self.text.floor_char_boundary(anchor.byte));
+                self.caret = self.text.floor_char_boundary(focus.byte);
+            }
+            EditorInput::Preedit { text, .. } => {
+                // Marked text takes the selection's place; cancelling the composition does not bring the text back.
+                if !text.is_empty() {
+                    self.delete_selected();
+                }
+                self.preedit = Some(text.to_string()).filter(|text| !text.is_empty());
+            }
             EditorInput::ImeCommit => self.preedit = None,
+            EditorInput::EndComposition => self.settle_composition(),
             EditorInput::Cancel => self.anchor = None,
             _ => {}
+        }
+    }
+
+    /// Takes what the input method sent for the composition in progress out of `inputs`, up to its end and wherever it
+    /// stands among them, and applies it. For a caller about to do what ends the composition with its text kept: the
+    /// commit would insert that text a second time. The selections still in `inputs` are of the text as shown before, and
+    /// stay on their characters. Nothing is taken when no composition is in progress.
+    pub(super) fn apply_composition(&mut self, inputs: &mut VecDeque<EditorInput>) {
+        if !self.composing() {
+            return;
+        }
+        let (from, to, before) = (self.caret, self.caret_shown(), self.shown());
+        // The text in front of and behind the marked text, which the input method can delete from.
+        let (mut head, tail) = (from, self.text.len() - from);
+        while let Some(at) = inputs.iter().position(of_input_method) {
+            // Behind an empty preedit most platforms send the commit.
+            let commits = matches!(inputs[at], EditorInput::ImeCommit);
+            if !commits && !self.composing() {
+                break;
+            }
+            let text = usize::from(commits && matches!(inputs.get(at + 1), Some(EditorInput::Text(_))));
+            for input in inputs.drain(at..=at + text) {
+                self.apply(input);
+                head = head.min(self.caret);
+            }
+            if commits {
+                break;
+            }
+        }
+        if self.shown() == before {
+            return;
+        }
+        let now = self.caret_shown();
+        let deleted_behind = tail.saturating_sub(self.text.len() - self.caret);
+        for input in inputs {
+            if let EditorInput::Select { anchor, focus, .. } = input {
+                for end in [anchor, focus] {
+                    end.byte = if end.byte >= to {
+                        now + (end.byte - to).saturating_sub(deleted_behind)
+                    } else if end.byte > from {
+                        now
+                    } else {
+                        end.byte.min(head)
+                    };
+                }
+            }
+        }
+    }
+
+    /// Ends a composition in progress, its marked text kept as typed.
+    pub(super) fn settle_composition(&mut self) {
+        if let Some(preedit) = self.preedit.take() {
+            self.insert(&preedit);
         }
     }
 
     /// Replaces the text from `from` (the caret when `None`) to the end with `reference` (point mode) and returns
     /// where the reference starts. A composition in progress ends first, its marked text kept as typed.
     pub(super) fn point_at(&mut self, from: Option<usize>, reference: &str) -> usize {
-        if let Some(preedit) = self.preedit.take() {
-            self.insert(&preedit);
-        }
+        self.settle_composition();
         let from = from.unwrap_or(self.caret).min(self.text.len());
         self.text.truncate(from);
         self.text.push_str(reference);
@@ -209,10 +284,10 @@ pub(super) struct EditState {
 }
 
 impl EditState {
-    /// Whether the draft is a formula waiting for a reference.
+    /// Whether the draft as shown, composing text included, is a formula waiting for a reference.
     pub(super) fn pointing(&self) -> bool {
-        let text = self.draft.text();
-        self.mode != Mode::Ready && (self.point.is_some() || text.starts_with('=') && text.ends_with(|c: char| OPERATORS.contains(c)))
+        let waits = |text: &str| text.starts_with('=') && text.ends_with(|c: char| OPERATORS.contains(c));
+        self.mode != Mode::Ready && (self.point.is_some() || waits(&self.draft.shown()))
     }
 
     pub(super) fn open(&mut self, cell: CellAt<u32>, mode: Mode, text: &str) {

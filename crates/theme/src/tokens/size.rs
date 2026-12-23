@@ -5,7 +5,7 @@ use crate::theme::EdgeSeed;
 use crate::color::Rgba;
 
 /// Corner radii in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct RadiusSet {
     /// Small parts: half of `control`, rounded; resolved after a theme's own shape applies, so it
     /// is not in a size set file.
@@ -31,13 +31,18 @@ pub enum Edge {
     /// No edge effect.
     #[default]
     Flat,
-    /// A two-tone bevel: `light` on the lit sides, `dark` on the shaded ones.
+    /// A bevel of two rings, each `width` wide, drawn in four tones as Windows draws its 3D edges. Which tone goes
+    /// on which ring and side depends on the surface kind (raised, window, sunken, pressed, etched).
     Bevel {
-        /// The lit edge colour.
+        /// The brightest tone (Windows' 3DHILIGHT).
         light: Rgba,
-        /// The shaded edge colour.
+        /// The tone between the face and `light` (Windows' 3DLIGHT).
+        midlight: Rgba,
+        /// The tone between the face and `dark` (Windows' 3DSHADOW).
+        shadow: Rgba,
+        /// The darkest tone (Windows' 3DDKSHADOW).
         dark: Rgba,
-        /// Line width in logical pixels.
+        /// The width of each ring in logical pixels.
         width: f32,
     },
 }
@@ -53,7 +58,7 @@ impl Edge {
 }
 
 /// The shape of the knob a value track's thumb is drawn as (a slider's, a range slider's).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum KnobShape {
     /// A round knob as wide as it is tall.
     #[default]
@@ -63,7 +68,7 @@ pub enum KnobShape {
 }
 
 /// The shape of a colour well that stands on its own: the wells of a foreground and background pair.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum WellShape {
     /// A square with the small corner radius.
     #[default]
@@ -72,68 +77,7 @@ pub enum WellShape {
     Round,
 }
 
-/// The marks a dock grip's row is made of.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GripMark {
-    /// Upright ticks, [`GripShape::width`] wide and [`GripShape::length`] tall.
-    #[default]
-    Ticks,
-    /// Square dots, [`GripShape::width`] on a side.
-    Dots,
-    /// One level bar, [`GripShape::length`] long and [`GripShape::width`] thick: a tick turned on its side. The count
-    /// and the gap do not apply.
-    Bar,
-}
-
-impl GripMark {
-    /// The mark's name in a theme file and a token dump.
-    pub fn name(self) -> &'static str {
-        match self {
-            GripMark::Ticks => "ticks",
-            GripMark::Dots => "dots",
-            GripMark::Bar => "bar",
-        }
-    }
-}
-
-/// The row of marks a dock grip shows (the grip above an icon group, under a tool rail's column bar, at a floating
-/// panel's edge): what the marks are, how many, how large and how far apart, in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GripShape {
-    /// Ticks, dots or a bar.
-    pub mark: GripMark,
-    /// How many marks the row has, at every display scale.
-    pub count: u16,
-    /// How tall a tick is, or how long the bar is; dots ignore it.
-    pub length: f32,
-    /// How wide a tick is, a dot's side, or how thick the bar is.
-    pub width: f32,
-    /// The space between two marks.
-    pub gap: f32,
-}
-
-impl GripShape {
-    /// Eleven upright ticks, 1 point wide, 5 points tall and 1 point apart.
-    pub const DEFAULT: GripShape = GripShape { mark: GripMark::Ticks, count: 11, length: 5.0, width: 1.0, gap: 1.0 };
-}
-
-impl Default for GripShape {
-    fn default() -> Self {
-        GripShape::DEFAULT
-    }
-}
-
-/// The squares of a reference point picker's square look: the step from one square's centre to the next and a
-/// square's side, in points. The picker is two steps and a square wide.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LocatorShape {
-    /// The step from one square's centre to the next.
-    pub cell: f32,
-    /// A square's side.
-    pub square: f32,
-}
-
-/// Corner radii, edge style, knob shape, well shape, grip marks and the reference point's squares.
+/// Corner radii, edge style, knob shape and well shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeTokens {
     /// Corner radii.
@@ -144,10 +88,6 @@ pub struct ShapeTokens {
     pub knob: KnobShape,
     /// How colour wells that stand on their own are drawn.
     pub wells: WellShape,
-    /// The marks of the dock grips.
-    pub grip: GripShape,
-    /// The squares of a reference point picker's square look.
-    pub locator: LocatorShape,
 }
 
 /// Gaps between neighbouring elements, in logical pixels.
@@ -261,6 +201,8 @@ pub struct RailSizes {
 pub struct BarSizes {
     /// Window title bar.
     pub title: f32,
+    /// A dialog's flat title strip, as high as the close square in its corner.
+    pub dialog_title: f32,
     /// Tab strip.
     pub tab: f32,
     /// Tab strip in its large form: large document tabs.
@@ -273,6 +215,8 @@ pub struct BarSizes {
     pub options_narrow: f32,
     /// A dock column's bar, with its collapse chevron: a small control's height in the built-in sets.
     pub column: f32,
+    /// A timeline's overview strip: the whole timeline in miniature, with the shown window on it.
+    pub overview: f32,
 }
 
 /// Fixed sizes of controls and chrome.
@@ -337,6 +281,15 @@ pub struct SizeTokens {
     pub page: PageSizes,
     /// The small labels a canvas draws on its marks: a smart guide's distance.
     pub tag: TagSizes,
+    /// The cards that stand over the content at a corner: toasts and a job strip.
+    pub card: CardSizes,
+}
+
+/// The cards that stand over the content at a corner (a toast stack, a job strip), one width for all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardSizes {
+    /// The width of a card, padding included, where the room allows.
+    pub width: f32,
 }
 
 /// The small labels a canvas draws on its marks (a smart guide's distance), constant on screen at every zoom.
@@ -494,13 +447,17 @@ pub struct WindowSizes {
     pub cascade: f32,
 }
 
-/// The offset of a pointer-following tip from the pointer, toward the reading end and down, in logical pixels.
+/// The offset of a pointer-following tip from the pointer, toward the reading end and down, and the gap of one placed at
+/// a corner of the pointer, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PointerTipOffset {
     /// Toward the reading end.
     pub x: f32,
     /// Down.
     pub y: f32,
+    /// From the pointer to a readout placed at one of its corners (above or below, to the left or the right), across
+    /// and up or down alike.
+    pub corner: f32,
 }
 
 /// Lengths of controls that stretch along one axis, in logical pixels.
@@ -517,6 +474,20 @@ pub struct LengthSizes {
     pub number: ControlSizes,
     /// The width of a mixer's channel strip.
     pub strip: f32,
+    /// The width of a mixer desk's narrow channel strip.
+    pub strip_narrow: f32,
+    /// The width of a mixer desk's wide channel strip.
+    pub strip_wide: f32,
+    /// The width of a mixer desk's large channel strip.
+    pub strip_large: f32,
+    /// The width of the master's strip beside narrow strips.
+    pub strip_master_narrow: f32,
+    /// The width of the master's strip beside wide strips.
+    pub strip_master_wide: f32,
+    /// The width of the master's strip beside large strips.
+    pub strip_master_large: f32,
+    /// The longest run of a channel strip's name turned to read upward, before it elides.
+    pub strip_name: f32,
 }
 
 impl LengthSizes {
@@ -568,6 +539,14 @@ pub struct PlotSizes {
     pub editor: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
+    /// The height of a level lane docked under a note grid (a piano roll's velocity lane).
+    pub lane: f32,
+    /// The height of a note grid's key row (a piano roll's) unless its host zooms the rows.
+    pub key_row: f32,
+    /// The least height a note grid's zoom gives its key rows.
+    pub key_row_least: f32,
+    /// The greatest height a note grid's zoom gives its key rows.
+    pub key_row_most: f32,
 }
 
 /// How tall a plot is, in control heights: the one plot-height measure, so a histogram and a property row's graph
@@ -614,6 +593,9 @@ pub struct HitSizes {
     pub slop: f32,
     /// The least hit size of a part, in logical pixels; a thin handle or line is padded to it.
     pub target: f32,
+    /// The least press side of a small marker or grip (a ruler's indent marker, tab stop or row grip), centred on it,
+    /// even where the drawn mark is smaller: WCAG 2.5.8's 24 px.
+    pub grab: f32,
     /// The band inside the edge of a canvas's view in which a tool that autoscrolls on hover (a Polygonal Lasso's
     /// rubber band) scrolls the view.
     pub edge: f32,
@@ -652,8 +634,24 @@ pub struct ThumbSizes {
     pub lg: f32,
     /// The picture side of a tile card at zoom 1: the cards of a tile grid.
     pub card: f32,
+    /// The height of a brush preview band across a panel's width: the one height of that role.
+    pub band: f32,
     /// The samples of a thumbnail size choice in a panel's options dialog (Layers, Channels, Paths).
     pub sample: ThumbSamples,
+    /// The boxes a fitted thumbnail's picture keeps its own shape in (a Layers panel's layer pictures).
+    pub fit: ThumbFits,
+}
+
+/// The square boxes a fitted thumbnail's picture fits into at the three thumbnail settings, in logical pixels, inside
+/// the thumbnail's frame: the picture's longer side is the box's side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThumbFits {
+    /// The box of the small size.
+    pub sm: f32,
+    /// The box of the medium size.
+    pub md: f32,
+    /// The box of the large size.
+    pub lg: f32,
 }
 
 /// The sample pictures beside the three thumbnail size choices of a panel's options dialog, in logical pixels: larger

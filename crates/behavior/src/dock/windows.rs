@@ -150,9 +150,39 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
     /// Every document back into one docked group, the active one shown. A document in several
     /// windows appears once. Ends any n-up arrangement.
     pub fn consolidate(&mut self, active: Option<&D>) {
-        self.arrangement = None;
         let mut seen = std::collections::HashSet::new();
         let documents: Vec<D> = self.documents().filter(|d| seen.insert(*d)).cloned().collect();
+        self.finish_consolidate(documents, active);
+    }
+
+    /// Join whole panes with the active pane first. Grids are read down each column; floating
+    /// panes use the host's back-to-front order. Fall back to ordinary consolidation for custom
+    /// splits, repeated documents, grouped floating tabs, mixtures of multiple docked and floating
+    /// panes, or when the active document is missing or belongs to no pane.
+    pub fn consolidate_in_pane_order(&mut self, active: Option<&D>) {
+        let custom_split = self.docked.len() > 1 && self.arrangement.is_none();
+        let mixed_layout = self.docked.len() > 1 && self.floating.len() > 1;
+        let grouped_float = self.floating.iter().any(|(group, _)| group.documents.len() != 1);
+        let mut seen = std::collections::HashSet::new();
+        if custom_split || mixed_layout || grouped_float || !self.documents().all(|doc| seen.insert(doc)) {
+            self.consolidate(active);
+            return;
+        }
+
+        let columns = self.docked_columns();
+        let docked = (0..columns).flat_map(|column| self.docked.iter().skip(column).step_by(columns));
+        let mut panes: Vec<_> = docked.chain(self.floating.iter().map(|(group, _)| group)).collect();
+        let Some(lead) = active.and_then(|doc| panes.iter().position(|group| group.documents.contains(doc))) else {
+            self.consolidate(active);
+            return;
+        };
+        let first = panes.remove(lead);
+        let documents = std::iter::once(first).chain(panes).flat_map(|group| group.documents.iter().cloned()).collect();
+        self.finish_consolidate(documents, active);
+    }
+
+    fn finish_consolidate(&mut self, documents: Vec<D>, active: Option<&D>) {
+        self.arrangement = None;
         let first = self.docked.first().map(|g| (g.id, g.shown.clone()));
         let id = match &first {
             Some((id, _)) => *id,
@@ -165,6 +195,56 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
             .or_else(|| documents.first().cloned());
         self.floating.clear();
         self.docked = if documents.is_empty() { Vec::new() } else { vec![DocumentGroup { id, documents, shown }] };
+    }
+
+    /// Split one tab strip for an n-up `arrangement` as the reference application does. The
+    /// first group keeps the active document and every document not split out, in tab order,
+    /// the active one shown; each other group takes one document from the end of the tab order,
+    /// skipping the active one (the second group the last tab, the third the one before it).
+    /// The groups are stored in the cells' reading order, and the split-out documents fill the
+    /// cells of 4-up's and 6-up's grids column by column: with W1..W6 and W1 active, 6-up is
+    /// \[W1\] W5 W3 over W6 W4 W2. The active document falls back to the strip's shown one, then
+    /// its first. `false`, changing nothing, for any other arrangement, while documents stand in
+    /// more than one docked group or any window floats (the caller splits those as before).
+    pub fn split_out_from_end(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool {
+        let (n, columns) = match arrangement {
+            Arrangement::TwoUpVertical | Arrangement::TwoUpHorizontal => (2, 1),
+            Arrangement::ThreeUpVertical | Arrangement::ThreeUpHorizontal | Arrangement::ThreeUpStacked => (3, 1),
+            Arrangement::FourUp => (4, 2),
+            Arrangement::SixUp => (6, 3),
+            _ => return false,
+        };
+        let mut strips = self.docked.iter().filter(|group| !group.documents.is_empty());
+        let (Some(strip), None) = (strips.next(), strips.next()) else { return false };
+        if !self.floating.is_empty() {
+            return false;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let documents: Vec<D> = strip.documents.iter().filter(|document| seen.insert(*document)).cloned().collect();
+        let lead = active
+            .filter(|a| documents.contains(a))
+            .or_else(|| strip.shown.as_ref().filter(|s| documents.contains(s)))
+            .or(documents.first())
+            .cloned();
+        let (Some(lead), id) = (lead, strip.id) else { return false };
+        let groups = n.min(documents.len());
+        let split_out: Vec<D> = documents.iter().rev().filter(|document| **document != lead).take(groups - 1).cloned().collect();
+        let kept: Vec<D> = documents.into_iter().filter(|document| !split_out.contains(document)).collect();
+        // The cells in the order they are filled: down each column of a grid, left to right.
+        let mut cells: Vec<usize> = (0..groups).collect();
+        cells.sort_by_key(|&cell| (cell % columns, cell / columns));
+        let mut contents: Vec<Vec<D>> = vec![Vec::new(); groups];
+        for (cell, documents) in cells.into_iter().zip(std::iter::once(kept).chain(split_out.into_iter().map(|document| vec![document]))) {
+            contents[cell] = documents;
+        }
+        let mut docked = Vec::with_capacity(groups);
+        for documents in contents {
+            let id = if docked.is_empty() { id } else { self.fresh_id_after(&docked) };
+            let shown = if documents.contains(&lead) { Some(lead.clone()) } else { documents.first().cloned() };
+            docked.push(DocumentGroup { id, documents, shown });
+        }
+        self.docked = docked;
+        true
     }
 
     /// Split the docked documents into `n` groups for an n-up arrangement, in order. The first
@@ -190,6 +270,95 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
             docked.push(DocumentGroup { id, documents: chunk, shown });
         }
         self.docked = docked;
+    }
+
+    /// Keep whole panes where possible when regrouping for an n-up layout. The host supplies
+    /// floating windows in back-to-front order and sets the arrangement after this succeeds.
+    /// Returns false without editing when the layout or current panes need the legacy path:
+    /// 3-up Horizontal and 3-up Stacked (not measured from split panes), custom splits, repeated
+    /// documents, floating windows with tabs, several floating windows with several docked panes.
+    pub fn split_into_in_pane_order(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool {
+        if matches!(arrangement, Arrangement::ThreeUpHorizontal | Arrangement::ThreeUpStacked) {
+            return false;
+        }
+        let (Some(count), Some(active)) = (arrangement.group_count(0).filter(|count| *count > 1), active) else {
+            return false;
+        };
+        let custom_split = self.docked.len() > 1 && self.arrangement.is_none();
+        let mixed_layout = self.docked.len() > 1 && self.floating.len() > 1;
+        let grouped_float = self.floating.iter().any(|(group, _)| group.documents.len() != 1);
+        let has_empty_pane = self.docked.iter().any(|group| group.documents.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        if custom_split
+            || mixed_layout
+            || grouped_float
+            || has_empty_pane
+            || !self.documents().all(|doc| seen.insert(doc))
+            || seen.len() < count
+            || !seen.contains(active)
+        {
+            return false;
+        }
+
+        self.transpose_panes(self.docked_columns());
+        self.docked.extend(self.floating.drain(..).map(|(group, _)| group));
+        if self.docked.len() > count
+            && let Some(lead) = self.docked.iter().position(|group| group.documents.contains(active))
+        {
+            let mut first = self.docked.remove(lead);
+            first.shown = Some(active.clone());
+            let tail = self.docked.split_off(count - 1);
+            first.documents.extend(tail.into_iter().flat_map(|group| group.documents));
+            self.docked.insert(0, first);
+        } else if self.docked.len() < count {
+            if let Some(group) = self.docked.iter_mut().find(|group| group.documents.contains(active)) {
+                group.shown = Some(active.clone());
+            }
+            self.split_tail_panes(count, active);
+        }
+        if matches!(arrangement, Arrangement::FourUp | Arrangement::SixUp) {
+            // Dock storage remains in the row order used by arrange_rects.
+            self.transpose_panes(2);
+        }
+        true
+    }
+
+    /// How many columns the docked panes are stored across in reading order: Tile stores its panes column by column
+    /// already; the 4-up and 6-up grids store them row by row.
+    fn docked_columns(&self) -> usize {
+        match self.arrangement {
+            Some(Arrangement::FourUp) => 2,
+            Some(Arrangement::SixUp) => 3,
+            _ => 1,
+        }
+    }
+
+    fn transpose_panes(&mut self, stride: usize) {
+        if stride > 1 {
+            let mut panes: Vec<_> = self.docked.drain(..).enumerate().collect();
+            panes.sort_unstable_by_key(|(i, _)| (i % stride, i / stride));
+            self.docked.extend(panes.into_iter().map(|(_, group)| group));
+        }
+    }
+
+    fn split_tail_panes(&mut self, count: usize, active: &D) {
+        while self.docked.len() < count {
+            let Some((group, tab)) = self.docked.iter_mut().rev().find_map(|group| {
+                if group.documents.len() < 2 {
+                    return None;
+                }
+                let tab = group.documents.iter().rposition(|doc| doc != active)?;
+                Some((group, tab))
+            }) else {
+                break;
+            };
+            let document = group.documents.remove(tab);
+            if group.shown.as_ref() == Some(&document) {
+                group.shown = group.documents.last().cloned();
+            }
+            let id = self.fresh_id();
+            self.docked.push(DocumentGroup { id, documents: vec![document.clone()], shown: Some(document) });
+        }
     }
 
     /// An id no group of `self` and none of `building` has.
