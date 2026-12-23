@@ -15,6 +15,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   wheel turn back to the value it began from applies too.
 - A wheel turn that begins in the frame another one ends, or in the frame of an arrow key, is no longer canceled.
 - A W or H left at 0 takes the next value, stepped, typed or dragged. The box used to stay collapsed.
+  It also opens after the app moved it or an undo made it flat again.
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 

@@ -21,7 +21,7 @@ const PERCENT_DECIMALS: usize = 2;
 const STEP_DECIMALS: usize = 11;
 /// The side of the box, in document units, a typed percentage reads against when the box has none.
 const NO_SIDE: f64 = 1.0;
-/// The scale under which a side is 0.
+/// The scale under which a side counts as flat: the box maths cannot scale a smaller side back up.
 const NO_SCALE: f64 = 1e-9;
 
 /// The unit of the W and H fields.
@@ -267,38 +267,60 @@ impl Conversion {
         TransformRow { state, skew_v, half_turn_scales }
     }
 
-    /// What `field` shows for `row`: 0 for a flat side, and the open box's value for the rest.
+    /// What `field` shows for `row`: a flat side's share of the open box's value, and the open box's value for the rest.
     pub(super) fn shown_open(&self, row: &OpenRow, field: TransformField) -> f64 {
-        if field.axis().is_some_and(|axis| row.flat[axis]) { 0.0 } else { self.shown_row(&row.open, field) }
+        let open = self.shown_row(&row.open, field);
+        // Adding 0 turns the -0 of a flipped side into 0.
+        field.axis().and_then(|axis| row.flat[axis]).map_or(open, |share| open * share + 0.0)
     }
 
-    /// `row` after `field` is set to `value`. A W or H of 0 flattens its side, linked both sides, and the next value of
-    /// that side opens it again from the size it had. A box that has no size to scale is edited as it is. A flat side
-    /// stays flat while the start box has no length along it to read a length against.
+    /// `row` after `field` is set to `value`. A W or H of 0, or too small to scale back up from, flattens its side,
+    /// linked both sides, and the next larger value of that side opens it again from the size it had. A box that has no
+    /// size to scale is edited as it is. A flat side stays flat while the start box has no length along it to read a
+    /// length against.
     pub(super) fn edit_open(&self, row: &OpenRow, field: TransformField, value: f64) -> OpenRow {
         let mut to = *row;
         if let Some(axis) = field.axis() {
             let other = 1 - axis;
             let sized = Homography::unit_to_quad(row.open.state.quad).and_then(|map| map.inverse()).is_some();
             if sized && (value / self.per_factor(axis)).abs() < NO_SCALE {
-                if self.linked && !row.flat[other] {
-                    to.flat[other] = true;
+                let share = value / self.shown_row(&row.open, field);
+                if self.linked && (row.together || !row.is_flat()) {
+                    to.flat[other] = Some(share.abs());
                     to.together = true;
                 }
-                to.flat[axis] = true;
-                return to;
+                to.flat[axis] = Some(share);
+                return to.folded();
             }
-            if row.flat[axis] {
+            if row.flat[axis].is_some() {
                 if matches!(self.size, SizeUnit::Length { .. }) && self.side(axis) < NO_SCALE {
                     return to;
                 }
-                to.flat[axis] = false;
-                to.flat[other] &= !(self.linked && row.together);
+                to.flat[axis] = None;
+                if self.linked && row.together {
+                    to.flat[other] = None;
+                }
                 to.together = false;
             }
         }
         to.open = self.row(&row.open, field, value);
-        to
+        // A side that was flat at a pick opens from the picked point, so the app's box is the open one from here on.
+        let opened_aside = (0..2).any(|axis| row.aside[axis] && to.flat[axis].is_none());
+        if row.fold == row.open.state || opened_aside {
+            to.fold = to.open.state;
+            to.aside = [false; 2];
+        } else {
+            // The field reads the open box. A perspective box scaled about another point can read otherwise, so `fold` gets
+            // the change and not the value.
+            let fold = TransformRow { state: row.fold, ..row.open };
+            let (open, reads) = (self.shown_row(&row.open, field), self.shown_row(&fold, field));
+            to.fold = match field {
+                TransformField::X | TransformField::Y => row.fold.moved(to.open.state.pivot - row.open.state.pivot),
+                TransformField::W | TransformField::H if open != 0.0 => self.row(&fold, field, value / open * reads).state,
+                _ => self.row(&fold, field, value - open + reads).state,
+            };
+        }
+        to.folded()
     }
 
     /// The reader of typed text for `field`: the field's own unit spellings, and for lengths and percentages every

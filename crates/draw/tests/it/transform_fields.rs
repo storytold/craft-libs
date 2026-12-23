@@ -2,7 +2,7 @@
 //! members.
 
 use craft_behavior::geometry::quad::BoxState;
-use craft_behavior::kurbo::{Point, Rect, Size};
+use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
 use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
@@ -1151,6 +1151,184 @@ fn a_reference_point_picked_on_a_flat_box_keeps_the_way_back() {
     assert_eq!((picked.quad, picked.pivot), (flat.quad, Point::new(100.0, 0.0)), "the pick moves the reference point only");
     h.type_into("Width", "100");
     assert!(close(h.parts().w, 1.0) && h.row().state.quad[0].distance(Point::new(100.0, 0.0)) < 1e-6, "{:?}", h.row());
+}
+
+/// A reference point picked while W of a perspective box is 0 leaves the flat box where it is: a perspective box would
+/// flatten to another line from the picked point. H and the angle then edit that flat box, and W opens the box from the
+/// point.
+#[trial]
+fn a_reference_point_picked_on_a_flat_perspective_box_leaves_its_line() {
+    let quad = [Point::ZERO, Point::new(200.0, 0.0), Point::new(160.0, 100.0), Point::new(40.0, 100.0)];
+    let row = TransformRow::new(BoxState::new(quad, Point::new(100.0, 62.5)), 0.0);
+    let mut h = harness_of(row, Config { bar: true, ..plain() });
+    h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    let line = |h: &Harness, bottom: Point, why: &str| {
+        let top = Point::new(100.0, 0.0);
+        let quad = h.row().state.quad;
+        assert!(quad.iter().zip([top, top, bottom, bottom]).all(|(at, to)| at.distance(to) < 1e-6), "{why}: {quad:?}");
+    };
+    h.type_into("Width", "0");
+    line(&h, Point::new(100.0, 100.0), "W of 0 flattens the box to its middle line");
+    let grid = h.target("Reference point").rect;
+    h.fixture.click_at(grid.min + grid.size() / 6.0).settle();
+    assert!(h.row().state.pivot.distance(Point::new(100.0, 0.0)) < 1e-6, "{:?}", h.row().state.pivot);
+    line(&h, Point::new(100.0, 100.0), "the pick leaves the flat box");
+    h.type_into("Height", "50");
+    line(&h, Point::new(100.0, 62.5), "H scales the flat box");
+    // The sides of the perspective box now read 62.5 % of the start box's.
+    h.type_into("Height", "0");
+    h.type_into("Height", "62.5");
+    line(&h, Point::new(100.0, 62.5), "H opens on the same line while W stays 0");
+    h.type_into("Angle", "90");
+    line(&h, Point::new(37.5, 0.0), "the angle turns the flat box");
+    h.type_into("Width", "100");
+    let quad = h.row().state.quad;
+    assert!(quad[0].distance(Point::new(100.0, 0.0)) < 1e-6 && quad[1].distance(Point::new(100.0, 200.0)) < 1e-6, "{quad:?}");
+}
+
+/// After a pick and a change of H, a step of the angle turns the flat line of a lopsided perspective box by that step.
+#[trial]
+fn a_step_of_the_angle_turns_a_flat_perspective_line_by_the_step() {
+    let quad = [Point::ZERO, Point::new(200.0, 0.0), Point::new(150.0, 120.0), Point::new(40.0, 80.0)];
+    let mut h = harness_of(TransformRow::new(BoxState::new(quad, Point::new(100.0, 50.0)), 0.0), Config { bar: true, ..plain() });
+    h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    h.type_into("Width", "0");
+    // The middle of the right side, which the flat line has elsewhere than the open box.
+    let grid = h.target("Reference point").rect;
+    h.fixture.click_at(egui::pos2(grid.max.x - grid.width() / 6.0, grid.center().y)).settle();
+    h.type_into("Height", "50");
+    let line = |h: &Harness| {
+        let quad = h.row().state.quad;
+        assert!(quad[0].distance(quad[1]) < 1e-6 && quad[0].distance(quad[3]) > 1.0, "{quad:?}");
+        (quad[3] - quad[0]).atan2().to_degrees()
+    };
+    let (before, angle) = (line(&h), h.number("Angle"));
+    h.type_into("Angle", &format!("{}", angle.round() + 10.0));
+    let turned = h.number("Angle") - angle;
+    // The angle shows two decimals.
+    assert!(turned > 5.0 && (line(&h) - before - turned).abs() < 0.02, "{} against {turned}", line(&h) - before);
+}
+
+/// A W that opens from a reference point picked while both sides were 0 runs from that point, with H still 0.
+#[trial]
+fn a_width_opens_from_the_point_picked_on_a_box_with_no_size() {
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { bar: true, ..plain() });
+    h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    h.type_into("Width", "0");
+    h.type_into("Height", "0");
+    let grid = h.target("Reference point").rect;
+    h.fixture.click_at(grid.min + grid.size() / 6.0).settle();
+    h.type_into("Width", "100");
+    let (left, right) = (Point::new(100.0, 50.0), Point::new(300.0, 50.0));
+    let quad = h.row().state.quad;
+    assert!(quad.iter().zip([left, right, right, left]).all(|(at, to)| at.distance(to) < 1e-6), "{quad:?}");
+}
+
+/// A flat box that the app moves still opens with its angle, where the app put it.
+#[trial]
+fn a_flat_box_moved_by_the_host_opens_where_it_is() {
+    for linked in [false, true] {
+        let mut h = harness();
+        h.host.borrow_mut().linked = linked;
+        h.fixture.idle(1);
+        h.type_into("Angle", "30");
+        h.type_into("Width", "0");
+        let moved = h.row().state.moved(Vec2::new(13.3, -7.1));
+        h.host.borrow_mut().row.state = moved;
+        h.fixture.idle(1);
+        assert!(close(h.number("Angle"), 30.0), "linked {linked}: {}", h.number("Angle"));
+        h.type_into("Width", "50");
+        let parts = h.parts();
+        assert!(close(parts.w, 0.5) && close(parts.angle, 30.0), "linked {linked}: {parts:?}");
+        assert!(h.row().state.pivot.distance(moved.pivot) < 1e-6, "linked {linked}: {:?}", h.row().state.pivot);
+    }
+    // A reference point far from a small box: the move rounds as much as the point's coordinates do.
+    let row = TransformRow::new(BoxState::new(BoxState::from_rect(Rect::new(0.0, 0.0, 2.0, 1.0)).quad, Point::new(0.3, 50_000.7)), 0.0);
+    let mut h = harness_of(row, plain());
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    h.type_into("Width", "0");
+    let moved = h.row().state.moved(Vec2::new(13.3, -7.1));
+    h.host.borrow_mut().row.state = moved;
+    h.fixture.idle(1);
+    h.type_into("Width", "50");
+    assert!(close(h.parts().w, 0.5), "{:?}", h.parts());
+}
+
+/// A box that the app collapses to a point elsewhere, after a flat box opened, does not read as that flat box: its angle
+/// and size are not known.
+#[trial]
+fn a_box_collapsed_by_the_host_is_not_an_earlier_flat_box() {
+    let mut h = harness();
+    h.type_into("Angle", "30");
+    h.type_into("Width", "0");
+    h.type_into("Width", "50");
+    assert!(close(h.number("Angle"), 30.0), "{}", h.number("Angle"));
+    let point = Point::new(20.0, 10.0);
+    h.host.borrow_mut().row.state = BoxState::new([point; 4], point);
+    h.fixture.idle(1);
+    assert!(close(h.number("Angle"), 0.0), "{}", h.number("Angle"));
+}
+
+/// A box that opened again and that the app's Undo makes flat once more opens another time, also when a reference point
+/// was picked on the open box.
+#[trial]
+fn a_box_made_flat_again_by_an_undo_opens_again() {
+    for pick in [false, true] {
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { bar: true, ..plain() });
+        h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+        h.type_into("Width", "0");
+        let flat = h.row();
+        h.type_into("Width", "1");
+        // A wheel run that passes through 0 does not take the place of the committed flat box.
+        h.type_into("X position", "130");
+        let over = h.target("Width").center();
+        h.fixture.frame(vec![moved(over)]);
+        h.fixture.frame(vec![wheel_lines(-1.0)]);
+        h.fixture.frame(vec![wheel_lines(-1.0)]).idle(1);
+        h.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert!(close(h.number("Width"), -1.0), "pick {pick}: {}", h.number("Width"));
+        if pick {
+            let grid = h.target("Reference point").rect;
+            h.fixture.click_at(grid.min + grid.size() / 6.0).settle();
+        }
+        h.host.borrow_mut().row = flat;
+        h.fixture.idle(1);
+        assert!(close(h.number("Width"), 0.0), "pick {pick}: {}", h.number("Width"));
+        h.type_into("Width", "25");
+        assert!(close(h.parts().w, 0.25) && close(h.parts().h, 0.25), "pick {pick}: {:?}", h.parts());
+    }
+}
+
+/// A length too small to scale the box back up from is applied as it is, typed or stepped to from 0, and the box still
+/// opens from the size it had.
+#[trial]
+fn a_length_next_to_zero_applies_and_opens_again() {
+    let pixels = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)), UnitKind::Pixels);
+    for linked in [false, true] {
+        let config = Config { size_unit: SizeUnit::length(pixels, pixels), length_decimals: Some(|_| 8), length_steps: Some(|_| 1e-8), ..plain() };
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+        h.host.borrow_mut().linked = linked;
+        h.fixture.idle(1);
+        let tiny = |h: &Harness, why: &str| {
+            let quad = h.row().state.quad;
+            let (shown, side) = (h.number("Width"), quad[0].distance(quad[1]));
+            assert!((shown - 1e-8).abs() < 1e-12 && (side - 1e-8).abs() < 1e-12, "linked {linked}, {why}: {shown}, {side}");
+        };
+        h.type_into("Width", "0.00000001");
+        tiny(&h, "typed");
+        h.stepped("Width", "0", Key::ArrowUp, Modifiers::NONE);
+        tiny(&h, "stepped from 0");
+        h.type_into("Width", "200");
+        let parts = h.parts();
+        assert!(close(parts.w, 1.0) && close(parts.h, 1.0), "linked {linked}: {parts:?}");
+    }
 }
 
 /// A host whose start box follows the row leaves W no length to read a length against at 0: the box stays flat.
