@@ -90,6 +90,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A horizontal scrub drag (`Component::scrub`) on a component with `ltr_axis` raises the value to the right under either
   interface direction.
 
+### craft-ui-contract: a collection or an edge pane with a left-to-right axis uses one direction
+
+- A collection that declares `ltr_axis` lays out its cells, header labels, empty state, body below the rows and
+  painted scroll bars left to right under a right-to-left interface, as its header presses and scroll bar presses
+  already worked. Before, a press on a header cell could sort the column on the other side, and the scroll bar was
+  painted at the left while it took presses at the right. `ItemCx::env`, and the components shown in the collection,
+  have that direction too.
+- Components that a collection with a body `transform` shows from `paint_body_under` and `paint_body_over` take their
+  context, such as the direction, from the collection. Before, they took the window's.
+- An edge pane that declares `ltr_axis` has its resize grip on the edge toward the centre under a right-to-left
+  interface. The grip was on the window's edge, so the pane could not be resized from the edge beside the centre.
+
 ### craft-ui, craft-platform: a text caret follows the system's blink setting
 
 - Text fields, the notes view and the canvas text editor blink their caret for the times the system gives, and keep it
@@ -212,6 +224,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   outline touching its neighbors at one point, the pockets it closed off ran together into one region.
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
+
+### craft-behavior: a corner that shears a box which refuses distorting
+
+- `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole
+  side the drag mostly follows with the corner, so the box stays a parallelogram. Off by default, where that drag
+  scales as before (storytold/photocraft#25351).
 
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 

@@ -263,6 +263,12 @@ impl<'a> StyleCx<'a> {
         StyleCx { owner: Some((id, policy)), ..*self }
     }
 
+    /// The same context in the direction of `env`. The key of `env` is folded in, so a style cached for one direction
+    /// does not serve the other.
+    pub(crate) fn directed_by(&self, env: &crate::runtime::env::Env) -> StyleCx<'a> {
+        StyleCx { direction: env.direction, key: self.key.with_env(env.key), ..*self }
+    }
+
     /// The keyed presences of `name` in the motion memory of the component this context is scoped to, for the keys
     /// not among `listed` (the keys its source lists now): each is still fading out, with the payload it was last
     /// given and the presence it has at this pass's clock, as `Animate::exiting` computes it. It reads without

@@ -257,6 +257,24 @@ fn ascii85_refuses_malformed_and_oversized_text() {
     assert_eq!(ascii85::decode(&bomb, 4 << 20).map(|v| v.len()), Some(4 << 20));
 }
 
+#[test]
+fn ascii85_end_of_data_ignores_whitespace_inside_the_end_mark() {
+    let data = |len: usize, text: &[u8]| assert_eq!(ascii85::end_of_data(text), Some(len), "{:?}", String::from_utf8_lossy(text));
+    data(7, b"9jqo^~> Q ~>");
+    data(8, b"9jqo^~\n> Q ~>");
+    data(12, b"9jqo^~ \0\t\r\n> Q ~>");
+    data(2, b"~>");
+    // A `>` is a digit unless a `~` comes before it, and a `~` counts only for what follows it.
+    data(5, b">!!~>");
+    data(7, b"!~!>~\n>");
+    data(3, b"~~>");
+    for text in [&b""[..], b"9jqo^", b"9jqo^~", b"9jqo^~\n", b"~!>", b">~"] {
+        assert_eq!(ascii85::end_of_data(text), None, "{:?}", String::from_utf8_lossy(text));
+    }
+    // What it finds is what the decoder reads.
+    assert_eq!(ascii85::decode(b"9j\0qo^~\0\n>", 4), Some(b"Man ".to_vec()));
+}
+
 /// `text` decoded by [`ascii85::Decoder`] from reads of at most `size` bytes, into buffers of
 /// `out` bytes, and what is left of `text` after it.
 fn ascii85_streamed(text: &[u8], max: usize, size: usize, out: usize) -> (Result<Vec<u8>, std::io::Error>, Vec<u8>) {
@@ -379,7 +397,7 @@ proptest::proptest! {
 
     #[test]
     fn ascii85_decoder_agrees_with_decode(
-        text in proptest::collection::vec(proptest::sample::select(&b"!9u z~>\n\t%vs8W-\"^jqo"[..]), 0..40),
+        text in proptest::collection::vec(proptest::sample::select(&b"!9u z~>\n\t\0%vs8W-\"^jqo"[..]), 0..40),
         max in 0usize..40,
         size in 1usize..9,
         out in 1usize..9,
@@ -388,9 +406,8 @@ proptest::proptest! {
         let want = ascii85::decode(&text, max);
         proptest::prop_assert_eq!(got.ok(), want.clone());
         if want.is_some() {
-            // Nothing past the `>` that ends it was read: the first `~`, any whitespace, then `>`.
-            let tilde = text.iter().position(|b| *b == b'~').unwrap();
-            let end = tilde + 1 + text[tilde + 1..].iter().take_while(|b| b.is_ascii_whitespace()).count() + 1;
+            // Nothing past the `>` that ends it was read, and `end_of_data` finds the same end.
+            let end = ascii85::end_of_data(&text).unwrap();
             proptest::prop_assert_eq!(rest, text[end..].to_vec());
         }
     }
