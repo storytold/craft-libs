@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
+
+- `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with
+  the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
+  scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
+- `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
