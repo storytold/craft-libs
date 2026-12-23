@@ -17,6 +17,7 @@ pub use registry::{SetEntry, sets};
 #[cfg(feature = "suite")]
 pub(crate) use registry::{StorySelection, configure_story_sets, with_story_sets};
 
+pub use board::binds_scoped;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::clear_focus_vantage;
@@ -39,7 +40,7 @@ pub use board::{
 };
 pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
-    begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
+    begin, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
 #[cfg(feature = "testing")]
@@ -606,6 +607,34 @@ pub struct CommandInput {
     pub(crate) holds: Option<f64>,
     pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
+    pub(crate) played: Option<PlayedKeys>,
+}
+
+/// The keys an app plays as its own input this frame, such as an instrument played from the computer keyboard: a bare
+/// press (no Cmd, Ctrl, Alt or Shift) or repeat the predicate takes fires no shortcut, so it stays in
+/// [`keys::unclaimed_events`](crate::runtime::keys::unclaimed_events) for the app to play. Chords with a modifier, and
+/// keys the predicate does not take, run their commands as before. The predicate gets the key the layout typed and,
+/// when the platform reports one, the key at the same position on a US keyboard (egui's `physical_key`; none for a key
+/// sent by name).
+#[derive(Clone)]
+pub struct PlayedKeys(Arc<dyn Fn(egui::Key, Option<egui::Key>) -> bool + Send + Sync>);
+
+impl PlayedKeys {
+    /// The keys `plays` takes, given the typed key and the physical key.
+    pub fn new(plays: impl Fn(egui::Key, Option<egui::Key>) -> bool + Send + Sync + 'static) -> Self {
+        PlayedKeys(Arc::new(plays))
+    }
+
+    /// Whether the app plays the key that typed `typed` at the position `physical`.
+    pub fn plays(&self, typed: egui::Key, physical: Option<egui::Key>) -> bool {
+        (self.0)(typed, physical)
+    }
+}
+
+impl fmt::Debug for PlayedKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PlayedKeys")
+    }
 }
 
 impl CommandInput {
@@ -671,6 +700,14 @@ impl CommandInput {
     #[must_use]
     pub fn paste_reads_clipboard(mut self, on: bool) -> Self {
         self.paste_reads_clipboard = on;
+        self
+    }
+
+    /// The keys the app plays as its own input this frame ([`PlayedKeys`]): their bare presses fire no shortcut. Hand
+    /// it each frame the app plays them; a frame without it plays none.
+    #[must_use]
+    pub fn played_keys(mut self, keys: PlayedKeys) -> Self {
+        self.played = Some(keys);
         self
     }
 }

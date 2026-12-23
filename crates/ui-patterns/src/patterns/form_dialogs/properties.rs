@@ -265,6 +265,9 @@ pub struct PropertiesDialog<'a> {
     /// Where the shared rows go: above the tab strip, or under the shown tab's rows.
     #[prop]
     shared_rows: SharedRows,
+    /// Whether the body owns its scrolling. Pass false for ordinary fields to scroll above the footer.
+    #[prop]
+    collection_body: Option<bool>,
     /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
     /// nearest printable one); `None`, the default, draws each row's own color. Display only, as
     /// [`ParamDialog::drawn_colors`] says.
@@ -295,6 +298,7 @@ impl<'a> PropertiesDialog<'a> {
             extra_buttons: Vec::new(),
             shared: Vec::new(),
             shared_rows: SharedRows::default(),
+            collection_body: None,
             drawn_colors: None,
         }
     }
@@ -309,7 +313,22 @@ impl<'a> PropertiesDialog<'a> {
     /// }));
     /// ```
     pub fn into_param_dialog(self) -> ParamDialog<'a> {
-        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, canvas, extra_buttons, shared, shared_rows, drawn_colors, .. } = self;
+        let PropertiesDialog {
+            key,
+            title,
+            tabs,
+            values,
+            read_only,
+            open,
+            tab,
+            canvas,
+            extra_buttons,
+            shared,
+            shared_rows,
+            collection_body,
+            drawn_colors,
+            ..
+        } = self;
         let tabs: Vec<ParamTab> = tabs.iter().enumerate().map(|(at, tab)| tab.param_tab(at)).collect();
         let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other).stays_open(true))).collect();
         let mut dialog = ParamDialog::new(key, title, params(&shared, "properties.shared"))
@@ -319,6 +338,9 @@ impl<'a> PropertiesDialog<'a> {
             .values(values)
             .extra_buttons(extra_buttons)
             .drawn_colors(drawn_colors);
+        if let Some(collection_body) = collection_body {
+            dialog = dialog.collection_body(collection_body);
+        }
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -376,6 +398,7 @@ impl<'a> PropertiesDialog<'a> {
             extra_buttons,
             shared,
             shared_rows,
+            collection_body,
             drawn_colors,
             ..
         } = self;
@@ -399,7 +422,7 @@ impl<'a> PropertiesDialog<'a> {
             .map(|(at, (id, label))| FooterButton::new(label.clone(), DialogRole::Other).key(format!("properties.extra.{at}.{id}")).stays_open(true))
             .collect();
         let mut dialog = FormDialog::new(title.clone(), values.reborrowed())
-            .collection_body(true)
+            .collection_body(collection_body.unwrap_or(true))
             .ok_enabled(ok_enabled)
             .accept_stays_open(hold)
             .answers(answers)

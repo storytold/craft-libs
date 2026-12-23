@@ -203,6 +203,18 @@ pub trait Backend {
     }
     /// Close the open native menu, if there is one.
     fn cancel_tracking(&mut self) {}
+    /// Whether the backend brings an open menu up to date ([`crate::mac::MacOptions::update_while_open`]). The
+    /// driver then shows the model's enabled state only while a menu tracks: with no menu open it enables every app
+    /// item that has a key equivalent ([`Backend::key_equivalent`]) as far as the gate allows, so a key equivalent the
+    /// model disabled at the last opening still reaches egui. Items without one keep the model's state.
+    fn update_while_open(&self) -> bool {
+        false
+    }
+    /// Whether `item` becomes a native key equivalent. The default is the driver's rule: a shortcut with ⌘ or ⌃. A
+    /// backend whose platform has no key equivalent for some keys says so here.
+    fn key_equivalent(&self, item: &Item) -> bool {
+        item.shortcut.as_ref().is_some_and(native_ok)
+    }
     /// Whether a system panel has the keys: the Edit menu then holds the [`crate::Standard`] text items.
     fn system_panel_has_keys(&self) -> bool {
         false
@@ -296,6 +308,9 @@ pub struct NativeMenu {
     text_items: Vec<Node>,
     panel_keys: bool,
     synced_gate: Option<Gate>,
+    /// The menus were last synced with every app item that has a key equivalent enabled ([`Backend::update_while_open`] with no menu tracking):
+    /// the start or end of tracking re-syncs them.
+    synced_all_enabled: bool,
     /// The commands whose items were check items in a layout so far: they stay check items, so
     /// that `checked` going from `Some` to `None` doesn't rebuild the menus.
     checkable: HashSet<String>,
@@ -324,6 +339,7 @@ impl NativeMenu {
             text_items: Vec::new(),
             panel_keys: false,
             synced_gate: None,
+            synced_all_enabled: false,
             checkable: HashSet::new(),
             opened: false,
         }
@@ -375,8 +391,10 @@ impl NativeMenu {
     /// Run `hook` with each command clicked in the menus, from the menu event handler, as the
     /// click arrives: on macOS on the main thread, between frames, also while egui is idle. Only
     /// app commands the current gate ([`NativeMenu::set_gate`]) allows reach it, and key
-    /// equivalents reported as key presses don't. It must return quickly; it is for waking the
-    /// app's own loop or a worker.
+    /// equivalents reported as key presses don't. With [`Backend::update_while_open`] the gate is all that greys a
+    /// closed menu's items that have a key equivalent, so a click (or a key equivalent reported as one) can name a command the app's state disables: the
+    /// hook checks the command's state before it runs it. It must return quickly; it is for waking the app's own loop
+    /// or a worker.
     ///
     /// The hook returns `true` when it ran the command: [`NativeMenu::take_clicks`] then leaves
     /// it out. A command it returned `false` for comes back from `take_clicks`, after the gate as
@@ -430,7 +448,8 @@ impl NativeMenu {
                 Event::Repeat(chord) => self.add_key(&host, &chord, true),
                 Event::Click(command) => self.clicks.push(command),
                 Event::Handled(_) => {}
-                // A menu opening changes nothing the menus show, so it does not re-sync them.
+                // A menu opening changes nothing the layout reads, so it does not lay the menus out again. With
+                // `update_while_open` the next `sync_with` re-syncs them, since tracking changes what they show.
                 Event::Opened => {
                     self.opened = true;
                     continue;
@@ -441,6 +460,15 @@ impl NativeMenu {
     }
 
     /// Whether a backend reported [`Event::Opened`] since the last call; reports it once and clears it.
+    ///
+    /// An app that keeps its items' state out of the model installs the macOS menu with
+    /// [`crate::mac::MacOptions::update_while_open`]: the start of tracking then wakes egui, so the frame that reads
+    /// this runs while the menu is open, and the app runs [`crate::apply_state`] and [`NativeMenu::sync_with`] as usual.
+    /// A change of labels, enabled and checked reaches the open menu in place at once; a change that rebuilds menus
+    /// waits until it closes. The enabled state `apply_state` sets then shows only while a menu is open: with none open
+    /// every app item with a key equivalent is enabled as far as the gate allows, so its key equivalent reaches egui. Every `NSMenu` of the
+    /// process (a context menu, a pop-up button) reports an opening. Without the option the frame comes with the next
+    /// input and every change waits.
     pub fn take_opened(&mut self) -> bool {
         std::mem::take(&mut self.opened)
     }
@@ -474,6 +502,10 @@ impl NativeMenu {
     /// ([`ClipboardKeys::Egui`]) is asked of eframe here too.
     /// Each pass drains only the clicks still queued, so a second pass cannot replay them. Dropped window input
     /// discards application commands while Quit and Minimize still run.
+    ///
+    /// An item shows the state of the last sync, so a click can name a command the app has disabled since (an item
+    /// chosen in a menu that opened before a frame refreshed it, or, with [`Backend::update_while_open`], a key
+    /// equivalent that comes back as a click while no menu is open): the app checks a command's state before it runs it.
     pub fn take_clicks(&mut self, ctx: &egui::Context) -> Vec<CommandRef> {
         let dropped = matches!(craft_ui::runtime::frame::window_input(ctx), craft_ui::runtime::frame::WindowInput::Dropped);
         if std::mem::take(&mut self.paste) && !dropped {
@@ -503,14 +535,15 @@ impl NativeMenu {
     /// ([`crate::mac_layout`]) and runs only when the key changed or a menu event arrived since the last sync, since
     /// building the rows usually walks every command's enabled state. A menu event re-syncs because AppKit flips a
     /// check or radio item's state itself when it is chosen: the sync sets it back to the app's state. A gate change
-    /// ([`NativeMenu::set_gate`]) re-syncs the menus last laid out, greyed or not, without calling `build`.
+    /// ([`NativeMenu::set_gate`]) re-syncs the menus last laid out, greyed or not, without calling `build`, and so does
+    /// the start or end of tracking with [`Backend::update_while_open`].
     ///
     /// Returns the layout's clashes when they differ from the last ones returned, for the app to
     /// log; otherwise nothing.
     pub fn sync_with<K: MemoProps + ?Sized>(&mut self, key: &K, build: impl FnOnce() -> Layout) -> Vec<Clash> {
         let key = MemoKey::of(key);
         let relayout = self.state != Some(key) || self.dirty;
-        if !relayout && self.synced_gate == Some(self.gate) {
+        if !relayout && self.synced_gate == Some(self.gate) && self.synced_all_enabled == self.all_enabled() {
             return Vec::new();
         }
         let mut clashes = Vec::new();
@@ -549,10 +582,27 @@ impl NativeMenu {
         layout.clashes
     }
 
+    /// Whether the menus show every app item with a key equivalent enabled, whatever the model says: with
+    /// [`Backend::update_while_open`] the app brings the model's state up to date only when a menu opens, so between
+    /// openings it is stale, and AppKit doesn't pass a disabled item's key equivalent on. It relies on the platform
+    /// reporting the end of tracking: while the backend still reports a menu open, the model's state shows.
+    fn all_enabled(&self) -> bool {
+        self.backend.update_while_open() && !self.backend.tracking()
+    }
+
     /// Sync the backend with the kept menus, greyed by the gate.
     fn push(&mut self) {
-        if let Some(bar) = &self.bar {
-            let mut bar = self.gate.grey(&self.rules, bar);
+        let all_enabled = self.all_enabled();
+        if let Some(kept) = &self.bar {
+            let enabled;
+            let shown = if all_enabled {
+                let backend = &self.backend;
+                enabled = enable_app_items(kept, |it| backend.key_equivalent(it));
+                &enabled
+            } else {
+                kept
+            };
+            let mut bar = self.gate.grey(&self.rules, shown);
             if self.panel_keys {
                 for menu in &mut bar.to_mut().menus {
                     if menu.role == crate::MenuRole::Edit {
@@ -563,7 +613,21 @@ impl NativeMenu {
             self.backend.sync(&bar);
         }
         self.synced_gate = Some(self.gate);
+        self.synced_all_enabled = all_enabled;
     }
+}
+
+/// `bar` with every item [`crate::apply_state`] sets that has a key equivalent enabled: of all but the built-ins and
+/// the open documents, those `key_equivalent` accepts. An item without one can only be chosen from an open menu, which
+/// shows the model's state, so it keeps that state. The gate's greying applies after this.
+fn enable_app_items(bar: &MenuBar, key_equivalent: impl Fn(&Item) -> bool) -> MenuBar {
+    let mut out = bar.clone();
+    out.for_each_item_mut(|it| {
+        if Builtin::of(&it.command).is_none() && !bar.is_document(&it.command) && key_equivalent(it) {
+            it.enabled = true;
+        }
+    });
+    out
 }
 
 /// What a backend reports for an item chosen with `command`, `chord` (its shortcut) and

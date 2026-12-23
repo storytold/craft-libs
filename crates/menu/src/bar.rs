@@ -19,7 +19,8 @@ use craft_ui::menu::{MenuBar as Bar, MenuHelp, MenuTitle};
 use craft_ui::runtime::env::{Env, Label};
 use egui::{Rect, Ui};
 
-use crate::context::{Drawer, Rows};
+use crate::context::{Drawer, Rows, StateFn};
+use crate::keymap::ItemState;
 use crate::layout::{Target, node_commands};
 use crate::model::{Builtin, MenuBar, MenuRole};
 use crate::palette::entries_of;
@@ -98,6 +99,7 @@ pub struct MenuBarUi<'a> {
     icons: bool,
     compact: bool,
     custom: Option<Drawer<'a>>,
+    state: Option<StateFn<'a>>,
     open_menu: Option<usize>,
 }
 
@@ -119,7 +121,18 @@ struct BarProps<'a> {
     /// runs again in the next pass and the content keeps up with what the drawer reads.
     #[memo_props(covered_by = "bar", reason = "the drawer runs only inside an open submenu, which runs the view in every pass it is open")]
     custom: Option<Drawer<'a>>,
+    /// Asked only for the rows of an open menu, and `live` runs the view in every pass while one is open.
+    #[memo_props(covered_by = "live", reason = "the state is asked only while a menu is open, and `live` runs the view in every pass then")]
+    state: Option<StateFn<'a>>,
+    /// Set while the bar has a state function and a menu of it is open.
+    live: Option<EveryPass>,
 }
+
+/// Runs the bar's view in every pass while it is in the props: the app's state, which the bar asks as it draws an open
+/// menu's rows, has no revision to key on.
+#[derive(MemoProps)]
+#[memo_props(every_pass = "the item states come from the app's function, which has no revision")]
+struct EveryPass;
 
 impl<'a> MenuBarUi<'a> {
     /// The bar for `bar`, already laid out ([`crate::layout`]), on the shell's platform ([`Target::of_shell`]).
@@ -134,6 +147,7 @@ impl<'a> MenuBarUi<'a> {
             icons: true,
             compact: false,
             custom: None,
+            state: None,
             open_menu: None,
         }
     }
@@ -208,6 +222,22 @@ impl<'a> MenuBarUi<'a> {
         self
     }
 
+    /// Ask `state` for each item's enabled state, check mark and title as its row is drawn, for an app that keeps no
+    /// state in the model ([`crate::apply_state`]). They combine with the item as `apply_state` combines them
+    /// ([`crate::context::rows_with_state`]); the built-in items and the open documents are not asked.
+    ///
+    /// Only the rows of the open menu are asked, in every pass it is open, so they follow the app's state as it
+    /// changes; with no menu open `state` is never asked. The rows of a closed submenu are not asked either, so a
+    /// submenu row is greyed by the model alone: one whose rows `state` disables still opens and shows them greyed.
+    ///
+    /// A title replaces the label except on the items whose label the layout writes (About, Settings, Quit). What else
+    /// reads the model sees neither the titles nor the state: the Help menu's search lists the model's labels, and the
+    /// macOS layout gives ⌘, to the first item of a Settings submenu that the model enables.
+    pub fn state(mut self, state: &'a dyn Fn(&craft_keymap::CommandRef) -> ItemState) -> MenuBarUi<'a> {
+        self.state = Some(state);
+        self
+    }
+
     /// Opens the menu at `menu` (its position in [`MenuBar::menus`]) in this pass, closing any other: the app reopens a
     /// menu whose rows it changed, as Show All Menu Items does. Give it until the bar reports the menu open; for a menu
     /// folded into "…" the overflow menu opens, with the menu as its submenu.
@@ -234,6 +264,8 @@ impl<'a> MenuBarUi<'a> {
             icons: self.icons,
             compact: self.compact,
             custom: self.custom,
+            state: self.state,
+            live: self.state.filter(|_| is_open(ui.ctx())).map(|_| EveryPass),
             open_menu: self.open_menu,
         };
         MemoView::new("menu-bar", props, show_bar).show(ui).unwrap_or(MenuBarOutput {
@@ -251,7 +283,14 @@ impl<'a> MenuBarUi<'a> {
 fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
     let env = Env::of(ui);
     let cjk = crate::context::cjk(&env);
-    let rows = Rows::new(props.target).cjk(cjk).preferred(props.preferred).icons(props.icons).compact(props.compact).custom(props.custom);
+    let rows = Rows::new(props.target)
+        .cjk(cjk)
+        .preferred(props.preferred)
+        .icons(props.icons)
+        .compact(props.compact)
+        .custom(props.custom)
+        .state(props.state)
+        .documents(&props.bar.documents);
     let os = env.view().shell().os;
     // The text of every menu is worked out once for these inputs and kept: a pass that shows an open menu again writes none of it.
     let key = LabelKey {
