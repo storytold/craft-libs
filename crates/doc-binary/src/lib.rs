@@ -745,6 +745,22 @@ impl ParaBuild {
     }
 }
 
+impl ParaBuild {
+    /// Emit a bookmark boundary at the current position: its U+FFFC anchor with
+    /// default properties, then the boundary object.
+    fn push_mark(&mut self, obj: InlineObject) {
+        self.push('\u{FFFC}', CharProps::default());
+        self.objects.push(obj);
+    }
+
+    /// Emit an inline object at the current position: its U+FFFC anchor, carrying
+    /// the object's own anchor properties, then the object itself.
+    fn push_object(&mut self, obj: InlineObject, props: CharProps) {
+        self.push('\u{FFFC}', props);
+        self.objects.push(obj);
+    }
+}
+
 /// One story walk's bookmark boundaries: only those in its own range, since the CPs are in the
 /// whole document's CP space and those before the range belong to earlier stories.
 struct MarkWalk<'a> {
@@ -768,7 +784,12 @@ impl<'a> MarkWalk<'a> {
     ///
     /// A start is charged for itself and its end together, so a start emitted always has its
     /// end paid for; a start the budget refuses is not opened, and its end is then left out too.
-    fn emit_through(&mut self, cp: u32, pb: &mut ParaBuild) {
+    ///
+    /// With an open field result the boundaries are buffered with it instead of
+    /// going into `pb` ([`FieldResult::push_mark`]): the result's content is only
+    /// emitted when the field ends or crosses a paragraph mark, and a boundary
+    /// emitted into `pb` here would land ahead of the content it belongs inside.
+    fn emit_through(&mut self, cp: u32, pb: &mut ParaBuild, mut result: Option<&mut FieldResult>) {
         while let Some((_, m)) = self.marks.next_if(|(mcp, _)| *mcp <= cp) {
             let obj = match m {
                 notes::Mark::Start(name) => {
@@ -787,8 +808,10 @@ impl<'a> MarkWalk<'a> {
                     _ => continue,
                 },
             };
-            pb.push('\u{FFFC}', CharProps::default());
-            pb.objects.push(obj);
+            match &mut result {
+                Some(r) => r.push_mark(obj),
+                None => pb.push_mark(obj),
+            }
         }
     }
 
@@ -839,7 +862,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     let mut field: Option<FieldBuild> = None;
     let mut fmt = FmtState::default();
     while cp < cp_end {
-        marks.emit_through(cp, &mut pb);
+        marks.emit_through(cp, &mut pb, field.as_mut().and_then(|f| f.sep.as_mut()));
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
             Ok(found) => found,
             Err(next) => {
@@ -889,6 +912,24 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
                 pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                // A field result that crosses this mark keeps its text buffered until
+                // the field ends, but its objects belong to this paragraph (before the
+                // result buffered objects, they were emitted here): flush them now and
+                // remember their anchors, so `finish_field` skips the anchors it no
+                // longer owns. A bookmark boundary at or before a flushed object's
+                // anchor belongs to this paragraph too — one at the anchor's end
+                // closes over that object — so flush those boundaries alongside
+                // their object; later boundaries stay buffered with the text.
+                // A HYPERLINK result is the exception: its text becomes this
+                // paragraph's own linked runs, so the whole buffered prefix — text,
+                // boundaries, and objects in encounter order — is emitted here and
+                // the field stays open for later paragraphs. Flushing only the
+                // objects would strand a boundary pair whose text stayed buffered:
+                // a bookmark covering only `a` beside a flushed picture would
+                // collapse to an empty pair before the picture.
+                if let Some(f) = field.as_mut() {
+                    flush_field_at_paragraph_mark(&mut pb, f, ctx.work);
+                }
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
                     para: Paragraph {
@@ -947,8 +988,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
                         let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
-                        pb.push('\u{FFFC}', props);
-                        pb.objects.push(InlineObject::Image {
+                        let obj = InlineObject::Image {
                             media: p.key.clone(),
                             w: p.w,
                             h: p.h,
@@ -957,7 +997,11 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                             crop: p.crop,
                             fx: Default::default(),
                             ole: None,
-                        });
+                        };
+                        match field.as_mut().and_then(|f| f.sep.as_mut()) {
+                            Some(result) => result.push_object(obj, props),
+                            None => pb.push_object(obj, props),
+                        }
                     }
                     None => pics.dropped(cp),
                 }
@@ -971,16 +1015,24 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     if !ctx.work.charge(object_cost(obj), Cost::FloatingObject) {
                         continue;
                     }
-                    pb.push('\u{FFFC}', anchor_props(ctx, cp));
-                    pb.objects.push(obj.clone());
+                    let props = anchor_props(ctx, cp);
+                    let obj = obj.clone();
+                    match field.as_mut().and_then(|f| f.sep.as_mut()) {
+                        Some(result) => result.push_object(obj, props),
+                        None => pb.push_object(obj, props),
+                    }
                 }
             }
             '\u{2}' => {
                 // Footnote or endnote reference; custom symbols share the same character.
                 let at = ctx.notes.partition_point(|(c, _, _)| *c < cp);
                 if let Some((_, kind, id)) = ctx.notes.get(at).filter(|(c, _, _)| *c == cp) {
-                    pb.push('\u{FFFC}', anchor_props(ctx, cp));
-                    pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() });
+                    let props = anchor_props(ctx, cp);
+                    let obj = InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() };
+                    match field.as_mut().and_then(|f| f.sep.as_mut()) {
+                        Some(result) => result.push_object(obj, props),
+                        None => pb.push_object(obj, props),
+                    }
                 }
             }
             '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), &mut fmt),
@@ -995,6 +1047,14 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             c => push_formatted(&mut pb, cp, c, ctx, field.as_mut(), &mut fmt),
         }
         cp = cp.saturating_add(units);
+    }
+    // A field left open when the walk stops keeps its text (it is only ever
+    // emitted whole, at its end character), but its buffered boundaries and
+    // objects are emitted here, as the walk's other content is.
+    if let Some(f) = field
+        && let Some(result) = f.sep
+    {
+        flush_rest(&mut pb, result.marks, result.objects);
     }
     marks.close_open(&mut pb, &mut out);
     if !pb.text.is_empty() {
@@ -1018,14 +1078,26 @@ struct FieldBuild {
     anchor: CharProps,
 }
 
-/// A field's cached result: its text and, as runs, the formatting of that text. A run is added
-/// only when the formatting changes, so a result of millions of equally formatted characters
-/// costs one `CharProps`, not one per character (365 bytes each).
+/// A field's cached result: its text, the formatting of that text as runs, any bookmark
+/// boundaries that fell inside the result, and any inline objects anchored inside it (both
+/// by byte offset in `text`). A run is added only when the formatting changes, so a result
+/// of millions of equally formatted characters costs one `CharProps`, not one per character
+/// (365 bytes each).
 #[derive(Default)]
 struct FieldResult {
     text: String,
     /// (byte length in `text`, formatting) in order; adjacent runs differ.
     runs: Vec<(usize, CharProps)>,
+    /// Bookmark boundaries recorded during the result: (byte offset in `text`, object), in order.
+    marks: Vec<(usize, InlineObject)>,
+    /// Inline objects anchored during the result (pictures, drawn objects, note
+    /// references): (byte offset of the anchor in `text`, the anchor's properties, object),
+    /// in encounter order.
+    objects: Vec<(usize, CharProps, InlineObject)>,
+    /// Byte offsets of anchors whose objects were already emitted into an earlier
+    /// paragraph (the result crossed a paragraph mark before the field ended);
+    /// `finish_field` skips these anchors instead of emitting an object for them.
+    early: Vec<usize>,
 }
 
 impl FieldResult {
@@ -1037,6 +1109,242 @@ impl FieldResult {
         }
         self.text.push(c);
     }
+
+    /// Buffer a bookmark boundary at the current end of the result text, to be
+    /// emitted in text order when the result is.
+    fn push_mark(&mut self, obj: InlineObject) {
+        self.marks.push((self.text.len(), obj));
+    }
+
+    /// Buffer an inline object anchored in the result: the object is recorded at the
+    /// current offset and its U+FFFC anchor goes into `text` with the anchor's own
+    /// properties, so the result's emission can interleave it in encounter order
+    /// with the text and the boundaries.
+    fn push_object(&mut self, obj: InlineObject, props: CharProps) {
+        self.objects.push((self.text.len(), props.clone(), obj));
+        self.push('\u{FFFC}', props);
+    }
+}
+
+/// Emit what's left of a field result's buffered boundaries and objects into `pb`, in
+/// encounter order: by byte offset in the result, with a boundary before an object at the
+/// same offset (the walk records a CP's boundaries before its character).
+fn flush_rest(pb: &mut ParaBuild, marks: Vec<(usize, InlineObject)>, objects: Vec<(usize, CharProps, InlineObject)>) {
+    let mut marks = marks.into_iter().peekable();
+    let mut objects = objects.into_iter().peekable();
+    loop {
+        let take_mark = match (marks.peek(), objects.peek()) {
+            (Some((moff, _)), Some((ooff, _, _))) => moff <= ooff,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if take_mark {
+            if let Some((_, obj)) = marks.next() {
+                pb.push_mark(obj);
+            }
+        } else if let Some((_, props, obj)) = objects.next() {
+            pb.push_object(obj, props);
+        }
+    }
+}
+
+/// Flush an open field result's paragraph-local content at a paragraph mark:
+/// a HYPERLINK result emits its whole buffered prefix (text, boundaries, and
+/// objects in encounter order) and stays open; any other result flushes only
+/// its buffered objects, whose cached text must stay whole until the field ends.
+///
+/// The instruction is complete once the separator was seen, so a result that
+/// exists resolves its hyperlink target here exactly as it will when the
+/// field ends.
+fn flush_field_at_paragraph_mark(pb: &mut ParaBuild, field: &mut FieldBuild, work: &Work) {
+    let Some(result) = field.sep.as_mut() else { return };
+    match hyperlink_target(field.instr.trim()) {
+        Some(target) => {
+            let buffered = std::mem::take(result);
+            emit_hyperlink_result(pb, buffered, &target, work);
+        }
+        None => flush_early_objects(pb, result),
+    }
+}
+
+/// Flush a field result's buffered objects into `pb` at a paragraph mark, before the
+/// paragraph is committed: the objects belong to the paragraph they were anchored in,
+/// not the one where the field ends. Their anchor offsets are recorded in
+/// `result.early`, so `finish_field` skips the anchors it no longer owns. A bookmark
+/// boundary at or before an object's anchor goes with it (one at the anchor's end
+/// closes over that object); later boundaries stay buffered with the result text.
+fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
+    // Nothing to flush: the classification below would only rescan the
+    // cached text to decide boundaries that, with no object to carry them,
+    // all stay buffered anyway.
+    if result.objects.is_empty() {
+        return;
+    }
+    let cover = marks_cover_cached_text(result);
+    let objects = std::mem::take(&mut result.objects);
+    let marks = std::mem::take(&mut result.marks);
+    let mut rest = marks.into_iter().enumerate();
+    let mut pending = rest.next();
+    let mut held: Vec<(usize, InlineObject)> = Vec::new();
+    let take_up_to = |limit: usize,
+                      pb: &mut ParaBuild,
+                      held: &mut Vec<(usize, InlineObject)>,
+                      pending: &mut Option<(usize, (usize, InlineObject))>,
+                      rest: &mut std::iter::Enumerate<std::vec::IntoIter<(usize, InlineObject)>>| {
+        while pending.as_ref().is_some_and(|(_, (moff, _))| *moff <= limit) {
+            let Some((i, (moff, mobj))) = pending.take() else { break };
+            if cover[i] {
+                held.push((moff, mobj));
+            } else {
+                pb.push_mark(mobj);
+            }
+            *pending = rest.next();
+        }
+    };
+    for (off, props, obj) in objects {
+        result.early.push(off);
+        take_up_to(off, pb, &mut held, &mut pending, &mut rest);
+        pb.push_object(obj, props);
+        take_up_to(off + '\u{FFFC}'.len_utf8(), pb, &mut held, &mut pending, &mut rest);
+    }
+    result.marks = held;
+    result.marks.extend(pending.into_iter().chain(rest).map(|(_, m)| m));
+}
+
+/// Whether each of `result`'s buffered boundaries belongs to a bookmark pair
+/// that encloses a character of the cached result text (any character that is
+/// not an object's anchor): such a pair belongs to the field object the
+/// cached text becomes, so it stays buffered until `finish_field` even when
+/// an object inside the pair is flushed into an earlier paragraph. A pair
+/// over only an object does not enclose cached text and goes with the object.
+fn marks_cover_cached_text(result: &FieldResult) -> Vec<bool> {
+    let mut anchors: Vec<usize> = result.objects.iter().map(|(off, ..)| *off).collect();
+    anchors.extend_from_slice(&result.early);
+    anchors.sort_unstable();
+    let cached: Vec<usize> = result.text.char_indices().map(|(at, _)| at).filter(|at| anchors.binary_search(at).is_err()).collect();
+    let mut cover = vec![false; result.marks.len()];
+    let mut open: Vec<(String, usize, usize)> = Vec::new();
+    for (i, (off, obj)) in result.marks.iter().enumerate() {
+        match obj {
+            InlineObject::BookmarkStart { name } => open.push((name.clone(), i, *off)),
+            InlineObject::BookmarkEnd { name } => {
+                if let Some(pos) = open.iter().rposition(|(n, _, _)| n == name) {
+                    let (_, start_i, start_off) = open.remove(pos);
+                    // `cached` is sorted: the first offset at or after the
+                    // pair's start is the only candidate that can lie inside it.
+                    let first = cached.partition_point(|&at| at < start_off);
+                    if cached.get(first).is_some_and(|&at| at < *off) {
+                        // A pair over cached text stays with the field object
+                        // that text becomes — unless it also covers an object
+                        // being flushed into this paragraph: then its start
+                        // goes with that object (so the object stays inside
+                        // the bookmark) and only its end stays buffered.
+                        let covers_object = result.objects.iter().any(|(o, ..)| start_off <= *o && *o < *off);
+                        if !covers_object {
+                            cover[start_i] = true;
+                        }
+                        cover[i] = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    cover
+}
+
+/// Emit a hyperlink field's result into `pb`: the result text as linked runs,
+/// with its buffered bookmark boundaries and inline objects in encounter order.
+/// Called by `finish_field` with the whole result, and by the paragraph-mark
+/// flush with the buffered prefix of a result that crosses the mark (the field
+/// itself stays open for the text of later paragraphs).
+///
+/// The target is copied once per run segment of equally formatted result text,
+/// not per character, and each copy is charged to `work` ([`MAX_WORK`]); once
+/// that is spent the rest of the result is kept as plain text (#3708).
+fn emit_hyperlink_result(pb: &mut ParaBuild, result: FieldResult, target: &str, work: &Work) {
+    let cost = target.len() as u64;
+    let mut chars = result.text.chars();
+    let mut byte_pos = 0usize;
+    let mut marks = result.marks.into_iter().peekable();
+    let mut objects = result.objects.into_iter().peekable();
+    let mut early = result.early.into_iter().peekable();
+    for (len, props) in result.runs {
+        while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
+            if let Some((_, obj)) = marks.next() {
+                pb.push_mark(obj);
+            }
+        }
+        let run_end = byte_pos.saturating_add(len);
+        let has_mid = marks.peek().is_some_and(|&(off, _)| off < run_end)
+            || objects.peek().is_some_and(|&(off, ..)| off < run_end)
+            || early.peek().is_some_and(|&off| off < run_end);
+        let mut props = Some(props);
+        let mut left = len;
+        let mut need_push = true;
+        while left > 0 {
+            if has_mid {
+                while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
+                    if let Some((_, obj)) = marks.next() {
+                        pb.push_mark(obj);
+                        need_push = true;
+                    }
+                }
+                // An object anchored here is emitted with its own anchor properties,
+                // not the link's; its anchor character is skipped in the result text.
+                // The loop stops when this run's bytes are spent: an adjacent object
+                // belongs to its own run, whose formatting it must keep.
+                let mut consumed_object = false;
+                // At most one object per pass: the loop returns to the boundary
+                // check above before a second adjacent object is emitted, so a
+                // bookmark ending at the first object's end is not pulled past
+                // the second object with the same formatting.
+                if left > 0
+                    && let Some((_, oprops, obj)) = objects.next_if(|(off, ..)| *off == byte_pos)
+                {
+                    pb.push_object(obj, oprops);
+                    let clen = chars.next().map_or(3, |c| c.len_utf8());
+                    byte_pos += clen;
+                    left = left.saturating_sub(clen);
+                    need_push = true;
+                    consumed_object = true;
+                }
+                if left == 0 {
+                    break;
+                }
+                // After an object (or an anchor whose object an earlier paragraph
+                // already took), marks at the new byte_pos are re-checked before
+                // another character is consumed, so a boundary at the object's end
+                // is not emitted after the following text.
+                if consumed_object {
+                    continue;
+                }
+                if early.peek().is_some_and(|&off| off == byte_pos) {
+                    early.next();
+                    let clen = chars.next().map_or(3, |c| c.len_utf8());
+                    byte_pos += clen;
+                    left = left.saturating_sub(clen);
+                    continue;
+                }
+            }
+            let Some(c) = chars.next() else { break };
+            if need_push {
+                let mut linked = if has_mid { props.as_ref().cloned().unwrap_or_default() } else { props.take().unwrap_or_default() };
+                if work.charge(cost, Cost::LinkTarget) {
+                    linked.link = Some(target.to_string());
+                }
+                pb.push(c, linked);
+                need_push = false;
+            } else {
+                pb.extend(c);
+            }
+            let clen = c.len_utf8();
+            byte_pos += clen;
+            left = left.saturating_sub(clen);
+        }
+    }
+    flush_rest(pb, marks.collect(), objects.collect());
 }
 
 /// Bytes a clone of `obj` copies: the object itself plus a picture's alt text, a group with all
@@ -1059,37 +1367,49 @@ fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
     props
 }
 
-/// Emit a finished field: HYPERLINK keeps its result text as a linked run; every other
-/// field becomes one inline object with its cached result.
-///
-/// The target is copied once per run of equally formatted result text, not per character,
-/// and each copy is charged to `work` ([`MAX_WORK`]); once that is spent the rest of the
-/// result is kept as plain text (#3708).
+/// Emit a finished field: HYPERLINK keeps its result text as linked runs (with
+/// its buffered boundaries and objects interleaved, [`emit_hyperlink_result`]);
+/// every other field becomes one inline object with its cached result.
 fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     let instr = f.instr.trim().to_string();
     let result = f.sep.unwrap_or_default();
     if let Some(target) = hyperlink_target(&instr) {
-        let cost = target.len() as u64;
-        let mut chars = result.text.chars();
-        for (len, props) in result.runs {
-            let mut linked = props;
-            if work.charge(cost, Cost::LinkTarget) {
-                linked.link = Some(target.clone());
-            }
-            let mut left = len;
-            let Some(first) = chars.next() else { break };
-            pb.push(first, linked);
-            left = left.saturating_sub(first.len_utf8());
-            while left > 0 {
-                let Some(c) = chars.next() else { break };
-                pb.extend(c);
-                left = left.saturating_sub(c.len_utf8());
-            }
-        }
+        emit_hyperlink_result(pb, result, &target, work);
         return;
     }
+    let marks = result.marks;
+    let objects = result.objects;
+    // The cached result text omits the buffered objects' anchors: it is read as the
+    // field's plain text, and an object's U+FFFC is not part of it (a + picture + b
+    // caches "ab"). Only the recorded anchor offsets are dropped, so a genuine U+FFFC
+    // elsewhere in the text survives. Hyperlink results keep their anchors — the
+    // emission above indexes into their text by offset.
+    let mut anchor_offsets: Vec<usize> = objects.iter().map(|(off, ..)| *off).collect();
+    anchor_offsets.extend_from_slice(&result.early);
+    anchor_offsets.sort_unstable();
+    let mut cached = String::with_capacity(result.text.len());
+    for (at, c) in result.text.char_indices() {
+        if anchor_offsets.binary_search(&at).is_err() {
+            cached.push(c);
+        }
+    }
+    // Boundaries and objects that precede the first cached character precede
+    // the field anchor too, in encounter order: a bookmark over only a leading
+    // picture closes before the field object, not around it. The remaining
+    // boundaries and objects follow the anchor, so a bookmark that covers
+    // cached text (its end lies past the first cached character) wraps the
+    // field object. With no cached text at all, everything precedes the
+    // anchor, as every boundary and object precedes the (absent) first
+    // cached character.
+    let first_cached = result.text.char_indices().map(|(at, _)| at).find(|at| anchor_offsets.binary_search(at).is_err());
+    let bound = first_cached.unwrap_or(usize::MAX);
+    let (before_marks, rest_marks): (Vec<(usize, InlineObject)>, Vec<(usize, InlineObject)>) = marks.into_iter().partition(|(off, _)| *off <= bound);
+    let (before_objects, rest_objects): (Vec<(usize, CharProps, InlineObject)>, Vec<(usize, CharProps, InlineObject)>) =
+        objects.into_iter().partition(|(off, ..)| *off < bound);
+    flush_rest(pb, before_marks, before_objects);
     pb.push('\u{FFFC}', f.anchor);
-    pb.objects.push(InlineObject::Field { instr, result: result.text, locked: false, dirty: false, code: false, form: String::new() });
+    pb.objects.push(InlineObject::Field { instr, result: cached, locked: false, dirty: false, code: false, form: String::new() });
+    flush_rest(pb, rest_marks, rest_objects);
 }
 
 /// `sprmCPicLocation` from a CHPX grpprl: the fc of the picture in the Data stream.
