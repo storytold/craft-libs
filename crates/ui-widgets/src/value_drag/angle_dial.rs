@@ -11,6 +11,7 @@ use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::{EnvValue, UnitKind};
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
+use crate::value_drag::skin::{ControlSkin, DialFace, SkinCx, SkinState};
 use craft_behavior::NavShape;
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
@@ -259,6 +260,7 @@ pub struct AngleDialStyle {
 /// Shift while pointing snaps the direction to 45 degrees. Alt takes a fine step on an arrow key or a wheel notch.
 /// By default Shift takes a large step on either.
 #[derive(crate::contract::Component, crate::contract::Props)]
+#[component(content_painter)]
 pub struct AngleDial<'a> {
     #[common]
     common: Common,
@@ -408,11 +410,29 @@ impl<'a> AngleDial<'a> {
         self.snap(wrapped, if fine && self.increment() <= grid { grid / LARGE_STEPS } else { grid })
     }
 
-    /// Where `value` lies along the range, 0 at its start and 1 at its end: its place on a sweep.
+    /// Where `value` lies along the range, 0 at its start and 1 at its end: its place on a sweep, which
+    /// a reversed sweep counts from the other end. A range of one value is half way.
     fn share(&self, value: f64) -> f64 {
         let (min, max) = self.bounds();
-        let share = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.5 };
-        if self.reverse_sweep { 1.0 - share } else { share }
+        let span = max - min;
+        let share = if span.is_finite() {
+            if span > 0.0 { (value - min) / span } else { 0.5 }
+        } else {
+            // A range wider than f64 can hold: halved, which cannot overflow and loses nothing at this size.
+            (value / 2.0 - min / 2.0) / (max / 2.0 - min / 2.0)
+        };
+        let share = share.clamp(0.0, 1.0);
+        if self.reverse_sweep && self.sweep.is_some() { 1.0 - share } else { share }
+    }
+
+    /// The place on the sweep the lit arc starts from, when the dial lights one.
+    fn fill_start(&self) -> Option<f64> {
+        self.sweep?;
+        match self.fill {
+            DialFill::FromStart => Some(if self.reverse_sweep { 1.0 } else { 0.0 }),
+            DialFill::FromCentre => Some(0.5),
+            DialFill::None => None,
+        }
     }
 
     /// Paints a swept dial's track, its lit stretch from the fill's start to the value and its scale, on a face
@@ -423,20 +443,21 @@ impl<'a> AngleDial<'a> {
         if let Some(arc) = &style.arc {
             draw.stroke(&PaintShape::Path(sweep_path(center, track, sweep, 0.0, 1.0)), style.track_width, cx.resolve(arc));
         }
-        let from = match self.fill {
-            DialFill::FromStart => Some(if self.reverse_sweep { 1.0 } else { 0.0 }),
-            DialFill::FromCentre => Some(0.5),
-            DialFill::None => None,
-        };
-        if let (Some(from), Some(lit), Some(value)) = (from, &style.lit, cx.value()) {
+        if let (Some(from), Some(lit), Some(value)) = (self.fill_start(), &style.lit, cx.value()) {
             let to = self.share(self.display_value(*value));
             if to != from {
                 draw.stroke(&PaintShape::Path(sweep_path(center, track, sweep, from, to)), style.lit_width, cx.resolve(lit));
             }
         }
+        self.paint_scale(draw, cx, center, radius, sweep);
+    }
+
+    /// Paints a swept dial's scale round a face `radius` round `center`, under a skin too.
+    fn paint_scale(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, center: Pos2, radius: f32, sweep: f64) {
         if self.scale == 0 {
             return;
         }
+        let style = cx.style;
         // On the ring outside the face: the dots touch the dial's rect on their outer side.
         let at = radius + style.scale_ring - style.scale_dot;
         let last = f64::from(self.scale.saturating_sub(1).max(1));
@@ -444,6 +465,16 @@ impl<'a> AngleDial<'a> {
         for i in 0..self.scale {
             let dot = center + AngleOrientation::Clockwise.direction(sweep_angle(sweep, f64::from(i) / last)) * at;
             draw.fill(&PaintShape::Circle(dot, style.scale_dot), ink);
+        }
+    }
+
+    /// The needle's screen direction at `value`, as the dial shows it: along the sweep from 12 o'clock when the dial
+    /// has one, else at the angle in the dial's orientation.
+    fn direction(&self, value: f64) -> Vec2 {
+        let value = self.display_value(value);
+        match self.sweep {
+            Some(sweep) => AngleOrientation::Clockwise.direction(sweep_angle(sweep, self.share(value))),
+            None => self.orientation.direction(value),
         }
     }
 
@@ -837,11 +868,33 @@ impl Component for AngleDial<'_> {
         let style = cx.style;
         let draw = ui.draw();
         // The scale's ring lies outside the face, which the dial paints itself inside it.
-        let face = cx.rect.shrink(style.scale_ring);
-        let (center, radius) = (face.center(), face.width().min(face.height()) / 2.0);
+        let rect = cx.rect.shrink(style.scale_ring);
+        let (center, radius) = (rect.center(), rect.width().min(rect.height()) / 2.0);
+        if let Some(painter) = ControlSkin::in_paint(ui).filter(|painter| painter.dial()) {
+            let share = cx.value().map(|value| self.share(self.display_value(*value)) as f32);
+            let face = DialFace {
+                rect,
+                center,
+                radius,
+                direction: cx.value().map(|value| self.direction(*value)),
+                share,
+                fill_start: self.fill_start().map(|start| start as f32),
+                sweep: self.sweep.map(|sweep| sweep as f32),
+                state: SkinState {
+                    enabled: cx.resolved.enabled && !cx.resolved.read_only,
+                    hovered: cx.hover_pos(FACE).is_some(),
+                    held: SkinState::running(cx.gesture(), cx.in_wheel_run()),
+                },
+            };
+            painter.paint_dial(&SkinCx::new(ui.content_painter(cx), &ui.env.tokens), &face);
+            if let Some(sweep) = self.sweep {
+                self.paint_scale(&draw, cx, center, radius, sweep);
+            }
+            return;
+        }
         // Keep the smaller rack knobs legible without changing their pointer target.
         let inset = style.disc_inset.min(radius.max(0.0) / 4.0);
-        draw.surface_look(face.shrink(inset), &style.surface, cx.state());
+        draw.surface_look(rect.shrink(inset), &style.surface, cx.state());
         let disc = (radius - inset).max(0.0);
         if let Some(raised) = &style.raised_face {
             let lift = (disc * 0.12).min(style.disc_inset);
@@ -852,12 +905,7 @@ impl Component for AngleDial<'_> {
             self.paint_sweep(&draw, cx, center, radius, sweep);
         }
         if let Some(value) = cx.value() {
-            let direction = if let Some(sweep) = self.sweep {
-                AngleOrientation::Clockwise.direction(sweep_angle(sweep, self.share(self.display_value(*value))))
-            } else {
-                self.orientation.direction(self.display_value(*value))
-            };
-            let tip = center + direction * needle_radius;
+            let tip = center + self.direction(*value) * needle_radius;
             let start = center.lerp(tip, style.needle_start);
             draw.stroke(&PaintShape::Path(vec![start, tip]), style.needle_width, cx.resolve(&style.needle));
         }

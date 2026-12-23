@@ -4,9 +4,9 @@ use super::{Fader, PanKnob, ParamCell, ParamControl, ParamLayout};
 use craft_behavior::{ColumnWidth, PartKey};
 use craft_ui::contract::{LeastWidth, ShowContainer as _};
 use craft_ui::layout_components::Grid;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
-use craft_ui::value_drag::Slider;
+use craft_ui::value_drag::{ControlSkin, Slider};
 use egui::Ui;
 
 const MARKS: &[f64] = &[-96.0, -60.0, -30.0, -18.0, -12.0, -6.0, 0.0, 6.0, 15.0];
@@ -145,4 +145,30 @@ fn param_cell_grid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(PanKnob<'static>, covers = [], drive = Drive::Never)]
 fn pan_knob_left(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PanKnob::new("Pan", data.bind("pan", -75.0)).show(ui).edit.into()
+}
+
+/// The fader and the pan knob in a scope whose `ControlSkin` is the console skin, as a mixing console draws them; their
+/// marks, captions and value field are the controls' own.
+#[story(Fader<'static>, covers = [], drive = Drive::DragChild(Grip::new(Slider::THUMB).toward(egui::Vec2::Y)), group = "Skins", title = "Console")]
+fn fader_console(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlSkin::console());
+        },
+        |ui| fader_at(ui, data, 0.0),
+    )
+}
+
+/// The pan knob under the console skin: see [`fader_console`].
+#[story(PanKnob<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))), group = "Skins", title = "Console")]
+fn pan_knob_console(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlSkin::console());
+        },
+        |ui| PanKnob::new("Pan", data.bind("pan", -45.0)).show(ui).edit,
+    )
+    .into()
 }
