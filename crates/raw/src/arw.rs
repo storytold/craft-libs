@@ -649,8 +649,7 @@ fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
     let ifds = tiff.all_ifds();
     let area = |i: &&Ifd| i.u64(t::IMAGE_WIDTH).unwrap_or(0).saturating_mul(i.u64(t::IMAGE_LENGTH).unwrap_or(0));
     let raw = ifds.iter().copied().filter(|i| i.u16(t::PHOTOMETRIC) == Some(photometric::CFA) || i.contains(TONE_CURVE)).max_by_key(area);
-    let composite = |i: &&Ifd| matches!(i.u16(t::PHOTOMETRIC), Some(32892 | 34892)) && i.u16(t::SAMPLES_PER_PIXEL) == Some(4);
-    raw.or_else(|| ifds.iter().copied().filter(composite).max_by_key(area))
+    raw.or_else(|| ifds.iter().copied().filter(|i| crate::is_four_sample_composite(i)).max_by_key(area))
 }
 
 fn valid_arw2_curve(curve: &[u64]) -> bool {
@@ -1158,6 +1157,36 @@ mod tests {
             let result = decode(&file, mode, &Limits::default());
             assert!(matches!(&result, Err(RawError::Unsupported(m)) if m.contains("four-channel")), "{mode:?}: {:?}", result.err());
         }
+    }
+
+    #[test]
+    fn a_composite_without_a_tone_curve_is_recognised_behind_an_8_bit_preview() {
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        // IFD0 is the 8-bit preview and the composite a SubIFD, so neither IFD0's depth nor a curve marks the file
+        let file = |model: &str, photometric: u16, bits: u16| {
+            let mut raw = pixel_shift_composite(4, false);
+            raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric]));
+            raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![bits; 4]));
+            let mut preview = IfdBuilder::new();
+            preview.set(t::MAKE, Value::Ascii("SONY".into()));
+            preview.set(t::MODEL, Value::Ascii(model.into()));
+            preview.set(t::IMAGE_WIDTH, Value::Long(vec![1]));
+            preview.set(t::IMAGE_LENGTH, Value::Long(vec![1]));
+            preview.set(t::BITS_PER_SAMPLE, Value::Short(vec![8; 3]));
+            preview.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![3]));
+            preview.set(t::PHOTOMETRIC, Value::Short(vec![photometric::RGB]));
+            preview.set(t::COMPRESSION, Value::Short(vec![1]));
+            preview.set_image(ImageData::Strips { rows_per_strip: 1, strips: vec![vec![0; 3]] });
+            preview.add_sub_ifd(raw);
+            TiffWriter::default().write(&[preview]).unwrap()
+        };
+        let image = crate::decode(&file("ILCE-7RM3", 32892, 14)).unwrap();
+        assert_eq!((image.width, image.height, image.cpp), (4, 2, 3));
+        // recognised, and then only a measured model and size decodes
+        let refused = crate::decode(&file("ILCE-1M2", 34892, 14));
+        assert!(matches!(&refused, Err(RawError::Unsupported(m)) if m.contains("four-channel")), "{:?}", refused.err());
+        // four 16-bit samples are an ordinary exported TIFF, not a camera's composite
+        assert_ne!(crate::probe(&file("ILCE-1M2", 34892, 16)), Some(crate::RawFormat::Arw));
     }
 
     #[test]
