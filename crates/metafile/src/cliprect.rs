@@ -1,10 +1,11 @@
 //! Clipping drawn output to a convex device polygon (EMF+ clip rectangles, and clip paths and
-//! regions that are convex; others are reduced to their bounding rectangle). Shapes wholly inside
+//! regions that are convex; `plusclip.rs` keeps the others as clip paths). Shapes wholly inside
 //! pass unchanged; shapes crossing the edge are flattened and cut: fills with Sutherland–Hodgman
 //! per subpath, outlines with Cyrus–Beck per segment. Bitmaps are cropped (and masked outside a
 //! non-rectangular polygon) and text gets the polygon's bounding rectangle.
 
 use crate::LineStyle;
+use crate::budget;
 use crate::canvas::Raw;
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
@@ -58,7 +59,8 @@ pub(crate) fn pts_bbox(pts: &[P]) -> Option<[f64; 4]> {
     Some(rest.iter().fold([f.0, f.1, f.0, f.1], |v, p| [v[0].min(p.0), v[1].min(p.1), v[2].max(p.0), v[3].max(p.1)]))
 }
 
-fn cross(a: P, b: P, p: P) -> f64 {
+/// Positive when `p` is to one side of the line from `a` to `b`, negative when it is to the other.
+pub(crate) fn cross(a: P, b: P, p: P) -> f64 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
 }
 
@@ -95,7 +97,19 @@ pub(crate) fn convex(pts: &[P]) -> Option<Vec<P>> {
             out.push(v[i]);
         }
     }
-    (out.len() >= 3).then_some(out)
+    (out.len() >= 3 && !crosses_itself(&out)).then_some(out)
+}
+
+/// Whether a polygon that always turns the same way goes round more than once, as a five-pointed
+/// star drawn in one stroke does: its corners then turn by more than one full circle together.
+fn crosses_itself(pts: &[P]) -> bool {
+    let n = pts.len();
+    let turn = |i: usize| {
+        let (a, b, c) = (pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+        let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+        (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1)
+    };
+    (0..n).map(turn).sum::<f64>() > 1.5 * std::f64::consts::TAU
 }
 
 fn inside_poly(clip: &[P], p: P) -> bool {
@@ -116,6 +130,7 @@ pub(crate) fn clip_polygon_within(poly: &[P], clip: &[P], budget: &mut usize) ->
     for i in 0..clip.len() {
         // The work actually done: this edge visits the polygon as it now stands.
         if poly.len() > *budget {
+            *budget = 0;
             return None;
         }
         *budget -= poly.len();
@@ -156,7 +171,8 @@ fn bbox_inside(b: [f64; 4], clip: &[P]) -> bool {
 }
 
 /// Clips one drawn item to a convex device polygon; a shape that is both filled and stroked comes
-/// back as two items. An empty polygon clips everything away.
+/// back as two items. An empty polygon clips everything away. An item whose cutting the file's work
+/// budget does not cover goes, and leaves the budget empty.
 pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
     let Some(cb) = pts_bbox(clip).filter(|_| clip.len() >= 3) else { return Vec::new() };
     match raw {
@@ -170,21 +186,22 @@ pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
             }
             let subs = flatten(&ops);
             // One allowance for the fill and the stroke together; the item goes once it is spent.
-            let mut budget = MAX_CLIP_WORK;
-            let mut out = Vec::new();
-            if fill.is_some() {
-                let Some(f) = clip_fill(&subs, clip, &mut budget) else { return Vec::new() };
-                if !f.is_empty() {
-                    out.push(Raw::Path { ops: f, fill, stroke: None, line: LineStyle::default(), even_odd, region: region.clone() });
+            budget::within(MAX_CLIP_WORK, |left| {
+                let mut out = Vec::new();
+                if fill.is_some() {
+                    let Some(f) = clip_fill(&subs, clip, left) else { return Vec::new() };
+                    if !f.is_empty() {
+                        out.push(Raw::Path { ops: f, fill, stroke: None, line: LineStyle::default(), even_odd, region: region.clone() });
+                    }
                 }
-            }
-            if stroke.is_some() {
-                let Some(s) = clip_stroke(&subs, clip, &mut budget) else { return Vec::new() };
-                if !s.is_empty() {
-                    out.push(Raw::Path { ops: s, fill: None, stroke, line, even_odd, region });
+                if stroke.is_some() {
+                    let Some(s) = clip_stroke(&subs, clip, left) else { return Vec::new() };
+                    if !s.is_empty() {
+                        out.push(Raw::Path { ops: s, fill: None, stroke, line, even_odd, region });
+                    }
                 }
-            }
-            out
+                out
+            })
         }
         Raw::Pattern { ops, even_odd, tile, region } => {
             let Some(b) = ops_bbox(&ops) else { return Vec::new() };
@@ -195,7 +212,7 @@ pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
                 return Vec::new();
             }
             let subs = flatten(&ops);
-            let f = clip_fill(&subs, clip, &mut { MAX_CLIP_WORK }).unwrap_or_default();
+            let f = budget::within(MAX_CLIP_WORK, |left| clip_fill(&subs, clip, left)).unwrap_or_default();
             if f.is_empty() { Vec::new() } else { vec![Raw::Pattern { ops: f, even_odd, tile, region }] }
         }
         Raw::Bitmap { rect, xf, img, region } => {
@@ -324,6 +341,9 @@ fn segment(a: P, b: P, clip: &[P], budget: &mut usize) -> Option<Option<(P, P)>>
 /// Point-in-polygon tests (pixels times clip corners) spent masking one bitmap to a clip that is
 /// not a rectangle. A bitmap that would take more is left out.
 pub(crate) const MAX_MASK_WORK: usize = 5_000_000;
+/// Those tests charged as one step of the file's work, which leaves room for hundreds of pictures cut
+/// to a circle.
+const TESTS_PER_STEP: usize = 8;
 
 /// Crops a bitmap drawn into `rect` = `[x, y, w, h]` (device, positive extents) to the clip
 /// polygon's box; pixels outside a non-rectangular polygon turn transparent.
@@ -348,7 +368,8 @@ pub(crate) fn crop(rect: [f64; 4], img: Rgba, clip: &[P]) -> Option<([f64; 4], R
     }
     let mask = !is_rect(clip);
     let total_pixels = (x1 - x0).saturating_mul(y1 - y0);
-    if mask && total_pixels.saturating_mul(clip.len()) > MAX_MASK_WORK {
+    let tests = if mask { total_pixels.saturating_mul(clip.len()) } else { 0 };
+    if tests > MAX_MASK_WORK || !budget::spend_all(tests.div_ceil(TESTS_PER_STEP)) {
         return None;
     }
     let mut px = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);

@@ -828,7 +828,7 @@ impl Pict {
                 if let Some(img) = keep.then(|| pm.to_rgba(&data, w, h, self.fg, self.bg)).flatten() {
                     let px = img.px.as_chunks::<4>().0;
                     if px.windows(2).any(|w| w[0] != w[1]) {
-                        Some(Pat::Tile(Arc::new(RawTile { w: img.w, h: img.h, px: img.px, cell: 1.0 })))
+                        Some(Pat::Tile(Arc::new(RawTile::new(img.w, img.h, img.px, 1.0))))
                     } else if let Some(first) = px.first() {
                         Some(Pat::Rgb([first[0], first[1], first[2]]))
                     } else {
@@ -861,7 +861,7 @@ impl Pict {
                             px.extend([c[0], c[1], c[2], 255]);
                         }
                     }
-                    PaintChoice::Tile(Arc::new(RawTile { w: 8, h: 8, px, cell: 1.0 }))
+                    PaintChoice::Tile(Arc::new(RawTile::new(8, 8, px, 1.0)))
                 }
             }
         }
@@ -1457,10 +1457,11 @@ fn qt_image(d: &[u8]) -> Option<([u8; 4], Affine, Rect, &[u8])> {
 /// Read a QuickDraw picture.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
     crate::dib::set_decode_budget(crate::dib::MAX_DECODE_PIXELS);
+    crate::budget::start(crate::budget::MAX_WORK);
     parse_nested(bytes)
 }
 
-/// [`parse`] for a picture inside the metafile being parsed: it draws on the outer file's decode budget.
+/// [`parse`] for a picture inside the metafile being parsed: it draws on the outer file's decode and work budgets.
 pub(crate) fn parse_nested(bytes: &[u8]) -> Result<Picture, Error> {
     let h = find(bytes).ok_or(Error::NotPict)?;
     let mut q = Pict::new(h.frame);

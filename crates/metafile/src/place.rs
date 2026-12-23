@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use kurbo::{Affine, BezPath, Rect, Shape};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 
 use std::collections::HashMap;
 
@@ -134,7 +134,8 @@ impl Picture {
                     placed_clips
                         .entry(Arc::as_ptr(c))
                         .or_insert_with(|| {
-                            let path = tf * bez_path(&c.segs);
+                            let mut path = tf * bez_path(&c.segs);
+                            pull_in_boxes(&mut path, MAX_COORD - 1.0);
                             clip_elements = clip_elements.saturating_add(path.elements().len());
                             (clip_elements <= MAX_PLACED_ELEMENTS && in_range(path.bounding_box()))
                                 .then(|| Arc::new(PlacedClip { path, even_odd: c.even_odd }))
@@ -285,6 +286,34 @@ pub fn bez_path(segs: &[Seg]) -> BezPath {
         }
     }
     p
+}
+
+/// Moves the points of the subpaths made of horizontal and vertical lines to within ±`limit` (not
+/// negative). Such a subpath covers the same part of what is inside the limit. For clip paths: a
+/// clip to everything outside a shape has a rectangle around the whole drawing, however far that
+/// reaches.
+pub fn pull_in_boxes(path: &mut BezPath, limit: f64) {
+    let hold = |v: f64| v.max(-limit).min(limit);
+    let inside = |p: Point| Point::new(hold(p.x), hold(p.y));
+    let square = |a: Point, b: Point| a.x == b.x || a.y == b.y;
+    for sub in path.elements_mut().chunk_by_mut(|_, next| !matches!(next, PathEl::MoveTo(_))) {
+        let corners: Option<Vec<Point>> = sub
+            .iter()
+            .filter(|el| !matches!(el, PathEl::ClosePath))
+            .map(|el| match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) if p.is_finite() => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let Some(corners) = corners else { continue };
+        if corners.iter().zip(corners.iter().cycle().skip(1)).all(|(a, b)| square(*a, *b)) {
+            for el in sub {
+                if let PathEl::MoveTo(p) | PathEl::LineTo(p) = el {
+                    *p = inside(*p);
+                }
+            }
+        }
+    }
 }
 
 /// Whether a placed box is finite and within ±[`MAX_COORD`].

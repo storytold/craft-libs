@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use crate::bytes::Bytes;
-use crate::canvas::{BS_HATCHED, BS_NULL, Brush, Canvas, LogFont, MAX_DASH_ENTRIES, Obj, PS_NULL, Pen, Xform, colorref};
-use crate::dib::{self, Blend};
+use crate::canvas::{BS_HATCHED, BS_NULL, Brush, Canvas, LogFont, MAX_DASH_ENTRIES, Mask, Obj, PS_NULL, Pen, Rops, Xform, colorref, corners};
+use crate::combine::MAX_REGION_RECTS;
+use crate::dib::{self, Blend, Rgba};
 use crate::geom::{self, ArcKind, P};
+use crate::place::MAX_BITMAP_SIDE;
 use crate::text::{ETO_GLYPH_INDEX, ETO_PDY, Font, MAX_CHARS, decode_bytes, decode_utf16};
-use crate::{Error, Frame, MAX_PATH_OPS};
+use crate::{Error, Frame, MAX_PATH_OPS, rop};
 
 /// ExtTextOut options: no rectangle in the record (EMR_SMALLTEXTOUT, EmrText), and 8-bit
 /// characters (EMR_SMALLTEXTOUT).
@@ -20,6 +22,9 @@ const EMF_SIGNATURE: u32 = 0x464D_4520;
 const HMM_TO_PT: f64 = 72.0 / 2540.0;
 /// SRCCOPY, the plain copy of a bitmap.
 const SRCCOPY: u32 = 0x00CC_0020;
+/// Most pixels of the image that stands for a MASKBLT without a source bitmap. A larger drawing
+/// gets a coarser image, in which the mask is read at fewer points.
+const MAX_MASK_PIXELS: f64 = 4_000_000.0;
 /// LogPenEx pen type bits; PS_COSMETIC pens are one device pixel wide.
 const PS_TYPE_MASK: u32 = 0x000F_0000;
 const PS_COSMETIC: u32 = 0;
@@ -146,6 +151,11 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
         83 | 84 => ext_text_out(cv, r, typ == 84),
         108 => small_text_out(cv, r),
         40 => r.u32(8).map(|i| cv.delete_object(i)),
+        26 => xy32(r, 8).map(|d| cv.offset_clip(d)),
+        28 => {
+            cv.set_meta_region();
+            Some(())
+        }
         29 => rect32(r, 8).map(|rect| cv.exclude_clip_rect(rect)),
         30 => rect32(r, 8).map(|rect| cv.intersect_clip_rect(rect)),
         75 => ext_select_clip(cv, r),
@@ -208,9 +218,12 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
             Some(())
         }
         76 | 77 => bitblt(cv, r, typ == 77),
+        78 => maskblt(cv, r),
+        79 => plgblt(cv, r),
         80 => set_dibits(cv, r),
         81 => stretch_dibits(cv, r),
         114 => alphablend(cv, r),
+        116 => transparentblt(cv, r),
         t if IGNORED.contains(&t) => Some(()),
         _ => {
             cv.skipped = cv.skipped.saturating_add(1);
@@ -226,7 +239,8 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
 const IGNORED: &[u32] = &[1, 13, 16, 21, 23, 48, 49, 50, 51, 52, 65, 70, 98, 99, 100, 101, 104, 109, 110, 111, 112, 113, 119, 120, 121, 122];
 
 /// EMR_EXTSELECTCLIPRGN: `cbRgnData` bytes of `RGNDATA` (rectangles in logical units) and a region
-/// mode. No region data selects the default clip.
+/// mode. No region data selects the default clip. A region of more than [`MAX_REGION_RECTS`]
+/// rectangles is not read: the clip stays as it was and is counted in `ignored_clips`.
 fn ext_select_clip(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let cb = r.u32(8)? as usize;
     let mode = r.u32(12)?;
@@ -242,7 +256,11 @@ fn ext_select_clip(cv: &mut Canvas, r: Bytes) -> Option<()> {
     if r.u32(header + 4)? != 1 {
         return Some(());
     }
-    let n = (r.u32(header + 8)? as usize).min(crate::clip::MAX_CLIP_RECTS);
+    let n = r.u32(header + 8)? as usize;
+    if n > MAX_REGION_RECTS {
+        cv.ignore_clip();
+        return Some(());
+    }
     let end = header.checked_add(cb)?;
     let mut rects = Vec::new();
     for i in 0..n {
@@ -462,7 +480,7 @@ fn bitblt(cv: &mut Canvas, r: Bytes, stretch: bool) -> Option<()> {
         return Some(());
     }
     let (sw, sh) = if stretch { (i32s(r, 100), i32s(r, 104)) } else { (dst[2], dst[3]) };
-    let src = [i32s(r, 44), i32s(r, 48), sw, sh];
+    let src = from_top(r, [i32s(r, 44), i32s(r, 48), sw, sh], (84, 92));
     blit(cv, r, dst, src, (84, 92), Blend::Rop(rop))
 }
 
@@ -472,8 +490,76 @@ fn alphablend(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let dst = [i32s(r, 24), i32s(r, 28), i32s(r, 32), i32s(r, 36)];
     let constant = *r.0.get(42)?;
     let per_pixel = (*r.0.get(43)? & 0x01) != 0;
-    let src = [i32s(r, 44), i32s(r, 48), i32s(r, 100), i32s(r, 104)];
+    let src = from_top(r, [i32s(r, 44), i32s(r, 48), i32s(r, 100), i32s(r, 104)], (84, 92));
     blit(cv, r, dst, src, (84, 92), Blend::Alpha { constant, per_pixel })
+}
+
+/// TRANSPARENTBLT: laid out like STRETCHBLT, with a COLORREF at 40. Source pixels of that color are
+/// left out.
+fn transparentblt(cv: &mut Canvas, r: Bytes) -> Option<()> {
+    let dst = [i32s(r, 24), i32s(r, 28), i32s(r, 32), i32s(r, 36)];
+    let [red, green, blue, _] = colorref(r.u32(40)?);
+    let src = from_top(r, [i32s(r, 44), i32s(r, 48), i32s(r, 100), i32s(r, 104)], (84, 92));
+    blit(cv, r, dst, src, (84, 92), Blend::Key([red, green, blue]))
+}
+
+/// MASKBLT (MS-EMF 2.3.1.3): dest at 24..40, two raster operations at 40, source x/y at 44, bmi at 84,
+/// bits at 92, then the mask: x/y at 100, bmi at 112, bits at 120. The operation in the low three
+/// bytes draws where the mask is set and the one in the high byte elsewhere. Without a mask the first
+/// draws everything.
+fn maskblt(cv: &mut Canvas, r: Bytes) -> Option<()> {
+    let dst = [i32s(r, 24), i32s(r, 28), i32s(r, 32), i32s(r, 36)];
+    let rops = r.u32(40)?;
+    let (fore, back) = (rop::table(rops), (rops >> 24) as u8);
+    let src = from_top(r, [i32s(r, 44), i32s(r, 48), dst[2].abs(), dst[3].abs()], (84, 92));
+    if fore == back || r.u32(124)? == 0 {
+        return blit(cv, r, dst, src, (84, 92), Blend::Rop(rops & 0x00FF_FFFF));
+    }
+    let size = [dst[2].abs(), dst[3].abs()];
+    if size.contains(&0.0) {
+        return None;
+    }
+    if cv.hidden() {
+        return Some(());
+    }
+    let img = read_mask(cv, r, (112, 120))?;
+    let (source, part) = if rop::uses_source(fore) || rop::uses_source(back) {
+        read_bitmap(cv, r, [0.0, 0.0, 1.0, 1.0], src, (84, 92), false)?
+    } else {
+        // Neither operation reads a source: white pixels stand in for one, one for each unit of the
+        // drawing up to the limit.
+        let side = f64::from(MAX_BITMAP_SIDE);
+        let size = size.map(|v| v.min(side));
+        let scale = (MAX_MASK_PIXELS / (size[0] * size[1])).sqrt().min(1.0);
+        let [w, h] = size.map(|v| (v * scale).max(1.0) as usize);
+        if !cv.work(w * h) {
+            cv.drop_image();
+            return None;
+        }
+        (Rgba { w, h, px: vec![255; w * h * 4] }, [0.0, 0.0, 1.0, 1.0])
+    };
+    let mask = Mask { img, org: [i32s(r, 100), i32s(r, 104)], size, part };
+    let at = corners([dst[0] + part[0] * dst[2], dst[1] + part[1] * dst[3], part[2] * dst[2], part[3] * dst[3]]);
+    cv.bitmap_rops(at, source, &Rops { fore, back, mask: Some(mask) });
+    Some(())
+}
+
+/// PLGBLT (MS-EMF 2.3.1.4): the points the source's top-left, top-right and bottom-left corners go to at
+/// 24..48, the source rectangle at 48..64, bmi at 96, bits at 104, then a mask as in MASKBLT: x/y at 112,
+/// bmi at 124, bits at 132. Source pixels are copied where the mask is set.
+fn plgblt(cv: &mut Canvas, r: Bytes) -> Option<()> {
+    let [a, b, c] = [xy32(r, 24)?, xy32(r, 32)?, xy32(r, 40)?];
+    let src = from_top(r, [i32s(r, 48), i32s(r, 52), i32s(r, 56), i32s(r, 60)], (96, 104));
+    let size = [src[2].abs(), src[3].abs()];
+    if size.contains(&0.0) {
+        return None;
+    }
+    let mask = if r.u32(136)? == 0 { None } else { Some(read_mask(cv, r, (124, 132))?) };
+    let (img, part) = read_bitmap(cv, r, [0.0, 0.0, 1.0, 1.0], src, (96, 104), false)?;
+    let at = corners(part).map(|(u, v)| (a.0 + (b.0 - a.0) * u + (c.0 - a.0) * v, a.1 + (b.1 - a.1) * u + (c.1 - a.1) * v));
+    let mask = mask.map(|img| Mask { img, org: [i32s(r, 112), i32s(r, 116)], size, part });
+    cv.bitmap_rops(at, img, &Rops { fore: rop::SRCCOPY, back: rop::NOP, mask });
+    Some(())
 }
 
 /// STRETCHDIBITS: dest x/y at 24, src x/y/w/h at 32..48, bmi offset/size at 48, bits at 56, rop at 68,
@@ -498,19 +584,41 @@ fn set_dibits(cv: &mut Canvas, r: Bytes) -> Option<()> {
     blit(cv, r, dst, src, (48, 56), Blend::Rop(SRCCOPY))
 }
 
-/// Decodes the bitmap at `at` = (offset of the bmi offset/length pair, offset of the bits pair), both
-/// inside the record, and stretches the source rectangle `src` into `dst`. Both are `[x, y, w, h]`; a
-/// non-positive source size means the whole bitmap. `blend` decides how it combines. A record with
-/// pixel bits whose bitmap cannot be read, or is past a limit, is counted as a dropped image. A raster
-/// operation that takes no source fills the destination instead (see [`Canvas::fill_rop`]), with or
-/// without bits.
+/// The source rectangle of a record that copies from a device context, as [`read_bitmap`] takes it.
+/// Such a record counts `y` from the top of the bitmap, also when the bitmap at `at` is stored from
+/// the bottom up.
+fn from_top(r: Bytes, src: [f64; 4], at: (usize, usize)) -> [f64; 4] {
+    let part = |o: usize| r.slice(r.u32(o)? as usize, r.u32(o + 4)? as usize).map(Bytes);
+    match part(at.0).and_then(|info| dib::header_size(info, part(at.1))) {
+        Some((_, h, true)) => [src[0], h as f64 - src[1] - src[3], src[2], src[3]],
+        _ => src,
+    }
+}
+
+/// Stretches the source rectangle `src` of the bitmap at `at` into `dst` (see [`read_bitmap`]). `blend`
+/// decides how it combines. A raster operation that takes no source fills the destination instead
+/// (see [`Canvas::fill_rop`]), with or without bits.
 fn blit(cv: &mut Canvas, r: Bytes, dst: [f64; 4], src: [f64; 4], at: (usize, usize), blend: Blend) -> Option<()> {
     if let Blend::Rop(rop) = blend
-        && !dib::uses_source(rop)
+        && Canvas::sourceless(rop)
     {
         cv.fill_rop(dst, rop);
         return Some(());
     }
+    let (mut img, dst) = read_bitmap(cv, r, dst, src, at, blend.per_pixel())?;
+    dib::prepare(&mut img, blend);
+    match blend {
+        Blend::Rop(rop) => cv.bitmap_rop(dst, img, rop),
+        Blend::Alpha { .. } | Blend::Key(_) => cv.bitmap(dst, img),
+    }
+    Some(())
+}
+
+/// Decodes the source rectangle `src` of the bitmap at `at` = (offset of the bmi offset/length pair,
+/// offset of the bits pair), both inside the record, with the part of `dst` that it fills. Both
+/// rectangles are `[x, y, w, h]`; a non-positive source size means the whole bitmap. A record with
+/// pixel bits whose bitmap cannot be read, or is past a limit, is counted as a dropped image.
+fn read_bitmap(cv: &mut Canvas, r: Bytes, dst: [f64; 4], src: [f64; 4], at: (usize, usize), keep_alpha: bool) -> Option<(Rgba, [f64; 4])> {
     let (bo, bl) = (r.u32(at.0)? as usize, r.u32(at.0 + 4)? as usize);
     let (po, pl) = (r.u32(at.1)? as usize, r.u32(at.1 + 4)? as usize);
     if pl == 0 {
@@ -518,17 +626,20 @@ fn blit(cv: &mut Canvas, r: Bytes, dst: [f64; 4], src: [f64; 4], at: (usize, usi
     }
     let src = src.map(|v| v as i64);
     let (info, bits) = (r.slice(bo, bl).map(Bytes), r.slice(po, pl).map(Bytes));
-    let decoded = info.zip(bits).and_then(|(info, pixels)| dib::decode_clip(info, pixels, blend.per_pixel(), src, dst));
-    let Some((mut img, dst)) = decoded else {
-        if !info.is_some_and(|i| dib::crop_misses(i, bits, src)) {
-            cv.drop_image();
-        }
-        return None;
-    };
-    dib::prepare(&mut img, blend);
-    match blend {
-        Blend::Rop(rop) => cv.bitmap_rop(dst, img, rop),
-        Blend::Alpha { .. } => cv.bitmap(dst, img),
+    let decoded = info.zip(bits).and_then(|(info, pixels)| dib::decode_clip(info, pixels, keep_alpha, src, dst));
+    if decoded.is_none() && !info.is_some_and(|i| dib::crop_misses(i, bits, src)) {
+        cv.drop_image();
     }
-    Some(())
+    decoded
+}
+
+/// Decodes the one-bit mask at `at` (offsets as in [`read_bitmap`]). A bitmap whose mask cannot be read
+/// is not drawn, and is counted as a dropped image.
+fn read_mask(cv: &mut Canvas, r: Bytes, at: (usize, usize)) -> Option<Rgba> {
+    let part = |o: usize| r.slice(r.u32(o)? as usize, r.u32(o + 4)? as usize).map(Bytes);
+    let mask = part(at.0).zip(part(at.1)).and_then(|(info, bits)| dib::decode_mask(info, bits));
+    if mask.is_none() {
+        cv.drop_image();
+    }
+    mask
 }
