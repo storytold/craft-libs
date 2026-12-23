@@ -321,8 +321,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-draw: a drag with a path tool keeps the cursor of its press
 
-- `BezierOverlay` shows the cursor chosen at the press until the press ends. Pressing or releasing Alt or Ctrl/Cmd during
-  a drag no longer changes it, as the drag itself does not change; after the release it follows the keys again.
+- `BezierOverlay` shows the cursor chosen at a press on an anchor, a handle or a segment until the press ends. Pressing
+  or releasing Alt or Ctrl/Cmd during such a drag no longer changes it, as the drag itself does not change; after the
+  release it follows the keys again. The cursor of a press on the empty canvas or a marquee still follows the keys.
 
 ### craft-draw: Pulled String Mode disables the catch-up options
 

@@ -1319,7 +1319,9 @@ impl<'a> BezierOverlay<'a> {
             }
             if let Some(start) = tools::open_press(&press.phase) {
                 open = true;
-                if cx.press_slot::<PressCursor>().is_none() {
+                // The press's own `Down` writes the slot afresh, so a cursor left by an earlier press (one that ended on
+                // passes that returned before this ran) is never reused; later phases only fill an empty slot.
+                if matches!(press.phase, PressPhase::Down { .. }) || cx.press_slot::<PressCursor>().is_none() {
                     let hit = item.hit(paths, view, start.origin);
                     let tool = tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), press.mods);
                     let cursor = |precise| tools::hover_cursor(tool, hit, press.mods, precise, self.selection);
