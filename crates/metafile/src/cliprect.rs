@@ -242,7 +242,7 @@ pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
 }
 
 /// The points a Bézier from `p0` is flattened into, without `p0` itself.
-pub(crate) fn curve_points(p0: P, a: P, b: P, d: P) -> impl Iterator<Item = P> {
+fn curve_points(p0: P, a: P, b: P, d: P) -> impl Iterator<Item = P> {
     (1..=CURVE_STEPS).map(move |i| {
         let t = i as f64 / CURVE_STEPS as f64;
         let u = 1.0 - t;

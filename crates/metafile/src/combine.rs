@@ -11,15 +11,19 @@ use std::borrow::Cow;
 
 use crate::budget;
 use crate::canvas::RawClipPath;
-use crate::cliprect::{convex, cross, curve_points, ops_bbox, pts_bbox};
+use crate::cliprect::{convex, cross, ops_bbox};
 use crate::geom::{Op, P, encloses_area, rect};
 
 /// Rectangles read from one region (GDI's `RGNDATA`, a WMF region object).
 pub(crate) const MAX_REGION_RECTS: usize = 4096;
-/// Most pairs of sides compared to find out whether one figure touches itself.
+/// Steps spent at most to find out whether one figure touches itself: one for each pair of sides, and
+/// [`CURVE_PAIR_STEPS`] for a pair with a curve in it whose boxes meet.
 const MAX_TOUCH_STEPS: usize = 1 << 22;
-/// Most points one figure is flattened into to compare its sides, which bounds the memory that takes.
-const MAX_FLAT_POINTS: usize = 1 << 20;
+const CURVE_PAIR_STEPS: usize = 8;
+/// Most sides one figure is cut into to compare them, which bounds the memory that takes.
+const MAX_SIDES: usize = 1 << 19;
+/// Pieces a curve is cut into to compare it with the other sides.
+const CURVE_PIECES: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Combine {
@@ -116,84 +120,183 @@ fn apart(rects: &[[f64; 4]]) -> bool {
 
 /// Whether a path fills the same under both rules as far as can be told from its figures alone: no
 /// figure touches itself, and the boxes around them do not meet. False when there is no budget left
-/// to find out, and for a figure of more than [`MAX_FLAT_POINTS`].
+/// to find out, and for a figure of more than [`MAX_SIDES`]. Curves are compared by control points
+/// that enclose them, so nothing between two points of a curve is missed.
 fn fills_alike(ops: &[Op]) -> bool {
-    // Only one figure is held at a time, and of the ones before it the boxes.
-    let (mut pts, mut boxes) = (Vec::<P>::new(), Vec::new());
-    let mut clear = |pts: &[P]| {
-        if pts.len() < 2 {
-            return true;
-        }
-        boxes.extend(pts_bbox(pts));
-        convex(pts).is_some() || !touches_itself(pts)
+    // Only one figure is held at a time, and of the ones before it the boxes: its sides, and the
+    // points it is drawn by, curve control points included.
+    let (mut sides, mut pts, mut boxes) = (Vec::<Side>::new(), Vec::<P>::new(), Vec::new());
+    let mut clear = |sides: &mut Vec<Side>, pts: &[P]| {
+        let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return true };
+        add_line(sides, *last, *first);
+        boxes.extend(sides.iter().map(Side::bounds).reduce(join_boxes));
+        // A curve is inside the polygon of its control points, and convex when that is.
+        sides.is_empty() || convex(pts).is_some() || !touches_itself(sides)
     };
     for op in ops {
         match *op {
-            Op::M(_) | Op::Z if !clear(&pts) => return false,
+            Op::M(_) | Op::Z if !clear(&mut sides, &pts) => return false,
             Op::M(p) => {
+                sides.clear();
                 pts.clear();
                 pts.push(p);
             }
             // Drawing after a close starts from the first point of the figure.
-            Op::Z => pts.truncate(1),
-            Op::L(p) => pts.push(p),
+            Op::Z => {
+                sides.clear();
+                pts.truncate(1);
+            }
+            Op::L(p) => {
+                add_line(&mut sides, pts.last().copied().unwrap_or(p), p);
+                pts.push(p);
+            }
             Op::C(a, b, c) => {
                 if pts.is_empty() {
                     pts.push(a);
                 }
-                let from = pts.last().copied().unwrap_or(a);
-                pts.extend(curve_points(from, a, b, c));
+                add_curve(&mut sides, pts.last().copied().unwrap_or(a), a, b, c);
+                pts.extend([a, b, c]);
             }
         }
-        if pts.len() > MAX_FLAT_POINTS {
+        if sides.len().max(pts.len()) > MAX_SIDES {
             return false;
         }
     }
-    clear(&pts) && apart(&boxes)
+    clear(&mut sides, &pts) && apart(&boxes)
 }
 
-/// Whether two sides of a polygon that are not next to each other meet. True as well for a polygon
-/// with a point that is not finite, and when finding out takes more than [`MAX_TOUCH_STEPS`].
-fn touches_itself(pts: &[P]) -> bool {
-    let mut v: Vec<P> = pts.to_vec();
-    v.dedup();
-    while v.len() > 1 && v.first() == v.last() {
-        v.pop();
+/// One side of a figure: a line, or a piece of a curve. The piece is a curve of its own, inside the
+/// polygon of these four control points; a line has each of its ends twice.
+#[derive(Clone, Copy, PartialEq)]
+struct Side([P; 4]);
+
+impl Side {
+    fn is_line(&self) -> bool {
+        self.0[0] == self.0[1] && self.0[2] == self.0[3]
     }
-    let n = v.len();
-    if !v.iter().all(|p| p.0.is_finite() && p.1.is_finite()) {
+
+    fn bounds(&self) -> [f64; 4] {
+        let [a, b, c, d] = self.0.map(|p| [p.0, p.1, p.0, p.1]);
+        join_boxes(join_boxes(a, b), join_boxes(c, d))
+    }
+
+    /// Whether this side and another one can meet, as far as their control points tell. Exact for
+    /// two lines, their ends included.
+    fn meets(&self, other: &Side) -> bool {
+        // Two convex shapes are apart when a line along an edge of one has them on either side.
+        let split = |s: &Side| {
+            let edges: &[(usize, usize)] = if s.is_line() { &[(0, 3)] } else { &[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] };
+            edges.iter().any(|&(i, j)| {
+                let reach = |of: &Side| {
+                    let at = of.0.map(|p| cross(s.0[i], s.0[j], p));
+                    (at.into_iter().fold(f64::INFINITY, f64::min), at.into_iter().fold(f64::NEG_INFINITY, f64::max))
+                };
+                let (a, b) = (reach(self), reach(other));
+                a.1 < b.0 || b.1 < a.0
+            })
+        };
+        !split(self) && !split(other)
+    }
+
+    /// Whether this side can cross itself: its control points do not all lead one way.
+    fn turns_back(&self) -> bool {
+        let [a, b, c, d] = self.0;
+        !self.is_line() && !lead_one_way([from(a, b), from(b, c), from(c, d)])
+    }
+
+    /// Whether this side can meet the next one elsewhere than at the point they share. Two lines
+    /// only do that where one goes back over the other, which encloses nothing.
+    fn turns_back_into(&self, next: &Side) -> bool {
+        let ([a, b, c, at], [_, d, e, f]) = (self.0, next.0);
+        !(self.is_line() && next.is_line()) && !lead_one_way([from(a, at), from(b, at), from(c, at), from(at, d), from(at, e), from(at, f)])
+    }
+}
+
+fn from(a: P, b: P) -> P {
+    (b.0 - a.0, b.1 - a.1)
+}
+
+/// Whether some direction is ahead of every one of `ways`, those without a length left out.
+fn lead_one_way<const N: usize>(ways: [P; N]) -> bool {
+    let unit = ways.map(|w| {
+        let len = w.0.hypot(w.1);
+        if len > 0.0 { (w.0 / len, w.1 / len) } else { (0.0, 0.0) }
+    });
+    let ahead = |w: P| unit.iter().all(|u| *u == (0.0, 0.0) || u.0 * w.0 + u.1 * w.1 > 0.0);
+    // When one is, the direction halfway between the two outermost ones is.
+    (0..N).any(|i| (i..N).any(|j| ahead((unit[i].0 + unit[j].0, unit[i].1 + unit[j].1))))
+}
+
+fn join_boxes(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// Adds the line from `a` to `b`, unless it has no length.
+fn add_line(sides: &mut Vec<Side>, a: P, b: P) {
+    if a != b {
+        sides.push(Side([a, a, b, b]));
+    }
+}
+
+/// Adds the pieces of the curve from `p`.
+fn add_curve(sides: &mut Vec<Side>, p: P, a: P, b: P, c: P) {
+    const STEP: f64 = 1.0 / CURVE_PIECES as f64;
+    let mix = |k: [f64; 4]| (k[0] * p.0 + k[1] * a.0 + k[2] * b.0 + k[3] * c.0, k[0] * p.1 + k[1] * a.1 + k[2] * b.1 + k[3] * c.1);
+    // A point of the curve, and how far a control point of a piece is from it.
+    let at = |i: usize| {
+        let t = i as f64 * STEP;
+        let u = 1.0 - t;
+        let (d, e, f) = (from(p, a), from(a, b), from(b, c));
+        let way = |d: f64, e: f64, f: f64| (u * u * d + 2.0 * u * t * e + t * t * f) * STEP;
+        (mix([u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]), (way(d.0, e.0, f.0), way(d.1, e.1, f.1)))
+    };
+    let mut start = at(0);
+    for i in 1..=CURVE_PIECES {
+        let end = at(i);
+        let ((s, ds), (e, de)) = (start, end);
+        let side = Side([s, (s.0 + ds.0, s.1 + ds.1), (e.0 - de.0, e.1 - de.1), e]);
+        if side.0.iter().any(|q| *q != s) {
+            sides.push(side);
+        }
+        start = end;
+    }
+}
+
+/// Whether a closed figure can meet itself elsewhere than where one side goes on from another. True
+/// as well for a figure with a point that is not finite, and when finding out takes more than
+/// [`MAX_TOUCH_STEPS`].
+fn touches_itself(sides: &[Side]) -> bool {
+    let n = sides.len();
+    let next = |i: usize| (i + 1) % n;
+    if !sides.iter().flat_map(|s| s.0).all(|p| p.0.is_finite() && p.1.is_finite()) {
         return true;
     }
-    let next = |i: usize| (i + 1) % n;
-    let side = |i: usize| (v[i], v[next(i)]);
+    if (0..n).any(|i| sides[i].turns_back() || sides[i].turns_back_into(&sides[next(i)])) {
+        return true;
+    }
     // Along the longer side of the figure, a side can only meet the ones that start before it ends.
-    let wide = pts_bbox(&v).is_some_and(|b| b[2] - b[0] > b[3] - b[1]);
-    let along = |i: usize| if wide { v[i].0 } else { v[i].1 };
-    let start = |i: usize| along(i).min(along(next(i)));
-    let end = |i: usize| along(i).max(along(next(i)));
-    let mut sides: Vec<usize> = (0..n).collect();
-    sides.sort_by(|a, b| start(*a).total_cmp(&start(*b)));
+    let wide = sides.iter().map(Side::bounds).reduce(join_boxes).is_some_and(|b| b[2] - b[0] > b[3] - b[1]);
+    let axis = usize::from(!wide);
+    let start = |i: usize| sides[i].bounds()[axis];
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| start(*a).total_cmp(&start(*b)));
     budget::within(MAX_TOUCH_STEPS, |left| {
-        sides.iter().enumerate().any(|(k, &i)| {
-            sides[k + 1..].iter().take_while(|&&j| start(j) <= end(i)).any(|&j| {
-                if *left == 0 {
+        order.iter().enumerate().any(|(k, &i)| {
+            let a = sides[i].bounds();
+            order[k + 1..].iter().take_while(|&&j| start(j) <= a[axis + 2]).any(|&j| {
+                let b = sides[j].bounds();
+                let beside = a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
+                let compared = !beside && next(i) != j && next(j) != i;
+                let curved = compared && !(sides[i].is_line() && sides[j].is_line());
+                let Some(rest) = left.checked_sub(if curved { CURVE_PAIR_STEPS } else { 1 }) else {
+                    *left = 0;
                     return true;
-                }
-                *left -= 1;
-                next(i) != j && next(j) != i && meet(side(i), side(j))
+                };
+                *left = rest;
+                compared && sides[i].meets(&sides[j])
             })
         })
     })
-}
-
-/// Whether two lines meet, their ends included.
-fn meet((a, b): (P, P), (c, d): (P, P)) -> bool {
-    let spans = |a: f64, b: f64, c: f64, d: f64| a.min(b) <= c.max(d) && c.min(d) <= a.max(b);
-    let split = |a: P, b: P, c: P, d: P| {
-        let (p, q) = (cross(a, b, c), cross(a, b, d));
-        (p <= 0.0 || q <= 0.0) && (p >= 0.0 || q >= 0.0)
-    };
-    spans(a.0, b.0, c.0, d.0) && spans(a.1, b.1, c.1, d.1) && split(a, b, c, d) && split(c, d, a, b)
 }
 
 /// Pays for reading through a path (its curves are flattened into 16 steps), or None when the
@@ -615,14 +718,14 @@ mod tests {
     }
 
     #[test]
-    fn a_figure_of_too_many_points_is_not_flattened_to_compare_its_sides() {
+    fn a_figure_of_too_many_sides_is_not_compared() {
         budget::start(budget::MAX_WORK);
-        // A box whose lower side is made of curves, each flattened into 16 points.
+        // A box whose lower side is made of curves, each cut into 16 pieces.
         let long = |curves: usize, y: f64| -> Vec<Op> {
             let side = (0..curves).map(|i| i as f64).map(|x| Op::C((x + 0.25, y), (x + 0.75, y), (x + 1.0, y)));
             [Op::M((0.0, y))].into_iter().chain(side).chain([Op::L((curves as f64, y + 1.0)), Op::L((0.0, y + 1.0)), Op::Z]).collect()
         };
-        let most = MAX_FLAT_POINTS / 16 - 1;
+        let most = MAX_SIDES / CURVE_PIECES - 1;
         assert!(!fills_alike(&long(most + 1, 0.0)));
         // The limit is for each figure, not for all of them together.
         assert!(fills_alike(&[long(most, 0.0), long(most, 2.0)].concat()));
@@ -636,6 +739,86 @@ mod tests {
         // The rectangle is inside the first figure: under the even-odd rule it would be a hole.
         assert!(!fills_alike(&[big.as_slice(), &rect(4.0, 12.0, 8.0, 16.0)].concat()));
         assert!(fills_alike(&[big.as_slice(), &rect(40.0, 12.0, 48.0, 16.0)].concat()));
+    }
+
+    /// A curve whose highest point, near y = 6770, is above each of its sixteen steps.
+    const HILL: [Op; 2] = [Op::M((0.0, 0.0)), Op::C((0.0, 8000.0), (1000.0, 10000.0), (1000.0, 0.0))];
+
+    #[test]
+    fn a_figure_under_the_top_of_a_curve_is_not_taken_for_one_beside_it() {
+        budget::start(budget::MAX_WORK);
+        let hill = [&HILL[..], &[Op::Z]].concat();
+        // Drawn the same way round as the hill, so the non-zero rule fills both.
+        let inner = [Op::M((537.0, 6760.0)), Op::L((537.0, 6765.0)), Op::L((545.0, 6765.0)), Op::L((545.0, 6760.0)), Op::Z];
+        assert!(fills_alike(&hill) && fills_alike(&inner));
+        let both = [hill.as_slice(), &inner].concat();
+        assert!(!fills_alike(&both));
+        // The path itself under the even-odd rule would have a hole there.
+        let outside = RawClipPath::new(both.clone(), false).inverted();
+        assert_eq!(outside.is_some(), cfg!(feature = "clip-ops"));
+        assert!(outside.is_none_or(|s| s.ops != both));
+    }
+
+    #[test]
+    fn a_curve_that_meets_its_own_figure_between_two_steps_is_found() {
+        budget::start(budget::MAX_WORK);
+        // A figure that goes round the hill and back over it, through its top or above it.
+        let back = |y: f64| [&HILL[..], &[Op::L((2000.0, 0.0)), Op::L((2000.0, y)), Op::L((-1000.0, y)), Op::L((-1000.0, 0.0)), Op::Z]].concat();
+        assert!(fills_alike(&back(6800.0)) && !fills_alike(&back(6760.0)));
+        // Curves with a loop from `t` - 0.017 to `t` + 0.017: inside one of the sixteen steps, and
+        // over the end of one. With an `e` below 0 the curve has no loop.
+        let looped = |t: f64, e: f64| {
+            let at = |v: f64| {
+                let s = v - t;
+                (1.0e6 * (s * s * s / 3.0 - e * s), 1.0e6 * s * s)
+            };
+            let way = |v: f64| {
+                let s = v - t;
+                (1.0e6 * (s * s - e) / 3.0, 2.0e6 * s / 3.0)
+            };
+            let (p, a, b, c) = (at(0.0), way(0.0), way(1.0), at(1.0));
+            [Op::M(p), Op::C((p.0 + a.0, p.1 + a.1), (c.0 - b.0, c.1 - b.1), c), Op::Z]
+        };
+        for t in [0.5, 0.531_25] {
+            assert!(!fills_alike(&looped(t, 1.0e-4)), "a loop at {t}");
+            assert!(fills_alike(&looped(t, -1.0e-2)), "no loop at {t}");
+        }
+    }
+
+    #[test]
+    fn figures_with_curves_that_stay_clear_of_themselves_are_not_merged() {
+        budget::start(budget::MAX_WORK);
+        // Two sides that swing in and out, and one that is a straight line drawn as a curve.
+        let wave = [
+            Op::M((0.0, 0.0)),
+            Op::C((30.0, 20.0), (70.0, -20.0), (100.0, 0.0)),
+            Op::C((100.0, 10.0), (100.0, 40.0), (100.0, 50.0)),
+            Op::C((70.0, 30.0), (30.0, 70.0), (0.0, 50.0)),
+            Op::Z,
+        ];
+        let shapes = [
+            crate::geom::ellipse(0.0, 0.0, 30.0, 10.0),
+            crate::geom::round_rect(0.0, 0.0, 30.0, 10.0, 6.0, 4.0),
+            crate::geom::arc_shape(0.0, 0.0, 30.0, 10.0, (15.0, 0.0), (0.0, 5.0), crate::geom::ArcKind::Pie),
+            crate::geom::arc_shape(0.0, 0.0, 30.0, 10.0, (0.0, 5.0), (15.0, 0.0), crate::geom::ArcKind::Pie),
+            wave.to_vec(),
+        ];
+        for shape in shapes {
+            for turn in [0.0f64, 0.3, 1.1, 2.0] {
+                let (s, c) = turn.sin_cos();
+                let to = |p: P| (p.0 * c - p.1 * s, p.0 * s + p.1 * c);
+                let turned: Vec<Op> = shape
+                    .iter()
+                    .map(|op| match *op {
+                        Op::M(p) => Op::M(to(p)),
+                        Op::L(p) => Op::L(to(p)),
+                        Op::C(a, b, c) => Op::C(to(a), to(b), to(c)),
+                        Op::Z => Op::Z,
+                    })
+                    .collect();
+                assert!(fills_alike(&turned), "{shape:?} turned by {turn}");
+            }
+        }
     }
 
     #[cfg(feature = "clip-ops")]

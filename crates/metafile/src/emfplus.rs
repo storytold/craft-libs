@@ -1151,7 +1151,7 @@ impl Painter {
                     let tile = match shared {
                         Some(t) => t,
                         None => {
-                            if !cv.charge(tile.rgba.len()) {
+                            if !cv.work(tile.rgba.len() / BYTES_PER_STEP) || !cv.charge(tile.rgba.len()) {
                                 break;
                             }
                             let t = Arc::new(nested_tile(tile, m));
@@ -1916,7 +1916,22 @@ mod cost_tests {
             region: None,
             clips: Vec::new(),
         };
-        for (item, steps) in [(square(None, vec![path]), 40_000), (square(Some(column), Vec::new()), 200_000), (bitmap, 1600)] {
+        // A shape filled with a tile of 10,000 pixels.
+        let tile = Arc::new(Tile { width: 100, height: 100, rgba: vec![255; 40_000], cell: [1.0; 2], origin: [0.0; 2], sampled: false });
+        let pattern = || Item::Pattern {
+            segs: vec![Seg::Move(0.0, 0.0), Seg::Line(9.0, 0.0), Seg::Line(9.0, 9.0), Seg::Close],
+            even_odd: false,
+            tile: tile.clone(),
+            region: None,
+            clips: Vec::new(),
+        };
+        // Shapes that share the tile in one draw pay for one copy of it: room for one, and no more.
+        let pic = Picture { width: 10.0, height: 10.0, items: vec![pattern(); 10], ..Default::default() };
+        crate::budget::start(1300);
+        let mut cv = Canvas::new();
+        Painter { xf: IDENTITY, clip: Area::everything() }.picture(&mut cv, [0.0, 0.0, 10.0, 10.0], &pic);
+        assert_eq!((cv.items.len(), cv.full()), (10, false));
+        for (item, steps) in [(square(None, vec![path]), 40_000), (square(Some(column), Vec::new()), 200_000), (bitmap, 1600), (pattern(), 1600)] {
             let pic = Picture { width: 10.0, height: 10.0, items: vec![item], ..Default::default() };
             let draw = |cv: &mut Canvas, clip: Area| {
                 let painter = Painter { xf: IDENTITY, clip };

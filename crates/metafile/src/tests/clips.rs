@@ -181,15 +181,24 @@ fn wmf_regions_clip_and_move() {
     assert_eq!(p.skipped_records, 0);
     assert!(shown(&p, (65.0, 35.0)) && !shown(&p, (65.0, 45.0)) && !shown(&p, (5.0, 5.0)));
     // A region whose scans run past its record keeps its handle, and selecting it leaves the clip.
-    let mut short = ell.clone();
-    short.truncate(short.len() - 6);
-    let words = (short.len() / 2) as u32;
-    short[..4].copy_from_slice(&words.to_le_bytes());
-    let brush = wrec(0x02FC, &cat(vec![h16(0), h32(0x0000_00FF), h16(0)]));
-    let p = under(vec![short, brush, wrec(0x012C, &h16(0)), wrec(0x012D, &h16(1))]);
-    assert_eq!(p.ignored_clips, 1);
-    assert_eq!(path_segs(&p.items[1]).1, Some([255, 0, 0, 255]), "the brush has the handle after the region");
-    assert!(shown(&p, (50.0, 50.0)));
+    // So does one whose last scan ends without its second count, or with another number there.
+    let cut = |bytes: usize| {
+        let mut short = ell.clone();
+        short.truncate(short.len() - bytes);
+        let words = (short.len() / 2) as u32;
+        short[..4].copy_from_slice(&words.to_le_bytes());
+        short
+    };
+    let mut other = ell.clone();
+    let end = other.len() - 2;
+    other[end..].copy_from_slice(&4u16.to_le_bytes());
+    for (region, what) in [(cut(6), "no values"), (cut(2), "no second count"), (other, "two counts")] {
+        let brush = wrec(0x02FC, &cat(vec![h16(0), h32(0x0000_00FF), h16(0)]));
+        let p = under(vec![region, brush, wrec(0x012C, &h16(0)), wrec(0x012D, &h16(1))]);
+        assert_eq!(p.ignored_clips, 1, "{what}");
+        assert_eq!(path_segs(&p.items[1]).1, Some([255, 0, 0, 255]), "the brush has the handle after the region: {what}");
+        assert!(shown(&p, (50.0, 50.0)), "{what}");
+    }
     // With a brush in slot 0, handle 0 is no region and brings the default clip back. The brush's
     // handle elsewhere leaves the clip.
     let brush = wrec(0x02FC, &cat(vec![h16(0), h32(0x0000_00FF), h16(0)]));
