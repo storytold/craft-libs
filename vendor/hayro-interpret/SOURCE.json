@@ -182,7 +182,7 @@
       "path": "src/color.rs",
       "source_sha256": "799ce29bb5e59c8fc94db202873e48c2047dd35962e6f26efd215156c47158c1",
       "source_git_blob": "56bb04f24c04ba33ab6bf99c02a24735670959ad",
-      "sha256": "7a25cdf112bd5e7e54359fcefae627a6183476c017f1dd7060ae8fe0a908f543"
+      "sha256": "0bdb7eac561e34efd7e4c1de1b0747d12cc762a7e9c704b4f1947699d95261f5"
     },
     {
       "path": "src/context.rs",

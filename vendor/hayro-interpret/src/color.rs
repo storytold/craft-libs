@@ -3202,9 +3202,10 @@ pub enum SpotAlternate {
 }
 
 impl Color {
-    /// Craft patch (flatten): the opacity (`ca` or `CA`) the colour paints with.
+    /// Craft patch (flatten): the opacity (`ca` or `CA`) the colour paints with; 0 on a plate
+    /// whose ink it leaves as it is.
     pub fn opacity(&self) -> f32 {
-        self.opacity
+        self.alpha()
     }
 
     /// Craft patch (flatten): whether the colour was set in DeviceCMYK itself, where the
