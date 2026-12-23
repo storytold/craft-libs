@@ -569,8 +569,12 @@ impl DockPanels<usize> for HoldsAll {
     }
 }
 
-/// One group of panels 0 and 1 beside one of panel 2, or alone without `beside`, under a [`HoldsAll`] host.
-fn held_dock(beside: bool) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>, Rc<std::cell::Cell<bool>>) {
+/// The workspace a test's dock shows and edits.
+type SharedWorkspace = Rc<RefCell<Arc<Workspace<usize>>>>;
+
+/// One group of panels 0 and 1 beside one of panel 2, or alone without `beside`, under a [`HoldsAll`] host. The cell
+/// turns the hold on.
+fn held_dock(beside: bool) -> (Fixture, SharedWorkspace, Rc<std::cell::Cell<bool>>) {
     let group = Node::tabs(vec![0usize, 1], 0);
     let root = if beside { Node::split(Axis::X, SplitSize::Ratio(0.5), group, Node::tabs(vec![2], 0)) } else { group };
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
