@@ -221,8 +221,7 @@ impl EffectSpec {
     ///   contour; invert Invert. Defaults: Multiply, #000000, 50, 19, 11, 14, Linear, antiAlias
     ///   true, invert true.
     ///
-    /// Drop Shadow and Stroke have `max_instances` 10, as the reference dialog adds no eleventh
-    /// of either; the other kinds have none.
+    /// Drop Shadow, Stroke and Color Overlay have `max_instances` 10; the other kinds have none.
     ///
     /// The defaults name blend modes by Photoshop's English names (`"Multiply"`, `"Screen"`,
     /// `"Normal"`), as PhotoCraft's engine stores them; a host whose `BlendChoice` keys differ
@@ -516,8 +515,8 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        // The reference dialog adds at most ten Drop Shadows (photocraft#14891) and ten Strokes (photocraft#15004).
-        let max_instances = matches!(kind, EffectKind::DropShadow | EffectKind::Stroke).then_some(10);
+        // Limits: Drop Shadow (photocraft#14891), Stroke (photocraft#15004), Color Overlay (photocraft#29106).
+        let max_instances = matches!(kind, EffectKind::DropShadow | EffectKind::Stroke | EffectKind::ColorOverlay).then_some(10);
         EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, show_when: Vec::new(), max_instances }
     }
 
