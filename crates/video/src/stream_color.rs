@@ -303,7 +303,7 @@ mod obu {
     use craft_media::CodecParams;
 
     use crate::av1::decode::SequenceHeader;
-    use crate::av1::decode::bits::{BitReader, split_obu};
+    use crate::av1::decode::bits::{BitReader, Obu, next_obu};
     use crate::frame::ColorTags;
 
     /// What a decoder of a track holds that a picture's colour depends on.
@@ -370,8 +370,7 @@ mod obu {
         /// leaves out what follows.
         fn next_frame(&mut self, obus: &mut &[u8]) -> Option<Frame> {
             loop {
-                let (obu_type, payload, rest) = split_obu(obus).ok()?;
-                *obus = rest;
+                let Obu { obu_type, payload, .. } = next_obu(obus, None).ok()??;
                 match obu_type {
                     // OBU_SEQUENCE_HEADER
                     1 => self.header = Some(SequenceHeader::parse(payload).ok()?),

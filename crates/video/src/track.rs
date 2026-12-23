@@ -629,8 +629,7 @@ fn check_mpeg2_config(extradata: &[u8]) -> Result<(), VideoError> {
 /// hold only sequence headers and metadata.
 #[cfg(feature = "av1-decode")]
 pub(crate) fn av1c_config_obus(extradata: &[u8]) -> Result<&[u8], VideoError> {
-    const SEQUENCE_HEADER: u8 = 1;
-    const METADATA: u8 = 5;
+    use av1::decode::bits::{OBU_METADATA, OBU_SEQUENCE_HEADER, Obu, next_obu};
     if extradata.is_empty() {
         return Ok(&[]);
     }
@@ -640,12 +639,10 @@ pub(crate) fn av1c_config_obus(extradata: &[u8]) -> Result<&[u8], VideoError> {
         _ => return Err(VideoError::Malformed("AV1: configuration is not an av1C record (version 1)".into())),
     };
     let mut rest = obus;
-    while !rest.is_empty() {
-        let (obu_type, _, after) = av1::decode::bits::split_obu(rest)?;
-        if obu_type != SEQUENCE_HEADER && obu_type != METADATA {
+    while let Some(Obu { obu_type, .. }) = next_obu(&mut rest, None)? {
+        if obu_type != OBU_SEQUENCE_HEADER && obu_type != OBU_METADATA {
             return Err(VideoError::Malformed(format!("AV1: av1C holds OBU type {obu_type}, not a sequence header or metadata")));
         }
-        rest = after;
     }
     Ok(obus)
 }

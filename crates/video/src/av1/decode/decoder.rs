@@ -18,7 +18,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::av1::decode::bits::{BitReader, leb128};
+use crate::av1::decode::bits::{
+    BitReader, OBU_FRAME, OBU_FRAME_HEADER, OBU_REDUNDANT_FRAME_HEADER, OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER, OBU_TILE_GROUP, Obu, next_obu,
+};
 use crate::av1::decode::cdf::Cdfs;
 use crate::av1::decode::frame::{BandFrame, FrameBuf, PlaneRef};
 use crate::av1::decode::header::{
@@ -46,14 +48,6 @@ const MAX_FRAME_AREA: u64 = 35_651_584;
 fn frame_size_allowed(width: u32, height: u32) -> bool {
     width <= MAX_FRAME_WIDTH && height <= MAX_FRAME_HEIGHT && u64::from(width) * u64::from(height) <= MAX_FRAME_AREA
 }
-const OBU_SEQUENCE_HEADER_T: u32 = 1;
-const OBU_TEMPORAL_DELIMITER_T: u32 = 2;
-const OBU_FRAME_HEADER_T: u32 = 3;
-const OBU_TILE_GROUP_T: u32 = 4;
-const OBU_METADATA_T: u32 = 5;
-const OBU_FRAME_T: u32 = 6;
-const OBU_REDUNDANT_FRAME_HEADER_T: u32 = 7;
-const OBU_TILE_LIST_T: u32 = 8;
 
 /// The samples of a stored reference frame (FrameStore), after every in-loop filter: a whole
 /// buffer (decoding on one thread) or the bands published while decoding (with worker threads).
@@ -714,59 +708,21 @@ impl Decoder {
 
     fn parse_obus(&mut self, data: &[u8], out: &mut Vec<(Output, usize, u32)>) -> Result<()> {
         let mut tu = 0usize;
-        let mut pos = 0;
-        while pos < data.len() {
-            let h = data[pos];
-            if h & 0x80 != 0 {
-                return Err(Error::Invalid("obu_forbidden_bit"));
-            }
-            let obu_type = ((h >> 3) & 0xf) as u32;
-            let ext = h & 4 != 0;
-            let has_size = h & 2 != 0;
-            let mut p = pos + 1;
-            let (mut temporal_id, mut spatial_id) = (0, 0);
-            if ext {
-                let e = *data.get(p).ok_or(Error::Truncated)?;
-                temporal_id = (e >> 5) as u32;
-                spatial_id = ((e >> 3) & 3) as u32;
-                p += 1;
-            }
-            let size = if has_size {
-                let (v, n) = leb128(data.get(p..).ok_or(Error::Truncated)?)?;
-                p += n;
-                usize::try_from(v).map_err(|_| Error::Truncated)?
-            } else {
-                data.len().checked_sub(p).ok_or(Error::Truncated)?
-            };
-            let end = p.checked_add(size).filter(|&e| e <= data.len()).ok_or(Error::Truncated)?;
-            let payload = &data[p..end];
-            pos = end;
-            if obu_type != OBU_SEQUENCE_HEADER_T
-                && obu_type != OBU_TEMPORAL_DELIMITER_T
-                && ext
-                && let Some(seq) = &self.seq
-                && seq.op_idc != 0
-            {
-                let idc = seq.op_idc;
-                let in_t = (idc >> temporal_id) & 1;
-                let in_s = (idc >> (spatial_id + 8)) & 1;
-                if in_t == 0 || in_s == 0 {
-                    continue;
-                }
-            }
+        let mut rest = data;
+        while let Some(Obu { obu_type, temporal_id, spatial_id, payload }) = next_obu(&mut rest, self.seq.as_ref())? {
             match obu_type {
-                OBU_SEQUENCE_HEADER_T => {
+                OBU_SEQUENCE_HEADER => {
                     let s = SequenceHeader::parse(payload)?;
                     self.seq = Some(s);
                 }
-                OBU_TEMPORAL_DELIMITER_T => {
+                OBU_TEMPORAL_DELIMITER => {
                     self.seen_frame_header = false;
                     tu += 1;
                 }
-                OBU_FRAME_HEADER_T | OBU_REDUNDANT_FRAME_HEADER_T | OBU_FRAME_T => {
+                OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER | OBU_FRAME => {
                     if self.seen_frame_header {
                         // frame_header_copy(): identical to the active header
-                        if obu_type != OBU_FRAME_T {
+                        if obu_type != OBU_FRAME {
                             continue;
                         }
                     }
@@ -776,7 +732,7 @@ impl Decoder {
                         push_shown(out, &mut self.shown_bytes, self.shown_budget, (o, tu, spatial_id))?;
                         continue;
                     }
-                    if obu_type == OBU_FRAME_T {
+                    if obu_type == OBU_FRAME {
                         r.byte_align();
                         let rest = payload.get(r.byte_pos()..).ok_or(Error::Truncated)?;
                         if let Some(o) = self.tile_group(rest)? {
@@ -784,12 +740,12 @@ impl Decoder {
                         }
                     }
                 }
-                OBU_TILE_GROUP_T => {
+                OBU_TILE_GROUP => {
                     if let Some(o) = self.tile_group(payload)? {
                         push_shown(out, &mut self.shown_bytes, self.shown_budget, (o, tu, spatial_id))?;
                     }
                 }
-                OBU_METADATA_T | OBU_TILE_LIST_T => {}
+                // metadata, tile lists, padding and reserved types
                 _ => {}
             }
         }
