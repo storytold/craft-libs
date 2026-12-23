@@ -2,6 +2,10 @@
 
 use craft_font_catalog::{FaceInfo, Source, is_private_family};
 
+pub(crate) fn same_family_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// One family from one source: a family installed on the system and in the font store is two
 /// entries, since only the store's can be removed.
 #[derive(Clone, Debug)]
@@ -31,7 +35,7 @@ pub fn group(faces: &[FaceInfo]) -> Vec<InstalledFamily> {
     sorted.sort_by_cached_key(|f| (f.family.to_lowercase(), f.source == Source::Store));
     for face in sorted {
         match families.last_mut() {
-            Some(last) if last.source == face.source && last.name.eq_ignore_ascii_case(&face.family) => last.faces.push(face.clone()),
+            Some(last) if last.source == face.source && same_family_name(&last.name, &face.family) => last.faces.push(face.clone()),
             _ => families.push(InstalledFamily { name: face.family.clone(), source: face.source, faces: vec![face.clone()] }),
         }
     }

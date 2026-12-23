@@ -570,7 +570,8 @@ pub enum ScrollBarRest {
     /// pointer.
     #[default]
     Thin,
-    /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
+    /// The thumb at the bar's whole thickness on a tinted track in every state, in a colour that shows on the track at
+    /// rest: FilmCraft's.
     Solid,
 }
 

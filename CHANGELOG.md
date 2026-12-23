@@ -4,16 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui: five layouts that kept another size than they drew
+### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
-- An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
-  was measured without the gap, and the icons reached past its edges.
-- The number field of a stacked `SliderField` is as high as the other fields of a ribbon whose rows (`RibbonLook::row`) are
-  higher than a control. It was squeezed to a control's height, and the room kept for it stayed empty.
-- A `ToolRail` with a `ThemeScope` of its own, a dock's columns collapsed to icons and the shortcut dialog's category list
-  take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
-  counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
-  context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
+- Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
+  minimum at rest (3:1, and 4.5:1 in high contrast) on the bar's own track over a panel. In the built-in themes it shows
+  more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
+  chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
+  `Thin` see no change.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
@@ -46,6 +43,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui: five layouts that kept another size than they drew
+
+- An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
+  was measured without the gap, and the icons reached past its edges.
+- The number field of a stacked `SliderField` is as high as the other fields of a ribbon whose rows (`RibbonLook::row`) are
+  higher than a control. It was squeezed to a control's height, and the room kept for it stayed empty.
+- A `ToolRail` with a `ThemeScope` of its own, a dock's columns collapsed to icons and the shortcut dialog's category list
+  take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
+  counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
+  context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
+
 ### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
 
 - `DockConfig::flyout_float_button` (builder `flyout_float_button(on)`) shows the Float button in the header of an iconic
@@ -66,6 +74,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-ui, craft-platform: a text caret follows the system's blink setting
+
+- Text fields, the notes view and the canvas text editor blink their caret for the times the system gives, and keep it
+  shown where the user turned blinking off. They blinked every 0.53 s whatever the setting; that rate stays where the
+  system gives none.
+- With reduced motion the caret doesn't blink. `MotionMode::Reduced` plays `MotionKind::Blink` as `Playback::Solid`; it
+  was `Playback::Run`.
+- `Watcher::caret_blink()` and `SystemReader::caret_blink()` read the setting on Windows, macOS, GNOME, and other Linux
+  and BSD desktops with GTK settings files, off the UI thread. `CaretBlink` holds the two times;
+  `Animate::blink` applies them.
+- The main window rereads the desktop's title bar button layout each time it gains focus. The system reader is told
+  the app is active each time a window gains focus while no app window had it. Both used to happen only on the main
+  window's first focus gain.
+- For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
+  and `os_activation_count` and `SystemReader::activation_count` count the activations.
 
 ### craft-automation: the agent link reads and writes its files off the UI thread
 
@@ -176,6 +200,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   of thousands of fonts.
 - New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
   of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
+
+### craft-menu: a mixed item shows its dash in the macOS menu bar
+
+- An `ItemKind::Mixed` item shows AppKit's mixed mark, the dash, in the native macOS menu bar. It showed a plain check
+  mark. `craft_window::native_menu::Item::mixed` is the new state behind it.
 
 ### craft-ui-canvas: Fit on Screen shows an area outside the document
 
