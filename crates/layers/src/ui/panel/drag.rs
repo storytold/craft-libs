@@ -397,19 +397,25 @@ pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommand
     let places: Vec<usize> = siblings.iter().enumerate().filter(|(_, id)| selected.contains(id)).map(|(at, _)| at).collect();
     let (lowest, highest) = (*places.first()?, *places.last()?);
     let block = places.len();
-    let (target, position) = match command {
-        LayersPanelCommands::MoveUp if lowest > 0 => (siblings[lowest - 1].clone(), LayerPosition::Before),
-        LayersPanelCommands::MoveDown if highest + 1 < siblings.len() => (siblings[highest + 1].clone(), LayerPosition::After),
-        LayersPanelCommands::MoveToTop if !(lowest == 0 && highest + 1 == block) => (siblings[0].clone(), LayerPosition::Before),
+    let (at, position) = match command {
+        LayersPanelCommands::MoveUp if lowest > 0 => (lowest - 1, LayerPosition::Before),
+        LayersPanelCommands::MoveDown if highest + 1 < siblings.len() => (highest + 1, LayerPosition::After),
+        LayersPanelCommands::MoveToTop if !(lowest == 0 && highest + 1 == block) => (0, LayerPosition::Before),
         LayersPanelCommands::MoveToBottom if !(highest + 1 == siblings.len() && lowest + block == siblings.len()) => {
-            (siblings[siblings.len() - 1].clone(), LayerPosition::After)
+            (siblings.len() - 1, LayerPosition::After)
         }
         _ => return None,
     };
     let layers: Vec<T::Id> = places.iter().map(|&at| siblings[at].clone()).collect();
-    if layers.contains(&target) {
+    if layers.contains(&siblings[at]) {
         return None;
     }
+    // The one encoding of a place that a drag reports too ([`LayerMove`]).
+    let (target, position) = match (position, parent, siblings.get(at + 1)) {
+        (LayerPosition::Before, Some(group), _) if at == 0 => (group, LayerPosition::Into),
+        (LayerPosition::After, _, Some(next)) => (next.clone(), LayerPosition::Before),
+        _ => (siblings[at].clone(), position),
+    };
     let movement = LayerMove::new(layers, target, position, false);
     tree.accepts_layer_move(&movement).then(|| LayersEvent::Drop(EditEvent::set(Mixed::Mixed, LayerDrop::Layers(movement), label, None)))
 }

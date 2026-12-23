@@ -223,6 +223,31 @@ fn a_host_rule_applies_to_the_stacking_commands() {
         assert!(command.event(&tree, "Move").is_none(), "{command:?} would land below the Background");
     }
     assert!(LayersPanelCommands::MoveUp.event(&tree, "Move").is_some(), "a place above the Background is taken");
+
+    // A place the host names as a drag reports it is refused to a command that reaches it from the other side.
+    tree.selection.layers = vec![7];
+    assert!(LayersPanelCommands::MoveDown.event(&tree, "Move").is_some());
+    tree.refused_layer_move = Some((9, LayerPosition::Before));
+    assert!(LayersPanelCommands::MoveDown.event(&tree, "Move").is_none(), "right above the Background is refused");
+}
+
+/// A stacking command names a place as a drag there does: into a group at its first slot, else before the next
+/// sibling, else after the last one.
+#[trial]
+fn stacking_commands_name_a_place_as_a_drag_does() {
+    let mut tree = FakeLayers::sample();
+    let mut place = |layer: u32, command: LayersPanelCommands| {
+        tree.selection.layers = vec![layer];
+        match command.event(&tree, "Move") {
+            Some(LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. })) => Some((movement.target, movement.position)),
+            _ => None,
+        }
+    };
+    assert_eq!(place(3, LayersPanelCommands::MoveUp), Some((1, LayerPosition::Into)));
+    assert_eq!(place(3, LayersPanelCommands::MoveToTop), Some((1, LayerPosition::Into)));
+    assert_eq!(place(7, LayersPanelCommands::MoveDown), Some((9, LayerPosition::Before)));
+    assert_eq!(place(8, LayersPanelCommands::MoveDown), Some((9, LayerPosition::After)));
+    assert_eq!(place(8, LayersPanelCommands::MoveUp), Some((7, LayerPosition::Before)));
 }
 
 #[trial]
