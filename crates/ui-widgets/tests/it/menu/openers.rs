@@ -663,8 +663,11 @@ fn an_area_cut_by_its_scroll_view_opens_its_menu_only_where_it_shows() {
                 let (above, below) = (fixture.by_label("Above").expect("above"), fixture.by_label("Below").expect("below"));
                 let view = pos2(above.center().x, f32::midpoint(above.rect.max.y, below.rect.min.y));
                 if scrolled {
+                    let top = |fixture: &Fixture| fixture.by_label("Area").expect("the area").rect.min.y;
+                    let before = top(&fixture);
                     fixture.frame(vec![pointer::moved(view)]);
                     fixture.frame(vec![pointer::wheel(-150.0)]).settle();
+                    assert!(top(&fixture) < before - 50.0, "the view scrolled");
                 }
                 let at = match over {
                     "Above" => above.center(),
@@ -675,6 +678,7 @@ fn an_area_cut_by_its_scroll_view_opens_its_menu_only_where_it_shows() {
                 fixture.frame(vec![pointer::secondary(at, true)]);
                 let mut release = vec![pointer::secondary(at, false)];
                 if moves_on {
+                    // Not from the view onto Below: a component the pointer ends the pass over also asks for its menu.
                     release.push(pointer::moved(if over == "view" { below.center() + egui::vec2(0.0, 60.0) } else { view }));
                 }
                 fixture.frame(release);

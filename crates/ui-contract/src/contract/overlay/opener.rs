@@ -111,7 +111,7 @@ impl Opener {
         let (fired, opening, pressed, clicked) = pointer::with_pass_raw(&anchor.ctx, |pass| {
             let Some(frame) = pass.frame.as_ref() else { return (false, Opening::Plain, false, false) };
             let inside = frame.pos.is_some_and(|pos| over_visible(anchor, pos));
-            let released_at = last_secondary(frame).filter(|_| trigger == Trigger::Context || frame.release == Some(PointerButton::Secondary));
+            let released_at = if trigger == Trigger::Context { last_secondary(frame) } else { press_release(frame) };
             let pointer = released_at.and_then(|pos| context_release_at(anchor, pos));
             let by_pointer = pointer.is_some();
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
@@ -175,6 +175,12 @@ fn last_secondary(frame: &pointer::PointerFrame) -> Option<Pos2> {
     frame.releases.iter().rev().find(|release| release.button == PointerButton::Secondary).map(|release| release.pos)
 }
 
+/// Where the secondary release that toggles a press menu came up. A pointer that left in the same pass toggles nothing: a
+/// press cancelled under it (a palette window that closes) ends in a release and a leave.
+fn press_release(frame: &pointer::PointerFrame) -> Option<Pos2> {
+    last_secondary(frame).filter(|_| frame.release == Some(PointerButton::Secondary) && frame.pos.is_some())
+}
+
 /// Whether the screen position `pos` lies on the part of `anchor`'s rect that its clip shows. A scroll view cuts an opener
 /// taller than it, and what is shown past the view's edge is another component's. The interaction rect alone is too wide: a
 /// labelled control's covers its label, and a right-click there is a context request that hangs the menu from the control.
@@ -194,11 +200,10 @@ fn context_release_at(anchor: &Response, pos: Pos2) -> Option<Pos2> {
 pub(super) fn secondary_release_in(response: &Response) -> bool {
     pointer::with_pass_raw(&response.ctx, |pass| {
         pass.frame.as_ref().is_some_and(|frame| {
-            frame.release == Some(PointerButton::Secondary)
-                && last_secondary(frame).is_some_and(|pos| {
-                    areas::layer_at(&response.ctx, pos) == Some(response.layer_id)
-                        && response.interact_rect.contains(areas::layer_map(&response.ctx, response.layer_id).map_or(pos, |map| map.to_layer(pos)))
-                })
+            press_release(frame).is_some_and(|pos| {
+                areas::layer_at(&response.ctx, pos) == Some(response.layer_id)
+                    && response.interact_rect.contains(areas::layer_map(&response.ctx, response.layer_id).map_or(pos, |map| map.to_layer(pos)))
+            })
         })
     })
 }
