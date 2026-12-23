@@ -67,8 +67,9 @@ impl Buffer {
     /// as `cost` expects them, find their bits in the buffer. An IDR picture comes `to_idr` pictures after the next
     /// one in coding order, and `qscale` is the qscale of the P frames that go with a QP of the next picture.
     pub fn plan(&self, qps: RangeInclusive<f64>, cost: &Costs, to_idr: u64, qscale: impl Fn(f64) -> f64) -> f64 {
-        // input stops while the buffer is full, also between the pictures that are queued
-        let level = self.queued.iter().fold(self.vbv.max_bits() as f64, |l, bits| (l - bits + self.interval).min(self.size));
+        // input stops while the buffer is full, also between the pictures that are queued, and one that is expected to
+        // take more than there is gets no more than that
+        let level = self.queued.iter().fold(self.vbv.max_bits() as f64, |l, bits| ((l - bits).max(0.0) + self.interval).min(self.size));
         self.fit(level, self.ahead, qps, cost, to_idr, qscale)
     }
 
@@ -177,6 +178,9 @@ mod tests {
         // full again after the first; 300 kbit after the second, not 399
         let one = Costs { next: 480_000.0, inter: 0.0, intra: 0.0 };
         assert_eq!(plan(&b, one, 12), 6.0);
+        // the third would take more than there is, and is made to fit: 100 kbit by the next one
+        b.queue(900_000.0);
+        assert_eq!(plan(&b, Costs { next: 160_000.0, ..one }, 12), 6.0);
     }
 
     #[test]
