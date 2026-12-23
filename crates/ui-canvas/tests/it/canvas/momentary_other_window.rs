@@ -28,6 +28,12 @@ enum At {
     Floating,
 }
 
+impl At {
+    fn other(self) -> At {
+        if self == At::Main { At::Floating } else { At::Main }
+    }
+}
+
 const BOTH: [At; 2] = [At::Main, At::Floating];
 
 fn floating() -> ViewportId {
@@ -179,7 +185,7 @@ fn egui_mods(mods: Mods) -> Modifiers {
 fn space_pans_the_canvas_it_is_held_over_while_another_window_is_open() {
     for at in BOTH {
         let rig = Rig::new();
-        let other = if at == At::Main { At::Floating } else { At::Main };
+        let other = at.other();
         let (before, still) = (rig.view(at), rig.view(other));
         rig.hold(at, Modifiers::NONE);
         assert_eq!(rig.held(), Some(MomentaryCommands::Hand), "{at:?}: the other window's canvas leaves the hold alone");
@@ -250,4 +256,53 @@ fn a_hold_ends_with_the_focus_or_the_window_it_began_in() {
     rig.step(At::Main, vec![pointer::press(rig.view(At::Main).rect.center())]);
     assert_eq!(rig.held(), None, "the closed window's hold is over for the canvas that is left");
     assert_eq!(rig.strokes.get(), 1, "its next press goes to the selected tool");
+}
+
+/// The modifiers held in the other window change nothing about the tool a key holds in this one.
+#[trial]
+fn the_other_windows_modifiers_leave_the_held_tool_alone() {
+    for at in BOTH {
+        let rig = Rig::new();
+        rig.hold(at, egui_mods(Mods::CMD));
+        rig.modifiers(at.other(), egui_mods(Mods::ALT));
+        rig.step(at.other(), vec![pointer::moved(rig.view(at.other()).rect.center())]);
+        assert_eq!(rig.tool(at.other()), Some(MomentaryTool::ZoomIn), "{at:?}: Alt in the other window does not make it Zoom Out");
+        assert_eq!(rig.held(), Some(MomentaryCommands::ZoomIn), "{at:?}: the hold lasts");
+    }
+}
+
+/// A Zoom pressed and held still, and the glide after a flick of the Hand, move the canvas they began on and no other,
+/// although the canvases share the tools.
+#[trial]
+fn a_held_zoom_and_a_flick_move_only_the_canvas_they_began_on() {
+    for at in BOTH {
+        let rig = Rig::new();
+        rig.hold(at, egui_mods(Mods::CMD));
+        let (before, still) = (rig.view(at), rig.view(at.other()));
+        let from = before.rect.center();
+        rig.step(at, vec![pointer::press(from)]);
+        for step in 0..60 {
+            // Moves in the other window too, so its canvas runs every frame.
+            rig.step(at.other(), vec![pointer::moved(still.rect.center() + Vec2::splat((step % 2) as f32))]);
+        }
+        assert!(rig.view(at).zoom > before.zoom, "{at:?}: the held press zooms its canvas");
+        assert_eq!(rig.view(at.other()).zoom, still.zoom, "{at:?}: the other canvas keeps its zoom");
+
+        let rig = Rig::new();
+        rig.hold(at, Modifiers::NONE);
+        let still = rig.view(at.other());
+        let from = rig.view(at).rect.center();
+        rig.step(at, vec![pointer::press(from)]);
+        for step in 1..=6 {
+            rig.step(at, vec![pointer::moved(from + Vec2::new(15.0 * step as f32, 0.0))]);
+        }
+        rig.step(at, vec![pointer::release(from + Vec2::new(90.0, 0.0))]);
+        rig.step(at, vec![key_release(Key::Space, Modifiers::NONE)]);
+        let let_go = rig.view(at);
+        for step in 0..20 {
+            rig.step(at.other(), vec![pointer::moved(still.rect.center() + Vec2::splat((step % 2) as f32))]);
+        }
+        assert_ne!(rig.view(at).center, let_go.center, "{at:?}: the flicked canvas glides on");
+        assert_eq!(rig.view(at.other()).center, still.center, "{at:?}: the other canvas stays");
+    }
 }

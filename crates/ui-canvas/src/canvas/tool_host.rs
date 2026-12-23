@@ -898,7 +898,9 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 let keys = follow_held_keys(&ctx, pass.id, env.view().command_chain(), momentary, (&holds, &down), input.mods, in_gesture);
-                gesture_tool.unwrap_or_else(|| momentary.tool_holding(keys, navigates, input.mods, false))
+                // This window's modifiers say nothing about a key held in another one.
+                let mods = if momentary.held_elsewhere(viewport).is_some() { Mods::NONE } else { input.mods };
+                gesture_tool.unwrap_or_else(|| momentary.tool_holding(keys, navigates, mods, false))
             }
             None => {
                 fired_momentary(&ctx, pass.id, env.view().command_chain()).for_each(drop);
@@ -961,7 +963,9 @@ impl<'m> ToolHost<'m> {
             gesture_lines: None,
         };
         run.each_pass_lent();
-        run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
+        if run.advances() {
+            run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
+        }
         run.lend(hover_pointer(&input, pass.press), takes_primary);
         run.glide(pass);
         if disabled {
@@ -1639,6 +1643,13 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
+    /// Whether the tool of the moment may advance its drag or glide here. The canvases of an app share the momentary
+    /// set's tools, and only the canvas a tool was pressed on is its own.
+    fn advances(&self) -> bool {
+        let stand_in = self.state.gesture.map_or(self.lent, |active| active.stand_in);
+        stand_in.is_some() || self.momentary.is_none() || self.set.as_deref().is_none_or(|set| set.runs_on(self.canvas))
+    }
+
     /// The selected tool's pass while a momentary tool stands in for it.
     fn each_pass_lent(&mut self) {
         if self.momentary.is_some() {
@@ -1729,7 +1740,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
 
     /// Advances the glide of a momentary Hand that is not the tool of this pass.
     fn glide(&mut self, pass: &ToolPass) {
-        if self.momentary == Some(MomentaryTool::Hand) {
+        if self.momentary == Some(MomentaryTool::Hand) || !self.set.as_deref().is_none_or(|set| set.runs_on(self.canvas)) {
             return;
         }
         let before = self.space.map(|space| (space.view, space.target()));
@@ -1776,6 +1787,12 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.ending = Some(id);
         self.pending_drag = None;
         self.answered = true;
+        if who.is_none()
+            && self.momentary.is_some()
+            && let Some(set) = self.set.as_deref_mut()
+        {
+            set.note_press(self.canvas);
+        }
         self.mark_gesture_lines();
         let mut action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
         self.close_gesture_lines();

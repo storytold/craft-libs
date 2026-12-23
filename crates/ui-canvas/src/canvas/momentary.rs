@@ -133,6 +133,8 @@ pub struct Momentary {
     /// Where the current key hold began. A set shared by canvases in several windows follows the keys of that window
     /// only: the other windows never see them.
     held_place: Option<HoldPlace>,
+    /// The canvas of the last press one of the set's tools took: the only one that drag or its glide moves.
+    pressed_on: Option<Id>,
     /// The modifiers that last changed what the held key runs, with the momentary command it runs since.
     rebound: Option<(Mods, Option<MomentaryCommands>)>,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
@@ -154,6 +156,7 @@ impl Momentary {
             held_from_key: false,
             held_start: None,
             held_place: None,
+            pressed_on: None,
             rebound: None,
             latched: None,
             hand: HandTool::new(options).lent(),
@@ -247,6 +250,16 @@ impl Momentary {
         if self.key_held().is_some() && self.held_place.is_none() {
             self.held_place = Some(place());
         }
+    }
+
+    /// Notes that a tool of the set takes a press on `canvas`.
+    pub(crate) fn note_press(&mut self, canvas: Id) {
+        self.pressed_on = Some(canvas);
+    }
+
+    /// Whether the set's tools run their drag or glide on `canvas`: false once another canvas had the last press.
+    pub(crate) fn runs_on(&self, canvas: Id) -> bool {
+        self.pressed_on.is_none_or(|pressed| pressed == canvas)
     }
 
     /// Where the current key hold began, for a canvas in `viewport` when its key went down in another window.
