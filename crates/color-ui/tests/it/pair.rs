@@ -766,3 +766,46 @@ fn a_mixed_pair_well_shows_the_mark_it_is_given() {
         assert!(marks[0].distance(asked.center()) < 1.0, "{question:?}: the question mark is in the middle of its well");
     }
 }
+
+/// A press let go off its well, over the other well or outside the pair, reports that well as `released_away` and is no
+/// click; a click, and a press let go elsewhere on its own well, report no release away. A well that drags a payload
+/// reports its drop only.
+#[trial]
+fn a_press_released_off_its_well_reports_the_pressed_well() {
+    for drags in [false, true] {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let seen = log.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fore", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Back", Srgba::WHITE)];
+            let pair = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false);
+            let (clicked, away) = if drags {
+                let out = pair.drags([Some(1u8), Some(2)]).show(ui);
+                (out.clicked, out.released_away)
+            } else {
+                let out = pair.show(ui);
+                (out.clicked, out.released_away)
+            };
+            if clicked.is_some() || away.is_some() {
+                seen.borrow_mut().push((clicked, away));
+            }
+        });
+        fixture.room(vec2(200.0, 200.0)).settle();
+        let wells = fixture.by_role(Role::RADIO_BUTTON);
+        let (primary, secondary) = (wells[0].rect, wells[1].rect);
+        let outside = egui::pos2(190.0, 190.0);
+        let mut drag = |from: egui::Pos2, to: egui::Pos2| {
+            fixture.drag_at(from, to - from);
+            std::mem::take(&mut *log.borrow_mut())
+        };
+        let away = |well| if drags { vec![] } else { vec![(None, Some(well))] };
+        assert_eq!(drag(in_primary(primary), outside), away(Well::Primary));
+        assert_eq!(drag(in_secondary(secondary), outside), away(Well::Secondary));
+        assert_eq!(drag(in_primary(primary), in_secondary(secondary)), away(Well::Primary), "over the other well");
+        // The wells overlap: there the pointer is on the front one, whichever well's square it is in.
+        assert_eq!(drag(in_secondary(secondary), primary.intersect(secondary).center()), away(Well::Secondary), "under the front well");
+        assert_eq!(drag(primary.lerp_inside(vec2(0.1, 0.1)), primary.lerp_inside(vec2(0.9, 0.9))), vec![], "on its own well");
+        fixture.click_at(in_primary(primary));
+        fixture.settle();
+        assert_eq!(*log.borrow(), vec![(Some(Well::Primary), None)], "a click");
+    }
+}

@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a swatch pair reports a press let go away from its well
+
+- `SwatchPairOutput::released_away` is the well whose press ended over the other well or outside both. `clicked` is as
+  before: such a press is no click. A host that opens its picker for any press on a well reads both.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
