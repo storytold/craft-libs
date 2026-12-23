@@ -49,6 +49,11 @@ fn harness(mesh: WarpMesh) -> Harness {
 }
 
 fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuides>) -> Harness {
+    harness_of(mesh, rotation, flip, guides, false)
+}
+
+/// [`harness_in`], its points the keyboard's alone with `by_keyboard`.
+fn harness_of(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuides>, by_keyboard: bool) -> Harness {
     let id = Rc::new(Cell::new(Id::NULL));
     let mesh = Rc::new(RefCell::new(mesh));
     let view = Rc::new(Cell::new(None));
@@ -65,6 +70,9 @@ fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuid
         let canvas = Canvas::new("Document").view(shown_view).show(ui, |ui, body| {
             let mut held = mesh.borrow_mut();
             let mut grid = WarpGrid::new("Warp", Bind::bound(&mut *held), RECT);
+            if by_keyboard {
+                grid = grid.points_by_keyboard();
+            }
             if let Some(guides) = guides {
                 grid = grid.guides(guides);
             }
@@ -300,6 +308,54 @@ fn a_press_on_the_surface_pulls_it_at_its_parameters() {
     let off = h.screen(Point::new(40.0, 40.0));
     h.drag(off, off + shift(10.0, 0.0));
     assert_eq!(h.edit.get(), None);
+}
+
+/// How many anchors and handles of the mesh have a square or a round point drawn on them.
+fn points_drawn(h: &mut Harness) -> usize {
+    let mesh = h.mesh();
+    let points: Vec<Pos2> = (0..mesh.points.len())
+        .filter(|&index| mesh.anchor_of(index) == Some(index))
+        .flat_map(|anchor| std::iter::once(anchor).chain(mesh.handles(anchor).into_iter().map(|(index, _)| index)))
+        .map(|index| h.screen(mesh.points[index]))
+        .collect();
+    let shapes = h.fixture.frame_shapes();
+    let drawn = |at: Pos2| {
+        shapes.iter().any(|shape| match shape {
+            egui::Shape::Rect(square) => square.rect.width() < 20.0 && square.rect.center().distance(at) < 1.0,
+            egui::Shape::Circle(circle) => circle.center.distance(at) < 1.0,
+            _ => false,
+        })
+    };
+    points.into_iter().filter(|&at| drawn(at)).count()
+}
+
+/// A preset style's grid drew its four corners beside the bend handle, and the pointer took them (storytold/photocraft#29157).
+#[trial]
+fn points_by_keyboard_neither_show_nor_drag_under_the_pointer() {
+    for by_keyboard in [false, true] {
+        let before = WarpMesh::identity(RECT, 1, 1);
+        let mut h = harness_of(before.clone(), 0.0, false, None, by_keyboard);
+        assert_eq!(points_drawn(&mut h) == 0, by_keyboard, "at rest");
+        // Off the surface but within a corner's reach, so only the corner could take the press.
+        let at = h.screen(before.points[0]) - shift(3.0, 3.0);
+        h.fixture.frame(vec![pointer::moved(at)]);
+        h.fixture.frame(Vec::new());
+        assert_eq!(points_drawn(&mut h) == 0, by_keyboard, "under a hovering pointer");
+        h.drag(at, at - shift(20.0, 20.0));
+        assert_eq!(h.mesh() == before, by_keyboard, "a drag from the corner");
+    }
+}
+
+#[trial]
+fn points_by_keyboard_show_the_point_the_keyboard_is_on() {
+    let before = WarpMesh::identity(RECT, 1, 1);
+    let mut h = harness_of(before.clone(), 0.0, false, None, true);
+    h.fixture.key(Key::Tab, Modifiers::NONE);
+    h.fixture.frame(Vec::new());
+    assert_eq!(h.picked.get(), Some(0), "Tab reaches the first corner");
+    assert_eq!(points_drawn(&mut h), 3, "the corner and its two handles");
+    h.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[0].x > before.points[0].x, "and the arrows move it");
 }
 
 #[trial]
