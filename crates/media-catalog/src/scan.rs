@@ -68,6 +68,16 @@ impl Catalog {
         tx.commit()?;
         Ok(report)
     }
+
+    /// Forget which filesystem designated folder `root` was on, so the next scan takes the folder
+    /// as it is then. For a person who chose to use the ordinary directory a disconnected drive
+    /// left at its mountpoint. The last inventory stays until that scan, which replaces it. A
+    /// folder the catalog doesn't know is left alone.
+    pub fn forget_mount(&self, root: &Path) -> Result<()> {
+        let root: PathBuf = root.components().collect();
+        self.db.execute("DELETE FROM mounts WHERE root=?", [encode_path(&root)])?;
+        Ok(())
+    }
 }
 
 fn designated(paths: &[PathBuf]) -> Result<Vec<(PathBuf, Option<PathBuf>)>> {
