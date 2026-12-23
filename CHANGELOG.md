@@ -224,6 +224,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
   than the work area, its title bar included. A window laid across displays keeps its size as before.
 
+### craft-ui-patterns: Save for Web's automatic color count and a greyed dither amount
+
+- `SaveForWebOptions` gains `auto_colors` (serde `autoColors`, default off) and `automatic_colors()`: with the
+  Restrictive table the color count can be automatic, and the Colors field then reads Auto instead of a number.
+  Picking Restrictive turns it on, a typed count turns it off, and a cleared field with Restrictive turns it back on.
+  Picking another table turns it off again. Hosts that read it keep only the table's colors the image uses.
+- Automation's `colorTable` and `colors` writes follow the form: Restrictive makes the count automatic and a count
+  turns that off. 4-Up's half and quarter panes always carry a count.
+- The dither Amount slider of GIF and PNG-8 greys with No Dither and keeps its value.
+
 ### craft-pdf: a decode pays for the encoded bytes it reads
 
 - `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods

@@ -343,7 +343,7 @@ impl HostedSaveForWeb {
     }
 
     /// Drops the edits of the generated table when the field's change moved the palette's reduction.
-    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
+    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
         if self.options.reduction() != before {
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
@@ -556,6 +556,19 @@ impl StackDialog for HostedSaveForWeb {
                 self.options.size = None;
                 Ok(())
             }
+            // As the form does: a count turns the automatic count off, and a table pick sets it for Restrictive only.
+            "colors" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.auto_colors = false;
+                self.restore_if_reduced(before);
+                Ok(())
+            }
+            "colorTable" => {
+                let table = parsed(field, &value)?;
+                self.options.pick_color_table(table);
+                self.restore_if_reduced(before);
+                Ok(())
+            }
             _ => {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
@@ -563,6 +576,32 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
         }
+    }
+
+    /// As the default, and a refused batch also leaves the options, the path, the table events and the queued inputs
+    /// as they were: putting the fields back one by one would run each field's side effect again (a count turns the
+    /// automatic count off, a reduction change files a Restore), cannot put back "no path", and takes back no input.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let options = self.options.clone();
+        let path = self.path.clone();
+        let table_events = self.table_events.len();
+        let inputs = self.inputs.len();
+        let snapshot = self.json_fields();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                if let Some(Value::Object(before)) = &snapshot {
+                    for (name, old) in before {
+                        let _ = self.set_json_field(ctx, name, old.clone());
+                    }
+                }
+                self.options = options;
+                self.path = path;
+                self.table_events.truncate(table_events);
+                self.inputs.truncate(inputs);
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     fn id(&self) -> DialogId {
