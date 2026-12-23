@@ -4,6 +4,7 @@
 use crate::device::{Device, Played};
 use crate::schedule::Sink;
 use crate::{Capabilities, Pulse, lock, setting};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,12 +18,14 @@ const FALLBACK_PERIOD: Duration = Duration::from_millis(100);
 pub(crate) struct Mouse {
     device: Option<Device>,
     last_lookup: Option<Instant>,
+    /// The app's own switch, read again before every write: a pulse sent while it was being turned off stays silent.
+    enabled: Arc<AtomicBool>,
     capabilities: Arc<Mutex<Option<Capabilities>>>,
 }
 
 impl Mouse {
-    pub(crate) fn new(capabilities: Arc<Mutex<Option<Capabilities>>>) -> Self {
-        Self { device: None, last_lookup: None, capabilities }
+    pub(crate) fn new(enabled: Arc<AtomicBool>, capabilities: Arc<Mutex<Option<Capabilities>>>) -> Self {
+        Self { device: None, last_lookup: None, enabled, capabilities }
     }
 
     /// Looks for the mouse, so its capabilities are known before the first pulse.
@@ -50,7 +53,7 @@ impl Mouse {
             let Some(device) = self.device.as_ref() else { return false };
             match send(device) {
                 Played::Sent => return true,
-                Played::Unsupported => return false,
+                Played::Unsupported | Played::Off => return false,
                 Played::Gone => {
                     self.device = None;
                     self.publish();
@@ -82,10 +85,13 @@ impl Sink for Mouse {
     }
 
     fn start(&mut self, pulse: &Pulse) -> Option<(u8, Duration)> {
-        let strength = strength(pulse)?;
+        strength(&self.enabled, pulse)?;
+        let enabled = Arc::clone(&self.enabled);
         let usage = pulse.waveform.usage();
         let period_ms = u32::try_from(pulse.period.as_millis()).unwrap_or(u32::MAX);
         let sent = self.with_device(|device| {
+            // Read for each try: looking the mouse up again takes a moment, and the settings may change meanwhile.
+            let Some(strength) = strength(&enabled, pulse) else { return Played::Off };
             let repeats = if device.repeats_by_itself() { u32::from(pulse.repeats) } else { 0 };
             device.play(usage, strength, repeats, period_ms)
         });
@@ -94,15 +100,24 @@ impl Sink for Mouse {
     }
 
     fn again(&mut self, pulse: &Pulse) -> bool {
-        let Some(strength) = strength(pulse) else { return false };
+        if strength(&self.enabled, pulse).is_none() {
+            return false;
+        }
+        let enabled = Arc::clone(&self.enabled);
         let usage = pulse.waveform.usage();
-        self.with_device(|device| device.play(usage, strength, 0, 0))
+        self.with_device(|device| match strength(&enabled, pulse) {
+            Some(strength) => device.play(usage, strength, 0, 0),
+            None => Played::Off,
+        })
     }
 }
 
-/// The pulse's strength at the user's Windows intensity, or `None` when it shouldn't play: Windows'
-/// haptic signals are off or at zero intensity, or the pulse has no strength.
-fn strength(pulse: &Pulse) -> Option<f64> {
+/// The pulse's strength at the user's Windows intensity, or `None` when it shouldn't play: the
+/// app's switch is off, Windows' haptic signals are off or at zero intensity, or the pulse has no strength.
+fn strength(enabled: &AtomicBool, pulse: &Pulse) -> Option<f64> {
+    if !enabled.load(Ordering::Relaxed) {
+        return None;
+    }
     let setting = setting::read();
     let strength = setting.strength * pulse.strength;
     (setting.enabled && strength > 0.0).then_some(strength)

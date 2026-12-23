@@ -16,6 +16,8 @@ pub enum Played {
     Sent,
     /// The device doesn't list this waveform, or its report can't carry it.
     Unsupported,
+    /// Haptics were turned off, in the app or in Windows, before the write.
+    Off,
     /// The write failed: unplugged, re-paired or asleep.
     Gone,
 }

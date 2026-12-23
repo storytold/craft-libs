@@ -195,7 +195,8 @@ impl Haptics {
         {
             let (tx, rx) = std::sync::mpsc::channel();
             let capabilities = std::sync::Arc::new(std::sync::Mutex::new(None));
-            let mut mouse = worker::Mouse::new(capabilities.clone());
+            let enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let mut mouse = worker::Mouse::new(enabled.clone(), capabilities.clone());
             // The lookup comes before any command, so no pulse or stop sent meanwhile can skip it.
             let spawned = std::thread::Builder::new().name("craft-haptics".into()).spawn(move || {
                 mouse.probe();
@@ -204,7 +205,7 @@ impl Haptics {
             if let Err(e) = spawned {
                 log::warn!("haptics: no thread: {e}");
             }
-            Self { tx, enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), capabilities }
+            Self { tx, enabled, capabilities }
         }
         #[cfg(not(target_os = "windows"))]
         Self {}
@@ -245,7 +246,8 @@ impl Haptics {
     }
 
     /// What the haptic mouse can play: `None` outside Windows, without a haptic mouse, or until
-    /// the background thread has found it (moments after [`Haptics::start`]).
+    /// the background thread has found it (moments after [`Haptics::start`]). A mouse unplugged since
+    /// stays listed until the next pulse or stop fails to reach it.
     pub fn capabilities(&self) -> Option<Capabilities> {
         #[cfg(target_os = "windows")]
         return lock(&self.capabilities).clone();

@@ -13,6 +13,8 @@ use std::collections::HashMap;
 
 pub const HAPTICS_USAGE_PAGE: u16 = 0x0E;
 pub const SIMPLE_HAPTIC_CONTROLLER_USAGE: u16 = 0x01;
+/// The page whose usages number a list's entries.
+const ORDINAL_USAGE_PAGE: u16 = 0x0A;
 
 const USAGE_WAVEFORM_LIST: u16 = 0x10;
 const USAGE_DURATION_LIST: u16 = 0x11;
@@ -22,7 +24,7 @@ const USAGE_REPEAT_COUNT: u16 = 0x24;
 const USAGE_RETRIGGER_PERIOD: u16 = 0x25;
 const USAGE_WAVEFORM_CUTOFF_TIME: u16 = 0x28;
 
-/// Ordinals 1 and 2 are implicitly None and Stop; the Waveform List starts at 3.
+/// Ordinals 1 and 2 are implicitly None and Stop, so a list starts at 3 unless its usages say otherwise.
 const FIRST_WAVEFORM_ORDINAL: u32 = 3;
 /// The implicit ordinal that stops whatever the device is playing.
 const STOP_ORDINAL: u32 = 2;
@@ -68,11 +70,15 @@ pub struct HapticsLayout {
     pub cutoff_max: i64,
     /// Feature report that carries the Waveform List.
     pub waveform_report_id: u8,
-    /// One field per ordinal, starting at ordinal 3.
+    /// The ordinal of the first Waveform List field, usually 3.
+    pub waveform_first: u32,
+    /// One field per ordinal, starting at `waveform_first`.
     pub waveform_fields: Vec<BitField>,
     /// Feature report that carries the Duration List, when the device has one.
     pub duration_report_id: u8,
-    /// Each waveform's length in milliseconds, one field per ordinal from 3, like the Waveform List.
+    /// The ordinal of the first Duration List field, usually 3.
+    pub duration_first: u32,
+    /// Each waveform's length in milliseconds, one field per ordinal, like the Waveform List.
     pub duration_fields: Vec<BitField>,
     /// Bytes a feature report read needs: the longest feature report, plus its report ID.
     pub feature_report_bytes: usize,
@@ -102,11 +108,54 @@ struct Usage {
 struct GlobalState {
     usage_page: u16,
     logical_min: i64,
-    logical_max: i64,
+    /// The Logical Maximum as the item's bytes read signed and unsigned; see [`GlobalState::logical_max`].
+    signed_max: i64,
+    unsigned_max: i64,
     report_size: u32,
     report_count: u32,
     report_id: u8,
 }
+
+impl GlobalState {
+    /// The Logical Maximum is a signed value only when the Logical Minimum is negative, so `15 00 25 FF`
+    /// is 0..=255.
+    fn logical_max(&self) -> i64 {
+        if self.logical_min < 0 { self.signed_max } else { self.unsigned_max }
+    }
+}
+
+/// The usages declared for the next main item, in order, with ranges spelled out.
+#[derive(Default)]
+struct LocalUsages {
+    list: Vec<Usage>,
+    min: Option<Usage>,
+    max: Option<Usage>,
+}
+
+impl LocalUsages {
+    fn push(&mut self, usage: Usage) {
+        if self.list.len() < MAX_LOCAL_USAGES {
+            self.list.push(usage);
+        }
+    }
+
+    /// Adds the range once both of its ends are known.
+    fn close_range(&mut self) {
+        if let (Some(min), Some(max)) = (self.min, self.max) {
+            for id in (min.id..=max.id).take(MAX_LOCAL_USAGES) {
+                self.push(Usage { page: min.page, id });
+            }
+            (self.min, self.max) = (None, None);
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// A list's report, the ordinal of its first field, and its fields.
+type ListFields = (u8, u32, Vec<BitField>);
 
 /// An output field: its report, where it lives, and its logical range.
 type RangedField = (u8, BitField, i64, i64);
@@ -118,15 +167,15 @@ struct PartialLayout {
     repeat: Option<RangedField>,
     retrigger: Option<RangedField>,
     cutoff: Option<RangedField>,
-    waveforms: Option<(u8, Vec<BitField>)>,
-    durations: Option<(u8, Vec<BitField>)>,
+    waveforms: Option<ListFields>,
+    durations: Option<ListFields>,
 }
 
 /// Reads the layout of a Simple Haptic Controller out of its report descriptor.
 /// Returns `None` when the device can't be driven this way.
 pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
     let mut global = GlobalState::default();
-    let mut local_usages: Vec<Usage> = Vec::new();
+    let mut local_usages = LocalUsages::default();
     let mut collections: Vec<Usage> = Vec::new();
     let mut output_bits: HashMap<u8, u32> = HashMap::new();
     let mut feature_bits: HashMap<u8, u32> = HashMap::new();
@@ -159,28 +208,31 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
             // Global items
             0x04 => global.usage_page = unsigned as u16,
             0x14 => global.logical_min = signed,
-            0x24 => global.logical_max = signed,
+            0x24 => (global.signed_max, global.unsigned_max) = (signed, i64::from(unsigned)),
             0x74 => global.report_size = unsigned,
             0x94 => global.report_count = unsigned,
             0x84 => global.report_id = unsigned as u8,
             // Local items
-            0x08 => {
-                if local_usages.len() < MAX_LOCAL_USAGES {
-                    // A four byte usage carries its own page in the high half.
-                    let usage = if size == 4 {
-                        Usage { page: (unsigned >> 16) as u16, id: unsigned as u16 }
-                    } else {
-                        Usage { page: global.usage_page, id: unsigned as u16 }
-                    };
-                    local_usages.push(usage);
+            tag @ (0x08 | 0x18 | 0x28) => {
+                // A four byte usage carries its own page in the high half.
+                let usage = if size == 4 {
+                    Usage { page: (unsigned >> 16) as u16, id: unsigned as u16 }
+                } else {
+                    Usage { page: global.usage_page, id: unsigned as u16 }
+                };
+                match tag {
+                    0x08 => local_usages.push(usage),
+                    0x18 => local_usages.min = Some(usage),
+                    _ => local_usages.max = Some(usage),
                 }
+                local_usages.close_range();
             }
             // Main items
             0xA0 => {
                 if collections.len() >= MAX_COLLECTION_DEPTH {
                     return None;
                 }
-                let usage = local_usages.last().copied().unwrap_or(Usage { page: global.usage_page, id: 0 });
+                let usage = local_usages.list.last().copied().unwrap_or(Usage { page: global.usage_page, id: 0 });
                 collections.push(usage);
                 local_usages.clear();
             }
@@ -190,7 +242,7 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
             }
             0x90 => {
                 let offset = output_bits.get(&global.report_id).copied().unwrap_or(0);
-                record_output(&mut found, &global, &local_usages, offset);
+                record_output(&mut found, &global, &local_usages.list, offset);
                 let end = advance(offset, &global)?;
                 output_bits.insert(global.report_id, end);
                 local_usages.clear();
@@ -199,9 +251,9 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
                 let offset = feature_bits.get(&global.report_id).copied().unwrap_or(0);
                 let inside = |id: u16| collections.iter().any(|c| c.page == HAPTICS_USAGE_PAGE && c.id == id);
                 if inside(USAGE_WAVEFORM_LIST) {
-                    record_list(&mut found.waveforms, &global, offset);
+                    record_list(&mut found.waveforms, &global, &local_usages.list, offset);
                 } else if inside(USAGE_DURATION_LIST) {
-                    record_list(&mut found.durations, &global, offset);
+                    record_list(&mut found.durations, &global, &local_usages.list, offset);
                 }
                 let end = advance(offset, &global)?;
                 feature_bits.insert(global.report_id, end);
@@ -213,7 +265,7 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
     }
 
     let (trigger_report_id, trigger) = found.trigger?;
-    let (waveform_report_id, waveform_fields) = found.waveforms?;
+    let (waveform_report_id, waveform_first, waveform_fields) = found.waveforms?;
     if waveform_fields.is_empty() {
         return None;
     }
@@ -225,7 +277,7 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
     let repeat = in_trigger_report(found.repeat);
     let retrigger = in_trigger_report(found.retrigger);
     let cutoff = in_trigger_report(found.cutoff);
-    let (duration_report_id, duration_fields) = found.durations.unwrap_or((waveform_report_id, Vec::new()));
+    let (duration_report_id, duration_first, duration_fields) = found.durations.unwrap_or((waveform_report_id, waveform_first, Vec::new()));
     let longest_feature = feature_bits.values().max().map_or(0, |bits| bits.div_ceil(8));
     let feature_report_bytes = usize::try_from(longest_feature).ok()?.checked_add(1)?;
 
@@ -243,8 +295,10 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
         cutoff_min: cutoff.map(|(_, _, min, _)| min).unwrap_or(0),
         cutoff_max: cutoff.map(|(.., max)| max).unwrap_or(0),
         waveform_report_id,
+        waveform_first,
         waveform_fields,
         duration_report_id,
+        duration_first,
         duration_fields,
         feature_report_bytes,
     })
@@ -260,7 +314,7 @@ pub fn parse_durations(layout: &HapticsLayout, report: &[u8]) -> HashMap<u32, u3
             break; // a short report
         };
         if ms > 0 {
-            durations.insert(FIRST_WAVEFORM_ORDINAL.saturating_add(index), ms);
+            durations.insert(layout.duration_first.saturating_add(index), ms);
         }
     }
     durations
@@ -279,7 +333,7 @@ pub fn parse_waveform_list(layout: &HapticsLayout, report: &[u8]) -> HashMap<u16
         let Ok(index) = u32::try_from(index) else {
             break;
         };
-        let ordinal = FIRST_WAVEFORM_ORDINAL.saturating_add(index);
+        let ordinal = layout.waveform_first.saturating_add(index);
         if (FIRST_REAL_WAVEFORM..=LAST_REAL_WAVEFORM).contains(&value) && !is_continuous(value) {
             ordinals.entry(value as u16).or_insert(ordinal);
         }
@@ -407,7 +461,7 @@ fn record_output(found: &mut PartialLayout, global: &GlobalState, usages: &[Usag
             return;
         };
         let field = BitField { offset: field_offset, size: global.report_size };
-        let ranged = Some((global.report_id, field, global.logical_min, global.logical_max));
+        let ranged = Some((global.report_id, field, global.logical_min, global.logical_max()));
         match usage.id {
             USAGE_MANUAL_TRIGGER => found.trigger = Some((global.report_id, field)),
             USAGE_INTENSITY => found.intensity = ranged,
@@ -419,12 +473,14 @@ fn record_output(found: &mut PartialLayout, global: &GlobalState, usages: &[Usag
     }
 }
 
-/// Adds a feature main item's fields to a per-ordinal list (the Waveform or the Duration List).
-fn record_list(list: &mut Option<(u8, Vec<BitField>)>, global: &GlobalState, offset: u32) {
+/// Adds a feature main item's fields to a per-ordinal list (the Waveform or the Duration List). The list's first
+/// usage numbers its first field; the fields after it count up from there.
+fn record_list(list: &mut Option<ListFields>, global: &GlobalState, usages: &[Usage], offset: u32) {
     if global.report_size == 0 || global.report_size > MAX_FIELD_BITS {
         return;
     }
-    let (_, fields) = list.get_or_insert_with(|| (global.report_id, Vec::new()));
+    let first = usages.first().filter(|usage| usage.page == ORDINAL_USAGE_PAGE).map_or(FIRST_WAVEFORM_ORDINAL, |usage| u32::from(usage.id));
+    let (_, _, fields) = list.get_or_insert_with(|| (global.report_id, first, Vec::new()));
     for index in 0..global.report_count {
         let Some(field_offset) = index.checked_mul(global.report_size).and_then(|bits| bits.checked_add(offset)) else {
             return;
@@ -593,8 +649,51 @@ mod tests {
             assert_eq!(parse_haptics_descriptor(&deep), None);
             let huge = [0x75, 0xFF, 0x97, 0xFF, 0xFF, 0xFF, 0xFF, 0xB1, 0x02];
             assert_eq!(parse_haptics_descriptor(&huge), None);
+            // The widest usage range, and one that runs backwards.
+            for range in [[0x1A, 0x00, 0x00, 0x2A, 0xFF, 0xFF], [0x1A, 0xFF, 0xFF, 0x2A, 0x00, 0x00]] {
+                assert_eq!(parse_haptics_descriptor(&range.repeat(50)), None);
+            }
             let long_item_past_end = [0xFE, 0xFF, 0x00];
             assert_eq!(parse_haptics_descriptor(&long_item_past_end), None);
+        }
+    }
+
+    /// The sample with the first `from` replaced by `to`.
+    fn sample_with(from: &[u8], to: &[u8]) -> HapticsLayout {
+        let at = SAMPLE_DESCRIPTOR.windows(from.len()).position(|bytes| bytes == from).expect("the bytes to replace");
+        let descriptor = [&SAMPLE_DESCRIPTOR[..at], to, &SAMPLE_DESCRIPTOR[at + from.len()..]].concat();
+        parse_haptics_descriptor(&descriptor).expect("layout")
+    }
+
+    mod item_forms {
+        use super::*;
+
+        #[test]
+        fn a_one_byte_maximum_is_unsigned_when_the_minimum_is_not_negative() {
+            let layout = sample_with(&[0x15, 0x00, 0x25, 0x64], &[0x15, 0x00, 0x25, 0xFF]);
+            assert_eq!(layout.intensity_max, 255);
+        }
+
+        #[test]
+        fn output_fields_declared_as_a_usage_range_are_found() {
+            // Intensity, Repeat Count and Retrigger Period in one output item.
+            let single = [0x09, 0x23, 0x15, 0x00, 0x25, 0x64, 0x91, 0x02];
+            for range in [[0x19, 0x23, 0x29, 0x25], [0x29, 0x25, 0x19, 0x23]] {
+                let ranged = [&range[..], &[0x15, 0x00, 0x25, 0x64, 0x95, 0x03, 0x91, 0x02, 0x95, 0x01]].concat();
+                let layout = sample_with(&single, &ranged);
+                let after = |bits: u32| Some(BitField { offset: layout.trigger.offset + layout.trigger.size + bits, size: 8 });
+                assert_eq!((layout.intensity, layout.repeat, layout.retrigger), (after(0), after(8), after(16)));
+            }
+        }
+
+        #[test]
+        fn a_list_counts_from_its_own_first_ordinal() {
+            // The Waveform List lists None and Stop itself: ordinals 1 to 4.
+            let layout = sample_with(&[0x19, 0x03, 0x29, 0x06], &[0x19, 0x01, 0x29, 0x04]);
+            let ordinals = parse_waveform_list(&layout, &[0x11, 0x01, 0x10, 0x02, 0x10, 0x14, 0x10, 0x03, 0x10]);
+            assert_eq!(ordinals.get(&0x1014), Some(&3));
+            assert_eq!(ordinals.get(&0x1003), Some(&4));
+            assert_eq!(parse_durations(&layout, &[0x11, 0, 0, 0, 0, 0, 0, 0, 0, 9]).get(&3), Some(&9), "the Duration List keeps its own start");
         }
     }
 
