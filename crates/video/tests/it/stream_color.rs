@@ -254,7 +254,8 @@ fn payload(unit: &[u8], obu_type: u8) -> &[u8] {
     if unit[0] == (obu_type << 3) | 2 { payload } else { self::payload(rest, obu_type) }
 }
 
-/// Only a configuration that a decoder opens the track with states a colour, that of its first SPS.
+/// Only a configuration that a decoder opens the track with states a colour, that of its first SPS or last
+/// sequence header.
 #[test]
 fn a_configuration_that_a_decoder_refuses_states_no_colour() {
     let check = |codec: CodecId, configuration: &[u8], sample: Vec<u8>, stated: Option<ColorTags>, case: &str| {
@@ -280,6 +281,11 @@ fn a_configuration_that_a_decoder_refuses_states_no_colour() {
         let picture = [hlg.sets.as_slice(), &hlg.pictures[0]].concat();
         check(codec, &annex_b(&picture), annex_b(&hlg.pictures[0]), None, "a picture");
     }
+    let (av1c, header, [unit, _]) = av1(HLG);
+    let frame = without_header(&unit, &header);
+    check(CodecId::Av1, &av1c, frame.clone(), Some(HLG), "a sequence header");
+    check(CodecId::Av1, &[av1c.as_slice(), &obu(1, &[0])].concat(), frame.clone(), None, "a damaged sequence header last");
+    check(CodecId::Av1, &[av1c.as_slice(), &frame].concat(), frame, None, "a picture");
 }
 
 /// The record of `e` with the SPSs `spss` in place of its own.
@@ -307,7 +313,7 @@ fn packed(bits: &[&[u8]]) -> Vec<u8> {
 /// conforming stream, and otherwise it can't be told.
 #[test]
 fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
-    let [(av1c, _, [hlg, predicted]), (_, bt709_header, [bt709, _])] = [HLG, BT709].map(av1);
+    let [(av1c, hlg_header, [hlg, predicted]), (_, bt709_header, [bt709, _])] = [HLG, BT709].map(av1);
     // a frame header that is only show_existing_frame and the slot, with its trailing bits
     let shown = |slot: u8| obu(3, &[0x88 | (slot << 4)]);
     let retagged = [bt709_header.as_slice(), &predicted].concat();
@@ -316,11 +322,33 @@ fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
     let (header, tiles) = payload(&hlg, 6).split_at(7);
     let bits = unpacked(header);
     let hidden = packed(&[&bits[..3], &[0, 1, 1], &bits[4..6], &[0, 0, 0, 0, 0, 0, 0, 1], &bits[6..53]]);
+    // A frame whose tiles are in an OBU of their own, which leaves room for copies of its header.
+    let separate = |header: &[u8], copy: &[u8]| [&obu(3, header), copy, &obu(4, tiles)].concat();
+    let (hidden_with_copy, hidden_without_tiles) = (separate(&hidden, &obu(7, &[0x88])), obu(3, &hidden));
     let hidden = [bt709_header.as_slice(), &obu(6, &[hidden.as_slice(), tiles].concat())].concat();
+    // A sequence header whose operating point is temporal layer 0, and shown(0) in temporal layer 1.
+    let bits = unpacked(payload(&bt709_header, 1));
+    let layered = obu(1, &packed(&[&bits[..12], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1], &bits[24..]]));
+    let layered = [&layered, &[(3 << 3) | 6, 1 << 5, 1, 0x88][..], &without_header(&bt709, &bt709_header)].concat();
     let track = params(CodecId::Av1, &[]);
     for (case, run, decoded_color, stated) in [
         ("under its own header", vec![hlg.clone(), shown(0)], HLG, Some(HLG)),
         ("under another header", vec![hlg.clone(), [bt709_header.as_slice(), &shown(0)].concat()], HLG, Some(HLG)),
+        ("again", vec![hlg.clone(), shown(0), [bt709_header.as_slice(), &shown(0)].concat()], HLG, Some(HLG)),
+        (
+            "whose tiles had an OBU of their own",
+            vec![[hlg_header, separate(header, &[])].concat(), [bt709_header.as_slice(), &shown(0)].concat()],
+            HLG,
+            Some(HLG),
+        ),
+        (
+            "after a header without tiles",
+            vec![hlg.clone(), hidden_without_tiles, [&[(2 << 3) | 2, 0], bt709_header.as_slice(), &shown(0)].concat()],
+            HLG,
+            Some(HLG),
+        ),
+        ("only by a copy of a hidden frame's header", vec![hlg.clone(), [hidden_with_copy.as_slice(), &bt709].concat()], BT709, Some(BT709)),
+        ("only in a layer that is not decoded", vec![hlg.clone(), layered], BT709, Some(BT709)),
         ("in a redundant header", vec![hlg.clone(), [bt709_header.as_slice(), &obu(7, &[0x88])].concat()], HLG, Some(HLG)),
         ("of two colours, the later", vec![hlg.clone(), retagged.clone(), shown(0)], BT709, None),
         ("of two colours, the earlier", vec![hlg.clone(), retagged.clone(), shown(1)], HLG, None),

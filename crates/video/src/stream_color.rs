@@ -35,7 +35,7 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
         #[cfg(feature = "hevc-decode")]
         CodecId::Hevc => hevc(params)?.configured,
         #[cfg(feature = "av1-decode")]
-        CodecId::Av1 => obu::Track::new(params).stated(),
+        CodecId::Av1 => obu::Track::open(params)?.stated(),
         _ => None,
     }
 }
@@ -68,7 +68,7 @@ pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<C
         #[cfg(feature = "hevc-decode")]
         CodecId::Hevc => hevc(params)?.picture(run),
         #[cfg(feature = "av1-decode")]
-        CodecId::Av1 => obu::Track::new(params).picture(run),
+        CodecId::Av1 => obu::Track::open(params)?.picture(run),
         _ => None,
     }
 }
@@ -169,8 +169,11 @@ mod nal {
 mod obu {
     use craft_media::CodecParams;
 
-    use crate::av1::decode::SequenceHeader;
-    use crate::av1::decode::bits::{BitReader, Obu, next_obu};
+    use crate::av1::decode::bits::{
+        BitReader, OBU_FRAME, OBU_FRAME_HEADER, OBU_REDUNDANT_FRAME_HEADER, OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER, OBU_TILE_GROUP, Obu,
+        next_obu,
+    };
+    use crate::av1::decode::{Error, Result, SequenceHeader};
     use crate::frame::ColorTags;
 
     /// What a decoder of a track holds that a picture's colour depends on.
@@ -178,6 +181,8 @@ mod obu {
         /// The last sequence header.
         header: Option<SequenceHeader>,
         slots: Slots,
+        /// Whether a frame header waits for its tiles. A decoder skips the copies of it until then.
+        pending: bool,
     }
 
     /// The colour of the frames that a decoder can show again, which it keeps in slots.
@@ -198,11 +203,11 @@ mod obu {
     }
 
     impl Track {
-        /// The decoder of the track `params` describes before its first sample.
-        pub(super) fn new(params: &CodecParams) -> Self {
-            let mut track = Track { header: None, slots: Slots::Empty };
-            track.read(crate::track::av1c_config_obus(&params.extradata).unwrap_or_default());
-            track
+        /// The track `params` describes before its first sample, `None` when a decoder can't open it.
+        pub(super) fn open(params: &CodecParams) -> Option<Self> {
+            let mut track = Track { header: None, slots: Slots::Empty, pending: false };
+            track.next_frame(&mut crate::track::av1c_config_obus(&params.extradata).ok()?).ok()?;
+            Some(track)
         }
 
         /// The colour the last sequence header states.
@@ -219,9 +224,11 @@ mod obu {
         /// The colour of the first picture that the last sample of `run` shows.
         pub(super) fn picture<S: AsRef<[u8]>>(mut self, run: &[S]) -> Option<ColorTags> {
             let (picture, before) = run.split_last()?;
-            before.iter().for_each(|sample| self.read(sample.as_ref()));
+            for mut obus in before.iter().map(AsRef::as_ref) {
+                while let Ok(Some(_)) = self.next_frame(&mut obus) {}
+            }
             let mut obus = picture.as_ref();
-            while let Some(frame) = self.next_frame(&mut obus) {
+            while let Ok(Some(frame)) = self.next_frame(&mut obus) {
                 if let Frame::Shown(color) = frame {
                     return color;
                 }
@@ -229,45 +236,45 @@ mod obu {
             self.stated()
         }
 
-        fn read(&mut self, mut obus: &[u8]) {
-            while self.next_frame(&mut obus).is_some() {}
-        }
-
-        /// Reads `obus` through the next frame header, or to an OBU that the decoder refuses, as it
-        /// leaves out what follows.
-        fn next_frame(&mut self, obus: &mut &[u8]) -> Option<Frame> {
-            loop {
-                let Obu { obu_type, payload, .. } = next_obu(obus, None).ok()??;
+        /// Reads `obus` through the next frame header, `None` without one. An error is the decoder's for an
+        /// OBU that it refuses, and it leaves out what follows.
+        fn next_frame(&mut self, obus: &mut &[u8]) -> Result<Option<Frame>> {
+            while let Some(Obu { obu_type, payload, .. }) = next_obu(obus, self.header.as_ref())? {
                 match obu_type {
-                    // OBU_SEQUENCE_HEADER
-                    1 => self.header = Some(SequenceHeader::parse(payload).ok()?),
-                    // OBU_FRAME_HEADER, OBU_FRAME, OBU_REDUNDANT_FRAME_HEADER
-                    3 | 6 | 7 => return self.frame(payload),
+                    OBU_SEQUENCE_HEADER => self.header = Some(SequenceHeader::parse(payload)?),
+                    OBU_TEMPORAL_DELIMITER | OBU_TILE_GROUP => self.pending = false,
+                    OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER if self.pending => {}
+                    OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER | OBU_FRAME => return self.frame(obu_type, payload).map(Some),
                     _ => {}
                 }
             }
+            Ok(None)
         }
 
-        fn frame(&mut self, header: &[u8]) -> Option<Frame> {
-            let color = self.stated()?;
+        fn frame(&mut self, obu_type: u8, header: &[u8]) -> Result<Frame> {
+            let (Some(color), Some(sequence)) = (self.stated(), &self.header) else {
+                return Err(Error::Invalid("frame before sequence header"));
+            };
             let mut r = BitReader::new(header);
             // Then the frame is a shown key frame, and its header leaves out the fields that say so.
-            let reduced = self.header.as_ref()?.reduced_still_picture_header;
-            let show_existing_frame = !reduced && r.flag().ok()?;
+            let reduced = sequence.reduced_still_picture_header;
+            let show_existing_frame = !reduced && r.flag()?;
+            // An OBU_FRAME has its tiles with it.
+            self.pending = !show_existing_frame && obu_type != OBU_FRAME;
             if show_existing_frame {
-                return Some(Frame::Shown(match self.slots {
+                return Ok(Frame::Shown(match self.slots {
                     Slots::Alike(color) => Some(color),
                     Slots::Unlike => None,
                     // The frame isn't in the run: the last sequence header is the best guess.
                     Slots::Empty => Some(color),
                 }));
             }
-            let key_frame = reduced || r.f(2).ok()? == 0;
-            let show_frame = reduced || r.flag().ok()?;
+            let key_frame = reduced || r.f(2)? == 0;
+            let show_frame = reduced || r.flag()?;
             // A shown key frame takes every slot, and another frame can take any.
             let alike = (key_frame && show_frame) || self.slots == Slots::Empty || self.slots == Slots::Alike(color);
             self.slots = if alike { Slots::Alike(color) } else { Slots::Unlike };
-            Some(if show_frame { Frame::Shown(Some(color)) } else { Frame::Hidden })
+            Ok(if show_frame { Frame::Shown(Some(color)) } else { Frame::Hidden })
         }
     }
 }
