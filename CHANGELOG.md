@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: an app changes the rows of the Layers panel itself
+
+- `LayersPanel::row` hands the app each row as the panel built it, a plain `ListRow`, with the layer it stands for
+  (`ui::experimental::LayerRowAt`), and shows the row the app returns. It is experimental: it may change in any release.
+
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
 - A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.

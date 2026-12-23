@@ -5,7 +5,7 @@
 //! question 1). It holds no document and no selection of its own.
 
 mod body;
-mod context;
+pub(super) mod context;
 mod drag;
 mod events;
 mod filter_rule;
@@ -34,7 +34,7 @@ use craft_ui::contract::{
     Bind, CommandSet as _, Commands as _, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
 };
 use craft_ui::layout_components::Stack;
-use craft_ui::list::ListWords;
+use craft_ui::list::{ListRow, ListWords};
 use craft_ui::menu::MenuRow;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use craft_ui::runtime::env::{Env, Label, with_env};
@@ -42,7 +42,7 @@ use craft_ui::runtime::memory::Remember as _;
 use egui::{Rect, Response, Ui};
 
 use body::{LayerRows, ToggleSweeps, commit_typed_rename, reveal_plan, show_body, start_rename};
-use context::{HostCell, HostDrop, HostDrops, PanelContext, ThumbHost, TrailingCell};
+use context::{HostCell, HostDrop, HostDrops, LayerRowAt, PanelContext, RowChange, RowHook, ThumbHost, TrailingCell};
 use footer::{FooterProps, show_footer};
 use menu::{OpenMenu, RowMenu, show_row_menus};
 use std::marker::PhantomData;
@@ -282,6 +282,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     row_menu: Option<Box<RowMenu<'a, T::Id>>>,
     trailing: Option<Box<dyn TrailingCell<T::Id> + 'a>>,
     trailing_fit: TrailingFit,
+    row: Option<Box<dyn RowChange<T::Id> + 'a>>,
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
@@ -384,6 +385,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row_menu: None,
             trailing: None,
             trailing_fit: TrailingFit::default(),
+            row: None,
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
@@ -629,6 +631,28 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Changes the default row of each layer and sub-row: `change` gets which row it is and the row as the panel built it,
+    /// with every other option applied, and returns the row to show. It runs for each row in view in every pass the
+    /// panel runs, so it should ask the app for nothing slow.
+    ///
+    /// **In a memoized view.** When the app wraps the panel in a [`MemoView`], everything `change` reads must be in that
+    /// view's props, best as a [`Tracked`] value. The view does not run while its props stay the same, so a change of
+    /// anything else `change` reads shows only once some prop changes too.
+    ///
+    /// **Something to click.** Add a component with [`ListRow::trailing_field`], which hands its output to a closure of
+    /// the app. The panel numbers its own [`ListRow::trailing_part`]s and reports no click on another one, so a row
+    /// takes none from the app.
+    ///
+    /// Experimental: it may change in any release.
+    ///
+    /// ```ignore
+    /// LayersPanel::new(&tree).row(|at, row| if at.info.linked { row.detail("Linked") } else { row })
+    /// ```
+    pub fn row(mut self, change: impl for<'k, 'r> Fn(LayerRowAt<'k, 'r, 'a, T::Id>, ListRow<'r>) -> ListRow<'r> + 'a) -> Self {
+        self.row = Some(Box::new(RowHook { change, lends: PhantomData }));
+        self
+    }
+
     /// Reveals `layer` this pass: its row, or with [`Groups::Keep`] the row of its outermost closed group, scrolls
     /// into view when it is not wholly in view; with [`Groups::Open`] its closed groups open ([`LayersEvent::Open`]).
     /// The app calls it in the pass its active layer changes, with the layer and its own rule for the groups.
@@ -686,6 +710,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row_menu,
             trailing,
             trailing_fit,
+            row,
             effects_parts,
             eye_alt,
             rename_on,
@@ -725,6 +750,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             trailing: trailing.as_deref(),
             trailing_fit,
+            row: row.as_deref(),
             effects_parts,
             eye_alt,
             rename_on,

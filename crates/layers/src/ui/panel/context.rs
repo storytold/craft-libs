@@ -61,6 +61,43 @@ impl<Id: Clone + 'static, C: Show, B: Fn(&LayerRowKey<Id>, &LayerInfo) -> Option
     }
 }
 
+/// The row a [`LayersPanel::row`](super::LayersPanel::row) closure gets to change.
+///
+/// `'r` is the row's lifetime and `'a` the panel's: what the app lends the panel (`'a`) may go into the row.
+///
+/// Experimental: it may change in any release.
+#[non_exhaustive]
+pub struct LayerRowAt<'k, 'r, 'a, Id> {
+    /// The row: a layer's, or a sub-row of it.
+    pub key: &'k LayerRowKey<Id>,
+    /// What the layer's row shows, as the tree gave it; for a sub-row its layer's.
+    pub info: &'k LayerInfo,
+    /// Makes `'a: 'r` part of the type, so a closure may put `'a` data into an `'r` row.
+    lends: PhantomData<&'r &'a ()>,
+}
+
+/// The app's change of the default row (`LayersPanel::row`), with its type erased. A trait of our own keeps the panel
+/// covariant in its lifetime, which a boxed `Fn` naming that lifetime would not.
+pub(super) trait RowChange<Id> {
+    /// `row`, the default row of `key` whose layer shows `info`, as the app wants it.
+    fn change<'r>(&'r self, key: &LayerRowKey<Id>, info: &LayerInfo, row: ListRow<'r>) -> ListRow<'r>;
+}
+
+/// A [`RowChange`] of the app's closure.
+pub(super) struct RowHook<'a, F> {
+    pub(super) change: F,
+    pub(super) lends: PhantomData<&'a ()>,
+}
+
+impl<'a, Id, F> RowChange<Id> for RowHook<'a, F>
+where
+    F: for<'k, 'r> Fn(LayerRowAt<'k, 'r, 'a, Id>, ListRow<'r>) -> ListRow<'r> + 'a,
+{
+    fn change<'r>(&'r self, key: &LayerRowKey<Id>, info: &LayerInfo, row: ListRow<'r>) -> ListRow<'r> {
+        (self.change)(LayerRowAt { key, info, lends: PhantomData }, row)
+    }
+}
+
 /// Where a drop at a row or gap lands among the layers, when it lands on a place the host may take.
 pub(super) type HostPlace<'l, Id> = dyn Fn(&DropAt<LayerRowKey<Id>>) -> Option<(Id, LayerPosition)> + 'l;
 
@@ -109,6 +146,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) trailing: Option<&'a (dyn TrailingCell<T::Id> + 'a)>,
     /// Whether the host's component drops before the name gets narrower than its least width.
     pub(super) trailing_fit: TrailingFit,
+    /// The host's change of each row, after everything else is on it.
+    pub(super) row: Option<&'a (dyn RowChange<T::Id> + 'a)>,
     /// Rows of layers with effects show the `fx` badge and the effects disclosure.
     pub(super) effects_parts: bool,
     /// What Alt and Alt+Shift on an eye do.
