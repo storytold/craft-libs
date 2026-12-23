@@ -56,9 +56,9 @@ pub enum DirectionRow {
     Hidden,
 }
 
-/// The range of the indent fields, points.
+/// The range of the indent fields, and of the space fields in a style's options, points.
 pub(super) const INDENT_RANGE: RangeInclusive<f64> = -1296.0..=1296.0;
-/// The range of the space fields, points.
+/// The range of the space fields for the selected paragraphs, points.
 pub(super) const SPACE_RANGE: RangeInclusive<f64> = 0.0..=1296.0;
 
 /// Paragraph alignment, in Photoshop's button order.

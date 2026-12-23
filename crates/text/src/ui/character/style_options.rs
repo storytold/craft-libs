@@ -16,7 +16,7 @@ use craft_ui::runtime::env::{Env, Label, WordTemplate};
 use craft_ui::text::TextField;
 use egui::{Response, Ui};
 
-use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
+use super::paragraph::INDENT_RANGE;
 use super::rows::{
     LengthRow, Lengths, PlainRow, Toggle, family_field, hidden_side, leading_menu, leading_row, mark, mixed, number_change, number_presets, plain,
     select_row, size_menu, string_entries, toggle_row,
@@ -434,7 +434,7 @@ impl<'a> TextStyleOptions<'a> {
                             label: pw.space_before.clone(),
                             side: text_side(&pw.space_before),
                             value: paragraph.space_before,
-                            range: SPACE_RANGE,
+                            range: INDENT_RANGE,
                             presets: &[],
                             disabled: None,
                         };
@@ -446,7 +446,7 @@ impl<'a> TextStyleOptions<'a> {
                             label: pw.space_after.clone(),
                             side: text_side(&pw.space_after),
                             value: paragraph.space_after,
-                            range: SPACE_RANGE,
+                            range: INDENT_RANGE,
                             presets: &[],
                             disabled: None,
                         };
