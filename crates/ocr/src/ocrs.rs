@@ -503,4 +503,46 @@ mod tests {
             Some(Models { detection: dir.path().join("text-detection.rten"), recognition: dir.path().join("text-recognition.rten") })
         );
     }
+
+    /// Ported from `storytold/pdfcraft` commit `9c36ebe81`: overlapping cross-line duplicate
+    /// detections keep the complete reading in its original line, while distinct adjacent or
+    /// repeated words and different readings on the same line are preserved.
+    #[test]
+    fn overlapping_duplicate_lines_keep_a_complete_reading_in_its_original_line() {
+        let word = |text, x0, y0, x1, y1| Word::new(text, [x0, y0, x1, y1], "ocrs");
+        let lines = vec![
+            // A detector may report a fragment first, in its own line.
+            Line { words: vec![word("rderband.", 209.4, 25.0, 275.3, 35.0)] },
+            Line {
+                words: vec![
+                    word("mit", 164.3, 25.0, 181.9, 35.0),
+                    word("Förderband.", 189.4, 25.0, 245.8, 35.0),
+                    word("Mit", 284.9, 25.0, 300.0, 35.0),
+                ],
+            },
+            // Keep distinct ink nearby, even when it has the same spelling or overlaps in x.
+            Line { words: vec![word("Förderband.", 189.4, 40.0, 245.8, 50.0)] },
+            Line { words: vec![word("Mit", 302.0, 25.0, 318.0, 35.0)] },
+            // A second reading of the exact same word, with a slightly different box.
+            Line { words: vec![word("Mit", 285.5, 25.5, 300.5, 35.0)] },
+            // A different reading is insufficient evidence to delete either word.
+            Line { words: vec![word("anderes", 189.4, 25.0, 245.8, 35.0)] },
+            // Same-line words with overlapping prefixes are preserved.
+            Line { words: vec![word("band", 10.0, 80.0, 40.0, 90.0), word("band.", 10.0, 80.0, 45.0, 90.0)] },
+        ];
+        let kept = remove_duplicate_detections(lines);
+        let readings: Vec<Vec<&str>> = kept.iter().map(|line| line.words.iter().map(|w| w.text.as_str()).collect()).collect();
+        assert_eq!(readings, vec![vec!["mit", "Förderband.", "Mit"], vec!["Förderband."], vec!["Mit"], vec!["anderes"], vec!["band", "band."]]);
+    }
+
+    /// Ported from `storytold/pdfcraft` commit `9c36ebe81`: over-budget input (exceeding
+    /// `ROVER_MAX_COMPARISONS`) is returned unchanged.
+    #[test]
+    fn duplicate_detection_returns_over_budget_input_unchanged() {
+        let count = (crate::merge::ROVER_MAX_COMPARISONS as f64).sqrt().ceil() as usize + 1;
+        let words: Vec<Word> = (0..count).map(|_| Word::new("dup", [10.0, 10.0, 30.0, 20.0], "ocrs")).collect();
+        let lines = vec![Line { words: words.clone() }, Line { words: vec![Word::new("dup", [10.0, 10.0, 30.0, 20.0], "ocrs")] }];
+        let kept = remove_duplicate_detections(lines.clone());
+        assert_eq!(kept, lines);
+    }
 }
