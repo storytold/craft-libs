@@ -11,6 +11,7 @@ use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Corners, FocusLook, IconLook, RuleLook, RuleWidth, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::{Flow, HitLevel, HitPriority, Metrics, NavMove, PartKey, Sense, Value};
+use craft_i18n::Direction;
 use craft_theme::{
     States, Variant,
     variant::{Emphasis, Tone},
@@ -357,7 +358,8 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
             self.paint_stacked(ui, cx);
             return;
         }
-        let (rtl, direction) = (cx.flow.is_rtl(), cx.env.direction());
+        let rtl = cx.flow.is_rtl();
+        let direction = if rtl { Direction::Rtl } else { Direction::Ltr };
         let arrow_side = cx.style.face.arrow.unwrap_or(cx.style.icon.side);
         let (arrow, main) = Flow::new(cx.rect, rtl).take_end(arrow_side);
         let main = main.rect();

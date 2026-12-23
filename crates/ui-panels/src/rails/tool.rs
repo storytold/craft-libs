@@ -55,14 +55,60 @@ pub enum RailDensity {
     /// Buttons a control high (`size.control.md`) square: a denser step than the scope's density gives, for an app
     /// whose compact toolbar packs its tools tighter than its other controls.
     Dense,
+    /// The buttons of a regular or dense rail at a larger size, made with [`RailDensity::scaled`].
+    #[non_exhaustive]
+    Scaled {
+        /// Whether the buttons are a [`Dense`](Self::Dense) rail's instead of a [`Regular`](Self::Regular) one's.
+        dense: bool,
+        /// The button's side as a percentage of the unscaled one.
+        percent: u16,
+    },
 }
 
 impl RailDensity {
-    /// The side of a rail button at this density.
-    pub fn button(self, tokens: &UiTokens) -> f32 {
+    /// The percentages [`scaled`](Self::scaled) takes; one outside them becomes the nearer end.
+    pub const PERCENT: std::ops::RangeInclusive<u16> = 100..=300;
+
+    /// This density with its buttons at `percent` of their unscaled side: 100 is the unscaled density. The gaps between
+    /// the buttons and the rail's padding keep their size, and the rows of a slot's flyout take their icons at the same
+    /// percentage. At 100 those rows keep the icon scale of the scope they are in ([`MenuIconScale`]). The app sizes the
+    /// glyph on the buttons itself.
+    ///
+    /// [`MenuIconScale`]: crate::menu::MenuIconScale
+    #[must_use]
+    pub fn scaled(self, percent: u16) -> RailDensity {
+        let dense = self.is_dense();
+        match percent.clamp(*Self::PERCENT.start(), *Self::PERCENT.end()) {
+            100 if dense => RailDensity::Dense,
+            100 => RailDensity::Regular,
+            percent => RailDensity::Scaled { dense, percent },
+        }
+    }
+
+    /// The percentage of its unscaled side a button has: 100 unless the density is [`scaled`](Self::scaled).
+    pub fn percent(self) -> u16 {
         match self {
-            RailDensity::Regular => tokens.size.rail.button - tokens.space.gap.tight,
-            RailDensity::Dense => tokens.size.control.md,
+            RailDensity::Regular | RailDensity::Dense => 100,
+            RailDensity::Scaled { percent, .. } => percent,
+        }
+    }
+
+    /// Whether the buttons pack as a dense rail's, at any percentage.
+    pub fn is_dense(self) -> bool {
+        matches!(self, RailDensity::Dense | RailDensity::Scaled { dense: true, .. })
+    }
+
+    /// The side of a rail button at this density; a scaled side is in whole points, and no less than the unscaled one.
+    pub fn button(self, tokens: &UiTokens) -> f32 {
+        let side = if self.is_dense() { tokens.size.control.md } else { tokens.size.rail.button - tokens.space.gap.tight };
+        self.scale(side)
+    }
+
+    /// `side`, an unscaled length of the rail, at this density's percentage.
+    pub(crate) fn scale(self, side: f32) -> f32 {
+        match self.percent() {
+            100 => side,
+            percent => (side * f32::from(percent) / 100.0).round().max(side.ceil()),
         }
     }
 }
@@ -287,7 +333,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// The rail, what it shows and the flyouts it opens resolve their tokens through `scope` (a compact rail's
     /// density), and its columns follow the rail grid in that scope ([`DockGrid::rail`]). A host whose dock is not in
     /// `scope` gives the rail's column that grid resolved there:
-    /// `DockGrid::rail(cells).resolved(&StyleCx::with_root_scoped(ctx, &scope, DockSizes::style))`.
+    /// `DockGrid::rail(cells).resolved(&StyleCx::with_scoped(ui, &scope, DockSizes::style))`.
     // PLAN: the sheet has `prepare` read the rail's own `ContainerProps::theme`, which no builder of the rail set: a
     // bare `#[container]` does not forward `theme`.
     #[must_use]
@@ -309,11 +355,11 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         visible_slots(self.slots, hidden_in(self.hidden)).len() + usize::from(self.edit_toolbar.is_some())
     }
 
-    /// The rail grid of `cells` cells in the rail's own scope (`ContainerProps::theme`), else in the scope `ui` is in, as
-    /// the dock column around the rail sizes it.
+    /// The rail grid of `cells` cells in the scope `ui` is in, with the rail's own scope (`ContainerProps::theme`) on top,
+    /// as the dock column around the rail sizes it.
     fn grid(&self, ui: &Ui, cells: usize) -> DockGrid {
         let sizes = match &self.props.theme {
-            Some(scope) => StyleCx::with_root_scoped(ui.ctx(), scope, DockSizes::style),
+            Some(scope) => StyleCx::with_scoped(ui, scope, DockSizes::style),
             None => DockSizes::of_scope(ui),
         };
         DockGrid::rail(cells).density(self.density).resolved(&sizes)
@@ -593,12 +639,18 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             }
                                             // While the toolbar is edited the cell stays the plain Edit Toolbar button.
                                             None if editing => {
-                                                let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
-                                                edit_toolbar = Some(more.response.id);
-                                                if !crate::runtime::measure::active(ui.ctx()) {
-                                                    sent.send(RailEvent::EditToolbar(more.response));
+                                                // On a scaled rail it keeps the scaled cell's size, as a slot without a flyout.
+                                                let response = if Env::of(ui).get::<RailDensity>().percent() == 100 {
+                                                    IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui).response
                                                 } else {
-                                                    sent.send(RailEvent::MeasuredEditToolbar(more.response));
+                                                    let more = FlyoutButton::<T>::new(&[], current).id_salt("edit-toolbar");
+                                                    more.label(label).idle_icon(icon).show(ui).response
+                                                };
+                                                edit_toolbar = Some(response.id);
+                                                if !crate::runtime::measure::active(ui.ctx()) {
+                                                    sent.send(RailEvent::EditToolbar(response));
+                                                } else {
+                                                    sent.send(RailEvent::MeasuredEditToolbar(response));
                                                 }
                                             }
                                             // Without extra tools the cell is a slot of its own (photocraft#17831): a click reports

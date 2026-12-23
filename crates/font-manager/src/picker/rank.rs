@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines};
+use craft_font_cmap::CharacterMap;
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -320,6 +321,7 @@ impl FamilyInfos {
         if let Some((_, rows)) = cache.iter().find(|(held, _)| *held == key) {
             return (rows.clone(), false);
         }
+        let favorites: HashSet<&str> = key.favorites.iter().map(String::as_str).collect();
         let matcher = Matcher::new(language.folder, listing.query);
         let style_search = listing.search_styles && !matcher.is_empty();
         let mut styles = style_search.then(StyleMatches::new);
@@ -349,7 +351,7 @@ impl FamilyInfos {
                 };
                 let row = FamilyRow {
                     family: family.clone(),
-                    starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
+                    starred: favorites.contains(family.as_str()),
                     class: self.traits(family).and_then(|t| t.class),
                     format: Some(info.format),
                     styles: info.styles,
@@ -361,12 +363,13 @@ impl FamilyInfos {
                 Some((rank, row))
             })
             .collect();
+        let mut served = HashSet::new();
         for name in listing.served {
-            if self.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
+            if self.families.contains_key(name) || !served.insert(name.as_str()) {
                 continue;
             }
             if let Some(found) = matcher.score(name) {
-                let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
+                let starred = favorites.contains(name.as_str());
                 let row = FamilyRow {
                     family: name.clone(),
                     shown: name.clone(),
@@ -619,6 +622,8 @@ pub(crate) fn sample_choice(sample: &str, shown: &str) -> impl Fn(&FaceBytes) ->
 
 fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     let font = FontRef::from_index(&face.bytes, face.index).ok()?;
+    // The sample painter (epaint) looks characters up in its own `Charmap`, which has no Mac Roman support. A
+    // `CharacterMap` here would choose letters that it cannot find in the face.
     let map = font.charmap();
     let inked = inked(&font);
     let drawn = |t: &str| t.chars().filter(|c| !c.is_whitespace()).all(|c| map.map(c).is_some_and(&inked));
@@ -736,7 +741,7 @@ fn face_data(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) ->
 fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Vec<FontScript>> {
     let data = face_data(catalog, face, seen)?;
     let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
-    let map = font.charmap();
+    let map = CharacterMap::new(&font);
     let mapped = |c: char| map.map(c).is_some();
     let latin = ('A'..='Z').chain('a'..='z').all(&mapped);
     let os2 = font.os2().ok();
@@ -896,7 +901,7 @@ fn read_shape(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -
         return None;
     }
     let location = font.axes().location(face.variations.iter().map(|(tag, value)| (Tag::new(tag), *value)));
-    let map = font.charmap();
+    let map = CharacterMap::new(&font);
     let outlines = font.outline_glyphs();
     let glyph = |c: char| -> Option<(GlyphId, Vec<Box2>)> {
         let id = map.map(c)?;

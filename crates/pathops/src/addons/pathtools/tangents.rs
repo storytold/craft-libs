@@ -625,9 +625,9 @@ fn roots(at: &[f64], f: &dyn Fn(f64, usize) -> f64, tol: f64) -> Result<Vec<Root
                     let g = |t: f64| f(t, (k + j) % n);
                     let (t_low, low) = golden(&g, lo, hi);
                     let (t_high, high) = golden(&|t| -g(t), lo, hi);
-                    let mut found: Vec<(f64, f64)> = [(t_low, low), (t_high, -high)].into_iter().filter(|(_, v)| !zero(*v)).collect();
+                    let mut found = [(t_low, low), (t_high, -high)];
                     found.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    marks.extend(found);
+                    marks.extend(found.into_iter().filter(|(_, v)| !zero(*v)));
                 }
                 marks.push((ang(k, len + 1), val(k + len + 1)));
                 if marks.len() == 2 {

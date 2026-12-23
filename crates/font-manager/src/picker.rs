@@ -13,6 +13,7 @@ pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, wheel_step};
@@ -999,8 +1000,8 @@ struct Typing {
     popup_floor: Option<egui::Vec2>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
-    expanded: Vec<String>,
-    rested: Vec<String>,
+    expanded: Arc<Vec<String>>,
+    rested: HashSet<String>,
     focused: bool,
     /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
     /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
@@ -1873,7 +1874,9 @@ impl Component for FontPicker<'_> {
         rows::end_preview(self, cx);
         let typing = cx.memory::<Typing>();
         typing.highlight = None;
-        typing.expanded.clear();
+        if !typing.expanded.is_empty() {
+            typing.expanded = Arc::default();
+        }
         typing.rested.clear();
         typing.unavailable = None;
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor
@@ -1891,7 +1894,7 @@ impl Component for FontPicker<'_> {
             if wheel.phase == WheelPhase::End {
                 None
             } else if let StepResult::Set(along) =
-                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.env.direction().is_rtl())
+                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.flow.is_rtl())
                 && along != 0.0
             {
                 Some((wheel.phase, along))
@@ -1994,7 +1997,7 @@ impl Component for FontPicker<'_> {
         let family = cx.value().cloned().unwrap_or_default();
         let missing = self.missing_face(&family).is_some();
         let trailing = Self::trailing(name.clone(), missing, cx.env.get());
-        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.env.direction().is_rtl());
+        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.flow.is_rtl());
         if let (true, Some(at)) = (missing, placed.trailing.first()) {
             let color = cx.resolve(&cx.style.warning);
             ui.draw().icon(*at, &IconSpec::svg(IconId::new(WARNING_ICON)).color(color));

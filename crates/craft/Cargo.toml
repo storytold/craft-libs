@@ -272,6 +272,7 @@ craft-agent = { workspace = true, optional = true }
 craft-font-cff2 = { workspace = true, optional = true }
 craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
+craft-font-marks = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -293,6 +294,7 @@ ui = [
     "craft-review?/ui",
     "craft-table?/ui",
     "craft-text?/ui",
+    "craft-theme-store?/ui",
     "craft-timeline?/ui",
     "craft-update?/ui",
     "craft-window?/ui",
@@ -315,6 +317,7 @@ screen-testing = [
     "craft-review?/screen-testing",
     "craft-table?/screen-testing",
     "craft-text?/screen-testing",
+    "craft-theme-store?/screen-testing",
     "craft-timeline?/screen-testing",
     "craft-update?/screen-testing",
 ]
@@ -336,6 +339,7 @@ suite = [
     "craft-review?/suite",
     "craft-table?/suite",
     "craft-text?/suite",
+    "craft-theme-store?/suite",
     "craft-timeline?/suite",
     "craft-update?/suite",
 ]
@@ -366,7 +370,7 @@ assuan = ["dep:craft-assuan"]
 
 atomic = ["dep:craft-atomic"]
 
-audio = ["dep:craft-audio"]
+audio = ["dep:craft-audio", "keymap", "timeline"]
 audio-aac-decode = ["audio", "craft-audio/aac-decode"]
 audio-aac-encode = ["audio", "craft-audio/aac-encode"]
 audio-ac3-decode = ["audio", "craft-audio/ac3-decode"]
@@ -575,8 +579,10 @@ font-features = ["dep:craft-font-features"]
 
 font-info = ["dep:craft-font-info"]
 
-font-manager = ["dep:craft-font-manager"]
+font-manager = ["dep:craft-font-manager", "font-cmap"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
+
+font-marks = ["dep:craft-font-marks"]
 
 font-metrics = ["dep:craft-font-metrics"]
 
