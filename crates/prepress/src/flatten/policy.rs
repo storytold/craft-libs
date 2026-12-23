@@ -45,7 +45,8 @@ pub struct FlattenSettings {
     /// function-based and mesh shadings are sampled at. A soft mask with one value everywhere is
     /// an opacity, and one that only cuts out a shape is a clip: neither counts. An image whose
     /// own soft mask has values between on and off does, and so does any image in a luminosity
-    /// mask.
+    /// mask. In a group that becomes a picture whole because it has too much art, or art that can't
+    /// be cut, such art can count where other art hides it.
     ///
     /// `None`, or a value that isn't a positive number, uses [`FlattenOptions::raster_dpi`] and,
     /// for the page's shadings,
@@ -62,8 +63,9 @@ pub struct FlattenSettings {
     /// under it that lie wholly inside the rectangle are left out. Art painted later, such as text
     /// above the transparency, stays as it is over the picture.
     ///
-    /// Art that one opaque shape outside any clip hides in the rectangle doesn't count for the
-    /// picture's resolution and inks. On a page with too much art to compare it does.
+    /// Art doesn't count for the picture's resolution and inks when one opaque shape outside any
+    /// clip covers its whole bounding box in the rectangle. Other hidden art can count, and on a
+    /// page with too much art to compare all of it can.
     pub clip_regions: bool,
     /// Text is written as its outlines, keeping its Unicode text as replacement text, on a page
     /// where something was flattened.
