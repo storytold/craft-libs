@@ -590,10 +590,13 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
         ThumbFit::Cover => (cell, cover_uv(cell, size)),
     };
     if let Some(paper) = paint.paper {
-        // Paper under the whole cell, not only under the fitted picture: a contained picture
-        // (another aspect, or a stand-in from a differently-shaped layout) letterboxes inside
-        // the cell, and the letterbox stays on paper instead of showing the canvas beneath.
-        cx.painter.rect_filled(cell, 0.0, paper.0);
+        // With overscan, paper under the whole cell: a contained picture (another aspect, or a
+        // stand-in from a differently-shaped layout) letterboxes inside the cell, and the
+        // letterbox stays on paper instead of showing the canvas beneath. Without it the paper
+        // stays under the fitted picture only, preserving whatever the caller painted inside
+        // the cell around the picture (a tile's frame strokes, say).
+        let paper_rect = if paint.paper_overscan { cell } else { target };
+        cx.painter.rect_filled(paper_rect, 0.0, paper.0);
     } else if paint.checker {
         cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
