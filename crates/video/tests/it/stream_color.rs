@@ -114,7 +114,7 @@ fn the_colour_read_is_the_one_the_picture_is_decoded_with() {
             }
         }
         let (av1c, header, unit) = av1(color);
-        let headless = unit.windows(header.len()).position(|w| w == header).map(|at| [&unit[..at], &unit[at + header.len()..]].concat()).unwrap();
+        let headless = without_header(&unit, &header);
         for (place, configuration, sample, configured) in
             [("av1C", &av1c[..], headless, true), ("the sample, below av1C", &av1c[..4], unit.clone(), false), ("a sample alone", &[], unit, false)]
         {
@@ -139,6 +139,12 @@ fn av1(color: ColorTags) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (encoder.av1c(), encoder.sequence_header_obu(), packet.data)
 }
 
+/// The temporal unit `unit` without its sequence header OBU.
+fn without_header(unit: &[u8], header: &[u8]) -> Vec<u8> {
+    let at = unit.windows(header.len()).position(|w| w == header).unwrap();
+    [&unit[..at], &unit[at + header.len()..]].concat()
+}
+
 /// A picture that decoding can't start at takes its colour from the parameter sets of the samples
 /// before it, and those of a stream that replaced them on the way.
 #[test]
@@ -154,12 +160,27 @@ fn a_predicted_picture_has_the_colour_of_the_run_it_decodes_in() {
         assert_eq!((decoded(&params, &run), from_picture(&params, &run)), (BT709, Some(BT709)), "{codec:?}: a new SPS on the way");
         assert_eq!(from_picture::<Vec<u8>>(&params, &[]), None, "{codec:?}: no picture");
     }
-    let [(_, _, hlg), (av1c, header, bt709)] = [HLG, BT709].map(av1);
-    let params = params(CodecId::Av1, &av1c);
-    assert_eq!(from_picture(&params, &[&bt709, &hlg]), Some(HLG), "AV1: the last sequence header");
-    // An empty frame OBU, then a sequence header that only a later picture can use.
-    let late = [&[(6 << 3) | 2, 0][..], &header].concat();
-    assert_eq!(from_picture(&params, &[&hlg, &late]), Some(HLG), "AV1: a sequence header after the frame");
+}
+
+/// An AV1 decoder keeps one sequence header, the last, so a frame has the last one before it, whichever
+/// sample or configuration that is in.
+#[test]
+fn an_av1_picture_has_the_last_sequence_header_before_its_frame() {
+    let [(_, hlg_header, hlg), (av1c, bt709_header, bt709)] = [HLG, BT709].map(av1);
+    let headless = without_header(&hlg, &hlg_header);
+    let track = params(CodecId::Av1, &av1c);
+    for (case, run, stated) in [
+        ("each sample has one", vec![bt709, hlg.clone()], HLG),
+        ("two before the frame", vec![[bt709_header.as_slice(), &hlg].concat()], HLG),
+        ("one after the frame", vec![hlg.clone(), [headless.as_slice(), &bt709_header].concat()], HLG),
+        ("one after the frame before", vec![[hlg.as_slice(), &bt709_header].concat(), headless.clone()], BT709),
+    ] {
+        assert_eq!(decoded(&track, &run), stated, "{case}: decoded");
+        assert_eq!(from_picture(&track, &run), Some(stated), "{case}");
+    }
+    let two = params(CodecId::Av1, &[av1c, hlg_header].concat());
+    assert_eq!((decoded(&two, &[headless]), from_configuration(&two)), (HLG, Some(HLG)), "two in the configuration");
+    assert_eq!(from_picture::<Vec<u8>>(&two, &[]), None, "no picture");
 }
 
 /// The parameter set `nal` with the id 0 that is at its bit `at` made a 1.

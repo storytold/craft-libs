@@ -4,8 +4,8 @@
 //!
 //! [`from_configuration`] reads the parameter sets in the track's codec configuration.
 //! [`from_picture`] reads those a picture decodes with, for a track that keeps them in its
-//! samples. Both split and parse what the decoders do, with the same code, so the colour is the
-//! one a decoded picture is tagged with, and neither decodes a picture.
+//! samples. Both read the records and parse the parameter sets with the decoders' own code, so the
+//! colour is the one a decoded picture is tagged with, and neither decodes a picture.
 //!
 //! What the container says, which source wins and what is assumed where none says anything are the
 //! caller's to decide. So is how large a sample may be to be read: these functions take bytes that
@@ -20,8 +20,9 @@ use crate::frame::ColorTags;
 ///
 /// `None` when the configuration holds no parameter set a decoder can read, so only the samples can
 /// say ([`from_picture`]), and for a codec that is not H.264, HEVC or AV1 or has no decoder in this
-/// build. A parameter set that states no colour gives [`ColorTags::UNSPECIFIED`]. The first
-/// parameter set of several answers.
+/// build. A parameter set that states no colour gives [`ColorTags::UNSPECIFIED`]. Of several SPSs the
+/// first answers, as only a picture names its own; of several sequence headers the last, which is the
+/// one a decoder keeps.
 pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
     match params.codec {
         #[cfg(feature = "h264-decode")]
@@ -29,7 +30,7 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
         #[cfg(feature = "hevc-decode")]
         CodecId::Hevc => hevc(params)?.configured(),
         #[cfg(feature = "av1-decode")]
-        CodecId::Av1 => sequence_header_color(crate::track::av1c_config_obus(&params.extradata).ok()?),
+        CodecId::Av1 => sequence_header_color(crate::track::av1c_config_obus(&params.extradata).ok()?, false),
         _ => None,
     }
 }
@@ -37,8 +38,9 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
 /// The colour of the picture in the last sample of `run`, from the parameter set it decodes with.
 /// That one can be in the sample, in the samples before it or in the configuration of the track
 /// `params` describes: a decoder keeps parameter sets by id, each in place of the one before it, and
-/// a slice names its own. So `run` is the picture's sample alone where decoding can start at it, or
-/// else the samples from where decoding starts.
+/// a slice names its own. An AV1 frame has the last sequence header before it. So `run` is the
+/// picture's sample alone where decoding can start at it, or else the samples from where decoding
+/// starts.
 ///
 /// Samples are as [`TrackDecoder::decode`](crate::TrackDecoder::decode) takes them:
 /// length-prefixed NAL units when the configuration is an `avcC` or `hvcC` record, else Annex B.
@@ -53,33 +55,41 @@ pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<C
         #[cfg(feature = "hevc-decode")]
         CodecId::Hevc => hevc(params)?.picture(run),
         #[cfg(feature = "av1-decode")]
-        CodecId::Av1 => run.iter().rev().find_map(|sample| sequence_header_color(sample.as_ref())).or_else(|| from_configuration(params)),
+        CodecId::Av1 => {
+            let (picture, before) = run.split_last()?;
+            sequence_header_color(picture.as_ref(), true)
+                .or_else(|| before.iter().rev().find_map(|sample| sequence_header_color(sample.as_ref(), false)))
+                .or_else(|| from_configuration(params))
+        }
         _ => None,
     }
 }
 
-/// The colour in the first sequence header OBU of `obus`, which comes before the first frame.
+/// The colour in the last sequence header OBU of `obus`; with `to_frame`, in the last one before the
+/// first frame, as a later one is not that frame's.
 #[cfg(feature = "av1-decode")]
-fn sequence_header_color(obus: &[u8]) -> Option<ColorTags> {
-    let mut rest = obus;
-    loop {
-        let (obu_type, payload, after) = crate::av1::decode::bits::split_obu(rest).ok()?;
+fn sequence_header_color(obus: &[u8], to_frame: bool) -> Option<ColorTags> {
+    let (mut rest, mut stated) = (obus, None);
+    while let Ok((obu_type, payload, after)) = crate::av1::decode::bits::split_obu(rest) {
         match obu_type {
             // OBU_SEQUENCE_HEADER
             1 => {
-                let color = crate::av1::decode::SequenceHeader::parse(payload).ok()?.color;
-                return Some(ColorTags {
-                    primaries: color.color_primaries,
-                    transfer: color.transfer_characteristics,
-                    matrix: color.matrix_coefficients,
-                    full_range: color.color_range,
-                });
+                if let Ok(header) = crate::av1::decode::SequenceHeader::parse(payload) {
+                    stated = Some(ColorTags {
+                        primaries: header.color.color_primaries,
+                        transfer: header.color.transfer_characteristics,
+                        matrix: header.color.matrix_coefficients,
+                        full_range: header.color.color_range,
+                    });
+                }
             }
             // OBU_FRAME_HEADER, OBU_FRAME
-            3 | 6 => return None,
-            _ => rest = after,
+            3 | 6 if to_frame => break,
+            _ => {}
         }
+        rest = after;
     }
+    stated
 }
 
 #[cfg(feature = "h264-decode")]
