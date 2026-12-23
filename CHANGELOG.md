@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: a turnover can return clip gain, dissolves and markers
+
+- `turnover::read_with` and `read_from_with` with `Options::with_mix()` return each cut's gain, static or a line, and
+  the dissolves over its start and end (`Cut::mix`), and the composition's markers (`Turnover::markers`). The cuts stay
+  where they are. The warnings then name only what is still left out, such as pan and plug-ins.
+- `read` and `read_from` return the same edits and warnings as before. `Cut` and `Turnover` have a new field each, so
+  code that builds one itself has to fill it in; no app does.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
 - In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to

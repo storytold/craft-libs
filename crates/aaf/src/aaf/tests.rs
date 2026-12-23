@@ -8,7 +8,7 @@ use craft_timeline::{FrameRate, Tick};
 use super::ids::{self, cls, ddef, def, path, pid};
 use super::store::{self, Obj, Value};
 use super::*;
-use crate::model::{CItem, CKind, CMarker, Gain};
+use crate::model::{CClip, CItem, CKind, CMarker, CTransition, Gain};
 use crate::testdoc::{IDENTITY, clip, composition, picture_and_sound_cut, source, track};
 
 fn document() -> Document {
@@ -1828,6 +1828,95 @@ fn turnover_cuts_at_asymmetric_dissolve_and_keeps_selected_silence() {
     for warning in ["bypassed", "hard cuts", "selected silence"] {
         assert!(result.warnings.iter().any(|s| s.contains(warning)));
     }
+}
+
+/// Asked for the mix, a turnover gives each cut the gain and dissolves an editor gave it, and the
+/// composition's markers. The edits are the same ones either way.
+#[test]
+fn a_turnover_returns_gain_dissolves_and_markers_when_asked() {
+    use turnover::{Options, Ratio};
+    let rate = FrameRate::FPS_24;
+    let mut doc = Document::default();
+    doc.sources.push(source("dialogue", "take.wav", CKind::Sound, rate, 24, None));
+    let with_gain = |item: CItem, gain: Gain| match item {
+        CItem::Clip(c) => CItem::Clip(CClip { gain: Some(gain), ..c }),
+        other => other,
+    };
+    let fade =
+        |len: i64, cut: i64, effect: &str| CItem::Transition(CTransition { len: rate.tick_of(len), cut: rate.tick_of(cut), effect: effect.into() });
+    let line = Gain::Varying { linear: true, points: vec![(Tick::ZERO, 0.0), (rate.tick_of(12), 1.0)] };
+    let items = vec![
+        with_gain(clip(rate, 0, 0, 12, "a"), Gain::Constant(0.5)),
+        fade(6, 2, "linear"),
+        with_gain(clip(rate, 0, 0, 12, "b"), line),
+        fade(4, 2, "constant_power"),
+        clip(rate, 0, 0, 12, "c"),
+    ];
+    let mut comp = composition("Cut", rate, vec![track(CKind::Sound, "A1", 1, items)]);
+    let marker = CMarker { start: rate.tick_of(6), duration: rate.tick_of(12), name: "Fix".into(), comment: "too loud".into(), color: None };
+    comp.markers = vec![marker.clone()];
+    doc.compositions.push(comp);
+    let bytes = written(&doc, false);
+
+    let dry = turnover::read(&bytes, None).unwrap();
+    let mixed = turnover::read_with(&bytes, None, Options::with_mix()).unwrap();
+    let edits = |t: &turnover::Turnover| t.tracks[0].cuts.iter().map(|c| (c.start, c.end, c.offset)).collect::<Vec<_>>();
+    assert_eq!(edits(&dry), edits(&mixed));
+    assert!(dry.markers.is_empty() && dry.tracks[0].cuts.iter().all(|c| c.mix == Default::default()));
+    for lost in ["bypassed", "hard cuts"] {
+        assert!(dry.warnings.iter().any(|w| w.contains(lost)), "{:?}", dry.warnings);
+        assert!(!mixed.warnings.iter().any(|w| w.contains(lost)), "{:?}", mixed.warnings);
+    }
+
+    assert_eq!(mixed.markers, [marker]);
+    let [a, b, c] = mixed.tracks[0].cuts.as_slice() else { panic!("expected three cuts") };
+    assert_eq!(a.mix.gain, Some(Gain::Constant(0.5)));
+    assert_eq!((&a.mix.fade_in, &c.mix.fade_out, &c.mix.gain), (&None, &None, &None));
+    let first = a.mix.fade_out.as_ref().unwrap();
+    assert_eq!((first.before, first.after, first.effect.as_str()), (Ratio(1, 12), Ratio(1, 6), "linear"));
+    assert_eq!(b.mix.fade_in.as_ref(), Some(first), "both clips have the dissolve between them");
+    assert_eq!(b.mix.fade_out.as_ref().unwrap().effect, "constant_power");
+    // `b` is silent where its dissolve begins, two frames before its cut point.
+    let Some(Gain::Varying { linear: true, points }) = &b.mix.gain else { panic!("expected a gain line") };
+    assert_eq!(points[0], (Tick(-rate.tick_of(2).0), 0.0));
+}
+
+/// Operations around a whole track or inside the recording's own chain: static gain multiplies in,
+/// and what has no single gain line is left out and said.
+#[test]
+fn a_turnover_combines_nested_gains_and_says_what_it_leaves_out() {
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let clip = track.objs(pid::COMPONENTS)[0].clone();
+    let n = clip.i64(pid::LENGTH).unwrap();
+    let gain = |value: Option<(i64, i64)>, input: Obj| {
+        let length = input.i64(pid::LENGTH).unwrap();
+        let group = audio_group(def::MONO_AUDIO_GAIN, length, vec![input]);
+        let Some((num, den)) = value else { return group };
+        let data = write::indirect(def::TYPE_RATIONAL, &store::rational(num, den));
+        let parameter =
+            Obj::new(cls::CONSTANT_VALUE).data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec()).data_prop(pid::CONSTANT_VALUE, data);
+        group.with(pid::PARAMETERS, Value::StrongVec(vec![parameter]))
+    };
+    let seq = |items: Vec<Obj>| sound_component(cls::SEQUENCE, n * items.len() as i64).with(pid::COMPONENTS, Value::StrongVec(items));
+    let read = |segment: Obj| {
+        let mut root = turnover_root();
+        *turnover_track(&mut root) = segment;
+        turnover::read_with(&store::write(&root, craft_cfb::Version::V4).unwrap(), None, turnover::Options::with_mix()).unwrap()
+    };
+    let bypassed = |t: &turnover::Turnover| t.warnings.iter().any(|w| w.contains("bypassed"));
+
+    let t = read(gain(Some((1, 2)), seq(vec![gain(Some((1, 2)), clip.clone()), clip.clone()])));
+    let gains: Vec<_> = t.tracks[0].cuts.iter().map(|c| c.mix.gain.clone()).collect();
+    assert_eq!(gains, [Some(Gain::Constant(0.25)), Some(Gain::Constant(0.5))]);
+    assert!(!bypassed(&t), "{:?}", t.warnings);
+
+    for value in [None, Some((-1, 2))] {
+        let t = read(seq(vec![gain(value, clip.clone())]));
+        assert!(t.tracks[0].cuts[0].mix.gain.is_none() && bypassed(&t), "{value:?}: {:?}", t.warnings);
+    }
+    let t = read(audio_group(def::MONO_AUDIO_PAN, n, vec![clip]));
+    assert!(t.tracks[0].cuts[0].mix.gain.is_none() && bypassed(&t), "pan is not gain: {:?}", t.warnings);
 }
 
 #[test]
