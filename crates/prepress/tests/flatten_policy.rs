@@ -792,40 +792,66 @@ fn a_picture_shows_the_art_under_an_isolated_group_of_overprinting_art() {
     }
 }
 
+/// An image of spot 5 over all of [`square`]`(10, 10, 90, 90)`, that doesn't overprint.
+fn picture(inks: &InkSet) -> ImageItem {
+    let spot = ImageSpace::Inks(vec![inks.iter().nth(5).unwrap().0]);
+    let Item::Image(im) = image(spot, &[255], (10.0, 10.0), (80.0, 80.0)) else { panic!("not an image") };
+    ImageItem { overprint: Overprint::default(), ..im }
+}
+
+/// A group of `children` that is a knockout group, isolated, or both.
+fn special(knockout: bool, isolated: bool, children: Vec<Item>) -> Item {
+    let Item::Group(g) = group(1.0, false, children) else { panic!("not a group") };
+    Item::Group(GroupItem { knockout, isolated, ..g })
+}
+
+const SPECIAL: [(bool, bool); 3] = [(true, false), (true, true), (false, true)];
+
 /// Every kind of element over other art in a group, with and without a group around it: what the
 /// limit leaves out of a picture is no ink that prints.
 #[test]
 fn a_picture_under_the_ink_limit_loses_no_ink_that_shows() {
     let inks = inks(3);
     let all = || square(10.0, 10.0, 90.0, 90.0);
-    let radial = |from: (f64, f64), to: (f64, f64)| {
+    let flat = |overprint| fill(all(), solid(&inks, 5, 1.0), overprint);
+    // Circles on the line y = 0 of gradient space: the x of the center and the radius of each. The
+    // point `edge` is at the middle of the square, where a unit is `scale` points.
+    let radial = |[from, to]: [(f64, f64); 2], edge: f64, scale: f64| {
         let Paint::Gradient { stops, .. } = gradient(&inks, 5) else { panic!("not a gradient") };
         let geometry = GradientGeometry::Radial {
-            start: Point::new(from.0, 50.0),
+            start: Point::new(from.0, 0.0),
             start_radius: from.1,
-            end: Point::new(to.0, 50.0),
+            end: Point::new(to.0, 0.0),
             end_radius: to.1,
             extend: [true, true],
-            transform: Affine::IDENTITY,
+            transform: Affine::new([scale, 0.0, 0.0, scale, 50.0 - edge * scale, 50.0]),
         };
         fill(all(), Paint::Gradient { stops, geometry }, false)
     };
-    let spot = ImageSpace::Inks(vec![inks.iter().nth(5).unwrap().0]);
-    let Item::Image(overprinting) = image(spot, &[255], (10.0, 10.0), (80.0, 80.0)) else { panic!("not an image") };
-    let plain = ImageItem { overprint: Overprint::default(), ..overprinting.clone() };
-    // Its left half is cut out.
-    let cut_out = ImageItem { size: (2, 1), samples: vec![255; 2].into(), smask: Some(vec![0, 255].into()), ..plain.clone() };
+    let cone = || radial([(60.0, 5.0), (80.0, 15.0)], 50.0, 1.0);
+    let overprinting = ImageItem { overprint: Overprint { fill: true, stroke: true, nonzero: false }, ..picture(&inks) };
+    // The left half is cut out.
+    let cut_out =
+        |im: &ImageItem| Item::Image(ImageItem { size: (2, 1), samples: vec![255; 2].into(), smask: Some(vec![0, 255].into()), ..im.clone() });
+    // Those marked `true` leave the left half empty.
     let elements = [
-        ("fill", fill(all(), solid(&inks, 5, 1.0), false)),
-        ("overprinting fill", fill(all(), solid(&inks, 5, 1.0), true)),
-        ("axial gradient", fill(all(), gradient(&inks, 5), false)),
-        ("overprinting gradient", fill(all(), gradient(&inks, 5), true)),
-        ("radial gradient", radial((50.0, 0.0), (50.0, 40.0))),
-        // It opens to the right.
-        ("cone", radial((60.0, 5.0), (80.0, 15.0))),
-        ("image", Item::Image(plain)),
-        ("overprinting image", Item::Image(overprinting)),
-        ("cut-out image", Item::Image(cut_out)),
+        ("fill", false, flat(false)),
+        ("overprinting fill", false, flat(true)),
+        ("axial gradient", false, fill(all(), gradient(&inks, 5), false)),
+        ("overprinting gradient", false, fill(all(), gradient(&inks, 5), true)),
+        ("radial gradient", false, radial([(50.0, 0.0), (50.0, 40.0)], 50.0, 1.0)),
+        ("cone", true, cone()),
+        // In 32-bit numbers the difference of the radii is a little more than the distance.
+        ("touching circles", true, radial([(0.46, 0.0), (0.71, 0.25)], 0.46, 100.0)),
+        ("small touching circles", true, radial([(0.814, 0.009), (0.824, 0.019)], 0.805, 1000.0)),
+        ("touching circles far out", true, radial([(9543.4, 4.9), (9551.3, 12.8)], 9538.5, 1.0)),
+        ("large touching circles far out", true, radial([(9787.4, 640.9), (14114.8, 4968.3)], 9146.5, 1.0)),
+        ("image", false, Item::Image(picture(&inks))),
+        ("overprinting image", false, Item::Image(overprinting.clone())),
+        ("cut-out image", true, cut_out(&picture(&inks))),
+        ("cut-out overprinting image", true, cut_out(&overprinting)),
+        ("cone over an overprinting fill", false, group(1.0, false, vec![flat(true), cone()])),
+        ("knockout group", false, special(true, false, vec![flat(true), cut_out(&picture(&inks))])),
     ];
     let right_half = || vec![fill(square(50.0, 10.0, 90.0, 90.0), solid(&inks, 3, 1.0), false)];
     type Wrap<'a> = &'a dyn Fn(Item) -> Item;
@@ -836,31 +862,56 @@ fn a_picture_under_the_ink_limit_loses_no_ink_that_shows() {
         ("masked", &|e| masked(MaskKind::Alpha, right_half(), e)),
         ("masked in a multiplied group", &|e| group(1.0, true, vec![masked(MaskKind::Alpha, right_half(), e)])),
     ];
-    let (mut names, mut pages) = (Vec::new(), Vec::new());
-    for (knockout, isolated) in [(true, false), (true, true), (false, true)] {
-        for (element, item) in &elements {
+    // Every case has 100 points of one page, a row for each element.
+    let row = wraps.len() * SPECIAL.len();
+    let corner = |case: usize| (100 * (case % row) as u32, 100 * (case / row) as u32);
+    let (mut names, mut items) = (Vec::new(), Vec::new());
+    for (element, half, item) in &elements {
+        for (knockout, isolated) in SPECIAL {
             for (wrap, with) in &wraps {
-                let Item::Group(g) = group(1.0, false, vec![fill(all(), solid(&inks, 4, 1.0), false), with(item.clone())]) else {
-                    panic!("not a group")
-                };
-                names.push(format!("{element}, {wrap}, knockout {knockout}, isolated {isolated}"));
-                // The gradient under the group makes each page a picture.
-                pages.push(vec![fill(all(), gradient(&inks, 6), false), Item::Group(GroupItem { knockout, isolated, ..g })]);
+                let (x, y) = corner(names.len());
+                names.push((format!("{element}, {wrap}, knockout {knockout}, isolated {isolated}"), *half));
+                // The gradient under the group makes each case a picture.
+                let under = fill(all(), gradient(&inks, 6), false);
+                let over = special(knockout, isolated, vec![fill(all(), solid(&inks, 4, 1.0), false), with(item.clone())]);
+                items.extend([under, over].map(|i| moved(&i, Vec2::new(x.into(), y.into()))));
             }
         }
     }
-    let source = drawn(&inks, &pages);
-    let [unlimited, limited] = [settings(), limited()].map(|s| flattened(&source, s).0);
-    let mut lost = Vec::new();
-    for (page, name) in names.iter().enumerate() {
-        let [live, unlimited, limited] = [&source, &unlimited, &limited].map(|pdf| values(pdf, page, &inks, [(30, 50), (70, 50)]).concat());
+    let cms = CmsConversion::fogra39();
+    let source = document((100 * row.max(elements.len())) as f32, &[items], |s, items| draw(s, &inks, items, &cms, PdfVersion::Pdf17).unwrap());
+    let read = |pdf: &[u8]| -> Vec<Vec<u8>> {
+        let films = plates(pdf, 0, 36.0, &Options::default()).unwrap();
+        let tint = |ink: &Ink, x: u32, y: u32| films.inks.lookup(ink.name()).and_then(|id| films.tint(id, x / 2, y / 2)).unwrap_or(0);
+        let at = |(x, y): (u32, u32)| [30, 70].map(|dx| inks.iter().map(|(_, ink)| tint(ink, x + dx, y + 50)).collect::<Vec<u8>>()).concat();
+        (0..names.len()).map(|case| at(corner(case))).collect()
+    };
+    let live = read(&source);
+    let [unlimited, limited] = [settings(), limited()].map(|s| read(&flattened(&source, s).0));
+    let mut wrong = Vec::new();
+    for (case, (name, half)) in names.iter().enumerate() {
+        let (live, unlimited, limited) = (&live[case], &unlimited[case], &limited[case]);
         // A picture can have ink that the live page doesn't, under a faint element. That may go.
         let short = |((live, unlimited), limited): ((&u8, &u8), &u8)| limited.saturating_add(4) < *live.min(unlimited);
-        if live.iter().zip(&unlimited).zip(&limited).any(short) {
-            lost.push(format!("{name}: live {live:?}, no limit {unlimited:?}, limit {limited:?}"));
+        if live.iter().zip(unlimited).zip(limited).any(short) || (*half && live[4] < 251) {
+            wrong.push(format!("{name}: live {live:?}, no limit {unlimited:?}, limit {limited:?}"));
         }
     }
-    assert!(lost.is_empty(), "{} of {} pages:\n{}", lost.len(), names.len(), lost.join("\n"));
+    assert!(wrong.is_empty(), "{} of {} cases:\n{}", wrong.len(), names.len(), wrong.join("\n"));
+}
+
+#[test]
+fn a_spot_under_an_opaque_fill_or_image_in_its_group_makes_no_overlap() {
+    let inks = inks(2);
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    let tops = [fill(all(), solid(&inks, 5, 1.0), false), Item::Image(picture(&inks))];
+    let page = |top: &Item, (knockout, isolated)| vec![special(knockout, isolated, vec![fill(all(), solid(&inks, 4, 1.0), false), top.clone()])];
+    let pages: Vec<Vec<Item>> = tops.iter().flat_map(|top| SPECIAL.map(|kind| page(top, kind))).collect();
+    let (_, report) = flattened(&drawn(&inks, &pages), overlaps_to_process());
+    assert_eq!(report.regions.len(), pages.len());
+    for (page, (_, found)) in report.regions.iter().enumerate() {
+        assert!(!found.regions.is_empty() && found.regions.iter().all(|r| !r.to_process), "page {page}: {:?}", found.regions);
+    }
 }
 
 #[test]
@@ -923,8 +974,10 @@ fn moved(item: &Item, by: Vec2) -> Item {
     match item {
         Item::Fill(f) => {
             let paint = match f.paint.clone() {
-                Paint::Gradient { stops, geometry: GradientGeometry::Axial { start, end, extend, transform } } => {
-                    Paint::Gradient { stops, geometry: GradientGeometry::Axial { start, end, extend, transform: to * transform } }
+                Paint::Gradient { stops, mut geometry } => {
+                    let (GradientGeometry::Axial { transform, .. } | GradientGeometry::Radial { transform, .. }) = &mut geometry;
+                    *transform = to * *transform;
+                    Paint::Gradient { stops, geometry }
                 }
                 other => other,
             };
