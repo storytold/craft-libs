@@ -49,8 +49,8 @@ mod model;
 pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
-    WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
+    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.

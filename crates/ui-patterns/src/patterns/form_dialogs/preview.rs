@@ -249,6 +249,9 @@ pub struct PreviewOutput {
     /// on the press and on each pass the held pointer moves, not when it ends as a click. `None` for a view that is not
     /// `fixed` (a drag pans there), off the picture, or in a pass that carries no press or move.
     pub pressed: Option<Pos2>,
+    /// The point of the picture under the pointer this pass, in the same units as `clicked`, for a pane built with
+    /// `report_hover(true)`; `None` for any other pane, when the pointer is off the picture, or when it is not `Ready`.
+    pub hovered: Option<Pos2>,
 }
 
 impl Outcome for PreviewOutput {
@@ -294,6 +297,10 @@ pub struct PreviewPane<'a> {
     /// Whether the picture has no transparency, so no checkerboard is drawn.
     #[prop]
     opaque: bool,
+    /// Whether the pane reports the picture point under the pointer in `PreviewOutput::hovered`, as a pixel readout
+    /// reads it. Off by default, so a pane nobody reads does not follow the pointer.
+    #[prop]
+    report_hover: bool,
     /// The well's width over its height: the pane is as tall as its width over this. Without one, the height is the
     /// one its container gives, at least the plot height.
     #[prop(quantity = "aspect ratio")]
@@ -314,6 +321,8 @@ pub struct PreviewPane<'a> {
     clicked: Option<Pos2>,
     /// The picture point a primary press of a fixed view landed on or moved over this pass.
     pressed: Option<Pos2>,
+    /// The picture point under the pointer this pass, when `report_hover` is set.
+    hovered: Option<Pos2>,
     /// The host's drawing over the picture of a `Ready` pane.
     #[prop(func = "FnOnce(&ContentPainterCx, CanvasTransform, Rect)")]
     overlay: Option<PaneOverlay<'a>>,
@@ -364,6 +373,7 @@ impl PreviewPane<'_> {
             click_centres: true,
             pixel_aligned_origin: false,
             opaque: false,
+            report_hover: false,
             aspect: None,
             thumbnail: false,
             thumbnail_width: None,
@@ -372,6 +382,7 @@ impl PreviewPane<'_> {
             single_clicked: false,
             clicked: None,
             pressed: None,
+            hovered: None,
             overlay: None,
             tint: None,
             overflow: (false, false),
@@ -580,6 +591,9 @@ impl Component for PreviewPane<'_> {
         // that display-only adjustment out of `self.view` and use the same transform as paint below.
         let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
         let (_, painted) = painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point(), to_global);
+        if self.report_hover {
+            self.hovered = cx.hover_pos(WELL).and_then(|at| Self::picture_point(at, well, painted, texture.size));
+        }
         let mut next = shown;
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
@@ -742,6 +756,7 @@ impl Component for PreviewPane<'_> {
             single_clicked: self.single_clicked,
             clicked: self.clicked,
             pressed: self.pressed,
+            hovered: self.hovered,
         }
     }
 }

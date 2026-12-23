@@ -1,7 +1,7 @@
 //! The panes of Save for Web: the view tabs, the animation row, the zoom row and the preview panes with their captions.
 
 use super::{
-    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
+    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebPixel, WebSlice, WebVariant, WebView, ZOOM_RANGE,
     download_seconds, four_up_variants,
 };
 use crate::buttons::Button;
@@ -23,6 +23,16 @@ craft_ui::words! {
     struct VariantWords {
         /// `{pane}` is the name of the alternative preview to adopt.
         use_variant: template "saveForWeb.useVariant" = "Use {pane} settings";
+    }
+}
+
+craft_ui::words! {
+    /// The readout of the encoded pixel under the pointer, below the panes.
+    struct ReadoutWords {
+        /// Red, green, blue and alpha (0 to 255), the colour as six hexadecimal digits and its colour table entry.
+        readout: template "saveForWeb.pixelReadout" = "R: {r}  G: {g}  B: {b}  Alpha: {alpha}  Hex: {hex}  Index: {index}";
+        /// A value of the readout while the pointer is not over an encoded picture.
+        no_value: "saveForWeb.pixelReadoutNone" = "--";
     }
 }
 
@@ -85,6 +95,8 @@ struct Reported {
     variant: Option<VariantChoice>,
     refit: bool,
     slice: Option<SliceClick>,
+    /// The encoded pane under the pointer and the point of its picture there.
+    hovered: Option<(usize, Pos2)>,
 }
 
 pub(super) struct VariantChoice {
@@ -196,7 +208,36 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     if reported.refit {
         live.pending_variant = None;
     }
+    readout_row(ui, panes, reported.hovered);
     reported.variant
+}
+
+/// The readout of the encoded pixel under the pointer: red, green, blue, alpha, hex and colour table entry, each `--`
+/// while the pointer is off every encoded picture (Original included) or the app gave no pixels for the pane. The
+/// entry is `--` for a format without a colour table.
+fn readout_row(ui: &mut Ui, panes: &Panes<'_>, hovered: Option<(usize, Pos2)>) {
+    let pixel = hovered.and_then(|(index, point)| pixel_under(panes, index, point));
+    let words = Env::of(ui).words::<ReadoutWords>();
+    let none = words.no_value.as_str().to_owned();
+    let channel = |at: usize| pixel.map_or_else(|| none.clone(), |pixel| pixel.rgba[at].to_string());
+    let hex = pixel.map_or_else(|| none.clone(), |WebPixel { rgba: [r, g, b, _], .. }| format!("{r:02X}{g:02X}{b:02X}"));
+    let index = pixel.and_then(|pixel| pixel.index).map_or_else(|| none.clone(), |index| index.to_string());
+    let text = words.readout.fill(&[
+        ("r", channel(0).as_str()),
+        ("g", channel(1).as_str()),
+        ("b", channel(2).as_str()),
+        ("alpha", channel(3).as_str()),
+        ("hex", hex.as_str()),
+        ("index", index.as_str()),
+    ]);
+    Text::new(Label::from(text)).role(TypeRole::Caption).id_salt("pixel-readout").show(ui);
+}
+
+/// The encoded pixel of pane `index` under `point` of its picture, from the pixels the app gave with it.
+fn pixel_under(panes: &Panes<'_>, index: usize, point: Pos2) -> Option<WebPixel> {
+    let variant = panes.pictures.variants.get(index)?.as_ref()?;
+    let texture = variant.picture.as_ref().ok()?;
+    variant.pixels.as_ref()?.under(point, texture.size)
 }
 
 /// One pane with its two caption lines.
@@ -212,7 +253,11 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
     // is outlined; Original never is, though a click selects it.
     let shade = if live.selected == pane { Shade::Normal } else { Shade::Muted };
     Stack::new().fill().id_salt(at).show(ui, |ui, _| {
-        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared).click_centres(false).sizing(Sizing::Fill).id_salt("pane");
+        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared)
+            .click_centres(false)
+            .report_hover(matches!(pane, WebPane::Encoded(_)))
+            .sizing(Sizing::Fill)
+            .id_salt("pane");
         if live.view == WebView::FourUp {
             preview = preview.selected(pane == WebPane::Encoded(0));
         }
@@ -224,6 +269,9 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         }
         let shown = preview.show(ui);
         reported.refit |= shown.double_clicked;
+        if let (WebPane::Encoded(index), Some(point)) = (pane, shown.hovered) {
+            reported.hovered = Some((index, point));
+        }
         let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
         let add = mods.shift;
         if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
