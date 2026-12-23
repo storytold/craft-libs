@@ -544,8 +544,12 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         Divider::column_edge(rect, self.edge, (least, most), sizes.reach)
     }
 
-    /// Takes the width the coordinate `coord` of the inner edge asks for, kept within the divider's travel.
+    /// Takes the width the coordinate `coord` of the inner edge asks for, kept within the divider's travel. An edge
+    /// with no travel takes none, so a dock too narrow for the column leaves its saved width alone.
     fn move_edge(&mut self, rect: Rect, divider: &Divider, coord: f32) {
+        if divider.lo >= divider.hi {
+            return;
+        }
         let width = Divider::column_width(rect, self.edge, coord.clamp(divider.lo, divider.hi));
         if (width - rect.width()).abs() > f32::EPSILON {
             self.width = Some(width);
