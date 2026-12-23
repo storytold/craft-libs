@@ -2,7 +2,7 @@
 //! [`pick`](SliceOverlay::pick) each pickable slice is a focusable part in the canvas's arena and the selected user
 //! slice has eight handle parts, so a press on a slice stays with the overlay and one elsewhere reaches the tool.
 
-use super::{EdgeSnap, Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_move, snapped_point, whole};
+use super::{EdgeSnap, Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_handle, snapped_move, whole};
 use crate::geometry::slice::{HANDLES, resized_rect};
 use craft_behavior::geometry::SnapKinds;
 use craft_behavior::geometry::geom::clip_segment;
@@ -403,7 +403,7 @@ fn next_id<C: Component>(cx: &Cx<'_, C>) -> GestureId {
 /// point, so a snapped pointer is where the edge ends up.
 fn resized_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, snap: &EdgeSnap<'_>) -> DocRect {
     let doc = view.to_doc(pos);
-    let to = snapped_point(doc, snap);
+    let to = snapped_handle(rect, handle, doc, snap);
     resized_rect(rect, handle, to - handle_point(rect, handle))
 }
 

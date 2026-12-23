@@ -338,9 +338,14 @@ pub(crate) fn handle_point(rect: Rect, handle: [i8; 2]) -> Point {
 /// run along, the position across it and the extent of what moves along it.
 pub(crate) type EdgeSnap<'a> = dyn Fn(Axis, f64, (f64, f64)) -> f64 + 'a;
 
-/// `point` with each coordinate snapped through `snap`.
-pub(crate) fn snapped_point(point: Point, snap: &EdgeSnap<'_>) -> Point {
-    Point::new(snap(Axis::Y, point.x, (point.y, point.y)), snap(Axis::X, point.y, (point.x, point.x)))
+/// `point`, where the pointer drags `handle` of `rect`, with each coordinate snapped through `snap`. A corner snaps from
+/// where the pointer is; a side handle moves a whole edge, so it snaps over that edge's extent wherever along it the
+/// pointer is.
+pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>) -> Point {
+    let rect = rect.abs();
+    let ys = if handle[1] == 0 { (rect.y0, rect.y1) } else { (point.y, point.y) };
+    let xs = if handle[0] == 0 { (rect.x0, rect.x1) } else { (point.x, point.x) };
+    Point::new(snap(Axis::Y, point.x, ys), snap(Axis::X, point.y, xs))
 }
 
 /// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`
@@ -355,3 +360,6 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     let (xs, ys) = ((moved.x0, moved.x1), (moved.y0, moved.y1));
     Vec2::new(nearest(Axis::Y, xs, ys, by.x), nearest(Axis::X, ys, xs, by.y))
 }
+
+#[cfg(test)]
+mod snapped_handle_tests;
