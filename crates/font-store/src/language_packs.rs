@@ -25,7 +25,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::http::{Cancel, Client, Timeouts};
+use crate::cancel::Cancel;
+use crate::http::{Client, Timeouts};
 use crate::index::IndexError;
 use crate::store::{Error, FontStore, INDEX_CACHE, Progress, Stage, io, read_limited};
 use crate::verify::{VerifyError, sha256_hex};

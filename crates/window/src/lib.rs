@@ -80,6 +80,8 @@ pub mod restore;
 
 pub use list::{Closed, WindowId, WindowList};
 pub use lock_state::caps_lock;
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+pub use lock_state::{CapsLockWatch, watch_caps_lock};
 pub use menu::{Document, MenuEntry, WindowMenu};
 
 /// The environment-variable prefix an app overrides the frame with: `<PREFIX>_TITLEBAR`.

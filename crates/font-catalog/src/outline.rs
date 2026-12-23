@@ -1,5 +1,6 @@
 //! Unhinted glyph outlines and metrics for catalog faces.
 
+use craft_font_cmap::CharacterMap;
 use kurbo::BezPath;
 use skrifa::instance::{Location, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -94,7 +95,7 @@ impl<'a> FontOutline<'a> {
 
     /// Resolve a Unicode scalar to a glyph identifier.
     pub fn glyph_for(&self, character: char) -> Option<u32> {
-        self.font.charmap().map(character).map(|id| id.to_u32())
+        CharacterMap::new(&self.font).map(character).map(|id| id.to_u32())
     }
 
     /// Stream an unhinted glyph into the caller's sink. On an error, commands already sent
@@ -214,6 +215,19 @@ mod tests {
     fn rejects_invalid_face_and_collection_index() {
         let data = FontData { bytes: Arc::from(&b"not a font"[..]), index: 0 };
         assert!(matches!(FontOutline::new(&data, &[]), Err(OutlineError::InvalidFace)));
+    }
+
+    /// The font has only a Mac Roman table (format 6), which stores `é` as code 0x8E.
+    #[test]
+    fn a_mac_roman_font_resolves_characters() -> Result<(), OutlineError> {
+        let cmap = [0u16, 1, 1, 0, 0, 12, 6, 12, 0, 0x8E, 1, 7].map(u16::to_be_bytes).concat();
+        let mut builder = write_fonts::FontBuilder::new();
+        builder.add_raw(write_fonts::types::Tag::new(b"cmap"), cmap);
+        let bytes = builder.build();
+        let outline = FontOutline::from_bytes(&bytes, 0, &[])?;
+        assert_eq!(outline.glyph_for('é'), Some(7));
+        assert_eq!(outline.glyph_for('\u{8E}'), None, "the Mac code itself is not a character of the font");
+        Ok(())
     }
 
     #[test]

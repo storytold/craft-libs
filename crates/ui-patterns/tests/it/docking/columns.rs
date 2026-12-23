@@ -4,7 +4,7 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace, node_at};
 use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{
     ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights,
@@ -797,7 +797,8 @@ fn centered_titled_headers_leave_room_for_the_panel_menu_and_close() {
             .find(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails"))
             .expect("the Page thumbnails pane and title")
     };
-    let (pane, title) = (named(Role::TAB_PANEL), named(Role::LABEL));
+    // The panel's title is a tab (L-251).
+    let (pane, title) = (named(Role::TAB_PANEL), named(Role::TAB));
     let menu = fixture.by_label("Panel Menu").expect("the host's separate menu");
     let close = fixture.by_label("Close Page thumbnails").expect("the trailing close button");
     assert!((title.rect.center().x - pane.rect.center().x).abs() <= 1.0, "the title is centered across the pane");
@@ -850,7 +851,8 @@ fn a_leading_panel_menu_leaves_header_text_and_actions_available_at_both_widths(
 
         let named = |role, name| fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name);
         let pane = named(Role::TAB_PANEL, "Page thumbnails").rect;
-        let title = named(Role::LABEL, "Page thumbnails").rect;
+        // The panel's title is a tab (L-251).
+        let title = named(Role::TAB, "Page thumbnails").rect;
         let document = named(Role::LABEL, "Review.pdf").rect;
         let count = named(Role::LABEL, "12").rect;
         let menu = fixture.by_label("Panel Menu").expect("the leading menu");
@@ -1396,6 +1398,54 @@ fn a_panels_least_width_from_its_content_follows_the_content_as_it_changes() {
         let (fewer, _) = wide_shown(&fixture);
         assert!(fewer.width() < after.width(), "kept {kept}: the group {fewer:?} narrowed from {after:?}");
     }
+}
+
+/// The spec changes while the panel content and workspace stay the same. Both the body and
+/// the content-derived minimum must follow the new inset, even when the dock can replay its tree.
+#[trial]
+fn changing_a_panels_body_padding_remeasures_its_unchanged_content() {
+    #[derive(PlainData)]
+    struct Flush(bool);
+
+    impl PanelSpecs<u32> for Flush {
+        fn spec(&self, panel: &u32) -> PanelSpec {
+            let spec = wide_spec(panel, true);
+            if self.0 && *panel == WIDE { spec.body_pad(Pad::None) } else { spec }
+        }
+    }
+
+    struct Buttons;
+
+    impl DockPanels<u32> for Buttons {
+        fn content(&self, _: &u32) -> Option<u64> {
+            Some(0)
+        }
+
+        fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+            if *panel == WIDE {
+                Button::new(WIDE_LABEL).show(ui);
+            }
+        }
+    }
+
+    let specs = Rc::new(RefCell::new(Tracked::new(Flush(false))));
+    let held = Rc::clone(&specs);
+    let mut workspace = Arc::new(Workspace::new(narrow_split()));
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Wide dock", Bind::bound(&mut workspace), &*held.borrow(), &mut Buttons, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle().idle(1);
+    let (padded, before) = wide_shown(&fixture);
+    specs.borrow_mut().edit(|spec| spec.0 = true);
+    fixture.frame(Vec::new()).settle();
+    let (flush, after) = wide_shown(&fixture);
+    assert!(flush.width() < padded.width(), "removing the inset narrows the group's minimum");
+    assert!(after[0].left() - flush.left() < before[0].left() - padded.left(), "the button moves toward the edge");
+    assert!(flush.contains_rect(after[0]), "the measured body still fits its button");
+    specs.borrow_mut().edit(|spec| spec.0 = false);
+    fixture.frame(Vec::new()).settle();
+    let (restored, _) = wide_shown(&fixture);
+    assert!(restored.width() > flush.width(), "restoring the inset raises the minimum again");
 }
 
 /// The least width from the content wins over a largest width in the panel's limits that is narrower: the group still

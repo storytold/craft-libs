@@ -10,7 +10,7 @@ use craft_behavior::NumberCodec;
 use craft_host::{PickId, PickRequest};
 use craft_theme::variant::Tone;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, FieldLayout, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, FieldLayout, NoValue, Outcome, Politeness, Props as _, Show as _, ShowContainer as _, announce};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, Help};
 use craft_ui::layout_components::Stack;
@@ -18,8 +18,10 @@ use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::preferences::{PathSetting, SettingsDraft};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::frame::{PassStep, PerViewport, Stamped, Stored, running};
+use craft_ui::runtime::measure;
 use craft_ui::text::NumberField;
-use egui::{Response, Ui};
+use egui::{IdMap, Response, Ui};
 
 use crate::agents::{AgentLinkStatus, AgentSettings, WhenAppClosed};
 
@@ -52,11 +54,11 @@ impl Outcome for AgentsPageOutput {
 /// the draft, so Apply writes just that setting.
 ///
 /// With the suite's `AI-MCP` flag, top to bottom: the line naming the ArtCraft Launcher's switch (the page has none of
-/// its own), the link's status (the launch options manage it; its problem as an error; the port agents connect on; or
-/// off), Control Port with its help, the two folders agents may open from and save to (typed, or picked with Browse…
-/// through the host's file service, [`PathSetting`]), and what the app's CLI does while the app is closed. Without the
-/// flag: Allow Agent Control and Control Port, the settings the app had before the switch. Labels name the app by the
-/// host's app name.
+/// its own), the link's status (the launch options manage it; its problem as an error; the port agents connect on; that
+/// it is starting; or off), Control Port with its help, the two folders agents may open from and save to (typed, or
+/// picked with Browse… through the host's file service, [`PathSetting`]), and what the app's CLI does while the app is
+/// closed. Without the flag: Allow Agent Control and Control Port, the settings the app had before the switch. Labels
+/// name the app by the host's app name.
 #[must_use = "show the page with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct AgentsPage<'a> {
@@ -160,15 +162,46 @@ impl<'a> AgentsPage<'a> {
     }
 }
 
-/// One line on where the link stands: the launch options manage it, its problem, the port agents connect on, or off.
+/// The status line of each page shown on the previous pass and on this one.
+#[derive(Default)]
+struct ShownStatus {
+    before: IdMap<String>,
+    now: IdMap<String>,
+}
+
+impl Stored for ShownStatus {}
+
+/// One line on where the link stands: the launch options manage it, its problem, the port agents connect on, that it is
+/// starting, or off. The link's work ends while focus is elsewhere on the page, so a changed line is announced.
 fn status_line(ui: &mut Ui, words: &AgentsWords, status: &AgentLinkStatus, app: &str) {
+    let line = words.status(status, app);
+    if let Some(facts) = running(ui.ctx())
+        && !measure::active(ui.ctx())
+    {
+        let changed = PerViewport::<Stamped<ShownStatus>>::with_pass(
+            ui.ctx(),
+            facts.viewport,
+            facts.pass_nr,
+            |shown, step| match step {
+                PassStep::Next => shown.before = std::mem::take(&mut shown.now),
+                PassStep::Skipped => *shown = ShownStatus::default(),
+            },
+            |shown| {
+                shown.now.insert(ui.scope_id(), line.clone());
+                shown.before.get(&ui.scope_id()).is_some_and(|before| *before != line)
+            },
+        );
+        if changed {
+            announce(ui.ctx(), line.as_str(), Politeness::Polite);
+        }
+    }
     if status.launch_flags {
-        Text::new(words.managed.clone()).shade(Shade::Muted).show(ui);
-    } else if let Some(problem) = &status.problem {
-        Notice::new(Tone::Bad, Label::from(words.problem(problem, app))).layout(NoticeLayout::Inline).show(ui);
-    } else if let Some(port) = status.port {
-        Text::new(words.listening.fill(&[("port", &port.to_string())])).show(ui);
+        Text::new(line).shade(Shade::Muted).show(ui);
+    } else if status.problem.is_some() {
+        Notice::new(Tone::Bad, Label::from(line)).layout(NoticeLayout::Inline).show(ui);
+    } else if status.port.is_some() {
+        Text::new(line).show(ui);
     } else {
-        Text::new(words.off.clone()).shade(Shade::Faint).show(ui);
+        Text::new(line).shade(if status.starting { Shade::Muted } else { Shade::Faint }).show(ui);
     }
 }

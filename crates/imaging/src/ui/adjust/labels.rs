@@ -25,6 +25,8 @@ craft_ui::words! {
         gray: "adjust.gray" = "Gray";
         /// The Levels panel's Auto button.
         auto: "adjust.auto" = "Auto";
+        /// The Levels panel's button that asks the host for its Auto options.
+        auto_options: "adjust.autoOptions" = "Options…";
         /// The Levels panel's group name (AccessKit) and Posterize's slider.
         levels: "adjust.levels" = "Levels";
         /// The Curves panel's group name (AccessKit).

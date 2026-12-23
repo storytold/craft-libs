@@ -122,13 +122,17 @@ pub enum ActiveLook {
     /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
     /// button's look: FilmCraft's current tool, a filled accent square with a white glyph. A labelled
     /// [`ToggleButton`] that asks for it is a tile, as tight as a small control with its label centred: a track's
-    /// name on its targeting switch.
+    /// name on its targeting switch. An icon-only switch with a status tone uses that tone for
+    /// its glyph at rest and its tile while on.
     Solid,
     /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
     /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
     /// A labelled toggle with a [`SwitchMeaning`] lit in its tone (`SwitchTones::Status`) keeps its face and its
     /// label's colour and lights only its glyph in the tone (a labelled Record pill's dot).
     Ink,
+    /// Keep the button's own fill and edge while lighting its glyph with the theme's accent indicator.
+    /// A segment uses its pressed fill so it remains distinguishable.
+    Indicator,
     /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
     /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
     Bare,
@@ -145,20 +149,31 @@ pub struct TextToggleLook {
     /// The labelled toggles' own on look; none takes the scope's [`ActiveLook`].
     pub look: Option<ActiveLook>,
     /// The labelled toggles are flat while off, their label alone with no plate or edge until the pointer is over them,
-    /// as a ribbon's are (FilmCraft's); they are secondary buttons otherwise.
+    /// as a ribbon's are. The default face uses the secondary button outline.
     pub flat: bool,
+    /// Use a filled neutral face at rest in standard contrast.
+    filled: bool,
 }
 
 impl TextToggleLook {
     /// Labelled toggles that show on as `look`.
     pub const fn new(look: ActiveLook) -> Self {
-        TextToggleLook { look: Some(look), flat: false }
+        TextToggleLook { look: Some(look), flat: false, filled: false }
     }
 
     /// The same look, flat while off.
     #[must_use]
     pub const fn flat(mut self) -> Self {
         self.flat = true;
+        self.filled = false;
+        self
+    }
+
+    /// Separate adjacent labels by a neutral fill in place of a resting outline.
+    #[must_use]
+    pub const fn filled(mut self) -> Self {
+        self.flat = false;
+        self.filled = true;
         self
     }
 }
@@ -204,6 +219,8 @@ pub enum SwitchTones {
     /// The face still shows the state in its access
     /// state and, for a transport's Record, its own glyph, so the colour is not the only signal.
     Status,
+    /// Reserve the recording tone for record switches alone. Mute and solo keep the usual on plate.
+    RecordOnly,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);

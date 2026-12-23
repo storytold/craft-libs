@@ -91,11 +91,11 @@ doctests() {
 
 case "${1:-}" in
   run)
-    if [ "${CRAFT_TESTS:-all}" = none ]; then
+    if [[ "${CRAFT_TESTS:-all}" = none ]]; then
       echo "No crate changed: no tests to run."
       exit 0
     fi
-    if [ "${RUNNER_OS:-}" = Windows ]; then
+    if [[ "${RUNNER_OS:-}" = Windows ]]; then
       # shellcheck disable=SC2016 # $ErrorActionPreference is PowerShell's
       powershell.exe -NoProfile -Command '$ErrorActionPreference = "Stop"; Start-Service Spooler; Add-PrinterDriver -Name "Generic / Text Only"'
     fi
@@ -103,7 +103,7 @@ case "${1:-}" in
     cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
     doctests
     cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
-    if [ "${CRAFT_IMAGE_CODECS:-}" != false ]; then
+    if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
       cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
     fi
     ;;
@@ -121,7 +121,7 @@ case "${1:-}" in
       -E "$audit_filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$audit_shard/$NEXTEST_ARCHIVE_NAME"
     cargo nextest archive "${default_features[@]}" "${targets[@]}" \
       -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$default_shard/$NEXTEST_ARCHIVE_NAME"
-    if [ "${CRAFT_IMAGE_CODECS:-}" != false ]; then
+    if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
       mkdir -p "$NEXTEST_ARCHIVE_DIR/$no_tiff_shard"
       cargo nextest archive "${no_tiff[@]}" "${targets[@]}" \
         -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$no_tiff_shard/$NEXTEST_ARCHIVE_NAME"
@@ -130,12 +130,12 @@ case "${1:-}" in
   shard)
     run=(cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn)
     shard=${GATE_SHARD:-}
-    if [[ "$shard" =~ ^[1-9][0-9]*$ ]] && [ "$shard" -le "$plain_legs" ]; then
+    if [[ "$shard" =~ ^[1-9][0-9]*$ ]] && [[ "$shard" -le "$plain_legs" ]]; then
       "${run[@]}" --partition "hash:$shard/$plain_legs"
-    elif [ "$shard" = "$audit_shard" ]; then
+    elif [[ "$shard" = "$audit_shard" ]]; then
       "${run[@]}"
       CRAFT_UI_AUDIT_REPLAY=1 "${run[@]}" -E "$audit_crates"
-    elif [ "$shard" = "$default_shard" ] || [ "$shard" = "$no_tiff_shard" ]; then
+    elif [[ "$shard" = "$default_shard" ]] || [[ "$shard" = "$no_tiff_shard" ]]; then
       "${run[@]}"
     else
       echo "unknown shard: '$shard'" >&2
@@ -143,9 +143,9 @@ case "${1:-}" in
     fi
     ;;
   shards)
-    if [ "$(reaches_audit)" != true ]; then
+    if [[ "$(reaches_audit)" != true ]]; then
       echo 0
-    elif [ "$(reaches_codecs)" = true ]; then
+    elif [[ "$(reaches_codecs)" = true ]]; then
       echo "$no_tiff_shard"
     else
       echo "$default_shard"
