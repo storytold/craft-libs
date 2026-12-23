@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: a gain line keeps its place when a slot's origin cuts into its clip
+
+- When an AAF slot starts partway into its first clip, the points of that clip's gain line are now counted from where
+  the clip starts playing. They used to come late by the length that was cut off.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
 - In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to
