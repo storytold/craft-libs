@@ -1391,7 +1391,8 @@ impl<'r> TrackRow<'r> {
     }
 
     /// Keep the source press when the host previews the clip on a different row.
-    /// The row reports vertical motion even when the proposed time is unchanged. With a grid,
+    /// The row reports vertical motion even when the proposed time is unchanged, once per change of the pointer's
+    /// position and never while it refuses edits (read-only or disabled). With a grid,
     /// it chooses the cell directly from pointer movement before any frame rounding.
     #[must_use]
     pub fn live_moves(mut self, enabled: bool) -> Self {
@@ -1931,14 +1932,20 @@ impl Component for TrackRow<'_> {
         if self.lane.live_moves && event.pointer.is_some() {
             // The ordinary edit stream deduplicates equal values. A track row's Move
             // contains only the time offset: the pointer can cross rows at constant time.
+            // A pass whose pointer has not moved since the last report, and a row that refuses edits, add nothing.
+            let pointer = event.pointer;
             if let Some(id) = event.clip.iter().find_map(EditEvent::id) {
-                *cx.press_slot::<BodyMove>() = Some(BodyMove(Some(id)));
+                *cx.press_slot::<BodyMove>() = Some(BodyMove { id: Some(id), pointer });
             } else if event.clip.is_empty()
                 && cx.gesture().is_some()
-                && let Some(BodyMove(Some(id))) = *cx.press_slot::<BodyMove>()
+                && !cx.resolved.read_only
+                && cx.resolved.enabled
+                && let Some(BodyMove { id: Some(id), pointer: last }) = *cx.press_slot::<BodyMove>()
+                && last != pointer
                 && let Some(edit @ ClipEdit::Move { .. }) = cx.value()
             {
                 event.clip = EditEvent::update(id, edit.clone()).into();
+                *cx.press_slot::<BodyMove>() = Some(BodyMove { id: Some(id), pointer });
             }
         }
         let event = (!event.is_idle()).then_some(event);
@@ -2303,9 +2310,13 @@ fn height_turn(wheel: &Wheel, turn: &mut Option<GestureId>, ctx: &egui::Context)
 #[derive(Clone, Copy, Debug, Default)]
 struct HeightTurn(Option<GestureId>);
 
-/// A live clip move keeps its original undo gesture when only its destination row changes.
+/// A live clip move keeps its original undo gesture when only its destination row changes, and the pointer its last
+/// reported update was made at, so a pass without pointer motion repeats nothing.
 #[derive(Clone, Copy, Debug, Default)]
-struct BodyMove(Option<GestureId>);
+struct BodyMove {
+    id: Option<GestureId>,
+    pointer: Option<MovePointer>,
+}
 
 /// What a track row returns.
 #[non_exhaustive]
