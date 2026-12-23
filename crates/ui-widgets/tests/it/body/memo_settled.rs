@@ -519,8 +519,8 @@ fn tipped(_: &mut Tipped, ui: &mut Ui) {
 }
 
 /// A tooltip shows once the pointer has rested on its button for the delay: the settled view replays while it waits,
-/// runs once at the wake its run asked for, which opens the tooltip's layer, and once more in the next frame, when the
-/// layer, sized in the first, paints the tooltip; then it replays with the tooltip shown.
+/// runs in the frame of the wake its run asked for, which opens the tooltip's layer, sizes it and paints it; then it
+/// replays with the tooltip shown.
 #[trial]
 fn a_tooltip_shows_after_its_delay_with_one_run_at_its_wake() {
     let show = |ui: &mut Ui| {
@@ -542,7 +542,7 @@ fn a_tooltip_shows_after_its_delay_with_one_run_at_its_wake() {
     let shown = seen.iter().position(|(_, shown)| *shown).expect("the tooltip shows within a second");
     let ran: Vec<usize> = (0..seen.len()).filter(|&frame| seen[frame].0 > 0).collect();
     assert!(shown > 0, "the tooltip waits for its delay: {seen:?}");
-    assert_eq!(ran, [shown - 1, shown], "the view runs at the wake and in the frame the tooltip first paints: {seen:?}");
+    assert_eq!(ran, [shown], "the view runs in the frame of the wake, which paints the tooltip: {seen:?}");
     assert!(seen[shown..].iter().all(|(_, shown)| *shown), "the tooltip stays shown: {seen:?}");
 }
 

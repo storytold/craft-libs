@@ -63,24 +63,33 @@ fn last_segment(sp: &SubPath) -> Option<CubicBez> {
 /// last anchor the way `mode` says, or shortened along itself by a negative `length`. `None` when it
 /// is closed, too short, not finite, or shortening would leave nothing of it.
 pub fn extend_open(sp: &SubPath, at_start: bool, length: f64, mode: ExtendMode) -> Option<SubPath> {
-    if sp.closed || sp.anchors.len() < 2 || !length.is_finite() || !finite(sp) {
+    if !valid_extension(sp, length) {
         return None;
     }
     let mut s = sp.clone();
     if at_start {
         s.reverse();
     }
-    let mut out = match mode {
-        _ if length < 0.0 => trim_end(&s, -length)?,
-        _ if length == 0.0 => s,
-        ExtendMode::Straight => straight_end(s, length)?,
-        ExtendMode::Bezier => bezier_end(s, length)?,
-        ExtendMode::Arc => arc_end(s, length)?,
-    };
+    let mut out = extend_end(s, length, mode)?;
     if at_start {
         out.reverse();
     }
     Some(out)
+}
+
+fn valid_extension(sp: &SubPath, length: f64) -> bool {
+    !sp.closed && sp.anchors.len() >= 2 && length.is_finite() && finite(sp)
+}
+
+/// Extend the last anchor of an already validated and oriented working subpath.
+fn extend_end(s: SubPath, length: f64, mode: ExtendMode) -> Option<SubPath> {
+    match mode {
+        _ if length < 0.0 => trim_end(s, -length),
+        _ if length == 0.0 => Some(s),
+        ExtendMode::Straight => straight_end(s, length),
+        ExtendMode::Bezier => bezier_end(s, length),
+        ExtendMode::Arc => arc_end(s, length),
+    }
 }
 
 /// The length (pt) [`extend_open`] takes to bring the end of `sp` nearest `to`: positive along the
@@ -98,19 +107,21 @@ pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMod
     let end = s.anchors.last()?.p;
     // Long enough to reach past the pointer; the original stays a prefix of the result.
     let probe = (to.distance(end) * 2.0).max(1.0);
-    let ext = extend_open(&s, false, probe, mode)?;
+    if !valid_extension(&s, probe) {
+        return None;
+    }
+    let ext = extend_end(s, probe, mode)?;
     let (seg, t, _) = nearest_on(&ext, to)?;
     let before: f64 = (0..seg).map(|k| ext.segment(k).arclen(ACCURACY)).sum();
     let along = before + ext.segment(seg).subsegment(0.0..t).arclen(ACCURACY);
     Some((along - total).max(MIN_LEFT - total))
 }
 
-/// `sp` with `cut` pt taken off its end.
-fn trim_end(sp: &SubPath, cut: f64) -> Option<SubPath> {
-    if cut > length(sp) - MIN_LEFT {
+/// `s` with `cut` pt taken off its end.
+fn trim_end(mut s: SubPath, cut: f64) -> Option<SubPath> {
+    if cut > length(&s) - MIN_LEFT {
         return None;
     }
-    let mut s = sp.clone();
     let mut left = cut;
     while left > 0.0 {
         let c = last_segment(&s)?;

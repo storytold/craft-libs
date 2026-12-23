@@ -1011,3 +1011,22 @@ fn a_saved_column_width_round_trips_with_a_chip_strip() {
     let reopened = chip_table(LabelChips::Strip, saved.clone());
     assert!((column_rect(&reopened, "Name").width() - width).abs() < 0.5, "a table opened with the saved layout shows the same width");
 }
+
+/// A column header given a tip is hinted with it, as every other tipped control is, so an agent reading the tree
+/// finds the header explained (the Plugins window's columns).
+#[trial]
+fn a_tipped_column_header_is_hinted() {
+    const TIP: &str = "The plugin's maker";
+    let mut fixture = Fixture::new(|ui| {
+        let columns =
+            vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)).tip(TIP), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0))];
+        let source = keyed(&[0_usize, 1], |key: &usize| *key);
+        Table::new("Plugins", columns).show_items(ui, &source, &mut |key, icx| ListRow::new(format!("Plugin {key}")).cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let tree = fixture.tree();
+    let name = fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| tree.name_of(cell.node) == Some("Name")).expect("the Name header").node;
+    assert!(tree.hinted(name), "the tipped header is hinted");
+    let described = tree.description_of(name).map(str::to_owned);
+    assert!(described.as_deref().is_some_and(|text| text.contains(TIP)), "its hint is the column's tip: {described:?}");
+}

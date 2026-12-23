@@ -26,7 +26,7 @@ CASE = re.compile(
 
 def parse_cases(path):
     """Read every fixture tuple; never silently skip a malformed reference."""
-    manifest = re.search(r"const CASES:.*?=\s*&\[(.*?)\n\];", path.read_text(encoding="utf-8"), re.DOTALL)
+    manifest = re.search(r"const CASES:[^=]*=\s*&\[(.*?)\n\];", path.read_text(encoding="utf-8"), re.DOTALL)
     if not manifest:
         raise ValueError(f"{path.name}: cannot find the fixture array")
     text = manifest.group(1)

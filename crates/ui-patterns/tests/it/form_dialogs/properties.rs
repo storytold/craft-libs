@@ -1,6 +1,7 @@
 //! `PropertiesDialog` and `HostedPropertiesDialog`: Reset Panel next to the form's own Reset, and the shown tab and the
 //! values as the fields automation reads and sets.
 
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId};
@@ -82,7 +83,10 @@ fn reset_panel_puts_the_shown_tabs_keys_back_to_their_defaults() {
 
 #[trial]
 fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
-    for shared_rows in [SharedRows::Above, SharedRows::Below] {
+    // The footer's button order is the platform's.
+    for (os, shared_rows) in
+        [Os::Linux, Os::Mac, Os::Windows].into_iter().flat_map(|os| [SharedRows::Above, SharedRows::Below].map(|shared_rows| (os, shared_rows)))
+    {
         let fields = Rc::new(RefCell::new(DialogFields::new()));
         let action = Rc::new(RefCell::new(None));
         let invalid = Arc::new(AtomicBool::new(true));
@@ -120,6 +124,7 @@ fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
                 confirmed.set(true);
             }
         });
+        fixture.os(os);
         fixture.room(Vec2::new(900.0, 700.0));
         fixture.settle();
         assert_eq!(fields.borrow().number("shared-size"), Some(6.0));
@@ -424,5 +429,45 @@ fn a_properties_color_row_draws_the_hosts_drawn_color() {
         let shapes = fixture.frame_shapes();
         assert!(paints(&shapes, yellow.into()) && !paints(&shapes, blue.into()), "the row draws the host's color (previews: {previews})");
         assert_eq!(listed(&host, id).get("tint").cloned(), before, "the drawn color leaves the values (previews: {previews})");
+    }
+}
+
+#[trial]
+fn properties_forms_can_scroll_the_last_field_above_the_footer() {
+    for hold_ok in [false, true] {
+        let mut fields = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = (0..24).map(|n| PropertyRow::field(Param::new(n.to_string(), format!("Option {n}"), ParamKind::bool(false)))).collect();
+            let tabs = vec![PropertiesTab::new("Settings", rows), PropertiesTab::new("Details", Vec::new())];
+            PropertiesDialog::new("options", "Options", tabs, Bind::bound(&mut fields)).collection_body(false).hold_ok(hold_ok).show(ui);
+        });
+        fixture.window(Vec2::new(800.0, 500.0)).idle(6);
+        let viewport = fixture.ctx().viewport_rect();
+        let initial_ok = fixture.by_label("OK").expect("footer button before scrolling");
+        let visible = fixture.platform_tree().bounds_of(initial_ok.node).expect("initial footer bounds");
+        assert!(
+            viewport.contains_rect(initial_ok.rect) && visible.is_positive() && visible.contains_rect(initial_ok.rect),
+            "held={hold_ok}: the footer starts fully visible inside {viewport:?}"
+        );
+        assert!(
+            fixture.by_label("Option 23").is_none_or(|last| {
+                fixture.platform_tree().bounds_of(last.node).is_none_or(|visible| !visible.is_positive() || !visible.contains_rect(last.rect))
+            }),
+            "held={hold_ok}: the last option must start outside the visible body"
+        );
+        let first = fixture.by_label("Option 0").expect("first option").rect;
+        fixture.frame(vec![craft_ui::testing::pointer::moved(first.center())]);
+        for _ in 0..12 {
+            fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
+        }
+        fixture.settle();
+        let last = fixture.by_label("Option 23").expect("last option");
+        let ok = fixture.by_label("OK").expect("footer button");
+        for target in [&last, &ok] {
+            let visible = fixture.platform_tree().bounds_of(target.node).expect("platform bounds");
+            assert!(visible.is_positive() && visible.contains_rect(target.rect), "held={hold_ok}: {target:?} must be fully visible: {visible:?}");
+        }
+        assert!(viewport.contains_rect(ok.rect), "held={hold_ok}: footer must stay inside {viewport:?}");
+        assert!(viewport.contains_rect(last.rect) && last.rect.bottom() <= ok.rect.top(), "held={hold_ok}: last option must be above the footer");
     }
 }

@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use crate::queue::{Cancel, Finished, JobQueue, Priority, QueueOptions, QueueOrder};
+use crate::queue::{BEFORE_LOCK, Cancel, Finished, JobQueue, Priority, QueueOptions, QueueOrder};
 use crate::{ManualJobs, Wake};
 
 fn queue(lanes: usize) -> (JobQueue<&'static str, &'static str>, Arc<ManualJobs>, Arc<AtomicUsize>) {
@@ -204,6 +204,53 @@ fn queue_finish_runs_the_waiting_jobs_inline() {
     let mut done = drain(&queue);
     done.sort_unstable();
     assert_eq!(done, ["a", "b"], "each job ran once");
+}
+
+/// A key equal to every other one, which says on its channel that it was compared.
+#[derive(Clone)]
+struct Compared(mpsc::Sender<()>);
+
+impl PartialEq for Compared {
+    fn eq(&self, _: &Self) -> bool {
+        let _ = self.0.send(());
+        true
+    }
+}
+
+impl Eq for Compared {}
+
+impl std::hash::Hash for Compared {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
+// A key's next job waits while its first runs on a lane. When the first ends right after `finish` found nothing it
+// could start, `finish` still runs the waiting job instead of reporting the queue unfinished. The first job ends once
+// `finish` has compared the two keys, and the lane has ended before `finish` takes the queue's lock again.
+#[test]
+fn queue_finish_runs_the_job_that_waits_behind_a_lane_ending_meanwhile() {
+    let jobs = Arc::new(ManualJobs::new());
+    let queue = JobQueue::new(jobs.clone(), Wake::none(), QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() });
+    let (compared, has_compared) = mpsc::channel();
+    let (started, has_started) = mpsc::channel();
+    queue.submit(Compared(compared.clone()), Priority::VISIBLE, move |_| {
+        let _ = started.send(());
+        let _ = has_compared.recv();
+        "first"
+    });
+    let mut lane = Some(thread::spawn(move || jobs.run_next()));
+    has_started.recv().expect("the first job starts");
+    queue.submit(Compared(compared), Priority::VISIBLE, |_| "next");
+    let mut locks = 0;
+    BEFORE_LOCK.set(Some(Box::new(move || {
+        locks += 1;
+        if locks == 2 {
+            assert!(lane.take().is_some_and(|lane| lane.join().is_ok()), "the lane ends");
+        }
+    })));
+    let finished = queue.finish(Duration::MAX);
+    BEFORE_LOCK.set(None);
+    assert!(finished, "nothing is left waiting or running");
+    assert_eq!(std::iter::from_fn(|| queue.try_recv()).map(|done| done.result).collect::<Vec<_>>(), ["first", "next"]);
 }
 
 // Among equal priorities `OldestFirst` runs jobs in arrival order and the default runs the newest first; a tie rule

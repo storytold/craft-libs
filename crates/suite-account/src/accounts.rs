@@ -374,9 +374,8 @@ pub fn write(path: &Path, accounts: &Accounts) -> Result<(), Error> {
 /// [`crate::paths::ENV_VAR`] can name a folder that lets every local user read what is created in
 /// it. Every copy is created by `owner_only::create_private_file`, which gives the file a protected
 /// access list of this user and SYSTEM only in the call that creates it. The rename keeps that
-/// list, and a later change to the folder's list does not reach it. That call runs PowerShell, so
-/// [`prepare`] creates an empty copy before the accounts lock is taken, and this function writes
-/// the list into it. Without a copy this thread prepared (a direct call, or a failed preparation),
+/// list, and a later change to the folder's list does not reach it. [`prepare`] creates an empty
+/// copy before the accounts lock is taken, and this function writes the list into it. Without a copy this thread prepared (a direct call, or a failed preparation),
 /// the copy is created here, named `tmp_name`.
 #[cfg(windows)]
 fn private_copy(path: &Path, dir: &Path, tmp_name: &str, json: &[u8]) -> Result<std::path::PathBuf, Error> {
@@ -438,7 +437,7 @@ fn take_prepared(path: &Path) -> Option<(std::path::PathBuf, std::fs::File)> {
     Some((copy, file))
 }
 
-/// This user's SID, read once per process (`whoami` is a process start).
+/// This user's SID, read once per process.
 #[cfg(windows)]
 fn user_sid() -> std::io::Result<String> {
     static SID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -450,7 +449,7 @@ fn user_sid() -> std::io::Result<String> {
 }
 
 /// Before the accounts lock is taken, create an empty copy of the list at `path` for its owner only
-/// and keep it open for [`private_copy`], so that the PowerShell run it needs doesn't hold the lock
+/// and keep it open for [`private_copy`], so that creating and checking it doesn't hold the lock
 /// other processes wait on. The caller keeps the returned [`PreparedCopy`] until its change under
 /// the lock is done; a change that writes nothing then has its copy removed. A failure here is left
 /// for [`write`] to handle.

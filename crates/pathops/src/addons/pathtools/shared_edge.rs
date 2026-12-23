@@ -122,8 +122,14 @@ impl Stretch {
         if !sp.closed && self.start + self.segments > count {
             return None;
         }
-        let forward: Vec<CubicBez> = (0..self.segments).map(|k| sp.segment((self.start + k) % count)).collect();
-        Some(if self.reversed { backward(&forward) } else { forward })
+        let mut chain: Vec<CubicBez> = (0..self.segments).map(|k| sp.segment((self.start + k) % count)).collect();
+        if self.reversed {
+            chain.reverse();
+            for curve in &mut chain {
+                *curve = CubicBez::new(curve.p3, curve.p2, curve.p1, curve.p0);
+            }
+        }
+        Some(chain)
     }
 }
 
@@ -222,8 +228,17 @@ pub fn stretches_at(a: &PathData, b: &PathData, at: Point, radius: f64, tol: f64
     if !searchable(a, b, at) {
         return None;
     }
-    let (near_a, near_b) = (segments_near(a, at, radius), segments_near(b, at, radius));
-    let index: BTreeMap<usize, ByX> = near_b.iter().filter_map(|&(_, si, _)| Some((si, ByX::new(b.subpaths.get(si)?)))).collect();
+    let near_a = segments_near(a, at, radius);
+    if near_a.is_empty() {
+        return None;
+    }
+    let near_b = segments_near(b, at, radius);
+    let mut index = BTreeMap::new();
+    for &(_, si, _) in &near_b {
+        if let Some(sp) = b.subpaths.get(si) {
+            index.entry(si).or_insert_with(|| ByX::new(sp));
+        }
+    }
     let mut pairs: Vec<_> = near_a.iter().flat_map(|&(da, sa, ga)| near_b.iter().map(move |&(db, sb, gb)| (da + db, (sa, ga), (sb, gb)))).collect();
     pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
     pairs.into_iter().find_map(|(_, (sa, ga), (sb, gb))| {
@@ -379,8 +394,13 @@ fn in_line(a: &Anchor) -> bool {
 /// `chain`'s joints and the two at the ends move to `chain`'s ends, their outer handles with them.
 /// An end whose handles no longer line up turns into a corner.
 fn splice(sp: &SubPath, st: Stretch, chain: &[CubicBez]) -> Option<SubPath> {
-    let own = backward(chain);
-    let chain = if st.reversed { own.as_slice() } else { chain };
+    let reversed;
+    let chain = if st.reversed {
+        reversed = backward(chain);
+        reversed.as_slice()
+    } else {
+        chain
+    };
     let (first, last) = (chain.first()?, chain.last()?);
     let mut out = sp.anchors.to_vec();
     let start = st.start.min(out.len());

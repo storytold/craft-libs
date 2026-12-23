@@ -222,8 +222,7 @@ contiguous basis rows scaled by the non-zero coefficients only, with the block s
 constant so the loops vectorise (exact integer sums, so bit-exact; `transform::tests` checks it
 against the direct product on random sparse and dense blocks). SAO edge offset has a check-free
 loop for samples whose neighbours are inside the CTB. Together: ~60 % less CPU per frame
-(1080p 78 → 33 ms, 2160p 320 → 129 ms of CPU per frame through the media stack, alternating A/B), see
-[docs/performance.md](../../docs/performance.md).
+(1080p 78 → 33 ms, 2160p 320 → 129 ms of CPU per frame through the media stack, alternating A/B).
 `cargo run --release -p craft-video --features hevc-decode,threads --example hevc_hevcdec -- in.hevc out.yuv` decodes a file
 (`HEVC_THREADS=n`, `HEVC_LOOPS=k`, `HEVC_DRAFT=1`; `HEVC_AU=1` feeds one access unit per call and
 drops the pictures, like a player or `ffmpeg -f null`; `HEVC_INTRA=0|1` forces splitting pictures
