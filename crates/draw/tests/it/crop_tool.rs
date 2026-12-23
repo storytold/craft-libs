@@ -464,10 +464,11 @@ fn escape_steps_from_the_edited_frame_to_the_selection_to_the_canvas() {
         assert_eq!(tool.apply(settings, document, &units()), None, "Enter no longer crops to the selection");
     }
 
-    // The stored ratio went with the selection's frame, also when nothing was edited.
+    // When nothing was edited the stored ratio is still there, and shapes the canvas's frame.
     let mut rig = selected(CropRatio::sides(1.0, 1.0));
     escape(&mut rig);
-    assert_eq!(rig.frame(), Some(canvas));
+    assert_eq!(rig.frame(), Some(upright(50.0, 0.0, 350.0, 300.0)));
+    assert!(!cleared(&rig));
     // Picking the tool again frames the selection again.
     {
         let mut host = rig.host.borrow_mut();

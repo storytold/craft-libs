@@ -113,7 +113,8 @@ impl CropShield {
         self.fill(canvas_color(space, theme_canvas), editing)
     }
 
-    /// As [`fill_on`](Self::fill_on), round the selection's untouched frame.
+    /// As [`fill_on`](Self::fill_on), round the selection's untouched frame: lighter, whatever Auto Adjust Opacity says,
+    /// and never opaque, as Show Cropped Area counts from the start of the crop.
     pub(super) fn offered_on(&self, space: &CanvasSpace, theme_canvas: Color32) -> Option<Color32> {
         self.fill_share(canvas_color(space, theme_canvas), SHIELD_OFFERED)
     }
@@ -122,18 +123,19 @@ impl CropShield {
     /// progress: the opaque canvas colour when Show Cropped Area is off, nothing when the shield is disabled or fully
     /// transparent, otherwise its colour at its opacity.
     pub fn fill(&self, canvas: Color32, editing: bool) -> Option<Color32> {
+        if !self.shows_cropped_area() {
+            let [r, g, b, _] = canvas.to_srgba_unmultiplied();
+            return Some(Color32::from_rgb(r, g, b));
+        }
         self.fill_share(canvas, if self.auto_adjust && editing { SHIELD_EDITING } else { 1.0 })
     }
 
-    /// [`fill`](Self::fill) with `share` of the opacity.
+    /// The shield's colour at `share` of its opacity, `None` when it is disabled or fully transparent.
     fn fill_share(&self, canvas: Color32, share: f32) -> Option<Color32> {
-        let [r, g, b, _] = canvas.to_srgba_unmultiplied();
-        if !self.shows_cropped_area() {
-            return Some(Color32::from_rgb(r, g, b));
-        }
         if !self.enabled {
             return None;
         }
+        let [r, g, b, _] = canvas.to_srgba_unmultiplied();
         let [r, g, b] = match self.color {
             ShieldColor::MatchCanvas => [r, g, b],
             ShieldColor::Custom => self.custom_color,

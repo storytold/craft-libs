@@ -190,8 +190,9 @@ impl<'a> CropInput<'a> {
 ///   picked only fits the default frame: the first Enter starts that crop and the next one applies it.
 /// - Selection: with one, the default frame is its bounds, whatever ratio or size is stored; in image mode the bar then
 ///   shows Selection with empty fields. Starting that crop clears the stored ratio or size
-///   ([`CropEvent::Settings`]). Escape on the untouched frame gives the selection up for the whole canvas, on an edited
-///   one it goes back to the selection's frame. Classic Mode fits the frame to the stored ratio and hides it on Escape.
+///   ([`CropEvent::Settings`]). Escape on the untouched frame gives the selection up for the canvas, fitted to the
+///   stored ratio; on an edited one it goes back to the selection's frame. Classic Mode fits the frame to the stored
+///   ratio and hides it on Escape.
 /// - Straighten: [`toggle_straighten`](Self::toggle_straighten) (the bar's button) arms one line;
 ///   Cmd (Ctrl) held is a temporary Straighten.
 /// - Box Undo and Redo: the app routes Edit > Undo and Redo to [`undo`](Self::undo) and
@@ -218,8 +219,8 @@ pub struct CropTool {
     view: Option<CanvasView>,
     /// The view the last pass saw, kept for a refused image-mode commit.
     seen_view: Option<CanvasView>,
-    /// The crop of the selection's untouched frame started, or was given up: the next [`CanvasTool::each_pass`] clears
-    /// the stored ratio or size ([`CropEvent::Settings`]).
+    /// The crop of the selection's untouched frame started: the next [`CanvasTool::each_pass`] clears the stored ratio
+    /// or size ([`CropEvent::Settings`]).
     clears_options: bool,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
@@ -351,7 +352,7 @@ impl CropTool {
         if let Some(view) = view {
             self.view = Some(view);
         }
-        if self.selects(input.settings) && (!edit.events.is_empty() || straightened.is_some() || discard) {
+        if self.selects(input.settings) && (!edit.events.is_empty() || straightened.is_some()) {
             self.clears_options = true;
         }
         if !edit.events.is_empty() {

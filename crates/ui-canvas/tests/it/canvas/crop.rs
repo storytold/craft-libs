@@ -6,7 +6,8 @@ use craft_behavior::geometry::{
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{Axis, CancelReason, CanvasView, EditEvent};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, Snap, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass,
+    Canvas, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, CropShield, Snap, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
+    tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
@@ -38,6 +39,7 @@ struct Setup {
     ratio: Option<f64>,
     default_frame: bool,
     from_selection: bool,
+    shield: CropShield,
     image_mode: bool,
     auto_center: bool,
     fills_uncovered: bool,
@@ -69,6 +71,7 @@ impl Setup {
             ratio: None,
             default_frame: false,
             from_selection: false,
+            shield: CropShield::default(),
             image_mode: false,
             auto_center: false,
             fills_uncovered: false,
@@ -242,6 +245,7 @@ impl Rig {
                 if s.default_frame {
                     overlay = overlay.default_frame();
                 }
+                overlay = overlay.shield(s.shield.clone());
                 if s.from_selection {
                     overlay = overlay.from_selection();
                 }
@@ -657,6 +661,15 @@ fn a_selections_untouched_frame_shows_a_lighter_shield_and_escape_discards_it() 
     let started = alpha(&mut Rig::new(CropBox::upright(RECT), setup.clone())).expect("a shield");
     let half = f32::from(offered) / f32::from(started);
     assert!((0.4..0.6).contains(&half), "about half of a started crop's shield: {offered} of {started}");
+
+    // Show Cropped Area and Auto Adjust Opacity count from the start of the crop.
+    let mut other = setup.clone();
+    other.default_frame = true;
+    other.shield.show_cropped_area = false;
+    other.shield.auto_adjust = false;
+    assert_eq!(alpha(&mut Rig::new(CropBox::upright(RECT), other.clone())), Some(offered));
+    other.shield.enabled = false;
+    assert_eq!(alpha(&mut Rig::new(CropBox::upright(RECT), other)), None, "no shield, no dimming");
 
     rig.frame(vec![input::key_press(egui::Key::Escape, Modifiers::NONE)]);
     assert!(rig.seen.borrow().discarded, "Escape gives the selection's frame up");
