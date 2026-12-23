@@ -2,17 +2,21 @@
 //! documents, whose math should read back as it was written. [`crate::math_latex`] converts the
 //! same two syntaxes through the equation tree.
 
+use crate::math::{MClass, math_class};
+use crate::math_linear::{closer, is_boundary, is_closer, is_combining, is_prefix};
+
 /// Nesting limit for groups and arguments (hostile input).
 const MAX_NEST: usize = 32;
 
 // Each character the linear-format writer reads or copies: the input of every (nested) call, each
-// group copied out, and each letter looked back at for a control word.
+// group copied out, and each letter looked back at for a control word. The reader counts what
+// `settle_fractions` copies.
 #[cfg(test)]
 std::thread_local! {
     static LINEAR_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Counts `n` characters read by the linear-format writer (tests check that they stay linear).
+/// Counts `n` characters read or copied (tests check that they stay linear).
 fn linear_reads(n: usize) {
     #[cfg(test)]
     LINEAR_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
@@ -182,6 +186,9 @@ const MATH_FUNCTIONS: &[&str] = &[
     "liminf", "limsup", "min", "max", "sup", "inf", "det", "dim", "gcd", "deg", "arg", "ker", "Pr", "hom",
 ];
 
+/// Length of the longest of [`MATH_FUNCTIONS`].
+const MAX_FUNCTION_NAME: usize = 6;
+
 /// Control words an exported equation may carry besides the symbols and functions above (font
 /// switches, delimiters, spacing).
 const MATH_COMMANDS: &[&str] = &[
@@ -204,6 +211,15 @@ const MATH_COMMANDS: &[&str] = &[
     "nolimits",
     "not",
 ];
+
+/// Font switches that act on the rest of their group (`{\rm d}`).
+const STYLE_SWITCHES: &[&str] = &["rm", "bf", "it", "sf", "tt", "cal"];
+
+/// Marks around a fraction while an equation is read: opening, between its halves, closing. They
+/// are noncharacters, dropped from the source, and `settle_fractions` replaces them all.
+const FRACTION_OPEN: char = '\u{FDD0}';
+const FRACTION_BAR: char = '\u{FDD1}';
+const FRACTION_CLOSE: char = '\u{FDD2}';
 
 /// May `\\name` from an equation's text be written to the exported file as a command? Only the
 /// names known here. An equation's text comes from the document (a file someone else may have
@@ -266,12 +282,33 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
         if c == '('
             && let Some(Some(close)) = parens.get(i)
             && chars.get(close + 1) == Some(&'/')
+            && is_unscripted_group(&chars, &parens, close + 2)
             && let Some((num, after)) = balanced(&chars, &parens, i)
             && let Some((den, end)) = balanced(&chars, &parens, after + 1)
         {
+            // Set apart from a factor before it, as `latex_to_linear` does.
+            if i.checked_sub(1).and_then(|k| chars.get(k)).is_some_and(|c| ends_factor(*c)) {
+                o.push(' ');
+            }
             o.push_str(&format!("\\frac{{{}}}{{{}}}", sub(&num), sub(&den)));
             i = end;
             continue;
+        }
+        // A script takes no bare command as its operand, so these stay text there.
+        if !o.ends_with(is_script) {
+            if let Some((command, base, text, end)) = limit_at(&chars, &parens, &brackets, i) {
+                o.push_str(&format!("\\{command}{{{}}}{{{}}}", sub(&text), sub(&base)));
+                i = end;
+                continue;
+            }
+            if c == '▁'
+                && is_unscripted_group(&chars, &parens, i + 1)
+                && let Some((inner, end)) = balanced(&chars, &parens, i + 1)
+            {
+                o.push_str(&format!("\\underline{{{}}}", sub(&inner)));
+                i = end;
+                continue;
+            }
         }
         match c {
             '^' | '_' => {
@@ -374,6 +411,35 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
     o.trim().to_string()
 }
 
+/// Is there a `(…)` at `open` with no script right after it? The linear format reads a script there
+/// as part of the denominator or the underlined text (`a/(b)^2` is a over b²).
+fn is_unscripted_group(chars: &[char], parens: &[Option<usize>], open: usize) -> bool {
+    parens.get(open).copied().flatten().is_some_and(|close| !chars.get(close + 1).copied().is_some_and(is_script))
+}
+
+/// The base with a `(…)` above or below it that starts at `i`, in the forms `with_limit` writes:
+/// its command, base and text, and the index after it.
+fn limit_at(chars: &[char], parens: &[Option<usize>], brackets: &[Option<usize>], i: usize) -> Option<(&'static str, String, String, usize)> {
+    let c = *chars.get(i)?;
+    let base_end = match c {
+        '(' => (*parens.get(i)?)? + 1,
+        '〖' => (*brackets.get(i)?)? + 1,
+        c if is_operator(c) => i + 1,
+        _ => i + chars.iter().skip(i).take(MAX_FUNCTION_NAME).take_while(|c| c.is_ascii_alphabetic()).count(),
+    };
+    let command = match chars.get(base_end)? {
+        '┴' => "overset",
+        '┬' => "underset",
+        _ => return None,
+    };
+    // Looked for before the base is copied: copying each group of a nested equation is quadratic.
+    (*parens.get(base_end + 1)?)?;
+    let name: String = chars.get(i..base_end)?.iter().collect();
+    let base = if is_bare_base(&name) { name } else { balanced(chars, parens, i).or_else(|| balanced(chars, brackets, i))?.0 };
+    let (text, end) = balanced(chars, parens, base_end + 1)?;
+    Some((command, base, text, end))
+}
+
 /// Does `o` end in a control word (`\` and letters), which a following letter would extend?
 fn ends_with_control_word(o: &str) -> bool {
     let head = o.trim_end_matches(|c: char| c.is_ascii_alphabetic());
@@ -397,8 +463,13 @@ fn escape_math_text(s: &str) -> String {
 pub fn latex_to_linear(src: &str) -> String {
     let toks = math_tokens(src);
     let mut pos = 0;
-    let s = math_seq(&toks, &mut pos, 0, false);
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut s = math_seq(&toks, &mut pos, 0, &MTok::Close);
+    // A `}` too many, or one of a group past the nesting limit: what follows it is still read.
+    while toks.get(pos) == Some(&MTok::Close) {
+        pos += 1;
+        s.push_str(&math_seq(&toks, &mut pos, 0, &MTok::Close));
+    }
+    settle_fractions(&s).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -412,7 +483,7 @@ enum MTok {
 }
 
 fn math_tokens(src: &str) -> Vec<MTok> {
-    let chars: Vec<char> = src.chars().collect();
+    let chars: Vec<char> = src.chars().filter(|c| !matches!(c, FRACTION_OPEN..=FRACTION_CLOSE)).collect();
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
@@ -460,15 +531,48 @@ fn math_tokens(src: &str) -> Vec<MTok> {
     out
 }
 
-/// One argument: a `{…}` group or a single token.
-fn math_arg(t: &[MTok], pos: &mut usize, depth: usize) -> String {
+fn is_command(tok: Option<&MTok>, name: &str) -> bool {
+    matches!(tok, Some(MTok::Cmd(n)) if n == name)
+}
+
+fn is_style_switch(tok: &MTok) -> bool {
+    matches!(tok, MTok::Cmd(name) if STYLE_SWITCHES.contains(&name.as_str()))
+}
+
+/// The end of an alignment cell or row: `&`, `\\` or `\cr`.
+fn is_cell_end(tok: &MTok) -> bool {
+    *tok == MTok::Char('&') || matches!(tok, MTok::Cmd(name) if matches!(name.as_str(), "\\" | "cr"))
+}
+
+fn skip_spaces(t: &[MTok], pos: &mut usize) {
     while t.get(*pos) == Some(&MTok::Char(' ')) {
+        *pos += 1;
+    }
+}
+
+/// Skips the `.` of `\left.`, which is no delimiter, and tells if there was one.
+fn skip_empty_delimiter(t: &[MTok], pos: &mut usize) -> bool {
+    let empty = t.get(*pos) == Some(&MTok::Char('.'));
+    *pos += usize::from(empty);
+    empty
+}
+
+/// Is a script next, after any spaces?
+fn script_follows(t: &[MTok], pos: usize) -> bool {
+    let mut next = pos;
+    skip_spaces(t, &mut next);
+    matches!(t.get(next), Some(MTok::Char('^' | '_')))
+}
+
+/// One argument: a `{…}` group or a single token. A font switch before it is dropped.
+fn math_arg(t: &[MTok], pos: &mut usize, depth: usize) -> String {
+    while t.get(*pos).is_some_and(|tok| *tok == MTok::Char(' ') || is_style_switch(tok)) {
         *pos += 1;
     }
     match t.get(*pos) {
         Some(MTok::Open) => {
             *pos += 1;
-            let s = math_seq(t, pos, depth + 1, false);
+            let s = math_seq(t, pos, depth + 1, &MTok::Close);
             if t.get(*pos) == Some(&MTok::Close) {
                 *pos += 1;
             }
@@ -478,7 +582,7 @@ fn math_arg(t: &[MTok], pos: &mut usize, depth: usize) -> String {
         Some(_) => {
             let end = *pos + 1;
             let mut p = *pos;
-            let s = math_seq(t.get(..end).unwrap_or_default(), &mut p, depth + 1, false);
+            let s = math_seq(t.get(..end).unwrap_or_default(), &mut p, depth + 1, &MTok::Close);
             *pos = end;
             s
         }
@@ -491,7 +595,7 @@ fn math_opt(t: &[MTok], pos: &mut usize, depth: usize) -> Option<String> {
         return None;
     }
     *pos += 1;
-    let s = math_seq(t, pos, depth + 1, true);
+    let s = math_seq(t, pos, depth + 1, &MTok::OptClose);
     if t.get(*pos) == Some(&MTok::OptClose) {
         *pos += 1;
     }
@@ -504,19 +608,120 @@ fn wrap_part(s: &str) -> String {
     if s.chars().count() == 1 || (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())) { s.to_string() } else { format!("({s})") }
 }
 
-fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
+/// A fraction between marks, for `settle_fractions` to write once what is beside it is known.
+fn marked_fraction(num: &str, den: &str) -> String {
+    format!("{FRACTION_OPEN}{}{FRACTION_BAR}{}{FRACTION_CLOSE}", settle_fractions(num).trim(), settle_fractions(den).trim())
+}
+
+/// Writes the marked fractions. One with a factor or a script beside it is `(a)/(b)`, set apart, so
+/// that only its own halves are read as its parts.
+fn settle_fractions(marked: &str) -> String {
+    linear_reads(marked.len());
+    let mut o = String::new();
+    let mut rest = marked;
+    while let Some((before, after)) = rest.split_once(FRACTION_OPEN)
+        && let Some((num, after)) = after.split_once(FRACTION_BAR)
+        && let Some((den, after)) = after.split_once(FRACTION_CLOSE)
+    {
+        o.push_str(before);
+        rest = after;
+        let factor_before = o.trim_end().chars().next_back().is_some_and(ends_factor);
+        let factor_after = rest.chars().find(|c| !matches!(c, ' ' | '〗')).is_some_and(starts_factor);
+        if rest.trim_start().starts_with(is_script) {
+            o.push_str(&format!("〖({num})/({den})〗"));
+            rest = rest.trim_start();
+        } else if factor_before {
+            o.push_str(&format!(" ({num})/({den})"));
+        } else if factor_after || num.is_empty() || den.is_empty() {
+            o.push_str(&format!("({num})/({den})"));
+        } else {
+            o.push_str(&format!("{}/{}", wrap_part(num), wrap_part(den)));
+        }
+    }
+    o + rest
+}
+
+fn is_script(c: char) -> bool {
+    matches!(c, '^' | '_')
+}
+
+/// Would `c`, right after a fraction, be read as part of its denominator?
+fn starts_factor(c: char) -> bool {
+    !is_boundary(c) && !is_combining(c) && !matches!(c, '.' | '|' | '‖')
+}
+
+/// Would `c`, right before a fraction, be read as part of its numerator?
+fn ends_factor(c: char) -> bool {
+    is_closer(c) || is_combining(c) || starts_factor(c) && closer(c).is_none() && !is_prefix(c) && !matches!(c, '┴' | '┬')
+}
+
+/// Is `c` a relation or a binary operator?
+fn is_operator(c: char) -> bool {
+    matches!(math_class(c), MClass::Bin | MClass::Rel)
+}
+
+/// Is `base` a function name or one operator? Those keep their meaning only without parentheses.
+fn is_bare_base(base: &str) -> bool {
+    MATH_FUNCTIONS.contains(&base) || base.chars().count() == 1 && base.chars().all(is_operator)
+}
+
+/// `base` with `text` above (`┴`) or below (`┬`) it.
+fn with_limit(base: &str, mark: char, text: &str) -> String {
+    let (base, text) = (base.trim(), text.trim());
+    if is_bare_base(base) { format!("{base}{mark}({text})") } else { format!("({base}){mark}({text})") }
+}
+
+/// Does a script after `{group}` need the group kept? One symbol or word reads the same without.
+fn needs_grouping(group: &str) -> bool {
+    let mut symbols = group.trim().chars().filter(|c| !is_combining(*c));
+    symbols.clone().count() > 1 && !symbols.all(char::is_alphanumeric)
+}
+
+/// Everything up to `end`: cells, each read on its own, since `\over` divides only its cell.
+fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, end: &MTok) -> String {
+    let mut o = math_cell(t, pos, depth, end);
+    while t.get(*pos).is_some_and(is_cell_end) {
+        *pos += 1;
+        o.push(' ');
+        o.push_str(&math_cell(t, pos, depth, end));
+    }
+    o
+}
+
+/// One cell: `a \over b` is a fraction of all that is before and after. TeX reports a second
+/// `\over` as an error and goes on without it.
+fn math_cell(t: &[MTok], pos: &mut usize, depth: usize, end: &MTok) -> String {
+    let num = math_items(t, pos, depth, end);
+    if !is_command(t.get(*pos), "over") {
+        return num;
+    }
+    let mut den = String::new();
+    while is_command(t.get(*pos), "over") {
+        *pos += 1;
+        den.push_str(&math_items(t, pos, depth, end));
+    }
+    marked_fraction(&num, &den)
+}
+
+fn math_items(t: &[MTok], pos: &mut usize, depth: usize, end: &MTok) -> String {
     let mut o = String::new();
     while let Some(tok) = t.get(*pos) {
+        if tok == end || is_cell_end(tok) || is_command(Some(tok), "over") {
+            break;
+        }
         match tok {
             MTok::Close => break,
-            MTok::OptClose if in_opt => break,
             MTok::Open => {
                 *pos += 1;
-                if depth < MAX_NEST {
-                    o.push_str(&math_seq(t, pos, depth + 1, false));
-                }
+                let group = if depth < MAX_NEST { math_seq(t, pos, depth + 1, &MTok::Close) } else { String::new() };
                 if t.get(*pos) == Some(&MTok::Close) {
                     *pos += 1;
+                }
+                if needs_grouping(&group) && script_follows(t, *pos) {
+                    skip_spaces(t, pos);
+                    o.push_str(&format!("〖{group}〗"));
+                } else {
+                    o.push_str(&group);
                 }
                 continue;
             }
@@ -530,7 +735,6 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                 o.push_str(&wrap_part(&a));
                 continue;
             }
-            MTok::Char('&') => o.push(' '),
             MTok::Char('~') => o.push(' '),
             MTok::Char(c) => o.push(*c),
             MTok::Cmd(name) => {
@@ -543,7 +747,7 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                     "frac" | "dfrac" | "tfrac" | "cfrac" => {
                         let a = math_arg(t, pos, depth);
                         let b = math_arg(t, pos, depth);
-                        o.push_str(&format!("{}/{}", wrap_part(&a), wrap_part(&b)));
+                        o.push_str(&marked_fraction(&a, &b));
                     }
                     "binom" | "dbinom" | "tbinom" => {
                         let a = math_arg(t, pos, depth);
@@ -558,19 +762,40 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                             None => o.push_str(&format!("√({a})")),
                         }
                     }
-                    "left" | "right" | "middle" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" | "bigr" | "Bigr"
-                    | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => {
-                        // Keep the delimiter, drop the sizing; `\left.` is no delimiter.
-                        if t.get(*pos) == Some(&MTok::Char('.')) {
+                    // `\left…\right` is a group, as in TeX: an `\over` in it divides only what is inside.
+                    "left" if depth + 1 < MAX_NEST => {
+                        if !skip_empty_delimiter(t, pos) {
+                            o.push_str(&math_arg(t, pos, depth));
+                        }
+                        o.push_str(&math_seq(t, pos, depth + 1, &MTok::Cmd("right".into())));
+                        if is_command(t.get(*pos), "right") {
                             *pos += 1;
+                            skip_empty_delimiter(t, pos);
                         }
                     }
+                    "left" | "right" | "middle" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" | "bigr" | "Bigr"
+                    | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => {
+                        // Keep the delimiter, drop the sizing.
+                        skip_empty_delimiter(t, pos);
+                    }
                     "text" | "textrm" | "textit" | "textbf" | "mathrm" | "mathit" | "mathbf" | "mathsf" | "mathtt" | "mathcal" | "mathbb"
-                    | "mathfrak" | "boldsymbol" | "bm" | "pmb" | "operatorname" | "mbox" | "hbox" | "displaystyle" | "textstyle" | "scriptstyle" => {
+                    | "mathfrak" | "boldsymbol" | "bm" | "pmb" | "operatorname" | "mbox" | "hbox" | "emph" | "displaystyle" | "textstyle"
+                    | "scriptstyle" => {
                         if t.get(*pos) == Some(&MTok::Open) || !matches!(name, "displaystyle" | "textstyle" | "scriptstyle") {
                             let a = math_arg(t, pos, depth);
                             o.push_str(&a);
                         }
+                    }
+                    _ if is_style_switch(tok) => skip_spaces(t, pos),
+                    "underline" => {
+                        let line = format!("▁({})", math_arg(t, pos, depth));
+                        // The linear format reads a script after `▁(x)` as underlined too.
+                        o.push_str(&if script_follows(t, *pos) { format!("〖{line}〗") } else { line });
+                    }
+                    "overset" | "stackrel" | "underset" => {
+                        let text = math_arg(t, pos, depth);
+                        let base = math_arg(t, pos, depth);
+                        o.push_str(&with_limit(&base, if name == "underset" { '┬' } else { '┴' }, &text));
                     }
                     "overline" | "bar" => o.push_str(&format!("{}¯", wrap_part(&math_arg(t, pos, depth)))),
                     "hat" | "widehat" => o.push_str(&format!("{}̂", math_arg(t, pos, depth))),
@@ -592,11 +817,17 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                         let _ = math_arg(t, pos, depth);
                         if name == "begin" {
                             let _ = math_opt(t, pos, depth);
+                            if depth + 1 < MAX_NEST {
+                                o.push_str(&math_seq(t, pos, depth + 1, &MTok::Cmd("end".into())));
+                                if is_command(t.get(*pos), "end") {
+                                    *pos += 1;
+                                    let _ = math_arg(t, pos, depth);
+                                }
+                            }
                         }
                     }
                     "," | ";" | ":" | "quad" | "qquad" | " " | "enspace" | "thinspace" => o.push(' '),
                     "!" | "limits" | "nolimits" | "nonumber" | "notag" => {}
-                    "\\" | "cr" => o.push(' '),
                     "{" | "}" | "%" | "#" | "&" | "$" | "_" => o.push_str(name),
                     "label" | "tag" => {
                         let _ = math_arg(t, pos, depth);
@@ -681,6 +912,129 @@ mod tests {
         }
     }
 
+    /// Reads each source as its linear form, and checks that the first save writes `tex` and that
+    /// opening and saving that again changes nothing.
+    fn check_saves(cases: &[(&str, &str, &str)]) {
+        for (src, linear, tex) in cases {
+            assert_eq!(latex_to_linear(src), *linear, "{src}");
+            assert_eq!(linear_to_latex(linear), *tex, "{src}, saved once");
+            assert_eq!(linear_to_latex(&latex_to_linear(tex)), *tex, "{src}, saved twice");
+        }
+    }
+
+    /// #4076: a font switch acts on the rest of its group and is dropped, like `\mathrm`.
+    #[test]
+    fn font_switches_are_dropped_and_saves_are_stable() {
+        for switch in ["rm", "bf", "it", "sf", "tt", "cal"] {
+            for (src, linear) in [("x{\\S d}y", "xdy"), ("{\\S AB}^2", "AB^2"), ("x_\\S B", "x_B"), ("{x\\S}", "x"), ("\\S", "")] {
+                let src = src.replace("\\S", &format!("\\{switch}"));
+                check_saves(&[(&src, linear, linear)]);
+            }
+        }
+        // A longer name is another command, and stays text.
+        assert_eq!(latex_to_linear(r"\rmfamily x"), r"\rmfamily x");
+        assert_eq!(linear_to_latex(r"\rm x \over y"), r"\backslash rm x \backslash over y");
+        check_saves(&[(r"\emph{if } y", "if y", "if y"), (r"\emph", "", "")]);
+    }
+
+    #[test]
+    fn text_after_groups_nested_too_deep_is_kept() {
+        for levels in [17, 40] {
+            let src = format!(r"{}X{}+W", r"\left(A+\frac{".repeat(levels), r"}{2}\right)".repeat(levels));
+            let linear = latex_to_linear(&src);
+            assert!(linear.ends_with("+W"), "{levels} levels: {linear}");
+        }
+        assert_eq!(latex_to_linear("a}b"), "ab");
+    }
+
+    /// #4076: `a \over b` is a fraction of all its group, and what is beside the group stays out.
+    #[test]
+    fn over_is_a_fraction_of_its_group_and_saves_are_stable() {
+        check_saves(&[
+            (r"a \over b", "a/b", "a/b"),
+            (r"{a+b \over c+d}x", "(a+b)/(c+d)x", r"\frac{a+b}{c+d}x"),
+            (r"{a \over b}x", "(a)/(b)x", r"\frac{a}{b}x"),
+            (r"1{2 \over 3}", "1 (2)/(3)", r"1 \frac{2}{3}"),
+            (r"{a \over b}{c \over d}", "(a)/(b) (c)/(d)", r"\frac{a}{b} \frac{c}{d}"),
+            (r"{a \over b}^2", "〖(a)/(b)〗^2", r"{\frac{a}{b}}^2"),
+            (r"{a \over b} _i", "〖(a)/(b)〗_i", r"{\frac{a}{b}}_i"),
+            (r"{x+{a \over b}}^2", "〖x+(a)/(b)〗^2", r"{x+\frac{a}{b}}^2"),
+            (r"{{a \over b}+x}^2", "〖a/b+x〗^2", "{a/b+x}^2"),
+            (r"{{a \over b} \over c}, d", "(a/b)/c, d", "(a/b)/c, d"),
+            (r"\frac{{\rm d}y \over 2}{x}", "((dy)/2)/x", "((dy)/2)/x"),
+            (r"x^{a \over b}+\sqrt{a \over b}", "x^(a/b)+√(a/b)", r"x^{a/b}+\sqrt{a/b}"),
+            // `\left…\right`, a cell and an environment bound it like a group.
+            (r"c+\left( a \over b \right)^2", "c+(a/b)^2", "c+(a/b)^2"),
+            (r"\left[\left.a \over b\right|+c\right]", "[a/b|+c]", "[a/b|+c]"),
+            (r"x+ & a \over b \\ y", "x+ (a)/(b) y", r"x+ \frac{a}{b} y"),
+            (r"{\begin{matrix} a & b \end{matrix} \over 2}", "(a b)/2", "(a b)/2"),
+            // Halves left out, and a second `\over`, which TeX ignores.
+            (r"\over", "()/()", r"\frac{}{}"),
+            (r"{\over b}", "()/(b)", r"\frac{}{b}"),
+            (r"{a \over", "(a)/()", r"\frac{a}{}"),
+            (r"{a \over b \over c}", "a/(b c)", "a/(b c)"),
+        ]);
+        // A save writes `\frac`, so `\frac` keeps to its own halves the same way.
+        check_saves(&[(r"\frac{a}{b}x", "(a)/(b)x", r"\frac{a}{b}x"), (r"\frac{a}{b}^2", "〖(a)/(b)〗^2", r"{\frac{a}{b}}^2")]);
+    }
+
+    /// `a/(b)^2` is a over b², and a factor before a fraction is not in it: a save keeps both.
+    #[test]
+    fn a_saved_fraction_keeps_its_denominator_and_the_factor_before_it() {
+        for (linear, tex) in [
+            ("(x-y)/(x+y)^2", "(x-y)/(x+y)^2"),
+            ("(x)/(y)_i", "(x)/(y)_i"),
+            ("n(n+1)/(2n)", r"n \frac{n+1}{2n}"),
+            ("x^2(a)/(b)", r"x^2 \frac{a}{b}"),
+            ("α(a)/(b)", r"\alpha \frac{a}{b}"),
+            ("x┴(a+b)/(c+d)", r"x┴\frac{a+b}{c+d}"),
+        ] {
+            assert_eq!(linear_to_latex(linear), tex, "{linear}");
+            assert_eq!(linear_to_latex(&latex_to_linear(tex)), tex, "{linear}, saved twice");
+        }
+    }
+
+    /// #4076: lines and text under or over a base read as in the linear format, and are written
+    /// back as commands.
+    #[test]
+    fn lines_and_limits_are_read_and_saves_are_stable() {
+        check_saves(&[
+            (r"\underline{x}y", "▁(x)y", r"\underline{x}y"),
+            (r"\underline{x}^2", "〖▁(x)〗^2", r"{\underline{x}}^2"),
+            (r"\underline{a \over b}", "▁(a/b)", r"\underline{a/b}"),
+            (r"\stackrel{\rm def}{=}", "=┴(def)", r"\overset{def}{=}"),
+            (r"\sin x \stackrel{!}{=} {b \over c}", "sin x =┴(!) (b)/(c)", r"sin x \overset{!}{=} \frac{b}{c}"),
+            (r"{a \over b}\stackrel{!}{=}0", "a/b=┴(!)0", r"a/b\overset{!}{=}0"),
+            (r"a_{\underline{b}}+a_{\stackrel{!}{=}}", "a_(▁(b))+a_(=┴(!))", r"a_{\underline{b}}+a_{\overset{!}{=}}"),
+            (r"\underset{n \to 0}{ab}_i", "(ab)┬(n → 0)_i", r"\underset{n \to 0}{ab}_i"),
+            (r"\underset{x}{\max} f", "max┬(x) f", r"\underset{x}{max} f"),
+            (r"\underset{b}{\overset{a}{x}}", "((x)┴(a))┬(b)", r"\underset{b}{\overset{a}{x}}"),
+            (r"\underline", "▁()", r"\underline{}"),
+            (r"\overset{a}", "()┴(a)", r"\overset{a}{}"),
+            (r"\stackrel", "()┴()", r"\overset{}{}"),
+        ]);
+        // An equation made in an app has these forms too.
+        for (linear, tex) in [
+            ("lim┬(n→∞) a_n", r"\underset{n\to\infty}{lim} a_n"),
+            ("limsup┬(n) x→┴(f) y", r"\underset{n}{limsup} x\overset{f}{\to} y"),
+            ("〖x^2〗┴(α)", r"\overset{\alpha}{x^2}"),
+        ] {
+            assert_eq!(linear_to_latex(linear), tex, "{linear}");
+        }
+        assert!(MATH_FUNCTIONS.iter().all(|name| name.len() <= MAX_FUNCTION_NAME));
+        // Forms that LaTeX is not read as stay text, as does what a script would change or belong to.
+        for linear in
+            ["10┴x", "10┴(x)", "x┴2.5", "x┴-1", "x=┴def y", "lim┬n", "maximal┬(x)", "▁2.5", "▁x^2", "▁(x)^2", "▁(x)_i", "a_▁(b)", "a^=┴(b)", "┴(x)"]
+        {
+            assert_eq!(linear_to_latex(linear), linear);
+            assert_eq!(latex_to_linear(linear), linear);
+        }
+        assert_eq!(linear_to_latex("▁√(x)"), r"▁\sqrt{x}");
+        // What a limit holds is written as strictly as the rest.
+        let tex = linear_to_latex("(\\input x)┴(\\write y)▁(\\def)a\\overset b");
+        assert_eq!(tex, r"\overset{\backslash write y}{\backslash input x}\underline{\backslash def}a\backslash overset b");
+    }
+
     /// Characters read and copied while converting `linear`, counted rather than timed.
     fn reads(linear: &str) -> usize {
         LINEAR_READS.with(|reads| reads.set(0));
@@ -704,6 +1058,42 @@ mod tests {
             let size = make(8_000).chars().count();
             assert!(small > 0 && large <= size * 4, "shape {shape}: {large} characters read for {size}");
             assert!(large <= small * 16, "shape {shape}: {small} characters read at 1,000, {large} at 8,000");
+        }
+        let nest = |open: &str, inner: &str, close: &str| format!("{}{inner}{}", open.repeat(8_000), close.repeat(8_000));
+        for linear in [
+            "(".repeat(8_000) + "x" + &")".repeat(8_000) + "┴(a)",
+            "x┴(a)".repeat(8_000),
+            "▁(".repeat(8_000),
+            "x┬".repeat(8_000),
+            nest("(", "x", ")/(y)^2"),
+            nest("(", "x", ")┴"),
+            nest("x┴(", "x", ")"),
+            nest("▁(", "x", ")^2"),
+        ] {
+            let (read, size) = (reads(&linear), linear.chars().count());
+            assert!(read <= size * 4, "{read} characters read for {size}");
+        }
+        // Reading LaTeX: many `\over`, in one group, side by side and nested past the limit.
+        for (shape, src) in [
+            "a\\over ".repeat(8_000),
+            "{a\\over b}".repeat(8_000),
+            "{a\\over b}^2".repeat(8_000),
+            "{a\\over ".repeat(8_000),
+            nest("{", "a", "\\over b}"),
+            nest("\\frac{", "a", "}{b}"),
+            "\\left(a\\over ".repeat(8_000),
+            "\\begin{x}a\\over ".repeat(8_000),
+            "\\stackrel{\\rm ".repeat(8_000),
+            "\\underline{".repeat(8_000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            LINEAR_READS.with(|reads| reads.set(0));
+            let linear = latex_to_linear(&src);
+            let (read, size) = (LINEAR_READS.with(std::cell::Cell::get), src.chars().count());
+            // Each nesting level kept copies its text once more.
+            assert!(read <= size * (MAX_NEST + 2) && linear.chars().count() <= size * 4, "shape {shape}: {read} characters read for {size}");
         }
         let tex = linear_to_latex("\\input secret.txt \\immediate\\write18");
         assert!(!tex.contains("\\input") && !tex.contains("\\write") && tex.contains("\\backslash input"), "{tex}");

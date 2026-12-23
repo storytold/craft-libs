@@ -1643,6 +1643,13 @@ Breaking (migrate as shown):
   Right go across a column (`NavShape::ColumnFlow`, `SpanLayout::flow`). Narrower lists, unbounded heights and trees
   with groups keep one column across the width.
 
+### craft-math and craft-latex: `\over`, `\underline`, `\overset` and the old font switches survive saves
+
+- `\over`, `\underline`, `\overset`, `\underset`, `\stackrel`, `\emph`, `\rm`, `\bf`, `\it`, `\sf`, `\tt` and `\cal`
+  are read. They were kept as text that grew one `\backslash` at each save of a `.tex` file (#4076), as other
+  commands the reader does not know (`\choose`, `\atop`) still do.
+- `\frac{a}{b}x` and `{a+b}^2` keep their meaning: they were read as `a/bx` and `a+b^2`.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
