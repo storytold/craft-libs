@@ -16,7 +16,7 @@ pub(crate) mod pictures;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use self::pictures::{PageMetrics, PagePictures, detail_needed, page_stores, picture_options, snapped_band};
+use self::pictures::{PageMetrics, PagePictures, detail_needed, page_clip_band, page_stores, picture_options};
 use super::access::AccessDescriber;
 use super::view_rulers::nearest_beside;
 use crate::layout::{
@@ -1440,7 +1440,7 @@ fn run_pass(
         let detail_pages: Vec<usize> = pages
             .iter()
             .filter_map(|placed| {
-                let band = snapped_band(placed, ppp).intersect(cx.rect.intersect(ui.clip_rect()));
+                let band = page_clip_band(placed, &pages, state.page_gaps, ppp, cx.rect.intersect(ui.clip_rect()));
                 detail_needed(placed.rect, band, side, ppp).then_some(placed.page)
             })
             .collect();
