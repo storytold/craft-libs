@@ -60,6 +60,9 @@ pub use self::windows::ClipboardSession;
 #[cfg(windows)]
 pub(super) use self::windows::in_session;
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) use platform::sequence;
+
 use std::path::PathBuf;
 
 use super::backend::{Decode, system_error};
@@ -77,10 +80,54 @@ pub(super) struct Offer {
     state: platform::State,
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) enum UnixOffer {
+    #[cfg(target_os = "linux")]
+    Wayland(platform::WaylandOffer),
+    X11(platform::X11Offer),
+}
+
 impl Offer {
     /// An offer with nothing cached.
     pub(super) fn new() -> Self {
         Self { state: platform::State::new() }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn track_offers(&mut self) {
+        self.state.track_offers();
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn capture_unix_offer(&self) -> Option<UnixOffer> {
+        #[cfg(target_os = "linux")]
+        if let Some(wayland) = self.state.capture_wayland_offer() {
+            return Some(UnixOffer::Wayland(wayland));
+        }
+        self.state.capture_x11_offer().map(UnixOffer::X11)
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn read_unix_files(&mut self, offer: &UnixOffer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        match offer {
+            #[cfg(target_os = "linux")]
+            UnixOffer::Wayland(offer) => offer.read_files(limit),
+            UnixOffer::X11(offer) => platform::read_x11_files(&mut self.state, offer, limit),
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn read_unix_paste(
+        &mut self,
+        offer: &UnixOffer,
+        text_limit: u64,
+        file_limit: usize,
+    ) -> Result<super::backend::SystemPaste, ClipboardError> {
+        match offer {
+            #[cfg(target_os = "linux")]
+            UnixOffer::Wayland(offer) => offer.read_paste(text_limit, file_limit),
+            UnixOffer::X11(offer) => platform::read_x11_paste(&mut self.state, offer, text_limit, file_limit),
+        }
     }
 
     /// Marks this offer as running off the UI thread (for `try_read_later`), allowing longer
