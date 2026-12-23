@@ -632,7 +632,7 @@ fn settle_fractions(marked: &str) -> String {
             rest = rest.trim_start();
         } else if factor_before {
             o.push_str(&format!(" ({num})/({den})"));
-        } else if factor_after || num.is_empty() || den.is_empty() {
+        } else if factor_after || continues_number(rest) || num.is_empty() || den.is_empty() {
             o.push_str(&format!("({num})/({den})"));
         } else {
             o.push_str(&format!("{}/{}", wrap_part(num), wrap_part(den)));
@@ -643,6 +643,11 @@ fn settle_fractions(marked: &str) -> String {
 
 fn is_script(c: char) -> bool {
     matches!(c, '^' | '_')
+}
+
+/// Would `rest`, right after a fraction, be read as decimals of its denominator (`1/2,5`)?
+fn continues_number(rest: &str) -> bool {
+    rest.strip_prefix(['.', ',']).is_some_and(|decimals| decimals.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Would `c`, right after a fraction, be read as part of its denominator?
@@ -976,6 +981,8 @@ mod tests {
             (r"\left[\left.a \over b\right|+c\right]", "[(a)/(b)|+c]", r"[\frac{a}{b}|+c]"),
             (r"\frac{a}{b}|x|", "(a)/(b)|x|", r"\frac{a}{b}|x|"),
             (r"|\frac{a}{b}|", "|(a)/(b)|", r"|\frac{a}{b}|"),
+            (r"(\frac{1}{2},5)", "((1)/(2),5)", r"(\frac{1}{2},5)"),
+            (r"x=\frac{1}{2}, y=\frac{1}{3}.", "x=1/2, y=1/3.", "x=1/2, y=1/3."),
             (r"x+ & a \over b \\ y", "x+ (a)/(b) y", r"x+ \frac{a}{b} y"),
             (r"{\begin{matrix} a & b \end{matrix} \over 2}", "(a b)/2", "(a b)/2"),
             // Halves left out, and a second `\over`, which TeX ignores.
