@@ -4,7 +4,7 @@ use std::hash::Hash;
 
 use craft_behavior::{EditEvents, IconId, Selection};
 use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, EditResponse, MemoProps, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, MemoProps, Outcome, Props as _, SelectMode, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFooterEvent, PresetFooterOptions, PresetReorder, PresetSource, PresetState};
 use craft_ui::primitives::IconSpec;
@@ -30,6 +30,9 @@ pub(super) const BRUSH_THUMBS: TileZoom =
 
 /// The Brushes panel: a Size field over a [`PresetBrowser`] of the brush presets, with Import as the footer's one
 /// action.
+///
+/// The selection starts at the preset the host names ([`selected`](Self::selected)) and is the panel's own: Ctrl or Cmd
+/// clicks and Shift clicks select several presets and load none. Delete reports each selected preset.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 #[pattern(probe(BrushesPanel<'static, u32>))]
@@ -170,6 +173,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .toolbar(true)
                 .group_search(true)
                 .view_selection(true)
+                .select(SelectMode::Multi)
+                // Select All with the panel focused stays the app's (a document's pixels).
+                .select_all(false)
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
                 .delete_keys(delete_keys)

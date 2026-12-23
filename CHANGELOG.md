@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-patterns, craft-draw: the Brushes panel's outline stays on the loaded brush
-
-- `PresetBrowser` with `view_selection` and a single selection keeps its selection on a primary click that picks no preset:
-  on a group's row, or with Shift or the command key held. In the Brushes panel such a click removed the loaded brush's
-  outline or moved it to a brush that was not loaded.
-
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -20,6 +14,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   font files itself calls it in place of opening `FaceInfo::path`.
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
+
+### craft-draw, craft-ui-patterns: several brushes can be selected in the Brushes panel
+
+- In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
+  brushes from the last one to the one clicked. A plain click still selects one brush and loads it. Select All stays with
+  the app.
+- With `PresetBrowser::view_selection`, Delete in the row menu of a selected preset and the footer's Delete report one
+  `PresetEvent::Delete` for each selected preset, in display order. The footer still reports
+  `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
+- With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
+  title removed the loaded brush's outline.
+- `PresetBrowser::select_all(false)` leaves Select All to the commands around a browser that selects several presets.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

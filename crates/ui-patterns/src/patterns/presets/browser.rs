@@ -420,6 +420,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// How picks select: `Single` by default; `Multi` gives the collection rules in both views.
     #[prop]
     select: SelectMode,
+    /// With `SelectMode::Multi`, Select All on the focused presets selects them all (on by default); off, it stays with
+    /// the commands around the browser.
+    #[prop]
+    select_all: bool,
     /// Lets selection interactions include titled groups in both views. Group disclosure remains a separate control.
     #[prop]
     select_groups: bool,
@@ -458,8 +462,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     group_search: bool,
     /// Keep selection in the view. Seed it from the host when its selection changes or the selected rows are removed.
     /// Editing the search clears the view and reports the change without writing to the host binding.
-    /// With [`SelectMode::Single`] a primary click that picks no preset (on a group's row, or with Shift or the command
-    /// key held) leaves the selection.
+    /// A pick that holds no preset (a group's row) leaves the selection. The host does not hold it, so the row menu's
+    /// Delete on a selected preset and the footer's Delete report `PresetEvent::Delete` for each selected preset.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -616,6 +620,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             source,
             selection: None,
             select: SelectMode::Single,
+            select_all: true,
             select_groups: false,
             reveal: None,
             cell_shape: CellShape::Square,
@@ -1034,6 +1039,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             source,
             selection,
             select,
+            select_all,
             select_groups,
             reveal,
             cell_shape,
@@ -1094,7 +1100,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
         let state = RefCell::new(state);
         let after = after.map(RefCell::new);
         let selection = RefCell::new(selection);
-        let footer_events: RefCell<Vec<PresetFooterEvent<K>>> = RefCell::new(Vec::new());
+        let footer_events: RefCell<Vec<PresetEvent<K>>> = RefCell::new(Vec::new());
         let kept = source.rows(ui.ctx(), &env);
         let rows = kept.as_slice();
 
@@ -1214,6 +1220,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 zoom: local.zoom,
                 selection: held.clone(),
                 select,
+                select_all,
                 view_selection,
                 select_groups,
                 reveal: reveal.clone(),
@@ -1322,7 +1329,21 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             let mut zoom = cx.keep::<BrowserMemory<K>>().local.zoom;
             let count = rows.iter().filter(|row| !row.is_group()).count();
             let bar = PresetFooter::new(Bind::bound(&mut zoom)).range(thumb_range).count(count).options(options.clone());
-            *footer_events.borrow_mut() = bar.show(ui).events;
+            let pressed = bar.show(ui).events;
+            let mut reported = footer_events.borrow_mut();
+            for event in pressed {
+                // The host does not hold the view's own selection, so the button names the presets itself.
+                let deletes = if view_selection && matches!(event, PresetFooterEvent::Delete) {
+                    selected_deletes(&cx.keep::<BrowserMemory<K>>().view_selection, rows, source)
+                } else {
+                    Vec::new()
+                };
+                if deletes.is_empty() {
+                    reported.push(PresetEvent::Footer(event));
+                } else {
+                    reported.extend(deletes);
+                }
+            }
             cx.keep::<BrowserMemory<K>>().local.zoom = zoom;
             commit(cx, &state, rows, &name);
         };
@@ -1341,7 +1362,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 announce(ctx, message, Politeness::Polite);
             }
         }
-        events.extend(footer_events.take().into_iter().map(PresetEvent::Footer));
+        events.extend(footer_events.take());
         let drag = crate::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == list_id).map(|drag| (*drag).clone());
         PresetOutput::new(shown.output.clone(), events, drag)
     }
@@ -1397,6 +1418,7 @@ struct ListProps<'p, 'a, K: 'static> {
     zoom: f64,
     selection: Selection<K>,
     select: SelectMode,
+    select_all: bool,
     /// The selection is the view's own, seeded from the host's.
     view_selection: bool,
     select_groups: bool,
@@ -1584,6 +1606,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let grid = TileGrid::<BrowserKey>::new(label.clone())
             .id(list_id)
             .select(select)
+            .select_all(props.select_all)
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .aspect(aspect);
@@ -1691,6 +1714,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .tree(!names)
             .group_heads(group_heads)
             .select(select)
+            .select_all(props.select_all)
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .rename(true)
@@ -1888,10 +1912,6 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 events.push(PresetEvent::Action(at));
             }
         };
-        // The view's own single selection stands for the host's preset until a menu's click moves it. A primary click
-        // that picks no preset, on a group's row or with Shift or the command key held, leaves it there.
-        let clicked = (frame.press.is_some() || released) && !secondary;
-        let keeps = props.view_selection && select == SelectMode::Single && clicked;
         for event in pass.seen {
             match event {
                 Seen::Toggle(edit) => {
@@ -1905,10 +1925,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 }
                 Seen::Selection(change) => {
                     let selectable = |key: &K| row_of(key).is_some_and(|at| select_groups || !rows[at].is_group());
-                    let picks_none = mods.shift
-                        || mods.cmd
-                        || matches!(&change, SelectionChange::Set(keys) if !keys.iter().filter_map(BrowserKey::app).any(|key| selectable(&key)));
-                    if keeps && picks_none {
+                    // The view's own selection stands for the host's preset until a menu's click moves it: a pick that
+                    // holds no preset (a group's row) leaves it there.
+                    let picks_none =
+                        matches!(&change, SelectionChange::Set(keys) if !keys.iter().filter_map(BrowserKey::app).any(|key| selectable(&key)));
+                    if props.view_selection && !secondary && picks_none {
                         continue;
                     }
                     if let Some(change) = app_change(change, selectable) {
@@ -2034,7 +2055,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 });
             }
             if standard && MenuItem::command(delete).enabled(deletable).show(ui).ran {
-                ran.push(PresetEvent::Delete(target.clone()));
+                if props.view_selection && held.contains(&target) {
+                    ran.extend(selected_deletes(&held, rows, source));
+                } else {
+                    ran.push(PresetEvent::Delete(target.clone()));
+                }
             }
             if standard && (!host_rows.is_empty() || row_body.is_some()) {
                 Divider::horizontal().show(ui);
@@ -2064,6 +2089,15 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         events.extend(ran);
     }
     props.sent.send(ListRun { events, menu_target });
+}
+
+/// A Delete for each preset of `held` that `source` lets go, in the order of `rows`.
+fn selected_deletes<K: Clone + Eq + Hash + Send + Sync + 'static>(
+    held: &Selection<K>,
+    rows: &[PresetRow<K>],
+    source: &PresetSource<'_, K>,
+) -> Vec<PresetEvent<K>> {
+    rows.iter().filter(|row| held.contains(&row.key) && source.can_delete(&row.key)).map(|row| PresetEvent::Delete(row.key.clone())).collect()
 }
 
 /// The row of the header `group` of the grid's plan over the shown rows.
