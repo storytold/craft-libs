@@ -405,6 +405,7 @@ fn blank_core<'a>(
         state: StateSet::default(),
         stated: false,
         hover_report: Default::default(),
+        enabled_changed: false,
         on_look: false,
         parted: false,
         ink,

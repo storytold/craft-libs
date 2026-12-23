@@ -110,8 +110,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     let (standing, owned, builder_owner) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
-        // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open.
-        let popup = record.opener.is_some() && !record.lifted;
+        // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open, and
+        // the window of a lifted modal can take or lose the topmost level.
+        let popup = record.opener.is_some();
         let stays = record.owned && spec.kind != WindowKind::Document && !popup;
         record.owned = stays || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
@@ -194,7 +195,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // A palette also yields to the root window's layers: hidden while an app-modal layer shows, or while a popup over
     // its window shows.
     let (root_modal, popup) = yields_to_root_layers(ctx, viewport);
-    // On Windows palettes and owned tools also yield to modals in their OS owners' windows.
+    // On Windows palettes and owned tools also yield to those modals in their OS owners' windows that show in no window
+    // above them.
     let yields_to_modal = root_modal || (os == Os::Windows && yields_to_owner_modal(ctx, viewport));
     let owner_minimized = os == Os::Windows && hides_with_minimized_owner(ctx, viewport);
     // A modal window that opens in this pass records its own modal only during the pass: it opens hidden, and the check
@@ -227,21 +229,16 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if appeared.is_some_and(|since| frame <= since + 1) {
         // A settled popup runs again when a palette appears. The main input lists the palette only in the next
         // frame, so the main window and every open document window run again in that frame too.
-        let documents = viewports::reported(ctx).into_iter().map(|(id, _)| id).filter(|id| super::is_document(ctx, *id));
-        for owner in std::iter::once(ViewportId::ROOT).chain(documents) {
-            crate::runtime::inputs::bump_in(ctx, owner, crate::runtime::inputs::Input::Overlays);
-            ctx.request_repaint_of(owner);
-        }
+        run_layers_again(ctx);
     }
     let since = PerViewport::<Record>::with(ctx, viewport, |record| {
         record.yields_to_popup = (yields_to_popup && !owner_minimized).then(|| record.yields_to_popup.unwrap_or(frame));
         record.yields_to_popup
     });
     if since.is_some_and(|since| frame <= since + 1) {
-        // A settled view runs its popup again so it can open a window above the palette. The main window's input lists a
-        // palette that just opened only in the next frame, so the view runs again in that one too.
-        crate::runtime::inputs::bump_in(ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Overlays);
-        ctx.request_repaint_of(ViewportId::ROOT);
+        // A settled view runs its popup or modal again so it can open a window above the palette. The main window's
+        // input lists a palette that just opened only in the next frame, so the view runs again in that one too.
+        run_layers_again(ctx);
     }
     // The builder sets initial visibility for new and replacement windows. Commands update visibility between builds.
     let opens_hidden = PerViewport::<Record>::with(ctx, viewport, |record| record.awaiting_first_paint || (hidden && record.facts.is_none()));
@@ -361,7 +358,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let before = record.in_front_since;
         record.in_front_since = match before {
             _ if hidden || waiting_to_reveal => None,
-            Some(since) if !reveal && !leveled => Some(since),
+            // A window the backend replaced in this pass opened anew.
+            Some(since) if !reveal && !leveled && !recreated => Some(since),
             _ => Some(frame),
         };
         before.is_none() && record.in_front_since.is_some()
@@ -403,6 +401,16 @@ fn in_popup(ctx: &Context, viewport: ViewportId, owner: ViewportId) -> bool {
         next = if window == viewport { Some(owner) } else { above };
     }
     false
+}
+
+/// Runs the settled layers of the main window and of every open document window again: the windows whose layers show
+/// above the palettes.
+fn run_layers_again(ctx: &Context) {
+    let documents = viewports::reported(ctx).into_iter().map(|(id, _)| id).filter(|id| super::is_document(ctx, *id));
+    for owner in std::iter::once(ViewportId::ROOT).chain(documents) {
+        crate::runtime::inputs::bump_in(ctx, owner, crate::runtime::inputs::Input::Overlays);
+        ctx.request_repaint_of(owner);
+    }
 }
 
 /// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a
@@ -579,9 +587,10 @@ pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::F
     facts.filter(|_| recreated).map(|facts| (facts.maximized, facts.fullscreen))
 }
 
-/// Whether a palette or an owned Windows tool follows the visibility rules for OS owners.
+/// Whether a palette or an owned Windows tool follows the visibility rules for OS owners. A lifted layer's window
+/// follows its own.
 fn follows_os_owner(record: &Record) -> bool {
-    record.level == Some(WindowLevel::Palette) || (record.kind == Some(WindowKind::Tool) && record.has_os_owner)
+    !record.lifted && (record.level == Some(WindowLevel::Palette) || (record.kind == Some(WindowKind::Tool) && record.has_os_owner))
 }
 
 /// Every window that `viewport` hangs from through OS owners and popup openers, with a flag for windows reached
@@ -611,22 +620,41 @@ fn window_ancestors(ctx: &Context, viewport: ViewportId) -> Vec<(ViewportId, boo
 
 /// Whether a Windows palette or owned tool yields to a modal in an OS owner reached through its owners or openers.
 /// Windows keeps an owned window above its owner, so the window hides unless it or an opener stands above the
-/// owner's modal ([`stands_above_layers`]).
+/// owner's modal ([`stands_above_layers`]) or the modal shows above it ([`stays_behind_modals`]).
 fn yields_to_owner_modal(ctx: &Context, viewport: ViewportId) -> bool {
     if PerViewport::<Record>::with_existing(ctx, viewport, |record| follows_os_owner(record)) != Some(true) {
         return false;
     }
+    let behind = stays_behind_modals(ctx, viewport);
     window_ancestors(ctx, viewport).into_iter().any(|(owner, os_owner)| {
-        os_owner && crate::runtime::overlay::app_modal_among(ctx, vec![owner]).is_some() && !stands_above_layers(ctx, viewport, owner)
+        os_owner
+            && !behind.iter().any(|(window, _)| *window == owner)
+            && crate::runtime::overlay::app_modal_among(ctx, vec![owner]).is_some()
+            && !stands_above_layers(ctx, viewport, owner)
+    })
+}
+
+/// The windows that own the palette `viewport` on Windows and whose app-modal layers it stays shown behind
+/// ([`super::follow_inline_modals`]), each with the desktop rects of the layers that show in no window above the
+/// palettes: the palette yields to one that covers it. A modal of such a window shows above the palettes only while no
+/// other window holds the app's top modal, so the palette hides for it then.
+fn stays_behind_modals(ctx: &Context, viewport: ViewportId) -> Vec<(ViewportId, Vec<Rect>)> {
+    if PerViewport::<Record>::with_existing(ctx, viewport, |record| record.level == Some(WindowLevel::Palette)) != Some(true) {
+        return Vec::new();
+    }
+    let owners = os_owners(ctx, viewport);
+    shared(ctx, |shared| {
+        let top = shared.app.modal;
+        let stays = |owner: ViewportId| owners.contains(&owner) && top.is_none_or(|top| top == owner);
+        shared.inline_modals.iter().filter(|(owner, _)| stays(*owner)).cloned().collect()
     })
 }
 
 /// Whether a Windows palette or owned tool without a modal of its own hides because an opener or OS owner is minimized.
 /// Windows manages minimization for dialogs, and lifted layers follow their own visibility rules.
 fn hides_with_minimized_owner(ctx: &Context, viewport: ViewportId) -> bool {
-    let follows_owner = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
-        follows_os_owner(record) && record.kind != Some(WindowKind::Dialog) && !record.lifted
-    });
+    let follows_owner =
+        PerViewport::<Record>::with_existing(ctx, viewport, |record| follows_os_owner(record) && record.kind != Some(WindowKind::Dialog));
     if follows_owner != Some(true) || crate::runtime::overlay::app_modal_among(ctx, vec![viewport]).is_some() {
         return false;
     }
@@ -681,6 +709,9 @@ pub(super) fn stands_above_layers(ctx: &Context, window: ViewportId, owner: View
 /// popup window also inherits its opener's popup result while the window holds no modal of its own. A window that
 /// shows one of those layers above the palettes ([`super::lift_layer`]) yields to none.
 ///
+/// A palette that stays shown behind the modals of the window that owns it ([`stays_behind_modals`]) yields to such a
+/// modal as to a popup: only while the modal covers it and shows in no window above it.
+///
 /// A document window at the palette level never hides: it holds the document a dialog of the main window may preview
 /// on, and a document view is too large to vanish under a menu. Under an app-modal layer it stands as an ordinary
 /// window, with the modal's window raised above it, as every palette does ([`WindowLevel::Palette`]), so the modal
@@ -710,8 +741,13 @@ fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> (bool, bool) {
             .collect::<Vec<_>>();
         (shared.palettes_yield.modal, shared.palettes_yield.popup_covers(at), documents)
     });
+    let behind = stays_behind_modals(ctx, viewport);
+    let modal = modal && !behind.iter().any(|(owner, _)| *owner == ViewportId::ROOT);
+    let covering = behind.into_iter().filter(|(_, rects)| rects.iter().any(|modal| at.is_none_or(|at| modal.intersects(at))));
     let yields_to_root = (modal || root_popup) && !stands_above_layers(ctx, viewport, ViewportId::ROOT);
-    let popup = opener_popup || (root_popup && yields_to_root) || documents.into_iter().any(|document| !stands_above_layers(ctx, viewport, document));
+    let popup = opener_popup
+        || (root_popup && yields_to_root)
+        || documents.into_iter().chain(covering.map(|(owner, _)| owner)).any(|window| !stands_above_layers(ctx, viewport, window));
     (modal && yields_to_root, popup)
 }
 
