@@ -4,6 +4,7 @@
 
 use super::{Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_move, whole};
 use crate::geometry::slice::{HANDLES, resized_rect};
+use craft_behavior::geometry::SnapLine;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
@@ -12,13 +13,13 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Srgba, TypeRole};
-use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space};
+use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, readout};
 use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, TextRun, dashed};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, Units};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
@@ -174,6 +175,10 @@ enum Held {
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
 ///   piece of it, snapped by the canvas's snapping; auto and layer slices only select. A double click opens the
 ///   slice's options. The selected user slice has eight handles that resize it; a click on a handle resizes nothing.
+/// - While a move or a resize runs, a readout beside the pointer shows the offset of a move (across and down) or the
+///   size an edge handle changes (the width for a left or right handle, the height for a top or bottom one; a corner
+///   shows none), in the rulers' unit, under the canvas's Show Transformation Values gate. The lines the moved or
+///   resized slice lines up with go to the canvas, which draws them as smart guides while its snap shows them.
 /// - Keys on the focused slice: the arrows move a user slice one pixel (Shift ten), Delete and Backspace delete a
 ///   stored slice (the key is taken, so the app's Delete Layer never sees it; on an auto slice nothing), Enter opens
 ///   its options. Escape cancels a drag.
@@ -256,8 +261,15 @@ impl<'a> SliceOverlay<'a> {
     /// The pointer on the slices and the handles.
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
         let words = cx.words::<SliceToolWords>();
+        let units = cx.env.units();
         let mut held: Option<Held> = cx.press_slot::<Held>().clone();
         let snapping = |mods: Mods| move |along: Axis, position: f64| snap.map_or(position, |snap| snap.apply(along, position, mods));
+        // A move's edges, by the target each snaps to, if any.
+        let targets = |mods: Mods| move |along: Axis, position: f64| snap.and_then(|snap| snap.target(along, position, mods));
+        // The running drag's readout (the pointer and the rows) and the lines its slice lines up with, for this pass.
+        let mut shown: Option<(Pos2, Vec<(Label, String)>)> = None;
+        let mut lines: Vec<SnapLine> = Vec::new();
+        let aligned = |rect: DocRect, mods: Mods| snap.map(|snap| snap.aligned(rect, mods)).unwrap_or_default();
         let numbers: Vec<usize> = self.shown().map(|item| item.number).collect();
         for number in numbers {
             let Some(result) = cx.part_if_declared(SLICE.at(number as u64)) else { continue };
@@ -281,17 +293,21 @@ impl<'a> SliceOverlay<'a> {
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                     if let Some(Held::Move { number, rect, run, start }) = held.as_mut() {
                         let raw = space.view.to_doc(pos) - *start;
-                        let by = whole(snapped_move(*rect, raw, &snapping(press.mods)));
+                        let by = whole(snapped_move(*rect, raw, &targets(press.mods)));
                         if by != DocVec::ZERO || run.began() {
                             let events = run.follow(*rect + by);
                             self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: *number, event }));
+                        }
+                        if run.began() {
+                            shown = Some((pos, move_rows(&words, &units, space, by)));
+                            lines = aligned(*rect + by, press.mods);
                         }
                     }
                 }
                 PressPhase::Release { pos, .. } => match held.take() {
                     Some(Held::Move { number, rect, run, start }) => {
                         let raw = space.view.to_doc(pos) - start;
-                        let by = whole(snapped_move(rect, raw, &snapping(press.mods)));
+                        let by = whole(snapped_move(rect, raw, &targets(press.mods)));
                         if by != DocVec::ZERO || run.began() {
                             self.events.extend(run.commit(rect + by).into_iter().map(|event| SliceEvent::Move { number, event }));
                         }
@@ -330,6 +346,10 @@ impl<'a> SliceOverlay<'a> {
                                 let events = run.follow(now);
                                 self.events.extend(events.into_iter().map(|event| SliceEvent::Resize { number: *number, event }));
                             }
+                            if run.began() {
+                                shown = Some((pos, resize_rows(&words, &units, space, *handle, now)));
+                                lines = aligned(now, press.mods);
+                            }
                         }
                     }
                     PressPhase::Release { pos, .. } => match held.take() {
@@ -355,6 +375,10 @@ impl<'a> SliceOverlay<'a> {
             }
         }
         *cx.press_slot::<Held>() = held;
+        if let Some((pos, rows)) = shown {
+            readout(&*cx, pos, &rows);
+        }
+        space.add_snapped(&cx.response.ctx, lines);
     }
 
     /// The keys of the focused slice: selection follows the focus, the arrows move a user slice, Delete removes a
@@ -386,6 +410,31 @@ impl<'a> SliceOverlay<'a> {
         if cx.intents().take(Intent::Submit) {
             self.events.push(SliceEvent::Command(super::SliceCommand::Options));
         }
+    }
+}
+
+/// The readout rows of a move by `by`: the offset across and down, in the rulers' unit.
+fn move_rows(words: &SliceToolWords, units: &Units, space: &CanvasSpace, by: DocVec) -> Vec<(Label, String)> {
+    let rulers = space.rulers();
+    let (across_x, _) = rulers.across(Axis::Y);
+    let (across_y, _) = rulers.across(Axis::X);
+    vec![(words.readout_dx.clone(), across_x.format_value(units, by.x, 0.0)), (words.readout_dy.clone(), across_y.format_value(units, by.y, 0.0))]
+}
+
+/// The readout rows of a resize by `handle` to `now`: the width for a left or right handle, the height for a top or
+/// bottom one, in the rulers' unit. A corner shows none: what it shows was not measured.
+fn resize_rows(words: &SliceToolWords, units: &Units, space: &CanvasSpace, handle: [i8; 2], now: DocRect) -> Vec<(Label, String)> {
+    let rulers = space.rulers();
+    match handle {
+        [x, 0] if x != 0 => {
+            let (across, _) = rulers.across(Axis::Y);
+            vec![(words.readout_width.clone(), across.format_value(units, now.width(), 0.0))]
+        }
+        [0, y] if y != 0 => {
+            let (across, _) = rulers.across(Axis::X);
+            vec![(words.readout_height.clone(), across.format_value(units, now.height(), 0.0))]
+        }
+        _ => Vec::new(),
     }
 }
 
