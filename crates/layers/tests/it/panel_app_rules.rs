@@ -10,8 +10,9 @@ use craft_ui::contract::{Bind, DragScope, Entry, MemoProps, MemoView, Outbox, Tr
 use craft_ui::list::ThumbSize;
 use craft_ui::menu::MenuRow;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Ui, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -567,5 +568,64 @@ fn a_right_click_on_an_eye_or_lock_opens_the_menu_the_app_picked() {
             assert_eq!(selects, menu == CellMenu::Row && !primary_only, "{menu:?}, {column}: selects");
             assert!(!events.borrow().iter().any(|event| matches!(event, LayersEvent::Toggle(_))), "a right-click flips no cell");
         }
+    }
+}
+
+/// Cmd/Ctrl+A with the rows focused selects every shown layer where the panel takes the key, and is left to the app's
+/// Select All where it doesn't.
+#[trial]
+fn select_all_takes_the_shown_layers_only_where_the_panel_has_the_key() {
+    for on in [true, false] {
+        let (mut tree, [one, a, b, c, two, d, e]) = groups();
+        select(&mut tree, &[a]);
+        let (mut fixture, events) = rig(tree, move |panel| panel.select_all(on));
+        let at = name(&fixture, "a");
+        fixture.click_at(at).idle(40);
+        events.borrow_mut().clear();
+        fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+        let mut sets: Vec<Vec<u32>> = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                LayersEvent::Select(select) => match &select.change {
+                    SelectionChange::Set(layers) => Some(layers.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        // The lead stays the lead, so it comes last.
+        sets.iter_mut().for_each(|layers| layers.sort_unstable());
+        let all = vec![one, a, b, c, two, d, e];
+        assert_eq!(sets, if on { vec![all] } else { vec![] });
+    }
+}
+
+/// Typed letters move to a row only where the panel takes them. The app can focus the rows by the list the panel names,
+/// which lies where it says.
+#[trial]
+fn typed_letters_find_a_row_only_where_the_panel_takes_them() {
+    for on in [true, false] {
+        let (mut tree, [_, a, .., e]) = groups();
+        select(&mut tree, &[a]);
+        let (tree, picked) = (Tracked::new(tree), Rc::new(RefCell::new(Vec::new())));
+        let (sink, asked) = (Rc::clone(&picked), Cell::new(false));
+        let list_rect = Rc::new(RefCell::new(Rect::NOTHING));
+        let shown = Rc::clone(&list_rect);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = LayersPanel::new(&tree).type_ahead(on).show(ui);
+            *shown.borrow_mut() = out.list_rect;
+            if !asked.get() {
+                asked.set(focus::request(ui.ctx(), FocusTarget::Id(out.list)));
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(420.0, 560.0)).settle();
+        let row = fixture.by_label("e").expect("the row has a node").rect;
+        assert!(list_rect.borrow().expand(1.0).contains_rect(row), "the list shows its rows in {:?}", list_rect.borrow());
+        fixture.type_text("e").idle(2);
+        let found =
+            picked.borrow().iter().any(|event| matches!(event, LayersEvent::Select(select) if select.change == SelectionChange::Set(vec![e])));
+        assert_eq!(found, on);
     }
 }

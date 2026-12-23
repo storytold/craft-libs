@@ -162,6 +162,10 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) primary_picks: bool,
     /// Which menu a right-click on an eye or a lock opens.
     pub(super) cell_menu: CellMenu,
+    /// Typed letters move the lead to the row whose name they start.
+    pub(super) type_ahead: bool,
+    /// Cmd/Ctrl+A with the rows focused selects every shown row.
+    pub(super) select_all: bool,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.
