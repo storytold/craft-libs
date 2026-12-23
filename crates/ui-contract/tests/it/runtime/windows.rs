@@ -27,6 +27,7 @@ use craft_ui::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSp
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
+use craft_ui::testing::style::os_activation_count;
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
 use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
 use craft_ui_test_kit::body::Slab;
@@ -2798,6 +2799,41 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
     assert_eq!(raises(8, true), 0, "nothing is raised while the app is away");
     windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
     assert_eq!(raises(8, true), 1, "raised once above the palettes as the app gets the focus back");
+}
+
+#[trial]
+fn each_root_focus_gain_activates_the_system_reader_once() {
+    let windows = Windows::new();
+    for (focused, activations) in [(false, 0), (true, 1), (true, 1), (false, 1), (true, 2), (true, 2)] {
+        windows.root_info(ViewportInfo { focused: Some(focused), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |_| {});
+        assert_eq!(os_activation_count(&windows.ctx), activations);
+    }
+}
+
+#[trial]
+fn document_focus_activates_the_system_reader_only_when_the_app_gains_focus() {
+    let windows = Windows::with(
+        InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())).windowless_root(),
+    );
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("first", Some(WindowSpec::document())).show(ui, |_, _| {});
+            Palette::new("second", Some(WindowSpec::document())).show(ui, |_, _| {});
+        })
+    };
+    let no_window = ViewportId::from_hash_of("no window");
+    windows.root_info(focus(false));
+    windows.child_info(focus(false));
+    let opened = frame();
+    let first = builder_titled(&opened, "first").0;
+    let second = builder_titled(&opened, "second").0;
+    windows.child_listed(Some(focus(false)));
+    for (focused, activations) in [(no_window, 0), (first, 1), (no_window, 1), (first, 2), (second, 2)] {
+        windows.focus(focused);
+        frame();
+        assert_eq!(os_activation_count(&windows.ctx), activations);
+    }
 }
 
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
