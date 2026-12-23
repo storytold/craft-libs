@@ -87,7 +87,7 @@ pub enum EditorInput {
     ImeCommit,
     /// The composition ends here without a commit, as when the window loses the focus: the editor keeps the preedit it
     /// shows as typed text. An editor that shows none by now, because an earlier input ended the composition, does nothing.
-    /// No commit follows. An editor that reports it draws no preedit gets an `ImeCommit` and the text instead.
+    /// No commit follows. An editor that has not reported that it draws the preedit gets an `ImeCommit` and the text instead.
     EndComposition,
     /// An edit command from the command queue.
     Edit(EditCommand),

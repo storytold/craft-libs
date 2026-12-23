@@ -56,6 +56,8 @@ struct Engine {
     /// The preedit of the owner that lost focus, for its adapter to append as typed text.
     leaving: Option<(Id, String)>,
     preedit: String,
+    /// The marked text of the composition that the queued `EditorInput::EndComposition` ends.
+    ended: String,
     caret: Option<(Id, Rect, Rect, bool)>,
     interrupt: Option<Id>,
     /// An interrupt asked the platform to discard its marked text; `take_discard` reads it once.
@@ -260,17 +262,12 @@ impl Engine {
                 // The composition ends with its text kept as typed, as when the focus leaves the editor. What becomes of
                 // it is the platform's choice otherwise: Wayland clears the preedit after the focus, X11 sends nothing.
                 // An editor that shows the text inserts it itself: an input the engine does not see (a paste, an
-                // AccessKit request, a press) may have ended the composition there earlier in the frame. An editor
-                // that reported it draws none has no text to keep, so it gets a commit.
+                // AccessKit request, a press) may have ended the composition there earlier in the frame. `take_placed`
+                // hands the text to one that shows none.
                 os::Raw::WindowLeft => {
                     let Some(owner) = self.owner.filter(|_| self.composing) else { continue };
-                    if self.editor.as_ref().is_some_and(|facts| facts.owner == owner && !facts.draws_marked) {
-                        let text = std::mem::take(&mut self.preedit);
-                        self.edits.push((EditorInput::ImeCommit, place));
-                        self.edits.push((EditorInput::Text(text.into()), place));
-                    } else {
-                        self.edits.push((EditorInput::EndComposition, place));
-                    }
+                    self.ended = std::mem::take(&mut self.preedit);
+                    self.edits.push((EditorInput::EndComposition, place));
                     self.interrupt(owner);
                 }
             }
@@ -536,7 +533,7 @@ pub fn adopt_composition(ctx: &Context, id: Id, key: PartKey, marked: &str) {
 /// The edits waiting for `owner`, in arrival order; empty for any other component. A read-only owner takes none and
 /// never composes: a composition it was in is interrupted.
 pub(crate) fn take(ctx: &Context, owner: Id, read_only: bool) -> Vec<EditorInput> {
-    take_placed(ctx, owner, read_only).into_iter().map(|(edit, _)| edit).collect()
+    take_edits(ctx, owner, read_only).into_iter().map(|(edit, _)| edit).collect()
 }
 
 /// Whether any edit is queued from before `place` among the frame's events. The window being left is none: it keeps
@@ -612,9 +609,27 @@ pub(crate) fn take_before(ctx: &Context, owner: Id, place: usize) -> Vec<EditorI
     })
 }
 
-/// `take`, each edit with its place among the frame's other events: the key stage's event places (`keys::Typed`)
-/// count the same events, so an editor part reads the edits and the keys in the order they arrived.
+/// `take` for an editor part, each edit with its place among the frame's other events: the key stage's event places
+/// (`keys::Typed`) count the same events, so an editor part reads the edits and the keys in the order they arrived.
+///
+/// An editor part that has not reported that it draws marked text has none to keep when the window loses the focus: it
+/// gets a commit instead of `EditorInput::EndComposition`, also in its first pass as the owner, before any report.
 pub(crate) fn take_placed(ctx: &Context, owner: Id, read_only: bool) -> Vec<(EditorInput, usize)> {
+    let mut edits = take_edits(ctx, owner, read_only);
+    if let Some(at) = edits.iter().position(|(edit, _)| matches!(edit, EditorInput::EndComposition)) {
+        let ended = current(ctx, |engine| {
+            let draws = engine.editor.as_ref().is_some_and(|facts| facts.owner == owner && facts.draws_marked);
+            (!draws).then(|| std::mem::take(&mut engine.ended))
+        });
+        if let Some(text) = ended {
+            let place = edits[at].1;
+            edits.splice(at..=at, [(EditorInput::ImeCommit, place), (EditorInput::Text(text.into()), place)]);
+        }
+    }
+    edits
+}
+
+fn take_edits(ctx: &Context, owner: Id, read_only: bool) -> Vec<(EditorInput, usize)> {
     current(ctx, |engine| {
         if engine.owner != Some(owner) {
             return Vec::new();

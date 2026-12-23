@@ -80,6 +80,16 @@ fn text_composed_in_the_notes_is_kept_once_when_the_window_loses_the_focus() {
             }
         }
     }
+    // All of it in the first frame in which the pressed notes own the input method, before they reported anything to it.
+    for late in &behind {
+        let mut bed = notes_bed("abc", Vec::new());
+        let end = bed.point("abc", 3);
+        bed.fixture.frame(vec![pointer::moved(end)]).frame(vec![pointer::press(end)]);
+        let mut events = vec![preedit("kzk"), Event::WindowFocused(false)];
+        events.extend(late.clone());
+        bed.fixture.frame(events).settle();
+        assert_eq!(bed.notes.borrow().plain(), "abckzk", "the first frame, behind the focus: {late:?}");
+    }
 }
 
 struct Options {
