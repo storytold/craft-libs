@@ -237,6 +237,9 @@ pub(crate) struct Board {
     before: HashMap<ViewportId, (Id, CommandChain)>,
     /// Where the commands of the running pass are judged from: the key focus and the modal layers.
     here: Vantage,
+    /// The window that had the keys at the last pass: a surface with no component of its own judges from it
+    /// (`key_vantage`), so the resolutions made for another window go stale when it moves.
+    key_window: Option<ViewportId>,
     /// Each viewport's own vantage facts.
     views: HashMap<ViewportId, View>,
     matcher: Matcher,
@@ -286,7 +289,9 @@ fn same_state(a: Option<&CommandState>, b: Option<&CommandState>) -> bool {
 /// Who read a command's resolution: the vantage it is resolved from again.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Reader {
-    /// A surface with no component of its own (`resolve_global`): the key focus of the running pass.
+    /// A surface with no component of its own (`resolve_global`): the key focus of the window that has the keys, which
+    /// is the running pass's unless a window other than the running one has them (a native menu's click runs from the
+    /// root's pass).
     Global,
     /// A surface that closes before its command runs, from the window under the layer (`resolve_beneath`).
     Beneath(Id),
@@ -435,7 +440,8 @@ struct Shown {
     by_focus: HashSet<u64>,
     /// The entries that read the focused stop's edits.
     by_edits: HashSet<u64>,
-    /// The entries of readers under a layer or inside a menu, whose vantage every wake reads again.
+    /// The entries of readers under a layer or inside a menu, or judged from the window with the keys, whose vantage
+    /// every wake reads again.
     layered: HashSet<u64>,
     /// The inputs at the last wake.
     woke: Option<Woke>,
@@ -454,7 +460,8 @@ impl Shown {
         if key.edits.is_some() {
             self.by_edits.insert(id);
         }
-        if entry.reader.layer().is_some() {
+        // A reader judged from another window than the running one (`key_vantage`) reads that vantage again too.
+        if entry.reader.layer().is_some() || key.vantage.is_some() {
             self.layered.insert(id);
         }
     }
@@ -1935,7 +1942,8 @@ fn resolve_in(
     (resolved, key)
 }
 
-/// `command` for a surface with no component of its own: against the instance that `fire` would target.
+/// `command` for a surface with no component of its own: against the instance that `fire` would target, judged from
+/// the same window (`key_vantage`).
 pub(crate) fn resolve_global(ctx: &Context, command: &CommandRef) -> Arc<ResolvedCommand> {
     read(ctx, Reader::Global, command)
 }
@@ -1988,12 +1996,14 @@ fn read(ctx: &Context, reader: Reader, command: &CommandRef) -> Arc<ResolvedComm
 }
 
 /// The vantage a layered reader is judged from: the window under its layer, or where focus goes once its menus close
-/// (`None` when no stop is there). `None` for the other readers, which are judged from the board's own.
+/// (`None` when no stop is there). A global reader is judged from the window with the keys when that is not the
+/// running pass's (`key_vantage`), as `fire` is. `None` for the other readers, which are judged from the board's own.
 fn vantage_of(ctx: &Context, reader: &Reader) -> Option<Option<Vantage>> {
     match reader {
         Reader::Beneath(layer) => Some(Some(beneath(ctx, *layer))),
         Reader::InMenu(menu, _) => Some(out_of_menu(ctx, *menu)),
-        Reader::Global | Reader::Chain(_) => None,
+        Reader::Global => key_vantage(ctx).map(Some),
+        Reader::Chain(_) => None,
     }
 }
 
@@ -2085,7 +2095,7 @@ fn wake_shown(ctx: &Context, viewport: ViewportId) {
         measure::count_wake_walk(ctx);
         let vantage = match entry.reader.layer() {
             Some(layer) => vantages.entry(layer).or_insert_with(|| vantage_of(ctx, &entry.reader)).clone(),
-            None => None,
+            None => vantage_of(ctx, &entry.reader),
         };
         let fresh = with(ctx, |board| {
             let gate = board.gate_answer(&entry.kept.resolved.command);
@@ -2737,6 +2747,7 @@ pub(crate) fn begin(ctx: &Context) {
     let returning = focused.filter(|_| !shortcuts.keys.is_empty()).and_then(|focused| Returning::of(ctx, focused));
     let shell = frame::shell_root(ctx, viewport);
     let edits = focused_edits(ctx, viewport);
+    let key_window = crate::runtime::windows::WindowHost::of(ctx).key_window();
     let host = Env::host_of(ctx).map(|host| host.generation());
     let key_layer = with(ctx, |board| board.key_layers.get(&viewport).copied());
     let key_layer = match key_layer {
@@ -2748,6 +2759,10 @@ pub(crate) fn begin(ctx: &Context) {
         None => None,
     };
     let taken = with(ctx, |board| {
+        // The window with the keys moved: what a surface with no component of its own was shown is judged again.
+        if board.key_window.replace(key_window).is_some_and(|before| before != key_window) {
+            board.gens.shared += 1;
+        }
         if board.here.external_modal != external_modal {
             board.here.external_modal = external_modal;
             board.gens.shared += 1;
@@ -3168,8 +3183,8 @@ pub(crate) fn end(ctx: &Context) {
 pub(crate) mod raw_focus_tests {
     use super::{
         AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, FireSource, Instance,
-        Layout, ModalRule, Trigger, ViewportId, app_runs_now, chord_input, fire_from, focus, hold_runs_now, install, register_instance, runs_now,
-        set_input, with,
+        Layout, ModalRule, Trigger, ViewportId, app_runs_now, chord_input, fire_from, focus, hold_runs_now, install, register_instance,
+        resolve_global, runs_now, set_input, with,
     };
     use crate::testing::trial;
 
@@ -3227,10 +3242,16 @@ pub(crate) mod raw_focus_tests {
                 input.viewports.insert(viewport, egui::ViewportInfo { focused: Some(viewport == focused), ..Default::default() });
             }
             with(&ctx, |board| board.out.clear());
-            let mut fired = false;
-            let mut output = ctx.run_ui(input, |ui| fired = fire_from(ui.ctx(), &command, FireSource::Menu));
+            let (mut fired, mut shown) = (false, None);
+            // The read comes first, as a menu's row is shown before its click; its kept resolution must not outlive the window
+            // that had the keys.
+            let mut output = ctx.run_ui(input, |ui| {
+                shown = resolve_global(ui.ctx(), &command).instance;
+                fired = fire_from(ui.ctx(), &command, FireSource::Menu);
+            });
             output.textures_delta.clear();
             assert!(fired, "the command is enabled");
+            assert_eq!(shown, Some(expected), "a menu row is shown against the canvas the click reaches, focused={focused:?}");
             let targets = with(&ctx, |board| board.out.iter().map(|(_, _, fired)| fired.target).collect::<Vec<_>>());
             assert_eq!(targets, vec![Some(expected)], "the canvas in the window with the keys receives the command, focused={focused:?}");
         }
