@@ -80,9 +80,10 @@ process. A folder left to be removed once its driver stops, which then cannot be
   and can exceed those limits between checks or keep writing after cancellation. Applications
   that require a hard disk limit must enforce it separately for the process writing the files.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
-  the selected directory. It may contain document files. A stop keeps the completed pages through
-  hard links in a folder of their own inside the scan folder, so it is removed, or left and named,
-  with that folder. The scanning process holds each of its folders open so that no other process can
+  the selected directory. It may contain document files. A stop holds completed candidates through
+  hard links in a separate `craft-recovery-` folder beside the original `craft-scan-` folder,
+  under the same private parent. Ordinary scans remove these links; a later scan retries a failed
+  ordinary removal in the same process. The scanning process holds each driver's scan folder open so that no other process can
   delete it, and Windows closes that handle when the process ends, however it ends. So an app, a
   restarted one included, deletes a left `craft-scan-` folder only once
   `windows_scan::scan_folder_in_use` says no. That answer says no process holds the folder now, not
@@ -100,8 +101,21 @@ process. A folder left to be removed once its driver stops, which then cannot be
   It keeps that place when the list could be read only in part, too.
   A completed file that cannot be read as the stop is asked for, as while the driver still has it
   open, is read again once the job has stopped, or three seconds after the stop was asked for when
-  Windows has not confirmed it by then. A page that no read has given by the time the scan
-  returns is not in it: `warning` says so, and its file goes with the scan folder when the job ends.
+  Windows has not confirmed it by then. A page still unread is not among the returned pages.
+  If the stop is unconfirmed and an eligible link may still hold an unread page, the warning or
+  error names the separate recovery folder and the original scan folder. The original scan folder
+  and scanner lease follow the normal completion watcher. Wait until
+  `windows_scan::scan_folder_in_use` says the original folder is no longer in use before checking
+  or copying the links. Only the existing completed candidates are linked, not arbitrary spool
+  files. Known sizes and candidate counts are checked against the remaining return limits; a
+  metadata I/O error may leave size unknown. If an unwanted link could not be removed, the
+  warning says the recovery folder can also contain previously returned or over-limit pages.
+  The completion count by itself does not prove a candidate is complete. Verify before importing;
+  nothing is imported automatically. Delete the recovery folder manually when done. Do not
+  automatically sweep `craft-recovery-` folders on restart: an unread-page handoff
+  deliberately survives both future scans and process exit. It is not a retry of the scanner job.
+  If the links could not be made, are gone, or the remaining return limits cannot accommodate them,
+  the warning or error says no recovery link was retained. Recovery does not impose a disk quota.
   A file the final list cannot name is looked for in the scan folder only when the job completed:
   after a stop or a failure, a file the driver had not finished could be taken for it. Windows
   documents no promise that a completed job's folder holds only finished files, so a page taken
@@ -139,10 +153,11 @@ another job and which settings the driver actually reported. Divergent rules can
 pages or send a second job while the first is stopping.
 
 Under [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-shared-infrastructure-admission.md),
-the proposed basis for admission with one consumer is a common platform contract. The proposal is for
-the craft-libs maintainers to oversee compatibility, releases and security updates and review continued
-shared ownership at the first release after adoption if no second app has adopted it. The team assignment,
-milestone and admission exception await maintainer confirmation. No exception to workspace lints is needed.
+[FredApps approved admission](https://github.com/storytold/craft-libs/pull/7757#issuecomment-7989267661)
+with PdfCraft as the first consumer because acquisition and device ownership require a shared backend
+contract. The craft-libs maintainers own compatibility, releases and security updates, and will review
+continued shared ownership at the first release after adoption if no second app has adopted it.
+No exception to workspace lints is needed.
 
 ## Limits and network boundary
 

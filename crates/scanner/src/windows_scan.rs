@@ -832,50 +832,65 @@ const MOST_FILES: usize = 512;
 const MOST_BYTES: u64 = 512 * 1024 * 1024;
 const MOST_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
-/// The completed spool files, held by hard links in a folder of their own beside the spool: making a link reads no
-/// bytes, so a stop is not kept waiting, and the bytes stay reachable if the driver removes its file once cancelled.
-/// The folder is named after the spool (`<spool>-held-…`) and, like the spool, lies inside the scan's `craft-scan-`
-/// folder: that folder's removal takes it too, and a link that cannot be removed keeps that folder, whose cleanup
-/// names it for the app ([`Spool::cleanup`]). It is removed as a spool is when its files have been read: one that
-/// cannot be removed then is tried again by a later scan.
+/// Completed spool candidates, held by links so cancellation need not wait for a read and the files remain
+/// reachable if the driver removes its names. A separate sibling folder lets an unconfirmed stop retain only
+/// these links, without keeping the driver's spool or adding it to the normal cleanup queue.
 struct HeldFiles {
     dir: Option<tempfile::TempDir>,
     root: std::path::PathBuf,
     identified: bool,
     names: Vec<std::ffi::OsString>,
+    cleanup: Option<HeldCleanup>,
 }
+
+type HeldCleanup = Arc<std::sync::Mutex<Option<String>>>;
 
 impl Drop for HeldFiles {
     fn drop(&mut self) {
         if let Some(dir) = self.dir.take() {
-            remove_spool(dir);
+            let name = dir.path().file_name().map(|name| name.to_string_lossy().into_owned());
+            if !remove_spool(dir)
+                && let Some(cleanup) = &self.cleanup
+            {
+                *cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+            }
         }
     }
 }
 
-fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
+fn hold_completed(root: &Path, completed: u32, parent: &Path, cleanup: Option<HeldCleanup>) -> Result<HeldFiles, String> {
     let paths = completed_paths(root, completed)?;
-    let parent = root.parent().ok_or("The scan folder has no parent folder.")?;
-    let mut prefix = root.file_name().ok_or("The scan folder has no name.")?.to_owned();
-    prefix.push("-held-");
-    let dir = tempfile::Builder::new().prefix(&prefix).tempdir_in(parent).map_err(|e| e.to_string())?;
-    let held = dir.path().canonicalize().map_err(|e| e.to_string())?;
-    let mut names = Vec::new();
+    let dir = tempfile::Builder::new().prefix("craft-recovery-").tempdir_in(parent).map_err(|e| e.to_string())?;
+    let mut held = HeldFiles { root: dir.path().to_owned(), dir: Some(dir), identified: false, names: Vec::new(), cleanup };
+    held.root = held.root.canonicalize().map_err(|e| e.to_string())?;
     for path in paths {
         let name = path.file_name().ok_or("A completed scan file has no name.")?.to_owned();
-        fs::hard_link(&path, held.join(&name)).map_err(|e| e.to_string())?;
-        names.push(name);
+        fs::hard_link(&path, held.root.join(&name)).map_err(|e| e.to_string())?;
+        held.names.push(name);
     }
-    Ok(HeldFiles { dir: Some(dir), root: held, identified: names.len() == completed as usize, names })
+    held.identified = held.names.len() == completed as usize;
+    Ok(held)
 }
 
-fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], total: u32, scan: &mut WindowsScan) -> Result<(), ScanError> {
+fn recover_during_stop(
+    root: &Path,
+    before: u32,
+    listed: &[std::ffi::OsString],
+    total: u32,
+    scan: &mut WindowsScan,
+    hold_unread: Option<&mut HeldFiles>,
+) -> Result<(), ScanError> {
     // A file identified before the stop counts even if it disappeared. Only bytes already
     // saved are excluded from the retry, including when the count did not advance.
     let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
     let more = identified_after(root, before, listed, &saved, total)?;
     let order: Vec<std::ffi::OsString> =
         listed.iter().cloned().chain(more.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))).collect();
+    if let Some(held) = hold_unread {
+        // Reuse the exact candidates the retry already selected; do not list the spool again
+        // or infer which other file completed if one of these is gone.
+        let _ = held.link_paths(&more);
+    }
     let result = read_each(more, root, scan);
     scan.files.sort_by_key(|(name, _)| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name)));
     result
@@ -884,8 +899,9 @@ fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], 
 /// Stop the job (`stop`) with its `completed` files kept in `scan`: held by `hold`'s links before the stop and read
 /// after it, which keeps the stop from waiting on the reads; where links cannot be made, as on a volume without
 /// hard links, read first, as the driver may remove its files once cancelled. Links whose read failed, as while the
-/// driver still has a file open, are returned to be read again once the job has stopped: they outlive the driver's
-/// own files.
+/// driver still has a file open, can be read again once the job has stopped: they outlive the driver's own files.
+/// The links are kept through the stop grace even after a successful read, so newly completed candidates can be
+/// linked before handing an unconfirmed job over to its watcher.
 fn stop_keeping_completed<T>(
     root: &Path,
     completed: u32,
@@ -898,8 +914,7 @@ fn stop_keeping_completed<T>(
             let stopped = stop();
             let names = held.names.clone();
             let read = held.read(scan);
-            let unread = read.is_err().then_some(held);
-            (stopped, read, names, unread)
+            (stopped, read, names, Some(held))
         }
         Err(_) => {
             let mut names = Vec::new();
@@ -923,17 +938,106 @@ impl HeldFiles {
         if completed as usize <= self.names.len() {
             return Ok(());
         }
-        for path in completed_after(|| spool_listing(spool), &self.names, &self.names, completed)? {
+        let more = completed_after(|| spool_listing(spool), &self.names, &self.names, completed)?;
+        self.link_paths(&more)
+    }
+
+    fn link_paths(&mut self, paths: &[std::path::PathBuf]) -> Result<(), String> {
+        let mut first = Ok(());
+        for path in paths {
+            if self.names.len() >= MOST_FILES {
+                break;
+            }
             let name = path.file_name().ok_or("A completed scan file has no name.")?.to_owned();
-            fs::hard_link(&path, self.root.join(&name)).map_err(|e| e.to_string())?;
-            self.names.push(name);
+            if !self.names.contains(&name) {
+                match fs::hard_link(path, self.root.join(&name)) {
+                    Ok(()) => self.names.push(name),
+                    Err(error) => first = first.and(Err(error.to_string())),
+                }
+            }
         }
-        Ok(())
+        first
     }
 
     /// Read the held files into `scan`, in the spool's order, under their spool names, each on its own: see [`read_each`].
     fn read(&self, scan: &mut WindowsScan) -> Result<(), ScanError> {
         read_each(self.names.iter().map(|name| self.root.join(name)).collect(), &self.root, scan)
+    }
+
+    fn note_unread(&self, scan: &mut WindowsScan) {
+        scan.unread = self.names.iter().map(|name| name.to_string_lossy().into_owned()).collect();
+    }
+
+    /// Keep the already-created links, not the spool. Count each candidate against the
+    /// remaining file budget and its known bytes against the remaining data budget.
+    fn retain_unread(mut self, scan: &WindowsScan) -> Option<PendingRecovery> {
+        let mut candidates = 0;
+        let mut pruning_failed = false;
+        let used = scan.files.iter().map(|(_, data)| data.len() as u64).sum();
+        let mut bytes_left = MOST_BYTES.saturating_sub(used);
+        let files_left = MOST_FILES.saturating_sub(scan.files.len());
+        for name in &self.names {
+            let path = self.root.join(name);
+            let saved = name.to_str().is_some_and(|name| scan.files.iter().any(|(kept, _)| kept == name));
+            if !saved
+                && candidates < files_left
+                && let Some(known_bytes) = recovery_link_size(fs::symlink_metadata(&path), bytes_left.min(MOST_FILE_BYTES))
+            {
+                candidates += 1;
+                bytes_left -= known_bytes;
+            } else if let Err(error) = fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                pruning_failed = true;
+            }
+        }
+        if candidates == 0 {
+            return None;
+        }
+        // Do not register these links with the failed-cleanup retry list. They outlive this
+        // process and are removed only after the caller has dealt with the recovery.
+        self.dir.take().map(|dir| PendingRecovery { path: dir.keep(), candidates, pruning_failed })
+    }
+}
+
+struct PendingRecovery {
+    path: std::path::PathBuf,
+    candidates: usize,
+    pruning_failed: bool,
+}
+
+fn recovery_link_size(metadata: std::io::Result<fs::Metadata>, limit: u64) -> Option<u64> {
+    match metadata {
+        Ok(meta) => (meta.is_file() && meta.len() <= limit).then(|| meta.len()),
+        // An I/O error does not prove a link was lost, and tells us nothing about its size.
+        Err(error) => (error.kind() != std::io::ErrorKind::NotFound).then_some(0),
+    }
+}
+
+fn report_pending_recovery(scan: &mut WindowsScan, held: Option<HeldFiles>, total: u32, spool: &Path) {
+    if let Some(held) = held {
+        held.note_unread(scan);
+        if let Some(pending) = held.retain_unread(scan)
+            && let (Some(recovery), Some(spool)) = (pending.path.file_name(), spool.file_name())
+        {
+            scan.warn(&format!(
+                "Unread scan candidates may remain in {} under the selected scan directory. Once windows_scan::scan_folder_in_use says {} is no longer in use, check those files and delete the recovery folder when done. It may contain scanned documents.",
+                recovery.to_string_lossy(),
+                spool.to_string_lossy(),
+            ));
+            if pending.pruning_failed {
+                scan.warn(
+                    "Some unwanted links could not be removed. The recovery folder can include pages already returned or over the scan limits.",
+                );
+            }
+            if total as usize > scan.files.len() + pending.candidates {
+                scan.warn("Not every unread page could be retained within the scan limits.");
+            }
+            return;
+        }
+    }
+    if (total as usize) > scan.files.len() {
+        scan.warn("No recoverable link was retained for the scan pages that could not be read.");
     }
 }
 
@@ -1362,14 +1466,14 @@ fn recover_lost(
     completed: impl Fn() -> u32,
     error: &windows::core::Error,
     stop: impl FnOnce() -> Option<AsyncStatus>,
-    unconfirmed: impl FnOnce(&mut WindowsScan),
+    unconfirmed: impl FnOnce(&mut WindowsScan, Option<HeldFiles>, u32),
 ) -> WindowsScan {
     // The completed files are held before the stop, as the driver may remove its files once cancelled; where links
     // cannot be made, they are read before it, as on the ordinary stop (`stop_keeping_completed`).
     // The names of the files listed as completed before the stop, whether or not they could be read: they count
     // toward the completed total when the files the stop completed are chosen.
     let before = completed();
-    let (held, read_first, listed) = match hold(root, before) {
+    let (mut held, read_first, listed) = match hold(root, before) {
         Ok(held) => (Some(held), Ok(()), Vec::new()),
         Err(_) => match completed_paths(root, before) {
             Ok(paths) => {
@@ -1383,9 +1487,10 @@ fn recover_lost(
     let reason = describe(error);
     let error =
         ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}")).with_windows_code(reason.windows_code());
-    match held {
-        Some(mut held) => {
-            let more = held.hold_more(root, completed());
+    let total = completed();
+    match &mut held {
+        Some(held) => {
+            let more = held.hold_more(root, total);
             let recovery = held.read(&mut scan).and_then(|()| more.map_err(ScanError::from));
             scan.failed_with(&error, recovery);
         }
@@ -1394,7 +1499,7 @@ fn recover_lost(
             // the read before the stop failed. Its reason is kept, and a different one from the later read is added.
             // Every file listed before the stop counts toward the completed total, but only those saved are left out
             // of the files read after it: one that could not be read then, as the driver still held it, is tried again.
-            let after = recover_during_stop(root, before, &listed, completed(), &mut scan);
+            let after = recover_during_stop(root, before, &listed, total, &mut scan, None);
             let recovery = match (read_first, after) {
                 (Ok(()), after) => after,
                 (Err(first), Ok(())) => Err(first),
@@ -1406,7 +1511,7 @@ fn recover_lost(
     }
     scan.record_stop(stopped);
     if scan.stop == Some(StopOutcome::Unconfirmed) {
-        unconfirmed(&mut scan);
+        unconfirmed(&mut scan, held, total);
     }
     scan
 }
@@ -1537,8 +1642,8 @@ fn remove_owned(folder: &Path) -> bool {
 /// handle on its folder that does not let another process delete it, and Windows closes that handle when the process
 /// ends, however it ends. This asks Windows whether the folder can be opened for deletion: a folder that is gone is
 /// not in use, and any other answer than yes, another program's handle or a folder this user may not delete included,
-/// counts as in use. Delete a left folder only once this says no, also after a restart; the folders of kept page links
-/// are inside it.
+/// counts as in use. Delete a left folder only once this says no, also after a restart. A warning may name a separate
+/// `craft-recovery-` folder: check the original `craft-scan-` folder with this function before using the recovery.
 ///
 /// A no says that no process holds the folder now. It does not show that Windows will write nothing more into it.
 /// WIA's own transfer interface has the scanner service write only into streams the scanning process supplies
@@ -1577,6 +1682,7 @@ fn remove_spool(dir: tempfile::TempDir) -> bool {
 struct Spool {
     dir: Option<tempfile::TempDir>,
     path: std::path::PathBuf,
+    held_cleanup: HeldCleanup,
 }
 
 impl Spool {
@@ -1589,7 +1695,7 @@ impl Spool {
     }
 
     fn new(dir: tempfile::TempDir) -> Self {
-        Self { path: dir.path().to_owned(), dir: Some(dir) }
+        Self { path: dir.path().to_owned(), dir: Some(dir), held_cleanup: Arc::default() }
     }
 
     fn path(&self) -> &Path {
@@ -1599,18 +1705,31 @@ impl Spool {
     /// Report cleanup to the caller even if the retry list is full or a job still
     /// owns the folder. Name only the generated folder, never the user's profile.
     fn cleanup(mut self) -> Option<String> {
-        let reason = if let Some(dir) = self.dir.take() {
-            if remove_spool(dir) {
-                return None;
-            }
-            "Windows could not remove the scan folder."
-        } else {
-            "Windows may still be writing scan files. The scan data limits cannot stop those writes."
-        };
-        let name = self.path.file_name()?.to_string_lossy();
-        Some(format!(
-            "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
-        ))
+        let spool = (|| {
+            let reason = if let Some(dir) = self.dir.take() {
+                if remove_spool(dir) {
+                    return None;
+                }
+                "Windows could not remove the scan folder."
+            } else {
+                "Windows may still be writing scan files. The scan data limits cannot stop those writes."
+            };
+            let name = self.path.file_name()?.to_string_lossy();
+            Some(format!(
+                "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
+            ))
+        })();
+        let links = self.held_cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let links = links.map(|name| {
+            let spool = self.path.file_name().unwrap_or_default().to_string_lossy();
+            format!(
+                "Windows could not remove the temporary scan links in {name}. Once windows_scan::scan_folder_in_use says {spool} is no longer in use, delete {name} under the selected scan directory if it remains. It may contain scanned documents."
+            )
+        });
+        match (spool, links) {
+            (Some(spool), Some(links)) => Some(crate::error::joined(&spool, &links)),
+            (spool, links) => spool.or(links),
+        }
     }
 
     /// The folder, for a job whose end will remove it.
@@ -1908,8 +2027,11 @@ impl OpenDevice {
         lease: &mut Option<JobHold>,
         folder: &mut Spool,
     ) -> Result<WindowsScan, ScanError> {
-        // Keep the driver's files and our sibling hard links under one recoverable folder.
         let pages = folder.path().join("pages");
+        let spool = folder.path().to_owned();
+        let spool_parent = spool.parent().ok_or("The scan folder has no parent folder.")?;
+        let held_cleanup = folder.held_cleanup.clone();
+        let hold = |root: &Path, completed| hold_completed(root, completed, spool_parent, Some(held_cleanup.clone()));
         fs::create_dir(&pages).map_err(|e| e.to_string())?;
         let storage = storage_folder(&pages, cancelled)?;
         if cancelled() {
@@ -1971,14 +2093,17 @@ impl OpenDevice {
                             scan = recover_lost(
                                 scan,
                                 &root,
-                                hold_completed,
+                                hold,
                                 || files.load(Ordering::Acquire),
                                 &e,
                                 || {
                                     let _ = job.Cancel();
                                     wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status())
                                 },
-                                |scan| hand_over(scan, folder.hand_over(), lease, release_on_completion, watch),
+                                |scan, held, total| {
+                                    report_pending_recovery(scan, held, total, &spool);
+                                    hand_over(scan, folder.hand_over(), lease, release_on_completion, watch);
+                                },
                             );
                             return after_status_loss(scan, last);
                         }
@@ -2004,7 +2129,7 @@ impl OpenDevice {
                         // The stop is asked for before the completed files are read: holding them by links reads nothing,
                         // and keeps their bytes if the driver removes its files once cancelled. Where links cannot be made,
                         // the files are read first, as the driver may remove them.
-                        let (cancel, saved, listed, unread) = stop_keeping_completed(&root, completed, &mut scan, hold_completed, || job.Cancel());
+                        let (cancel, saved, listed, mut held) = stop_keeping_completed(&root, completed, &mut scan, hold, || job.Cancel());
                         scan.fail(&reason);
                         if let Err(e) = saved {
                             scan.warn(e.message());
@@ -2019,23 +2144,25 @@ impl OpenDevice {
                         // A held file that could not be read as the stop was asked for is read again through its
                         // link, which is there even if the driver has removed its own file since. Its first failure
                         // is already in the warning.
-                        let unread = unread.filter(|held| held.read(&mut scan).is_err());
-                        if let Err(e) = recover_during_stop(&root, completed, &listed, files.load(Ordering::Acquire), &mut scan) {
+                        if let Some(held) = &held {
+                            let _ = held.read(&mut scan);
+                        }
+                        let total = files.load(Ordering::Acquire);
+                        let hold_unread = if stopped.is_none() { held.as_mut() } else { None };
+                        if let Err(e) = recover_during_stop(&root, completed, &listed, total, &mut scan, hold_unread) {
                             arrived_before_cancel = None;
                             scan.warn(e.message());
                         }
-                        // The links go with the scan folder. The held pages are remembered by name: the scan says
-                        // one is missing when it is finished, unless a read until then gave it, the final list's
-                        // included.
-                        if let Some(held) = unread {
-                            scan.unread = held.names.iter().map(|name| name.to_string_lossy().into_owned()).collect();
-                        }
                         scan.record_stop(stopped);
                         if let Some(status) = stopped {
+                            if let Some(held) = held {
+                                held.note_unread(&mut scan);
+                            }
                             break status;
                         }
-                        // The driver may still be writing, and the device may still be scanning. Completion releases the
-                        // spool and the device, though the caller can already open the saved pages.
+                        // The driver may still be writing or holding completed files open. Keep only the eligible
+                        // completed candidates outside the original spool before its watcher can clean it.
+                        report_pending_recovery(&mut scan, held, total, &spool);
                         hand_over(&mut scan, folder.hand_over(), lease, release_on_completion, watch);
                         return Followed::Concluded(scan.finish());
                     }
@@ -2140,10 +2267,15 @@ mod tests {
         stop: impl FnOnce() -> Option<AsyncStatus>,
         unconfirmed: impl FnOnce(&mut WindowsScan),
     ) -> Result<WindowsScan, ScanError> {
-        recover_lost(scan, root, hold, completed, error, stop, unconfirmed).finish()
+        recover_lost(scan, root, hold, completed, error, stop, |scan, _, _| unconfirmed(scan)).finish()
     }
 
     use super::*;
+
+    fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
+        let parent = root.parent().ok_or("The scan folder has no parent folder.")?;
+        super::hold_completed(root, completed, parent, None)
+    }
 
     #[test]
     fn only_a_cancel_can_be_cleared_by_a_final_list_of_the_files_already_delivered() {
@@ -2975,7 +3107,7 @@ mod tests {
         let path = root.join("page.png");
         fs::write(&path, [42]).unwrap();
         let error = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
-        let recovered = recover_lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(AsyncStatus::Completed), |_| panic!());
+        let recovered = recover_lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(AsyncStatus::Completed), |_, _, _| panic!());
         let Followed::Ended { status: AsyncStatus::Completed, mut scan, arrived_before_cancel: None, .. } = after_status_loss(recovered, (0, 0))
         else {
             panic!("the driver list was skipped after completion");
@@ -3246,7 +3378,7 @@ mod tests {
         scan.fail(&ScanError::cancelled());
         fs::remove_file(root.join("page-2.png")).unwrap();
         spool_file(&root, "unfinished.png", &[3], 0, 0);
-        recover_during_stop(&root, 2, &listed, 2, &mut scan).unwrap();
+        recover_during_stop(&root, 2, &listed, 2, &mut scan, None).unwrap();
         let kept = scan.finish().unwrap();
         assert_eq!(kept.files, [("page-1.png".into(), vec![1]), ("page-2.png".into(), vec![2])]);
         assert!(kept.warning.unwrap().contains("cancelled"));
@@ -3278,7 +3410,7 @@ mod tests {
         assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])], "the page went with the driver's file");
         fs::write(root.join("second.png"), [4]).unwrap();
         assert!(identified_after(&root, 1, &[], &[], 1).is_err());
-        recover_during_stop(&root, 1, &listed, 2, &mut scan).unwrap();
+        recover_during_stop(&root, 1, &listed, 2, &mut scan, None).unwrap();
         assert_eq!(scan.files[1].1, [4]);
     }
 
@@ -3920,6 +4052,189 @@ mod tests {
         scan.keep_unlisted(&root, recoverable(2, 2, 1, true), &error, &["page-2.png".into()]);
         let warning = scan.finish().expect("both files are kept").warning;
         assert!(warning.is_some_and(|w| w.contains(COUNTED)), "a file taken for an entry the list could not name was returned as confirmed");
+    }
+
+    #[test]
+    fn unconfirmed_stop_leaves_unread_links_after_the_job_and_retry_cleanup() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for status_lost in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            if !hard_links_supported(parent.path()) {
+                return;
+            }
+            let mut spool = Spool::create(parent.path()).unwrap();
+            let spool_path = spool.path().to_owned();
+            let pages = spool_path.join("pages");
+            fs::create_dir(&pages).unwrap();
+            let root = pages.canonicalize().unwrap();
+            let original = root.join("page-1.png");
+            fs::write(&original, [1, 2, 3]).unwrap();
+            let mut busy = None;
+            let mut pending = None;
+            let key = if status_lost { "recover-lost-held-pages" } else { "recover-stopped-held-pages" };
+            let mut lease = Some((guard::lease(key).unwrap(), None));
+            let mut handoff = |scan: &mut WindowsScan, held, total| {
+                report_pending_recovery(scan, held, total, &spool_path);
+                hand_over(
+                    scan,
+                    spool.hand_over(),
+                    &mut lease,
+                    |job| {
+                        pending = Some(job);
+                        true
+                    },
+                    |_| unreachable!("the completion handler was installed"),
+                );
+            };
+            let lock_page = || fs::OpenOptions::new().read(true).share_mode(0).open(&original).unwrap();
+            let result = if status_lost {
+                let error = windows::core::Error::empty();
+                recover_lost(
+                    feeder_scan(),
+                    &root,
+                    |root, count| super::hold_completed(root, count, parent.path(), None),
+                    || 1,
+                    &error,
+                    || {
+                        busy = Some(lock_page());
+                        None
+                    },
+                    handoff,
+                )
+                .finish()
+            } else {
+                let mut scan = feeder_scan();
+                let (_, saved, _, held) = stop_keeping_completed(
+                    &root,
+                    1,
+                    &mut scan,
+                    |root, count| super::hold_completed(root, count, parent.path(), None),
+                    || busy = Some(lock_page()),
+                );
+                assert!(saved.is_err());
+                let held = held.expect("the completed candidate was linked before cancel");
+                assert!(held.read(&mut scan).is_err(), "the driver still had the page open after the grace");
+                scan.record_stop(None);
+                handoff(&mut scan, Some(held), 1);
+                scan.finish()
+            };
+            let error = result.err().expect("no readable pages were returned");
+            assert_eq!(error.stop_outcome(), Some((Source::Feeder, StopOutcome::Unconfirmed)));
+            assert!(error.message().contains("craft-recovery-"), "{error}");
+            let recovery = fs::read_dir(parent.path())
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .find(|entry| entry.file_name().to_string_lossy().starts_with("craft-recovery-"))
+                .expect("the warning has a durable recovery folder")
+                .path();
+            assert!(error.message().contains(recovery.file_name().unwrap().to_str().unwrap()));
+            assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+            assert!(scan_folder_in_use(&spool_path));
+            let cleanup = spool.cleanup().expect("the original job is still pending");
+            assert!(cleanup.contains(spool_path.file_name().unwrap().to_str().unwrap()));
+
+            drop(busy.take());
+            fs::remove_file(&original).unwrap();
+            pending.unwrap().lock().unwrap().release();
+            assert!(!spool_path.exists());
+            assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Resting));
+            assert_eq!(read_bounded(&recovery.join("page-1.png"), MOST_FILE_BYTES).unwrap(), [1, 2, 3]);
+
+            retry_leftovers();
+            let retry = Spool::create(parent.path()).unwrap();
+            let path = retry.path().to_owned();
+            assert!(retry.cleanup().is_none());
+            assert!(!path.exists());
+            assert!(recovery.join("page-1.png").exists(), "the next scan deleted a pending recovery");
+        }
+    }
+
+    #[test]
+    fn pending_recovery_does_not_offer_a_gone_or_over_limit_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pages");
+        fs::create_dir(&root).unwrap();
+        if !hard_links_supported(&root) {
+            return;
+        }
+        let original = root.join("page-1.png");
+        fs::write(&original, [1, 2, 3]).unwrap();
+        let held = super::hold_completed(&root, 1, dir.path(), None).unwrap();
+        let recovery = held.root.clone();
+        let gone = held.root.join("page-1.png");
+        fs::remove_file(gone).unwrap();
+        let mut scan = feeder_scan();
+        scan.record_stop(None);
+        report_pending_recovery(&mut scan, Some(held), 1, &root);
+        let error = scan.finish().err().unwrap();
+        assert!(error.message().contains("No recoverable link was retained"), "{error}");
+        assert!(!error.message().contains("craft-recovery-") && !recovery.exists(), "{error}");
+
+        assert_eq!(recovery_link_size(Err(std::io::ErrorKind::PermissionDenied.into()), 3), Some(0));
+        assert_eq!(recovery_link_size(Err(std::io::ErrorKind::NotFound.into()), 3), None);
+        assert_eq!(recovery_link_size(fs::symlink_metadata(original), 2), None);
+    }
+
+    #[test]
+    fn recovery_prunes_already_returned_pages_but_names_a_locked_duplicate() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for locked in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            let root = parent.path().join("pages");
+            fs::create_dir(&root).unwrap();
+            if !hard_links_supported(&root) {
+                return;
+            }
+            fs::write(root.join("saved.png"), [1]).unwrap();
+            fs::write(root.join("unread.png"), [2]).unwrap();
+            let held = super::hold_completed(&root, 2, parent.path(), None).unwrap();
+            let recovery = held.root.clone();
+            let duplicate = recovery.join("saved.png");
+            let lock = locked.then(|| fs::OpenOptions::new().read(true).share_mode(0).open(&duplicate).unwrap());
+            let mut scan = feeder_scan();
+            scan.files.push(("saved.png".into(), vec![1]));
+            scan.record_stop(None);
+            report_pending_recovery(&mut scan, Some(held), 2, &root);
+            drop(lock);
+            let warning = scan.finish().unwrap().warning.unwrap();
+            assert_eq!(warning.contains("unwanted links could not be removed"), locked, "{warning}");
+            assert_eq!(duplicate.exists(), locked);
+            assert_eq!(fs::read(recovery.join("unread.png")).unwrap(), [2]);
+        }
+    }
+
+    #[test]
+    fn normal_stop_cleans_the_separate_held_links() {
+        let parent = tempfile::tempdir().unwrap();
+        let spool = Spool::create(parent.path()).unwrap();
+        let root = spool.path().join("pages");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        if !hard_links_supported(&root) {
+            return;
+        }
+        fs::write(root.join("page-1.png"), [1]).unwrap();
+        let mut scan = feeder_scan();
+        let (status, saved, _, held) = stop_keeping_completed(
+            &root,
+            1,
+            &mut scan,
+            |root, count| super::hold_completed(root, count, parent.path(), Some(spool.held_cleanup.clone())),
+            || Some(AsyncStatus::Canceled),
+        );
+        assert!(saved.is_ok());
+        let held = held.unwrap();
+        let recovery = held.root.clone();
+        held.note_unread(&mut scan);
+        drop(held);
+        scan.record_stop(status);
+        let scan = scan.finish().unwrap();
+        assert_eq!(scan.stop, Some(StopOutcome::Cancelled));
+        assert!(scan.warning.is_none_or(|warning| !warning.contains(UNREAD)));
+        assert!(spool.cleanup().is_none());
+        assert!(!recovery.exists());
     }
 
     #[test]
