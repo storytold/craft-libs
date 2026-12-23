@@ -221,6 +221,23 @@ fn seek_head(entries: &[(u32, u64)]) -> Vec<u8> {
     out
 }
 
+/// The Cues of (time, track, position) entries.
+fn cues_element(cues: &[Cue]) -> Vec<u8> {
+    let mut points = Vec::new();
+    for &(time, track, position) in cues {
+        let mut p = Vec::new();
+        el_uint(&mut p, CUE_TRACK, track);
+        el_uint(&mut p, CUE_CLUSTER_POSITION, position);
+        let mut point = Vec::new();
+        el_uint(&mut point, CUE_TIME, time);
+        el(&mut point, CUE_TRACK_POSITIONS, &p);
+        el(&mut points, CUE_POINT, &point);
+    }
+    let mut out = Vec::new();
+    el(&mut out, CUES, &points);
+    out
+}
+
 /// [`built`] with `between` after the third Cluster. If that is an Info, only a second SeekHead, after
 /// the Cues, lists it.
 fn laid_out(unknown: bool, forged: &[u8], between: &[u8], cues: Cueing<'_>) -> Built {
@@ -253,17 +270,7 @@ fn laid_out(unknown: bool, forged: &[u8], between: &[u8], cues: Cueing<'_>) -> B
         }
     }
     let cues_at = s.len() as u64;
-    let mut points = Vec::new();
-    for (time, track, position) in cues(&clusters) {
-        let mut p = Vec::new();
-        el_uint(&mut p, CUE_TRACK, track);
-        el_uint(&mut p, CUE_CLUSTER_POSITION, position);
-        let mut point = Vec::new();
-        el_uint(&mut point, CUE_TIME, time);
-        el(&mut point, CUE_TRACK_POSITIONS, &p);
-        el(&mut points, CUE_POINT, &point);
-    }
-    el(&mut s, CUES, &points);
+    s.extend(cues_element(&cues(&clusters)));
     s.splice(..head(0, 0).len(), head(cues_at, s.len() as u64));
     let info = between.starts_with(&INFO.to_be_bytes()).then_some((INFO, between_at));
     s.extend(seek_head(info.as_slice()));
@@ -428,6 +435,26 @@ fn an_info_between_clusters_never_gives_other_durations() {
     // read, but only after the Clusters before it were indexed with the other scale
     let full = open(&bytes[..]).expect("full index");
     assert_eq!(assert_each_is_full_or_an_error("read on the way", &bytes, &full), 0);
+}
+
+#[test]
+fn a_span_kept_from_before_the_timestamp_scale_changed_is_an_error() {
+    let mut children = Vec::new();
+    el_uint(&mut children, TIMESTAMP_SCALE, 2 * MS as u64);
+    let mut info = Vec::new();
+    el(&mut info, INFO, &children);
+    // the Cues of the first three Clusters come right after them, and then the Info
+    let mut between = cues_element(&every(&built(false, &[], &every).clusters[..3]));
+    between.extend_from_slice(&info);
+    let bytes = laid_out(false, &[], &between, &|_| Vec::new()).bytes;
+    let info_at = bytes.windows(info.len()).position(|w| w == info).expect("Info") as u64;
+    let up_to = |index_limit| OpenOptions { index_limit, ..OpenOptions::default() };
+    let mut file = open_with(&bytes[..], &up_to(Some(info_at))).expect("open");
+    let spans = file.cue_spans(0).expect("spans");
+    let before = file.index_span(&bytes[..], &spans[0]).expect("span");
+    file.extend_index(&bytes[..], &up_to(None)).expect("the rest");
+    assert_eq!(before.samples[0][0], file.tracks[0].samples[0], "the full index keeps the first scale here");
+    assert!(matches!(file.index_span(&bytes[..], &spans[0]), Err(Error::Invalid(_))));
 }
 
 #[test]
