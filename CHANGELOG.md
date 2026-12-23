@@ -120,7 +120,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - The panic hook of `logs::crash` reports a panic with the message, place and thread of the last reported one once a
   minute, and once in each day's crash log. Work an app catches and runs again in each frame used to add a log line and
-  a backtrace per frame. `crash::take_last` has every panic as before.
+  a backtrace per frame. `crash::take_last` has every panic as before. When the crash log could not take the report, a
+  repeat tries again once a second.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 

@@ -102,11 +102,55 @@ fn the_hook_keeps_a_repeat_for_take_last_alone() {
         let log = std::fs::read_to_string(&path).expect("crash log");
         assert!(log.contains(&summary), "{log}");
         // The report is dated now, so the repeat is in its minute however long the report took to write.
-        *lock(&REPORTED) = Some(Report { summary, day: unix_secs() / 86_400, at: monotonic_secs() });
+        *lock(&REPORTED) = Some(Report { summary, day: unix_secs() / 86_400, at: monotonic_secs(), retry_at: None });
         std::fs::remove_file(&path).expect("remove the crash log");
         fail();
         assert!(take_last().is_some_and(|last| last.starts_with("the frame failed")), "the repeat is kept for take_last");
         assert!(!path.exists(), "the repeat is not written");
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+// A report the crash log could not take is written by a repeat once the log is due again, in the minute of the report,
+// and by no later one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_repeat_writes_the_report_the_crash_log_could_not_take() {
+    alone("a_repeat_writes_the_report_the_crash_log_could_not_take", || {
+        let dir = std::env::temp_dir().join(format!("craft-crash-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A file where the log's directory goes: neither the directory nor the log can be created.
+        std::fs::write(&dir, "in the way").expect("block the directory");
+        install("CrashTest", "1.2.3", Some(dir.clone()));
+        let fail = || {
+            assert!(std::panic::catch_unwind(|| panic!("the frame failed")).is_err());
+        };
+        // The next repeat is in the minute of the report, however long the steps before it took, and a waiting retry is
+        // due `wait` seconds from now. Returns whether a retry waits.
+        let repeat_in = |wait: f64| {
+            let mut reported = lock(&REPORTED);
+            // No panic here: the hook would wait for the lock this holds.
+            let Some(last) = reported.as_mut() else { return false };
+            (last.day, last.at) = (unix_secs() / 86_400, monotonic_secs());
+            last.retry_at = last.retry_at.map(|_| monotonic_secs() + wait);
+            last.retry_at.is_some()
+        };
+        let path = log_path().expect("crash log path");
+        fail();
+        let summary = take_last().expect("the hook kept the panic");
+        assert!(repeat_in(0.0), "the log could not take the report");
+        fail();
+        assert!(repeat_in(REPEAT_SECS), "nor the first repeat");
+        std::fs::remove_file(&dir).expect("free the directory");
+        fail();
+        assert!(!path.exists(), "a repeat before the retry is due does not try the log");
+        assert!(repeat_in(0.0), "the retry waits still");
+        fail();
+        let log = std::fs::read_to_string(&path).expect("the repeat wrote the crash log");
+        assert_eq!(log.matches(&summary).count(), 1, "{log}");
+        assert!(!repeat_in(0.0), "the log has the report");
+        fail();
+        assert_eq!(std::fs::read_to_string(&path).expect("crash log"), log, "the repeat after it is not written");
         let _ = std::fs::remove_dir_all(dir);
     });
 }
