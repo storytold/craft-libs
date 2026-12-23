@@ -561,7 +561,7 @@ pub(crate) fn is_annex_b(extradata: &[u8]) -> bool {
 /// error).
 #[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
 fn check_annex_b(codec: &str, extradata: &[u8], nal_type: fn(u8) -> u8, allowed: &[u8]) -> Result<(), VideoError> {
-    for nal in craft_media::bitstream::annexb_nals(extradata) {
+    for nal in craft_media::bitstream::annexb_nal_units(extradata) {
         let t = nal.first().map_or(u8::MAX, |&b| nal_type(b));
         if !allowed.contains(&t) {
             return Err(VideoError::Malformed(format!("{codec}: configuration holds NAL unit type {t}, not a parameter set")));
