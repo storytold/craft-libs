@@ -493,7 +493,10 @@ pub(in crate::clipboard) struct X11Offer {
 }
 
 pub(in crate::clipboard) fn read_x11_files(state: &mut State, offer: &X11Offer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-    with_x11_offer(state, offer, |state| x11_files(state, limit))
+    with_x11_offer(state, offer, |state| {
+        let (formats, cut) = x11_formats(state)?;
+        x11_files(state, &formats, cut, limit)
+    })
 }
 
 pub(in crate::clipboard) fn read_x11_paste(
@@ -503,21 +506,18 @@ pub(in crate::clipboard) fn read_x11_paste(
     file_limit: usize,
 ) -> Result<SystemPaste, ClipboardError> {
     with_x11_offer(state, offer, |state| {
-        let (formats, cut) = state.content_targets();
+        let (formats, cut) = x11_formats(state)?;
         let mut text = None;
         for mime in ["UTF8_STRING", UTF8_TEXT, "text/plain", "STRING"] {
-            if let Some(target) = x11_target(&formats, cut, mime)
-                && let Some(bytes) = state.read_content(target, text_limit)?
+            if let Some(bytes) = read_x11_format(state, &formats, cut, mime, text_limit)?
                 && let Some(decoded) = decode_clipboard_text(bytes, mime == "STRING", text_limit)?
             {
                 text = Some(decoded);
                 break;
             }
         }
-        let text = found_in_time(state, text)?;
-        let svg = x11_target(&formats, cut, SVG).map(|target| state.read_content(target, text_limit)).transpose()?.flatten();
-        let svg = found_in_time(state, svg)?;
-        let files = if svg.is_none() { x11_files(state, file_limit)? } else { None };
+        let svg = read_x11_format(state, &formats, cut, SVG, text_limit)?;
+        let files = if svg.is_none() { x11_files(state, &formats, cut, file_limit)? } else { None };
         Ok(SystemPaste { svg, text, files })
     })
 }
@@ -535,20 +535,21 @@ fn with_x11_offer<T>(state: &mut State, offer: &X11Offer, read: impl FnOnce(&mut
 fn read_x11_until<T>(
     state: &mut State,
     end: Instant,
-    current: impl Fn(Instant) -> bool,
+    current: impl Fn(Instant) -> Result<bool, ClipboardError>,
     read: impl FnOnce(&mut State) -> Result<T, ClipboardError>,
 ) -> Result<T, ClipboardError> {
-    if !current(end) {
+    if !current(end)? {
         return Err(ClipboardError::Changed);
     }
     let previous = state.read_end.replace(end);
     let result = read(state);
     state.read_end = previous;
     // The read may have used up `end`, and a check given no time fails for an unchanged offer too.
-    if !current(Instant::now() + x11::SYNC_PIECES_WAIT) {
-        return Err(ClipboardError::Changed);
+    match current(Instant::now() + x11::SYNC_PIECES_WAIT) {
+        Ok(true) => result,
+        Ok(false) => Err(ClipboardError::Changed),
+        Err(error) => result.and(Err(error)),
     }
-    result
 }
 
 /// `found`, or [`ClipboardError::TimedOut`] when nothing was found and the read's deadline has passed: X11 reads give
@@ -560,16 +561,26 @@ fn found_in_time<T>(state: &State, found: Option<T>) -> Result<Option<T>, Clipbo
     Ok(found)
 }
 
-fn x11_files(state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-    let read = |state: &mut State, mime| {
-        let (formats, cut) = state.content_targets();
-        match x11_target(&formats, cut, mime) {
-            Some(target) => state.read_content(target, FILE_LIST_BYTES),
-            None => Ok(None),
-        }
-    };
+/// The formats of a captured offer and whether the list was cut, or [`ClipboardError::TimedOut`] when the deadline
+/// passed before the owner listed any.
+fn x11_formats(state: &mut State) -> Result<(Vec<String>, bool), ClipboardError> {
+    let (formats, cut) = state.content_targets();
+    found_in_time(state, (!formats.is_empty() || cut).then_some(()))?;
+    Ok((formats, cut))
+}
+
+/// The bytes of a captured offer's `mime`. A format the offer doesn't list is `None` even after the deadline, so it
+/// can't fail a paste that already read the formats the offer has.
+fn read_x11_format(state: &mut State, formats: &[String], cut: bool, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let Some(target) = x11_target(formats, cut, mime) else { return Ok(None) };
+    let bytes = state.read_content(target, limit)?;
+    found_in_time(state, bytes)
+}
+
+fn x11_files(state: &mut State, formats: &[String], cut: bool, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    let read = |state: &mut State, mime| read_x11_format(state, formats, cut, mime, FILE_LIST_BYTES);
     let files = unix_copied_files(state, limit, |state| read(state, URI_LIST), |state| read(state, GNOME_COPIED_FILES), |_| Ok(None))?;
-    bounded_files(found_in_time(state, files)?, limit)
+    bounded_files(files, limit)
 }
 
 fn bounded_files(files: Option<Vec<PathBuf>>, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {

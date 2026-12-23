@@ -12,6 +12,7 @@ use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::{PollMode, Stream as _};
 
 use super::x11_wire::{Connection, connect};
+use crate::clipboard::types::ClipboardError;
 
 const SETUP_WAIT: Duration = Duration::from_millis(500);
 const EVENT_WAIT: Duration = Duration::from_millis(25);
@@ -26,7 +27,7 @@ pub(super) struct Receipt {
 
 struct Barrier {
     end: Instant,
-    result: mpsc::SyncSender<Option<usize>>,
+    result: mpsc::SyncSender<usize>,
 }
 
 /// One connection observes selection changes even when the app is unfocused. The UI takes an atomic snapshot;
@@ -63,15 +64,38 @@ impl ReceiptTracker {
     }
 
     /// On a worker, check that the server still has this selection generation. Call both before and after
-    /// transferring; a stale snapshot, unavailable observer or exhausted deadline does not authorize the read.
-    pub(super) fn validate(&self, receipt: &Receipt, end: Instant) -> bool {
-        if !Arc::ptr_eq(&self.state, &receipt.state) || self.state.load(Ordering::Acquire) != receipt.generation || Instant::now() >= end {
-            return false;
+    /// transferring. `Ok(false)` means that another selection replaced it. A check that can't tell is an error:
+    /// [`ClipboardError::TimedOut`] when `end` passes or an earlier check still waits for the server, and
+    /// [`ClipboardError::Other`] when the observer stopped.
+    pub(super) fn validate(&self, receipt: &Receipt, end: Instant) -> Result<bool, ClipboardError> {
+        if !Arc::ptr_eq(&self.state, &receipt.state) {
+            return Ok(false);
+        }
+        match self.state.load(Ordering::Acquire) {
+            0 => return Err(stopped()),
+            generation if generation != receipt.generation => return Ok(false),
+            _ => {}
+        }
+        if Instant::now() >= end {
+            return Err(ClipboardError::TimedOut);
         }
         let (result, answer) = mpsc::sync_channel(1);
-        self.barriers.try_send(Barrier { end, result }).is_ok()
-            && answer.recv_timeout(end.saturating_duration_since(Instant::now())).ok().flatten() == Some(receipt.generation)
+        self.barriers.try_send(Barrier { end, result }).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => ClipboardError::TimedOut,
+            mpsc::TrySendError::Disconnected(_) => stopped(),
+        })?;
+        match answer.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(generation) => Ok(generation == receipt.generation),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(ClipboardError::TimedOut),
+            // The worker drops a check it reaches after `end`, and stops when the server doesn't answer one by then.
+            Err(mpsc::RecvTimeoutError::Disconnected) if Instant::now() >= end => Err(ClipboardError::TimedOut),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(stopped()),
+        }
     }
+}
+
+fn stopped() -> ClipboardError {
+    ClipboardError::Other("the X11 clipboard observer stopped".to_owned())
 }
 
 fn subscribe(end: Instant) -> Option<(Connection, u32, u32)> {
@@ -105,7 +129,7 @@ fn observe(state: &AtomicUsize, pending: &mpsc::Receiver<Barrier>) {
                     return;
                 }
                 state.store(generation, Ordering::Release);
-                let _ = barrier.result.send(Some(generation));
+                let _ = barrier.result.send(generation);
             }
             Err(mpsc::TryRecvError::Disconnected) => return,
             Err(mpsc::TryRecvError::Empty) => {
@@ -178,13 +202,57 @@ mod tests {
         let (result, answer) = mpsc::sync_channel(1);
         let end = Instant::now() + SETUP_WAIT;
         tracker.barriers.send(Barrier { end, result }).unwrap();
-        assert!(answer.recv_timeout(SETUP_WAIT).unwrap().is_some());
+        answer.recv_timeout(SETUP_WAIT).unwrap();
         let first = tracker.snapshot().unwrap();
-        assert!(tracker.validate(&first, Instant::now() + SETUP_WAIT));
+        assert_eq!(tracker.validate(&first, Instant::now() + SETUP_WAIT), Ok(true));
 
         publish();
-        assert!(!tracker.validate(&first, Instant::now() + SETUP_WAIT));
+        assert_eq!(tracker.validate(&first, Instant::now() + SETUP_WAIT), Ok(false));
         let second = tracker.snapshot().unwrap();
-        assert!(tracker.validate(&second, Instant::now() + SETUP_WAIT));
+        assert_eq!(tracker.validate(&second, Instant::now() + SETUP_WAIT), Ok(true));
+    }
+
+    /// Far enough away that no check in a test reaches it.
+    const LONG: Duration = Duration::from_secs(3600);
+
+    /// A tracker at generation 1 whose worker is the test: it answers from `pending`.
+    fn scripted() -> (ReceiptTracker, Receipt, mpsc::Receiver<Barrier>) {
+        let (barriers, pending) = mpsc::sync_channel(1);
+        let tracker = ReceiptTracker { state: Arc::new(AtomicUsize::new(1)), barriers, worker: std::thread::spawn(|| {}) };
+        let receipt = tracker.snapshot().unwrap();
+        (tracker, receipt, pending)
+    }
+
+    #[test]
+    fn a_receipt_check_reports_a_replaced_selection() {
+        let (tracker, receipt, _pending) = scripted();
+        tracker.state.store(2, Ordering::Release);
+        assert_eq!(tracker.validate(&receipt, Instant::now() + LONG), Ok(false));
+    }
+
+    #[test]
+    fn a_receipt_check_without_an_observer_is_not_a_replaced_selection() {
+        let (tracker, receipt, pending) = scripted();
+        drop(pending);
+        assert_eq!(tracker.validate(&receipt, Instant::now() + LONG), Err(stopped()), "the worker ended after the snapshot");
+        tracker.state.store(0, Ordering::Release);
+        assert_eq!(tracker.validate(&receipt, Instant::now() + LONG), Err(stopped()));
+    }
+
+    #[test]
+    fn a_receipt_check_the_observer_drops_is_not_a_replaced_selection() {
+        let (tracker, receipt, pending) = scripted();
+        let worker = std::thread::spawn(move || drop(pending.recv().unwrap()));
+        assert_eq!(tracker.validate(&receipt, Instant::now() + LONG), Err(stopped()));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_receipt_check_that_gets_no_answer_in_time_times_out() {
+        let (tracker, receipt, _pending) = scripted();
+        assert_eq!(tracker.validate(&receipt, Instant::now()), Err(ClipboardError::TimedOut), "the deadline has passed");
+        let (result, _answer) = mpsc::sync_channel(1);
+        tracker.barriers.send(Barrier { end: Instant::now() + LONG, result }).unwrap();
+        assert_eq!(tracker.validate(&receipt, Instant::now() + LONG), Err(ClipboardError::TimedOut), "an earlier check still waits");
     }
 }

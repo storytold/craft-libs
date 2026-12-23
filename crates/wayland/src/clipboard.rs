@@ -124,8 +124,15 @@ impl std::error::Error for WriteError {}
 /// The last observed native Wayland clipboard selection, scoped to the client that observed it.
 #[derive(Clone, Debug)]
 pub struct OfferReceipt {
-    published: Arc<Mutex<Option<u64>>>,
+    published: Arc<Mutex<Option<Published>>>,
+    offer: Published,
+}
+
+/// An observed selection: its number and the formats it lists.
+#[derive(Clone, Debug)]
+struct Published {
     generation: u64,
+    formats: Arc<[String]>,
 }
 
 /// The outcome of a read bound to a clipboard receipt.
@@ -150,7 +157,7 @@ pub enum OfferRead {
 /// thread until after the `EventQueue` and `Connection` are dropped.
 pub struct WaylandClipboard {
     display_ptr: usize,
-    published: Arc<Mutex<Option<u64>>>,
+    published: Arc<Mutex<Option<Published>>>,
     tx: Sender<Command>,
     wake_write: OwnedFd,
     stop: Arc<AtomicBool>,
@@ -277,18 +284,24 @@ impl WaylandClipboard {
     /// Captures the last observed focused selection. The snapshot performs no compositor I/O
     /// and returns `None` if no selection is observable or the worker is updating it.
     pub fn snapshot_offer(&self) -> Option<OfferReceipt> {
-        let generation = (*self.published.try_lock().ok()?)?;
-        Some(OfferReceipt { published: Arc::clone(&self.published), generation })
+        let offer = self.published.try_lock().ok()?.clone()?;
+        Some(OfferReceipt { published: Arc::clone(&self.published), offer })
     }
 
     /// Reads a MIME type from the captured selection or reports that it changed. Use from a
     /// worker thread. All reads for one paste should share a deadline and the same receipt.
+    ///
+    /// A type the captured selection doesn't list is `Current(None)` without asking the compositor, even after `end`,
+    /// so call [`validate_offer`](Self::validate_offer) after the last read.
     pub fn read_offer(&self, receipt: &OfferReceipt, mime: &str, limit: u64, end: Instant) -> Result<OfferRead, ReadError> {
         if !Arc::ptr_eq(&self.published, &receipt.published) {
             return Ok(OfferRead::Changed);
         }
+        if offered_mime(&receipt.offer.formats, mime).is_none() {
+            return Ok(OfferRead::Current(None));
+        }
         let (reply, read) = mpsc::channel();
-        self.send_and_wake(Command::ReadOffer { generation: receipt.generation, mime: mime.to_owned(), limit, end, reply })
+        self.send_and_wake(Command::ReadOffer { generation: receipt.offer.generation, mime: mime.to_owned(), limit, end, reply })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
         recv_bounded(&read, end.saturating_duration_since(Instant::now())).map_err(ReadError::Failed)?
     }
@@ -300,7 +313,7 @@ impl WaylandClipboard {
             return Ok(false);
         }
         let (reply, read) = mpsc::channel();
-        self.send_and_wake(Command::ValidateOffer { generation: receipt.generation, end, reply })
+        self.send_and_wake(Command::ValidateOffer { generation: receipt.offer.generation, end, reply })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
         recv_bounded(&read, end.saturating_duration_since(Instant::now())).map_err(ReadError::Failed)?
     }
@@ -546,7 +559,7 @@ struct State {
     next_sync_id: u64,
     last_sync_done: u64,
     dead: bool,
-    published: Arc<Mutex<Option<u64>>>,
+    published: Arc<Mutex<Option<Published>>>,
     published_identity: Option<(u32, ObjectId)>,
     generation: u64,
 }
@@ -573,13 +586,14 @@ impl State {
         }
     }
 
-    fn strict_offer_identity(&self) -> Option<(u32, ObjectId)> {
+    /// The identity of the offer a receipt can name, and the formats it lists.
+    fn strict_offer(&self) -> Option<((u32, ObjectId), &[String])> {
         let seat_id = self.active_seat_key()?;
         if self.dead {
             return None;
         }
         if self.data_control.tracks(seat_id) {
-            return self.data_control.selection(seat_id).map(|(offer, _)| (seat_id, offer.id()));
+            return self.data_control.selection(seat_id).map(|(offer, formats)| ((seat_id, offer.id()), formats));
         }
         let seat = self.seats.get(&seat_id)?;
         // Avoid the optimistic in-process write echo. The protocol offer becomes eligible
@@ -588,16 +602,18 @@ impl State {
             return None;
         }
         let selection = seat.selection.as_ref().filter(|offer| !offer.expired)?;
-        Some((seat_id, selection.offer.id()))
+        Some(((seat_id, selection.offer.id()), &selection.mimes))
     }
 
     fn publish_offer(&mut self) {
-        let identity = self.strict_offer_identity();
+        let (identity, formats) = self.strict_offer().unzip();
         if identity == self.published_identity {
             return;
         }
-        self.generation = self.generation.wrapping_add(1);
-        *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = identity.as_ref().map(|_| self.generation);
+        let generation = self.generation.wrapping_add(1);
+        let published = formats.map(|formats| Published { generation, formats: formats.into() });
+        self.generation = generation;
+        *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = published;
         self.published_identity = identity;
     }
 
@@ -2331,6 +2347,8 @@ mod tests {
         let receipt = clip.snapshot_offer().expect("focused external offer");
         let original_valid = clip.validate_offer(&receipt, Instant::now() + READ_TIMEOUT);
         let original_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
+        let absent_after_deadline = clip.read_offer(&receipt, "image/svg+xml", 1024, Instant::now());
+        let listed_after_deadline = clip.read_offer(&receipt, mime, 1024, Instant::now());
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(advertised.to_owned(), replacement.clone())]);
         let replaced = destroyed.recv_timeout(COMMAND_WAIT);
         let stale_valid = clip.validate_offer(&receipt, Instant::now() + READ_TIMEOUT);
@@ -2345,6 +2363,8 @@ mod tests {
         assert_eq!(original_valid, Ok(true));
         assert_eq!(stale_valid, Ok(false));
         assert_eq!(original_read, Ok(OfferRead::Current(Some(original))));
+        assert_eq!(absent_after_deadline, Ok(OfferRead::Current(None)), "a type the offer doesn't list needs no time");
+        assert!(matches!(listed_after_deadline, Err(ReadError::Failed(_))), "{listed_after_deadline:?}");
         assert_eq!(stale_read, Ok(OfferRead::Changed));
         assert_eq!(replacement_read, Some(Ok(OfferRead::Current(Some(replacement)))));
     }
