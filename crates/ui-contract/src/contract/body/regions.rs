@@ -516,6 +516,16 @@ impl<'b> BodyHooks<'b> {
         if header_h > 0.0 && !inline { (self.header_room.rise, self.header_room.give) } else { (0.0, 0.0) }
     }
 
+    /// The room past an end region that follows the body's content (`EndRegion::after_body`): what the measured body
+    /// leaves of a line `line` wide less `cut`, the width the region and its gap take. None for a region at the line's
+    /// end edge, one that takes no width, and in a measuring run (not `real`), which offers the body the whole line.
+    fn end_spare(&self, props: &ContainerProps, line: f32, cut: f32, real: bool) -> f32 {
+        match (props.end, self.measured_body) {
+            (Some(end), Some(body)) if end.after_body && real && cut > 0.0 => (line - cut - body.x).max(0.0),
+            _ => 0.0,
+        }
+    }
+
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
     /// `real` (not a measuring run: the `Ui` is no sizing pass). A header with a band spreads over the `bleed` the
     /// padding leaves around `inner` at the top and the sides.
@@ -624,12 +634,7 @@ impl<'b> BodyHooks<'b> {
         });
         let taken = measured.unwrap_or(0.0);
         let cut = if taken > 0.0 { taken + self.end_gap + self.rules.end } else { 0.0 };
-        // The room past an end region that follows the body's content (`EndRegion::after_body`): what the measured body
-        // and the region leave of the line. A measuring run offers the body the whole line.
-        let spare = match self.measured_body {
-            Some(size) if real && taken > 0.0 && props.end.is_some_and(|end| end.after_body) => (body.width() - cut - size.x).max(0.0),
-            _ => 0.0,
-        };
+        let spare = self.end_spare(props, body.width(), cut, real);
         let end_bottom = if full { footer_top + across_h } else { footer_top };
         // The line's own edges before the first measure: a line of unbounded room (a content-sized container measured
         // in an unbounded flow) has no finite width to take from its other edge.
