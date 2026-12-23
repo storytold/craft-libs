@@ -1017,14 +1017,6 @@ impl<'m> ToolHost<'m> {
         let phase = pass.press.phase;
         let over = phase.is_press() || matches!(phase, PressPhase::Hover) || state.gesture.is_some();
         let current = state.gesture.map(|active| active.last).or_else(|| over.then(|| hover_pointer(&input, pass.press)).flatten());
-        // The tool of hover, cursor, paint and claims: the one the running gesture latched, else the stand-in lent for
-        // the held key, else the momentary tool in effect, else the selected tool.
-        let in_effect: &dyn CanvasTool = run_as(momentary, momentary_tool, &mut *tool);
-        let effective: &dyn CanvasTool = match state.gesture.map_or(lent, |active| active.stand_in) {
-            Some(StandInKey::Command) => command_stand_in.as_deref().unwrap_or(in_effect),
-            Some(StandInKey::Alt) => alt_stand_in.as_deref().unwrap_or(in_effect),
-            None => in_effect,
-        };
         let over_target = state.gesture.is_some_and(|active| active.started) && drag::mark(&ctx).is_some();
         let context = || {
             let cx = ToolContext::new(rect, space)
@@ -1043,6 +1035,22 @@ impl<'m> ToolHost<'m> {
                 Some(snap) => cx.snapping(snap),
                 None => cx,
             }
+        };
+        // A tool that keeps the keyboard has something open (a lasso's outline). While a momentary tool runs in its place
+        // the outline stays on screen and in the accessibility tree, and its keys stay from the app's shortcuts.
+        let kept = (!disabled && momentary_tool.is_some() && tool.claims().keyboard).then(|| {
+            paint_tool(ui, &env, &*tool, context());
+            (tool.claims(), tool.access(&context()))
+        });
+        let (kept_claims, kept_access) = kept.unwrap_or_default();
+        let runs_momentary = momentary.is_some();
+        // The tool of hover, cursor, paint and claims: the one the running gesture latched, else the stand-in lent for
+        // the held key, else the momentary tool in effect, else the selected tool.
+        let in_effect: &dyn CanvasTool = run_as(momentary, momentary_tool, &mut *tool);
+        let effective: &dyn CanvasTool = match state.gesture.map_or(lent, |active| active.stand_in) {
+            Some(StandInKey::Command) => command_stand_in.as_deref().unwrap_or(in_effect),
+            Some(StandInKey::Alt) => alt_stand_in.as_deref().unwrap_or(in_effect),
+            None => in_effect,
         };
         paint_tool(ui, &env, effective, context());
         // The tip stands while the pointer rests on the background with no gesture running; each hover answers anew.
@@ -1064,7 +1072,7 @@ impl<'m> ToolHost<'m> {
         let cx = context();
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
-        if let Some(access) = effective.access(&cx) {
+        if let Some(access) = effective.access(&cx).or(kept_access) {
             report_access(&ctx, pass, (rect, ui.clip_rect()), &access, state.claims.nudges);
         }
         if over {
@@ -1084,15 +1092,7 @@ impl<'m> ToolHost<'m> {
         // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
         response.urls = requests.urls;
         response.held = down.clone();
-        for chord in claimed_chords(state.claims) {
-            keys::claim(&ctx, pass.id, chord);
-        }
-        if state.claims.alt_tap {
-            keys::claim_alt_tap(&ctx, pass.id);
-        }
-        if !state.claims.keyboard && state.gesture.is_some() {
-            keys::claim(&ctx, pass.id, Chord::new(Mods::NONE, Key::Space));
-        }
+        hold_keys(&ctx, pass.id, [state.claims, kept_claims], runs_momentary, state.gesture.is_some());
         state.rect = Some(rect);
         state.space = space;
         state.around = env.view().command_chain().clone();
@@ -1425,9 +1425,29 @@ fn delete_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
     mods.iter().flat_map(|mods| [Key::Delete, Key::Backspace].map(|key| Chord::new(*mods, key)))
 }
 
-/// Every chord `claims` holds from the app's shortcuts.
-fn claimed_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
-    kept_chords().filter(move |_| claims.keyboard).chain(delete_chords(claims)).chain(claims.keys.iter().copied())
+/// Every chord `claims` holds from the app's shortcuts. Without `keeps_space` a kept keyboard leaves Space, with and
+/// without Shift, to the momentary Hand.
+fn claimed_chords(claims: ToolClaims, keeps_space: bool) -> impl Iterator<Item = Chord> {
+    kept_chords()
+        .filter(move |chord| claims.keyboard && (keeps_space || chord.key != Key::Space))
+        .chain(delete_chords(claims))
+        .chain(claims.keys.iter().copied())
+}
+
+/// Holds the keys of `claims`, the running tool's and those of the tool a momentary one stands in for, from the app until
+/// the next pass. Between presses a host that runs a momentary set leaves Space to its Hand; `in_gesture` keeps it.
+fn hold_keys(ctx: &Context, canvas: Id, claims: [ToolClaims; 2], runs_momentary: bool, in_gesture: bool) {
+    let keeps_space = !runs_momentary || in_gesture;
+    for chord in claims.into_iter().flat_map(|claims| claimed_chords(claims, keeps_space)) {
+        keys::claim(ctx, canvas, chord);
+    }
+    let [running, _] = claims;
+    if running.alt_tap {
+        keys::claim_alt_tap(ctx, canvas);
+    }
+    if !running.keyboard && in_gesture {
+        keys::claim(ctx, canvas, Chord::new(Mods::NONE, Key::Space));
+    }
 }
 
 /// The sample of a press at `pos` taken at `time`: the button the press runs with, and its sample.
