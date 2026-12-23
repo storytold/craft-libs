@@ -82,9 +82,15 @@ impl<'a> ShortcutsPage<'a> {
                 header::reset_all(ui, env, state);
             });
             Stack::new().fill().show(ui, |ui, _| table::show(ui, now, env, state));
+            if state.follow {
+                cx.wake_at(now);
+            }
         });
-        // The request outlives every run of the table's body in this pass; the pass's last line spends it.
-        state.reveal = false;
+        // The request outlives every run of the table's body in this pass; the pass's last line spends it, unless the
+        // pass only measures the page.
+        if !ui.is_sizing_pass() {
+            state.next_reveal();
+        }
         let (edits, reset_all) = state.take_reports();
         ShortcutsPageOutput { response: shown.output, edits, reset_all }
     }

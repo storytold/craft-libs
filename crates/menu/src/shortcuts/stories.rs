@@ -9,6 +9,7 @@ use craft_ui::display::Text;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
+use super::rows::{RowSort, SortBy};
 use super::state::{DialogState, Env, Target};
 use super::words::Say;
 use super::{ClickCells, DialogTab, HoldSetting, KeyboardPlace, Layout, Options, ShortcutsDialog, ShortcutsPage};
@@ -186,6 +187,15 @@ fn read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
 fn named_sets(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     scene(ui, &Options::default(), Setup { sets: true, ..Setup::default() }, |_, _| {})
+}
+
+/// The table sorted by its Shortcut header: one list with the Menu column, the command without a shortcut last.
+#[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
+fn sorted_by_shortcut(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    scene(ui, &Options::default().with(|o| o.sortable_columns = true), Setup::default(), |env, state| {
+        env.keymap.clear(&"file.export".into());
+        state.set_sort(Some(RowSort { by: SortBy::Shortcut, descending: false }));
+    })
 }
 
 fn command_lists_options() -> Options {

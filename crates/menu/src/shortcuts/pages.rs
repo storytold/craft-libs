@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use craft_keymap::{CommandDef, CommandKind, CommandRef, Keymap};
 
+use super::rows::RowSort;
 use super::state::Review;
 use super::view::area_key;
 use super::{Area, DialogState, ShortcutsDialog};
@@ -116,6 +117,9 @@ pub struct DialogSnapshot {
     pub area: String,
     /// The search text.
     pub query: String,
+    /// With [`Options::sortable_columns`](super::Options::sortable_columns), the order of the rows, as the `sort`
+    /// field names it: `menu`, `command`, `commandDescending`, `shortcut` or `shortcutDescending`.
+    pub sort: Option<&'static str>,
     /// The command selected in the table, if any.
     pub selected: Option<CommandRef>,
     /// Commands whose bindings differ from the defaults, with their binding texts.
@@ -238,6 +242,7 @@ impl DialogState {
             tab: self.tab.unwrap_or("shortcuts").to_string(),
             area: area_key(&self.area),
             query: self.query.clone(),
+            sort: self.sorts.then(|| RowSort::name(self.sort)),
             selected: self.selected.clone(),
             overrides: keymap.overrides().iter().filter_map(|(key, texts)| Some((command(key)?, texts.to_vec()))).collect(),
             conflict: self.conflict.as_ref().map(|c| (c.binding.to_string(), c.holders.iter().map(|h| h.command.clone()).collect())),

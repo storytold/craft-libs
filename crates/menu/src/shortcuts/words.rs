@@ -55,6 +55,7 @@ craft_ui::words! {
         detail_pane_size: "keyboardShortcuts.detailPaneSize" = "Detail pane size";
         select_a_command_to_see_and: "keyboardShortcuts.selectACommandToSeeAnd" = "Select a command to see and change its shortcuts";
         shortcut: "keyboardShortcuts.shortcut" = "Shortcut";
+        menu_column: "keyboardShortcuts.menuColumn" = "Menu";
         default: "keyboardShortcuts.default" = "Default";
         chord_default: template "keyboardShortcuts.chordDefault" = "{chord} (Default)";
         chord_scope: template "keyboardShortcuts.chordScope" = "{chord} ({scope})";
@@ -264,7 +265,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_host::Host;
-use craft_i18n::Folder;
+use craft_i18n::{Collator, Folder};
 use craft_keymap::import::kys::KysError;
 use craft_keymap::{CommandDef, Key, Platform, Trigger};
 use craft_ui::display::{ChordWrite, DisplayWords, Kbd};
@@ -277,6 +278,7 @@ pub(crate) struct Say {
     host: Option<Arc<Host>>,
     rtl: bool,
     folder: Folder,
+    collator: Arc<Collator>,
 }
 
 impl Say {
@@ -293,7 +295,14 @@ impl Say {
 
     fn of_env(env: &Env) -> Say {
         let view = env.view();
-        Say { words: view.words(), keys: view.words(), host: view.host().cloned(), rtl: view.direction().is_rtl(), folder: env.folder() }
+        Say {
+            words: view.words(),
+            keys: view.words(),
+            host: view.host().cloned(),
+            rtl: view.direction().is_rtl(),
+            folder: env.folder(),
+            collator: env.collator(),
+        }
     }
 
     /// The words of `host`'s interface language, for code without a `Ui`: what [`Say::of`] reads in a scope under
@@ -301,12 +310,24 @@ impl Say {
     pub(crate) fn of_host(host: &Arc<Host>) -> Say {
         let words = host.words();
         let rtl = host.i18n().is_some_and(|i18n| i18n.rtl(host.lang()));
-        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(host.language_code()) }
+        Say {
+            words: words.set(),
+            keys: words.set(),
+            host: Some(Arc::clone(host)),
+            rtl,
+            folder: Folder::new(host.language_code()),
+            collator: Arc::new(Collator::new(host.language_code())),
+        }
     }
 
     /// The folder that folds search text in the dialog's language.
     pub(crate) fn folder(&self) -> Folder {
         self.folder
+    }
+
+    /// The collator that orders names in the dialog's language.
+    pub(crate) fn collator(&self) -> &Collator {
+        &self.collator
     }
 
     /// The dialog's own words.

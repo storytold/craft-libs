@@ -174,6 +174,12 @@ The module documentation lists every `Outcome`, `Options` and the words (`Shortc
 app translates. The dialog never opens a file dialog or touches the file system. Enable
 `screen-testing` for the stories and the `it` trials.
 
+`Options::sortable_columns` makes the table's headers sort it: by Command or by Shortcut it is one list
+without menu headings, with commands that have no shortcut last, and a Menu column says where each
+command is. The Menu header brings the menus back. It is off by default and has no effect in
+`Layout::CommandLists`. Automation sets the order with the `sort` field, to `menu`, `command`,
+`commandDescending`, `shortcut` or `shortcutDescending`.
+
 Automation can select a command and set `replace` to `{"old":"Text: Cmd+B","new":"Cmd+K"}`
 through `ShortcutsDialog::set_json_field`. The old text must identify exactly one current binding;
 the new trigger keeps its scope and regular or Hold column. An equivalent trigger changes nothing,
