@@ -1032,3 +1032,80 @@ fn the_arrow_pointer_stays_the_default_arrow_over_the_strips_and_the_corner() {
         assert!(pointer_at(&mut shaped, at).is_some(), "by default {name} shows its own pointer");
     }
 }
+
+/// With the double press guide off, a double press on a strip reports that strip once and places no guide, also when
+/// its second press goes on as a drag; a double press on the corner reports nothing; a single press reports nothing and
+/// a drag out of a strip still places a guide. By default a double press reports no strip.
+#[trial]
+fn a_double_press_reports_its_strip_instead_of_a_guide_when_asked_to() {
+    type Reported = Rc<RefCell<(Vec<RulerPart>, usize)>>;
+    fn ruled(place: bool) -> (Fixture, Rect, Reported) {
+        let reported: Reported = Rc::default();
+        let seen = Rc::clone(&reported);
+        let room = Rc::new(Cell::new(Rect::NOTHING));
+        let shown_room = Rc::clone(&room);
+        let zero = RefCell::new(Point::ZERO);
+        let mut fixture = Fixture::new(move |ui| {
+            let at = ui.available_rect_before_wrap();
+            shown_room.set(at);
+            let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+            let mut zero = zero.borrow_mut();
+            let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).double_press_guide(place);
+            let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+            if let Some(rulers) = &canvas.output.rulers {
+                let mut seen = seen.borrow_mut();
+                seen.0.extend(rulers.double_pressed);
+                seen.1 += usize::from(rulers.guide.is_some());
+            }
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let rect = room.get();
+        (fixture, rect, reported)
+    }
+    let press = |fixture: &mut Fixture, at: Pos2, times: usize| {
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        for _ in 0..times {
+            fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+            fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        }
+        fixture.settle();
+    };
+    let spots = |canvas: Rect| {
+        [
+            (egui::pos2(canvas.center().x, canvas.min.y + 4.0), Some(RulerPart::Horizontal)),
+            (egui::pos2(canvas.min.x + 4.0, canvas.center().y), Some(RulerPart::Vertical)),
+            (canvas.min + Vec2::splat(4.0), None),
+        ]
+    };
+    for index in 0..3 {
+        let (mut fixture, canvas, reported) = ruled(false);
+        let (at, strip) = spots(canvas)[index];
+        press(&mut fixture, at, 1);
+        assert_eq!(*reported.borrow(), (vec![], 0), "a single press at {at:?} reports nothing");
+
+        let (mut fixture, _, reported) = ruled(false);
+        press(&mut fixture, at, 2);
+        assert_eq!(*reported.borrow(), (Vec::from_iter(strip), 0), "a double press at {at:?}");
+
+        let (mut fixture, _, reported) = ruled(true);
+        press(&mut fixture, at, 2);
+        assert_eq!(*reported.borrow(), (vec![], usize::from(strip.is_some())), "a double press at {at:?} by default");
+    }
+
+    for presses in [1, 2] {
+        let (mut fixture, canvas, reported) = ruled(false);
+        let (at, _) = spots(canvas)[0];
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        if presses == 2 {
+            fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+            fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        for down in [40.0, 80.0] {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(at + Vec2::new(0.0, down))]);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::release(at + Vec2::new(0.0, 80.0))]);
+        fixture.settle();
+        assert_eq!(reported.borrow().1 > 0, presses == 1, "a drag from press {presses} places a guide only when it is the first");
+    }
+}

@@ -653,6 +653,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-ui-canvas: the canvas rulers can report a double press on a strip
+
+- `Rulers::double_press_guide(false)` turns off the guide a double press on a ruler strip places.
+  `RulersOutput::double_pressed` then names the strip, so an app can open its ruler settings from it. The default is
+  unchanged: a double press places a guide and the field stays `None`.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:

@@ -364,6 +364,8 @@ enum MenuRow {
 ///   menu when [`units`](Rulers::units) lists units, and reports [`RulersOutput::context`] either way;
 ///   [`corner_menu`](Rulers::corner_menu) `false` leaves the corner out. [`arrow_pointer`](Rulers::arrow_pointer)
 ///   keeps the default arrow over the strips and the corner. The menu's rows are also the [`RulerCommands`].
+/// - A double press on a strip places a guide at once. With [`double_press_guide`](Rulers::double_press_guide) `false`
+///   it reports the strip in [`RulersOutput::double_pressed`] instead, for an app that opens its ruler settings from it.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(canvas_control, content_painter, overlay)]
 pub struct Rulers<'a> {
@@ -392,6 +394,10 @@ pub struct Rulers<'a> {
     /// across each strip and cross hairs over the corner.
     #[prop]
     arrow_pointer: bool,
+    /// Whether a double press on a strip places a guide at once. On by default; off, it reports the strip in
+    /// [`RulersOutput::double_pressed`] and that press places no guide, also when it goes on as a drag.
+    #[prop]
+    double_press_guide: bool,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
     #[style_key]
     #[prop]
@@ -402,6 +408,7 @@ pub struct Rulers<'a> {
     guide: Option<GuideDrag>,
     picked: Option<UnitKind>,
     context: Option<RulerPart>,
+    double_pressed: Option<RulerPart>,
     /// Keys the top strip (the x axis' ruler) for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     top_key: Option<Arc<str>>,
@@ -429,12 +436,14 @@ impl<'a> Rulers<'a> {
             units: None,
             corner_menu: true,
             arrow_pointer: false,
+            double_press_guide: true,
             face: None,
             space: None,
             snap: None,
             guide: None,
             picked: None,
             context: None,
+            double_pressed: None,
             top_key: None,
             left_key: None,
             unit_scale: (1.0, 1.0),
@@ -538,6 +547,9 @@ impl<'a> Rulers<'a> {
     fn drag_out(&self, part: RulerPart, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point, content: Rect) -> Option<GuideDrag> {
         let press = cx.part(part.part()).press;
         let start = press.phase.start().filter(|start| start.button == PointerButton::Primary)?;
+        if !self.double_press_guide && start.clicks >= 2 {
+            return None;
+        }
         let (phase, pos) = match press.phase {
             PressPhase::DragStart { pos, .. } => (GesturePhase::Begin, pos),
             PressPhase::Drag { pos, .. } => (GesturePhase::Update, pos),
@@ -676,6 +688,9 @@ impl Component for Rulers<'_> {
         for part in [RulerPart::Horizontal, RulerPart::Vertical] {
             if let Some(drag) = self.drag_out(part, cx, &space, zero, content) {
                 self.guide = Some(drag);
+            }
+            if !self.double_press_guide && cx.part(part.part()).press.double_pressed() {
+                self.double_pressed = Some(part);
             }
         }
 
@@ -973,7 +988,7 @@ impl Component for Rulers<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> RulersOutput {
         let zero = cx.edit_response();
         let content = Rulers::content_rect_of(cx.rect, cx.style.thickness);
-        RulersOutput { zero, guide: self.guide, unit_picked: self.picked, context: self.context, content }
+        RulersOutput { zero, guide: self.guide, unit_picked: self.picked, context: self.context, double_pressed: self.double_pressed, content }
     }
 }
 
@@ -992,13 +1007,16 @@ pub struct RulersOutput {
     pub zero: EditResponse<Point>,
     /// The guide a drag from a strip is placing in this pass. The app forwards it to the guides control; it ends
     /// with a `Commit` or a `Cancel`, and a position of `None` removes the guide. A double press on a strip reports
-    /// one in phase `Commit` without a `Begin` before it.
+    /// one in phase `Commit` without a `Begin` before it, unless [`Rulers::double_press_guide`] is off.
     pub guide: Option<GuideDrag>,
     /// A unit picked from the rulers' own menu ([`Rulers::units`]): the app keeps it as the ruler unit.
     pub unit_picked: Option<UnitKind>,
     /// A strip or the corner was clicked with the secondary button, or the focused corner asked for its menu (the Menu
     /// key, Shift+F10).
     pub context: Option<RulerPart>,
+    /// The strip that was double pressed in this pass, with [`Rulers::double_press_guide`] off. Never the corner, whose
+    /// double click resets [`zero`](Self::zero).
+    pub double_pressed: Option<RulerPart>,
     content: Rect,
 }
 
