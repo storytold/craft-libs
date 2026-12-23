@@ -34,7 +34,7 @@ use craft_ui::contract::{
     Bind, CommandSet as _, Commands as _, DragScope, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
 };
 use craft_ui::layout_components::Stack;
-use craft_ui::list::{ListRow, ListWords, ThumbSize};
+use craft_ui::list::{ListRow, ListWords, ThumbSize, TreeLeaves};
 use craft_ui::menu::MenuRow;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use craft_ui::runtime::env::{Env, Label, with_env};
@@ -350,6 +350,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     cell_menu: CellMenu,
     type_ahead: bool,
     select_all: bool,
+    tree_leaves: TreeLeaves,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -464,6 +465,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             cell_menu: CellMenu::default(),
             type_ahead: false,
             select_all: false,
+            tree_leaves: TreeLeaves::default(),
             label_colors: None,
             reveal: None,
             rename: None,
@@ -723,6 +725,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// How a top-level layer without rows under it lines up with the ones that have some: its name starts where their
+    /// disclosure does, the default, or lines up with their names. For an app whose top level holds only layers.
+    pub fn tree_leaves(mut self, leaves: TreeLeaves) -> Self {
+        self.tree_leaves = leaves;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -853,6 +862,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             cell_menu,
             type_ahead,
             select_all,
+            tree_leaves,
             label_colors,
             reveal,
             rename,
@@ -900,6 +910,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             cell_menu,
             type_ahead,
             select_all,
+            tree_leaves,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,

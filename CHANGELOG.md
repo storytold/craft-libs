@@ -32,6 +32,7 @@ Each is off, or as before, unless the app sets it.
   every shown one.
 - `LayersOutput::list` and `list_rect`: the rows' list, for a focus request, and where it shows.
 - `thumbnail_size`: the size of the rows' thumbnails, or none, for an app without Panel Options.
+- `tree_leaves(TreeLeaves::Aligned)`: an empty top-level layer's name lines up with the others'.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
