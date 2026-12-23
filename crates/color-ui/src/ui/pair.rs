@@ -182,6 +182,10 @@ impl<'a> PickerSetup<'a> {
 #[derive(Clone, Copy, Default)]
 struct Opened(Option<u64>);
 
+/// Whether the press under way began a drag. Kept to the release, whose own phase does not say so.
+#[derive(Clone, Copy, Default)]
+struct Dragged(bool);
+
 /// What a swatch pair reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -602,13 +606,18 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         for i in 0..2u64 {
             let well = Well::of(i);
             let press = cx.part(WELL.at(i)).press;
+            match press.phase {
+                PressPhase::Down { .. } => cx.memory::<Dragged>().0 = false,
+                PressPhase::DragStart { .. } => cx.memory::<Dragged>().0 = true,
+                _ => {}
+            }
             if matches!(press.phase, PressPhase::DragStart { .. })
                 && let Some(payload) = self.payload(i as usize)
             {
                 cx.start_drag(payload.clone(), DragPreview::None);
             }
             if let PressPhase::Release { pos, click: false, .. } = press.phase
-                && !press.passed_slop()
+                && !cx.memory::<Dragged>().0
             {
                 let rects = self.placed(cx.style, cx.rect, cx.flow.is_rtl());
                 let front = self.front(active);
