@@ -284,16 +284,14 @@ pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_fallback: bo
     let clears = |off: &Placement| off.size.x >= placed.size.x && off.size.y >= placed.size.y && !covers(avoid, off.rect);
     let mut request = PlaceRequest { anchor: grown(placed.side), ..*request };
     let mut off = place_at_anchor(&request, allow_fallback);
-    if clears(&off) {
-        return off;
-    }
-    // Past the rect neither side of the anchor had the width, so the overlay hangs below or above both.
+    // Past the rect neither side of the anchor had the width, so the overlay hangs below or above both, lined up with
+    // the anchor alone.
     if off.side.vertical() && !placed.side.vertical() {
         request = PlaceRequest { anchor: grown(off.side), ..request.below_or_above(placed.size) };
         off = place_at_anchor(&request, false);
-        if clears(&off) {
-            return off;
-        }
+    }
+    if clears(&off) {
+        return off;
     }
     // An offset toward the anchor carries the overlay back over the rect on one side and away from it on the other.
     if request.kept.is_none() {
@@ -613,6 +611,12 @@ mod tests {
         let below = place_with_horizontal_fallback(&request.avoid(Some(tall)), true);
         assert_eq!((below.side, below.rect.top(), below.size), (Side::Below, tall.bottom(), request.size), "{below:?}");
         assert_eq!(below.rect.left(), row.left(), "still at its opener's start: {below:?}");
+
+        let level = rect(390.0, 305.0, 60.0, 15.0);
+        let end = request.align(Align::End);
+        assert!(place_with_horizontal_fallback(&end, true).rect.intersects(level), "beside its opener it is under this rect too");
+        let below = place_with_horizontal_fallback(&end.avoid(Some(level)), true);
+        assert_eq!((below.side, below.rect.top(), below.rect.right()), (Side::Below, row.bottom(), row.right()), "at its opener's end: {below:?}");
     }
 
     /// The anchor a placement reports is the one it hangs from, so a host can ask what room the overlay has there.
