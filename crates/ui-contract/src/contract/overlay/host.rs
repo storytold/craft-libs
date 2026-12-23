@@ -181,8 +181,8 @@ fn area_id(id: Id) -> Id {
 
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
 /// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
-/// palette window would cover, and a modal a document window would cover, is also painted above them
-/// ([`windows::lift_layer`]).
+/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal a document
+/// window would cover and, on Windows, one that a palette its window owns would cover.
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
@@ -283,9 +283,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if overlay.rank.is_modal() && appears {
         overlay::close_popups_under_modal(ctx, layer.id);
     }
-    // A full-window layer replaces its window's content, title bar included, so it stays in the window.
-    let modal = overlay.rank.is_modal() && !overlay.is_full_window();
-    let liftable = modal || matches!(overlay.rank, Rank::Popup | Rank::Tooltip);
+    // A modal that fills its window, title bar included, or stays inside a region of it is shown only there.
+    let lifts_modal = overlay.rank.is_modal() && !overlay.is_full_window() && layer.region.is_none();
+    let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip) || lifts_modal;
     if liftable {
         windows::begin_liftable(ctx, layer.id);
     }
@@ -347,6 +347,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if sized {
         layout_memory::record(ctx, size_id, shown.rect.size());
     }
+    if let Some(nudge) = &nudge {
+        // Before the lift copies the layer's paint, so the window above the palettes flashes too.
+        nudge.flash(ctx, &shown, layer.env);
+    }
     if liftable {
         windows::lift_layer(
             ctx,
@@ -357,7 +361,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 opacity: layer.fade * overlay.opacity,
                 fading: layer.fade < 1.0,
                 tooltip: overlay.rank == Rank::Tooltip,
-                modal,
+                modal: lifts_modal,
                 takes_pointer: spec.interactable,
             },
         );
@@ -374,6 +378,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.cover = cover;
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
+    entry.liftable = liftable;
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.asks = overlay.dismiss.outside == Outside::Ask;
@@ -390,7 +395,6 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // `dismissal` above records the press beside the layer (`dismissal.rs`, `note_pressed_outside`), so the nudge
         // starts after it and moves the layer from the next pass on.
         nudge.start_on_press(ctx, layer);
-        nudge.flash(ctx, &shown, layer.env);
     }
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);

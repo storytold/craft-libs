@@ -54,8 +54,9 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
   there returns an error and leaves the first one working.
 - WinTab, behind the `wintab` feature (`craft/tablet-wintab` in the facade): for tablets whose driver has Windows Ink
   turned off, `wintab::install` opens a WinTab context on the app's window and `wintab::poll`, called once per frame on
-  the same thread, reports a `Sample` for each queued packet and `None` once the pen leaves. The WinTab proximity
-  messages reach it through the Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
+  the same thread, reports a `Sample` for each queued packet of a pen and `None` once the pen leaves, or once
+  a tablet mouse or puck moves while the pen is not pressing. The WinTab proximity messages reach it through the
+  Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
 - Browser, behind the `web` feature (`craft/tablet-web` in the facade): eframe's egui events carry no pen pressure, so
   on wasm32 `web::install` listens to a canvas's pointer events (and, for moves, releases and cancels, those of the
   canvas's document, so a pen dragged off the canvas keeps reporting) and `web::take`, called once per frame, gives the
