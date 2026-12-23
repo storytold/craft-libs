@@ -33,8 +33,15 @@ pub(super) const CASES: &[Case] = &[Case::new("adjusted", ANY, every_open_field_
 
 /// A field whose doc states a limit the check would report: the style's name, the field's path and the reason. A finding
 /// is no reason for a row.
-const EXEMPT: &[(&str, &str, &str)] =
-    &[("AngleDialStyle", "needle_start", "a share of the needle's length, where the check takes its zero for a length")];
+const EXEMPT: &[(&str, &str, &str)] = &[
+    ("AngleDialStyle", "needle_start", "a share of the needle's length, where the check takes its zero for a length"),
+    ("FieldStyle", "text.role", "a field keeps its width, and its text scrolls inside it"),
+    ("FieldStyle", "text.setting", "a field keeps its width, and its text scrolls inside it"),
+    ("SelectStyle", "text.setting", "a fitted select is at most a field's length wide, and a longer text elides there"),
+    ("SelectFaceStyle", "text.setting", "a fitted select is at most a field's length wide, and a longer text elides there"),
+    ("NodeGraphStyle", "title.role", "the document places the notes and markers beside a backdrop's title"),
+    ("NodeGraphStyle", "title.setting", "the document places the notes and markers beside a backdrop's title"),
+];
 
 /// The styles whose `metrics` doc says that the component draws over its whole rect, so padding only makes it larger: a
 /// plot, a ruler, a lane, a colour field. A node stands here for its ports, which lie on its edge where the graph's wires
@@ -504,6 +511,7 @@ fn changes_nothing(story: &Story, own: &HashSet<TypeId>, patience: Duration, see
             }
             let how = match member.kind {
                 Kind::Role => How::Up(1),
+                Kind::Setting => How::Loud,
                 Kind::Size | Kind::Edge => How::Huge,
                 Kind::Corners | Kind::Ink | Kind::Switch => How::Other,
             };
