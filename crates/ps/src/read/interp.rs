@@ -106,7 +106,9 @@ pub struct Limits {
 impl Default for Limits {
     /// Generous for real EPS files: an Illustrator file with its procsets takes about 0.6 million
     /// steps and 2 MB, one carrying a 15 MB CJK font 2 million steps and 30 MB. A program that
-    /// runs into the step limit ends within a few seconds. Smaller on the web.
+    /// runs into the step limit ends within a few seconds, plus the time its fonts' TrueType
+    /// programs take: their own limit, in proportion to `steps`, lets a hostile font run for some
+    /// minutes. Smaller on the web.
     fn default() -> Self {
         if cfg!(target_arch = "wasm32") {
             Limits {
@@ -201,8 +203,8 @@ pub struct Interp {
     pub cmaps: Vec<crate::read::composite::CMap>,
     /// CFF font sets read by StartData.
     pub cff: Vec<std::rc::Rc<crate::read::cff::FontSet>>,
-    /// Type 42 fonts' TrueType data by FID.
-    pub sfnts: std::collections::HashMap<usize, std::rc::Rc<Vec<u8>>>,
+    /// Type 42 fonts' TrueType data.
+    pub faces: crate::read::type42::Faces,
     /// `charpath` is running: glyphs add to the path instead of painting.
     pub charpath: bool,
     /// Glyph outlines by font (FID) and glyph name.
@@ -252,7 +254,7 @@ impl Interp {
             recent: std::collections::VecDeque::new(),
             glyphs: std::collections::HashMap::new(),
             charpath: false,
-            sfnts: std::collections::HashMap::new(),
+            faces: crate::read::type42::Faces::new(limits.steps),
             cmaps: Vec::new(),
             cells: std::collections::HashMap::new(),
             cff: Vec::new(),

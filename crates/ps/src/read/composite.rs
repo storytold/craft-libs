@@ -489,8 +489,8 @@ pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Glyph> {
             }
             _ => cid,
         };
-        let data = crate::read::type42::sfnts(cidfont)?;
-        return crate::read::type42::glyph(&data, gid);
+        let face = crate::read::type42::face(ip, cidfont)?;
+        return crate::read::type42::glyph(ip, &face, gid);
     }
     None
 }

@@ -1,0 +1,22 @@
+[package]
+name = "craft-font-instructions"
+description = "Glyph outlines in font units, with the TrueType instructions run for the fonts that need them to draw correctly"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[features]
+# Small fonts built in memory, for other crates' tests.
+test-support = ["dep:write-fonts"]
+
+[dependencies]
+skrifa = { version = "0.47", default-features = false, features = ["std"] }
+write-fonts = { version = "0.54", optional = true }
+
+[dev-dependencies]
+write-fonts = { version = "0.54", features = ["read"] }
+
+[lints]
+workspace = true

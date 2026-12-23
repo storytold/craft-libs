@@ -1,0 +1,264 @@
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+//! Glyph outlines in font units, for every font format skrifa reads.
+//!
+//! Some older TrueType fonts, most of them Chinese and Japanese, store a character as strokes that the
+//! [TrueType instructions](https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions) of its glyph
+//! move into place. Drawn without the instructions, the strokes are scattered. [`FaceOutlines`] runs the instructions
+//! of these fonts, which skrifa recognizes by family name or by the checksums of their instruction tables, at a size of
+//! one pixel per font unit, so the outline stays in font units. Every other font is drawn from its stored points.
+//!
+//! Advance widths are not part of an outline. Take them from the font's `hmtx` table, as for any other font.
+
+use std::cell::Cell;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use skrifa::instance::{Location, NormalizedCoord, Size};
+use skrifa::outline::{
+    DrawError, DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection, OutlineGlyphFormat, OutlinePen, Target,
+};
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::glyf::{Glyf, Glyph};
+use skrifa::raw::tables::loca::Loca;
+use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+#[cfg(test)]
+mod tests;
+
+/// The outlines of one face at one variation location, in font units with y up.
+///
+/// The font's own programs run once for each set of instruction tables and location, and the result is shared by every
+/// `FaceOutlines` of that font in the process. Finding out whether a font needs its programs reads its instruction
+/// tables, so keep one `FaceOutlines` for several glyphs, or its [`FontPrograms`] when it cannot be kept.
+pub struct FaceOutlines<'a> {
+    font: FontRef<'a>,
+    location: Location,
+    programs: OnceLock<FontPrograms>,
+}
+
+/// The programs of one font at one variation location, for [`FaceOutlines::with_programs`]. The default is a font that
+/// is drawn from its stored points.
+#[derive(Clone, Default)]
+pub struct FontPrograms(Option<Shared>);
+
+impl FontPrograms {
+    /// Whether the font is one whose glyphs are drawn with their instructions.
+    pub fn are_needed(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// Equal programs have run once for both. Two fonts that need no programs are equal.
+impl PartialEq for FontPrograms {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl<'a> FaceOutlines<'a> {
+    /// The outlines of `font` at `location`. Nothing is read until a glyph is drawn.
+    pub fn new(font: FontRef<'a>, location: Location) -> Self {
+        Self { font, location, programs: OnceLock::new() }
+    }
+
+    /// The outlines of `font` at `location` with the `programs` that an earlier `FaceOutlines` of the same font and
+    /// location gave. The default programs draw every glyph from its stored points.
+    pub fn with_programs(font: FontRef<'a>, location: Location, programs: FontPrograms) -> Self {
+        Self { font, location, programs: programs.into() }
+    }
+
+    /// The font's programs. They have not run before the first glyph is drawn or measured.
+    pub fn programs(&self) -> &FontPrograms {
+        self.programs.get_or_init(|| {
+            let outlines = self.font.outline_glyphs();
+            // The size limit comes first: recognizing a font adds up the bytes of these tables.
+            let key = (outlines.format() == Some(OutlineGlyphFormat::Glyf)).then(|| Key::new(&self.font, &self.location)).flatten();
+            FontPrograms(key.filter(|_| outlines.require_interpreter()).map(|key| INTERPRETERS.get(&key)))
+        })
+    }
+
+    /// The face these outlines belong to.
+    pub fn font(&self) -> &FontRef<'a> {
+        &self.font
+    }
+
+    /// The variation location the glyphs are drawn at.
+    pub fn location(&self) -> &Location {
+        &self.location
+    }
+
+    /// Draw `glyph` into `pen`, or return `None` when the face has no outline for it. On an error, commands already
+    /// sent remain in the pen.
+    ///
+    /// The stored points are drawn when the font's own programs fail or turn instructions off, and when the glyph has
+    /// more than 128 parts or more than 2,048 [program points](Self::program_points). An error in a glyph's program ends
+    /// that program and keeps the points it has already moved.
+    pub fn draw(&self, glyph: GlyphId, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
+        self.draw_if(glyph, |_| true, pen)
+    }
+
+    /// Draw `glyph` as [`Self::draw`] does and take its [program points](Self::program_points) from `left`. When fewer
+    /// are left, `left` becomes 0 and the stored points are drawn.
+    pub fn draw_within(&self, glyph: GlyphId, left: &Cell<usize>, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
+        let pay = |points| {
+            let after = left.get().checked_sub(points);
+            left.set(after.unwrap_or(0));
+            after.is_some()
+        };
+        self.draw_if(glyph, pay, pen)
+    }
+
+    /// Draw `glyph`, with its instructions if `run` allows its number of program points.
+    fn draw_if(&self, glyph: GlyphId, run: impl FnOnce(usize) -> bool, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
+        let outlines = self.font.outline_glyphs();
+        let outline = outlines.get(glyph)?;
+        let instance = self.interpreter(&outlines).filter(|_| self.count(glyph).is_some_and(run));
+        let settings =
+            instance.map_or_else(|| DrawSettings::unhinted(Size::unscaled(), &self.location), |instance| DrawSettings::hinted(instance, false));
+        Some(outline.draw(settings, pen).map(|_| ()))
+    }
+
+    fn interpreter(&self, outlines: &OutlineGlyphCollection<'a>) -> Option<&HintingInstance> {
+        self.programs().0.as_ref()?.get_or_init(|| start(&self.font, outlines, &self.location)).as_ref()
+    }
+
+    /// How long drawing `glyph` may take, for a caller that limits what a document may cost: the points that each of
+    /// the glyph's programs can reach, added up, with 16 more for each program. Every program may run a million
+    /// instructions, and one instruction can visit all the points. `None` when the glyph is drawn from its stored
+    /// points.
+    pub fn program_points(&self, glyph: GlyphId) -> Option<usize> {
+        self.interpreter(&self.font.outline_glyphs())?;
+        self.count(glyph)
+    }
+
+    /// The program points of `glyph`; `None` when it is over a limit.
+    fn count(&self, glyph: GlyphId) -> Option<usize> {
+        let mut walk = Walk {
+            loca: self.font.loca(None).ok()?,
+            glyf: self.font.glyf().ok()?,
+            each_program: PROGRAM_POINTS + usize::from(self.font.maxp().ok()?.max_twilight_points().unwrap_or_default()),
+            parts: 0,
+            program_points: 0,
+        };
+        walk.visit(glyph)?;
+        Some(walk.program_points)
+    }
+}
+
+/// Adds up the program points of a glyph.
+struct Walk<'a> {
+    loca: Loca<'a>,
+    glyf: Glyf<'a>,
+    /// What each program adds beside the points of its glyph.
+    each_program: usize,
+    parts: usize,
+    program_points: usize,
+}
+
+impl Walk<'_> {
+    /// The number of points of `glyph`, with its parts. `None` past a limit, which also ends a glyph that contains
+    /// itself.
+    fn visit(&mut self, glyph: GlyphId) -> Option<usize> {
+        self.parts += 1;
+        if self.parts > MAX_GLYPH_PARTS {
+            return None;
+        }
+        let (points, has_program) = match self.loca.get(glyph, &self.glyf).and_then(|glyph| glyph.into_glyph()) {
+            Some(Glyph::Simple(simple)) => (simple.num_points(), simple.instruction_length() != 0),
+            Some(Glyph::Composite(composite)) => {
+                let mut points = 0;
+                for (part, _) in composite.component_glyphs_and_flags() {
+                    points += self.visit(part.into())?;
+                }
+                (points, composite.instructions().is_some_and(|program| !program.is_empty()))
+            }
+            None => (0, false),
+        };
+        if has_program {
+            self.program_points += self.each_program + points;
+        }
+        (self.program_points <= MAX_PROGRAM_POINTS).then_some(points)
+    }
+}
+
+/// Glyphs in one outline, the composite ones included.
+const MAX_GLYPH_PARTS: usize = 128;
+/// The most program points of one outline.
+const MAX_PROGRAM_POINTS: usize = 2048;
+/// The points that the instructions of a program which visit no points count as.
+const PROGRAM_POINTS: usize = 16;
+/// The points a font may keep for its programs besides those of a glyph. One instruction can visit them all too.
+const MAX_TWILIGHT_POINTS: u16 = 256;
+/// Bytes of instruction tables in one font.
+const MAX_TABLE_BYTES: usize = 1 << 20;
+/// Fonts whose interpreter state is kept.
+const MAX_INTERPRETERS: usize = 16;
+
+/// Run the font program and the control value program of `font` at one pixel per font unit. `None` when they fail or
+/// turn instructions off.
+fn start(font: &FontRef<'_>, outlines: &OutlineGlyphCollection<'_>, location: &Location) -> Option<HintingInstance> {
+    let units_per_em = font.head().ok()?.units_per_em();
+    let twilight_points = font.maxp().ok()?.max_twilight_points().unwrap_or_default();
+    if units_per_em == 0 || twilight_points > MAX_TWILIGHT_POINTS {
+        return None;
+    }
+    // The engine and target skrifa's `require_interpreter` asks for.
+    let options = HintingOptions { engine: Engine::Interpreter, target: Target::Mono };
+    let instance = HintingInstance::new(outlines, Size::new(f32::from(units_per_em)), location, options).ok()?;
+    instance.is_enabled().then_some(instance)
+}
+
+/// What the interpreter state of a font is made from: the tables its programs read, and the variation location.
+struct Key<'a> {
+    tables: [&'a [u8]; 7],
+    coords: &'a [NormalizedCoord],
+}
+
+impl<'a> Key<'a> {
+    /// `None` when the tables are longer than [`MAX_TABLE_BYTES`].
+    fn new(font: &FontRef<'a>, location: &'a Location) -> Option<Self> {
+        let tables = [b"head", b"maxp", b"fpgm", b"prep", b"cvt ", b"cvar", b"gvar"].map(|tag| {
+            let bytes = font.table_data(Tag::new(tag)).map(|data| data.as_bytes()).unwrap_or_default();
+            // Of `gvar`, the programs depend on the axis count in its 20-byte header.
+            if tag == b"gvar" { bytes.get(..20).unwrap_or(bytes) } else { bytes }
+        });
+        (tables.iter().map(|table| table.len()).sum::<usize>() <= MAX_TABLE_BYTES).then(|| Self { tables, coords: location.coords() })
+    }
+}
+
+/// The interpreter state of one font, started by the first caller that draws with it.
+type Shared = Arc<OnceLock<Option<HintingInstance>>>;
+
+struct Entry {
+    tables: [Box<[u8]>; 7],
+    coords: Box<[NormalizedCoord]>,
+    shared: Shared,
+}
+
+/// The interpreter state of the fonts drawn last, the most recent one at the end.
+struct Interpreters(Mutex<Vec<Entry>>);
+
+static INTERPRETERS: Interpreters = Interpreters(Mutex::new(Vec::new()));
+
+impl Interpreters {
+    fn get(&self, key: &Key<'_>) -> Shared {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = entries.iter().position(|entry| *entry.coords == *key.coords && entry.tables.iter().zip(key.tables).all(|(a, b)| **a == *b));
+        let entry = match found {
+            Some(at) => entries.remove(at),
+            None => Entry { tables: key.tables.map(Box::from), coords: key.coords.into(), shared: Shared::default() },
+        };
+        let shared = Arc::clone(&entry.shared);
+        if entries.len() >= MAX_INTERPRETERS {
+            entries.remove(0);
+        }
+        entries.push(entry);
+        shared
+    }
+}

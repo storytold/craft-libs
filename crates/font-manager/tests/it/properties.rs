@@ -57,6 +57,8 @@ struct Face {
     /// A `wght` axis from 100 (the default) to 900 with a Regular instance at 400; at 900 the top of `x` rises by
     /// this much.
     x_rise: Option<i16>,
+    /// The TrueType instructions of `x` raise its top by this much.
+    x_instructed_rise: Option<i16>,
     /// The `cmap` holds only a Mac Roman table.
     mac_roman: bool,
 }
@@ -77,6 +79,7 @@ fn face(family: &'static str) -> Face {
         o_bulge: 0,
         o_shift: 0,
         x_rise: None,
+        x_instructed_rise: None,
         mac_roman: false,
     }
 }
@@ -134,7 +137,13 @@ fn font(f: &Face) -> Vec<u8> {
         } else {
             vec![rect(50, 0, 450, f.small_top)]
         };
-        glyphs.push(glyph(drawn));
+        let mut drawn = glyph(drawn);
+        if let (Glyph::Simple(x), 'x', Some(rise)) = (&mut drawn, small, f.x_instructed_rise) {
+            let [high, low] = (rise * 64).to_be_bytes();
+            // SVTCA[y], PUSHB[0] 2, SLOOP, PUSHB[1] 1 2 (the top corners), PUSHW[0] distance in 1/64 pixel, SHPIX.
+            x.instructions = vec![0x00, 0xB0, 2, 0x17, 0xB1, 1, 2, 0xB8, high, low, 0x38];
+        }
+        glyphs.push(drawn);
     }
     map.push(('0', GlyphId::new(glyphs.len() as u32)));
     glyphs.push(glyph(vec![rect(50, 0, 450, f.zero_top)]));
@@ -277,6 +286,16 @@ fn height_reads_the_stated_x_height_else_the_top_of_x() {
     ]);
     assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::Low))), ["Short"]);
     assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::High))), ["Stated", "Tall"]);
+}
+
+/// A face that needs its TrueType instructions to draw correctly is measured with them: the stored `x` of both faces
+/// is short, and the instructions make it tall.
+#[trial]
+fn a_face_that_needs_its_instructions_is_measured_with_them() {
+    let short = |family| Face { small_top: 400, x_instructed_rise: Some(160), ..face(family) };
+    let catalog = catalog_of(&[short("DFKai-SB"), short("Ordinary")]);
+    assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::High))), ["DFKai-SB"]);
+    assert_eq!(kept(&catalog, with(|p| p.height = Some(Grade::Low))), ["Ordinary"]);
 }
 
 /// A face whose only character table is Mac Roman passes the Latin filter and is measured by its letters.

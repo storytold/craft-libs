@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
+
+- A new crate draws glyph outlines in font units and runs the TrueType instructions of the fonts that skrifa lists as
+  needing them, such as DFKai-SB and MingLiU. These fonts store a character as strokes that the instructions move into
+  place, and without them the strokes are scattered. The outlines of other fonts and all advance widths are unchanged.
+- `craft-font-catalog`'s `FontOutline`, the Type 42 fonts of `craft-ps` and the outline measurements of
+  `craft-font-manager`'s Appearance filter use it. No call changes.
+- The time these instructions can take is limited, for one glyph and for one EPS file. A glyph over a limit is drawn
+  without them, as before.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast

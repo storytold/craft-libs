@@ -372,17 +372,8 @@ fn outline(ip: &mut Interp, font: &PDict, code: u8) -> Option<std::rc::Rc<crate:
         };
         std::rc::Rc::new(set.glyph(k, gid)?)
     } else if font.get_name(b"FontType").and_then(|o| o.num()) == Some(42.0) {
-        let data = match ip.sfnts.get(&fid) {
-            Some(d) => d.clone(),
-            None => {
-                let d = std::rc::Rc::new(crate::read::type42::sfnts(font)?);
-                if ip.sfnts.len() < 256 {
-                    ip.sfnts.insert(fid, d.clone());
-                }
-                d
-            }
-        };
-        std::rc::Rc::new(crate::read::type42::glyph(&data, crate::read::type42::glyph_index(font, &g))?)
+        let face = crate::read::type42::face_by_fid(ip, font, fid)?;
+        std::rc::Rc::new(crate::read::type42::glyph(ip, &face, crate::read::type42::glyph_index(font, &g))?)
     } else {
         let std = crate::read::encodings::standard();
         std::rc::Rc::new(crate::read::type1::glyph(font, &g, &std)?)

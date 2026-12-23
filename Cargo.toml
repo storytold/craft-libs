@@ -135,6 +135,7 @@ craft-font-cmap = { path = "crates/font-cmap" }
 craft-font-color = { path = "crates/font-color" }
 craft-font-features = { path = "crates/font-features" }
 craft-font-info = { path = "crates/font-info" }
+craft-font-instructions = { path = "crates/font-instructions" }
 craft-font-manager = { path = "crates/font-manager" }
 craft-font-marks = { path = "crates/font-marks" }
 craft-font-metrics = { path = "crates/font-metrics" }

@@ -1883,6 +1883,7 @@ dependencies = [
  "craft-font-color",
  "craft-font-features",
  "craft-font-info",
+ "craft-font-instructions",
  "craft-font-manager",
  "craft-font-marks",
  "craft-font-metrics",
@@ -2961,6 +2962,7 @@ name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
  "craft-font-cmap",
+ "craft-font-instructions",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "encoding_rs",
@@ -3019,6 +3021,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-font-instructions"
+version = "0.1.0"
+dependencies = [
+ "skrifa 0.47.0",
+ "write-fonts 0.54.1",
+]
+
+[[package]]
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
@@ -3027,6 +3037,7 @@ dependencies = [
  "craft-font-catalog",
  "craft-font-cmap",
  "craft-font-info",
+ "craft-font-instructions",
  "craft-font-manager",
  "craft-font-store",
  "craft-font-subset",
@@ -4428,6 +4439,7 @@ name = "craft-ps"
 version = "0.1.0"
 dependencies = [
  "craft-eps",
+ "craft-font-instructions",
  "craft-prepress",
  "craft-testkit",
  "flate2",
