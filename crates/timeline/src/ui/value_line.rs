@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase,
-    PressState, SelectionChange, Sense,
+    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressCancel,
+    PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Rgba, ensure_contrast, non_text_contrast_min, over};
@@ -1009,6 +1009,13 @@ impl<'a> ValueLine<'a> {
         let id = next_gesture_id(&cx.response.ctx);
         *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now });
         EditEvent::begin(id, Mixed::Same(rest), label, None)
+    }
+
+    /// Lets go of the edit drag the host's press slot holds and returns its cancel, for a host that takes no edits. A
+    /// select box reports no edit and stays.
+    pub(super) fn end_edit<C: Component>(cx: &mut Cx<'_, C>) -> Option<EditEvent<ValueLineEdit>> {
+        let drag = cx.press_slot::<LineDrag>().take_if(|drag| !matches!(drag.grab, Grab::Sweep { .. }))?;
+        Some(EditEvent::cancel(drag.id, PressCancel::Disabled.into(), Some(Mixed::Same(drag.rest))))
     }
 
     /// The drag this line holds, when `mine` says its grab is the pressed part's, through `phase`: the update of a
