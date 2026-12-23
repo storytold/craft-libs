@@ -109,6 +109,7 @@ struct Report {
     scrolls_at: Option<Pos2>,
     straighten_ended: bool,
     context: Option<(Pos2, Mods)>,
+    reveal: bool,
 }
 
 /// What a pass leaves for the next and for paint.
@@ -186,7 +187,8 @@ pub struct CropOverlay<'a> {
     /// frame as it was at the press instead of moving or shrinking it inside the bounds.
     #[prop(flag)]
     fills_uncovered: bool,
-    /// Nothing is painted and a press anywhere on the canvas draws a new frame.
+    /// Nothing is painted, a drag anywhere on the canvas draws a new frame and a click is reported as
+    /// [`CropOverlayOutput::reveal`].
     #[prop(flag)]
     hidden: bool,
     /// What a press outside the frame does: turns it, applies the crop, or draws a new frame.
@@ -631,6 +633,9 @@ pub struct CropOverlayOutput {
     /// Where a secondary press on the overlay was released and the modifiers held then, for the host's context menu.
     /// The overlay's parts take the secondary press, so the canvas behind never sees it.
     pub context: Option<(Pos2, Mods)>,
+    /// A primary click on the hidden overlay ([`CropOverlay::hidden`]): the host shows the frame again. The click
+    /// itself edits nothing.
+    pub reveal: bool,
 }
 
 impl Outcome for CropOverlayOutput {
@@ -695,9 +700,10 @@ impl Component for CropOverlay<'_> {
                 .pointer_only("the options bar's angle field sets the straightened angle");
         }
         if self.hidden {
-            // No frame to grab: the whole canvas is the default frame's inside, where a press draws a new frame.
+            // No frame to grab: the whole canvas is the default frame's inside, where a drag draws a new frame and a click
+            // brings the default one back.
             cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Rect(rect))
-                .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK)
                 .priority(HitPriority::BODY)
                 .cursor(self.draw_cursor(&space))
                 .pointer_only("the options bar's size fields set the frame while it is hidden");
@@ -842,6 +848,7 @@ impl Component for CropOverlay<'_> {
                     if click && grab == Grab::Outside && self.outside == CropOutside::Apply && start.button == PointerButton::Primary {
                         self.report.apply = Some(CropApply::Away);
                     }
+                    self.report.reveal |= click && self.hidden && grab == Grab::Part(BoxPart::Inside) && start.button == PointerButton::Primary;
                     if !click && let Some(drag) = live.drag.take() {
                         self.finish(cx, &space, drag);
                     }
@@ -930,8 +937,22 @@ impl Component for CropOverlay<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> CropOverlayOutput {
         let picked = cx.active_part().filter(|part| part.key == FRAME).and_then(|part| part.index).and_then(frame_part);
-        let Report { apply, discard, straightened, view, snapped, hovered, dragging, nudged, turning, sizing, scrolls_at, straighten_ended, context } =
-            self.report;
+        let Report {
+            apply,
+            discard,
+            straightened,
+            view,
+            snapped,
+            hovered,
+            dragging,
+            nudged,
+            turning,
+            sizing,
+            scrolls_at,
+            straighten_ended,
+            context,
+            reveal,
+        } = self.report;
         CropOverlayOutput {
             edit: cx.edit_response(),
             apply,
@@ -948,6 +969,7 @@ impl Component for CropOverlay<'_> {
             scrolls_at,
             straighten_ended,
             context,
+            reveal,
         }
     }
 }
