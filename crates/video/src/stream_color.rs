@@ -270,6 +270,7 @@ mod nal {
                 let _slice_type = r.read_ue().ok()?;
                 Some(Unit::Slice { pps_id: r.read_ue().ok()? })
             }
+            nal_type::SLICE_DPA | nal_type::SLICE_DPB | nal_type::SLICE_DPC => None,
             _ => Some(Unit::Other),
         }
     }

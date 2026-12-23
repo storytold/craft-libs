@@ -184,6 +184,7 @@ fn an_earlier_sample_counts_as_far_as_the_decoder_takes_it() {
         // a set's header and one byte more, which holds a PPS's ids
         let start = |set: &[u8]| set[..if codec == CodecId::Hevc { 3 } else { 2 }].to_vec();
         let invalid = vec![0x80, 1];
+        let other = if codec == CodecId::Hevc { start(&pq.sets[0]) } else { vec![0x42, 0x80] };
         let track = params(codec, &hlg.bare_record);
         for (case, units, cut_short, refused, stated) in [
             ("a new SPS", vec![sps.clone()], false, false, PQ_FULL),
@@ -192,7 +193,7 @@ fn an_earlier_sample_counts_as_far_as_the_decoder_takes_it() {
             ("a new SPS, then a unit that is cut short", vec![sps.clone()], true, true, HLG),
             ("a new SPS after a damaged one", vec![start(sps), sps.clone()], false, true, HLG),
             ("a new SPS after a damaged PPS", vec![start(pps), sps.clone()], false, true, HLG),
-            ("a new SPS after the first set, damaged", vec![start(&pq.sets[0]), sps.clone()], false, true, HLG),
+            ("a new SPS after a data partition, or in HEVC a damaged VPS", vec![other.clone(), sps.clone()], false, true, HLG),
             ("a new SPS after an invalid header", vec![invalid.clone(), sps.clone()], false, true, HLG),
         ] {
             let mut sample = prefixed(&units, 2);
