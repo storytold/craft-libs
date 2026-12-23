@@ -583,6 +583,9 @@ fn show_in_popup(
     entry.exiting = layer.exiting;
     entry.cover = cover;
     entry.scoped = scope.is_some();
+    // A command or a modal in the popup's own window asks this entry whether the popup closes.
+    entry.closes_on_commands = overlay.dismiss.commands;
+    entry.closes_under_modal = overlay.dismiss.modal;
     entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(&ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(&ctx, layer, shown.rect, Rect::NOTHING, scope, memory) };
