@@ -763,3 +763,63 @@ fn escape_in_the_search_field_closes_the_popover_and_the_next_opening_has_no_sea
     assert_eq!(host.borrow().1.filter, "", "and the search is empty for the next opening");
     assert_eq!(host.borrow().0, Some(100), "the value stays");
 }
+
+/// The unmatched row is listed and checked while the value is no preset of the source, a key of no row included, in
+/// the list of names and in the grid of pictures; a value that is a preset lists no such row.
+#[trial]
+fn the_unmatched_row_is_checked_for_a_key_of_no_row_in_both_views() {
+    for with_pictures in [false, true] {
+        let rows = PresetSource::new(
+            with_pictures,
+            PresetFns::new(|with_pictures: &bool, _| {
+                let rows = [PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)];
+                rows.into_iter().map(|row| if *with_pictures { pictured(row) } else { row }).collect()
+            }),
+        );
+        let value = Rc::new(Cell::new(Some(999u32)));
+        let held = Rc::clone(&value);
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut picked = held.get();
+            let _ = PresetPicker::new("Swatch", Bind::bound(&mut picked), &rows, Bind::bound(&mut state)).unmatched_row("Custom swatch").show(ui);
+            held.set(picked);
+        });
+        fixture.room(Vec2::new(1200.0, 800.0)).settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+
+        fixture.click(&field).settle();
+        let row = fixture.by_label("Custom swatch").expect("a key of no row lists the unmatched row");
+        assert_eq!(fixture.tree().selected_of(row.node), Some(true), "the unmatched row is the checked one (pictures: {with_pictures})");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+        value.set(Some(TEAL));
+        fixture.settle();
+        fixture.click(&field).settle();
+        assert!(fixture.by_label("Teal").is_some(), "the popover is open");
+        assert!(fixture.by_label("Custom swatch").is_none(), "a value that is a preset lists no unmatched row (pictures: {with_pictures})");
+    }
+}
+
+/// A search that matches no preset says so, instead of listing the unmatched row alone; a search that matches keeps
+/// the row.
+#[trial]
+fn a_search_that_matches_nothing_says_so_while_the_unmatched_row_is_listed() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)]));
+    let mut state = PresetState::<u32>::new();
+    let mut value: Option<u32> = None;
+    let mut fixture = Fixture::new(move |ui| {
+        let picker = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).toolbar(true);
+        let _ = picker.unmatched_row("Custom swatch").show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field).settle();
+
+    fixture.type_text("Tea").settle();
+    assert!(fixture.by_label("Coral").is_none() && fixture.by_label("Teal").is_some(), "the search filters the presets");
+    assert!(fixture.by_label("Custom swatch").is_some(), "a search that matches keeps the unmatched row");
+    fixture.type_text("zzz").settle();
+    assert!(fixture.by_label("Teal").is_none(), "the search matches no preset");
+    assert!(fixture.by_label("No presets match").is_some(), "the list says that nothing matches");
+    assert!(fixture.by_label("Custom swatch").is_none(), "and does not list the unmatched row alone");
+}

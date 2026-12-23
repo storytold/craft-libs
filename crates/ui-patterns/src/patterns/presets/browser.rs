@@ -396,7 +396,8 @@ impl<'a, K> BrowserBand<'a, K> {
 ///   menu was asked for, which the browser keeps until the menu closes, else on the selection's lead (none with
 ///   `row_menu_needs_row`).
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
-///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
+///   click or Enter reports `PresetEvent::Action`. They are never dragged or renamed and are no part of the host's
+///   selection; a picker's row for a value that is no preset shows as the chosen row while that selection is empty.
 ///
 /// ```ignore
 /// let out = PresetBrowser::new("Swatches", Bind::bound(&mut state), &source).selection(Bind::given(Selection::single(chosen.clone()))).toolbar(true).show(ui);
@@ -533,6 +534,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop]
     drop_zone: Option<DropZone>,
     actions: Vec<Label>,
+    /// The action row at this index shows as the chosen row while the host's selection is empty.
+    checked_action: Option<usize>,
     /// Paints the tip that shows on hover over a tile or row.
     #[prop(boxed = "Fn(&mut Ui, &K) + 'a")]
     tip: Option<TipFn<'a, K>>,
@@ -644,6 +647,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             reorder: None,
             drop_zone: None,
             actions: Vec::new(),
+            checked_action: None,
             tip: None,
             after: None,
             drops: Vec::new(),
@@ -701,6 +705,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// Makes Escape in the search field go on to the enclosing scope, with the text kept, in place of clearing the field.
     pub(super) fn search_passes_escape(mut self) -> Self {
         self.search_passes_escape = true;
+        self
+    }
+
+    /// Shows the action row at `at` of [`actions`](Self::actions) as the chosen row while the host's selection is
+    /// empty: a picker's row for a value that is no preset.
+    pub(super) fn checked_action(mut self, at: Option<usize>) -> Self {
+        self.checked_action = at;
         self
     }
 
@@ -926,6 +937,8 @@ struct Pass<K> {
 enum Seen<K> {
     Selection(SelectionChange<K>),
     Select(K),
+    /// A click on a row that the selection already held alone.
+    Picked(K),
     Dropped(DropAt<K>, DropOperation, DropPayload),
     Activate(K),
     Open(OpenChange<K>),
@@ -949,8 +962,8 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
                 out.push(Seen::Selection(change));
                 out.extend(picked.map(Seen::Select));
             }
-            // A click on the sole selected preset picks it again, as `Select` says.
-            CollectionEvent::Picked { key, .. } => out.push(Seen::Select(key)),
+            // A click on the sole selected row: a pick again for a preset, the action for the checked action row.
+            CollectionEvent::Picked { key, .. } => out.push(Seen::Picked(key)),
             CollectionEvent::Activate(key) => out.push(Seen::Activate(key)),
             CollectionEvent::Open(change) => out.push(Seen::Open(change)),
             CollectionEvent::ContextMenu(request) => out.push(Seen::Menu(request.key)),
@@ -1063,6 +1076,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             reorder,
             drop_zone,
             actions,
+            checked_action,
             tip: tip_painter,
             drops,
             payloads,
@@ -1227,6 +1241,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 reorder,
                 drop_zone,
                 actions: &actions,
+                checked_action,
                 row_menu,
                 allow_empty_inline_rename,
                 delete_keys,
@@ -1409,6 +1424,8 @@ struct ListProps<'p, 'a, K: 'static> {
     reorder: Option<PresetReorder>,
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
+    /// The action row shown as chosen while `selection` is empty.
+    checked_action: Option<usize>,
     row_menu: PresetRowMenu,
     allow_empty_inline_rename: bool,
     delete_keys: bool,
@@ -1515,14 +1532,21 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let query = props.query.clone();
     let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
     let shown = shown_rows(rows, &open_flags, matcher.as_ref(), props.group_search);
+    // A search that matches no preset leaves out a checked action row that is the only action, so the browser says
+    // that nothing matches instead of listing that row alone.
+    let actions =
+        if shown.is_empty() && !query.is_empty() && actions.len() == 1 && props.checked_action == Some(0) { &actions[..0] } else { actions };
     let counted = |at: usize| rows[at].count.map(|n| words.group_count.text(n as u64, &env.format().integer(n as u64)));
     let ruled_heads = group_heads == GroupHeads::Rule;
     let select_groups = props.select_groups && !ruled_heads && !names && select != SelectMode::None;
-    let shown_selection = Selection::new(
-        held.items.iter().cloned().map(BrowserKey::of).collect(),
-        held.lead.clone().map(BrowserKey::of),
-        held.anchor.clone().map(BrowserKey::of),
-    );
+    let shown_selection = match props.checked_action.filter(|at| held.items.is_empty() && *at < actions.len()) {
+        Some(at) => Selection::single(BrowserKey::Action(at)),
+        None => Selection::new(
+            held.items.iter().cloned().map(BrowserKey::of).collect(),
+            held.lead.clone().map(BrowserKey::of),
+            held.anchor.clone().map(BrowserKey::of),
+        ),
+    };
     let payload_drag = reorder.is_some() || drop_zone.is_some() || !drops.is_empty() || !payloads.is_empty() || drags;
     let stamp = query_stamp(&query);
 
@@ -1901,7 +1925,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         events.push(PresetEvent::Selection(change));
                     }
                 }
-                Seen::Select(key @ BrowserKey::Preset(_)) => {
+                Seen::Select(key @ BrowserKey::Preset(_)) | Seen::Picked(key @ BrowserKey::Preset(_)) => {
                     if let Some(key) = key.app::<K>()
                         && !secondary
                         && !mods.shift
@@ -1921,6 +1945,13 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         action(&mut events, at);
                     }
                 }
+                // The checked action row is in the shown selection, so a click on it arrives as a pick again, when
+                // the press ends.
+                Seen::Picked(BrowserKey::Action(at)) => {
+                    if list {
+                        action(&mut events, at);
+                    }
+                }
                 Seen::Activate(key @ BrowserKey::Preset(_)) => {
                     let Some(key) = key.app::<K>() else { continue };
                     match row_of(&key) {
@@ -1934,7 +1965,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         action(&mut events, at);
                     }
                 }
-                Seen::Select(BrowserKey::Separator) | Seen::Activate(BrowserKey::Separator) => {}
+                Seen::Select(BrowserKey::Separator) | Seen::Picked(BrowserKey::Separator) | Seen::Activate(BrowserKey::Separator) => {}
                 Seen::Open(change) => {
                     if !ruled_heads && let Some(key) = change.key.app::<K>() {
                         events.push(PresetEvent::Open(OpenChange { key, open: change.open, all: change.all }));

@@ -636,12 +636,24 @@ pub struct WebPreset {
     pub options: SaveForWebOptions,
     /// A built-in preset is not renamed or deleted.
     pub built_in: bool,
+    /// Switching the Format list from one of these formats to the preset's own format applies the preset, as picking
+    /// it does. When several presets name the same switch, the first of the host's list applies.
+    pub switched_from: Vec<WebFormat>,
 }
 
 impl WebPreset {
     /// A preset named `name`.
     pub fn new(name: impl Into<String>, options: SaveForWebOptions) -> Self {
-        WebPreset { name: name.into(), options, built_in: false }
+        WebPreset { name: name.into(), options, built_in: false, switched_from: Vec::new() }
+    }
+
+    /// Switching the Format list from one of `formats` to the preset's own format applies the preset; a switch from
+    /// any other format changes only the format. When several presets name the same switch, the first of the host's
+    /// list applies.
+    #[must_use]
+    pub fn switched_from(mut self, formats: impl IntoIterator<Item = WebFormat>) -> Self {
+        self.switched_from = formats.into_iter().collect();
+        self
     }
 
     /// Whether the preset is what `current` shows apart from what belongs to the document: the size and its link, the
