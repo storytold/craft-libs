@@ -135,6 +135,29 @@ fn a_plain_field_keeps_its_grid_steps() {
     assert_eq!(after_key(plain, 51.0, Key::PageUp, Modifiers::NONE), Some(60.0), "51, Page Up");
 }
 
+/// A field and its label can scrub vertically while the popup slider's handle still scrubs horizontally.
+#[trial]
+fn the_cursor_follows_the_hovered_scrub_source() {
+    let mut fixture = Fixture::new(|ui| {
+        Field::new("Amount").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            NumberField::new("Amount", Bind::given(Some(50.0)))
+                .range(0.0..=100.0)
+                .scrub_axis(craft_behavior::Axis::Y)
+                .scrub_by_label()
+                .popup_slider(0.0..=100.0)
+                .show(ui);
+        });
+    });
+    fixture.settle();
+    let body = fixture.by_label("Amount").expect("the field").center();
+    let label = fixture.texts().iter().find(|text| text.text == "Amount").expect("the scrub caption").rect.center();
+    let chevron = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the slider chevron").center();
+    for (at, expected) in [(body, CursorIcon::ResizeVertical), (chevron, CursorIcon::ResizeHorizontal), (label, CursorIcon::ResizeVertical)] {
+        fixture.frame(vec![moved(at)]).settle();
+        assert_eq!(fixture.cursor_icon(), expected, "hover at {at:?}");
+    }
+}
+
 /// storytold/photocraft#16814: with `label_scrub_only` the pointer over the field's body is the text cursor and a drag
 /// on it leaves the value and puts the field in edit; a drag on the label still scrubs, a point a step. A plain field
 /// scrubs from its body under the resize cursor.

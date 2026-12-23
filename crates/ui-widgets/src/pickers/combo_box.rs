@@ -302,14 +302,16 @@ impl Component for ComboBox<'_> {
         let options = self.options;
         let query = cx.memory::<Typing>().draft.clone().unwrap_or_default();
         let labels: Vec<Label> = options.iter().map(|option| cx.env.resolve(option.label())).collect();
+        let shortcuts = super::rows::shortcuts(options, |text| cx.env.resolve(text));
         let current = cx.value().and_then(|text| options.iter().position(|option| option.value() == Some(text)));
         let name = cx.label();
         let decorate = self.decorate.as_ref();
-        let rows = EntryRows::new(options, &labels, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
+        let rows = EntryRows::new(options, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
         let mut over_rows = false;
         let mut under_pointer: Option<usize> = None;
         let list = cx.id.with("options");
-        let events = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
+        let overlay = cx.env.get::<super::PickListWidth>().apply(Overlay::dropdown().list(list));
+        let events = ui.show(popup, overlay, |ui, _| {
             let selection = current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
             let shown = List::<usize>::options(name.clone())
                 .id(list)

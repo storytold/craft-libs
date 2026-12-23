@@ -1,6 +1,6 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::layout_of;
+use super::route::{layout_of, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
 use crate::runtime::egui::alt_code::DigitOwner;
@@ -28,6 +28,8 @@ struct Strip<'a> {
     records: bool,
     /// The focused stop reads what is typed (`FocusedRecord::typed`).
     typed: bool,
+    /// The focused stop's key use, if a stop has the focus.
+    stop_keys: Option<KeyUse>,
     /// A press or a drag session is open: an Escape cancels it whatever the modifiers.
     press_captured: bool,
     claims: &'a Claims,
@@ -508,13 +510,16 @@ impl Strip<'_> {
 
     /// Whether a press of `key` with `input` shows the focus ring of the stop that has the focus. The app's commands and
     /// Escape act elsewhere and leave it as it is: a Cmd or Ctrl chord, and a key an enabled command is bound to
-    /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them.
-    /// A chord read by a shortcut recorder shows the ring.
+    /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them,
+    /// except an arrow with modifiers the stop leaves to the shortcuts (`route::undeclared_arrow`), which counts as any
+    /// other key. A chord read by a shortcut recorder shows the ring.
     fn shows_ring(&self, key: Key, input: &KeyInput) -> bool {
-        let stop_key = matches!(
-            key,
-            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter | Key::Space
-        );
+        let undeclared = self.stop_keys.is_some_and(|keys| undeclared_arrow(&keys, key, input.mods));
+        let stop_key = !undeclared
+            && matches!(
+                key,
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter | Key::Space
+            );
         match self.use_of(key, input) {
             PressUse::Escape => false,
             PressUse::Press if !stop_key && !self.records => {
@@ -792,16 +797,16 @@ fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
 /// nothing is focused, the canvas is, or a press focused a component other than a text field, as clicking a panel's row
 /// and pressing Tab hides the panels in Photoshop; read-only text a press focused to select from (a stop only a press
 /// reaches, a label's selection part) is no text field. Tab moves focus from a text field however it got the focus (Tab
-/// commits a typed value and goes to the next field) and from a component the keyboard or a request focused. Elsewhere
-/// it is on only when the canvas is focused. A component that keeps Tab never reaches this function: the press is its
-/// own.
+/// commits a typed value and goes to the next field), from a component that declares it (`KeyUse::tab_moves_on`) and from
+/// one the keyboard or a request focused. Elsewhere it is on only when the canvas is focused. A component that keeps Tab
+/// never reaches this function: the press is its own.
 fn tab_toggles_chrome(enabled: bool, canvas: bool, layer: overlay::LayerKeys, focused: Option<&focus::Stop>, pressed: bool) -> bool {
     let closed = matches!(layer, overlay::LayerKeys::Blocked | overlay::LayerKeys::Class(OwnerClass::Dialog));
     if !enabled || closed {
         return false;
     }
     let on_canvas = focused.is_some_and(|stop| stop.keys.chrome_key);
-    let pressed_control = pressed && focused.is_some_and(|stop| stop.keys.owner != OwnerClass::Text || stop.press_only);
+    let pressed_control = pressed && focused.is_some_and(|stop| !stop.keys.tab_moves_on && (stop.keys.owner != OwnerClass::Text || stop.press_only));
     if canvas { focused.is_none() || on_canvas || pressed_control } else { on_canvas }
 }
 
@@ -977,11 +982,12 @@ pub(crate) fn input_hook(
         let strip = Strip {
             os,
             layout: &stage.layout,
-            keeps_tab: keys.is_some_and(|keys| keys.keep == focus::KeepKeys::Tab),
+            keeps_tab: keys.is_some_and(|keys| keys.keep.keeps_tab()),
             shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
             typed: record.typed,
+            stop_keys: keys,
             press_captured,
             claims: &claims,
             edits: &edits,
@@ -1408,12 +1414,9 @@ pub(crate) fn pressed_in(ctx: &Context, viewport: ViewportId) -> Vec<(Key, Optio
     with(ctx, viewport, |stage| stage.pressed.clone())
 }
 
-/// The key state, as the tracked input `Keys` compares it: the keys down, whether a key arrived, whether a paste with no
-/// text arrived and Caps Lock.
-pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool, bool) {
-    let (down, keyed, textless_paste) =
-        current(ctx, |stage| (stage.down.iter().map(|(key, _)| *key).collect::<Vec<Key>>(), stage.keyed, stage.textless_paste));
-    (down, keyed, textless_paste, crate::runtime::lock_keys::caps_on(ctx))
+/// The key state the tracked input `Keys` compares: keys down, a key arrival and a textless paste.
+pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool) {
+    current(ctx, |stage| (stage.down.iter().map(|(key, _)| *key).collect(), stage.keyed, stage.textless_paste))
 }
 
 /// Counts an input of `viewport` whose `events` hold one sent to the focus: a key, text, IME, clipboard or AccessKit
@@ -1474,6 +1477,7 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
     let (mut nav, tabs) = current(ctx, |stage| {
         let mut nav = std::mem::take(&mut stage.batch.nav);
         nav.panes.append(&mut stage.fired_panes);
+        nav.windows.append(&mut stage.fired_windows);
         (nav, std::mem::take(&mut stage.batch.tabs))
     });
     if tabs.is_empty() {
@@ -1508,6 +1512,13 @@ pub(crate) fn queue_nav(ctx: &Context, viewport: ViewportId, command: NavCommand
         NavCommand::PreviousPane => stage.fired_panes.push(false),
         NavCommand::FocusMenuBar => stage.fired_menu = true,
     });
+    crate::runtime::egui::repaint::request_of(ctx, viewport);
+}
+
+/// Queues a move of the window cycle in `viewport`'s next pass: to the next (or, not `forward`, the previous) window or
+/// pane, a window a pane holds behind its shown one included (`focus::pane_windows`).
+pub(crate) fn queue_window_cycle(ctx: &Context, viewport: ViewportId, forward: bool) {
+    with(ctx, viewport, |stage| stage.fired_windows.push(forward));
     crate::runtime::egui::repaint::request_of(ctx, viewport);
 }
 

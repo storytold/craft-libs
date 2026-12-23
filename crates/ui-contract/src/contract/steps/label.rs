@@ -7,7 +7,7 @@ use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer_hold::hold_pointer;
-use craft_behavior::{CancelReason, Cursor, CursorPriority, DragSegments, Gesture, GesturePhase, ValueDrag};
+use craft_behavior::{Axis, CancelReason, Cursor, CursorIcon, CursorPriority, DragSegments, Gesture, GesturePhase, ValueDrag};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
 /// is the component's own and is never gated.
@@ -272,11 +272,13 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         scope::register_scrub(&core.ctx);
     }
     let label = by_label.then(|| side_label(core)).flatten();
-    // A scrub's source shows the horizontal resize cursor under the pointer.
-    let part_hovered = scrub.parts.iter().any(|(part, _)| core.results.get(&(part.key, part.index)).is_some_and(|result| result.hovered));
+    // Match press_of: a part can scrub along a different axis from the field and its label.
+    let part_drag = scrub.parts.iter().find_map(|(part, drag)| core.results.get(&(part.key, part.index))?.hovered.then_some(drag));
     let field_hovered = scrub.on_field && field_on && !core.text_takes_pointer && core.response.hovered();
-    if part_hovered || field_hovered || label.is_some_and(|(_, hovered)| hovered) {
-        crate::runtime::cursor::request(&core.ctx, Cursor::System(craft_behavior::CursorIcon::ResizeHorizontal), CursorPriority::Part);
+    let label_hovered = label.is_some_and(|(_, hovered)| hovered);
+    if let Some(drag) = part_drag.or((field_hovered || label_hovered).then_some(scrub.drag)) {
+        let icon = if drag.travel_axis() == Axis::Y { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal };
+        crate::runtime::cursor::request(&core.ctx, Cursor::System(icon), CursorPriority::Part);
     }
     let press = v.scrub_press();
     let core = v.core();

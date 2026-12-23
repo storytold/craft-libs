@@ -94,6 +94,60 @@ fn focus_list(frames: &mut Frames, seen: &Seen, show: &mut impl FnMut(&mut Ui)) 
     frames.idle(2, &mut *show);
 }
 
+/// A host testing the exposed row can hand off a press on the bar without guessing
+/// whether the content overflowed or how wide the theme draws the bar.
+#[trial]
+fn a_shown_row_excludes_the_docked_bar_only_while_it_scrolls() {
+    for count in [6, ROWS] {
+        let mut frames = Frames::new();
+        let words = Count(count);
+        let area = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = List::new(SelectMode::None).docked();
+                let out = list.show_items(ui, &words, &mut |_, _| Row::new());
+                area.set(out.shown.first().map(|row| (row.rect, row.visible_rect)));
+            });
+        };
+        frames.idle(3, &mut show);
+        let (row, visible) = area.get().expect("a visible row");
+        assert!(visible.contains(row.center()));
+        assert_eq!(visible.right() < row.right(), count == ROWS);
+    }
+}
+
+/// The end of each row remains clickable until the list actually needs its vertical scroll bar.
+#[trial]
+fn the_end_of_a_row_picks_it_only_while_the_scroll_bar_is_absent() {
+    for count in [6, ROWS] {
+        let words = Count(count);
+        let seen = Seen::default();
+        let selection = RefCell::new(Selection::<usize>::single(0));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let mut held = selection.borrow().clone();
+                let list = List::new(SelectMode::Single).id_salt("list").selection(Bind::bound(&mut held));
+                seen.take(list.show_items(ui, &words, &mut |_, _| Row::new()));
+                *selection.borrow_mut() = held;
+            });
+        };
+        frames.idle(3, &mut show);
+        let first = seen.range().start;
+        let view = seen.rect.get();
+        // On the long list this is on the scroll bar track below the thumb.
+        let at = view.right_top() + Vec2::new(-3.0, ROW_H * 4.5);
+        pointer::click(&mut frames, at, &mut show);
+        frames.idle(3, &mut show);
+        if count == ROWS {
+            assert!(seen.range().start > first, "the visible track pages the list");
+            assert_eq!(selection.borrow().items, vec![0], "paging leaves the selection alone");
+        } else {
+            assert_eq!(selection.borrow().items, vec![4], "the click reaches the row under the pointer");
+        }
+    }
+}
+
 /// A list inside a scrolling panel takes the wheel while it can scroll and hands a gesture that starts at its end to the
 /// panel.
 #[trial]
@@ -389,6 +443,31 @@ fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {
     press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
     assert_eq!((selection.borrow().items.clone(), last(&seen)), (vec![2], 2), "a plain arrow replaces the range");
     assert!(seen.selections().len() >= 3);
+}
+
+/// A list whose arrows move a cursor of its own (`ItemKeys::Cursor`) gets each arrow, with a modifier too, as a move
+/// in its `update` and moves no lead with it; End and Home still move the lead.
+#[trial]
+fn a_list_whose_arrows_move_its_own_cursor_takes_them_and_keeps_its_lead() {
+    use craft_behavior::NavMove;
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let moves = RefCell::new(Vec::<NavMove>::new());
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+    let mut show = |ui: &mut Ui| show_words(ui, List::new(SelectMode::Single).cursor(&moves), &words, &seen);
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::End, Modifiers::NONE, &mut show);
+    let end = *seen.leads().last().expect("End moves the lead");
+    let before = seen.leads().len();
+    for (key, mods) in [(Key::ArrowUp, Modifiers::NONE), (Key::ArrowUp, Modifiers::COMMAND), (Key::ArrowDown, Modifiers::SHIFT)] {
+        press(&mut frames, key, mods, &mut show);
+    }
+    assert_eq!(seen.leads().len(), before, "the arrows move no lead: {:?}", seen.leads());
+    assert_eq!(moves.borrow().as_slice(), &[NavMove::Up, NavMove::Up, NavMove::Down], "each arrow reaches the list's update once");
+    press(&mut frames, Key::Home, Modifiers::NONE, &mut show);
+    assert!(seen.leads().last().is_some_and(|lead| *lead < end), "Home still moves the lead: {:?}", seen.leads());
 }
 
 /// Where the arrows move the lead only, an arrow leaves the selection and Enter selects the lead and activates it.
