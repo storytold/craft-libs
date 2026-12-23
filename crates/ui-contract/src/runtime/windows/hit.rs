@@ -1,13 +1,14 @@
 //! Window hit testing: resize edges, caption regions, the hit sink the OS asks, and exclusive parts.
 
-use super::Record;
 #[cfg(doc)]
 use super::WindowHost;
+use super::{Record, WindowLevel};
 use crate::runtime::egui::input::RawInput;
 use crate::runtime::egui::{pass, scale, widgets};
 use crate::runtime::frame::{PassStep, PerViewport, Stamped, Stored};
-use crate::runtime::pointer;
+use crate::runtime::{overlay, pointer};
 use craft_behavior::PartRef;
+use craft_host::target::WindowKind;
 use craft_window::Button;
 use craft_window::native::{CaptionEvent, Edge, Hits, Zone};
 use egui::{Context, Id, Pos2, Rect, ViewportId};
@@ -342,15 +343,21 @@ fn covers_of(ctx: &Context, viewport: ViewportId, owner: Id, part: PartRef, band
 
 /// Keeps the regions of the running pass's exclusive parts for [`WindowHost::caption_regions`] and gives them to
 /// the viewport's hit-test sink. A double click the window procedure reported for the pass ([`band_double_at`]) ends
-/// with it.
+/// with it. The sink of a palette that a modal in another window blocks gets none, so the system neither moves nor
+/// resizes that palette.
 pub(super) fn publish_regions(ctx: &Context, viewport: ViewportId) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.band_double = None);
     let parts = with_exclusive(ctx, viewport, |exclusive| exclusive.current.clone());
     let regions = regions_of(ctx, viewport, &parts);
     with_exclusive(ctx, viewport, |exclusive| exclusive.done = regions.clone());
-    if let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) {
+    let (sink, palette) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let palette = record.level == Some(WindowLevel::Palette) && record.kind != Some(WindowKind::Document);
+        (record.sink.clone(), palette)
+    });
+    if let Some(sink) = sink {
         let pixels_per_point = scale::pixels_per_point(ctx);
-        sink.publish(regions.map(|regions| Published { regions, pixels_per_point }));
+        let blocked = palette && overlay::modal_elsewhere(ctx, viewport);
+        sink.publish(regions.filter(|_| !blocked).map(|regions| Published { regions, pixels_per_point }));
         sink.set_background(ctx.global_style().visuals.panel_fill);
     }
 }

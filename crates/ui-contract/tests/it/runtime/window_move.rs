@@ -4,7 +4,7 @@
 //! move band is reported once.
 
 use craft_behavior::{Cursor, CursorIcon};
-use craft_host::target::{Backend, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
+use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
 use craft_ui::contract::overlay::Resize;
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, Overlay, Props as _, Role, Show as _,
@@ -12,7 +12,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::focus::FocusPolicy;
-use craft_ui::runtime::windows::WindowSpec;
+use craft_ui::runtime::windows::{WindowHit, WindowHost, WindowSpec};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::allocate;
 use craft_ui::testing::pointer::{moved, press, release};
@@ -125,6 +125,38 @@ fn root_drag(chrome: WindowChrome, at: Pos2, by: Vec2) -> (Vec<ViewportCommand>,
         rig.frame(&windows, vec![], vec![]);
     }
     (drag(at, by, |events| rig.frame(&windows, events, vec![])), rig)
+}
+
+/// While a dialog in the main window blocks a palette window, the system finds no drag area in the palette, so it does
+/// not move it. A document window keeps its drag area.
+#[trial]
+fn the_system_moves_no_palette_that_a_dialog_blocks() {
+    for (spec, palette) in [(WindowSpec::tool(), true), (WindowSpec::document(), false)] {
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let rig = Rig::new(Mount::viewport_with(Overlay::floating().movable(true), spec.chrome(WindowChrome::Integrated)));
+        let dialog = Rig::new(Mount::Layer(Overlay::modal()));
+        let frame = |open: bool| {
+            windows.frame(vec![], vec![], |ui| {
+                rig.show(ui);
+                if open {
+                    ui.push_id("dialog", |ui| dialog.show(ui));
+                }
+            })
+        };
+        let out = frame(false);
+        let Some((window, _)) = out.builders.iter().find(|(id, _)| *id != egui::ViewportId::ROOT) else { panic!("the window opens") };
+        let sink = WindowHost::of(&windows.ctx).install_hit_sink(*window);
+        let at_the_band = |open: bool| {
+            for _ in 0..4 {
+                frame(open);
+            }
+            sink.answer(rig.header.get().center())
+        };
+        assert_eq!(at_the_band(false), Some(WindowHit::Move), "palette {palette}: the system moves the window by its band");
+        assert_eq!(at_the_band(true).is_none(), palette, "palette {palette}: the band under the dialog");
+        assert_eq!(at_the_band(false), Some(WindowHit::Move), "palette {palette}: the band works again without the dialog");
+    }
 }
 
 /// A grip pulled out of the window resizes it: winit reports the pointer leaving the window (`PointerGone`) while the
