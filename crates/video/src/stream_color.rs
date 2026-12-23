@@ -40,22 +40,22 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
     }
 }
 
-/// The colour of the picture in the last sample of `run`, from the parameter set it decodes with.
-/// That one can be in the sample, in the samples before it or in the configuration of the track
-/// `params` describes: a decoder keeps parameter sets by id, each in place of the one before it, and
-/// a slice names its own. An AV1 frame has the last sequence header before it, also where a later sample
-/// shows it again (`show_existing_frame`). So `run` is the picture's sample alone where decoding can
-/// start at it, or else the samples from where decoding starts.
+/// The colour of the picture in the last sample of `run` (the first one there, if it holds several), from
+/// the parameter set it decodes with. That one can be in the sample, in the samples before it or in the
+/// configuration of the track `params` describes: a decoder keeps parameter sets by id, each in place of
+/// the one before it, and a slice names its own. An AV1 frame has the last sequence header before it, also
+/// where a later sample shows it again (`show_existing_frame`). So `run` is the picture's sample alone
+/// where decoding can start at it, or else the samples from where decoding starts.
 ///
 /// Samples are as [`TrackDecoder::decode`](crate::TrackDecoder::decode) takes them:
 /// length-prefixed NAL units when the configuration is an `avcC` or `hvcC` record, else Annex B.
 ///
 /// For a stream that follows its standard, this is the colour of the decoded picture. In a damaged one
-/// it follows the decoder through parameter sets and framing, but not through slices or frames that the
-/// decoder refuses. So a sample before the picture's counts not at all when the framing of its NAL units
-/// is broken, and else up to a parameter set that is refused. The picture's own sample counts up to where
-/// it is cut short, and when that is before the picture, the last SPS or sequence header is the best
-/// guess.
+/// it follows the decoder through parameter sets and framing, but not through slices or frames, of which
+/// it reads no more than the start of the header. So a sample before the picture's counts not at all when
+/// the framing of its NAL units is broken, and else up to a parameter set that is refused; a slice or
+/// frame that is refused goes unnoticed. The picture's own sample counts up to where it is cut short, and
+/// when that is before the picture, the last SPS or sequence header is the best guess.
 ///
 /// `None` when the picture leads to no parameter set, when the decoder refuses the configuration, and
 /// for the codecs [`from_configuration`] does not read. `None` also when the picture is an AV1 frame
@@ -181,7 +181,9 @@ mod obu {
         /// The last sequence header.
         header: Option<SequenceHeader>,
         slots: Slots,
-        /// Whether a frame header waits for its tiles. A decoder skips the copies of it until then.
+        /// Whether a frame header waits for its tiles. A decoder skips the copies of it until it has the
+        /// last tile. Which one that is takes parsing the header whole, so here the first tiles end the
+        /// wait: a copy that comes later says the same as the header.
         pending: bool,
     }
 

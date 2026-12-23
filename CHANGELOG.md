@@ -12,7 +12,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   samples, length-prefixed or Annex B, and follows a slice to its own SPS. A file whose container states no colour can
   then be imported with the colour it is decoded with, without decoding a picture. That holds for a stream that follows
   its standard. In a damaged one, `from_picture` follows the decoder through parameter sets and framing, but not through
-  slices or frames that the decoder refuses.
+  slices or frames.
 - Both take the `craft_media::CodecParams` every container gives and return `frame::ColorTags`: `None` when there is
   no parameter set to read or the decoder refuses the configuration, and `ColorTags::UNSPECIFIED` when the parameter
   set states no colour. `from_picture` also returns `None` for an AV1 frame shown again that can't be told from others
