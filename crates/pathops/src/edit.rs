@@ -307,6 +307,14 @@ fn keep_start(fit: SubPath, orig: &SubPath, within: Range<usize>) -> (SubPath, O
     }
 }
 
+/// Whether all the points lie on the line from the first point to the farthest one.
+fn points_in_line(mut pts: impl Iterator<Item = Point> + Clone) -> bool {
+    let Some(a) = pts.clone().next() else { return true };
+    let far = pts.clone().map(|p| p - a).map(|v| (v, v.hypot2())).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(Vec2::ZERO, |(v, _)| v);
+    let tolerance = 1e-6 * far.hypot();
+    pts.all(|p| far.cross(p - a).abs() <= tolerance)
+}
+
 /// A subpath refit before the start is put back: a closed subpath whose refit is one segment,
 /// or lines that enclose no area, is refitted in two parts, cut at the point farthest from its
 /// start, or in three when two still give that. When three parts still give no area, straight lines
@@ -338,12 +346,7 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, kept: Option<&
     let across = if sp.closed && smoothed { unit(end_tangent(&segs[n - 1].c) + start_tangent(&segs[0].c)) } else { None };
     let across = across.filter(|_| (0..n).all(|i| turn_deg(&segs[(i + n - 1) % n], &segs[i]) <= opts.corner_angle_deg));
     let (mut result, mut origin) = simplify_run_with_origin(&segs, opts, MAX_RUN_SAMPLES, across, flow, track)?;
-    let in_line = |pts: &[Point]| {
-        let Some(&a) = pts.first() else { return true };
-        let far = pts.iter().map(|&p| p - a).max_by(|u, v| u.hypot2().total_cmp(&v.hypot2())).unwrap_or_default();
-        pts.iter().all(|&p| far.cross(p - a).abs() <= 1e-6 * far.hypot())
-    };
-    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && in_line(&r.iter().map(|s| s.c.p0).collect::<Vec<_>>());
+    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && points_in_line(r.iter().map(|s| s.c.p0));
     if sp.closed && flat(&result) {
         // Each segment in two, and the loop cut where they meet: first at the point farthest from its
         // start, then also at the point farthest from the line between those two.
@@ -378,8 +381,7 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, kept: Option<&
         if flat(&result) && k != j {
             (result, origin) = refit(&[0, j.min(k), j.max(k), m])?;
         }
-        let ctrl: Vec<Point> = segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2]).collect();
-        if flat(&result) && !in_line(&ctrl) {
+        if flat(&result) && !points_in_line(segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2])) {
             // Each curved segment split in 2, 4, 8 and so on, up to 1,024 pieces and 65,536 pieces in all
             // with the line segments, until every piece is within the tolerance of the line between its
             // ends and those lines enclose an area: with straight lines they are the result, and without
@@ -1497,7 +1499,7 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f6
     }
     let turned = |i: usize| (i + len - first) % len;
     let after_cut = |i: usize| i + usize::from(cut.is_some_and(|c| i > c));
-    let runs = runs.into_iter().flat_map(|s| if cut == Some(s) { vec![s, s + 1] } else { vec![after_cut(s)] }).map(turned).collect();
+    let runs = runs.into_iter().flat_map(|s| [Some(after_cut(s)), (cut == Some(s)).then(|| s + 1)].into_iter().flatten()).map(turned).collect();
     let mut kept: Vec<_> = kept.into_iter().map(|(old, new)| (old, turned(after_cut(new)))).collect();
     // Map the original start to the restored start when no surviving anchor owns it.
     if sp.closed

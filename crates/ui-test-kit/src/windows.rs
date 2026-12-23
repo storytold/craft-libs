@@ -77,19 +77,33 @@ thread_local! {
 
 #[derive(Default)]
 struct WindowStack {
-    step: u64,
+    step: i64,
     windows: Vec<(ViewportId, StackWindow)>,
 }
 
 struct StackWindow {
     visible: bool,
     level: egui::WindowLevel,
-    raised: Option<u64>,
+    /// The place in the stack, from the bottom up: the level, then the step that put the window at that level. `None`
+    /// while the window is hidden.
+    raised: Option<(i8, i64)>,
 }
 
 impl StackWindow {
-    fn record_raise(&mut self, step: u64) {
-        self.raised = (self.visible && self.level == egui::WindowLevel::AlwaysOnTop).then_some(step);
+    /// The window shows or takes its level: it comes in front of the windows there, or goes behind them all at the bottom
+    /// level.
+    fn record_raise(&mut self, step: i64) {
+        self.place(if self.level == egui::WindowLevel::AlwaysOnBottom { -step } else { step });
+    }
+
+    /// The window stands at `at` among the windows at its level, a higher one in front.
+    fn place(&mut self, at: i64) {
+        let rank = match self.level {
+            egui::WindowLevel::AlwaysOnBottom => -1,
+            egui::WindowLevel::Normal => 0,
+            egui::WindowLevel::AlwaysOnTop => 1,
+        };
+        self.raised = self.visible.then_some((rank, at));
     }
 }
 
@@ -176,8 +190,9 @@ fn os_opens(id: ViewportId, builder: &ViewportBuilder) {
     });
 }
 
-/// A window comes to the front when shown at the topmost level or raised to it while visible. All commands in one
-/// pass's output have the same step because their order between windows is undefined.
+/// A window comes to the front of its level when it is shown or takes that level while visible; at the bottom level it
+/// goes behind the others. All commands in one pass's output have the same step because their order between windows is
+/// undefined.
 fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCommand)>) {
     STACK.with(|stack| {
         let WindowStack { step, windows } = &mut *stack.borrow_mut();
@@ -540,8 +555,8 @@ impl Windows {
         facts_of(viewport)
     }
 
-    /// Whether `window`, one that stands above the ordinary windows, came to the front of those after `other` did. Two
-    /// that came in one pass's output have no order, so neither is in front.
+    /// Whether `window` stands in front of `other`: at a higher level, or at the same one and raised there later. Two that
+    /// one pass's output raised have no order, so neither is in front.
     pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {
         let came = |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).map(|(_, window)| window.raised));
         came(window).zip(came(other)).is_some_and(|(window, other)| window > other)
@@ -549,8 +564,16 @@ impl Windows {
 
     /// Focuses the child `viewport`'s window and unfocuses every other child's, overriding the focus in
     /// [`child_info`](Self::child_info): from the next frame on their facts say so, and each open window whose focus
-    /// changed gets `Event::WindowFocused`.
+    /// changed gets `Event::WindowFocused`. The window comes in front of the others at its level, as a click on it
+    /// brings it.
     pub fn focus(&self, viewport: ViewportId) {
+        STACK.with(|stack| {
+            let WindowStack { step, windows } = &mut *stack.borrow_mut();
+            *step += 1;
+            if let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == viewport) {
+                window.place(*step);
+            }
+        });
         let mut open = CHILDREN.with(|children| children.borrow().clone());
         if !open.contains(&viewport) {
             open.push(viewport);

@@ -76,7 +76,7 @@ fn point_picker_mixed_axis(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(PointPicker<'static>, covers = [], drive = Drive::Never)]
 fn point_picker_y_up(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    PointPicker::new(data.bind("point", Mixed::each(CENTER)), RANGE, 100.0..=0.0).label("Blur center").show(ui).into()
+    PointPicker::new(data.bind("point", Mixed::each(CENTER)), RANGE, std::ops::RangeInclusive::new(100.0, 0.0)).label("Blur center").show(ui).into()
 }
 
 #[story(PointPicker<'static>, covers = [], drive = Drive::Never)]

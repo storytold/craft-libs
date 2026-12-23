@@ -416,6 +416,11 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::DataMagenta => Fixed(Rgba::rgb(230, 0, 160)),
         T::DataYellow => Fixed(Rgba::rgb(240, 220, 0)),
         T::DataScope => Fixed(Rgba::rgb(0x28, 0x28, 0x28)),
+        // A piano's keys keep their look in every mode: white keys at the knob's light step, black keys near the dark
+        // end of the ramp in either mode, so the two read apart on any lane.
+        T::DataKeyWhite => Neutral(pick(12, 1)),
+        T::DataKeyBlack => Neutral(pick(3, 12)),
+        T::DataPlayhead => Same(T::AccentIndicator),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
         T::BevelLight => Lighting(BEVEL_LIT),
@@ -489,6 +494,8 @@ const FOCUS_BGS: &[Bg] =
 /// Classic's dark selection fill.
 const MARK_BGS: &[Bg] = &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::SurfaceSunken), Token(T::StateHover), Token(T::StatePressed)];
 const HALO_BGS: &[Bg] = &[HaloOver(Rgba::BLACK), HaloOver(Rgba::WHITE)];
+/// Where a panel's edge or a separator between panels is drawn: the window background and the panels and chrome it parts.
+const PANEL_EDGE_BGS: &[Bg] = &[Token(T::SurfaceBackground), Token(T::SurfacePanel), Token(T::SurfaceChrome)];
 
 /// Every contrast pair, in the order the contrast pass fixes them: fills that serve as
 /// backgrounds later (state fills, `accent.indicator`) come before the text drawn on them.
@@ -499,6 +506,9 @@ pub(super) const RULES: &[PairRule] = &[
     // one. Unpinned, it is the final `accent.indicator`.
     rule(&[T::AccentBorder], CONTROL_BGS, STATE_CUE_MIN.0, STATE_CUE_MIN.1),
     rule(&[T::LineMark], MARK_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    // The edges of panels and the lines between them are boundaries a user must find: high contrast draws them at the
+    // boundary minimum on the surfaces they part, so the layout reads at a glance. Standard keeps the theme's own lines.
+    rule(&[T::LineBorder, T::LineDivider], PANEL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // A canvas scroll bar's thumb is a boundary on its track: Standard keeps the theme's own greys.
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),

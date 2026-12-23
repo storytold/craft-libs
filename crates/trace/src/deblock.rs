@@ -99,22 +99,28 @@ fn grid(img: &Raster) -> Option<Grid> {
         return None;
     }
     let px = img.rgba.as_chunks::<4>().0;
-    let luma = |p: &[u8; 4]| (p[3] == 255).then(|| f64::from(quantize::luma(*p)));
+    let luma = |p: &[u8; 4]| (p[3] == 255).then(|| quantize::luma(*p));
     let (mut across, mut down) = (([0.0; SPAN], [0u64; SPAN]), ([0.0; SPAN], [0u64; SPAN]));
+    // A pixel participates in the step to its right and below it as well as its own steps.
+    let mut previous_row = vec![None; w];
     for y in 0..h {
-        for x in 0..w {
-            let Some(here) = px.get(y * w + x).and_then(luma) else { continue };
-            let add = |bins: &mut ([f64; SPAN], [u64; SPAN]), at: usize, other: Option<f64>| {
-                if let Some(step) = other.map(|o| (here - o).abs()).filter(|&s| s < EDGE) {
+        let mut previous_pixel = None;
+        for (x, previous) in previous_row.iter_mut().enumerate() {
+            let here = px.get(y * w + x).and_then(luma);
+            let left = std::mem::replace(&mut previous_pixel, here);
+            let above = std::mem::replace(previous, here);
+            let Some(here) = here else { continue };
+            let add = |bins: &mut ([f64; SPAN], [u64; SPAN]), at: usize, other: Option<u8>| {
+                if let Some(step) = other.map(|o| f64::from(here.abs_diff(o))).filter(|&s| s < EDGE) {
                     bins.0[at % SPAN] += step;
                     bins.1[at % SPAN] += 1;
                 }
             };
             if x > 0 {
-                add(&mut across, x, px.get(y * w + x - 1).and_then(luma));
+                add(&mut across, x, left);
             }
             if y > 0 {
-                add(&mut down, y, px.get((y - 1) * w + x).and_then(luma));
+                add(&mut down, y, above);
             }
         }
     }
