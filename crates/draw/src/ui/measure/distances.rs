@@ -19,7 +19,7 @@ use craft_ui::canvas_controls::{Measure, SmartLine};
 /// span on the other axis lies within `a`'s (touching boxes keep the like-edge distances). Above `a`, the extensions
 /// leave the one lower corner of `b` on the side where `a`'s centre lies (the left one when the centres line up): down
 /// to `a`'s far edge, and out to `a`'s edge on that side when that lies beyond `b`; boxes with the same left and right
-/// edges get none. On the other sides `b`'s edges continue to `a`'s far edge.
+/// edges get none, and a zero-width `b` only the one down. On the other sides `b`'s edges continue to `a`'s far edge.
 ///
 /// `label` formats a length in document units along an axis ([`Axis::X`]: a distance
 /// along x) in the app's ruler unit.
@@ -103,8 +103,9 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
                 let (near, far) = if at < ob[0] { (ob[0], oa[0]) } else { (ob[1], oa[1]) };
                 lines.push(SmartLine::new(point(edge, near), point(edge, far)).dotted());
             }
-            // The gap to a box above: its near edge continues to `a`'s edge on the corner's side, when that lies beyond `b`.
-            if let Some(side) = corner.filter(|&side| if side == 0 { a[0] < b[0] } else { a[2] > b[2] }) {
+            // The gap to a box above: its near edge, when it has a width, continues to `a`'s edge on the corner's side,
+            // when that lies beyond `b`.
+            if let Some(side) = corner.filter(|&side| b[0] < b[2] && if side == 0 { a[0] < b[0] } else { a[2] > b[2] }) {
                 lines.push(SmartLine::new(point(edge, b[side]), point(edge, a[side])).dotted());
             }
         }
