@@ -216,10 +216,14 @@ pub enum HeaderPlace {
         share: f32,
     },
     /// After the tab strip and before the panel-menu button, at their own widths where the tabs at their ideal widths
-    /// leave the room, else in at most `share` of the header's line.
+    /// leave the room, else in at most `share` of the header's line. Beside a tab strip the items keep at least the
+    /// room of one control (`size.control.md`), so an icon button stays whole and the tabs that no longer fit overflow.
+    /// A header whose `group_header` shows nothing reserves the same room, so the tabs of a group keep their places
+    /// when only some of its panels have items; answer [`Start`](Self::Start) for a group none of whose panels has any.
     #[non_exhaustive]
     End {
-        /// The most of the line the items take when the tabs need the room, between 0 and 1.
+        /// The most of the line the items take when the tabs need the room, between 0 and 1. At 0 the items keep one
+        /// control beside a tab strip.
         share: f32,
         /// When `share` holds the items.
         when: HeaderShare,
@@ -233,7 +237,8 @@ pub enum HeaderShare {
     /// Only where the tabs at their ideal widths need the room: else the items take the room the tabs leave.
     #[default]
     WhenNeeded,
-    /// Always: the items never take more than their share, so wide items overflow within it and the tabs keep the rest.
+    /// Always: the items never take more than their share (or one control beside a tab strip, where that is wider), so
+    /// wide items overflow within it and the tabs keep the rest.
     Always,
 }
 

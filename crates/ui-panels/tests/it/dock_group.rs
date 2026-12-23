@@ -654,6 +654,60 @@ fn an_end_placed_header_takes_its_share_only_when_the_tabs_need_the_room() {
     }
 }
 
+// A narrow group whose tabs, shrunk to their least, leave less room than a button: the button after the tabs stays whole,
+// clear of the tabs and the panel menu button, and takes a click at both of its sides. The tabs overflow instead. The
+// widths go from one shown tab to all three, with a share of no room of its own and with a small one, and at each the
+// header settles to one pass a frame.
+#[trial]
+fn an_end_placed_button_takes_clicks_at_every_width_of_a_crowded_header() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::Props as _;
+    use craft_ui::docking::HeaderPlace;
+    let names = ["Transform", "Align", "Pathfinder"];
+    // How many tabs a group `width` points wide shows beside its button, once the button's checks hold.
+    let shown_at = |share: f32, width: u16| {
+        let clicks = Rc::new(Cell::new(0usize));
+        let counted = Rc::clone(&clicks);
+        let panels = tabs_of(&[1, 2, 3], &names);
+        let mut fixture = Fixture::new(move |ui| {
+            let counted = Rc::clone(&counted);
+            let group =
+                DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[1].key).menu(panel_rows).header_place(HeaderPlace::end(share));
+            let group = group.extra(move |ui, _| {
+                if craft_ui::contract::clicked(&IconButton::new(IconId::new("settings")).label("Next size").show(ui)) {
+                    counted.set(counted.get() + 1);
+                }
+            });
+            let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(f32::from(width), 200.0)), |_, _| ());
+        });
+        fixture.settle();
+        let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        assert!(passes.iter().all(|passes| *passes == 1), "at {width} points the settled header's frames each run one pass: {passes:?}");
+        let tabs: Vec<Rect> = names.iter().filter_map(|name| fixture.by_label(name)).map(|tab| tab.rect).collect();
+        let Some(button) = fixture.by_label("Next size").map(|node| node.rect) else { panic!("the button shows at {width} points") };
+        let Some(menu) = fixture.by_label("Panel Menu") else { panic!("the panel menu button shows at {width} points") };
+        for tab in &tabs {
+            assert!(tab.right() <= button.left() + 0.5, "at {width} points the tab {tab:?} is before the button {button:?}");
+        }
+        assert!(button.right() <= menu.rect.left() + 0.5, "at {width} points the button {button:?} is before the menu {:?}", menu.rect);
+        for x in [button.left() + button.width() * 0.1, button.right() - button.width() * 0.1] {
+            let before = clicks.get();
+            let at = Pos2::new(x, button.center().y);
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.frame(vec![pointer::press(at)]);
+            fixture.frame(vec![pointer::release(at)]).settle();
+            assert_eq!(clicks.get(), before + 1, "at {width} points the button {button:?} takes the click at {at:?}");
+        }
+        tabs.len()
+    };
+    for share in [0.0, 0.2] {
+        let shown: Vec<usize> = (180..=280).step_by(10).map(|width| shown_at(share, width)).collect();
+        assert!(shown.first().is_some_and(|narrowest| *narrowest < names.len()), "the narrowest group overflows tabs: {shown:?}");
+        assert_eq!(shown.last(), Some(&names.len()), "the widest group shows every tab: {shown:?}");
+    }
+}
+
 // With `HeaderShare::Always` (`HeaderPlace::end_capped`) the end items are held to their share even where the few tabs
 // leave the room, so wide items are cut to their share and the tabs keep the rest of the line.
 #[trial]

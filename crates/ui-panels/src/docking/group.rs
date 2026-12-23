@@ -1369,14 +1369,19 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         // A whole point up, so no rounding of the line leaves the strip a hair short of its least.
                         let tabs_least = strip.shrunk_width(ui, dressed(), shown_at).ceil();
                         let line_width = line_rect.width();
+                        // Never less than one control: in less room an icon button reaches under the header's end
+                        // parts, which take its presses. On a line shorter than two controls it is half the line.
+                        let control = StyleCx::of_env(ui.ctx(), &env).control().height.min(line_width / 2.0);
                         let held = match when {
                             HeaderShare::Always => line_width * share,
                             _ => (line_width - tabs_ideal - gap).max(line_width * share).min(line_width),
-                        };
+                        }
+                        .max(control);
                         // The tabs shrink before any overflows: where every tab fits at its least, the items give up
-                        // the room of their share the tabs need. Where even that does not fit, the items keep it.
+                        // the room of their share the tabs need, down to one control. Where the tabs do not fit even
+                        // on the whole line, the items keep their share.
                         let beside_least = line_width - tabs_least - gap;
-                        let width = if beside_least >= 0.0 { held.min(beside_least) } else { held };
+                        let width = if beside_least >= 0.0 { held.min(beside_least.max(control)) } else { held };
                         let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
                         ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))
