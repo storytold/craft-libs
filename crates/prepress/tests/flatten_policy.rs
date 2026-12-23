@@ -792,29 +792,75 @@ fn a_picture_shows_the_art_under_an_isolated_group_of_overprinting_art() {
     }
 }
 
+/// Every kind of element over other art in a group, with and without a group around it: what the
+/// limit leaves out of a picture is no ink that prints.
 #[test]
-fn a_picture_shows_the_art_an_image_leaves_in_a_knockout_group() {
-    let inks = inks(2);
-    let spot = ImageSpace::Inks(vec![inks.iter().nth(5).unwrap().0]);
-    let Item::Image(plain) = image(spot, &[255], (10.0, 10.0), (80.0, 80.0)) else { panic!("not an image") };
-    // Its left half is cut out.
-    let cut_out =
-        ImageItem { size: (2, 1), samples: vec![255; 2].into(), smask: Some(vec![0, 255].into()), overprint: Overprint::default(), ..plain.clone() };
-    let pages = [cut_out, plain].map(|top| {
-        let art = |top| vec![fill(square(10.0, 10.0, 90.0, 90.0), solid(&inks, 4, 1.0), false), top];
-        let knockout = |children| {
-            let Item::Group(g) = group(1.0, false, children) else { panic!("not a group") };
-            Item::Group(GroupItem { knockout: true, ..g })
+fn a_picture_under_the_ink_limit_loses_no_ink_that_shows() {
+    let inks = inks(3);
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    let radial = |from: (f64, f64), to: (f64, f64)| {
+        let Paint::Gradient { stops, .. } = gradient(&inks, 5) else { panic!("not a gradient") };
+        let geometry = GradientGeometry::Radial {
+            start: Point::new(from.0, 50.0),
+            start_radius: from.1,
+            end: Point::new(to.0, 50.0),
+            end_radius: to.1,
+            extend: [true, true],
+            transform: Affine::IDENTITY,
         };
-        [art(Item::Image(top.clone())), art(group(0.5, false, vec![Item::Image(top)]))].map(|children| vec![knockout(children)])
-    });
-    let source = drawn(&inks, pages.as_flattened());
-    let (out, report) = flattened(&source, limited());
-    for (page, (_, found)) in report.regions.iter().enumerate() {
-        assert_eq!(pictures(found).len(), 1, "page {page}");
-        let [live, flat] = [&source, &out].map(|pdf| values(pdf, page, &inks, [(30, 50)])[0][4]);
-        assert_eq!((live, flat), (255, 255), "page {page}");
+        fill(all(), Paint::Gradient { stops, geometry }, false)
+    };
+    let spot = ImageSpace::Inks(vec![inks.iter().nth(5).unwrap().0]);
+    let Item::Image(overprinting) = image(spot, &[255], (10.0, 10.0), (80.0, 80.0)) else { panic!("not an image") };
+    let plain = ImageItem { overprint: Overprint::default(), ..overprinting.clone() };
+    // Its left half is cut out.
+    let cut_out = ImageItem { size: (2, 1), samples: vec![255; 2].into(), smask: Some(vec![0, 255].into()), ..plain.clone() };
+    let elements = [
+        ("fill", fill(all(), solid(&inks, 5, 1.0), false)),
+        ("overprinting fill", fill(all(), solid(&inks, 5, 1.0), true)),
+        ("axial gradient", fill(all(), gradient(&inks, 5), false)),
+        ("overprinting gradient", fill(all(), gradient(&inks, 5), true)),
+        ("radial gradient", radial((50.0, 0.0), (50.0, 40.0))),
+        // It opens to the right.
+        ("cone", radial((60.0, 5.0), (80.0, 15.0))),
+        ("image", Item::Image(plain)),
+        ("overprinting image", Item::Image(overprinting)),
+        ("cut-out image", Item::Image(cut_out)),
+    ];
+    let right_half = || vec![fill(square(50.0, 10.0, 90.0, 90.0), solid(&inks, 3, 1.0), false)];
+    type Wrap<'a> = &'a dyn Fn(Item) -> Item;
+    let wraps: [(&str, Wrap<'_>); 5] = [
+        ("alone", &|e| e),
+        ("faint", &|e| group(0.5, false, vec![e])),
+        ("multiplied", &|e| group(1.0, true, vec![e])),
+        ("masked", &|e| masked(MaskKind::Alpha, right_half(), e)),
+        ("masked in a multiplied group", &|e| group(1.0, true, vec![masked(MaskKind::Alpha, right_half(), e)])),
+    ];
+    let (mut names, mut pages) = (Vec::new(), Vec::new());
+    for (knockout, isolated) in [(true, false), (true, true), (false, true)] {
+        for (element, item) in &elements {
+            for (wrap, with) in &wraps {
+                let Item::Group(g) = group(1.0, false, vec![fill(all(), solid(&inks, 4, 1.0), false), with(item.clone())]) else {
+                    panic!("not a group")
+                };
+                names.push(format!("{element}, {wrap}, knockout {knockout}, isolated {isolated}"));
+                // The gradient under the group makes each page a picture.
+                pages.push(vec![fill(all(), gradient(&inks, 6), false), Item::Group(GroupItem { knockout, isolated, ..g })]);
+            }
+        }
     }
+    let source = drawn(&inks, &pages);
+    let [unlimited, limited] = [settings(), limited()].map(|s| flattened(&source, s).0);
+    let mut lost = Vec::new();
+    for (page, name) in names.iter().enumerate() {
+        let [live, unlimited, limited] = [&source, &unlimited, &limited].map(|pdf| values(pdf, page, &inks, [(30, 50), (70, 50)]).concat());
+        // A picture can have ink that the live page doesn't, under a faint element. That may go.
+        let short = |((live, unlimited), limited): ((&u8, &u8), &u8)| limited.saturating_add(4) < *live.min(unlimited);
+        if live.iter().zip(&unlimited).zip(&limited).any(short) {
+            lost.push(format!("{name}: live {live:?}, no limit {unlimited:?}, limit {limited:?}"));
+        }
+    }
+    assert!(lost.is_empty(), "{} of {} pages:\n{}", lost.len(), names.len(), lost.join("\n"));
 }
 
 #[test]
