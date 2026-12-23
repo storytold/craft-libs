@@ -22,6 +22,7 @@ pub(crate) mod graph;
 pub(crate) mod graph_annotations;
 pub(crate) mod icon_ink;
 pub(crate) mod inverted_look;
+pub(crate) mod kept_axis;
 pub(crate) mod keys;
 pub(crate) mod label;
 pub(crate) mod layer;

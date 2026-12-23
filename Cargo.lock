@@ -2172,6 +2172,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -2968,6 +2969,7 @@ dependencies = [
  "harfrust 0.13.3",
  "kurbo",
  "rustix 1.1.6",
+ "serde_json",
  "skrifa 0.47.0",
  "thiserror 2.0.21",
  "unicode-bidi",
@@ -3497,9 +3499,9 @@ dependencies = [
 name = "craft-ipc"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "getrandom 0.2.17",
  "interprocess",
+ "jiff",
  "jsonschema",
  "libc",
  "serde",
@@ -4257,6 +4259,8 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "wayland-protocols",
+ "wayland-server",
  "web-sys",
  "winapi-util",
  "windows",
@@ -5510,6 +5514,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-settings",
+ "craft-wayland",
  "craft-win32",
  "egui",
  "muda",

@@ -297,6 +297,13 @@ pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionP
     presence
 }
 
+/// Ends the overlay layer `base` with no exit: it forgets its openness, so its next opening starts as its first one did.
+pub(crate) fn end_layer(ctx: &Context, base: Id) {
+    let _ = store::take::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open")));
+    // A record of a run that found the layer up does not hold for the next one.
+    note_unsettled(ctx);
+}
+
 /// Moves `tween` toward `target` at `now` by `spec` under `policy`, or sets it there where the mode does not run
 /// `spec`'s kind. Every named tween, keyed or not, and the read of a keyed exit step through here.
 fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, target: T, spec: MotionSpec, now: f64) {
