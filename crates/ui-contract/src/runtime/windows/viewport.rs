@@ -115,8 +115,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let stays = record.owned && spec.kind != WindowKind::Document && !popup;
         record.owned = stays || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
-        let released = record.x11_owned.take_if(|_| !record.has_os_owner || owner != ViewportId::ROOT);
-        if !record.has_os_owner {
+        // Only the root window is marked as an owner on X11. A window that comes back to it is looked for anew.
+        let of_root = record.has_os_owner && owner == ViewportId::ROOT;
+        let released = record.x11_owned.take_if(|_| !of_root);
+        if !of_root {
             record.x11_search = (0, 0.0);
         }
         record.owner = Some(owner);
