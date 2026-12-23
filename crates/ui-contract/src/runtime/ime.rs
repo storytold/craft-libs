@@ -93,6 +93,8 @@ impl Stored for Engine {}
 struct EditorFacts {
     owner: Id,
     composing: bool,
+    /// The editor draws marked text (`Composing::shows_marked`), or shows some now.
+    draws_marked: bool,
     can_undo: bool,
     can_redo: bool,
     /// The committed text around the caret the owner reported this pass; the end hook takes it, so a pass whose
@@ -257,11 +259,18 @@ impl Engine {
                 }
                 // The composition ends with its text kept as typed, as when the focus leaves the editor. What becomes of
                 // it is the platform's choice otherwise: Wayland clears the preedit after the focus, X11 sends nothing.
-                // The editor inserts the text, not the engine: an input the engine does not see (a paste, an AccessKit
-                // request, a press) may have ended the composition there earlier in the frame.
+                // An editor that shows the text inserts it itself: an input the engine does not see (a paste, an
+                // AccessKit request, a press) may have ended the composition there earlier in the frame. An editor
+                // that reported it draws none has no text to keep, so it gets a commit.
                 os::Raw::WindowLeft => {
                     let Some(owner) = self.owner.filter(|_| self.composing) else { continue };
-                    self.edits.push((EditorInput::EndComposition, place));
+                    if self.editor.as_ref().is_some_and(|facts| facts.owner == owner && !facts.draws_marked) {
+                        let text = std::mem::take(&mut self.preedit);
+                        self.edits.push((EditorInput::ImeCommit, place));
+                        self.edits.push((EditorInput::Text(text.into()), place));
+                    } else {
+                        self.edits.push((EditorInput::EndComposition, place));
+                    }
                     self.interrupt(owner);
                 }
             }
@@ -638,7 +647,8 @@ pub(crate) struct Composing {
 /// selection, an app edit over the marked text): the OS composition is interrupted and its late events are dropped.
 /// An editor that says it draws marked text (`Composing::shows_marked`) and reports none while the engine composes
 /// ended it too, in the pass its pre-edit arrived in as well (a pre-edit and a refused deletion in one frame). An editor
-/// that shows no marked text reports `false` throughout and the OS composes for it until the commit.
+/// that shows no marked text reports `false` throughout and the OS composes for it until the commit, or until the window
+/// loses the focus.
 ///
 /// `surrounding` is the committed text around the caret with its target's epoch; the engine copies its bounded window
 /// here, once per pass, for the end hook's observation.
@@ -649,12 +659,13 @@ pub(crate) fn note_editor(ctx: &Context, owner: Id, composing: Composing, histor
         }
         let was_composing = engine.editor.as_ref().is_some_and(|last| last.owner == owner && last.composing);
         let ended = !composing.now && (was_composing || composing.shows_marked);
+        let draws_marked = composing.now || composing.shows_marked;
         let composing = composing.now;
         if ended && engine.composing {
             engine.interrupt(owner);
         }
         let surrounding = surrounding.map(|(epoch, report)| Surrounding::of(epoch, report));
-        engine.editor = Some(EditorFacts { owner, composing, can_undo: history.0, can_redo: history.1, surrounding });
+        engine.editor = Some(EditorFacts { owner, composing, draws_marked, can_undo: history.0, can_redo: history.1, surrounding });
     });
 }
 
