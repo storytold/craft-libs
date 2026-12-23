@@ -292,7 +292,7 @@ fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
         }),
         json!({"endnoteOptions":{"numbering":"restartEverySection"}}),
         json!({"mixedInkGroups":[],"endnoteFramesByStory":{},"bookEndnotes":null,"endnoteOptions":{"numbering":"continuous"}}),
-        json!({"xrefFormats":[{"definition":"<csv> <cs> <cs/> <cs /> name </cs> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
+        json!({"xrefFormats":[{"definition":"<csv name=\"x\"> <cs> <cs/> <cs /> name </cs> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
         json!({"endnotes":[{"id":1,"fixedNumber":null}]}),
         // The `notes` of a story are its footnotes.
         json!({"stories":{"4":{"notes":[{"id":1,"fixedNumber":7}]}}}),
