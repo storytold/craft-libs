@@ -500,6 +500,30 @@ fn emfplus_fills_regions_of_any_shape() {
     let ring = plus_region(4, region_node([0.0, 0.0, 60.0, 60.0]), region_node([20.0, 20.0, 20.0, 20.0]));
     let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), ring, fill.clone()]);
     assert!(shown(&p, (10.0, 30.0)) && !shown(&p, (30.0, 30.0)) && !shown(&p, (80.0, 80.0)));
+    // Two L shapes that meet, in a file whose header gives no frame: one is filled under a clip of
+    // the other.
+    let ell = |pts: [f32; 12]| {
+        let path = cat(vec![h32(0xDBC0_1002), h32(6), h32(0), f32s(&pts), vec![0, 1, 1, 1, 1, 0x81]]);
+        cat(vec![h32(0x1000_0001), h32(path.len() as u32), path])
+    };
+    let upper = ell([0.0, 0.0, 60.0, 0.0, 60.0, 30.0, 30.0, 30.0, 30.0, 60.0, 0.0, 60.0]);
+    let lower = ell([0.0, 0.0, 20.0, 0.0, 20.0, 10.0, 60.0, 10.0, 60.0, 60.0, 0.0, 60.0]);
+    let cut = plus_region(4, upper.clone(), region_node([5.0, 5.0, 10.0, 10.0]));
+    for (region, drawn) in [(plus_region(1, upper.clone(), lower), [true, false, false]), (cut, [false, true, false])] {
+        let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), region, fill.clone()]);
+        assert_eq!([(10.0, 10.0), (45.0, 5.0), (45.0, 45.0)].map(|at| shown(&p, at)), drawn);
+        assert!(shown(&p, (10.0, 45.0)) && p.ignored_clips == 0);
+    }
+    // The smaller path is the one filled, whichever comes first, so it gives the picture its size.
+    let large = ell([0.0, 0.0, 9000.0, 0.0, 9000.0, 50.0, 50.0, 50.0, 50.0, 9000.0, 0.0, 9000.0]);
+    for region in [plus_region(1, large.clone(), upper.clone()), plus_region(1, upper.clone(), large)] {
+        let p = plus_pic(vec![region, fill.clone()]);
+        assert_eq!((p.items.len(), p.width, p.height), (1, 60.0, 60.0));
+    }
+    // Two that lie apart have nothing in common, and leave the size of the picture as it was.
+    let away = ell([500.0, 500.0, 560.0, 500.0, 560.0, 530.0, 530.0, 530.0, 530.0, 560.0, 500.0, 560.0]);
+    let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), plus_region(1, upper, away), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height), (1, 100.0, 100.0));
     // Everything outside a rectangle is filled up to the picture frame.
     let outside = plus_region(4, h32(0x1000_0003), region_node([20.0, 20.0, 20.0, 20.0]));
     let recs = [plus_comment(&[plus_header(false), plus_fill([0.0, 0.0, 10.0, 10.0]), outside.clone(), fill.clone()])];

@@ -400,7 +400,7 @@ mod outline {
     //! Outlines merged by `craft-pathops`. Its results are simple contours, right under either rule.
 
     use craft_geom::{FillRule, PathData};
-    use craft_pathops::{BoolOp, DEFAULT_PRECISION, try_boolean, try_normalize};
+    use craft_pathops::{BoolOp, DEFAULT_PRECISION, try_boolean};
     use kurbo::{BezPath, PathEl, Point};
 
     use super::{Combine, MAX_COMBINE_OPS};
@@ -416,6 +416,8 @@ mod outline {
     /// The longer side the shapes are scaled to, so the precision of the merge is the same for a
     /// drawing in meters and one in micrometers.
     const EXTENT: f64 = 4096.0;
+    /// The least distance the merge tells apart in [`EXTENT`].
+    const LEAST: f64 = 1.0e-6;
 
     pub(super) fn boolean(a: &RawClipPath, b: &RawClipPath, op: Combine) -> Option<Vec<Op>> {
         let frame = Scale::around(&[&a.ops, &b.ops])?;
@@ -425,14 +427,17 @@ mod outline {
             Combine::Xor => BoolOp::Xor,
             Combine::Diff => BoolOp::Difference,
         };
-        let out = try_boolean(&frame.path(&a.ops), rule(a.even_odd), &frame.path(&b.ops), rule(b.even_odd), op, DEFAULT_PRECISION).ok()?;
+        let out = try_boolean(&frame.path(&a.ops), rule(a.even_odd), &frame.path(&b.ops), rule(b.even_odd), op, frame.precision).ok()?;
         Some(frame.ops(&out))
     }
 
     /// The non-zero path `ops` as simple contours.
     pub(super) fn normalize(ops: &[Op]) -> Option<Vec<Op>> {
         let frame = Scale::around(&[ops])?;
-        Some(frame.ops(&try_normalize(&frame.path(ops), FillRule::NonZero).ok()?))
+        // `try_normalize` takes no precision, so this is the union with an empty path.
+        let none = PathData::default();
+        let out = try_boolean(&frame.path(ops), FillRule::NonZero, &none, FillRule::NonZero, BoolOp::Union, frame.precision).ok()?;
+        Some(frame.ops(&out))
     }
 
     fn rule(even_odd: bool) -> FillRule {
@@ -479,6 +484,9 @@ mod outline {
     struct Scale {
         origin: P,
         k: f64,
+        /// The precision of the merge, which leaves out any part of the result thinner than this. It
+        /// is at most half a unit of the drawing, so a thin part of a long shape stays.
+        precision: f64,
     }
 
     impl Scale {
@@ -503,7 +511,8 @@ mod outline {
             let [x0, y0, x1, y1] = around?;
             let k = EXTENT / (x1 - x0).max(y1 - y0);
             let usable = [x0, y0, x1, y1, k].iter().all(|v| v.is_finite()) && k > 0.0;
-            (usable && budget::spend(pairs.saturating_mul(PAIR_STEPS))).then_some(Scale { origin: (x0, y0), k })
+            let precision = (k / 2.0).clamp(LEAST, DEFAULT_PRECISION);
+            (usable && budget::spend(pairs.saturating_mul(PAIR_STEPS))).then_some(Scale { origin: (x0, y0), k, precision })
         }
 
         fn path(&self, ops: &[Op]) -> PathData {
@@ -841,6 +850,31 @@ mod tests {
         let over = RawClipPath::rects(&[[0.0, 0.0, 10.0, 10.0], [5.0, 0.0, 20.0, 10.0]]);
         let out = over.inverted().unwrap();
         assert!(!covers(&out, (7.0, 5.0)) && covers(&out, (30.0, 5.0)));
+    }
+
+    #[cfg(feature = "clip-ops")]
+    #[test]
+    fn a_thin_part_of_a_long_shape_stays_in_a_merge() {
+        budget::start(budget::MAX_WORK);
+        // A strip across a square, and an upright bar drawn as two rectangles that overlap.
+        for (side, thin) in [(1.0e6, 2.0), (1.0e9, 16.0)] {
+            let (mid, over) = (side / 2.0, side / 100.0);
+            let square = square(0.0, 0.0, side);
+            let strip = RawClipPath::new(rect(mid, -over, mid + thin, side + over), true);
+            let within = mid + thin / 2.0;
+            let points = [(1.0, mid), (within, mid), (within, -over / 2.0), (-over, -over / 2.0)];
+            for how in ALL {
+                check(&square, &strip, how, &combine(&square, &strip, how).unwrap(), points);
+            }
+            let bar = RawClipPath::rects(&[[0.0, 0.0, thin, mid + over], [0.0, mid, thin, side]]);
+            assert!(!bar.even_odd, "the rectangles overlap");
+            let outside = bar.inverted().unwrap();
+            let shown = [(thin / 2.0, over), (thin / 2.0, mid + over / 2.0), (thin * 2.0, over)].map(|p| covers(&outside, p));
+            assert_eq!(shown, [false, false, true], "a bar {thin} wide and {side} long");
+        }
+        // What the rounding of a 32-bit float leaves of a square cut by itself is not a part of it.
+        let short = RawClipPath::new(rect(300.0, 0.0, 310.0 - 5.7e-6, 10.0), true);
+        assert!(combine(&square(300.0, 0.0, 10.0), &short, Combine::Diff).unwrap().is_nothing());
     }
 
     #[test]

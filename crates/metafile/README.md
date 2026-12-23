@@ -230,6 +230,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Rectangles in one region record | 4,096 | The region is not read, and counted in `ignored_clips`. |
 | Rectangles in the clip region an item carries (PICT: rectangles in any region) | 64 | The region is a clip path instead (PICT: further rectangles are dropped, which can only hide drawing). |
 | Path operations merged in one clip combination | 4,096 | The clip change is counted in `ignored_clips`. |
+| Thinnest part kept when clip outlines are merged | 2.5e-6 of the longer side of the shapes together, or half a unit when that is less (at least 2.5e-10 of that side) | A thinner part is left out of the merged clip. |
 | Work in one file: pixels of brush tiles, gradients, masks and raster operations, points and path segments read for clips, what each draw of a stored EMF+ path or image copies (a nested picture's points and pixels included), and cutting items to an EMF+ clip polygon | 2^28 steps | The parse stops; a clip change is counted in `ignored_clips`. |
 | Pen style entries | 16 | Further entries are dropped. |
 | Pixels in one bitmap | 40,000,000 | The bitmap is left out. |

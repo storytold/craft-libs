@@ -541,17 +541,27 @@ impl Plus {
         }
     }
 
-    /// Fills a region (world units): its polygon, its one path, or the picture frame for a region
-    /// without bounds, under a clip of the paths that are left.
+    /// Fills a region (world units): its polygon, its one path, or the picture frame for any other
+    /// region, under a clip of the paths that are left. Without a frame, the smallest path that has
+    /// bounds stands in for it.
     fn fill_region(&self, cv: &mut Canvas, mut area: Area, fill: &Fill) -> Option<()> {
         if area.is_nothing() {
             return None;
         }
         let to_device = mul(self.xf(), cv.device_affine());
-        let ops = match area.poly.take() {
-            Some(pts) => poly_ops(&pts, true),
-            None if area.paths.len() == 1 && area.paths.iter().all(|p| p.even_odd && !p.inverse) => area.paths.pop()?.ops.clone(),
-            None => {
+        let bounded = area.paths.iter().enumerate().filter(|(_, p)| p.even_odd && !p.inverse);
+        let boxes: Vec<_> = bounded.filter_map(|(i, p)| Some((i, ops_bbox(&p.ops)?))).collect();
+        let shared = boxes.iter().map(|b| b.1).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
+        if shared.is_some_and(|[l, t, r, b]| l >= r || t >= b) {
+            // Paths beside each other have nothing in common to fill.
+            return None;
+        }
+        let size = |[l, t, r, b]: [f64; 4]| (r - l) * (b - t);
+        let smallest = boxes.iter().min_by(|a, b| size(a.1).total_cmp(&size(b.1))).map(|b| b.0);
+        let ops = match (area.poly.take(), smallest.filter(|_| self.frame.is_none() || area.paths.len() == 1)) {
+            (Some(pts), _) => poly_ops(&pts, true),
+            (None, Some(i)) => area.paths.swap_remove(i).ops.clone(),
+            (None, None) => {
                 let [x, y, w, h] = self.frame?;
                 let back = invert(to_device)?;
                 poly_ops(&rect_poly([x, y, x + w, y + h]).into_iter().map(|p| apply(back, p)).collect::<Vec<_>>(), true)
